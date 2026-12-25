@@ -3,6 +3,7 @@
 //! JIT.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use celox_design::{BinaryOp, STABLE_REGION, StateAddr as AbsoluteAddr, UnaryOp};
@@ -1065,11 +1066,14 @@ fn comb_verify_and_annotate(
     let num_partitions = settle_info.map(|(_, n)| n).unwrap_or(0);
     // 1. Identify pure `settle.flags` publish blocks and registers used solely
     //    to decide whether to set `settle.flags`.
-    let mut defs: HashMap<RegisterId, &SIRInstruction<RegionedAbsoluteAddr>> = HashMap::default();
+    let max_reg = unit.register_map.keys().map(|r| r.0 + 1).max().unwrap_or(0);
+    let mut defs: Vec<Option<&SIRInstruction<RegionedAbsoluteAddr>>> = vec![None; max_reg];
     for block in unit.blocks.values() {
         for inst in &block.instructions {
-            if let Some(dst) = inst.defined_register() {
-                defs.insert(dst, inst);
+            if let Some(dst) = inst.defined_register()
+                && dst.0 < max_reg
+            {
+                defs[dst.0] = Some(inst);
             }
         }
     }
@@ -1166,120 +1170,139 @@ fn comb_verify_and_annotate(
         }
     }
 
-    // Collect uses of every register so we can mark change-detection-only loads.
-    enum RegUse {
-        SettleFlagSink,
-        PureOp(RegisterId),
-        Other,
-    }
-    let mut reg_uses: HashMap<RegisterId, Vec<RegUse>> = HashMap::default();
-    for block in unit.blocks.values() {
-        for inst in &block.instructions {
-            let is_flags_store = settle_flags.is_some_and(|flags_addr| {
-                matches!(
+    // Mark change-detection-only registers in one linear O(V + E) worklist
+    // pass over dense register arrays instead of allocating per-register Vecs.
+    let mut settle_change_only = vec![false; max_reg];
+    if let Some(flags_addr) = settle_flags {
+        let mut total_uses = vec![0u32; max_reg];
+        let mut pending_uses = vec![0u32; max_reg];
+        let mut has_other = vec![false; max_reg];
+        for block in unit.blocks.values() {
+            for inst in &block.instructions {
+                let is_flags_store = matches!(
                     inst,
                     SIRInstruction::Store(addr, _, _, _, triggers, sites)
                         if addr.region == STABLE_REGION
                             && addr.absolute_addr() == flags_addr
                             && triggers.is_empty()
                             && sites.is_empty()
-                )
-            });
-            let pure_dst = match inst {
-                SIRInstruction::Binary(dst, ..)
-                | SIRInstruction::Unary(dst, ..)
-                | SIRInstruction::Slice(dst, ..)
-                | SIRInstruction::Concat(dst, ..)
-                | SIRInstruction::Mux(dst, ..) => Some(*dst),
-                _ => None,
-            };
-            inst.for_each_use(|reg| {
-                let u = if is_flags_store {
-                    RegUse::SettleFlagSink
-                } else if let Some(dst) = pure_dst {
-                    RegUse::PureOp(dst)
-                } else {
-                    RegUse::Other
-                };
-                reg_uses.entry(reg).or_default().push(u);
-            });
-        }
-        match &block.terminator {
-            SIRTerminator::Branch {
-                cond,
-                true_block,
-                false_block,
-            } => {
-                let resolve_end = |b: BlockId| -> BlockId {
-                    let mut cur = b;
-                    for _ in 0..256 {
-                        if let Some(&next) = pure_publish_target.get(&cur)
-                            && next != cur
-                        {
-                            cur = next;
+                );
+                let is_pure = matches!(
+                    inst,
+                    SIRInstruction::Binary(..)
+                        | SIRInstruction::Unary(..)
+                        | SIRInstruction::Slice(..)
+                        | SIRInstruction::Concat(..)
+                        | SIRInstruction::Mux(..)
+                );
+                inst.for_each_use(|reg| {
+                    if reg.0 < max_reg {
+                        total_uses[reg.0] = total_uses[reg.0].saturating_add(1);
+                        if is_flags_store {
+                            // SettleFlagSink: already satisfied.
+                        } else if is_pure {
+                            pending_uses[reg.0] = pending_uses[reg.0].saturating_add(1);
                         } else {
-                            break;
+                            has_other[reg.0] = true;
                         }
                     }
-                    cur
-                };
-                let is_publish_branch = true_block.1.is_empty()
-                    && false_block.1.is_empty()
-                    && (pure_publish_target.contains_key(&true_block.0)
-                        || pure_publish_target.contains_key(&false_block.0))
-                    && resolve_end(true_block.0) == resolve_end(false_block.0);
-                reg_uses
-                    .entry(*cond)
-                    .or_default()
-                    .push(if is_publish_branch {
-                        RegUse::SettleFlagSink
-                    } else {
-                        RegUse::Other
-                    });
-                for &arg in true_block.1.iter().chain(&false_block.1) {
-                    reg_uses.entry(arg).or_default().push(RegUse::Other);
-                }
-            }
-            SIRTerminator::Jump(_, args) => {
-                for &arg in args {
-                    reg_uses.entry(arg).or_default().push(RegUse::Other);
-                }
-            }
-            SIRTerminator::Switch { selector, .. } => {
-                reg_uses.entry(*selector).or_default().push(RegUse::Other);
-            }
-            SIRTerminator::Return | SIRTerminator::Error(_) => {}
-        }
-    }
-
-    let mut settle_change_only: HashSet<RegisterId> = HashSet::default();
-    if settle_flags.is_some() {
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for (&reg, uses) in &reg_uses {
-                if settle_change_only.contains(&reg) || uses.is_empty() {
-                    continue;
-                }
-                let all_change_only = uses.iter().all(|u| match u {
-                    RegUse::SettleFlagSink => true,
-                    RegUse::PureOp(dst) => settle_change_only.contains(dst),
-                    RegUse::Other => false,
                 });
-                if all_change_only {
-                    settle_change_only.insert(reg);
-                    changed = true;
+            }
+            match &block.terminator {
+                SIRTerminator::Branch {
+                    cond,
+                    true_block,
+                    false_block,
+                } => {
+                    let resolve_end = |b: BlockId| -> BlockId {
+                        let mut cur = b;
+                        for _ in 0..256 {
+                            if let Some(&next) = pure_publish_target.get(&cur)
+                                && next != cur
+                            {
+                                cur = next;
+                            } else {
+                                break;
+                            }
+                        }
+                        cur
+                    };
+                    let is_publish_branch = true_block.1.is_empty()
+                        && false_block.1.is_empty()
+                        && (pure_publish_target.contains_key(&true_block.0)
+                            || pure_publish_target.contains_key(&false_block.0))
+                        && resolve_end(true_block.0) == resolve_end(false_block.0);
+                    if cond.0 < max_reg {
+                        total_uses[cond.0] = total_uses[cond.0].saturating_add(1);
+                        if !is_publish_branch {
+                            has_other[cond.0] = true;
+                        }
+                    }
+                    for &arg in true_block.1.iter().chain(&false_block.1) {
+                        if arg.0 < max_reg {
+                            total_uses[arg.0] = total_uses[arg.0].saturating_add(1);
+                            has_other[arg.0] = true;
+                        }
+                    }
                 }
+                SIRTerminator::Jump(_, args) => {
+                    for &arg in args {
+                        if arg.0 < max_reg {
+                            total_uses[arg.0] = total_uses[arg.0].saturating_add(1);
+                            has_other[arg.0] = true;
+                        }
+                    }
+                }
+                SIRTerminator::Switch { selector, .. } => {
+                    if selector.0 < max_reg {
+                        total_uses[selector.0] = total_uses[selector.0].saturating_add(1);
+                        has_other[selector.0] = true;
+                    }
+                }
+                SIRTerminator::Return | SIRTerminator::Error(_) => {}
+            }
+        }
+        let mut worklist = Vec::new();
+        for r in 0..max_reg {
+            if total_uses[r] > 0 && pending_uses[r] == 0 && !has_other[r] {
+                settle_change_only[r] = true;
+                worklist.push(RegisterId(r));
+            }
+        }
+        while let Some(dst) = worklist.pop() {
+            if let Some(inst) = defs[dst.0]
+                && matches!(
+                    inst,
+                    SIRInstruction::Binary(..)
+                        | SIRInstruction::Unary(..)
+                        | SIRInstruction::Slice(..)
+                        | SIRInstruction::Concat(..)
+                        | SIRInstruction::Mux(..)
+                )
+            {
+                inst.for_each_use(|op| {
+                    if op.0 < max_reg && !has_other[op.0] && !settle_change_only[op.0] {
+                        pending_uses[op.0] = pending_uses[op.0].saturating_sub(1);
+                        if pending_uses[op.0] == 0 {
+                            settle_change_only[op.0] = true;
+                            worklist.push(op);
+                        }
+                    }
+                });
             }
         }
     }
+    let is_change_only = |reg: RegisterId| reg.0 < max_reg && settle_change_only[reg.0];
 
     // 2. Identify partition-flag skip branches (`Load(settle.flags) != 0`),
     //    extracting `(partition_idx, body_entry, merge_block)` for each
     //    partition below the untracked byte.
+    let def_of = |reg: RegisterId| -> Option<&SIRInstruction<RegionedAbsoluteAddr>> {
+        defs.get(reg.0).copied().flatten()
+    };
     let flag_load_partition = |reg: RegisterId| -> Option<usize> {
         let flags_addr = settle_flags?;
-        match defs.get(&reg) {
+        match def_of(reg) {
             Some(SIRInstruction::Load(_, addr, SIROffset::Static(off), 8))
                 if addr.region == STABLE_REGION
                     && addr.absolute_addr() == flags_addr
@@ -1293,7 +1316,7 @@ fn comb_verify_and_annotate(
     };
     let is_zero_imm = |reg: RegisterId| -> bool {
         matches!(
-            defs.get(&reg),
+            def_of(reg),
             Some(SIRInstruction::Imm(_, val)) if val.mask.is_zero() && val.payload.is_zero()
         )
     };
@@ -1313,7 +1336,7 @@ fn comb_verify_and_annotate(
             {
                 return Some((p, *t_body, *f_body));
             }
-            match defs.get(cond) {
+            match def_of(*cond) {
                 Some(SIRInstruction::Binary(_, lhs, BinaryOp::Ne | BinaryOp::NeCase, rhs))
                     if t_args.is_empty() && f_args.is_empty() =>
                 {
@@ -1429,8 +1452,10 @@ fn comb_verify_and_annotate(
             .iter()
             .filter_map(|(&b, &d)| (d == 0).then_some(b))
             .collect();
+        let mut topo_rank: HashMap<BlockId, usize> = HashMap::default();
         let mut visited_dag = 0usize;
         while let Some(b) = kahn.pop_front() {
+            topo_rank.insert(b, visited_dag);
             visited_dag += 1;
             if let Some(s_list) = full_succs.get(&b) {
                 for &t in s_list {
@@ -1550,104 +1575,143 @@ fn comb_verify_and_annotate(
                     continue;
                 }
 
-                // Intra-partition must-written analysis on `body_set` alone.
-                let mut b_must_in: HashMap<BlockId, Option<HashSet<usize>>> = HashMap::default();
-                let mut b_must_out: HashMap<BlockId, Option<HashSet<usize>>> = HashMap::default();
-                let mut b_gen: HashMap<BlockId, HashSet<usize>> = HashMap::default();
+                // Single topological pass intra-partition must-written analysis
+                // using a compact bitset over only the homes written in this
+                // partition (zero HashSet clones).
+                body_order
+                    .sort_unstable_by_key(|b| topo_rank.get(b).copied().unwrap_or(usize::MAX));
+                let mut home_to_bit: HashMap<usize, usize> = HashMap::default();
+                let mut block_gen_bits: Vec<Vec<usize>> = Vec::with_capacity(body_order.len());
                 for &b in &body_order {
-                    b_must_in.insert(b, None);
-                    b_must_out.insert(b, None);
-                    let mut g = HashSet::default();
+                    let mut g = Vec::new();
                     if let Some(blk) = unit.blocks.get(&b) {
                         for inst in &blk.instructions {
                             if let SIRInstruction::Store(addr, off, w, ..) = inst
                                 && is_full_static_store(addr, off, *w)
                                 && let Some(h) = home_of(addr)
                             {
-                                g.insert(h);
+                                let next_bit = home_to_bit.len();
+                                let bit = *home_to_bit.entry(h).or_insert(next_bit);
+                                g.push(bit);
                             }
                         }
                     }
-                    b_gen.insert(b, g);
-                }
-                b_must_in.insert(body_entry, Some(HashSet::default()));
-                let mut chg = true;
-                while chg {
-                    chg = false;
-                    for &b in &body_order {
-                        let new_in = if b == body_entry {
-                            Some(HashSet::default())
-                        } else {
-                            let mut acc: Option<HashSet<usize>> = None;
-                            for &p in full_preds.get(&b).map(Vec::as_slice).unwrap_or(&[]) {
-                                if !body_set.contains(&p) {
-                                    continue;
-                                }
-                                if let Some(Some(p_out)) = b_must_out.get(&p) {
-                                    acc = match acc {
-                                        None => Some(p_out.clone()),
-                                        Some(mut cur) => {
-                                            cur.retain(|h| p_out.contains(h));
-                                            Some(cur)
-                                        }
-                                    };
-                                }
-                            }
-                            acc
-                        };
-                        let new_out = new_in.as_ref().map(|in_set| {
-                            let mut out = in_set.clone();
-                            if let Some(g) = b_gen.get(&b) {
-                                out.extend(g.iter().copied());
-                            }
-                            out
-                        });
-                        if b_must_out.get(&b) != Some(&new_out) {
-                            b_must_in.insert(b, new_in);
-                            b_must_out.insert(b, new_out);
-                            chg = true;
-                        }
-                    }
+                    block_gen_bits.push(g);
                 }
 
                 let mut body_upward: HashSet<usize> = HashSet::default();
-                for &b in &body_order {
-                    let Some(blk) = unit.blocks.get(&b) else {
-                        continue;
-                    };
-                    let mut wr = b_must_in
-                        .get(&b)
-                        .and_then(|o| o.as_ref())
-                        .cloned()
-                        .unwrap_or_default();
-                    for inst in &blk.instructions {
-                        match inst {
-                            SIRInstruction::Load(dst, addr, ..) => {
-                                if let Some(h) = home_of(addr)
-                                    && Some(h) != flags_home
-                                    && !settle_change_only.contains(dst)
-                                    && !wr.contains(&h)
-                                {
-                                    body_upward.insert(h);
+                let num_written_homes = home_to_bit.len();
+                if num_written_homes == 0 {
+                    for &b in &body_order {
+                        let Some(blk) = unit.blocks.get(&b) else {
+                            continue;
+                        };
+                        for inst in &blk.instructions {
+                            match inst {
+                                SIRInstruction::Load(dst, addr, ..) => {
+                                    if let Some(h) = home_of(addr)
+                                        && Some(h) != flags_home
+                                        && !is_change_only(*dst)
+                                    {
+                                        body_upward.insert(h);
+                                    }
                                 }
-                            }
-                            SIRInstruction::Commit(src, ..) => {
-                                if let Some(h) = home_of(src)
-                                    && Some(h) != flags_home
-                                    && !wr.contains(&h)
-                                {
-                                    body_upward.insert(h);
+                                SIRInstruction::Commit(src, ..) => {
+                                    if let Some(h) = home_of(src)
+                                        && Some(h) != flags_home
+                                    {
+                                        body_upward.insert(h);
+                                    }
                                 }
+                                _ => {}
                             }
-                            SIRInstruction::Store(addr, off, w, ..) => {
-                                if is_full_static_store(addr, off, *w)
-                                    && let Some(h) = home_of(addr)
-                                {
-                                    wr.insert(h);
-                                }
-                            }
-                            _ => {}
                         }
+                    }
+                } else {
+                    let n_words = num_written_homes.div_ceil(64);
+                    let mut local_idx: HashMap<BlockId, usize> =
+                        HashMap::with_capacity_and_hasher(body_order.len(), Default::default());
+                    for (idx, &b) in body_order.iter().enumerate() {
+                        local_idx.insert(b, idx);
+                    }
+                    let mut must_out = vec![0u64; body_order.len() * n_words];
+                    let mut has_out = vec![false; body_order.len()];
+                    let mut cur_written = vec![0u64; n_words];
+                    for (idx, &b) in body_order.iter().enumerate() {
+                        if b == body_entry {
+                            cur_written.fill(0);
+                        } else {
+                            let mut any_pred = false;
+                            for &p in full_preds.get(&b).map(Vec::as_slice).unwrap_or(&[]) {
+                                let Some(&p_idx) = local_idx.get(&p) else {
+                                    continue;
+                                };
+                                if !has_out[p_idx] {
+                                    continue;
+                                }
+                                let p_slice = &must_out[p_idx * n_words..(p_idx + 1) * n_words];
+                                if !any_pred {
+                                    cur_written.copy_from_slice(p_slice);
+                                    any_pred = true;
+                                } else {
+                                    for (dst_w, &src_w) in cur_written.iter_mut().zip(p_slice) {
+                                        *dst_w &= src_w;
+                                    }
+                                }
+                            }
+                            if !any_pred {
+                                cur_written.fill(0);
+                            }
+                        }
+                        if let Some(blk) = unit.blocks.get(&b) {
+                            for inst in &blk.instructions {
+                                match inst {
+                                    SIRInstruction::Load(dst, addr, ..) => {
+                                        if let Some(h) = home_of(addr)
+                                            && Some(h) != flags_home
+                                            && !is_change_only(*dst)
+                                        {
+                                            let written_here =
+                                                home_to_bit.get(&h).is_some_and(|&bit| {
+                                                    (cur_written[bit / 64] & (1u64 << (bit % 64)))
+                                                        != 0
+                                                });
+                                            if !written_here {
+                                                body_upward.insert(h);
+                                            }
+                                        }
+                                    }
+                                    SIRInstruction::Commit(src, ..) => {
+                                        if let Some(h) = home_of(src)
+                                            && Some(h) != flags_home
+                                        {
+                                            let written_here =
+                                                home_to_bit.get(&h).is_some_and(|&bit| {
+                                                    (cur_written[bit / 64] & (1u64 << (bit % 64)))
+                                                        != 0
+                                                });
+                                            if !written_here {
+                                                body_upward.insert(h);
+                                            }
+                                        }
+                                    }
+                                    SIRInstruction::Store(addr, off, w, ..) => {
+                                        if is_full_static_store(addr, off, *w)
+                                            && let Some(h) = home_of(addr)
+                                            && let Some(&bit) = home_to_bit.get(&h)
+                                        {
+                                            cur_written[bit / 64] |= 1u64 << (bit % 64);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        for &bit in &block_gen_bits[idx] {
+                            cur_written[bit / 64] |= 1u64 << (bit % 64);
+                        }
+                        must_out[idx * n_words..(idx + 1) * n_words].copy_from_slice(&cur_written);
+                        has_out[idx] = true;
                     }
                 }
 
@@ -1859,7 +1923,7 @@ fn comb_verify_and_annotate(
                 SIRInstruction::Load(dst, addr, ..) => {
                     if let Some(home) = home_of(addr)
                         && Some(home) != flags_home
-                        && !settle_change_only.contains(dst)
+                        && !is_change_only(*dst)
                         && !written.contains(&home)
                     {
                         upward_exposed_homes.insert(home);
@@ -2009,47 +2073,537 @@ fn emit_specialized_sir(
     })
 }
 
+#[derive(Clone, Copy)]
 enum RollbackPolicy {
     Comb(Option<(AbsoluteAddr, usize)>),
     NoStableBeforeDeopt,
     NoGuardsAllowed,
 }
 
-/// Prepare, specialize, verify rollback safety, optimize, and emit one pure
-/// RTL unit group. Returns `Ok(None)` if the unit is not eligible or cannot
-/// satisfy its rollback safety invariant.
+fn remap_deopt_sites(unit: &mut ExecutionUnit<RegionedAbsoluteAddr>, base: u32) {
+    if base == 0 {
+        return;
+    }
+    for block in unit.blocks.values_mut() {
+        if let SIRTerminator::Error(code) = &mut block.terminator
+            && let Some(local_id) = decode_deopt_site(*code)
+        {
+            *code = encode_deopt_status(base + local_id);
+        }
+    }
+}
+
+fn unit_weight(unit: &ExecutionUnit<RegionedAbsoluteAddr>) -> usize {
+    unit.blocks.len()
+        + unit
+            .blocks
+            .values()
+            .map(|b| b.instructions.len())
+            .sum::<usize>()
+}
+
+fn resolve_tier2_workers(compile_threads: Option<usize>, task_count: usize) -> usize {
+    if cfg!(target_arch = "wasm32") || task_count <= 1 {
+        return 1;
+    }
+    let avail = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1);
+    let budget = match compile_threads {
+        Some(n) => n.max(1),
+        // Leave at least one core free for the active simulation thread and
+        // cap helper workers at 4 so background compiles stay unobtrusive.
+        None => avail.saturating_sub(1).clamp(1, 4),
+    };
+    budget.min(task_count).max(1)
+}
+
+/// Execute independent weighted Tier 2 compilation tasks largest-first across
+/// up to `workers` nice+10 scoped threads, preserving original result order.
+fn run_parallel_tasks<T: Send, R: Send>(
+    tasks: Vec<(usize, T)>,
+    workers: usize,
+    cancel: &CompileCancel,
+    f: impl Fn(T) -> Result<R, SimulatorError> + Sync,
+) -> Result<Vec<R>, SimulatorError> {
+    let n = tasks.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let effective_workers = workers.min(n).max(1);
+    if effective_workers <= 1 {
+        let mut out = Vec::with_capacity(n);
+        for (_, task) in tasks {
+            if cancelled(Some(cancel)) {
+                return Err(cancelled_error());
+            }
+            out.push(f(task)?);
+        }
+        return Ok(out);
+    }
+
+    let mut indexed: Vec<(usize, usize, Option<T>)> = tasks
+        .into_iter()
+        .enumerate()
+        .map(|(orig_idx, (weight, task))| (orig_idx, weight, Some(task)))
+        .collect();
+    // Schedule heaviest units first (`eval_comb` + big FF domains) so tail
+    // latency equals max(unit) rather than finishing a big unit last.
+    indexed.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "cross-thread: scoped Tier 2 workers take tasks and store indexed results"
+    )]
+    let slots: Vec<std::sync::Mutex<Option<T>>> = indexed
+        .iter_mut()
+        .map(|(_, _, t)| std::sync::Mutex::new(t.take()))
+        .collect();
+    let order_to_orig: Vec<usize> = indexed.iter().map(|(orig_idx, _, _)| *orig_idx).collect();
+    #[expect(
+        clippy::disallowed_types,
+        reason = "cross-thread: scoped Tier 2 workers store indexed compilation results"
+    )]
+    let results: Vec<std::sync::Mutex<Option<Result<R, SimulatorError>>>> =
+        (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+    #[expect(
+        clippy::disallowed_types,
+        reason = "cross-thread: scoped Tier 2 background workers claim independent units from a shared counter"
+    )]
+    let next_idx = AtomicUsize::new(0);
+
+    let worker_loop = || {
+        #[cfg(target_os = "linux")]
+        unsafe {
+            let thread = libc::syscall(libc::SYS_gettid) as libc::id_t;
+            libc::setpriority(libc::PRIO_PROCESS, thread, 10);
+        }
+        loop {
+            if cancelled(Some(cancel)) {
+                break;
+            }
+            let pos = next_idx.fetch_add(1, Ordering::Relaxed);
+            if pos >= n {
+                break;
+            }
+            let task = slots[pos]
+                .lock()
+                .expect("tier2 task slot poisoned")
+                .take()
+                .expect("each task claimed once");
+            let res = f(task);
+            let orig_idx = order_to_orig[pos];
+            *results[orig_idx]
+                .lock()
+                .expect("tier2 result slot poisoned") = Some(res);
+        }
+    };
+
+    std::thread::scope(|scope| {
+        for _ in 1..effective_workers {
+            let _ = celox_frontend_core::tasks::compiler_thread()
+                .name("celox-jit-spec2s-w".to_string())
+                .spawn_scoped(scope, worker_loop);
+        }
+        worker_loop();
+    });
+
+    if cancelled(Some(cancel)) {
+        return Err(cancelled_error());
+    }
+    let mut out = Vec::with_capacity(n);
+    for slot in results {
+        let res = slot
+            .into_inner()
+            .expect("tier2 result slot poisoned")
+            .ok_or_else(cancelled_error)??;
+        out.push(res);
+    }
+    Ok(out)
+}
+
+/// Sorted, disjoint byte intervals in `STABLE`, `WORKING`, and `SPARSE_WORKING`
+/// that belong exclusively to mask planes of `K` objects (guaranteed all-zero
+/// throughout Tier 2 execution).
+struct DeadKMaskRanges {
+    dead_ranges: Vec<(usize, usize)>,
+}
+
+impl DeadKMaskRanges {
+    fn new(base_layout: &MemoryLayout, known_2s: &HashSet<AbsoluteAddr>) -> Self {
+        let mut live: Vec<(usize, usize)> = Vec::new();
+        let mut cand_dead: Vec<(usize, usize)> = Vec::new();
+
+        for (&addr, &off) in &base_layout.offsets {
+            let plane = base_layout.plane_size(&addr);
+            if plane == 0 {
+                continue;
+            }
+            let is_4s = base_layout.is_4states.get(&addr).copied().unwrap_or(false);
+            let is_k = is_4s && known_2s.contains(&addr);
+            let mut record = |base: usize| {
+                if is_k {
+                    live.push((base, base.saturating_add(plane)));
+                    cand_dead.push((
+                        base.saturating_add(plane),
+                        base.saturating_add(plane.saturating_mul(2)),
+                    ));
+                } else {
+                    let bytes = plane.saturating_mul(if is_4s { 2 } else { 1 });
+                    live.push((base, base.saturating_add(bytes)));
+                }
+            };
+            record(off);
+            if let Some(&rel) = base_layout.working_offsets.get(&addr) {
+                record(base_layout.working_base_offset.saturating_add(rel));
+            }
+            if let Some(&rel) = base_layout.sparse_offsets.get(&addr) {
+                record(base_layout.sparse_base_offset.saturating_add(rel));
+            }
+        }
+
+        let merge = |mut ranges: Vec<(usize, usize)>| -> Vec<(usize, usize)> {
+            ranges.sort_unstable();
+            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+            for (s, e) in ranges {
+                if s >= e {
+                    continue;
+                }
+                if let Some(last) = merged.last_mut()
+                    && s <= last.1
+                {
+                    last.1 = last.1.max(e);
+                } else {
+                    merged.push((s, e));
+                }
+            }
+            merged
+        };
+
+        let live = merge(live);
+        let cand_dead = merge(cand_dead);
+        let mut dead_ranges = Vec::with_capacity(cand_dead.len());
+        let mut li = 0usize;
+        for (mut ds, de) in cand_dead {
+            while li < live.len() && live[li].1 <= ds {
+                li += 1;
+            }
+            let mut j = li;
+            while j < live.len() && live[j].0 < de && ds < de {
+                let (ls, le) = live[j];
+                if ls > ds {
+                    dead_ranges.push((ds, ls.min(de)));
+                }
+                ds = ds.max(le);
+                j += 1;
+            }
+            if ds < de {
+                dead_ranges.push((ds, de));
+            }
+        }
+        Self { dead_ranges }
+    }
+
+    #[inline]
+    fn is_dead_byte(&self, byte_off: usize) -> bool {
+        let idx = self
+            .dead_ranges
+            .partition_point(|&(_, end)| end <= byte_off);
+        self.dead_ranges
+            .get(idx)
+            .is_some_and(|&(start, _)| start <= byte_off)
+    }
+
+    /// Byte-lane mask (0xFF per live byte, 0x00 per dead `K` mask byte) for
+    /// `[base_off .. base_off + len]` (`len <= 8`).
+    fn live_byte_mask(&self, base_off: usize, len: usize) -> u64 {
+        let mut mask = 0u64;
+        for b in 0..len.min(8) {
+            if !self.is_dead_byte(base_off.saturating_add(b)) {
+                mask |= 0xFFu64 << (b * 8);
+            }
+        }
+        mask
+    }
+
+    /// Bitmask over `0..len` where bit `b` is 1 iff `base_off + b` is live.
+    fn live_byte_bits(&self, base_off: usize, len: usize) -> u8 {
+        let mut bits = 0u8;
+        for b in 0..len.min(8) {
+            if !self.is_dead_byte(base_off.saturating_add(b)) {
+                bits |= 1u8 << b;
+            }
+        }
+        bits
+    }
+}
+
+/// Eliminate or narrow raw `ReadState` / `WriteState` / change-mask tests from
+/// `settle::emit_wide_run` that touch only known-zero mask planes of `K`
+/// objects in Tier 2.
+fn prune_dead_k_mask_wide_runs(
+    unit: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    dead_masks: &DeadKMaskRanges,
+) {
+    if dead_masks.dead_ranges.is_empty() || unit.blocks.is_empty() {
+        return;
+    }
+    let has_raw_state = unit.blocks.values().any(|b| {
+        b.instructions.iter().any(|inst| {
+            matches!(
+                inst,
+                SIRInstruction::ExternCall { func, .. }
+                    if NativeMemoryOp::decode(*func).is_some()
+            )
+        })
+    });
+    if !has_raw_state {
+        return;
+    }
+
+    let mut imm_u64: HashMap<RegisterId, u64> = HashMap::default();
+    for block in unit.blocks.values() {
+        for inst in &block.instructions {
+            if let SIRInstruction::Imm(dst, val) = inst
+                && let Some(v) = imm_u64_known(val)
+            {
+                imm_u64.insert(*dst, v);
+            }
+        }
+    }
+
+    let rpo = celox_sir::analysis::reverse_postorder(unit);
+    let mut next_reg = unit.register_map.keys().map(|r| r.0 + 1).max().unwrap_or(0);
+    let mut reg_live_mask: HashMap<RegisterId, u64> = HashMap::default();
+
+    for bid in rpo {
+        let Some(block) = unit.blocks.get_mut(&bid) else {
+            continue;
+        };
+        let old_insts = std::mem::take(&mut block.instructions);
+        let mut new_insts = Vec::with_capacity(old_insts.len());
+
+        for inst in old_insts {
+            match inst {
+                SIRInstruction::ExternCall {
+                    dst: Some(dst),
+                    func,
+                    args,
+                } if NativeMemoryOp::decode(func) == Some(NativeMemoryOp::ReadState)
+                    && args.len() == 1 =>
+                {
+                    if let Some(&off) = imm_u64.get(&args[0])
+                        && let Ok(off_usize) = usize::try_from(off)
+                    {
+                        let live = dead_masks.live_byte_mask(off_usize, 8);
+                        reg_live_mask.insert(dst, live);
+                        if live == 0 {
+                            new_insts.push(SIRInstruction::Imm(dst, SIRValue::new(0u64)));
+                            imm_u64.insert(dst, 0);
+                            continue;
+                        }
+                    }
+                    new_insts.push(SIRInstruction::ExternCall {
+                        dst: Some(dst),
+                        func,
+                        args,
+                    });
+                }
+                SIRInstruction::ExternCall {
+                    dst: None,
+                    func,
+                    args,
+                } if args.len() == 2 => {
+                    if let Some(len) =
+                        NativeMemoryOp::decode(func).and_then(|op| op.state_store_bytes())
+                        && let Some(&off) = imm_u64.get(&args[0])
+                        && let Ok(off_usize) = usize::try_from(off)
+                    {
+                        let live_bits = dead_masks.live_byte_bits(off_usize, len);
+                        if live_bits == 0 {
+                            // All written bytes belong strictly to known-zero K mask planes.
+                            continue;
+                        }
+                        let lo = live_bits.trailing_zeros() as usize;
+                        let hi = 7usize.saturating_sub(live_bits.leading_zeros() as usize);
+                        let span = hi - lo + 1;
+                        let exact_sub = matches!(span, 1 | 2 | 4)
+                            && span < len
+                            && live_bits == (((1u16 << span) - 1) as u8) << lo;
+                        if exact_sub && let Some(sub_op) = NativeMemoryOp::state_store(span) {
+                            if lo == 0 {
+                                new_insts.push(SIRInstruction::ExternCall {
+                                    dst: None,
+                                    func: sub_op.function(),
+                                    args,
+                                });
+                                continue;
+                            } else if unit
+                                .register_map
+                                .get(&args[1])
+                                .is_some_and(|ty| ty.width() == 64)
+                            {
+                                let addr2 = RegisterId(next_reg);
+                                next_reg += 1;
+                                unit.register_map.insert(
+                                    addr2,
+                                    RegisterType::Bit {
+                                        width: 64,
+                                        signed: false,
+                                    },
+                                );
+                                let sh_reg = RegisterId(next_reg);
+                                next_reg += 1;
+                                unit.register_map.insert(
+                                    sh_reg,
+                                    RegisterType::Bit {
+                                        width: 64,
+                                        signed: false,
+                                    },
+                                );
+                                let val2 = RegisterId(next_reg);
+                                next_reg += 1;
+                                unit.register_map.insert(
+                                    val2,
+                                    RegisterType::Bit {
+                                        width: 64,
+                                        signed: false,
+                                    },
+                                );
+                                new_insts.push(SIRInstruction::Imm(
+                                    addr2,
+                                    SIRValue::new(off.saturating_add(lo as u64)),
+                                ));
+                                new_insts.push(SIRInstruction::Imm(
+                                    sh_reg,
+                                    SIRValue::new((lo * 8) as u64),
+                                ));
+                                new_insts.push(SIRInstruction::Binary(
+                                    val2,
+                                    args[1],
+                                    BinaryOp::Shr,
+                                    sh_reg,
+                                ));
+                                new_insts.push(SIRInstruction::ExternCall {
+                                    dst: None,
+                                    func: sub_op.function(),
+                                    args: vec![addr2, val2],
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                    new_insts.push(SIRInstruction::ExternCall {
+                        dst: None,
+                        func,
+                        args,
+                    });
+                }
+                SIRInstruction::Binary(dst, lhs, BinaryOp::Xor, rhs) => {
+                    if let (Some(&lm), Some(&rm)) =
+                        (reg_live_mask.get(&lhs), reg_live_mask.get(&rhs))
+                    {
+                        reg_live_mask.insert(dst, lm | rm);
+                    }
+                    new_insts.push(SIRInstruction::Binary(dst, lhs, BinaryOp::Xor, rhs));
+                }
+                SIRInstruction::Binary(dst, lhs, BinaryOp::And, rhs) => {
+                    let pair = if let (Some(&live), Some(&m)) =
+                        (reg_live_mask.get(&lhs), imm_u64.get(&rhs))
+                    {
+                        Some((lhs, live, m, false))
+                    } else if let (Some(&live), Some(&m)) =
+                        (reg_live_mask.get(&rhs), imm_u64.get(&lhs))
+                    {
+                        Some((rhs, live, m, true))
+                    } else {
+                        None
+                    };
+                    if let Some((diff, live, m, mask_on_left)) = pair {
+                        let trimmed = m & live;
+                        if trimmed == 0 {
+                            new_insts.push(SIRInstruction::Imm(dst, SIRValue::new(0u64)));
+                            imm_u64.insert(dst, 0);
+                            reg_live_mask.insert(dst, 0);
+                            continue;
+                        }
+                        reg_live_mask.insert(dst, trimmed);
+                        if trimmed != m {
+                            let mask_ty = unit
+                                .register_map
+                                .get(if mask_on_left { &lhs } else { &rhs })
+                                .cloned()
+                                .unwrap_or(RegisterType::Bit {
+                                    width: 64,
+                                    signed: false,
+                                });
+                            let new_mask = RegisterId(next_reg);
+                            next_reg += 1;
+                            unit.register_map.insert(new_mask, mask_ty);
+                            imm_u64.insert(new_mask, trimmed);
+                            new_insts.push(SIRInstruction::Imm(new_mask, SIRValue::new(trimmed)));
+                            let (nl, nr) = if mask_on_left {
+                                (new_mask, diff)
+                            } else {
+                                (diff, new_mask)
+                            };
+                            new_insts.push(SIRInstruction::Binary(dst, nl, BinaryOp::And, nr));
+                            continue;
+                        }
+                    }
+                    new_insts.push(SIRInstruction::Binary(dst, lhs, BinaryOp::And, rhs));
+                }
+                other => new_insts.push(other),
+            }
+        }
+        block.instructions = new_insts;
+    }
+}
+
+/// Prepare, specialize, verify rollback safety, and optimize one pure RTL unit
+/// group into a standalone SIR unit plus its local [`DeoptTable`]. Returns
+/// `Ok(None)` if the unit is not eligible or cannot satisfy its rollback
+/// safety invariant.
 #[allow(clippy::too_many_arguments)]
-fn compile_speculative_group(
+fn prepare_speculative_group(
     units: &[&ExecutionUnit<RegionedAbsoluteAddr>],
     fallback_units: Option<&[&ExecutionUnit<RegionedAbsoluteAddr>]>,
     layout_t2: &MemoryLayout,
+    dead_masks: &DeadKMaskRanges,
     profile: &SpeculativeProfile,
     allow_speculative_div: bool,
     label: &str,
     merge_kind: NativeMergeKind,
     options: &SimulatorOptions,
-    arena_ceiling: usize,
-    arena_fallback_base: usize,
     policy: RollbackPolicy,
-    deopt_table: &mut DeoptTable,
-    stats: &mut Tier2CompileStats,
     cancel: &CompileCancel,
-) -> Result<Option<(CompiledNativeFunction, bool /* has_guards */)>, SimulatorError> {
+) -> Result<
+    Option<(
+        ExecutionUnit<RegionedAbsoluteAddr>,
+        SpecializeResult,
+        DeoptTable,
+    )>,
+    SimulatorError,
+> {
     if units.is_empty() || !units.iter().all(|u| is_pure_rtl_unit(u)) {
         return Ok(None);
     }
     if cancelled(Some(cancel)) {
         return Err(cancelled_error());
     }
+    let is_comb = matches!(policy, RollbackPolicy::Comb(_));
 
     let attempt = |src_units: &[&ExecutionUnit<RegionedAbsoluteAddr>],
-                   skip_working_elim: bool,
-                   table: &mut DeoptTable|
+                   skip_working_elim: bool|
      -> Result<
-        Option<(ExecutionUnit<RegionedAbsoluteAddr>, SpecializeResult)>,
+        Option<(
+            ExecutionUnit<RegionedAbsoluteAddr>,
+            SpecializeResult,
+            DeoptTable,
+        )>,
         SimulatorError,
     > {
-        let saved_deopt_len = table.sites.len();
+        let mut table = DeoptTable::default();
         let mut sir_eu = if skip_working_elim {
             celox_sir::merge_sir_eu_refs(src_units).0
         } else {
@@ -2070,8 +2624,9 @@ fn compile_speculative_group(
             layout_t2,
             profile,
             allow_speculative_div,
-            table,
+            &mut table,
         );
+        prune_dead_k_mask_wide_runs(&mut sir_eu, dead_masks);
         if cfg!(debug_assertions) {
             sir_eu.verify_result().map_err(|source| {
                 SimulatorError::from(CodegenError::SirVerification {
@@ -2080,6 +2635,24 @@ fn compile_speculative_group(
                 })
             })?;
         }
+        crate::optimizer::sir::optimize_speculative_two_state_sir(
+            &mut sir_eu,
+            layout_t2,
+            spec.unit_four_state,
+            is_comb,
+            &options.optimize_options.diagnostics,
+            || cancelled(Some(cancel)),
+        )
+        .map_err(|source| {
+            if source.kind() == celox_sir_opt::OptimizationErrorKind::Cancelled {
+                cancelled_error()
+            } else {
+                SimulatorError::from(CodegenError::Optimization {
+                    context: "speculative 2-state SIR optimization",
+                    source,
+                })
+            }
+        })?;
         finalize_merged_sir_chain(
             &mut sir_eu,
             layout_t2,
@@ -2093,7 +2666,7 @@ fn compile_speculative_group(
         let safe = match policy {
             RollbackPolicy::Comb(settle_info) => {
                 !spec.has_guards
-                    || comb_verify_and_annotate(&sir_eu, layout_t2, settle_info, table, None)
+                    || comb_verify_and_annotate(&sir_eu, layout_t2, settle_info, &mut table, None)
             }
             RollbackPolicy::NoStableBeforeDeopt => {
                 !spec.has_guards || !has_forbidden_write_before_deopt(&sir_eu, writes_any_stable)
@@ -2101,25 +2674,33 @@ fn compile_speculative_group(
             RollbackPolicy::NoGuardsAllowed => !spec.has_guards,
         };
         if !safe {
-            table.sites.truncate(saved_deopt_len);
             return Ok(None);
         }
-        Ok(Some((sir_eu, spec)))
+        Ok(Some((sir_eu, spec, table)))
     };
 
-    let compiled_sir = match attempt(units, false, deopt_table)? {
-        Some(res) => Some(res),
+    match attempt(units, false)? {
+        Some(res) => Ok(Some(res)),
         None => match fallback_units {
             Some(fb) if !fb.is_empty() && fb.iter().all(|u| is_pure_rtl_unit(u)) => {
-                attempt(fb, true, deopt_table)?
+                attempt(fb, true)
             }
-            _ => None,
+            _ => Ok(None),
         },
-    };
-    let Some((sir_eu, spec)) = compiled_sir else {
-        return Ok(None);
-    };
+    }
+}
 
+#[allow(clippy::too_many_arguments)]
+fn emit_prepared_speculative_unit(
+    sir_eu: ExecutionUnit<RegionedAbsoluteAddr>,
+    spec: SpecializeResult,
+    layout_t2: &MemoryLayout,
+    label: &str,
+    options: &SimulatorOptions,
+    arena_ceiling: usize,
+    arena_fallback_base: usize,
+    cancel: &CompileCancel,
+) -> Result<CompiledNativeFunction, SimulatorError> {
     let mut x86_options = options.x86_options.clone();
     x86_options.baseline = false;
     x86_options.functions = None;
@@ -2151,12 +2732,7 @@ fn compile_speculative_group(
             cancel,
         )?;
     }
-    if spec.unit_four_state {
-        stats.mixed_units += 1;
-    } else {
-        stats.pure_2s_units += 1;
-    }
-    Ok(Some((func, spec.has_guards)))
+    Ok(func)
 }
 
 /// Build a complete Tier 2 [`CompiledTier2Bundle`] on the background compiler
@@ -2167,6 +2743,7 @@ pub(crate) fn build_tier2_bundle(
     tier1: &SharedNativeCode,
     profile: &SpeculativeProfile,
     allow_speculative_div: bool,
+    compile_threads: Option<usize>,
     cancel: &CompileCancel,
 ) -> Result<Option<CompiledTier2Bundle>, SimulatorError> {
     let started = Instant::now();
@@ -2282,37 +2859,52 @@ pub(crate) fn build_tier2_bundle(
                     NativeMergeKind::Complete,
                 )]
             };
-        let mut base_observe_sirs = Vec::with_capacity(observe_groups.len());
-        for (refs, merge_kind) in &observe_groups {
-            let (sir_eu, _) = prepare_merged_sir_pre_chain(
-                crate::backend::native::backend::SirSources::Group(refs),
-                "spec2s_comb_precheck",
-                *merge_kind,
-                &options.optimize_options.diagnostics,
-                Some(cancel),
-                false,
-                false,
-                None,
-            )?;
-            base_observe_sirs.push((sir_eu, *merge_kind));
-        }
+        let obs_workers = resolve_tier2_workers(compile_threads, observe_groups.len());
+        let prep_obs_tasks: Vec<_> = observe_groups
+            .iter()
+            .map(|(refs, merge_kind)| {
+                let w: usize = refs.iter().map(|u| unit_weight(u)).sum();
+                (w, (refs.as_slice(), *merge_kind))
+            })
+            .collect();
+        let base_observe_sirs =
+            run_parallel_tasks(prep_obs_tasks, obs_workers, cancel, |(refs, merge_kind)| {
+                let (sir_eu, _) = prepare_merged_sir_pre_chain(
+                    crate::backend::native::backend::SirSources::Group(refs),
+                    "spec2s_comb_precheck",
+                    merge_kind,
+                    &options.optimize_options.diagnostics,
+                    Some(cancel),
+                    false,
+                    false,
+                    None,
+                )?;
+                Ok((sir_eu, merge_kind))
+            })?;
         for _iter in 0..4 {
             if cancelled(Some(cancel)) {
                 return Err(cancelled_error());
             }
             let mut demote: HashSet<AbsoluteAddr> = HashSet::default();
             let mut disable_div = false;
-            let mut iter_table = DeoptTable::default();
-            let mut iter_sirs = Vec::with_capacity(base_observe_sirs.len());
-            let mut all_ok = true;
+            // Fast pre-check across all chunks before running heavy
+            // `finalize_merged_sir_chain` on any chunk.
+            let mut pre_checked: Vec<(
+                ExecutionUnit<RegionedAbsoluteAddr>,
+                SpecializeResult,
+                DeoptTable,
+                NativeMergeKind,
+            )> = Vec::with_capacity(base_observe_sirs.len());
+            let mut all_pre_ok = true;
             for (base_sir, merge_kind) in &base_observe_sirs {
                 let mut sir_eu = base_sir.clone();
+                let mut local_table = DeoptTable::default();
                 let spec = specialize_sir_unit(
                     &mut sir_eu,
                     &layout_t2,
                     &effective_profile,
                     effective_allow_div,
-                    &mut iter_table,
+                    &mut local_table,
                 );
                 prune_unreachable_blocks(&mut sir_eu);
                 let mut failed_sids = Vec::new();
@@ -2321,15 +2913,15 @@ pub(crate) fn build_tier2_bundle(
                         &sir_eu,
                         &layout_t2,
                         settle_flags,
-                        &mut iter_table,
+                        &mut local_table,
                         Some(&mut failed_sids),
                     );
                 if !pre_ok {
-                    all_ok = false;
+                    all_pre_ok = false;
                     failed_sids.sort_unstable();
                     failed_sids.dedup();
                     for sid in failed_sids {
-                        if let Some(site) = iter_table.sites.get(sid as usize) {
+                        if let Some(site) = local_table.sites.get(sid as usize) {
                             match site.kind {
                                 DeoptKind::DivZero => disable_div = true,
                                 DeoptKind::StoreX | DeoptKind::ColdUnknownImm => {
@@ -2340,46 +2932,91 @@ pub(crate) fn build_tier2_bundle(
                     }
                     continue;
                 }
-                finalize_merged_sir_chain(
-                    &mut sir_eu,
-                    &layout_t2,
-                    spec.unit_four_state,
-                    "spec2s_comb_precheck",
-                    *merge_kind,
-                    &options.optimize_options.diagnostics,
-                    Some(cancel),
+                pre_checked.push((sir_eu, spec, local_table, *merge_kind));
+            }
+            if all_pre_ok {
+                let fin_workers = resolve_tier2_workers(compile_threads, pre_checked.len());
+                let fin_tasks: Vec<_> = pre_checked
+                    .into_iter()
+                    .map(|item| (unit_weight(&item.0), item))
+                    .collect();
+                let finalized = run_parallel_tasks(
+                    fin_tasks,
+                    fin_workers,
+                    cancel,
+                    |(mut sir_eu, spec, mut local_table, merge_kind)| {
+                        crate::optimizer::sir::optimize_speculative_two_state_sir(
+                            &mut sir_eu,
+                            &layout_t2,
+                            spec.unit_four_state,
+                            true,
+                            &options.optimize_options.diagnostics,
+                            || cancelled(Some(cancel)),
+                        )
+                        .map_err(|source| {
+                            if source.kind() == celox_sir_opt::OptimizationErrorKind::Cancelled {
+                                cancelled_error()
+                            } else {
+                                SimulatorError::from(CodegenError::Optimization {
+                                    context: "speculative 2-state comb SIR optimization",
+                                    source,
+                                })
+                            }
+                        })?;
+                        finalize_merged_sir_chain(
+                            &mut sir_eu,
+                            &layout_t2,
+                            spec.unit_four_state,
+                            "spec2s_comb_precheck",
+                            merge_kind,
+                            &options.optimize_options.diagnostics,
+                            Some(cancel),
+                        )?;
+                        prune_unreachable_blocks(&mut sir_eu);
+                        let mut post_failed_sids = Vec::new();
+                        let ok = !spec.has_guards
+                            || comb_verify_and_annotate(
+                                &sir_eu,
+                                &layout_t2,
+                                settle_flags,
+                                &mut local_table,
+                                Some(&mut post_failed_sids),
+                            );
+                        Ok((sir_eu, spec, local_table, ok, post_failed_sids))
+                    },
                 )?;
-                prune_unreachable_blocks(&mut sir_eu);
-                let mut post_failed_sids = Vec::new();
-                let ok = !spec.has_guards
-                    || comb_verify_and_annotate(
-                        &sir_eu,
-                        &layout_t2,
-                        settle_flags,
-                        &mut iter_table,
-                        Some(&mut post_failed_sids),
-                    );
-                if ok {
-                    iter_sirs.push((sir_eu, spec));
-                } else {
-                    all_ok = false;
-                    post_failed_sids.sort_unstable();
-                    post_failed_sids.dedup();
-                    for sid in post_failed_sids {
-                        if let Some(site) = iter_table.sites.get(sid as usize) {
-                            match site.kind {
-                                DeoptKind::DivZero => disable_div = true,
-                                DeoptKind::StoreX | DeoptKind::ColdUnknownImm => {
-                                    demote.extend(site.objects.iter().copied());
+                let mut iter_table = DeoptTable::default();
+                let mut iter_sirs = Vec::with_capacity(finalized.len());
+                let mut all_ok = true;
+                for (mut sir_eu, spec, local_table, ok, mut post_failed_sids) in finalized {
+                    if ok {
+                        if !local_table.sites.is_empty() {
+                            let base = u32::try_from(iter_table.sites.len())
+                                .expect("deopt site count fits u32");
+                            remap_deopt_sites(&mut sir_eu, base);
+                            iter_table.sites.extend(local_table.sites);
+                        }
+                        iter_sirs.push((sir_eu, spec));
+                    } else {
+                        all_ok = false;
+                        post_failed_sids.sort_unstable();
+                        post_failed_sids.dedup();
+                        for sid in post_failed_sids {
+                            if let Some(site) = local_table.sites.get(sid as usize) {
+                                match site.kind {
+                                    DeoptKind::DivZero => disable_div = true,
+                                    DeoptKind::StoreX | DeoptKind::ColdUnknownImm => {
+                                        demote.extend(site.objects.iter().copied());
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            if all_ok {
-                cached_observe_sirs = Some((iter_sirs, iter_table));
-                break;
+                if all_ok {
+                    cached_observe_sirs = Some((iter_sirs, iter_table));
+                    break;
+                }
             }
             if demote.is_empty() && !disable_div {
                 break;
@@ -2406,6 +3043,7 @@ pub(crate) fn build_tier2_bundle(
     }
     let profile = &effective_profile;
     let allow_speculative_div = effective_allow_div;
+    let dead_masks = DeadKMaskRanges::new(base_layout, &profile.known_2s);
 
     // Collect `STABLE` mask planes of `K` for fast adoption-time re-check, and
     // `WORKING`/`SPARSE_WORKING` mask planes to zero once on promotion.
@@ -2471,109 +3109,113 @@ pub(crate) fn build_tier2_bundle(
             )
         };
 
+    // Collect all Tier 2 unit compilation tasks, run SIR preparation /
+    // specialization / optimization in parallel across bounded nice+10
+    // workers, deterministically merge and remap `DeoptSite` IDs, then run
+    // MIR + register allocation + machine-code emission in parallel across
+    // all units (including cached combinational settles).
+    enum Tier2UnitSlot {
+        Comb,
+        CombChunk(usize),
+        EventTransition(usize),
+        EventCombApply(usize),
+        EventEvalOnly(AbsoluteAddr),
+        EventApply(AbsoluteAddr),
+        SchedulerCallee(usize),
+    }
+
+    struct PrepTask<'a> {
+        slot: Tier2UnitSlot,
+        pack_name: String,
+        label: String,
+        units: Vec<&'a ExecutionUnit<RegionedAbsoluteAddr>>,
+        fallback_refs: Option<Vec<&'a ExecutionUnit<RegionedAbsoluteAddr>>>,
+        fallback_owned: Option<Vec<ExecutionUnit<RegionedAbsoluteAddr>>>,
+        merge_kind: NativeMergeKind,
+        policy: RollbackPolicy,
+    }
+
+    struct EmitTask {
+        slot: Tier2UnitSlot,
+        pack_name: String,
+        label: String,
+        sir_eu: ExecutionUnit<RegionedAbsoluteAddr>,
+        spec: SpecializeResult,
+    }
+
+    let mut prep_tasks: Vec<(usize, PrepTask<'_>)> = Vec::new();
+    let mut emit_tasks: Vec<(usize, EmitTask)> = Vec::new();
+
     // 1. Combinational settle (`eval_comb` or `eval_comb_chunk[i]`).
     let mut comb_offset: Option<(usize, bool)> = None;
-    let mut comb_chunk_offsets: Vec<Option<(usize, bool)>> = Vec::new();
+    let mut comb_chunk_offsets: Vec<Option<(usize, bool)>> = if split_comb {
+        vec![None; program.sir.updates.observe.len()]
+    } else {
+        Vec::new()
+    };
     if let Some((cached_sirs, cached_table)) = cached_observe_sirs {
         // `deopt_table` is empty here, so site IDs in `cached_table` align 1:1.
         debug_assert!(deopt_table.sites.is_empty());
         deopt_table = cached_table;
-        let emit_cached = |sir_eu: ExecutionUnit<RegionedAbsoluteAddr>,
-                           spec: SpecializeResult,
-                           label: &str,
-                           stats: &mut Tier2CompileStats|
-         -> Result<CompiledNativeFunction, SimulatorError> {
-            let mut x86_options = options.x86_options.clone();
-            x86_options.baseline = false;
-            x86_options.functions = None;
-            x86_options.function = None;
-            if spec.has_guards {
-                x86_options.native_tick_loop = false;
-            }
-            let mut func = emit_specialized_sir(
-                sir_eu.clone(),
-                &layout_t2,
-                spec.unit_four_state,
-                label,
-                &x86_options,
-                cancel,
-            )?;
-            if func.arena_end > arena_ceiling {
-                x86_options.arena_base = Some(arena_fallback_base);
-                func = emit_specialized_sir(
-                    sir_eu,
-                    &layout_t2,
-                    spec.unit_four_state,
-                    label,
-                    &x86_options,
-                    cancel,
-                )?;
-            }
-            if spec.unit_four_state {
-                stats.mixed_units += 1;
-            } else {
-                stats.pure_2s_units += 1;
-            }
-            Ok(func)
-        };
         if split_comb {
-            comb_chunk_offsets.reserve(cached_sirs.len());
             for (idx, (sir_eu, spec)) in cached_sirs.into_iter().enumerate() {
-                let compiled = emit_cached(sir_eu, spec, "spec2s_eval_comb_chunk", &mut stats)?;
-                let off = pack(format!("spec2s_eval_comb_chunk[{idx}]"), &compiled)?;
-                comb_chunk_offsets.push(Some((off, spec.has_guards)));
+                let w = unit_weight(&sir_eu);
+                emit_tasks.push((
+                    w,
+                    EmitTask {
+                        slot: Tier2UnitSlot::CombChunk(idx),
+                        pack_name: format!("spec2s_eval_comb_chunk[{idx}]"),
+                        label: "spec2s_eval_comb_chunk".into(),
+                        sir_eu,
+                        spec,
+                    },
+                ));
             }
         } else if let Some((sir_eu, spec)) = cached_sirs.into_iter().next() {
-            let compiled = emit_cached(sir_eu, spec, "spec2s_eval_comb", &mut stats)?;
-            let off = pack("spec2s_eval_comb".into(), &compiled)?;
-            comb_offset = Some((off, spec.has_guards));
+            let w = unit_weight(&sir_eu);
+            emit_tasks.push((
+                w,
+                EmitTask {
+                    slot: Tier2UnitSlot::Comb,
+                    pack_name: "spec2s_eval_comb".into(),
+                    label: "spec2s_eval_comb".into(),
+                    sir_eu,
+                    spec,
+                },
+            ));
         }
     } else if split_comb {
-        comb_chunk_offsets.reserve(program.sir.updates.observe.len());
         for (idx, unit) in program.sir.updates.observe.iter().enumerate() {
-            if let Some((compiled, has_guards)) = compile_speculative_group(
-                &[unit],
-                None,
-                &layout_t2,
-                profile,
-                allow_speculative_div,
-                "spec2s_eval_comb_chunk",
-                NativeMergeKind::Partial,
-                options,
-                arena_ceiling,
-                arena_fallback_base,
-                RollbackPolicy::Comb(settle_flags),
-                &mut deopt_table,
-                &mut stats,
-                cancel,
-            )? {
-                let off = pack(format!("spec2s_eval_comb_chunk[{idx}]"), &compiled)?;
-                comb_chunk_offsets.push(Some((off, has_guards)));
-            } else {
-                comb_chunk_offsets.push(None);
-            }
+            prep_tasks.push((
+                unit_weight(unit),
+                PrepTask {
+                    slot: Tier2UnitSlot::CombChunk(idx),
+                    pack_name: format!("spec2s_eval_comb_chunk[{idx}]"),
+                    label: "spec2s_eval_comb_chunk".into(),
+                    units: vec![unit],
+                    fallback_refs: None,
+                    fallback_owned: None,
+                    merge_kind: NativeMergeKind::Partial,
+                    policy: RollbackPolicy::Comb(settle_flags),
+                },
+            ));
         }
     } else if !program.sir.updates.observe.is_empty() {
         let refs: Vec<_> = program.sir.updates.observe.iter().collect();
-        if let Some((compiled, has_guards)) = compile_speculative_group(
-            &refs,
-            None,
-            &layout_t2,
-            profile,
-            allow_speculative_div,
-            "spec2s_eval_comb",
-            NativeMergeKind::Complete,
-            options,
-            arena_ceiling,
-            arena_fallback_base,
-            RollbackPolicy::Comb(settle_flags),
-            &mut deopt_table,
-            &mut stats,
-            cancel,
-        )? {
-            let off = pack("spec2s_eval_comb".into(), &compiled)?;
-            comb_offset = Some((off, has_guards));
-        }
+        let w: usize = refs.iter().map(|u| unit_weight(u)).sum();
+        prep_tasks.push((
+            w,
+            PrepTask {
+                slot: Tier2UnitSlot::Comb,
+                pack_name: "spec2s_eval_comb".into(),
+                label: "spec2s_eval_comb".into(),
+                units: refs,
+                fallback_refs: None,
+                fallback_owned: None,
+                merge_kind: NativeMergeKind::Complete,
+                policy: RollbackPolicy::Comb(settle_flags),
+            },
+        ));
     }
 
     // 2. Event FF kernels (`eval_apply_ff`, `eval_comb_apply_ff`, `eval_only_ff`, `apply_ff`).
@@ -2630,32 +3272,25 @@ pub(crate) fn build_tier2_bundle(
                         .flatten(),
                 )
                 .collect();
-            let fallback = if !sample_publish.is_empty() {
-                Some(sample_publish.as_slice())
+            let fallback_refs = if !sample_publish.is_empty() {
+                Some(sample_publish)
             } else {
-                Some(refs.as_slice())
+                Some(refs.clone())
             };
-            if let Some((compiled, has_guards)) = compile_speculative_group(
-                &refs,
-                fallback,
-                &layout_t2,
-                profile,
-                allow_speculative_div,
-                "spec2s_eval_apply_ff",
-                NativeMergeKind::Complete,
-                options,
-                arena_ceiling,
-                arena_fallback_base,
-                RollbackPolicy::NoStableBeforeDeopt,
-                &mut deopt_table,
-                &mut stats,
-                cancel,
-            )? {
-                let off = pack(format!("spec2s_eval_apply_ff[{}]", ev.id), &compiled)?;
-                if ev.id < event_offsets.len() {
-                    event_offsets[ev.id] = Some((off, has_guards));
-                }
-            }
+            let w: usize = refs.iter().map(|u| unit_weight(u)).sum();
+            prep_tasks.push((
+                w,
+                PrepTask {
+                    slot: Tier2UnitSlot::EventTransition(ev.id),
+                    pack_name: format!("spec2s_eval_apply_ff[{}]", ev.id),
+                    label: "spec2s_eval_apply_ff".into(),
+                    units: refs,
+                    fallback_refs,
+                    fallback_owned: None,
+                    merge_kind: NativeMergeKind::Complete,
+                    policy: RollbackPolicy::NoStableBeforeDeopt,
+                },
+            ));
         }
 
         // Fused (`eval_comb_apply_ff`) — only compile when guard-free so
@@ -2677,97 +3312,83 @@ pub(crate) fn build_tier2_bundle(
                 continue;
             }
             let refs: Vec<_> = units.iter().collect();
-            if let Some((compiled, has_guards)) = compile_speculative_group(
-                &refs,
-                None,
-                &layout_t2,
-                profile,
-                allow_speculative_div,
-                "spec2s_eval_comb_apply_ff",
-                NativeMergeKind::FromInputs,
-                options,
-                arena_ceiling,
-                arena_fallback_base,
-                RollbackPolicy::NoGuardsAllowed,
-                &mut deopt_table,
-                &mut stats,
-                cancel,
-            )? {
-                let off = pack(format!("spec2s_eval_comb_apply_ff[{}]", ev.id), &compiled)?;
-                if ev.id < comb_apply_offsets.len() {
-                    comb_apply_offsets[ev.id] = Some((off, has_guards));
-                }
-            }
+            let w: usize = refs.iter().map(|u| unit_weight(u)).sum();
+            prep_tasks.push((
+                w,
+                PrepTask {
+                    slot: Tier2UnitSlot::EventCombApply(ev.id),
+                    pack_name: format!("spec2s_eval_comb_apply_ff[{}]", ev.id),
+                    label: "spec2s_eval_comb_apply_ff".into(),
+                    units: refs,
+                    fallback_refs: None,
+                    fallback_owned: None,
+                    merge_kind: NativeMergeKind::FromInputs,
+                    policy: RollbackPolicy::NoGuardsAllowed,
+                },
+            ));
         }
 
         // Sample (`eval_only_ff`)
         let mut seen_sample = HashSet::default();
+        let mut eval_only_ordinal = 0usize;
         for (addr, units) in program.sir.updates.groups(celox_sir::UpdateEntry::Sample) {
             let canonical = program.design.events.canonical(*addr);
             if !seen_sample.insert(canonical) {
                 continue;
             }
             let refs: Vec<_> = units.iter().collect();
-            if let Some((compiled, has_guards)) = compile_speculative_group(
-                &refs,
-                None,
-                &layout_t2,
-                profile,
-                allow_speculative_div,
-                "spec2s_eval_only_ff",
-                NativeMergeKind::Complete,
-                options,
-                arena_ceiling,
-                arena_fallback_base,
-                RollbackPolicy::NoStableBeforeDeopt,
-                &mut deopt_table,
-                &mut stats,
-                cancel,
-            )? {
-                let off = pack(
-                    format!("spec2s_eval_only_ff[{}]", eval_only_offsets.len()),
-                    &compiled,
-                )?;
-                eval_only_offsets.insert(canonical, (off, has_guards));
-            }
+            let w: usize = refs.iter().map(|u| unit_weight(u)).sum();
+            let ord = eval_only_ordinal;
+            eval_only_ordinal += 1;
+            prep_tasks.push((
+                w,
+                PrepTask {
+                    slot: Tier2UnitSlot::EventEvalOnly(canonical),
+                    pack_name: format!("spec2s_eval_only_ff[{ord}]"),
+                    label: "spec2s_eval_only_ff".into(),
+                    units: refs,
+                    fallback_refs: None,
+                    fallback_owned: None,
+                    merge_kind: NativeMergeKind::Complete,
+                    policy: RollbackPolicy::NoStableBeforeDeopt,
+                },
+            ));
         }
 
         // Publish (`apply_ff`)
         let mut seen_publish = HashSet::default();
+        let mut apply_ordinal = 0usize;
         for (addr, units) in program.sir.updates.groups(celox_sir::UpdateEntry::Publish) {
             let canonical = program.design.events.canonical(*addr);
             if !seen_publish.insert(canonical) {
                 continue;
             }
             let refs: Vec<_> = units.iter().collect();
-            if let Some((compiled, has_guards)) = compile_speculative_group(
-                &refs,
-                None,
-                &layout_t2,
-                profile,
-                allow_speculative_div,
-                "spec2s_apply_ff",
-                NativeMergeKind::Complete,
-                options,
-                arena_ceiling,
-                arena_fallback_base,
-                RollbackPolicy::NoStableBeforeDeopt,
-                &mut deopt_table,
-                &mut stats,
-                cancel,
-            )? {
-                let off = pack(
-                    format!("spec2s_apply_ff[{}]", apply_offsets.len()),
-                    &compiled,
-                )?;
-                apply_offsets.insert(canonical, (off, has_guards));
-            }
+            let w: usize = refs.iter().map(|u| unit_weight(u)).sum();
+            let ord = apply_ordinal;
+            apply_ordinal += 1;
+            prep_tasks.push((
+                w,
+                PrepTask {
+                    slot: Tier2UnitSlot::EventApply(canonical),
+                    pack_name: format!("spec2s_apply_ff[{ord}]"),
+                    label: "spec2s_apply_ff".into(),
+                    units: refs,
+                    fallback_refs: None,
+                    fallback_owned: None,
+                    merge_kind: NativeMergeKind::Complete,
+                    policy: RollbackPolicy::NoStableBeforeDeopt,
+                },
+            ));
         }
     } // !has_compiled_scheduler
 
     // 3. Standalone pure-RTL `scheduler_callees` called by `CompiledScheduler`.
     let mut scheduler_callee_offsets: HashMap<usize, (usize, bool)> = HashMap::default();
     let mut seen_callee_indices: HashSet<usize> = HashSet::default();
+    let unit_shape = |u: &ExecutionUnit<RegionedAbsoluteAddr>| {
+        (u.entry_block_id, u.blocks.len(), u.register_map.len())
+    };
     for &(_, target, _) in tier1.rtl_dispatch_slots() {
         let RtlDispatchTarget::SchedulerCallee(callee_idx) = target else {
             continue;
@@ -2792,13 +3413,14 @@ pub(crate) fn build_tier2_bundle(
             // Find matching event's `Sample + Publish` so guarded FF domains
             // can fall back to `WORKING`-buffered writes before any `STABLE`
             // commit, passing `NoStableBeforeDeopt`.
+            let callee_shape = unit_shape(unit);
             let mut matched: Option<Vec<ExecutionUnit<RegionedAbsoluteAddr>>> = None;
             for (ev_addr, trans_units) in program
                 .sir
                 .updates
                 .groups(celox_sir::UpdateEntry::Transition)
             {
-                if trans_units.len() != 1 {
+                if trans_units.len() != 1 || unit_shape(&trans_units[0]) != callee_shape {
                     continue;
                 }
                 let exact = trans_units[0] == *unit;
@@ -2850,32 +3472,125 @@ pub(crate) fn build_tier2_bundle(
         } else {
             (RollbackPolicy::NoStableBeforeDeopt, None)
         };
-        let unit_slice = [unit];
-        let fallback_refs: Option<Vec<&ExecutionUnit<RegionedAbsoluteAddr>>> =
-            fallback_owned.as_ref().map(|v| v.iter().collect());
-        let fallback: Option<&[&ExecutionUnit<RegionedAbsoluteAddr>]> = match &fallback_refs {
-            Some(refs) => Some(refs.as_slice()),
-            None if !is_comb_callee_role(role) => Some(unit_slice.as_slice()),
-            None => None,
+        let fallback_refs = if fallback_owned.is_none() && !is_comb_callee_role(role) {
+            Some(vec![unit])
+        } else {
+            None
         };
-        if let Some((compiled, has_guards)) = compile_speculative_group(
-            &unit_slice,
+        prep_tasks.push((
+            unit_weight(unit),
+            PrepTask {
+                slot: Tier2UnitSlot::SchedulerCallee(callee_idx),
+                pack_name: format!("spec2s_scheduler_callee[{callee_idx}]"),
+                label: format!("spec2s_callee[{callee_idx}:{role}]"),
+                units: vec![unit],
+                fallback_refs,
+                fallback_owned,
+                merge_kind: NativeMergeKind::Complete,
+                policy,
+            },
+        ));
+    }
+
+    // Phase A (parallel): prepare, specialize, optimize, and verify all units.
+    let prep_workers = resolve_tier2_workers(compile_threads, prep_tasks.len());
+    let prepared = run_parallel_tasks(prep_tasks, prep_workers, cancel, |task| {
+        let fb_owned_refs: Option<Vec<&ExecutionUnit<RegionedAbsoluteAddr>>> =
+            task.fallback_owned.as_ref().map(|v| v.iter().collect());
+        let fallback: Option<&[&ExecutionUnit<RegionedAbsoluteAddr>]> = match &fb_owned_refs {
+            Some(refs) => Some(refs.as_slice()),
+            None => task.fallback_refs.as_deref(),
+        };
+        let out = prepare_speculative_group(
+            &task.units,
             fallback,
             &layout_t2,
+            &dead_masks,
             profile,
             allow_speculative_div,
-            &format!("spec2s_callee[{callee_idx}:{role}]"),
-            NativeMergeKind::Complete,
+            &task.label,
+            task.merge_kind,
+            options,
+            task.policy,
+            cancel,
+        )?;
+        Ok((task.slot, task.pack_name, task.label, out))
+    })?;
+
+    // Phase B (sequential, deterministic): merge local DeoptTables and remap
+    // `SIRTerminator::Error` site IDs before machine-code emission.
+    for (slot, pack_name, label, maybe_unit) in prepared {
+        let Some((mut sir_eu, spec, local_table)) = maybe_unit else {
+            continue;
+        };
+        if !local_table.sites.is_empty() {
+            let base = u32::try_from(deopt_table.sites.len()).expect("deopt site count fits u32");
+            remap_deopt_sites(&mut sir_eu, base);
+            deopt_table.sites.extend(local_table.sites);
+        }
+        let w = unit_weight(&sir_eu);
+        emit_tasks.push((
+            w,
+            EmitTask {
+                slot,
+                pack_name,
+                label,
+                sir_eu,
+                spec,
+            },
+        ));
+    }
+
+    // Phase C (parallel): emit MIR -> regalloc -> x86/arm64 code across all units.
+    let emit_workers = resolve_tier2_workers(compile_threads, emit_tasks.len());
+    let emitted = run_parallel_tasks(emit_tasks, emit_workers, cancel, |task| {
+        let compiled = emit_prepared_speculative_unit(
+            task.sir_eu,
+            task.spec,
+            &layout_t2,
+            &task.label,
             options,
             arena_ceiling,
             arena_fallback_base,
-            policy,
-            &mut deopt_table,
-            &mut stats,
             cancel,
-        )? {
-            let off = pack(format!("spec2s_scheduler_callee[{callee_idx}]"), &compiled)?;
-            scheduler_callee_offsets.insert(callee_idx, (off, has_guards));
+        )?;
+        Ok((task.slot, task.pack_name, task.spec, compiled))
+    })?;
+
+    // Phase D (sequential, deterministic): pack code image & record entry offsets.
+    for (slot, pack_name, spec, compiled) in emitted {
+        if spec.unit_four_state {
+            stats.mixed_units += 1;
+        } else {
+            stats.pure_2s_units += 1;
+        }
+        let off = pack(pack_name, &compiled)?;
+        match slot {
+            Tier2UnitSlot::Comb => comb_offset = Some((off, spec.has_guards)),
+            Tier2UnitSlot::CombChunk(idx) => {
+                if idx < comb_chunk_offsets.len() {
+                    comb_chunk_offsets[idx] = Some((off, spec.has_guards));
+                }
+            }
+            Tier2UnitSlot::EventTransition(ev_id) => {
+                if ev_id < event_offsets.len() {
+                    event_offsets[ev_id] = Some((off, spec.has_guards));
+                }
+            }
+            Tier2UnitSlot::EventCombApply(ev_id) => {
+                if ev_id < comb_apply_offsets.len() {
+                    comb_apply_offsets[ev_id] = Some((off, spec.has_guards));
+                }
+            }
+            Tier2UnitSlot::EventEvalOnly(canonical) => {
+                eval_only_offsets.insert(canonical, (off, spec.has_guards));
+            }
+            Tier2UnitSlot::EventApply(canonical) => {
+                apply_offsets.insert(canonical, (off, spec.has_guards));
+            }
+            Tier2UnitSlot::SchedulerCallee(callee_idx) => {
+                scheduler_callee_offsets.insert(callee_idx, (off, spec.has_guards));
+            }
         }
     }
 

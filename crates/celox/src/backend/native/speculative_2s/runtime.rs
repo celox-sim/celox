@@ -2,8 +2,8 @@
 //! warmup/cooldown accounting, asynchronous background Tier 2 compilation,
 //! zero-copy promotion, deoptimization trampolines, and quarantine tracking.
 
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use celox_design::StateAddr as AbsoluteAddr;
@@ -13,7 +13,7 @@ use crate::backend::memory_image::MemoryImage;
 #[cfg(not(all(target_arch = "x86_64", not(feature = "arm64-codegen"))))]
 use crate::backend::native::backend::NativeSimFunc;
 use crate::backend::native::backend::SharedNativeCode;
-use crate::{HashSet, SimulatorError};
+use crate::{HashMap, HashSet, SimulatorError};
 
 use super::profile::{
     ExclusionInfo, accumulate_dirty_masks_from_ranges, build_fast_mask_ranges,
@@ -43,6 +43,14 @@ struct BackgroundCompileResult {
 #[cfg(not(all(target_arch = "x86_64", not(feature = "arm64-codegen"))))]
 const MAX_SPECULATIVE_TRAMPOLINES: usize = 256;
 
+struct InFlightCompileMeta {
+    exclusion_info: Arc<ExclusionInfo>,
+    monotonic_candidates: Arc<Vec<AbsoluteAddr>>,
+    /// Map from `STABLE` mask-plane start byte offset to its object address
+    /// for every object placed in `K` by the in-flight background compile.
+    known_2s_masks: HashMap<usize, AbsoluteAddr>,
+}
+
 enum SpeculativePhase {
     Disabled,
     Warmup {
@@ -52,6 +60,13 @@ enum SpeculativePhase {
         receiver: mpsc::Receiver<BackgroundCompileResult>,
         cancel: CompileCancel,
         worker: Option<JoinHandle<()>>,
+        #[expect(
+            clippy::disallowed_types,
+            reason = "cross-thread: background Tier 2 worker publishes in-flight K mask set once for early stale detection"
+        )]
+        in_flight_meta: Arc<OnceLock<InFlightCompileMeta>>,
+        stale_polls: u8,
+        last_observed_dirty_len: usize,
     },
     Active(Box<CompiledTier2Bundle>),
     Cooldown {
@@ -62,8 +77,18 @@ enum SpeculativePhase {
 /// Number of trailing slots in warmup/cooldown over which large designs collect
 /// multi-sample mask snapshots to catch transiently-X signals before compiling.
 const LARGE_SAMPLE_WINDOW: u64 = 4_096;
-/// Slot stride between multi-sample mask snapshots on large designs (~16 samples).
+/// Slot stride between multi-sample mask snapshots on large designs.
 const LARGE_SAMPLE_STRIDE: u64 = 256;
+/// Final burst window at the end of warmup/cooldown on large designs where
+/// dense sampling catches rare 1-cycle combinational X pulses (such as
+/// uninitialized icache fetches or decoder default-X arms) before compiling.
+const LARGE_BURST_WINDOW: u64 = 512;
+/// Slot stride during the dense burst window (~128 samples, ~1-2 ms total).
+const LARGE_BURST_STRIDE: u64 = 4;
+/// Slot stride between background Tier 2 completion polls while compiling.
+/// Keeping this much coarser than `LARGE_SAMPLE_STRIDE` avoids bouncing out of
+/// `CompiledScheduler` every ~1ms during multi-second background compiles.
+const COMPILING_POLL_STRIDE: u64 = 4_096;
 
 /// Boxed per-[`crate::NativeBackend`] speculative two-state state machine.
 ///
@@ -73,6 +98,7 @@ pub(crate) struct Speculative2sState {
     config: SpeculativeConfig,
     tier1: Arc<SharedNativeCode>,
     large_design: bool,
+    scheduler_budget_offset: Option<usize>,
     exclusion_info: Option<Arc<ExclusionInfo>>,
     monotonic_candidates: Option<Arc<Vec<AbsoluteAddr>>>,
     fast_mask_ranges: Option<Vec<(usize, usize)>>,
@@ -95,6 +121,12 @@ pub(crate) struct Speculative2sState {
 impl Speculative2sState {
     fn is_large_design(tier1: &SharedNativeCode) -> bool {
         tier1.layout().is_4states.values().filter(|&&b| b).count() >= 1_000
+    }
+
+    fn resolve_scheduler_budget_offset(tier1: &SharedNativeCode) -> Option<usize> {
+        let source = tier1.speculative_source()?;
+        let sched = source.program.runtime.runtime_schema.scheduler.as_ref()?;
+        tier1.layout().offsets.get(&sched.slots.budget).copied()
     }
 
     fn effective_warmup_slots(config: &SpeculativeConfig, large_design: bool) -> u64 {
@@ -126,6 +158,7 @@ impl Speculative2sState {
     pub(crate) fn new(tier1: Arc<SharedNativeCode>) -> Self {
         let config = SpeculativeConfig::from_env();
         let large_design = Self::is_large_design(&tier1);
+        let scheduler_budget_offset = Self::resolve_scheduler_budget_offset(&tier1);
         let phase = if config.enabled && tier1.speculative_source().is_some() {
             SpeculativePhase::Warmup {
                 remaining: Self::effective_warmup_slots(&config, large_design),
@@ -137,6 +170,7 @@ impl Speculative2sState {
             config,
             tier1,
             large_design,
+            scheduler_budget_offset,
             exclusion_info: None,
             monotonic_candidates: None,
             fast_mask_ranges: None,
@@ -164,6 +198,7 @@ impl Speculative2sState {
         let was_active = matches!(self.phase, SpeculativePhase::Active(_));
         self.tier1 = tier1;
         self.large_design = Self::is_large_design(&self.tier1);
+        self.scheduler_budget_offset = Self::resolve_scheduler_budget_offset(&self.tier1);
         self.exclusion_info = None;
         self.monotonic_candidates = None;
         self.fast_mask_ranges = None;
@@ -284,13 +319,15 @@ impl Speculative2sState {
     pub(crate) fn scheduler_budget(&self) -> u64 {
         match &self.phase {
             SpeculativePhase::Warmup { remaining } | SpeculativePhase::Cooldown { remaining } => {
-                if self.large_design && *remaining <= LARGE_SAMPLE_WINDOW {
+                if self.large_design && *remaining <= LARGE_BURST_WINDOW {
+                    (*remaining).clamp(1, LARGE_BURST_STRIDE)
+                } else if self.large_design && *remaining <= LARGE_SAMPLE_WINDOW {
                     (*remaining).clamp(1, LARGE_SAMPLE_STRIDE)
                 } else {
                     (*remaining).clamp(1, 4096)
                 }
             }
-            SpeculativePhase::Compiling { .. } => LARGE_SAMPLE_STRIDE,
+            SpeculativePhase::Compiling { .. } => COMPILING_POLL_STRIDE,
             SpeculativePhase::Active(_) | SpeculativePhase::Disabled => u64::MAX,
         }
     }
@@ -307,9 +344,13 @@ impl Speculative2sState {
     }
 
     fn sample_dirty_masks(&mut self, memory: &[u8]) {
-        let ranges = self
-            .fast_mask_ranges
-            .get_or_insert_with(|| build_fast_mask_ranges(self.tier1.layout()));
+        let ranges = self.fast_mask_ranges.get_or_insert_with(|| {
+            let mut r = build_fast_mask_ranges(self.tier1.layout());
+            if !self.observed_dirty_masks.is_empty() {
+                r.retain(|(mask_start, _)| !self.observed_dirty_masks.contains(mask_start));
+            }
+            r
+        });
         accumulate_dirty_masks_from_ranges(memory, ranges, &mut self.observed_dirty_masks);
     }
 
@@ -333,7 +374,13 @@ impl Speculative2sState {
                 self.try_start_compile(bytes);
                 false
             }
-            SpeculativePhase::Compiling { receiver, .. } => match receiver.try_recv() {
+            SpeculativePhase::Compiling {
+                receiver,
+                in_flight_meta,
+                stale_polls,
+                last_observed_dirty_len,
+                ..
+            } => match receiver.try_recv() {
                 Ok(result) => {
                     self.join_compiling_worker();
                     self.exclusion_info = Some(result.exclusion_info);
@@ -376,8 +423,79 @@ impl Speculative2sState {
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     if self.large_design {
+                        let prev_len = *last_observed_dirty_len;
+                        let in_flight_meta = Arc::clone(in_flight_meta);
+                        let cur_stale_polls = *stale_polls;
                         let bytes = memory.as_mut_bytes();
                         self.sample_dirty_masks(bytes);
+                        let cur_len = self.observed_dirty_masks.len();
+                        let grew = cur_len > prev_len;
+                        let mut early_cancel: Option<(
+                            Arc<ExclusionInfo>,
+                            Arc<Vec<AbsoluteAddr>>,
+                            Vec<AbsoluteAddr>,
+                        )> = None;
+                        if self.stale_retries < 2
+                            && (grew || cur_stale_polls > 0)
+                            && let Some(meta) = in_flight_meta.get()
+                        {
+                            let stale_addrs: Vec<AbsoluteAddr> = self
+                                .observed_dirty_masks
+                                .iter()
+                                .filter_map(|ms| meta.known_2s_masks.get(ms).copied())
+                                .collect();
+                            if !stale_addrs.is_empty() {
+                                if grew && cur_stale_polls < 3 {
+                                    if let SpeculativePhase::Compiling {
+                                        stale_polls,
+                                        last_observed_dirty_len,
+                                        ..
+                                    } = &mut self.phase
+                                    {
+                                        *stale_polls = cur_stale_polls.saturating_add(1);
+                                        *last_observed_dirty_len = cur_len;
+                                    }
+                                } else {
+                                    early_cancel = Some((
+                                        Arc::clone(&meta.exclusion_info),
+                                        Arc::clone(&meta.monotonic_candidates),
+                                        stale_addrs,
+                                    ));
+                                }
+                            } else if let SpeculativePhase::Compiling {
+                                last_observed_dirty_len,
+                                ..
+                            } = &mut self.phase
+                            {
+                                *last_observed_dirty_len = cur_len;
+                            }
+                        } else if let SpeculativePhase::Compiling {
+                            last_observed_dirty_len,
+                            ..
+                        } = &mut self.phase
+                        {
+                            *last_observed_dirty_len = cur_len;
+                        }
+                        if let Some((excl, mono, stale_addrs)) = early_cancel {
+                            self.stop_worker();
+                            self.exclusion_info = Some(excl);
+                            self.monotonic_candidates = Some(mono);
+                            let stale_count = stale_addrs.len();
+                            for addr in stale_addrs {
+                                self.quarantined.insert(addr);
+                            }
+                            self.stats.quarantined_objects = self.quarantined.len();
+                            self.stale_retries += 1;
+                            self.generation = self.generation.saturating_sub(1);
+                            self.last_note = "stale_cancelled_early";
+                            tracing::info!(
+                                stale = stale_count,
+                                quarantined = self.quarantined.len(),
+                                "cancelling stale speculative two-state background compile early; batch-quarantining and recompiling"
+                            );
+                            let bytes = memory.as_mut_bytes();
+                            self.try_start_compile(bytes);
+                        }
                     }
                     false
                 }
@@ -438,12 +556,20 @@ impl Speculative2sState {
         let (tx, rx) = mpsc::channel();
         let cancel = CompileCancel::new();
         let worker_cancel = cancel.clone();
+        #[expect(
+            clippy::disallowed_types,
+            reason = "cross-thread: background Tier 2 worker publishes in-flight K mask set once for early stale detection"
+        )]
+        let in_flight_meta = Arc::new(OnceLock::new());
+        let worker_meta = Arc::clone(&in_flight_meta);
+        let initial_dirty_len = self.observed_dirty_masks.len();
         let tier1 = Arc::clone(&self.tier1);
         let allow_div = self.allow_speculative_div;
         let cached_exclusion = self.exclusion_info.clone();
         let cached_monotonic = self.monotonic_candidates.clone();
         let quarantined = self.quarantined.clone();
         let min_ratio_pct = self.config.min_ratio_pct;
+        let compile_threads = self.config.compile_threads;
 
         match celox_frontend_core::tasks::compiler_thread()
             .name("celox-jit-spec2s".to_string())
@@ -474,18 +600,37 @@ impl Speculative2sState {
                     min_ratio_pct,
                 ) {
                     None => Ok(CompileOutcome::BelowMinRatio),
-                    Some(profile) => build_tier2_bundle(
-                        &source.program,
-                        &source.options,
-                        &tier1,
-                        &profile,
-                        allow_div,
-                        &worker_cancel,
-                    )
-                    .map(|opt| match opt {
-                        Some(bundle) => CompileOutcome::Bundle(Box::new(bundle)),
-                        None => CompileOutcome::NoSpecializedUnits,
-                    }),
+                    Some(profile) => {
+                        let layout = tier1.layout();
+                        let mut known_2s_masks = HashMap::default();
+                        known_2s_masks.reserve(profile.known_2s.len());
+                        for &addr in &profile.known_2s {
+                            if let Some(&off) = layout.offsets.get(&addr) {
+                                let plane = layout.plane_size(&addr);
+                                if plane > 0 {
+                                    known_2s_masks.insert(off + plane, addr);
+                                }
+                            }
+                        }
+                        let _ = worker_meta.set(InFlightCompileMeta {
+                            exclusion_info: Arc::clone(&exclusion_info),
+                            monotonic_candidates: Arc::clone(&monotonic_candidates),
+                            known_2s_masks,
+                        });
+                        build_tier2_bundle(
+                            &source.program,
+                            &source.options,
+                            &tier1,
+                            &profile,
+                            allow_div,
+                            compile_threads,
+                            &worker_cancel,
+                        )
+                        .map(|opt| match opt {
+                            Some(bundle) => CompileOutcome::Bundle(Box::new(bundle)),
+                            None => CompileOutcome::NoSpecializedUnits,
+                        })
+                    }
                 };
                 let _ = tx.send(BackgroundCompileResult {
                     exclusion_info,
@@ -498,6 +643,9 @@ impl Speculative2sState {
                     receiver: rx,
                     cancel,
                     worker: Some(handle),
+                    in_flight_meta,
+                    stale_polls: 0,
+                    last_observed_dirty_len: initial_dirty_len,
                 };
             }
             Err(err) => {
@@ -545,6 +693,17 @@ impl Speculative2sState {
         }
         if !stale_addrs.is_empty() {
             let stale_count = stale_addrs.len();
+            if tracing::enabled!(tracing::Level::DEBUG)
+                && let Some(source) = self.tier1.speculative_source()
+            {
+                let layout = self.tier1.layout();
+                for addr in stale_addrs.iter().take(16) {
+                    let w = layout.widths.get(addr).copied().unwrap_or(0);
+                    let plane = layout.plane_size(addr);
+                    let name = source.program.design.get_path(addr);
+                    tracing::debug!(?addr, width = w, plane, ?name, "stale object at adopt");
+                }
+            }
             for addr in stale_addrs {
                 self.quarantined.insert(addr);
             }
@@ -620,6 +779,24 @@ impl Speculative2sState {
                     self.allow_speculative_div = false;
                 }
                 DeoptKind::StoreX | DeoptKind::ColdUnknownImm => {
+                    if tracing::enabled!(tracing::Level::DEBUG)
+                        && let Some(source) = self.tier1.speculative_source()
+                    {
+                        let layout = self.tier1.layout();
+                        for addr in site.objects.iter().take(16) {
+                            let w = layout.widths.get(addr).copied().unwrap_or(0);
+                            let plane = layout.plane_size(addr);
+                            let name = source.program.design.get_path(addr);
+                            tracing::debug!(
+                                site_id,
+                                ?addr,
+                                width = w,
+                                plane,
+                                ?name,
+                                "deopt target object"
+                            );
+                        }
+                    }
                     for &addr in &site.objects {
                         self.quarantined.insert(addr);
                     }
@@ -692,6 +869,7 @@ impl Speculative2sState {
     /// directly into the state image.
     pub(crate) fn deopt_on_raw_memory_write(&mut self) -> bool {
         self.observed_dirty_masks.clear();
+        self.fast_mask_ranges = None;
         let warmup = Self::effective_warmup_slots(&self.config, self.large_design);
         match &self.phase {
             SpeculativePhase::Active(_) => {
@@ -736,6 +914,16 @@ impl Speculative2sState {
         let resume_partition = self.record_deopt_site(site_id);
         self.restore_private_table_to_tier1();
         self.deopt_pending = true;
+        // Force `CompiledScheduler` to return at the end of this slot so the
+        // host calls `finalize_deopt()` and re-enters cooldown/recompilation
+        // promptly instead of remaining on Tier 1 until the next host exit.
+        if let Some(budget_off) = self.scheduler_budget_offset {
+            // SAFETY: `state` points to the live state image described by
+            // `tier1.layout()`, and `slots.budget` is an 8-byte `u64` slot.
+            unsafe {
+                std::ptr::write_unaligned(state.add(budget_off).cast::<u64>(), 0u64);
+            }
+        }
         if entry.is_comb
             && let Some(settle) = self.tier1.layout().settle.as_ref()
         {

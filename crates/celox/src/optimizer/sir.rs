@@ -128,14 +128,80 @@ pub(crate) fn optimize_native_merged_chain(
             })
             .collect(),
     );
-    celox_sir_opt::optimizer::optimize_merged_chain(
+    let known_two_state_objects = (four_state && layout.four_state).then(|| {
+        Arc::new(
+            layout
+                .offsets
+                .keys()
+                .copied()
+                .filter(|addr| !layout.is_4states.get(addr).copied().unwrap_or(false))
+                .collect::<crate::HashSet<_>>(),
+        )
+    });
+    celox_sir_opt::optimizer::optimize_merged_chain_with_known_two_state(
         eu,
         element_widths,
         |destination, start, width| {
+            if four_state
+                && layout.four_state
+                && layout
+                    .is_4states
+                    .get(&destination.absolute_addr())
+                    .copied()
+                    .unwrap_or(false)
+            {
+                return false;
+            }
             packed_range_is_physically_contiguous(layout, destination, start, width)
         },
         four_state,
+        known_two_state_objects,
         recover_merged_effect_regions,
+        diagnostics,
+        is_cancelled,
+    )
+}
+
+#[cfg(all(
+    feature = "host-runtime",
+    any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    )
+))]
+pub(crate) fn optimize_speculative_two_state_sir(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    layout: &crate::backend::MemoryLayout,
+    four_state: bool,
+    run_branchify: bool,
+    diagnostics: &crate::optimizer::SirDiagnostics,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<(), celox_sir_opt::OptimizationError> {
+    let unpacked_element_widths = Arc::new(
+        layout
+            .unpacked_arrays
+            .iter()
+            .filter(|(_, array)| array.element_width != 0)
+            .map(|(&address, array)| (address, array.element_width))
+            .collect(),
+    );
+    let known_two_state_objects = (four_state && layout.four_state).then(|| {
+        Arc::new(
+            layout
+                .offsets
+                .keys()
+                .copied()
+                .filter(|addr| !layout.is_4states.get(addr).copied().unwrap_or(false))
+                .collect::<crate::HashSet<_>>(),
+        )
+    });
+    celox_sir_opt::optimizer::optimize_speculative_two_state_unit(
+        eu,
+        unpacked_element_widths,
+        four_state,
+        known_two_state_objects,
+        run_branchify,
         diagnostics,
         is_cancelled,
     )
