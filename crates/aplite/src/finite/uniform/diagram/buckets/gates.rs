@@ -161,9 +161,11 @@ impl Buckets {
         Ok(Some(Self {
             replay: replay::Replay::new(formula, b)?,
             names: names.iter().map(|s| s.to_string()).collect(),
+            projected,
             diagram,
             nodes: builder.nodes,
             choices,
+            fallback_rows: Vec::new(),
         }))
     }
 }

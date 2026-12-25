@@ -8,9 +8,11 @@ use std::collections::BTreeSet;
 pub(in crate::finite::uniform) struct Buckets {
     pub(in crate::finite::uniform) replay: replay::Replay,
     names: Vec<String>,
+    projected: usize,
     diagram: Diagram,
     nodes: Vec<Branch>,
     choices: Vec<(usize, usize)>,
+    fallback_rows: Vec<dpll::Literals>,
 }
 
 struct Factor {
@@ -197,27 +199,39 @@ impl Buckets {
         if projected == 0 || projected == names.len() {
             return Ok(None);
         }
-        // Reserve half the work for clause search and the general diagram.
+        // Reserve work for clause search and the general diagram.
+        // Large projected circuits (`|P| >= 256`) rely heavily on forward
+        // propagation with dynamic sifting.
         let mut trial = Budget {
             limits: Limits {
-                max_work: (b.limits.max_work - b.work) / 2,
+                max_work: if projected >= 256 && names.len() >= 512 {
+                    ((b.limits.max_work - b.work) * 7) / 8
+                } else {
+                    (b.limits.max_work - b.work) / 2
+                },
                 ..b.limits.clone()
             },
             work: 0,
             time_check_in: 0,
             start: b.start,
         };
-        // Probe bucket elimination before committing a large node budget
-        // to it. Reserve the expanded space for forward propagation first.
+        // Probe bucket elimination before committing a large node or work
+        // budget to it. Reserve space for forward propagation first on large
+        // projected circuits.
         let full = trial.limits.max_terms;
+        let full_work = trial.limits.max_work;
         if projected >= 64 {
             trial.limits.max_terms = full.min(Limits::default().max_terms);
+            if names.len() >= 256 {
+                trial.limits.max_work = full_work.min(1_500_000);
+            }
         }
-        let capped = trial.limits.max_terms < full;
+        let capped = trial.limits.max_terms < full || trial.limits.max_work < full_work;
         let mut result = Self::compile(formula, &names, projected, &mut trial);
         trial.limits.max_terms = full;
+        trial.limits.max_work = full_work;
         // A large projection may drive a circuit of hidden gates. On a
-        // diagram limit try the opposite direction in the same budget.
+        // diagram or probe limit try the opposite direction in the same budget.
         if result.is_err() && projected >= 64 && trial.work < trial.limits.max_work {
             result = Self::propagate(formula, &names, projected, &mut trial);
             if capped && !matches!(result, Ok(Some(_))) && trial.work < trial.limits.max_work {
@@ -328,9 +342,11 @@ impl Buckets {
         let result = Self {
             replay: replay::Replay::new(formula, b)?,
             names: order.into_iter().map(|i| names[i].to_string()).collect(),
+            projected,
             diagram,
             nodes: builder.nodes,
             choices,
+            fallback_rows: Vec::new(),
         };
         if result.storage().0 > b.limits.max_terms {
             return Ok(None);
@@ -343,18 +359,28 @@ impl Buckets {
     }
     pub(in crate::finite::uniform) fn storage(&self) -> (usize, usize) {
         let (nodes, words) = self.diagram.storage();
-        (nodes + self.nodes.len() - 2, words)
+        let row_words: usize = self.fallback_rows.iter().map(|r| 1 + r.len()).sum();
+        (nodes + self.nodes.len() - 2, words + row_words)
     }
     pub(in crate::finite::uniform) fn unrank(&self, rank: &BigUint) -> BTreeMap<String, Scalar> {
         let mut bits = self.diagram.unrank(rank.clone());
-        // Later variables are known. Try false in the pre-elimination
-        // relation. If it fails, existential projection guarantees true.
-        for &(x, mut id) in self.choices.iter().rev() {
-            while id > YES {
-                let n = self.nodes[id];
-                id = if bits[n.level] { n.high } else { n.low };
+        if !self.fallback_rows.is_empty() {
+            propagate::complete_witness_rows(
+                self.names.len(),
+                self.projected,
+                &self.fallback_rows,
+                &mut bits,
+            );
+        } else {
+            // Later variables are known. Try false in the pre-elimination
+            // relation. If it fails, existential projection guarantees true.
+            for &(x, mut id) in self.choices.iter().rev() {
+                while id > YES {
+                    let n = self.nodes[id];
+                    id = if bits[n.level] { n.high } else { n.low };
+                }
+                bits[x] = id == NO;
             }
-            bits[x] = id == NO;
         }
         self.names
             .iter()
