@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use num_bigint::BigUint;
 
-use crate::{SignalRef, backend::SimBackend, timing::Value};
+use crate::{SignalSlot, backend::SimBackend, timing::Value};
 
 /// Where the planes of each private slot of a frame are, in state memory and
 /// in a [`FrameImage`].
@@ -26,7 +26,7 @@ pub struct ImageLayout {
 
 #[derive(Debug, PartialEq, Eq)]
 struct SlotImage {
-    signal: SignalRef,
+    signal: SignalSlot,
     /// The offset of its value plane in the image; its mask plane, if it
     /// has one, follows.
     at: usize,
@@ -49,7 +49,7 @@ pub(super) struct ImageRuns {
 }
 
 impl ImageRuns {
-    fn slot(&mut self, signal: SignalRef, four_state: bool) -> SlotImage {
+    fn slot(&mut self, signal: SignalSlot, four_state: bool) -> SlotImage {
         let mask = four_state && signal.is_4state;
         let (plane, mask_offset) = match signal.array_layout {
             None => {
@@ -71,7 +71,7 @@ impl ImageRuns {
         }
     }
 
-    pub(super) fn for_probe(mut slots: Vec<SignalRef>, four_state: bool) -> Self {
+    pub(super) fn for_probe(mut slots: Vec<SignalSlot>, four_state: bool) -> Self {
         // Backup order is private to the probe. Keep adjacent planes together
         // even if the compiler assigned them to different classes of slots.
         slots.sort_unstable_by_key(|s| s.offset);
@@ -127,7 +127,7 @@ impl ImageRuns {
 impl ImageLayout {
     /// The layout of the private slots `slots` of a frame, in a state layout
     /// that keeps mask planes if `four_state`.
-    pub fn new(slots: &[SignalRef], four_state: bool) -> Self {
+    pub fn new(slots: &[SignalSlot], four_state: bool) -> Self {
         let mut layout = Self {
             four_state,
             slots: Vec::with_capacity(slots.len()),
@@ -142,7 +142,7 @@ impl ImageLayout {
     }
 
     /// The position of private slot `signal` in the frame.
-    pub fn index_of(&self, signal: SignalRef) -> Option<usize> {
+    pub fn index_of(&self, signal: SignalSlot) -> Option<usize> {
         self.index
             .get(&signal.offset)
             .copied()
@@ -255,7 +255,7 @@ impl FrameImage {
     }
 
     /// The value of private slot `signal`.
-    pub fn value_of(&self, signal: SignalRef) -> Option<Value> {
+    pub fn value_of(&self, signal: SignalSlot) -> Option<Value> {
         self.get(self.layout.as_ref()?.index_of(signal)?)
     }
 
@@ -280,7 +280,7 @@ impl FrameImage {
     }
 
     /// Set private slot `signal` to `value`; whether the frame has it.
-    pub fn set_value_of(&mut self, signal: SignalRef, value: &Value) -> bool {
+    pub fn set_value_of(&mut self, signal: SignalSlot, value: &Value) -> bool {
         let Some(index) = self
             .layout
             .as_ref()
@@ -294,7 +294,7 @@ impl FrameImage {
 }
 
 /// The value of one plane of `signal`, whose bytes are `plane`.
-fn decode(signal: SignalRef, plane: &[u8]) -> BigUint {
+fn decode(signal: SignalSlot, plane: &[u8]) -> BigUint {
     match signal.array_layout {
         None => {
             let mut value = BigUint::from_bytes_le(plane);
@@ -308,7 +308,7 @@ fn decode(signal: SignalRef, plane: &[u8]) -> BigUint {
 }
 
 /// Write `value` into one plane of `signal`, whose bytes are `plane`.
-fn encode(signal: SignalRef, plane: &mut [u8], value: &BigUint) {
+fn encode(signal: SignalSlot, plane: &mut [u8], value: &BigUint) {
     plane.fill(0);
     match signal.array_layout {
         None => {
@@ -337,7 +337,7 @@ impl Eq for FrameImage {}
 /// How a checkpoint keeps an image: its slots and their bytes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct FrameImageRecord {
-    slots: Vec<SignalRef>,
+    slots: Vec<SignalSlot>,
     four_state: bool,
     bytes: Vec<u8>,
 }

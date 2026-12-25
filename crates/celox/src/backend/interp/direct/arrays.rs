@@ -83,7 +83,7 @@ fn merge_memory_runs(value: &mut SIRValue, runs: &[celox_design::InitialStateWri
 
 fn apply_memory_runs(
     image: &mut [u8],
-    signal: SignalRef,
+    signal: SignalSlot,
     four: bool,
     runs: &[celox_design::InitialStateWriteRun],
 ) {
@@ -598,7 +598,7 @@ impl Eval<'_> {
 fn loaded_runs_update_only_selected_bits_in_both_strided_planes() {
     use celox_design::InitialStateWriteRun;
     let test = |four| {
-        let signal = SignalRef {
+        let signal = SignalSlot {
             offset: 3,
             width: 39,
             is_4state: four,

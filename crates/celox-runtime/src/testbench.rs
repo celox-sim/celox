@@ -8,7 +8,7 @@ use celox_testbench::{
     TestbenchTarget,
 };
 
-use crate::{SignalRef, backend::SimBackend};
+use crate::{SignalSlot, backend::SimBackend};
 
 struct Binding<'a, B> {
     backend: &'a B,
@@ -41,7 +41,7 @@ fn bind_component<B: SimBackend>(
     backend: &Binding<'_, B>,
     component: SemanticComponentBinding<AbsoluteAddr>,
     rtl_writes: &fxhash::FxHashSet<VarAtomBase<AbsoluteAddr>>,
-) -> Option<celox_testbench::ExecutableComponentBinding<B::Event, SignalRef>> {
+) -> Option<celox_testbench::ExecutableComponentBinding<B::Event, SignalSlot>> {
     Some(celox_testbench::ComponentBinding {
         instance: component.instance,
         connections: component
@@ -168,7 +168,7 @@ fn bind_target<B: SimBackend>(
         celox_testbench::SemanticSignal<AbsoluteAddr>,
         ExprBytecode<StateLocation<AbsoluteAddr>>,
     >,
-) -> Option<TestbenchTarget<SignalRef, CompiledExpr>> {
+) -> Option<TestbenchTarget<SignalSlot, CompiledExpr>> {
     Some(TestbenchTarget {
         signal: backend.resolve_signal(&target.signal.address),
         selection: match target.selection {
@@ -190,7 +190,7 @@ fn bind_optional_target<B: SimBackend>(
             ExprBytecode<StateLocation<AbsoluteAddr>>,
         >,
     >,
-) -> Option<Option<TestbenchTarget<SignalRef, CompiledExpr>>> {
+) -> Option<Option<TestbenchTarget<SignalSlot, CompiledExpr>>> {
     match target {
         Some(target) => Some(Some(bind_target(backend, target)?)),
         None => Some(None),
@@ -200,7 +200,7 @@ fn bind_optional_target<B: SimBackend>(
 fn bind_statement<B: SimBackend>(
     backend: &Binding<'_, B>,
     statement: SemanticStatement<AbsoluteAddr>,
-) -> Option<ExecutableStatement<B::Event, SignalRef>> {
+) -> Option<ExecutableStatement<B::Event, SignalSlot>> {
     match statement {
         GenericTestbenchStatement::ClockStart {
             clock_event,
@@ -466,7 +466,7 @@ pub fn bind_testbench_program<B: SimBackend>(
     backend: &B,
     program: TestbenchProgram<AbsoluteAddr>,
     rtl_writes: &fxhash::FxHashSet<VarAtomBase<AbsoluteAddr>>,
-) -> Option<ExecutableTestbench<B::Event, SignalRef>> {
+) -> Option<ExecutableTestbench<B::Event, SignalSlot>> {
     // Resolve whole objects, including aliases, rather than comparing source
     // addresses: a TB read through a port alias still observes its RTL driver.
     let mut hardware = rtl_writes
@@ -533,7 +533,7 @@ pub fn bind_testbench_program<B: SimBackend>(
             // Bind each array plane separately: padding and mask-plane strides
             // need not match a scalar signal's adjacent value/mask layout.
             for index in 0..array.element_count {
-                let element = SignalRef {
+                let element = SignalSlot {
                     offset: signal.offset + index * array.element_stride,
                     width: array.element_width,
                     is_4state: false,
@@ -541,7 +541,7 @@ pub fn bind_testbench_program<B: SimBackend>(
                 };
                 private_signals.push(element);
                 if signal.is_4state && backend.layout().four_state {
-                    private_signals.push(SignalRef {
+                    private_signals.push(SignalSlot {
                         offset: element.offset + array.plane_size,
                         ..element
                     });

@@ -585,14 +585,16 @@ fn runtime_declaration_startup_survives_native_image_roundtrip() {
         let mut simulation = crate::Simulation::try_new(simulator).unwrap();
         let a = simulation.signal("a");
         let q = simulation.signal("q");
+        let a_slot = simulation.signal_layout(a);
+        let q_slot = simulation.signal_layout(q);
         // Read storage directly: public get() would settle the pending
         // ordinary write and wake the wildcard before these assertions.
         assert_eq!(
-            crate::SimBackend::get(&simulation.simulator.backend, a),
+            crate::SimBackend::get(&simulation.simulator.backend, a_slot),
             0u8.into()
         );
         assert_eq!(
-            crate::SimBackend::get(&simulation.simulator.backend, q),
+            crate::SimBackend::get(&simulation.simulator.backend, q_slot),
             0x55u8.into()
         );
         for _ in 0..16 {
@@ -2336,7 +2338,7 @@ fn count_clean_clock_batch(clock_data: bool, alias: bool, dirty: bool) -> (u64, 
         .iter()
         .position(|&clock| clock == a)
         .unwrap();
-    let element = |mut signal: crate::SignalRef| {
+    let element = |mut signal: crate::SignalSlot| {
         signal.offset += bit * 8;
         signal.width = 64;
         signal

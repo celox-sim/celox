@@ -10,7 +10,7 @@ use super::host::SimulationExecutor;
 use super::round::Round;
 use super::wait::wake_in_region;
 use super::{RESUMED_PROCESSES, SimulationState};
-use crate::{SignalRef, SimulatorErrorCode, backend::SimBackend, timing::Halt};
+use crate::{SignalSlot, SimulatorErrorCode, backend::SimBackend, timing::Halt};
 
 /// What follows a kernel return. A publication may run combinational
 /// code and probes on the same stack, so save the writer first.
@@ -952,7 +952,7 @@ impl<B: SimBackend> SimulationState<B> {
     fn settle_event_observer_inputs<E>(
         &mut self,
         executor: &mut E,
-        written: Option<crate::SignalRef>,
+        written: Option<crate::SignalSlot>,
     ) -> Result<bool, Halt>
     where
         E: SimulationExecutor<Backend = B>,
@@ -1000,7 +1000,7 @@ impl<B: SimBackend> SimulationState<B> {
         &mut self,
         executor: &mut E,
         reactive: bool,
-        written: crate::SignalRef,
+        written: crate::SignalSlot,
     ) -> Result<(), Halt>
     where
         E: SimulationExecutor<Backend = B>,
@@ -1271,7 +1271,7 @@ impl<B: SimBackend> SimulationState<B> {
 
 /// The time a wait that ends at a time ends at
 /// ([`celox_design::ProcessSlots::deadline`]), if it is armed.
-pub(super) fn deadline_time<B: SimBackend>(backend: &B, deadline: SignalRef) -> Option<u64> {
+pub(super) fn deadline_time<B: SimBackend>(backend: &B, deadline: SignalSlot) -> Option<u64> {
     let value = backend.get(deadline);
     value
         .bit(celox_design::PROCESS_DEADLINE_ARMED_BIT as u64)

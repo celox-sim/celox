@@ -91,9 +91,10 @@ impl NativeSimulatorHandle {
         let derived_ticks = sim.derived_tick_plans();
         let event_edges = sim.event_edges();
 
-        let layout_map = build_signal_layout(&signals, four_state);
+        let resolve = |sig| sim.signal_layout(sig);
+        let layout_map = build_signal_layout(&signals, four_state, &resolve);
         let event_map = build_event_map(&events);
-        let hierarchy_node = build_hierarchy_node(&hierarchy, four_state);
+        let hierarchy_node = build_hierarchy_node(&hierarchy, four_state, &resolve);
 
         let layout_json = serde_json::to_string(&layout_map)
             .map_err(|e| Error::from_reason(format!("Failed to serialize layout: {}", e)))?;
@@ -185,9 +186,10 @@ impl NativeSimulatorHandle {
         let state_schema = sim.state_schema();
         let runtime_errors = runtime_errors_by_name(sim.program());
 
-        let layout_map = build_signal_layout(&signals, four_state);
+        let resolve = |sig| sim.signal_layout(sig);
+        let layout_map = build_signal_layout(&signals, four_state, &resolve);
         let event_map = build_event_map(&events);
-        let hierarchy_node = build_hierarchy_node(&hierarchy, four_state);
+        let hierarchy_node = build_hierarchy_node(&hierarchy, four_state, &resolve);
 
         let layout_json = serde_json::to_string(&layout_map)
             .map_err(|e| Error::from_reason(format!("Failed to serialize layout: {}", e)))?;

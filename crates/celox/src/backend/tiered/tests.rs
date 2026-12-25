@@ -423,7 +423,7 @@ fn strided_sv_arrays_initialize_commit_and_read_like_packed_ones() {
     fn run<B: crate::backend::SimBackend>(
         mut sim: Simulator<B>,
     ) -> (bool, Vec<(num_bigint::BigUint, num_bigint::BigUint)>) {
-        let strided = sim.signal("mem").array_layout.is_some();
+        let strided = sim.signal_layout(sim.signal("mem")).array_layout.is_some();
         let (clk, we, wi, wd, ri, q, mem) = (
             sim.event("clk"),
             sim.signal("we"),
@@ -605,11 +605,12 @@ fn waveform_activity_survives_promotion_before_dump() {
         assert!(sim.is_compiled(), "{:?}", sim.promotion_error());
         dump(&mut sim, &mut reference, 1);
         let before = sim.vcd_statistics().unwrap().comparisons;
+        let d_offset = sim.signal_layout(d).offset;
         if let Some(raw) = raw {
             // Reuse the pointer obtained while interpreting, without exposing
             // a new pointer from the compiled backend or notifying a setter.
             unsafe {
-                *raw.add(d.offset) = 0x3c;
+                *raw.add(d_offset) = 0x3c;
             }
         }
         dump(&mut sim, &mut reference, 2);
@@ -1190,9 +1191,9 @@ fn native_two_stage_preserves_live_pipeline_across_split_apply() {
     let upgrade_gate = Gate::closed();
     let (mut sim, baseline_ready) = build_gated_two_stage(&baseline_gate, &upgrade_gate, false);
     let clk = sim.event("clk");
-    let rst = sim.signal("rst");
-    let d = sim.signal("d");
-    let q = sim.signal("q");
+    let rst = sim.signal_layout(sim.signal("rst"));
+    let d = sim.signal_layout(sim.signal("d"));
+    let q = sim.signal_layout(sim.signal("q"));
     let backend = &mut sim.backend;
     let base = backend.memory_as_ptr().0;
     let events: Vec<_> = backend
@@ -1342,9 +1343,9 @@ fn unsuccessful_optimization_keeps_baseline_code(fail_upgrade: bool) {
     let (mut sim, baseline_ready) =
         build_gated_two_stage(&baseline_gate, &upgrade_gate, fail_upgrade);
     let clk = sim.event("clk");
-    let rst = sim.signal("rst");
-    let d = sim.signal("d");
-    let q = sim.signal("q");
+    let rst = sim.signal_layout(sim.signal("rst"));
+    let d = sim.signal_layout(sim.signal("d"));
+    let q = sim.signal_layout(sim.signal("q"));
     let backend = &mut sim.backend;
     backend.set(rst, 0u8);
     backend.eval_apply_ff_at(clk).unwrap();
@@ -2451,7 +2452,8 @@ fn direct_tier_stops_at_a_fatal_runtime_call() {
             sim.modify(|io| io.set(d, 255u8)).unwrap();
             let err = sim.eval_comb().unwrap_err();
             assert!(err.to_string().contains("bad input"), "{err}");
-            assert_eq!(sim.backend.get_as::<u8>(y), n);
+            let y_slot = sim.signal_layout(y);
+            assert_eq!(sim.backend.get_as::<u8>(y_slot), n);
             break;
         }
         assert!(start.elapsed().as_secs() < 15, "{stats:?}");
@@ -3697,9 +3699,10 @@ fn direct_comb_tracks_host_bytes_and_retained_views_across_passes() {
     let saved = sim.checkpoint().unwrap();
 
     // A single host write straddles the value and mask planes.
+    let input_offset = sim.signal_layout(input).offset;
     sim.simulator
         .backend
-        .write_memory(input.offset + 7, &[0x45, 0x22]);
+        .write_memory(input_offset + 7, &[0x45, 0x22]);
     sim.simulator.eval_comb().unwrap();
     assert_eq!(
         sim.get_four_state(output),
@@ -3710,13 +3713,13 @@ fn direct_comb_tracks_host_bytes_and_retained_views_across_passes() {
     assert_eq!(sim.get_four_state(output), (0u8.into(), 0u8.into()));
 
     let (base, len) = sim.simulator.memory_as_mut_ptr();
-    assert!(input.offset + 8 < len);
+    assert!(input_offset + 8 < len);
     for value in [3u8, 0x42, 0] {
         // SAFETY: this live simulator owns the image. The in-bounds
         // writes are between calls, with no concurrent execution.
         unsafe {
-            *base.add(input.offset) = value;
-            *base.add(input.offset + 8) = value ^ 0x55;
+            *base.add(input_offset) = value;
+            *base.add(input_offset + 8) = value ^ 0x55;
         }
         sim.simulator.eval_comb().unwrap();
         assert_eq!(
@@ -3853,12 +3856,13 @@ fn check_wait_fanout(processes: usize) {
     }
     // The next mutation bypasses the host setter. Exposure invalidates
     // the index even if another host write has already been recorded.
+    let data_offset = sim.signal_layout(data).offset;
     let (base, len) = sim.memory_as_mut_ptr();
     assert!(!sim.simulator.backend.take_wait_changes(&mut pending, n));
-    assert!(data.offset < len);
+    assert!(data_offset < len);
     // SAFETY: single in-bounds write between calls on the live simulator.
     unsafe {
-        *base.add(data.offset) = 3;
+        *base.add(data_offset) = 3;
     }
     sim.note_raw_writes();
     sim.run_until(4).unwrap();
@@ -5277,17 +5281,19 @@ fn direct_sparse_clock_reuses_samples_and_rechecks_overridden_outputs() {
     sim.simulator.backend.apply_ff_at(clk).unwrap();
     assert_eq!(sim.get(first), 0x77u8.into());
 
+    let d_offset = sim.signal_layout(d).offset;
+    let high_offset = sim.signal_layout(high).offset;
     let (base, len) = sim.simulator.memory_as_mut_ptr();
-    assert!(d.offset < len && high.offset < len);
+    assert!(d_offset < len && high_offset < len);
     for value in [3, 7, 0] {
         // SAFETY: These single-byte writes are inside this simulator's
         // live image and happen between synchronous backend calls.
         unsafe {
-            *base.add(d.offset) = value;
+            *base.add(d_offset) = value;
         }
         sim.simulator.backend.eval_only_ff_at(clk).unwrap();
         unsafe {
-            *base.add(high.offset) = 0xff;
+            *base.add(high_offset) = 0xff;
         }
         sim.simulator.backend.apply_ff_at(clk).unwrap();
         assert_eq!(sim.get(high), value.into());
@@ -6186,8 +6192,11 @@ fn direct_sparse_raw_writes_keep_unrelated_clock_samples_live() {
         };
         interp.skipped_clock_words()
     };
+    let d_offset = sim.signal_layout(d).offset;
+    let q_offset = sim.signal_layout(q).offset;
+    let unrelated_offset = sim.signal_layout(unrelated).offset;
     let backend = &mut sim.simulator.backend;
-    backend.write_memory(d.offset, &[0x35, 0x42]);
+    backend.write_memory(d_offset, &[0x35, 0x42]);
     sim.simulator.eval_comb().unwrap();
     let backend = &mut sim.simulator.backend;
     for _ in 0..3 {
@@ -6197,12 +6206,12 @@ fn direct_sparse_raw_writes_keep_unrelated_clock_samples_live() {
     assert_eq!(sim.get_four_state(q), (0x35u8.into(), 0x42u8.into()));
     let before = skipped(&sim);
     let backend = &mut sim.simulator.backend;
-    backend.write_memory(unrelated.offset, &[0xff]);
+    backend.write_memory(unrelated_offset, &[0xff]);
     backend.eval_only_ff_at(clk).unwrap();
     // Restore q from the saved operand, then sample the new mask on
     // the following edge.
-    backend.write_memory(q.offset, &[0xfa, 0]);
-    backend.write_memory(d.offset + 1, &[0x81]);
+    backend.write_memory(q_offset, &[0xfa, 0]);
+    backend.write_memory(d_offset + 1, &[0x81]);
     backend.apply_ff_at(clk).unwrap();
     assert!(skipped(&sim) > before);
     assert_eq!(sim.get_four_state(q), (0x35u8.into(), 0x42u8.into()));
@@ -6233,7 +6242,7 @@ fn direct_sparse_exclusive_ram_port_tracks_writes_between_sample_and_commit() {
         sim.signal("q"),
         sim.signal("mem"),
     );
-    assert!(mem.array_layout.is_some());
+    assert!(sim.signal_layout(mem).array_layout.is_some());
     let fill = |v: u8| {
         (0..128).fold(num_bigint::BigUint::default(), |bits, _| {
             (bits << 13usize) + v
@@ -6421,7 +6430,7 @@ fn direct_wait_rearms_sampled_terms_from_their_own_operands() {
         .unwrap()
         .process;
     let n = schema.processes.len();
-    let a = sim.signal("a");
+    let a = sim.signal_layout(sim.signal("a"));
     let backend = &mut sim.simulator.backend;
     assert!(backend.process_rearms_first_wait(id));
     let mut pending = vec![0; n.div_ceil(64)];
@@ -6512,7 +6521,7 @@ fn direct_wait_term_bits_survive_process_scans_and_cover_the_high_bit() {
         .unwrap();
     let id = site.process;
     let n = sim.simulator.program.runtime_schema.processes.len();
-    let input = sim.signal("w62");
+    let input = sim.signal_layout(sim.signal("w62"));
     let b = &mut sim.simulator.backend;
     let mut pending = vec![0; n.div_ceil(64)];
     assert!(b.take_wait_changes(&mut pending, n));

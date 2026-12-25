@@ -53,14 +53,14 @@ pub(crate) fn signature() -> celox_design::ExternSignature {
 }
 
 pub(super) struct WriteSite {
-    pub request: HostRequestSite<SignalRef>,
+    pub request: HostRequestSite<SignalSlot>,
     pub format: RuntimeEventSite,
 }
 
 pub(super) struct Metadata {
     pub layout: MemoryLayout,
-    pub context: SignalRef,
-    pub events: SignalRef,
+    pub context: SignalSlot,
+    pub events: SignalSlot,
     /// Per process, indexed by that process's FileIo request index.
     pub sites: Vec<Vec<Option<WriteSite>>>,
     /// Per process, the FileIo sites of the function units it calls, by
@@ -70,15 +70,15 @@ pub(super) struct Metadata {
     /// requests, in their declaration order, which
     /// [`celox_design::host_request_site`] numbers: the native service
     /// serves those [`supported`] passes other than formatted writes.
-    pub requests: Vec<Vec<HostRequestSite<SignalRef>>>,
+    pub requests: Vec<Vec<HostRequestSite<SignalSlot>>>,
     /// Per process, the name `%m` prints for its instance, which a
     /// `$sformatf` of it formats with ([`super::format::format_message`]).
     pub process_scopes: Vec<Option<String>>,
     pub runtime_sites: Vec<RuntimeEventSite>,
     pub process_names: Vec<String>,
-    pub nbas: Vec<Vec<celox_design::NbaSite<SignalRef>>>,
-    pub native_nbas: Vec<celox_design::NbaSite<SignalRef>>,
-    pub host_inputs: crate::HashMap<SignalRef, Vec<usize>>,
+    pub nbas: Vec<Vec<celox_design::NbaSite<SignalSlot>>>,
+    pub native_nbas: Vec<celox_design::NbaSite<SignalSlot>>,
+    pub host_inputs: crate::HashMap<SignalSlot, Vec<usize>>,
     pub flagged: Vec<(usize, usize)>,
     pub deferred_groups: Vec<(u32, usize)>,
     pub has_deferred: bool,
@@ -117,7 +117,7 @@ pub(crate) fn supported<A>(site: &HostRequestSite<A>) -> bool {
 
 /// Whether the native service writes `site`'s output with a format
 /// ([`WriteSite`]) rather than serving it as [`Metadata::requests`] holds it.
-fn formatted(site: &HostRequestSite<SignalRef>) -> bool {
+fn formatted(site: &HostRequestSite<SignalSlot>) -> bool {
     site.kind == HostRequestKind::FileIo && matches!(site.operation, 2 | 3)
 }
 
@@ -162,7 +162,7 @@ impl Metadata {
             .collect();
         let mut function_sites: Vec<Vec<Option<WriteSite>>> =
             sites.iter().map(|_| Vec::new()).collect();
-        let mut requests: Vec<Vec<HostRequestSite<SignalRef>>> =
+        let mut requests: Vec<Vec<HostRequestSite<SignalSlot>>> =
             sites.iter().map(|_| Vec::new()).collect();
         for request in &program.runtime_schema.host_request_sites {
             if !matches!(
@@ -263,7 +263,7 @@ impl Metadata {
                 deferred_groups.push((observer.activation_group, observer.site_id as usize));
             }
         }
-        let mut host_inputs: crate::HashMap<SignalRef, Vec<usize>> = crate::HashMap::default();
+        let mut host_inputs: crate::HashMap<SignalSlot, Vec<usize>> = crate::HashMap::default();
         for (id, signal) in crate::scheduler::host_inputs::signals(&program.runtime_schema)
             .into_iter()
             .enumerate()
@@ -341,6 +341,7 @@ pub(super) struct SlotService<'a, B: SimBackend> {
     pub backend: &'a mut B,
     pub observer: Option<&'a mut (dyn crate::SlotObserver<B> + 'static)>,
     pub watch: &'a mut celox_runtime::HostWatch,
+    pub signals: &'a mut celox_runtime::SignalTable,
     pub dirty: &'a mut bool,
     /// What the observer did at value change points since the last update
     /// point, encoded as the result of `AFTER_UPDATE`.
@@ -399,6 +400,7 @@ impl<B: SimBackend> SlotService<'_, B> {
         let mut io = crate::SlotIo::new(crate::IOContext {
             backend: self.backend,
             watch: self.watch,
+            signals: self.signals,
         });
         if let Some(observer) = self.observer.as_deref_mut() {
             show(observer, &mut io, time);
@@ -419,7 +421,7 @@ pub(super) fn pack_host_inputs<B: SimBackend>(
     backend: &B,
     metadata: &Metadata,
     arena: &mut super::native_arena::Arena,
-    writes: Vec<(SignalRef, (BigUint, BigUint))>,
+    writes: Vec<(SignalSlot, (BigUint, BigUint))>,
 ) {
     arena.host_values.clear();
     for (signal, value) in writes {
@@ -559,7 +561,7 @@ impl Scope<'_> {
 
     fn store_value(
         &mut self,
-        signal: SignalRef,
+        signal: SignalSlot,
         value: &(BigUint, BigUint),
     ) -> Result<(), RuntimeErrorCode> {
         // The same bounds used for reads cover the planes written below.
@@ -945,7 +947,7 @@ impl Scope<'_> {
         Some(unsafe { std::slice::from_raw_parts(self.state.add(offset), len) })
     }
 
-    fn packed(&self, signal: SignalRef) -> Option<&[u8]> {
+    fn packed(&self, signal: SignalSlot) -> Option<&[u8]> {
         let count = if self.metadata.layout.four_state && signal.is_4state {
             2
         } else {
@@ -954,7 +956,7 @@ impl Scope<'_> {
         self.state_bytes(signal.offset, signal.width.div_ceil(8).checked_mul(count)?)
     }
 
-    fn value(&self, signal: SignalRef) -> Result<(BigUint, BigUint), RuntimeErrorCode> {
+    fn value(&self, signal: SignalSlot) -> Result<(BigUint, BigUint), RuntimeErrorCode> {
         let bounds = || Self::fault("native file-write argument is outside simulation state");
         let unknowns = self.metadata.layout.four_state && signal.is_4state;
         if let Some(array) = signal.array_layout {
@@ -1552,7 +1554,7 @@ mod tests {
             .four_state(true)
             .build_interpreter()
             .unwrap();
-        let signal = |offset, width, is_4state| SignalRef {
+        let signal = |offset, width, is_4state| SignalSlot {
             offset,
             width,
             is_4state,

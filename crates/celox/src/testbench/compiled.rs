@@ -11,7 +11,7 @@ pub(super) fn take_counters<B: SimBackend>(sim: &mut Simulator<B>) -> (usize, us
     std::mem::take(&mut sim.tb_counters)
 }
 
-pub(super) fn clear<B: SimBackend>(backend: &mut B, m: &TestbenchScheduler<SignalRef>) {
+pub(super) fn clear<B: SimBackend>(backend: &mut B, m: &TestbenchScheduler<SignalSlot>) {
     for &a in &m.control {
         backend.set(a, 0u64);
     }
@@ -589,7 +589,7 @@ impl Drop for Exits {
 /// A process starts waiting on a clock (`clock` holds its scheduler slots):
 /// the next rise is at the later of now and the previous rise plus the
 /// period, and the generator runs while it has waiters.
-fn wait_on_clock<B: SimBackend>(sim: &mut Simulator<B>, clock: [SignalRef; 4], now: u64) {
+fn wait_on_clock<B: SimBackend>(sim: &mut Simulator<B>, clock: [SignalSlot; 4], now: u64) {
     let next = sim.backend.get_as::<u64>(clock[0]).max(now);
     sim.backend.set(clock[0], next);
     let waiters = sim.backend.get_as::<u64>(clock[3]);

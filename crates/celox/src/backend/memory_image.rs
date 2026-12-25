@@ -266,7 +266,7 @@ fn write_bits_to_memory_from(
 
 pub(crate) fn write_initial_run_to_plane(
     mem: &mut [u8],
-    signal: crate::ir::SignalRef,
+    signal: crate::ir::SignalSlot,
     mask_plane: bool,
     run: &celox_design::InitialStateWriteRun,
     src: &[u8],

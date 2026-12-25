@@ -49,7 +49,8 @@ struct Kernel {
 /// direct layout an elided identity wire still has an unused slot.
 #[derive(Default)]
 pub(super) struct Variables {
-    pub(super) bindings: Vec<(SignalRef, SignalRef)>,
+    pub(super) bindings: Vec<(SignalSlot, SignalSlot)>,
+    pub(super) addr_bindings: Vec<(AbsoluteAddr, AbsoluteAddr)>,
     owners: usize,
 }
 
@@ -57,9 +58,11 @@ impl Variables {
     pub(super) fn bind(
         &mut self,
         aliases: &HashMap<AbsoluteAddr, AbsoluteAddr>,
+        old_addr: AbsoluteAddr,
         address: &AbsoluteAddr,
-        pair: (SignalRef, SignalRef),
+        pair: (SignalSlot, SignalSlot),
     ) {
+        self.addr_bindings.push((old_addr, *address));
         let index = self.bindings.len();
         self.bindings.push(pair);
         if !aliases.contains_key(address) {
@@ -75,7 +78,7 @@ impl Variables {
 }
 
 struct CombFiredTargetTransfer {
-    direct: SignalRef,
+    direct: SignalSlot,
     lsb: usize,
     width: usize,
     default_value: BigUint,
@@ -83,17 +86,17 @@ struct CombFiredTargetTransfer {
 }
 
 struct CombFiredTransfer {
-    fired: SignalRef,
+    fired: SignalSlot,
     targets: Vec<CombFiredTargetTransfer>,
 }
 
 pub(crate) struct Transfer {
-    comb_initialized: Vec<SignalRef>,
-    comb_inputs: Vec<(SignalRef, usize, SignalRef)>,
+    comb_initialized: Vec<SignalSlot>,
+    comb_inputs: Vec<(SignalSlot, usize, SignalSlot)>,
     comb_fired: Vec<CombFiredTransfer>,
     pub(super) variables: Variables,
-    pub(super) histories: Vec<(SignalRef, SignalRef)>,
-    pub(super) captures: Vec<(usize, SignalRef, SignalRef)>,
+    pub(super) histories: Vec<(SignalSlot, SignalSlot)>,
+    pub(super) captures: Vec<(usize, SignalSlot, SignalSlot)>,
     pub(super) monitors: HashMap<usize, usize>,
     kernels: Vec<Option<Kernel>>,
     source_count: usize,
@@ -177,7 +180,7 @@ impl Transfer {
                 if from.width != to.width {
                     return Err(failure("incompatible captured operand widths"));
                 }
-                variables.bind(&target.storage_aliases, dst, (from, to));
+                variables.bind(&target.storage_aliases, *src, dst, (from, to));
                 Ok(())
             };
         let mut streams = Vec::new();
@@ -324,7 +327,7 @@ impl Transfer {
         let design = &compiled.design;
         let bind = |key: celox_frontend_core::SourceAddr,
                     address: &AbsoluteAddr|
-         -> Result<(SignalRef, SignalRef), SimulatorError> {
+         -> Result<(AbsoluteAddr, SignalSlot, SignalSlot), SimulatorError> {
             let previous = direct.address(key)?;
             let src = signal(&direct.layout, &previous)?;
             let dst = signal(target_layout, address)?;
@@ -334,7 +337,7 @@ impl Transfer {
                     src.width, dst.width
                 )));
             }
-            Ok((src, dst))
+            Ok((previous, src, dst))
         };
         for instance in design.instances() {
             let end = bindings.declarations[instance.id.0];
@@ -353,25 +356,27 @@ impl Transfer {
                     instance_id: instance.id,
                     var_id: id,
                 };
-                let pair = bind(key, address)?;
-                variables.bind(&target.storage_aliases, address, pair);
+                let (old_addr, src, dst) = bind(key, address)?;
+                variables.bind(&target.storage_aliases, old_addr, address, (src, dst));
             }
         }
         for (key, address) in bindings.locals {
             if target_layout.offsets.contains_key(&address) {
-                variables.bind(&target.storage_aliases, &address, bind(key, &address)?);
+                let (old_addr, src, dst) = bind(key, &address)?;
+                variables.bind(&target.storage_aliases, old_addr, &address, (src, dst));
             }
         }
         let mut histories = Vec::new();
         for (key, address) in bindings.histories {
             if target_layout.offsets.contains_key(&address) {
-                histories.push(bind(key, &address)?);
+                let (_, src, dst) = bind(key, &address)?;
+                histories.push((src, dst));
             }
         }
         let mut captures = streams;
         for (owner, from, to) in captured {
             if target_layout.offsets.contains_key(&to) {
-                let (src, dst) = bind(from, &to)?;
+                let (_, src, dst) = bind(from, &to)?;
                 captures.push((owner, src, dst));
             }
         }
@@ -452,7 +457,7 @@ impl Transfer {
     }
 
     pub(super) fn copy(
-        variables: &[(SignalRef, SignalRef)],
+        variables: &[(SignalSlot, SignalSlot)],
         from: &TieredBackend,
         to: &mut TieredBackend,
     ) {
@@ -624,12 +629,12 @@ impl Kernel {
 pub(super) fn signal(
     layout: &MemoryLayout,
     addr: &AbsoluteAddr,
-) -> Result<SignalRef, SimulatorError> {
+) -> Result<SignalSlot, SimulatorError> {
     let offset = *layout
         .offsets
         .get(addr)
         .ok_or_else(|| failure("unallocated declaration"))?;
-    Ok(SignalRef {
+    Ok(SignalSlot {
         offset,
         width: layout.widths[addr],
         is_4state: layout.is_4states[addr],

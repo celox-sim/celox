@@ -7,7 +7,7 @@ impl<B: SimBackend> Simulator<B> {
     /// including its platform-specific exit-status encoding.
     pub(crate) fn run_system_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
     ) -> Result<(), Halt> {
         let command = site.args.first().map(|arg| {
             if arg.value_kind == ValueKind::StrRef {

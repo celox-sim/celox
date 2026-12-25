@@ -211,7 +211,7 @@ impl Cache {
     pub(in crate::backend::interp::direct) fn prepare_schedule(
         &mut self,
         backend: &mut InterpBackend,
-        signals: &Arc<Vec<SignalRef>>,
+        signals: &Arc<Vec<SignalSlot>>,
         observer: &Arc<Observer>,
         statements: &Arc<Vec<Stmt>>,
     ) {
@@ -420,7 +420,7 @@ pub(in crate::backend::interp::direct) struct Batch {
 impl Batch {
     pub(in crate::backend::interp::direct) fn compile(
         self,
-        signals: &[SignalRef],
+        signals: &[SignalSlot],
         observer: &Observer,
         statements: &[Stmt],
         budget: usize,

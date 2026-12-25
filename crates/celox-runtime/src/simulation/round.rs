@@ -9,7 +9,7 @@ use super::host::SimulationExecutor;
 use super::nba::{restore_working_image, working_image};
 use super::{EventInfo, SimulationState, Suspended};
 use crate::{
-    SignalRef, SimulatorErrorCode,
+    SignalSlot, SimulatorErrorCode,
     backend::SimBackend,
     scheduler::SimEvent,
     timing::{Halt, read, write_gated},
@@ -599,7 +599,7 @@ impl<B: SimBackend> SimulationState<B> {
         self.continue_round(executor, current_time, round, events_to_process, entry)
     }
 
-    fn trigger_signal(&self, id: usize) -> Option<SignalRef> {
+    fn trigger_signal(&self, id: usize) -> Option<SignalSlot> {
         self.model
             .topo_signals
             .get(self.model.signal_index_by_id[id])

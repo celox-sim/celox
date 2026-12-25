@@ -112,7 +112,7 @@ impl<B: SimBackend> Simulator<B> {
     }
     pub(crate) fn monitor_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
     ) -> Result<(), Halt> {
         if matches!(site.operation, 19 | 20) {
             let mut pending = self.pending_host_events.lock().unwrap();

@@ -21,11 +21,12 @@ fn check<B: SimBackend>(mut sim: Simulator<B>, four_state: bool) {
             sim.get_as::<u128>(signal),
             ((1u128 << (width - 1)) - 1) * 2 + 1
         );
+        let signal_offset = sim.signal_layout(signal).offset;
         let (ptr, len) = sim.memory_as_ptr();
         let bytes = (width as usize).div_ceil(8);
-        assert!(signal.offset + bytes <= len);
+        assert!(signal_offset + bytes <= len);
         // The simulator remains alive and is not mutated during this read.
-        let last = unsafe { *ptr.add(signal.offset + bytes - 1) };
+        let last = unsafe { *ptr.add(signal_offset + bytes - 1) };
         assert_eq!(
             last,
             if width % 8 == 0 {

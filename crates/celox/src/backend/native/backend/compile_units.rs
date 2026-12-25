@@ -3,9 +3,9 @@
 use super::*;
 
 pub(in crate::backend::native) struct CompiledNativeFunction {
-    pub(super) code: Vec<u8>,
-    pub(super) symbols: Vec<jit_mem::JitSymbol>,
-    pub(super) trace: Option<emit::NativeFunctionTrace>,
+    pub(in crate::backend::native) code: Vec<u8>,
+    pub(in crate::backend::native) symbols: Vec<jit_mem::JitSymbol>,
+    pub(in crate::backend::native) trace: Option<emit::NativeFunctionTrace>,
     pub(in crate::backend::native) required_state_size: usize,
     /// End of the private workspace, including nested generated calls.
     /// The backing allocation may extend much further to hold indexed RAMs.
@@ -39,7 +39,7 @@ pub(in crate::backend::native) enum NativeMergeKind {
     Partial,
 }
 
-pub(super) enum SirSources<'a> {
+pub(in crate::backend::native) enum SirSources<'a> {
     Group(&'a [&'a ExecutionUnit<RegionedAbsoluteAddr>]),
     // The scheduler has just been generated and has no other consumers.
     // Move it through optimization and ISel without retaining a second
@@ -62,7 +62,7 @@ impl SirSources<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn prepare_merged_sir_pre_chain(
+pub(in crate::backend::native) fn prepare_merged_sir_pre_chain(
     sources: SirSources<'_>,
     label: &str,
     merge_kind: NativeMergeKind,
@@ -195,7 +195,7 @@ pub(super) fn prepare_merged_sir_pre_chain(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn finalize_merged_sir_chain(
+pub(in crate::backend::native) fn finalize_merged_sir_chain(
     sir_eu: &mut crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>,
     layout: &MemoryLayout,
     four_state: bool,

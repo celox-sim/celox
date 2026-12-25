@@ -7,7 +7,7 @@ use celox_design::edges::{LEVEL_UNKNOWN, settled_edge};
 use super::SimulationState;
 use super::host::SimulationExecutor;
 use crate::{
-    SignalRef,
+    SignalSlot,
     backend::SimBackend,
     scheduler::SimEvent,
     timing::{Halt, read},
@@ -17,7 +17,7 @@ use crate::{
 /// above its width that share its storage byte. Backends need not keep those
 /// bits clear (a four-state X initialization sets them), so a one-bit clock
 /// that reads as a whole byte would stay "high" after it falls.
-pub(crate) fn event_level<B: SimBackend>(backend: &B, signal: SignalRef) -> u8 {
+pub(crate) fn event_level<B: SimBackend>(backend: &B, signal: SignalSlot) -> u8 {
     let value: u8 = backend.get_as(signal);
     match signal.width {
         width @ 1..8 => value & ((1u8 << width) - 1),
@@ -32,7 +32,7 @@ pub(crate) fn event_level<B: SimBackend>(backend: &B, signal: SignalRef) -> u8 {
 #[inline]
 pub(crate) fn edge_level<const FOUR_STATE: bool, B: SimBackend>(
     backend: &B,
-    signal: SignalRef,
+    signal: SignalSlot,
 ) -> u8 {
     // Match the scalar event snapshots taken before process writes.
     // Both the stable edge filter and the new baseline only need bit 0
@@ -52,8 +52,8 @@ pub(crate) fn edge_level<const FOUR_STATE: bool, B: SimBackend>(
 /// Whether a four-state event signal has unknown bits. Its mask plane
 /// follows its value bytes in the state image.
 #[inline]
-fn event_unknown<B: SimBackend>(backend: &B, signal: SignalRef) -> bool {
-    let mask = SignalRef {
+fn event_unknown<B: SimBackend>(backend: &B, signal: SignalSlot) -> bool {
+    let mask = SignalSlot {
         offset: signal.offset + celox_state_layout::get_byte_size(signal.width),
         width: signal.width,
         is_4state: false,

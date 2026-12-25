@@ -3,7 +3,7 @@
 use celox_design::{DomainKind, PortTypeKind, StateAddr};
 use serde::{Deserialize, Serialize};
 
-use crate::SignalRef;
+use crate::SignalSlot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReflectionScopeId(pub u32);
@@ -42,7 +42,7 @@ pub struct ReflectionSignal {
     pub full_name: String,
     pub parent: ReflectionScopeId,
     pub state_address: StateAddr,
-    pub signal: SignalRef,
+    pub signal: SignalSlot,
     pub direction: SignalDirection,
     pub domain_kind: DomainKind,
     pub signed: bool,

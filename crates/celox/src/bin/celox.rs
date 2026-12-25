@@ -863,7 +863,7 @@ fn run_sv(
     }
     macro_rules! execute {
         ($build:ident $(, $report_hotspots:ident)?) => {
-            execute_with!(builder.$build() => |_, _, _| Ok(u64::MAX) $(, $report_hotspots)?)
+            execute_with!(builder.$build() => |_, _| Ok(u64::MAX) $(, $report_hotspots)?)
         };
         ($build:ident => $budget:expr $(, $report_hotspots:ident)? $(; $identify:path, $prepare:path)?) => {
             execute_with!(builder.$build() => $budget $(, $report_hotspots)? $(; $identify, $prepare)?)
@@ -881,13 +881,13 @@ fn run_sv(
                         image_path.display()
                     );
                 }
-                execute_with!(builder.build_native_from_image(image) => |_, _, _| Ok(u64::MAX))
+                execute_with!(builder.build_native_from_image(image) => |_, _| Ok(u64::MAX))
             } else if let Some(cache) = &sv_build_cache {
                 execute_with!(
                     builder.compile_native().and_then(|compiled| {
                         cache.store(compiled.program_image());
                         compiled.initialize()
-                    }) => |_, _, _| Ok(u64::MAX)
+                    }) => |_, _| Ok(u64::MAX)
                 )
             } else {
                 execute!(build)
@@ -998,15 +998,12 @@ fn simulate_sv<B: celox::SimBackend>(
         output,
         report,
         backend,
-        |_, _, _| Ok(u64::MAX),
+        |_, _| Ok(u64::MAX),
     )
 }
 
-type RunBudget<B> = for<'a> fn(
-    &'a mut celox::Simulation<B>,
-    u64,
-    &mut [celox::SignalRef],
-) -> Result<u64, &'a celox::SimulatorError>;
+type RunBudget<B> =
+    for<'a> fn(&'a mut celox::Simulation<B>, u64) -> Result<u64, &'a celox::SimulatorError>;
 
 fn simulate_sv_with_budget<B: celox::SimBackend>(
     simulation: &mut celox::Simulation<B>,
@@ -1059,14 +1056,8 @@ fn simulate_sv_inner<B: celox::SimBackend>(
         }
         // A scheduled checkpoint may require single-stepping through a
         // clock edge. It must not prevent the scheduler from taking over.
-        let handles = saves
-            .counted
-            .as_mut()
-            .map_or(&mut [][..], |(_, signal)| std::slice::from_mut(signal));
-        let remaining = (max_steps - steps).min(
-            budget(simulation, steps, handles)
-                .map_err(|error| format!("native scheduler: {error}"))?,
-        );
+        let remaining = (max_steps - steps)
+            .min(budget(simulation, steps).map_err(|error| format!("native scheduler: {error}"))?);
         if (!starts_on_host || steps >= 8) && !saves.saves_at_steps() {
             // A process reporting every clock otherwise parks and wakes a
             // writer at every clock. Start the concurrent drain when the

@@ -7,7 +7,7 @@ use celox_design::ValueKind;
 use celox_runtime::timing::Value;
 
 struct Slot {
-    signal: SignalRef,
+    signal: SignalSlot,
     offset: usize,
     four_state: bool,
     boxed: Option<ValueKind>,

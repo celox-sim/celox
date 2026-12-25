@@ -1,7 +1,7 @@
 use crate::{
     RuntimeErrorCode, Simulator,
     backend::{EventHandle, MemoryLayout, SimBackend},
-    ir::SignalRef,
+    ir::{SignalRef, SignalSlot},
     simulator::{
         Checkpoint, CheckpointError, InstanceHierarchy, NamedEvent, NamedSignal, StateError,
     },
@@ -47,7 +47,7 @@ pub struct SimulationCheckpoint<B: SimBackend = crate::DefaultBackend> {
     schedule: SimulationSnapshot<B>,
     /// Host writes of waited signals the next step has yet to show the
     /// waits.
-    host_writes: Vec<(SignalRef, celox_runtime::timing::Value)>,
+    host_writes: Vec<(SignalSlot, celox_runtime::timing::Value)>,
 }
 
 impl<B: SimBackend> Clone for SimulationCheckpoint<B> {
@@ -327,7 +327,7 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
     fn put_compiled_host_inputs(
         &mut self,
         pending: bool,
-        writes: Vec<(SignalRef, celox_runtime::timing::Value)>,
+        writes: Vec<(SignalSlot, celox_runtime::timing::Value)>,
     ) -> Result<(), celox_runtime::SimulatorErrorCode> {
         self.put_native_host_inputs(pending, writes);
         Ok(())
@@ -373,7 +373,7 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
 
     fn host_request(
         &mut self,
-        request: &celox_design::HostRequestSite<SignalRef>,
+        request: &celox_design::HostRequestSite<SignalSlot>,
         timestamp: u64,
     ) -> Result<(), Halt> {
         match request.kind {
@@ -409,7 +409,7 @@ impl<B: SimBackend> TickExecutor for Simulator<B> {
 }
 
 impl<B: SimBackend> HostBoundary for Simulator<B> {
-    fn take_host_writes(&mut self) -> Vec<(SignalRef, celox_runtime::timing::Value)> {
+    fn take_host_writes(&mut self) -> Vec<(SignalSlot, celox_runtime::timing::Value)> {
         self.host_watch.take_log()
     }
 
@@ -564,7 +564,7 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
         !self.heap.process_roots_pending
     }
 
-    fn needs_process_value(&self, signal: SignalRef) -> bool {
+    fn needs_process_value(&self, signal: SignalSlot) -> bool {
         let start = signal.offset;
         !slots_within(
             self.handle_slot_slice(),
@@ -574,7 +574,7 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
         .is_empty()
     }
 
-    fn retain_process_values(&mut self, values: &[(SignalRef, celox_runtime::timing::Value)]) {
+    fn retain_process_values(&mut self, values: &[(SignalSlot, celox_runtime::timing::Value)]) {
         self.retain_live_process_values(|_, visit| {
             for (slot, value) in values {
                 visit(*slot, std::borrow::Cow::Borrowed(value));
@@ -586,7 +586,7 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
         &mut self,
         visit: impl FnOnce(
             &Self,
-            &mut dyn FnMut(SignalRef, std::borrow::Cow<'_, celox_runtime::timing::Value>),
+            &mut dyn FnMut(SignalSlot, std::borrow::Cow<'_, celox_runtime::timing::Value>),
         ),
     ) {
         let mut roots = std::mem::take(&mut self.heap.process_roots);
@@ -707,6 +707,7 @@ impl<B: SimBackend> Simulator<B> {
         let mut io = crate::SlotIo::new(crate::IOContext {
             backend: &mut self.backend,
             watch: &mut self.host_watch,
+            signals: &mut self.signals,
         });
         show(observer, &mut io, time);
         let wrote = io.wrote();
@@ -876,6 +877,11 @@ impl<B: SimBackend> Simulation<B> {
     /// Returns a reference to the compiled SIR program.
     pub fn program(&self) -> &crate::ir::RuntimeProgram {
         self.simulator.program()
+    }
+
+    /// Returns a reference to the underlying simulation backend.
+    pub fn backend_ref(&self) -> &B {
+        self.simulator.backend_ref()
     }
 
     /// Save the design state, simulation time, clocks and pending events.
@@ -1123,10 +1129,24 @@ impl<B: SimBackend> Simulation<B> {
         value
     }
 
+    /// Return the current physical [`SignalSlot`] backing `signal` in the
+    /// active memory layout.
+    pub fn signal_layout(&self, signal: SignalRef) -> SignalSlot {
+        self.simulator.signal_layout(signal)
+    }
+
     /// The stored four-state `(value, mask)` of `signal`, without settling
     /// combinational logic first: what host writes and the last settle left.
     pub fn peek_four_state(&self, signal: SignalRef) -> (num_bigint::BigUint, num_bigint::BigUint) {
-        self.simulator.backend.get_four_state(signal)
+        let slot = self.simulator.signals.slot(signal);
+        self.peek_four_state_slot(slot)
+    }
+
+    pub(crate) fn peek_four_state_slot(
+        &self,
+        slot: SignalSlot,
+    ) -> (num_bigint::BigUint, num_bigint::BigUint) {
+        self.simulator.backend.get_four_state(slot)
     }
 
     /// Resolve a string handle from shared simulation memory without advancing time.
@@ -1142,11 +1162,13 @@ impl<B: SimBackend> Simulation<B> {
 
     /// Read the bytes of a string slot without settling or advancing time.
     pub fn peek_string(&self, signal: SignalRef) -> Vec<u8> {
+        let slot = self.simulator.signals.slot(signal);
+        self.peek_string_slot(slot)
+    }
+
+    pub(crate) fn peek_string_slot(&self, slot: SignalSlot) -> Vec<u8> {
         let backend = &self.simulator.backend;
-        backend
-            .heap()
-            .string(backend.get_as::<u32>(signal))
-            .to_vec()
+        backend.heap().string(backend.get_as::<u32>(slot)).to_vec()
     }
 
     /// The functional coverage of the covergroups of the design (IEEE
@@ -1207,8 +1229,13 @@ impl<B: SimBackend> Simulation<B> {
     pub fn observe_slots(&mut self, observer: Box<dyn SlotObserver<B>>, signals: &[SignalRef]) {
         self.simulator.observation.observes_updates = observer.observes_updates();
         self.simulator.observation.observer = Some(observer);
+        self.simulator.sync_signals();
         let signals = self.reference_observed(signals);
-        self.state.set_observed_signals(signals.iter().copied());
+        let slots: Vec<SignalSlot> = signals
+            .iter()
+            .map(|&signal| self.simulator.signals.slot(signal))
+            .collect();
+        self.state.set_observed_signals(slots);
         if self.shadow.take().is_some() {
             self.unchecked = Some("a slot observer writes state the shadow does not see");
         }
@@ -1216,13 +1243,24 @@ impl<B: SimBackend> Simulation<B> {
 
     /// Replace the signals the observer of [`Self::observe_slots`] watches.
     pub fn set_observed_signals(&mut self, signals: &[SignalRef]) {
+        self.simulator.sync_signals();
         let signals = self.reference_observed(signals);
-        self.state.set_observed_signals(signals.iter().copied());
+        let slots: Vec<SignalSlot> = signals
+            .iter()
+            .map(|&signal| self.simulator.signals.slot(signal))
+            .collect();
+        self.state.set_observed_signals(slots);
+    }
+
+    #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(crate) fn set_observed_slots(&mut self, slots: &[SignalSlot]) {
+        let slots = self.reference_observed(slots);
+        self.state.set_observed_signals(slots.iter().copied());
     }
 
     /// The observed signals whose changes keep slots in the reference loop:
     /// none when the compiled scheduler shows the observer every update.
-    fn reference_observed<'a>(&self, signals: &'a [SignalRef]) -> &'a [SignalRef] {
+    fn reference_observed<'a, T>(&self, signals: &'a [T]) -> &'a [T] {
         let shown = self.simulator.observation.observes_updates
             && self
                 .simulator
@@ -1250,8 +1288,8 @@ impl<B: SimBackend> Simulation<B> {
     /// The signal must be an event, as for [`Self::schedule`]; a signal that
     /// is none is left alone.
     pub fn add_clock(&mut self, port: &str, period: u64, initial_delay: u64) {
-        let signal = self.simulator.signal(port);
         let addr = self.simulator.program.get_addr(&[], &[port]).unwrap();
+        let signal = self.simulator.backend.resolve_signal(&addr);
         if let Some(ev) = self.simulator.backend.resolve_event_opt(&addr) {
             self.state.add_clock(ev, signal, period, initial_delay);
         }
@@ -1269,8 +1307,8 @@ impl<B: SimBackend> Simulation<B> {
     ///
     /// Returns [`RuntimeErrorCode::NotAnEvent`] for any other signal.
     pub fn schedule(&mut self, port: &str, time: u64, value: u64) -> Result<(), RuntimeErrorCode> {
-        let signal = self.simulator.signal(port);
         let addr = self.simulator.program.get_addr(&[], &[port]).unwrap();
+        let signal = self.simulator.backend.resolve_signal(&addr);
         let ev_opt = self.simulator.backend.resolve_event_opt(&addr);
         if let Some(ev) = ev_opt {
             self.state.schedule(ev, signal, time, value as u8);

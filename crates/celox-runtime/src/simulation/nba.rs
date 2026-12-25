@@ -6,7 +6,7 @@ use super::SimulationState;
 use super::host::SimulationExecutor;
 use super::round::Round;
 use crate::{
-    SignalRef,
+    SignalSlot,
     backend::SimBackend,
     timing::{Halt, NbaSiteRefs, Value, read},
 };
@@ -551,7 +551,7 @@ impl<B: SimBackend> SimulationState<B> {
                 });
             }
         }
-        let narrow = |signal: SignalRef| {
+        let narrow = |signal: SignalSlot| {
             signal.width <= 64
                 && signal.array_layout.is_none()
                 && !(self.four_state && signal.is_4state)
@@ -647,7 +647,7 @@ impl NbaSiteRefs {
 /// object.
 enum NbaValue<'a> {
     Queued(&'a Value),
-    Staged(SignalRef),
+    Staged(SignalSlot),
 }
 
 /// The low `width` bits of a `u64`, for `width` up to 64.
@@ -675,7 +675,7 @@ pub(super) fn restore_working_image<B: SimBackend>(backend: &mut B, image: &[u8]
 /// A nonblocking assignment waiting for the NBA region.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NbaUpdate {
-    pub target: SignalRef,
+    pub target: SignalSlot,
     /// Bit position of the assigned range in the target.
     pub lsb: usize,
     pub width: usize,
@@ -814,11 +814,11 @@ impl NbaUpdate {
 
     // Keep the original plane distance so the mask of a selected element
     // stays in the same place. Event observation still uses the full signal.
-    fn array_window(&self) -> (SignalRef, usize) {
+    fn array_window(&self) -> (SignalSlot, usize) {
         self.window(self.target)
     }
 
-    fn window(&self, mut part: SignalRef) -> (SignalRef, usize) {
+    fn window(&self, mut part: SignalSlot) -> (SignalSlot, usize) {
         let Some(mut layout) = part.array_layout else {
             return (part, self.lsb);
         };
@@ -864,7 +864,7 @@ mod tests {
     #[test]
     fn unchanged_queued_slices_use_the_published_data_and_mask() {
         let mut update = NbaUpdate {
-            target: SignalRef {
+            target: SignalSlot {
                 offset: 3,
                 width: 96,
                 is_4state: true,
@@ -928,7 +928,7 @@ mod tests {
             element_stride: 2,
             plane_size: 24,
         };
-        let target = SignalRef {
+        let target = SignalSlot {
             offset: 4,
             width: 99,
             is_4state: true,
@@ -945,7 +945,7 @@ mod tests {
                 drive: false,
                 at_event: Default::default(),
             };
-            let read = |bytes: &[u8], signal: SignalRef| {
+            let read = |bytes: &[u8], signal: SignalSlot| {
                 let layout = signal.array_layout.unwrap();
                 (
                     layout.gather(&bytes[signal.offset..]),
@@ -977,7 +977,7 @@ mod tests {
                     for (old, new) in patterns.iter().zip(patterns.iter().rev()) {
                         let all = low_bits(target_width);
                         let update = NbaUpdate {
-                            target: SignalRef {
+                            target: SignalSlot {
                                 offset: 0,
                                 width: target_width,
                                 is_4state: false,

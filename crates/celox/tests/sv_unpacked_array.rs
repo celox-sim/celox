@@ -228,7 +228,7 @@ macro_rules! strided_backend_tests {
                 let mut sim = celox::Simulation::from_sv_sources(
                     vec![(source, std::path::Path::new("timed_array.sv"))], "Top",
                 ).four_state(true).$build().unwrap();
-                assert!(sim.signal("mem").array_layout.is_some());
+                assert!(sim.signal_layout(sim.signal("mem")).array_layout.is_some());
                 sim.add_clock("clk", 2, 1);
                 sim.run_until(3).unwrap();
                 assert_eq!(sim.get_four_state(sim.signal("q")), (6u8.into(), 0u8.into()));
@@ -280,7 +280,10 @@ macro_rules! strided_backend_tests {
                         };
                         let mut sim = builder.$build().unwrap();
                         // These arrays must actually select the new layout.
-                        assert_eq!(sim.signal("u").array_layout.is_some(), !packed);
+                        assert_eq!(
+                            sim.signal_layout(sim.signal("u")).array_layout.is_some(),
+                            !packed
+                        );
                         let clk = sim.event("clk");
                         let index = sim.signal("index");
                         sim.modify(|io| io.set(index, 0u8)).unwrap();

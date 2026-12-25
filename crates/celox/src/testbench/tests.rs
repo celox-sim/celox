@@ -115,8 +115,8 @@ fn private_tb_writes_do_not_invalidate_hardware_but_port_aliases_do() {
     let mut sim = Simulator::builder(source, "Top")
         .build_interpreter()
         .unwrap();
-    let scratch = sim.signal("scratch");
-    let a = sim.signal("a");
+    let scratch = sim.signal_layout(sim.signal("scratch"));
+    let a = sim.signal_layout(sim.signal("a"));
     let q = sim.signal("q");
     settle_testbench(&mut sim).unwrap();
     sim_set_u64(&mut sim, scratch, 3);

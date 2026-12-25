@@ -513,7 +513,7 @@ fn top_parameters_merge_common_target_and_cli_without_editing_sv() {
     ));
     let mut sim = attached_simulation(&root.path().join("sim"));
     let signal = sim.signal("y");
-    assert_eq!(signal.width, 16);
+    assert_eq!(sim.signal_layout(signal).width, 16);
     assert_eq!(sim.get(signal), 0u8.into());
     assert_eq!(
         fs::read_to_string(root.path().join("top.sv")).unwrap(),

@@ -6,7 +6,7 @@ mod delays;
 mod parser;
 
 use super::vcd_tasks::{DumpComponent, decode_dump_target, instance_dump_components};
-use crate::{Simulator, backend::SimBackend, ir::SignalRef};
+use crate::{Simulator, backend::SimBackend, ir::SignalSlot};
 use celox_design::{HostRequestKind, HostRequestSite, Severity};
 use celox_runtime::Halt;
 use num_bigint::BigUint;
@@ -23,7 +23,7 @@ struct Path {
     output: Port,
     precision_fs: u64,
     tick_fs: u64,
-    table: SignalRef,
+    table: SignalSlot,
 }
 
 fn unescape(name: &str) -> &str {
@@ -47,7 +47,7 @@ fn component_name(component: &DumpComponent) -> String {
 impl<B: SimBackend> Simulator<B> {
     pub(super) fn run_sdf_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
     ) -> Result<(), Halt> {
         self.annotate(site).map_err(|message| {
             Halt::Error(crate::RuntimeErrorCode::Runtime {
@@ -59,7 +59,7 @@ impl<B: SimBackend> Simulator<B> {
 
     fn sdf_paths(
         &self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
         selection: &str,
     ) -> Result<PathIndex, String> {
         let design = &self.program.design;
@@ -147,7 +147,7 @@ impl<B: SimBackend> Simulator<B> {
         Ok(paths)
     }
 
-    fn annotate(&mut self, site: &HostRequestSite<SignalRef>) -> Result<(), String> {
+    fn annotate(&mut self, site: &HostRequestSite<SignalSlot>) -> Result<(), String> {
         let [file] = site.args.as_slice() else {
             return Err("missing filename".into());
         };

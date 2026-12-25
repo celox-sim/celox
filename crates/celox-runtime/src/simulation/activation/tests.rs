@@ -39,8 +39,8 @@ impl celox_state_layout::LayoutSource<AbsoluteAddr> for NoObjects {
 
 /// The eight-bit four-state slot `index`: its value plane at byte `2 *
 /// index`, its mask plane after it.
-fn slot(index: usize) -> SignalRef {
-    SignalRef {
+fn slot(index: usize) -> SignalSlot {
+    SignalSlot {
         offset: 2 * index,
         width: 8,
         is_4state: true,
@@ -79,13 +79,13 @@ impl ProbeBackend {
         }
         backend
     }
-    fn value(&self, signal: SignalRef) -> Value {
+    fn value(&self, signal: SignalSlot) -> Value {
         (
             self.memory[signal.offset].into(),
             self.memory[signal.offset + 1].into(),
         )
     }
-    fn put(&mut self, signal: SignalRef, value: &Value) {
+    fn put(&mut self, signal: SignalSlot, value: &Value) {
         let byte = |value: &BigUint| value.to_u64_digits().first().copied().unwrap_or(0) as u8;
         self.memory[signal.offset] = byte(&value.0);
         self.memory[signal.offset + 1] = byte(&value.1);
@@ -127,7 +127,7 @@ impl SimBackend for ProbeBackend {
             None => Err(SimulatorErrorCode::InternalError),
         }
     }
-    fn set<T: Copy>(&mut self, signal: SignalRef, val: T) {
+    fn set<T: Copy>(&mut self, signal: SignalSlot, val: T) {
         assert!(std::mem::size_of::<T>() <= 8);
         let mut bytes = [0u8; 8];
         // SAFETY: val is readable for size_of::<T>() bytes; the array is
@@ -141,7 +141,7 @@ impl SimBackend for ProbeBackend {
         }
         self.put(signal, &(u64::from_ne_bytes(bytes).into(), 0u8.into()));
     }
-    fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_as<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         assert!(std::mem::size_of::<T>() <= 8);
         let bytes = self
             .value(signal)
@@ -155,16 +155,16 @@ impl SimBackend for ProbeBackend {
         // for which all bit patterns are valid, within the checked width.
         unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<T>()) }
     }
-    fn set_wide(&mut self, signal: SignalRef, value: BigUint) {
+    fn set_wide(&mut self, signal: SignalSlot, value: BigUint) {
         self.put(signal, &(value, 0u8.into()));
     }
-    fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
+    fn set_four_state(&mut self, signal: SignalSlot, value: BigUint, mask: BigUint) {
         self.put(signal, &(value, mask));
     }
-    fn get(&self, signal: SignalRef) -> BigUint {
+    fn get(&self, signal: SignalSlot) -> BigUint {
         self.value(signal).0
     }
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         self.value(signal)
     }
     fn eval_comb(&mut self) -> Result<(), SimulatorErrorCode> {
@@ -179,7 +179,7 @@ impl SimBackend for ProbeBackend {
     fn apply_ff_at(&mut self, _: NoEvent) -> Result<(), SimulatorErrorCode> {
         unreachable!()
     }
-    fn resolve_signal(&self, _: &AbsoluteAddr) -> SignalRef {
+    fn resolve_signal(&self, _: &AbsoluteAddr) -> SignalSlot {
         unreachable!()
     }
     fn resolve_event(&self, _: &AbsoluteAddr) -> NoEvent {
@@ -339,7 +339,7 @@ fn probe_backup_spans_disjoint_array_planes_without_copying_neighbors() {
         .map(|i| (i.into(), (i + 16).into()))
         .collect::<Vec<Value>>();
     let mut backend = ProbeBackend::new(&values, None);
-    let array = SignalRef {
+    let array = SignalSlot {
         offset: 0,
         width: 10,
         is_4state: true,

@@ -6,7 +6,7 @@ use celox_runtime::{Halt, SimulatorErrorCode};
 impl<B: SimBackend> Simulator<B> {
     pub(crate) fn run_hdl_read_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
     ) -> Result<(), Halt> {
         let ([path], [status, output]) = (site.args.as_slice(), site.results.as_slice()) else {
             return Err(SimulatorErrorCode::InternalError.into());
@@ -38,7 +38,7 @@ impl<B: SimBackend> Simulator<B> {
         Ok(())
     }
 
-    fn hdl_selection(&mut self, path: &str) -> Option<(SignalRef, usize, usize)> {
+    fn hdl_selection(&mut self, path: &str) -> Option<(SignalSlot, usize, usize)> {
         let path = path.strip_prefix("$root.").unwrap_or(path);
         // Brackets in an instance path belong to that instance. Selections
         // of the final signal are interpreted in its declared index space.

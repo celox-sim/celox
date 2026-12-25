@@ -121,7 +121,7 @@ impl<B: SimBackend> Simulator<B> {
 
     pub(crate) fn run_plusargs_request(
         &mut self,
-        site: &celox_design::HostRequestSite<SignalRef>,
+        site: &celox_design::HostRequestSite<SignalSlot>,
         _timestamp: u64,
     ) -> Result<(), celox_runtime::Halt> {
         let query_signal = site.args[0].id;
@@ -196,7 +196,7 @@ impl<B: SimBackend> Simulator<B> {
 
     pub(crate) fn apply_testbench_memory_writes(
         &mut self,
-        signal: SignalRef,
+        signal: SignalSlot,
         runs: &[InitialMemoryWriteRun],
     ) {
         self.apply_initial_memory_writes(signal, runs);
@@ -205,7 +205,7 @@ impl<B: SimBackend> Simulator<B> {
 
     pub(super) fn apply_initial_memory_writes(
         &mut self,
-        signal: SignalRef,
+        signal: SignalSlot,
         runs: &[InitialMemoryWriteRun],
     ) {
         let value_byte_size = signal.width.div_ceil(8);
@@ -290,7 +290,7 @@ fn initial_words_require_an_exact_write_mask_and_clip_both_planes() {
 #[test]
 fn initial_runs_preserve_neighbor_bits_and_parent_mask_stride() {
     for (width, stride) in [(8usize, 1usize), (16, 2), (12, 2), (8, 4)] {
-        let signal = SignalRef {
+        let signal = SignalSlot {
             offset: 3,
             width: 4 * width,
             is_4state: true,

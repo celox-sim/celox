@@ -20,7 +20,7 @@ use celox_design::{
 };
 
 use crate::{
-    AbsoluteAddr, SignalRef,
+    AbsoluteAddr, SignalSlot,
     backend::{EventHandle, SimBackend},
     derived_tick::{
         DerivedTickPlan, DerivedTickPlans, DerivedTickScratch, EdgeRun, EventDomain, TickExecutor,
@@ -116,7 +116,7 @@ impl Edge {
 #[derive(Clone, Copy, Debug)]
 pub struct EventEdge {
     /// The event's canonical signal.
-    pub signal: SignalRef,
+    pub signal: SignalSlot,
     pub kind: Option<DomainKind>,
     /// Combinational logic reads the signal.
     pub comb_read: bool,
@@ -347,7 +347,7 @@ fn moved_only(comb_read: bool) -> EdgeOutcome {
 
 /// The edge level of `signal` (see [`celox_design::edges`]): 0, 1, or, in a
 /// four-state design, x or z.
-fn level<B: SimBackend>(backend: &B, signal: SignalRef) -> u8 {
+fn level<B: SimBackend>(backend: &B, signal: SignalSlot) -> u8 {
     if signal.is_4state && backend.layout().four_state {
         edge_level::<true, _>(backend, signal)
     } else {
@@ -364,23 +364,23 @@ fn known(level: u8) -> Option<bool> {
 /// which a host observing its writes (a timed simulation's waits and
 /// counters) routes through its watch.
 pub trait SignalWrite<B> {
-    fn write(&mut self, backend: &mut B, signal: SignalRef, level: u8);
+    fn write(&mut self, backend: &mut B, signal: SignalSlot, level: u8);
 }
 
-impl<B, F: FnMut(&mut B, SignalRef, u8)> SignalWrite<B> for F {
-    fn write(&mut self, backend: &mut B, signal: SignalRef, level: u8) {
+impl<B, F: FnMut(&mut B, SignalSlot, u8)> SignalWrite<B> for F {
+    fn write(&mut self, backend: &mut B, signal: SignalSlot, level: u8) {
         self(backend, signal, level);
     }
 }
 
 /// A plain write of the level, for hosts that observe nothing.
-pub fn set_level<B: SimBackend>(backend: &mut B, signal: SignalRef, level: u8) {
+pub fn set_level<B: SimBackend>(backend: &mut B, signal: SignalSlot, level: u8) {
     backend.set(signal, level);
 }
 
 /// Write an encoded edge level (`0`, `1`, `LEVEL_UNKNOWN | 1` for X, or
 /// `LEVEL_UNKNOWN` for Z) to `signal`. Two-state signals collapse X/Z to `0`.
-pub fn set_edge_level<B: SimBackend>(backend: &mut B, signal: SignalRef, level: u8) {
+pub fn set_edge_level<B: SimBackend>(backend: &mut B, signal: SignalSlot, level: u8) {
     if level & LEVEL_UNKNOWN != 0 {
         if signal.is_4state && backend.layout().four_state {
             backend.set_four_state(
@@ -396,7 +396,7 @@ pub fn set_edge_level<B: SimBackend>(backend: &mut B, signal: SignalRef, level: 
     }
 }
 
-fn normalize_target<B: SimBackend>(backend: &B, signal: SignalRef, target: LogicLevel) -> u8 {
+fn normalize_target<B: SimBackend>(backend: &B, signal: SignalSlot, target: LogicLevel) -> u8 {
     let encoded = target.edge_level();
     if encoded & LEVEL_UNKNOWN != 0 && !(signal.is_4state && backend.layout().four_state) {
         0
@@ -811,7 +811,7 @@ where
     let mut sources: Vec<EventDomain<E>> = Vec::with_capacity(if cached { 0 } else { moves.len() });
     let mut moved_plans = Vec::new();
     let mut changed = Vec::with_capacity(if cached { moves.len() } else { 0 });
-    let mut transitions: Vec<(SignalRef, (u8, u8))> = Vec::new();
+    let mut transitions: Vec<(SignalSlot, (u8, u8))> = Vec::new();
     let mut comb_read = false;
     let mut any_moved = false;
     for &(event, from, to) in moves {
@@ -948,7 +948,7 @@ where
     let mut sources: Vec<EventDomain<E>> = Vec::with_capacity(if cached { 0 } else { moves.len() });
     let mut moved_plans = Vec::new();
     let mut changed = Vec::with_capacity(if cached { moves.len() } else { 0 });
-    let mut transitions: Vec<(SignalRef, (u8, u8))> = Vec::new();
+    let mut transitions: Vec<(SignalSlot, (u8, u8))> = Vec::new();
     let mut comb_read = false;
     let mut any_moved = false;
     for &(event, edge) in moves {
@@ -1059,7 +1059,7 @@ pub fn run_tick<X, E>(
     scratch: &mut DerivedTickScratch,
     event: E,
     dirty: bool,
-    mut write: impl FnMut(&mut X::Backend, SignalRef, u8),
+    mut write: impl FnMut(&mut X::Backend, SignalSlot, u8),
 ) -> Result<(), Halt>
 where
     X: TickExecutor,
