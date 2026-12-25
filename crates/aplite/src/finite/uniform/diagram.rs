@@ -36,7 +36,7 @@ pub(super) struct Circuit {
 }
 
 impl Circuit {
-    pub(super) fn new(blast: &mut Blast, root: Lit, b: &mut Budget) -> Res<Self> {
+    pub(super) fn new(formula: &Term, blast: &mut Blast, root: Lit, b: &mut Budget) -> Res<Self> {
         b.tick(blast.vars as u64)?;
         let mut gates = vec![None; blast.vars + 1];
         for (&(op, x, y), &z) in &blast.gates {
@@ -51,7 +51,7 @@ impl Circuit {
             b.tick(1)?;
             gates[z as usize] = Some([g, x, y]);
         }
-        let fixed = probe::fixed_inputs(blast, root, b)?;
+        let fixed = probe::fixed_inputs(formula, blast, root, b)?;
         Ok(Self { gates, fixed })
     }
 
