@@ -16,6 +16,7 @@ mod preprocess;
 mod reduce;
 mod sat2;
 mod separate;
+mod small_all_dec;
 mod small_cnf;
 mod td;
 mod twin_cut;
