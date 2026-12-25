@@ -634,12 +634,12 @@ impl Plan<'_> {
         g.b.switch_to_block(done);
     }
 
-    /// [`Self::judge_gates`] as bit planes over the tracked positions, in a
-    /// two-state design whose event word is one machine word: the gated
-    /// clocks a changed source judges form a mask, their current levels one
-    /// word, and the edge formulas run once per word instead of once per
-    /// clock. Returns the active edges and the updated levels, or `None`
-    /// where the per-clock form is needed.
+    /// [`Self::judge_gates`] as bit planes over the tracked positions, when
+    /// the event word fits in one machine word: the gated clocks a changed
+    /// source judges form a mask, their current levels form one word (two in
+    /// four-state mode), and the edge formulas run once per word instead of
+    /// once per clock. Returns the active edges and the updated levels, or
+    /// `None` where the per-clock form is needed.
     fn judge_gates_batched(
         &self,
         g: &mut Generator<'_>,
@@ -648,9 +648,10 @@ impl Plan<'_> {
         active: RegisterId,
     ) -> Option<(RegisterId, Levels)> {
         let width = self.event_bits;
-        if g.four_state.is_some() || width > 64 || tracked.len() > width {
+        if width > 64 || tracked.len() > width {
             return None;
         }
+        let four_state = g.four_state.is_some();
         let zero = g.constant(0, width);
         // The positions whose clocks a changed source judges.
         let mut judged = zero;
@@ -673,16 +674,14 @@ impl Plan<'_> {
             .iter()
             .flat_map(|(_, gated)| gated.iter().copied())
             .collect();
-        clocks.sort_unstable();
+        clocks.sort_unstable_by_key(|&clock| position(tracked, clock));
         clocks.dedup();
-        let mut is = zero;
+        let mut is_values = zero;
+        let mut is_unknown = four_state.then_some(zero);
         let (mut rising, mut falling, mut toggling) =
             (BigUint::default(), BigUint::default(), BigUint::default());
         for &clock in &clocks {
             let bit = position(tracked, clock);
-            let level = g.level(&self.events[clock]);
-            let set = g.bit_of(level, bit, width);
-            is = g.binary(width, is, BinaryOp::Or, set);
             let event = &self.events[clock];
             let one = BigUint::from(1u8) << bit;
             if event.any_settled {
@@ -693,13 +692,79 @@ impl Plan<'_> {
                 falling |= one;
             }
         }
+        let place_lanes =
+            |g: &mut Generator<'_>, acc: RegisterId, lanes: RegisterId, len: usize, base: usize| {
+                let widened = if len == width {
+                    lanes
+                } else {
+                    g.widen_to(lanes, len, width)
+                };
+                let shifted = if base == 0 {
+                    widened
+                } else {
+                    let shift = g.constant(base as u64, width);
+                    g.binary(width, widened, BinaryOp::Shl, shift)
+                };
+                g.binary(width, acc, BinaryOp::Or, shifted)
+            };
+        let mut rest = clocks.as_slice();
+        while let Some((&clock, tail)) = rest.split_first() {
+            let base_bit = position(tracked, clock);
+            let contig_len = rest
+                .iter()
+                .enumerate()
+                .take_while(|&(lane, &c)| position(tracked, c) == base_bit + lane)
+                .count();
+            if let Some((val_lanes, unk_lanes, len)) =
+                self.sample_clock_bytes(g, &rest[..contig_len])
+            {
+                is_values = place_lanes(g, is_values, val_lanes, len, base_bit);
+                if let (Some(acc_unk), Some(unk)) = (is_unknown, unk_lanes) {
+                    is_unknown = Some(place_lanes(g, acc_unk, unk, len, base_bit));
+                }
+                rest = &rest[len..];
+            } else {
+                let level = g.level(&self.events[clock]);
+                let (val, unk) = g.level_planes(level);
+                let set = g.bit_of(val, base_bit, width);
+                is_values = g.binary(width, is_values, BinaryOp::Or, set);
+                if let (Some(acc_unk), Some(unk)) = (is_unknown, unk) {
+                    let set_unk = g.bit_of(unk, base_bit, width);
+                    is_unknown = Some(g.binary(width, acc_unk, BinaryOp::Or, set_unk));
+                }
+                rest = tail;
+            }
+        }
         let was = levels.values;
+        let is = is_values;
         let all = g.ones(width);
         let not_was = g.binary(width, was, BinaryOp::Xor, all);
         let not_is = g.binary(width, is, BinaryOp::Xor, all);
-        let rises = g.binary(width, not_was, BinaryOp::And, is);
-        let falls = g.binary(width, was, BinaryOp::And, not_is);
-        let toggles = g.binary(width, was, BinaryOp::Xor, is);
+        let (rises, falls, toggles) =
+            if let Some((old_unknown, new_unknown)) = levels.unknown.zip(is_unknown) {
+                let both_unknown = g.binary(width, old_unknown, BinaryOp::And, new_unknown);
+                let some_known = g.binary(width, both_unknown, BinaryOp::Xor, all);
+                // Table 9-2 rising: (was != 1) & (is != 0) & !(was_u & is_u)
+                let rise_leaves = g.binary(width, not_was, BinaryOp::Or, old_unknown);
+                let rise_reaches = g.binary(width, is, BinaryOp::Or, new_unknown);
+                let rises = g.binary(width, rise_leaves, BinaryOp::And, rise_reaches);
+                let rises = g.binary(width, rises, BinaryOp::And, some_known);
+                // Table 9-2 falling: (was != 0) & (is != 1) & !(was_u & is_u)
+                let fall_leaves = g.binary(width, was, BinaryOp::Or, old_unknown);
+                let fall_reaches = g.binary(width, not_is, BinaryOp::Or, new_unknown);
+                let falls = g.binary(width, fall_leaves, BinaryOp::And, fall_reaches);
+                let falls = g.binary(width, falls, BinaryOp::And, some_known);
+                // Any settled change: value bit or unknown bit differs.
+                let val_diff = g.binary(width, was, BinaryOp::Xor, is);
+                let unk_diff = g.binary(width, old_unknown, BinaryOp::Xor, new_unknown);
+                let toggles = g.binary(width, val_diff, BinaryOp::Or, unk_diff);
+                (rises, falls, toggles)
+            } else {
+                let rises = g.binary(width, not_was, BinaryOp::And, is);
+                let falls = g.binary(width, was, BinaryOp::And, not_is);
+                let toggles = g.binary(width, was, BinaryOp::Xor, is);
+                (rises, falls, toggles)
+            };
         let mut edges = zero;
         for (kind_edges, lanes) in [(rises, rising), (falls, falling), (toggles, toggling)] {
             if lanes == BigUint::default() {
@@ -726,17 +791,16 @@ impl Plan<'_> {
             by_index
         };
         let active = g.binary(width, active, BinaryOp::Or, edges);
-        let kept = g.binary(width, judged, BinaryOp::Xor, all);
-        let kept = g.binary(width, was, BinaryOp::And, kept);
+        let kept_mask = g.binary(width, judged, BinaryOp::Xor, all);
+        let kept = g.binary(width, was, BinaryOp::And, kept_mask);
         let moved = g.binary(width, is, BinaryOp::And, judged);
         let values = g.binary(width, kept, BinaryOp::Or, moved);
-        Some((
-            active,
-            Levels {
-                values,
-                unknown: None,
-            },
-        ))
+        let unknown = levels.unknown.zip(is_unknown).map(|(old_u, new_u)| {
+            let kept_u = g.binary(width, old_u, BinaryOp::And, kept_mask);
+            let moved_u = g.binary(width, new_u, BinaryOp::And, judged);
+            g.binary(width, kept_u, BinaryOp::Or, moved_u)
+        });
+        Some((active, Levels { values, unknown }))
     }
 
     /// The tracked events whose levels moved to their active edge against
@@ -785,8 +849,9 @@ impl Plan<'_> {
         let mut unknowns = Vec::new();
         let mut rest = tracked;
         while let Some((&index, tail)) = rest.split_first() {
-            if let Some((value, len)) = self.sample_clock_bytes(g, rest) {
+            if let Some((value, unknown, len)) = self.sample_clock_bytes(g, rest) {
                 values.push(value);
+                unknowns.extend(unknown);
                 rest = &rest[len..];
             } else {
                 let level = g.level(&self.events[index]);
@@ -815,27 +880,91 @@ impl Plan<'_> {
         }
     }
 
-    /// Gather the low bits of consecutive one-bit state bytes into a bit plane.
+    /// Gather the low bits of consecutive one-bit state bytes into bit planes.
+    ///
+    /// Two-state one-bit signals occupy 1 byte each (`[v0, v1, ..., v7]`), so
+    /// one 64-bit `ReadState` load gathers up to 8 signals. Four-state one-bit
+    /// signals occupy 2 bytes each (`[v0, m0, v1, m1, v2, m2, v3, m3]`), so
+    /// one 64-bit `ReadState` load gathers both value and mask planes for up
+    /// to 4 signals with zero cross-lane carry.
     fn sample_clock_bytes(
         &self,
         g: &mut Generator<'_>,
         events: &[usize],
-    ) -> Option<(RegisterId, usize)> {
-        if events.len() < 3 || g.four_state.is_some() || g.outlined.is_none() {
+    ) -> Option<(RegisterId, Option<RegisterId>, usize)> {
+        if events.len() < 2 || g.outlined.is_none() {
             return None;
         }
         let layout = g.program.layout();
+        let first_event = &self.events[events[0]];
+        if first_event.width != 1 || layout.unpacked_arrays.contains_key(&first_event.signal) {
+            return None;
+        }
+        let first_four_state = g.keeps_unknowns(first_event.signal);
+        let base = layout.offsets.get(&first_event.signal).copied()?;
+        if base.checked_add(8)? > layout.total_size {
+            return None;
+        }
+
+        if first_four_state {
+            if layout.plane_size(&first_event.signal) != 1 {
+                return None;
+            }
+            let offset = |index: usize| {
+                let event = &self.events[index];
+                if event.width != 1
+                    || !g.keeps_unknowns(event.signal)
+                    || layout.unpacked_arrays.contains_key(&event.signal)
+                    || layout.plane_size(&event.signal) != 1
+                {
+                    return None;
+                }
+                layout.offsets.get(&event.signal).copied()
+            };
+            let len = events
+                .iter()
+                .take(4)
+                .enumerate()
+                .take_while(|&(lane, &event)| offset(event) == Some(base + lane * 2))
+                .count();
+            if len < 2 {
+                return None;
+            }
+            let address = g.constant(base as u64, 64);
+            let word = g.native_load(
+                celox_sir::native_memory::NativeMemoryOp::ReadState,
+                vec![address],
+            );
+            let mask = g.constant(0x0001_0001_0001_0001, 64);
+            let stride = g.constant(0x0001_0002_0004_0008, 64);
+            // Bit 0 of bytes 0, 2, 4, 6 lands at bits 48..51 with no bit overlap.
+            let v_bits = g.binary(64, word, BinaryOp::And, mask);
+            let v_prod = g.binary(64, v_bits, BinaryOp::Mul, stride);
+            let v_lanes = g.b.alloc_bit(len, false);
+            g.b.emit(SIRInstruction::Slice(v_lanes, v_prod, 48, len));
+            // Bit 0 of bytes 1, 3, 5, 7 lands at bits 48..51 after shifting by 8.
+            let eight = g.constant(8, 64);
+            let shifted = g.binary(64, word, BinaryOp::Shr, eight);
+            let m_bits = g.binary(64, shifted, BinaryOp::And, mask);
+            let m_prod = g.binary(64, m_bits, BinaryOp::Mul, stride);
+            let m_lanes = g.b.alloc_bit(len, false);
+            g.b.emit(SIRInstruction::Slice(m_lanes, m_prod, 48, len));
+            return Some((v_lanes, Some(m_lanes), len));
+        }
+
+        if events.len() < 3 {
+            return None;
+        }
         let offset = |index: usize| {
             let event = &self.events[index];
-            if event.width != 1 {
+            if event.width != 1
+                || g.keeps_unknowns(event.signal)
+                || layout.unpacked_arrays.contains_key(&event.signal)
+            {
                 return None;
             }
             layout.offsets.get(&event.signal).copied()
         };
-        let base = offset(events[0])?;
-        if base.checked_add(8)? > layout.total_size {
-            return None;
-        }
         let len = events
             .iter()
             .take(8)
@@ -857,7 +986,8 @@ impl Plan<'_> {
         let product = g.binary(64, bits, BinaryOp::Mul, stride);
         let lanes = g.b.alloc_bit(len, false);
         g.b.emit(SIRInstruction::Slice(lanes, product, 56, len));
-        Some((lanes, len))
+        let unknown = g.four_state.is_some().then(|| g.constant(0, len));
+        Some((lanes, unknown, len))
     }
     /// Judge independent edges as bit planes, in chunks of at most one word.
     /// Baselines use tracked positions; the result uses event indices, which
