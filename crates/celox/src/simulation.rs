@@ -187,7 +187,13 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
 
     #[inline]
     fn eval_only_ff_at(&mut self, event: B::Event) -> Result<(), Halt> {
+        let before_seq = (!self.finish_sites).then(|| self.runtime_event_write_seq());
         self.eval_only_ff_at_checked(event)?;
+        if let Some(before_seq) = before_seq
+            && self.has_runtime_finish_since(before_seq)
+        {
+            return Err(Halt::Finish);
+        }
         self.runtime_finish()
     }
 

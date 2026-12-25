@@ -47,6 +47,7 @@ pub struct EventDomain<E> {
     pub eval_apply: E,
     pub eval_only: Option<E>,
     pub apply: Option<E>,
+    pub may_halt: bool,
 }
 
 impl<E: Copy> EventDomain<E> {
@@ -58,6 +59,7 @@ impl<E: Copy> EventDomain<E> {
             eval_apply,
             eval_only,
             apply,
+            may_halt: false,
         })
     }
 
@@ -330,10 +332,12 @@ pub fn build_derived_tick_plans<B: SimBackend>(
     }
     let two_state = !backend.layout().four_state;
     let derived = |target: &AbsoluteAddr| {
+        let mut domain = EventDomain::resolve(backend, target)?;
+        domain.may_halt = model.halt_domains.contains(target);
         Some(DerivedDomain {
             signal: backend.resolve_signal(target),
             kind: model.kind(target),
-            domain: EventDomain::resolve(backend, target)?,
+            domain,
         })
     };
     let mut plans = Vec::with_capacity(backend.num_events());
@@ -386,6 +390,7 @@ pub fn build_derived_tick_plans<B: SimBackend>(
             eval_apply: *event,
             eval_only,
             apply,
+            may_halt: model.halt_domains.contains(&canonical),
         };
         scratch.prepare(domains.len() + gated.len(), levers.len());
         any = true;
@@ -702,7 +707,10 @@ impl<E: EventHandle> DerivedTickPlan<E> {
         X::Backend: SimBackend<Event = E>,
     {
         let gated = ready.iter().map(|&index| &self.gated[index].derived.domain);
-        if !self.independent || ready.is_empty() {
+        if !self.independent
+            || ready.is_empty()
+            || sources.iter().chain(gated.clone()).any(|d| d.may_halt)
+        {
             return fire(executor, settle, sources.iter().chain(gated));
         }
         // Each domain finds the state the others leave alone, so running
@@ -848,7 +856,15 @@ where
             Ok(())
         }
         (Some(domain), None) => {
-            if settle {
+            if domain.may_halt
+                && let (Some(eval_only), Some(apply)) = (domain.eval_only, domain.apply)
+            {
+                if settle {
+                    executor.eval_comb()?;
+                }
+                executor.eval_only_ff_at(eval_only)?;
+                executor.apply_ff_at(apply)
+            } else if settle {
                 executor.eval_comb_apply_ff_at(domain.eval_apply)
             } else {
                 executor.eval_apply_ff_at(domain.eval_apply)

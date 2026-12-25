@@ -2180,6 +2180,11 @@ pub struct RuntimeSchema<A> {
     /// their blocking assignments, in the active region; their apply units
     /// commit only the nonblocking results.
     pub active_commits: Vec<A>,
+    /// Canonical event domains whose evaluation may halt the simulation
+    /// (`$finish`, `$stop`, `$fatal`, or a runtime error), so single-domain
+    /// evaluation splits `eval_only` and `apply` and leaves NBAs unpublished
+    /// when evaluation halts.
+    pub halt_domains: Vec<A>,
     /// Objects through which design code reads the simulation time, at
     /// most one per module instance. Before each round a timed scheduler
     /// stores the current time into each, as [`TIME_SLOT_WIDTH`] bits.
@@ -2654,6 +2659,7 @@ impl<A> Default for RuntimeSchema<A> {
             nba_sites: Vec::new(),
             host_request_sites: Vec::new(),
             active_commits: Vec::new(),
+            halt_domains: Vec::new(),
             time_slots: Vec::new(),
             sample_shadows: Vec::new(),
             initial_copies: Vec::new(),

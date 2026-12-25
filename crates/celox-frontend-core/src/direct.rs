@@ -1103,6 +1103,33 @@ impl Stmt {
         }
     }
 
+    /// May sampling this clock halt the simulation (`$finish`, `$stop`, `$fatal`)?
+    pub fn may_halt(&self, sites: &[celox_design::RuntimeEventSite]) -> bool {
+        match self {
+            Self::Emit(site, _) => sites.get(*site).is_some_and(|site| {
+                matches!(
+                    site.kind,
+                    celox_design::RuntimeEventKind::Finish | celox_design::RuntimeEventKind::Stop
+                ) || site.kind.is_fatal()
+            }),
+            Self::Active(inner) | Self::Blocking(inner) | Self::CopyOut(inner) => {
+                inner.may_halt(sites)
+            }
+            Self::If(_, a, b)
+            | Self::Loop {
+                body: a, step: b, ..
+            } => a.iter().chain(b).any(|stmt| stmt.may_halt(sites)),
+            Self::For(spec) => spec.body.iter().any(|stmt| stmt.may_halt(sites)),
+            Self::OnChange(_, body, _)
+            | Self::Named(_, _, body)
+            | Self::RandomStream { body, .. }
+            | Self::Block(body)
+            | Self::Call(body)
+            | Self::Parallel(body) => body.iter().any(|stmt| stmt.may_halt(sites)),
+            _ => false,
+        }
+    }
+
     /// Bits definitely assigned at the end of a blocking process. Branches
     /// contribute only their intersection. A dynamic store can update an
     /// already initialized word but cannot establish complete coverage.

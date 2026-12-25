@@ -370,6 +370,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             EventInfo {
                 canonical_id: usize::MAX,
                 is_cascaded: false,
+                may_halt: false,
                 eval_ff_event: None,
                 eval_only_event: None,
                 apply_event: None,
@@ -380,11 +381,13 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             let addr = backend.id_to_addr_slice()[id];
             let canonical = events.canonical(addr);
             let is_cascaded = events.cascaded_events.contains(&canonical);
+            let may_halt = model.halt_domains.contains(&canonical);
 
             if let Some(domain) = EventDomain::resolve(backend, &canonical) {
                 *info = EventInfo {
                     canonical_id: domain.eval_apply.id(),
                     is_cascaded,
+                    may_halt,
                     eval_ff_event: Some(domain.eval_apply),
                     eval_only_event: domain.eval_only,
                     apply_event: domain.apply,

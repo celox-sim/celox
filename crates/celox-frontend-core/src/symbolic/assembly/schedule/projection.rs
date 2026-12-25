@@ -17,6 +17,7 @@ pub(super) fn project_design(
     direct_writes_by_event: HashMap<AbsoluteAddr, Vec<VarAtomBase<RegionedAbsoluteAddr>>>,
     counted: BTreeMap<AbsoluteAddr, EventWatch<AbsoluteAddr>>,
     active_commits: Vec<AbsoluteAddr>,
+    halt_domains: Vec<AbsoluteAddr>,
     settle_flags: Option<scheduler::SettlePartitioning<AbsoluteAddr>>,
     settle_partitions: Vec<scheduler::SettlePartition<AbsoluteAddr>>,
     settle_copies: Vec<(AbsoluteAddr, AbsoluteAddr)>,
@@ -187,6 +188,7 @@ pub(super) fn project_design(
         .map(|site| site.map(project))
         .collect();
     let active_commits: Vec<StateAddr> = active_commits.into_iter().map(project).collect();
+    let halt_domains: Vec<StateAddr> = halt_domains.into_iter().map(project).collect();
     let time_slots: Vec<StateAddr> = time_slots.into_iter().map(project).collect();
     let sample_shadows: Vec<(StateAddr, StateAddr)> = sample_shadows
         .into_iter()
@@ -295,6 +297,7 @@ pub(super) fn project_design(
             nba_sites,
             host_request_sites,
             active_commits,
+            halt_domains,
             time_slots,
             sample_shadows,
             initial_copies,

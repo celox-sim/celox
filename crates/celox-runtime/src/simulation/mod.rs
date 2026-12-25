@@ -58,6 +58,7 @@ type ProcessWakeup = Reverse<(u64, usize)>;
 pub struct EventInfo<B: SimBackend> {
     pub canonical_id: usize,
     pub is_cascaded: bool,
+    pub may_halt: bool,
     pub eval_ff_event: Option<B::Event>,
     pub eval_only_event: Option<B::Event>,
     pub apply_event: Option<B::Event>,
@@ -76,6 +77,7 @@ impl<B: SimBackend> std::fmt::Debug for EventInfo<B> {
         f.debug_struct("EventInfo")
             .field("canonical_id", &self.canonical_id)
             .field("is_cascaded", &self.is_cascaded)
+            .field("may_halt", &self.may_halt)
             .field("eval_ff_event", &self.eval_ff_event)
             .field("eval_only_event", &self.eval_only_event)
             .field("apply_event", &self.apply_event)

@@ -332,7 +332,7 @@ impl<B: SimBackend> SimulationState<B> {
                 if can_use_eval_apply {
                     let single_id = marked_bits.iter().next().expect("one marked trigger");
                     let info = self.model.event_info[single_id];
-                    can_use_eval_apply = !info.is_cascaded;
+                    can_use_eval_apply = !info.is_cascaded && !info.may_halt;
                     if can_use_eval_apply {
                         if let Some(event) = info.eval_ff_event {
                             discovered_in_this_step.insert(single_id);

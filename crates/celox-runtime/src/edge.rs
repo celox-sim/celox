@@ -14,8 +14,9 @@
 //! settle on the next active edge.
 
 use celox_design::{
-    DomainKind, EventTopology, GateOp,
+    DomainKind, GateOp,
     edges::{LEVEL_UNKNOWN, settled_edge},
+    schedule::ScheduleModel,
 };
 
 use crate::{
@@ -128,6 +129,10 @@ pub struct EventEdge {
     /// nothing commits on that edge, so no domain clocked from state runs
     /// either, and a host only needs to store the level.
     pub inactive_runs: bool,
+    /// Evaluation of this domain may halt (`$finish`, `$stop`, `$fatal`, or a
+    /// runtime error), so single-domain evaluation splits `eval_only` + `apply`
+    /// and leaves NBAs unpublished on halt.
+    pub may_halt: bool,
 }
 
 impl EventEdge {
@@ -178,9 +183,10 @@ pub type EventEdges = std::sync::Arc<[EventEdge]>;
 /// Resolve the edge information of every event of `backend`.
 pub fn build_event_edges<B: SimBackend>(
     backend: &B,
-    events: &EventTopology<AbsoluteAddr>,
-    kinds: &fxhash::FxHashMap<AbsoluteAddr, DomainKind>,
+    model: &ScheduleModel<AbsoluteAddr>,
 ) -> EventEdges {
+    let events = &model.events;
+    let kinds = &model.kinds;
     backend
         .id_to_addr_slice()
         .iter()
@@ -194,6 +200,7 @@ pub fn build_event_edges<B: SimBackend>(
                 comb_read,
                 level_read: comb_read || !events.level_unread_by_domain.contains(&canonical),
                 inactive_runs: false,
+                may_halt: model.halt_domains.contains(&canonical),
             };
             let inactive = info.active_edge().opposite();
             info.inactive_runs = info.can_fire(inactive)
@@ -485,6 +492,21 @@ where
     if !fires {
         return Ok(moved_only(comb_read));
     }
+    if info.may_halt {
+        let addr = executor.backend().id_to_addr_slice()[event.id()];
+        if let (Some(eval_only), Some(apply)) = (
+            executor.backend().resolve_eval_only_event(&addr),
+            executor.backend().resolve_apply_event(&addr),
+        ) {
+            if settle {
+                executor.eval_comb()?;
+            }
+            executor.eval_only_ff_at(eval_only)?;
+            executor.apply_ff_at(apply)?;
+            executor.eval_comb()?;
+            return Ok(EdgeOutcome::Settled);
+        }
+    }
     if settle {
         executor.eval_comb_apply_ff_at(event)?;
     } else {
@@ -560,6 +582,21 @@ where
     }
     if !fires {
         return Ok(moved_only(comb_read));
+    }
+    if info.may_halt {
+        let addr = executor.backend().id_to_addr_slice()[event.id()];
+        if let (Some(eval_only), Some(apply)) = (
+            executor.backend().resolve_eval_only_event(&addr),
+            executor.backend().resolve_apply_event(&addr),
+        ) {
+            if settle {
+                executor.eval_comb()?;
+            }
+            executor.eval_only_ff_at(eval_only)?;
+            executor.apply_ff_at(apply)?;
+            executor.eval_comb()?;
+            return Ok(EdgeOutcome::Settled);
+        }
     }
     if settle {
         executor.eval_comb_apply_ff_at(event)?;
@@ -809,6 +846,7 @@ where
                     eval_apply: event,
                     eval_only: executor.backend().resolve_eval_only_event(&address),
                     apply: executor.backend().resolve_apply_event(&address),
+                    may_halt: info.may_halt,
                 });
             }
             if let Some(Some(plan)) = plans.get(id) {
@@ -832,6 +870,7 @@ where
                     eval_apply: event,
                     eval_only: executor.backend().resolve_eval_only_event(&address),
                     apply: executor.backend().resolve_apply_event(&address),
+                    may_halt: edges[id].may_halt,
                 });
             }
             if let Some(Some(plan)) = plans.get(id) {
@@ -931,6 +970,7 @@ where
                     eval_apply: event,
                     eval_only: executor.backend().resolve_eval_only_event(&address),
                     apply: executor.backend().resolve_apply_event(&address),
+                    may_halt: info.may_halt,
                 });
             }
             if let Some(Some(plan)) = plans.get(id) {
@@ -954,6 +994,7 @@ where
                     eval_apply: event,
                     eval_only: executor.backend().resolve_eval_only_event(&address),
                     apply: executor.backend().resolve_apply_event(&address),
+                    may_halt: edges[id].may_halt,
                 });
             }
             if let Some(Some(plan)) = plans.get(id) {

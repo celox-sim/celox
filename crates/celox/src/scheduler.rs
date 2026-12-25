@@ -911,9 +911,6 @@ struct Event<'units> {
     eval_apply: Cow<'units, [Unit]>,
     /// Blocking results make the reference evaluate before NBA publication.
     active_commit: bool,
-    /// In `EventTopology::cascaded_events`, so the reference evaluates via
-    /// split `eval_only` + `apply` instead of fused `eval_apply`.
-    cascaded: bool,
     /// Wiring-only clock changes do not invalidate the datapath.
     aliases: Option<Vec<Unit>>,
     /// The units of the path of several triggered domains, which a design
