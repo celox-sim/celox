@@ -2125,6 +2125,13 @@ pub(super) fn element_records(target: &ContainerType, op: ContainerOp) -> Conver
             "comparison of dynamic containers of unpacked structures with dynamic container members",
         ));
     }
+    // Handle identity compares raw bytes. For real fields this would
+    // distinguish signed zeroes and equate identical NaN payloads.
+    if record.fields.iter().any(|field| field.real) {
+        return Err(unsupported(
+            "comparison of dynamic containers of unpacked structures with real or shortreal members",
+        ));
+    }
     if op == ContainerOp::CaseEqual || !record.fields.iter().any(|field| field.four_state) {
         return Ok(None);
     }

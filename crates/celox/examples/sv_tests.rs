@@ -1023,6 +1023,48 @@ void edit(const svOpenArrayHandle data) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_arrays_copy_floating_record_fields_at_their_declared_precision() {
+        let sv = r#"module top;
+    typedef struct { real x; shortreal y; int n; } item_t;
+    item_t values[];
+    item_t queue[$];
+    item_t tmp;
+    import "DPI-C" context function void edit(inout item_t data[]);
+    initial begin
+        values = new[2];
+        values[0].x = 1.5;
+        values[1].y = -2.25;
+        values[1].n = 3;
+        edit(values);
+        if (values[0].x != 2.5 || values[1].y != -1.25 || values[1].n != 6)
+            $fatal(1, "dynamic array");
+        tmp.x = 1.5;
+        tmp.y = -2.25;
+        tmp.n = 3;
+        queue.push_back(tmp);
+        queue.push_back(tmp);
+        edit(queue);
+        tmp = queue.pop_back();
+        if (queue[0].x != 2.5 || tmp.x != 1.5 || tmp.y != -1.25 || tmp.n != 6)
+            $fatal(1, "queue");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle h) {
+    item_t *v = svGetArrayPtr(h);
+    if (v && svSize(h, 1) == 2 && v[0].x == 1.5 && v[1].y == -2.25f && v[1].n == 3) {
+        v[0].x += 1.0;
+        v[1].y += 1.0f;
+        v[1].n *= 2;
+    }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_queue_of_mixed_structs() {
         let sv = r#"module top;
     typedef struct { string label; logic [70:0] word; int n; logic flag; } mixed_t;
