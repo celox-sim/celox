@@ -1,0 +1,6 @@
+Revision history for #6991:
+
+rev 2 (content) 2026-12-25 22:32 UTC — Preserve Lean-projected optimize_bit_extracts and fold_xor_chains signatures and dispatch mixed four-state known-two-state helpers separately
+rev 1 (initial) 2026-12-25 22:32 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6991,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"945e625df1c94edcba75d6f6f9f4f72bcc31f76b","timestamp_iso":"2026-12-25T22:32:49Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"945e625df1c94edcba75d6f6f9f4f72bcc31f76b","new_sha":"d0f8f1b4c77cf8d0554ca846e06c8e3ff2898a89","timestamp_iso":"2026-12-25T22:32:49Z","reason":"Preserve Lean-projected optimize_bit_extracts and fold_xor_chains signatures and dispatch mixed four-state known-two-state helpers separately","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/945e625df1c94edcba75d6f6f9f4f72bcc31f76b...d0f8f1b4c77cf8d0554ca846e06c8e3ff2898a89"}]} -->
