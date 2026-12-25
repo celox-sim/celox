@@ -241,6 +241,7 @@ pub(super) fn finalize_merged_sir_chain(
     Ok(())
 }
 
+#[cfg(hotspot_jit)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_merged_sir(
     sources: SirSources<'_>,

@@ -3535,7 +3535,12 @@ fn native_scheduler_locates_workspace_before_large_memories() {
 /// A native image's compiled scheduler calls its larger bodies as callees
 /// (`SirPass::SchedulerCallees`), so its own unit holds less than the
 /// bodies; without the pass it inlines them all.
-#[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    feature = "x86_64-codegen",
+    feature = "arm64-codegen",
+))]
 #[test]
 fn native_scheduler_calls_its_larger_bodies() {
     let mut source =
