@@ -494,7 +494,7 @@ where
             call_stack,
         } = input;
 
-        let plane_count = if four_state { 2 } else { 1 };
+        let object_planes = |is_4state: bool| if four_state && is_4state { 2 } else { 1 };
         let mut stable_bytes = STATE_HEADER_SIZE;
         let working_set: HashSet<A> = working_addresses
             .iter()
@@ -512,7 +512,7 @@ where
                     .get(&object.address)
                     .map(|layout| layout.plane_size)
                     .unwrap_or_else(|| get_byte_size(object.width));
-                stable_bytes += size * plane_count;
+                stable_bytes += size * object_planes(object.is_4state);
                 let alignment = unpacked_arrays
                     .get(&object.address)
                     .map(|layout| layout.element_stride.min(8))
@@ -564,7 +564,7 @@ where
             stable_objects,
             &lane_writers.stable,
             prefix.as_ref().map_or(STATE_HEADER_SIZE, |r| r.end),
-            |object| object.3 * plane_count,
+            |object| object.3 * object_planes(object.2),
             |&(address, width, is_4state, _, _), offset| {
                 offsets.insert(address, offset);
                 widths.insert(address, width);
@@ -597,7 +597,7 @@ where
             working_objects,
             &lane_writers.working,
             0,
-            |object| object.3 * plane_count,
+            |object| object.3 * object_planes(object.2),
             |&(address, ..), offset| {
                 working_offsets.insert(address, offset);
             },
@@ -626,9 +626,10 @@ where
             sparse_objects,
             &lane_writers.sparse,
             0,
-            |&(_, _, _, size, _)| {
+            |&(_, _, is_4state, size, _)| {
+                let planes = object_planes(is_4state);
                 let final_chunk_size = align_up(size, 8);
-                let physical_extent = (plane_count - 1) * size + final_chunk_size;
+                let physical_extent = (planes - 1) * size + final_chunk_size;
                 align_up(physical_extent, 8)
             },
             |&(address, ..), offset| {
@@ -872,7 +873,7 @@ where
             .offsets
             .iter()
             .map(|(address, &offset)| {
-                let planes = if self.four_state { 2 } else { 1 };
+                let planes = self.plane_count(address);
                 (offset, offset + self.plane_size(address) * planes)
             })
             .collect();
@@ -882,6 +883,17 @@ where
             self.scratch_base_offset = self.merged_total_size;
         }
         self.trace = Some(trace);
+    }
+
+    /// Number of physical storage planes allocated for `address` (2 when the
+    /// layout is four-state and `address` is a four-state object, else 1).
+    #[inline]
+    pub fn plane_count(&self, address: &A) -> usize {
+        if self.four_state && self.is_4states.get(address).copied().unwrap_or(false) {
+            2
+        } else {
+            1
+        }
     }
 
     pub fn trace_notification_offsets<R: RegionedAddress<A>>(
@@ -1412,6 +1424,84 @@ mod tests {
             .unwrap();
         assert_eq!(layout.total_size, end);
         assert_eq!(layout.working_base_offset, align_up(end, 8));
+    }
+
+    #[test]
+    fn four_state_layout_allocates_single_plane_for_two_state_objects() {
+        struct MixedSource;
+
+        impl LayoutSource<u32> for MixedSource {
+            fn layout_input(&self, _mode: MemoryLayoutMode) -> LayoutInput<u32> {
+                let mut requirements = LayoutRequirements::default();
+                // Width-subsuming alias between two 2-state objects must still apply
+                // in a 4-state layout because both have a single value plane.
+                requirements.state_aliases_mut().insert(10, 1);
+                LayoutInput {
+                    state_objects: vec![
+                        StateObjectLayout {
+                            address: 1,
+                            width: 64,
+                            is_4state: false,
+                        },
+                        StateObjectLayout {
+                            address: 2,
+                            width: 64,
+                            is_4state: true,
+                        },
+                        StateObjectLayout {
+                            address: 3,
+                            width: 128,
+                            is_4state: false,
+                        },
+                        StateObjectLayout {
+                            address: 4,
+                            width: 128,
+                            is_4state: true,
+                        },
+                        StateObjectLayout {
+                            address: 10,
+                            width: 32,
+                            is_4state: false,
+                        },
+                    ],
+                    working_addresses: vec![1, 2],
+                    sparse_addresses: vec![3, 4],
+                    unpacked_arrays: HashMap::default(),
+                    requirements,
+                    ff_referenced_addresses: HashSet::default(),
+                    num_events: 1,
+                    runtime_event_sites: Vec::new(),
+                    lane_writers: LaneWriters::default(),
+                    access_rank: Default::default(),
+                    call_stack: None,
+                }
+            }
+        }
+
+        let mut layout = MemoryLayout::build(&MixedSource, true, MemoryLayoutMode::Packed);
+        assert_eq!(layout.plane_count(&1), 1);
+        assert_eq!(layout.plane_count(&2), 2);
+        assert_eq!(layout.plane_count(&3), 1);
+        assert_eq!(layout.plane_count(&4), 2);
+        // STABLE: 8 + 16 + 16 + 32 + 4 = 76 bytes (vs 152 if all 2-plane).
+        assert_eq!(layout.total_size - STATE_HEADER_SIZE, 76);
+        // WORKING: 8 (2-state) + 16 (4-state) = 24 bytes.
+        assert_eq!(
+            layout.sparse_base_offset - layout.working_base_offset,
+            align_up(24, 8)
+        );
+        // SPARSE: 16 (2-state) + 32 (4-state) = 48 bytes.
+        let sparse_end = [3u32, 4]
+            .into_iter()
+            .map(|a| layout.sparse_offsets[&a] + layout.plane_size(&a) * layout.plane_count(&a))
+            .max()
+            .unwrap();
+        assert_eq!(sparse_end, 48);
+        // Alias between 32-bit and 64-bit 2-state objects succeeded in 4-state layout.
+        assert_eq!(layout.offsets[&10], layout.offsets[&1]);
+
+        layout.enable_trace();
+        assert!(layout.trace.is_some());
     }
 
     #[test]
