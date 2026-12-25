@@ -90,6 +90,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 (eval_only, apply)
             };
             let event = Event {
+                canonical: signal,
                 signal,
                 width: *program
                     .layout()
@@ -101,6 +102,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 clock,
                 eval_apply,
                 active_commit: model.active_commits.contains(&signal),
+                cascaded: topology.cascaded_events.contains(&signal),
                 aliases: None,
                 eval_only,
                 apply,
@@ -117,6 +119,448 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         self.found.events = events;
         self.found.event_storage = event_storage;
         Ok(())
+    }
+
+    /// Redirect pure 1-bit identity event copies (such as the hidden opposite-edge
+    /// copy `clk@negedge = clk` emitted by the SystemVerilog frontend) to sense
+    /// their source signal directly.
+    ///
+    /// Leaving such a copy in combinational logic puts its source clock into
+    /// `settle_reads` and marks the copy as a combinationally derived/gated clock,
+    /// forcing wave scheduling and redundant full settles on every clock edge.
+    /// Redirected copies are never read as data by any RTL, process, waiter, or
+    /// observer, and their storage is synchronized back on exit and before host
+    /// slot observers.
+    pub(super) fn identity_event_copies(&mut self) {
+        let program = self.program;
+        let schema = self.schema;
+        let model = self.model;
+        let topology = self.topology;
+        let sir = self.sir;
+        let shared = self.shared;
+        let layout = program.layout();
+        let storage = home(shared);
+
+        if schema
+            .scheduler
+            .as_ref()
+            .is_some_and(|scheduler| scheduler.update_points)
+            || layout
+                .widths
+                .get(&self.slots.defer_limit_settle)
+                .copied()
+                .unwrap_or(0)
+                < EVENT_COPY_SYNCED_BIT + SCHEDULER_FLAG_WIDTH
+        {
+            return;
+        }
+        if sir
+            .updates
+            .observe
+            .iter()
+            .any(|unit| opaque_in_settle(unit, &schema.extern_functions))
+        {
+            return;
+        }
+
+        let has_non_isolated_extern = schema
+            .extern_functions
+            .iter()
+            .any(|f| !f.isolated && f.name != crate::simulator::native_io::SYMBOL);
+
+        // Anything read or written outside `updates.observe` cannot be treated
+        // as an unread combinational identity copy.
+        let mut external_used: HashSet<AbsoluteAddr> = HashSet::default();
+        for phase in [
+            celox_sir::UpdateEntry::Transition,
+            celox_sir::UpdateEntry::Sample,
+            celox_sir::UpdateEntry::Publish,
+        ] {
+            for unit in sir.updates.groups(phase).flat_map(|(_, units)| units) {
+                for inst in instructions(unit) {
+                    external_used.extend(read_storage(inst).map(|a| storage(a.absolute_addr())));
+                    external_used.extend(written_storage(inst).map(|a| storage(a.absolute_addr())));
+                }
+            }
+        }
+        for (unit, process) in sir.processes.iter().zip(&schema.processes) {
+            if matches!(
+                process.kind,
+                celox_design::ProcessKind::Initializer | celox_design::ProcessKind::Final
+            ) {
+                continue;
+            }
+            for inst in instructions(unit) {
+                external_used.extend(read_storage(inst).map(|a| storage(a.absolute_addr())));
+                external_used.extend(written_storage(inst).map(|a| storage(a.absolute_addr())));
+            }
+        }
+        let mut nba_written_homes: HashSet<AbsoluteAddr> = HashSet::default();
+        for process in &model.processes {
+            nba_written_homes.extend(process.nbas.iter().map(|site| storage(site.target)));
+        }
+        nba_written_homes.extend(schema.nba_sites.iter().map(|site| storage(site.target)));
+        external_used.extend(nba_written_homes.iter().copied());
+        let sample_written_homes: HashSet<AbsoluteAddr> = sir
+            .updates
+            .groups(celox_sir::UpdateEntry::Sample)
+            .flat_map(|(_, units)| units)
+            .flat_map(instructions)
+            .flat_map(written_storage)
+            .filter(|target| target.region == STABLE_REGION)
+            .map(|target| storage(target.absolute_addr()))
+            .collect();
+
+        // Count how many non-initializer processes write each home. A signal
+        // written by multiple processes in the same pass (or by an NBA) can
+        // pulse twice before a combinational settle, which a separate copy
+        // only observes after the settle in the reference loop.
+        let mut process_writers: HashMap<AbsoluteAddr, usize> = HashMap::default();
+        for (unit, process) in sir.processes.iter().zip(&schema.processes) {
+            if matches!(
+                process.kind,
+                celox_design::ProcessKind::Initializer | celox_design::ProcessKind::Final
+            ) {
+                continue;
+            }
+            let mut written_here = HashSet::default();
+            for inst in instructions(unit) {
+                for target in written_storage(inst) {
+                    written_here.insert(storage(target.absolute_addr()));
+                }
+            }
+            for home in written_here {
+                *process_writers.entry(home).or_default() += 1;
+            }
+        }
+        external_used.extend(
+            schema
+                .wait_sites
+                .iter()
+                .flat_map(celox_design::WaitSite::reads)
+                .map(storage),
+        );
+        external_used.extend(model.probes.iter().map(|(source, _)| storage(source.id)));
+        external_used.extend(model.counted.iter().flat_map(|counted| {
+            std::iter::once(storage(counted.signal))
+                .chain(counted.counters().map(|(_, addr)| storage(addr)))
+        }));
+        for observer in &schema.comb_observers {
+            external_used.extend(observer.written_inputs.iter().map(|&a| storage(a)));
+            external_used.extend(observer.sensitivity.iter().map(|a| storage(a.id)));
+            external_used.extend(observer.occurrence_counters.iter().map(|&a| storage(a)));
+        }
+        for &(source, copy) in &schema.sample_shadows {
+            external_used.insert(storage(source));
+            external_used.insert(storage(copy));
+        }
+        external_used.extend(schema.time_slots.iter().map(|&a| storage(a)));
+        if program.runtime.testbench.is_some() {
+            external_used.extend(schema.testbench_read_roots.iter().map(|&a| storage(a)));
+        }
+        external_used.extend(schema.watches.iter().map(|w| storage(w.signal)));
+        external_used.extend(
+            schema
+                .occurrence_probes
+                .iter()
+                .flat_map(|(source, counter)| [storage(source.id), storage(*counter)]),
+        );
+
+        let addresses = &self.found.addresses;
+        let internal_trigger = |trigger: &celox_design::TriggerIdWithKind| {
+            addresses
+                .get(trigger.id)
+                .is_some_and(|signal| model.kinds.get(signal) == Some(&trigger.kind))
+        };
+
+        // Pre-partition SLT topology already proves unconditional `copy = src`
+        // via `GateOp::Source`, even when settle partitioning wraps the store
+        // in a partition-flag guard.
+        let mut gate_identity: HashMap<AbsoluteAddr, AbsoluteAddr> = HashMap::default();
+        for (&source, clocks) in &topology.combinational_derived {
+            for clock in clocks {
+                if clock.gate.as_deref() == Some(&[celox_design::GateOp::Source]) {
+                    gate_identity.insert(topology.canonical(clock.clock), source);
+                }
+            }
+        }
+
+        struct CombWrite {
+            unit: usize,
+            block: celox_sir::BlockId,
+            inst: usize,
+            identity: Option<(AbsoluteAddr, usize)>,
+            unconditional: bool,
+        }
+
+        let mut comb_reads: HashSet<AbsoluteAddr> = HashSet::default();
+        let mut comb_writes: HashMap<AbsoluteAddr, Vec<CombWrite>> = HashMap::default();
+
+        for (u_idx, unit) in sir.updates.observe.iter().enumerate() {
+            let has_error = unit
+                .blocks
+                .values()
+                .any(|block| matches!(block.terminator, SIRTerminator::Error(_)));
+            let unconditional_blocks: HashSet<celox_sir::BlockId> = if has_error {
+                HashSet::default()
+            } else if unit.blocks.len() == 1 {
+                std::iter::once(unit.entry_block_id).collect()
+            } else if let Ok(cfg) = celox_sir::cfg::SirCfg::analyze_forward(unit) {
+                let returns: Vec<_> = unit
+                    .blocks
+                    .values()
+                    .filter(|block| matches!(block.terminator, SIRTerminator::Return))
+                    .map(|block| block.id)
+                    .collect();
+                if returns.is_empty() {
+                    HashSet::default()
+                } else {
+                    unit.blocks
+                        .keys()
+                        .copied()
+                        .filter(|&block| returns.iter().all(|&ret| cfg.dominates(block, ret)))
+                        .collect()
+                }
+            } else {
+                HashSet::default()
+            };
+
+            for block in unit.blocks.values() {
+                let unconditional = unconditional_blocks.contains(&block.id);
+                let mut loads_1bit: HashMap<RegisterId, (AbsoluteAddr, usize)> = HashMap::default();
+                for (inst_idx, inst) in block.instructions.iter().enumerate() {
+                    comb_reads.extend(read_storage(inst).map(|a| storage(a.absolute_addr())));
+                    match inst {
+                        SIRInstruction::Load(dst, addr, SIROffset::Static(0), 1)
+                            if addr.region == STABLE_REGION =>
+                        {
+                            let src = addr.absolute_addr();
+                            if layout.widths.get(&src) == Some(&1)
+                                && !layout.unpacked_arrays.contains_key(&src)
+                            {
+                                loads_1bit.insert(*dst, (src, inst_idx));
+                            }
+                        }
+                        SIRInstruction::Slice(dst, src, 0, 1) => {
+                            if let Some(&info) = loads_1bit.get(src) {
+                                loads_1bit.insert(*dst, info);
+                            }
+                        }
+                        SIRInstruction::Store(
+                            dst,
+                            SIROffset::Static(0),
+                            1,
+                            val,
+                            triggers,
+                            capture_sites,
+                        ) if dst.region == STABLE_REGION => {
+                            let target = storage(dst.absolute_addr());
+                            let identity = (capture_sites.is_empty()
+                                && triggers.iter().all(internal_trigger))
+                            .then(|| loads_1bit.get(val).copied())
+                            .flatten();
+                            comb_writes.entry(target).or_default().push(CombWrite {
+                                unit: u_idx,
+                                block: block.id,
+                                inst: inst_idx,
+                                identity,
+                                unconditional,
+                            });
+                        }
+                        SIRInstruction::Commit(src, dst, SIROffset::Static(0), 1, triggers)
+                            if src.region == STABLE_REGION && dst.region == STABLE_REGION =>
+                        {
+                            let target = storage(dst.absolute_addr());
+                            let source = src.absolute_addr();
+                            let identity = (triggers.iter().all(internal_trigger)
+                                && layout.widths.get(&source) == Some(&1)
+                                && !layout.unpacked_arrays.contains_key(&source))
+                            .then_some((source, inst_idx));
+                            comb_writes.entry(target).or_default().push(CombWrite {
+                                unit: u_idx,
+                                block: block.id,
+                                inst: inst_idx,
+                                identity,
+                                unconditional,
+                            });
+                        }
+                        _ => {
+                            for target in written_storage(inst) {
+                                comb_writes
+                                    .entry(storage(target.absolute_addr()))
+                                    .or_default()
+                                    .push(CombWrite {
+                                        unit: u_idx,
+                                        block: block.id,
+                                        inst: inst_idx,
+                                        identity: None,
+                                        unconditional: false,
+                                    });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let same_state_kind = |a: AbsoluteAddr, b: AbsoluteAddr| {
+            !layout.four_state
+                || layout.is_4states.get(&a).copied().unwrap_or(true)
+                    == layout.is_4states.get(&b).copied().unwrap_or(true)
+        };
+        let partitioned = schema.settle_partitions.is_some();
+
+        let mut direct_source: HashMap<usize, AbsoluteAddr> = HashMap::default();
+        let mut copy_store_sites: HashMap<usize, Vec<(usize, celox_sir::BlockId, usize)>> =
+            HashMap::default();
+
+        for (index, event) in self.found.events.iter().enumerate() {
+            let copy = event.canonical;
+            let copy_home = storage(copy);
+            let skip_reason = if event.width != 1 {
+                Some("width")
+            } else if layout.unpacked_arrays.contains_key(&copy) {
+                Some("unpacked")
+            } else if external_used.contains(&copy_home) {
+                Some("external_used")
+            } else if comb_reads.contains(&copy_home) {
+                Some("comb_reads")
+            } else if has_non_isolated_extern && !program.get_path(&copy).contains('@') {
+                Some("extern")
+            } else {
+                None
+            };
+            if let Some(reason) = skip_reason {
+                tracing::trace!(target: "celox::scheduler", event = %program.get_path(&copy), reason, "identity event copy skipped");
+                continue;
+            }
+            let Some(writes) = comb_writes.get(&copy_home) else {
+                tracing::trace!(target: "celox::scheduler", event = %program.get_path(&copy), "identity event copy skipped: no comb writes");
+                continue;
+            };
+            if writes.is_empty() {
+                continue;
+            }
+            let mut src_candidate: Option<AbsoluteAddr> = None;
+            let mut valid = true;
+            let mut any_unconditional = false;
+            let mut fail_reason = "";
+            for write in writes {
+                let Some((src, load_inst)) = write.identity else {
+                    valid = false;
+                    fail_reason = "not_identity";
+                    break;
+                };
+                let src_home = storage(src);
+                if src_home == copy_home
+                    || !same_state_kind(copy, src)
+                    || nba_written_homes.contains(&src_home)
+                    || sample_written_homes.contains(&src_home)
+                    || process_writers.get(&src_home).copied().unwrap_or(0) > 1
+                {
+                    valid = false;
+                    fail_reason = "ineligible_src";
+                    break;
+                }
+                if let Some(prev) = src_candidate {
+                    if storage(prev) != src_home {
+                        valid = false;
+                        fail_reason = "multi_src";
+                        break;
+                    }
+                } else {
+                    src_candidate = Some(src);
+                }
+                // Ensure `src` is not overwritten after the load that copied it.
+                if let Some(src_writes) = comb_writes.get(&src_home)
+                    && !src_writes.iter().all(|w| {
+                        w.unit < write.unit
+                            || (w.unit == write.unit
+                                && w.block == write.block
+                                && w.inst < load_inst)
+                    })
+                {
+                    valid = false;
+                    fail_reason = "src_written_after";
+                    break;
+                }
+                any_unconditional |= write.unconditional;
+            }
+            let Some(src) = src_candidate.filter(|_| valid) else {
+                tracing::trace!(target: "celox::scheduler", event = %program.get_path(&copy), reason = fail_reason, "identity event copy rejected");
+                continue;
+            };
+            let proven_unconditional = any_unconditional
+                || (partitioned
+                    && gate_identity
+                        .get(&copy)
+                        .is_some_and(|&gate_src| storage(gate_src) == storage(src)));
+            if !proven_unconditional {
+                tracing::trace!(target: "celox::scheduler", event = %program.get_path(&copy), "identity event copy rejected: conditional");
+                continue;
+            }
+            tracing::debug!(target: "celox::scheduler", event = %program.get_path(&copy), source = %program.get_path(&src), "identity event copy matched");
+            direct_source.insert(index, src);
+            copy_store_sites.insert(
+                index,
+                writes.iter().map(|w| (w.unit, w.block, w.inst)).collect(),
+            );
+        }
+
+        if direct_source.is_empty() {
+            return;
+        }
+
+        // Resolve transitive copy chains, guarding against cycles.
+        let copy_by_home: HashMap<AbsoluteAddr, usize> = direct_source
+            .keys()
+            .map(|&idx| (storage(self.found.events[idx].canonical), idx))
+            .collect();
+        let mut resolved: Vec<(usize, AbsoluteAddr, AbsoluteAddr)> = Vec::new();
+        for (&index, &initial_src) in &direct_source {
+            let copy = self.found.events[index].canonical;
+            let mut current = initial_src;
+            let mut visited = HashSet::default();
+            visited.insert(storage(copy));
+            let mut cyclic = false;
+            while let Some(&next_idx) = copy_by_home.get(&storage(current)) {
+                let next_src = direct_source[&next_idx];
+                if !visited.insert(storage(current)) {
+                    cyclic = true;
+                    break;
+                }
+                current = next_src;
+            }
+            if !cyclic && storage(current) != storage(copy) {
+                resolved.push((index, copy, current));
+            }
+        }
+        resolved.sort_unstable_by_key(|&(index, _, _)| index);
+
+        for (index, copy, src) in resolved {
+            let old_home = storage(copy);
+            let new_home = storage(src);
+            self.found.events[index].signal = src;
+            if let Some(entries) = self.found.event_storage.get_mut(&old_home) {
+                entries.retain(|&e| e != index);
+                if entries.is_empty() {
+                    self.found.event_storage.remove(&old_home);
+                }
+            }
+            let target = self.found.event_storage.entry(new_home).or_default();
+            if !target.contains(&index) {
+                target.push(index);
+                target.sort_unstable();
+            }
+            self.found.event_copy_syncs.push((index, copy, src));
+            if gate_identity.contains_key(&copy) {
+                self.found.event_copy_level_syncs.push((index, copy));
+            }
+            self.found.redirected_copies.insert(copy);
+            if let Some(sites) = copy_store_sites.remove(&index) {
+                self.found.ignored_copy_stores.extend(sites);
+            }
+        }
     }
 
     /// What the units write, and what observes a blocking result before the
@@ -186,6 +630,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             .copied()
             .chain(events.iter().map(|event| storage(event.signal)))
             .collect();
+        let redirected_copies = &self.found.redirected_copies;
         let comb_events: Vec<AbsoluteAddr> = if sir
             .updates
             .retained
@@ -199,7 +644,9 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             rtl_written
                 .iter()
                 .map(|&index| events[index].signal)
-                .filter(|signal| comb_written.contains(&storage(*signal)))
+                .filter(|signal| {
+                    !redirected_copies.contains(signal) && comb_written.contains(&storage(*signal))
+                })
                 .collect()
         };
         let slicer = if wait_reads.is_empty() && comb_events.is_empty() {
@@ -244,7 +691,11 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             );
         }
         let mut unknown_gate = false;
+        let redirected_copies = &self.found.redirected_copies;
         for clock in topology.combinational_derived.values().flatten() {
+            if redirected_copies.contains(&topology.canonical(clock.clock)) {
+                continue;
+            }
             match &clock.gate {
                 Some(gate) => active_observers.extend(gate.iter().filter_map(|op| match op {
                     celox_design::GateOp::Load { address, .. } => Some(storage(*address)),
@@ -259,7 +710,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let active_commits: HashSet<usize> = events
             .iter()
             .enumerate()
-            .filter(|(_, event)| model.active_commits.contains(&event.signal))
+            .filter(|(_, event)| model.active_commits.contains(&event.canonical))
             .filter(|(_, event)| {
                 // A container operation of the heap reaches the design only
                 // through the handle the unit stores, as the testbench memory
@@ -324,11 +775,16 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let undriven = undriven_storage(schema, rtl_stores, kernel_stores, nba_targets);
         // A slot makes the events that derive from its event combinationally,
         // which a run otherwise holds stable, cost every slot their waves.
+        let redirected_copies = &self.found.redirected_copies;
         let source_of_events = |signal: &AbsoluteAddr| {
             topology
                 .combinational_derived
                 .get(signal)
-                .is_some_and(|derived| !derived.is_empty())
+                .is_some_and(|derived| {
+                    derived
+                        .iter()
+                        .any(|clock| !redirected_copies.contains(&topology.canonical(clock.clock)))
+                })
         };
         // The resets a compiled testbench writes: its unit applies those
         // writes as edges of their slots, with its clocks'. A reset other
@@ -359,7 +815,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 && waited.contains(&event.signal)
                 && source_of_events(&event.signal)
         };
-        let clocks: Vec<usize> = events
+        let mut clocks: Vec<usize> = events
             .iter()
             .enumerate()
             .filter(|(_, event)| {
@@ -370,6 +826,24 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             })
             .map(|(index, _)| index)
             .collect();
+        // Include any redirected identity copy whose source shares storage
+        // with a host clock (e.g. a reset domain sharing a host-clocked signal)
+        // so `apply_host_clocks` judges its edges alongside the source.
+        if !redirected_copies.is_empty() && !clocks.is_empty() {
+            let clock_homes: HashSet<AbsoluteAddr> = clocks
+                .iter()
+                .map(|&index| storage(events[index].signal))
+                .collect();
+            for (index, event) in events.iter().enumerate() {
+                if redirected_copies.contains(&event.canonical)
+                    && clock_homes.contains(&storage(event.signal))
+                    && !clocks.contains(&index)
+                {
+                    clocks.push(index);
+                }
+            }
+            clocks.sort_unstable();
+        }
         if clocks.len() > program.layout().widths[&slots.clock_armed]
             || clocks.len() > program.layout().widths[&slots.clock_value]
             || clocks.len() > program.layout().widths[&slots.clock_next] / SCHEDULER_TIME_WIDTH
@@ -391,8 +865,8 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 .collect();
             for &index in &clocks {
                 let event = &mut self.found.events[index];
-                if roots.contains(&event.signal) {
-                    event.aliases = crate::clock_aliases::extract(program, event.signal);
+                if roots.contains(&event.canonical) {
+                    event.aliases = crate::clock_aliases::extract(program, event.canonical);
                 }
             }
         }

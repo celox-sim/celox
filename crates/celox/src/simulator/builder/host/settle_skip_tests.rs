@@ -76,18 +76,57 @@ fn agrees(source: &str, until: u64, names: &[&str]) {
 /// unit that makes them marks a full change after it runs.
 #[test]
 fn opaque_writers_keep_unchanged_settles_skipped() {
-    for (comb, incremental) in [
-        ("assign sum = rdata + count;", true),
-        ("assign sum = rdata + count + {7'd0, clk};", false),
-    ] {
-        let source = dram(comb);
-        let plan = plan(&source);
-        assert!(plan.settle_reads.is_some(), "{comb}");
-        assert!(plan.lazy.is_none(), "{comb}");
-        assert_eq!(plan.incremental, incremental, "{comb}");
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        agrees(&source, 200, &["count", "rdata", "held", "sum"]);
-    }
+    // Without a real combinational read of `clk`, redirecting `clk@negedge`
+    // keeps `clk` out of `settle_reads` altogether so clock edges skip the
+    // settle completely without needing a partial cone.
+    let no_clock_read = dram("assign sum = rdata + count;");
+    let no_clock_plan = plan(&no_clock_read);
+    assert!(no_clock_plan.settle_reads.is_some());
+    assert!(no_clock_plan.lazy.is_none());
+    assert!(no_clock_plan.derived.is_empty());
+    assert!(!no_clock_plan.incremental);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    agrees(&no_clock_read, 200, &["count", "rdata", "held", "sum"]);
+
+    // When `clk` genuinely drives a small combinational cone (here a separate
+    // gated signal read by a domain) while opaque writes prevent deferred
+    // settles, the scheduler still isolates that cone incrementally; when
+    // `clk` feeds the entire datapath (`sum`), no smaller cone exists.
+    let small_cone = r#"`timescale 1ns/1ns
+module Top;
+    bit clk = 0;
+    always #5 clk = ~clk;
+    logic [7:0] mem [int];
+    logic [7:0] count = 0, rdata = 0, held = 0, tag = 0;
+    logic [7:0] sum;
+    logic clk_seen;
+    assign clk_seen = ~clk;
+    assign sum = (rdata * 8'd3) + (count ^ 8'h5a) + (rdata >> 1);
+    always_ff @(posedge clk) begin
+        count <= count + 8'd1;
+        mem[count % 4] = sum;
+    end
+    always_ff @(posedge clk) rdata <= mem.exists((count + 1) % 4) ? mem[(count + 1) % 4] : 8'd0;
+    always_ff @(negedge clk) begin
+        held <= sum;
+        tag <= {7'd0, clk_seen};
+    end
+    initial begin #200; $finish; end
+endmodule"#;
+    let small_plan = plan(small_cone);
+    assert!(small_plan.settle_reads.is_some());
+    assert!(small_plan.lazy.is_none());
+    assert!(small_plan.incremental);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    agrees(small_cone, 200, &["count", "rdata", "held", "sum", "tag"]);
+
+    let whole_comb = dram("assign sum = rdata + count + {7'd0, clk};");
+    let whole_plan = plan(&whole_comb);
+    assert!(whole_plan.settle_reads.is_some());
+    assert!(whole_plan.lazy.is_none());
+    assert!(!whole_plan.incremental);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    agrees(&whole_comb, 200, &["count", "rdata", "held", "sum"]);
 }
 
 /// Combinational processes that display and assert, which capture what they

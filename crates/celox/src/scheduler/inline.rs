@@ -71,7 +71,7 @@ impl Generator<'_> {
             .and_then(|schedule| {
                 schedule
                     .writers
-                    .get(&event.signal)
+                    .get(&event.canonical)
                     .map(|&index| (index, schedule.publication_offset))
             })
         else {
@@ -88,7 +88,7 @@ impl Generator<'_> {
                     .sir
                     .parallel
                     .as_ref()
-                    .is_some_and(|p| p.events.contains_key(&event.signal))
+                    .is_some_and(|p| p.events.contains_key(&event.canonical))
                 && !units.iter().any(|u| self.unit_finishes(u))
                 && (self.event_batch.is_none()
                     || !units.iter().any(|u| {
