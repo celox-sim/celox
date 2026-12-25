@@ -809,6 +809,7 @@ mod tests {
             comb_boundaries: HashMap::default(),
             arena: SLTNodeArena::new(),
             reset_clock_map: HashMap::default(),
+            event_sensed_signals: Vec::new(),
             processes: Vec::new(),
             functions: Vec::new(),
             function_frames: Vec::new(),

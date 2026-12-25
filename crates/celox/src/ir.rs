@@ -406,11 +406,13 @@ impl RuntimeDesign {
             })?;
             instance.state_addresses.push(address);
             instance.source_variables.insert(info.id, address);
-            instance
-                .path_index
-                .entry(info.path.clone())
-                .and_modify(|v| *v = None)
-                .or_insert(Some(address));
+            if !semantic.events.sensed_signals.contains_key(&address) {
+                instance
+                    .path_index
+                    .entry(info.path.clone())
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(address));
+            }
             semantic.state_objects.insert(address, info.metadata);
             variables.insert(
                 address,

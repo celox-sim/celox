@@ -221,7 +221,11 @@ impl<A: Copy + Eq + std::hash::Hash> ScheduleModel<A> {
             .iter()
             .any(|process| process.nbas.iter().any(|site| site.pending.is_some()));
         let has_combinational_events = !design.events.combinational_derived.is_empty()
-            || design.events.ordered_events.iter().any(combinational);
+            || design
+                .events
+                .ordered_events
+                .iter()
+                .any(|event| combinational(&design.events.sensed_signal(*event)));
         Self {
             events: design.events.clone(),
             kinds: design.event_kinds(),

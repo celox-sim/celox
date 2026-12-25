@@ -158,6 +158,7 @@ impl StateSchema {
             .offsets
             .keys()
             .filter(|address| !time_slots.contains(address))
+            .filter(|address| !design.events.sensed_signals.contains_key(address))
             .filter(|address| Some(backend.layout().offsets[*address]) != settle_flags)
             .map(|&address| (design.get_path(&address), address))
             .collect();

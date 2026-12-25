@@ -734,6 +734,7 @@ pub(crate) fn project_module_with_ids(
                 .iter()
                 .map(|(reset, clock)| (ids[reset], ids[clock]))
                 .collect(),
+            event_sensed_signals: Vec::new(),
             processes: Vec::new(),
             functions: Vec::new(),
             function_frames: Vec::new(),

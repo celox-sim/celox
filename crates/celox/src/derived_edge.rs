@@ -119,7 +119,8 @@ impl EdgePlan {
             .combinational_derived
             .get(&event)
             .map_or(&[][..], Vec::as_slice);
-        if domains.is_empty() && gated.is_empty() {
+        let siblings: Vec<AbsoluteAddr> = events.same_signal_siblings(event).collect();
+        if domains.is_empty() && gated.is_empty() && siblings.is_empty() {
             return Ok(None);
         }
         let layout = program.layout();
@@ -168,8 +169,23 @@ impl EdgePlan {
                 .is_some_and(|&stored| stored <= GATE_WIDTH && (lsb + width) as usize <= stored)
                 && !layout.unpacked_arrays.contains_key(address)
         };
-        let mut gated_domains = Vec::with_capacity(gated.len());
+        let mut gated_domains = Vec::with_capacity(siblings.len() + gated.len());
+        let mut seen_gated = crate::HashSet::default();
+        for sibling in siblings {
+            let Some(derived) = derived(sibling)? else {
+                continue;
+            };
+            if seen_gated.insert(sibling) {
+                gated_domains.push(Gated {
+                    derived,
+                    gate: vec![GateOp::Source],
+                });
+            }
+        }
         for clock in gated {
+            if !seen_gated.insert(clock.clock) {
+                continue;
+            }
             let Some(derived) = derived(clock.clock)? else {
                 continue;
             };

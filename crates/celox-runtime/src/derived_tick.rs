@@ -132,6 +132,12 @@ pub struct Gate {
 }
 
 impl Gate {
+    fn source() -> Self {
+        Self {
+            program: Box::new([GateInstr::Source]),
+        }
+    }
+
     fn resolve<B: SimBackend>(backend: &B, ops: &[GateOp<AbsoluteAddr>]) -> Option<Self> {
         let mut depth = 0usize;
         let mut program = Vec::with_capacity(ops.len());
@@ -327,7 +333,10 @@ pub fn build_derived_tick_plans<B: SimBackend>(
 ) -> (DerivedTickPlans<B::Event>, DerivedTickScratch) {
     let events = &model.events;
     let mut scratch = DerivedTickScratch::default();
-    if events.derived_events.is_empty() && events.combinational_derived.is_empty() {
+    if events.derived_events.is_empty()
+        && events.combinational_derived.is_empty()
+        && events.sensed_signals.is_empty()
+    {
         return (std::sync::Arc::from([]), scratch);
     }
     let two_state = !backend.layout().four_state;
@@ -355,22 +364,41 @@ pub fn build_derived_tick_plans<B: SimBackend>(
             .flatten()
             .filter_map(derived)
             .collect();
-        let gated: Box<[_]> = events
+        let mut gated: Vec<GatedDomain<B::Event>> = events
+            .same_signal_siblings(canonical)
+            .filter_map(|sibling| {
+                Some(GatedDomain {
+                    derived: derived(&sibling)?,
+                    lever: 0,
+                    gate: Some(Gate::source()),
+                })
+            })
+            .collect();
+        for clock in events
             .combinational_derived
             .get(&canonical)
             .into_iter()
             .flatten()
-            .filter_map(|clock| {
-                Some(GatedDomain {
-                    derived: derived(&clock.clock)?,
-                    lever: 0,
-                    gate: clock
-                        .gate
-                        .as_deref()
-                        .and_then(|ops| Gate::resolve(backend, ops)),
-                })
-            })
-            .collect();
+        {
+            let Some(target) = derived(&clock.clock) else {
+                continue;
+            };
+            if gated
+                .iter()
+                .any(|known| known.derived.domain.eval_apply.id() == target.domain.eval_apply.id())
+            {
+                continue;
+            }
+            gated.push(GatedDomain {
+                derived: target,
+                lever: 0,
+                gate: clock
+                    .gate
+                    .as_deref()
+                    .and_then(|ops| Gate::resolve(backend, ops)),
+            });
+        }
+        let gated: Box<[_]> = gated.into_boxed_slice();
         if domains.is_empty() && gated.is_empty() {
             plans.push(None);
             continue;

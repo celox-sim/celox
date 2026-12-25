@@ -748,6 +748,7 @@ pub(super) fn lower_with<'a>(
         },
         sample_shadows,
         initial_copies,
+        sensed_signals: Vec::new(),
         imports: declarations
             .package_variables
             .into_iter()
@@ -1483,8 +1484,9 @@ impl<'module> Context<'module> {
             return None;
         }
         // The event table associates one polarity and role with each
-        // address. Additional edges follow the same signal through a
-        // one-bit copy with an independent edge history.
+        // address. Additional edges sense the same signal directly via
+        // `EventTopology::sensed_signals`, sharing physical storage without
+        // a combinational copy assignment.
         let id = if variable.kind != DomainKind::Other && variable.kind != kind {
             if let Some((_, _, copy)) = self
                 .event_copies
@@ -1494,16 +1496,21 @@ impl<'module> Context<'module> {
                 return Some(*copy);
             }
             let four_state = variable.is_4state;
+            let suffix = match kind {
+                DomainKind::ClockPosedge => "posedge",
+                DomainKind::ClockNegedge => "negedge",
+                DomainKind::ResetAsyncHigh => "reset_high",
+                DomainKind::ResetAsyncLow => "reset_low",
+                DomainKind::Other => "event",
+            };
+            let mut path = variable.path.clone();
+            if let Some(last) = path.last_mut() {
+                last.push('@');
+                last.push_str(suffix);
+            }
             let copy = stateful::slot(plan, "event", 1, four_state)?;
-            plan.comb.push(Stmt::Assign(
-                copy,
-                Expr {
-                    width: 1,
-                    signed: false,
-                    op: Op::Read(id),
-                },
-            ));
-            plan.initial_copies.push((id, copy));
+            plan.variables[copy].path = path;
+            plan.sensed_signals.push((copy, id));
             self.event_copies.push((id, kind, copy));
             copy
         } else {

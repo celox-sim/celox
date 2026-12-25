@@ -26,8 +26,6 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let finish_sites = std::mem::take(&mut self.found.finish_sites);
         let settle_reads = std::mem::take(&mut self.found.settle_reads);
         let lazy = std::mem::take(&mut self.found.lazy);
-        let event_copy_syncs = std::mem::take(&mut self.found.event_copy_syncs);
-        let event_copy_level_syncs = std::mem::take(&mut self.found.event_copy_level_syncs);
         let mut counted_events = Vec::new();
         let counter_base = program.layout().widths[&slots.unknown_levels];
         for (index, counted) in model.counted.iter().enumerate() {
@@ -90,8 +88,6 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             active: active_commits.iter().copied().collect(),
             observed_active: Vec::new(),
             gating: Vec::new(),
-            event_copy_syncs,
-            event_copy_level_syncs,
             event_bits,
             activation_profile: false,
             ordered_reasons: Vec::new(),
@@ -117,7 +113,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             .collect();
         self.found.index_of = index_of;
         let index_of = &self.found.index_of;
-        let derived_from = derived_events(plan, topology, index_of, &self.found.redirected_copies);
+        let derived_from = derived_events(plan, topology, index_of);
         let mut derived: BTreeSet<_> = plan
             .counted
             .iter()
@@ -217,12 +213,8 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 .flat_map(stores)
                 .collect();
             let primary = |index: &usize| edged.contains(index) && !rtl_written.contains(index);
-            let redirected_copies = &self.found.redirected_copies;
             for (source, clocks) in &topology.combinational_derived {
                 for clock in clocks {
-                    if redirected_copies.contains(&topology.canonical(clock.clock)) {
-                        continue;
-                    }
                     let Some(gate) = &clock.gate else {
                         if clock.inputs.as_ref().is_some_and(|inputs| {
                             inputs
@@ -506,12 +498,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let scheduled_stores = &self.found.scheduled_stores;
         let stable_host_events = &self.found.stable_host_events;
         let storage = home(shared);
-        let derived_from = derived_events(
-            plan,
-            topology,
-            &self.found.index_of,
-            &self.found.redirected_copies,
-        );
+        let derived_from = derived_events(plan, topology, &self.found.index_of);
         // A clock need not have an upstream event domain: `clk & enable`
         // still clocks RTL when nothing waits on `clk` itself. Such clocks
         // (including latch-based gates) are observed after the same settles
@@ -737,7 +724,6 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
 
             return Err("RTL logic drives an event signal".into());
         }
-        let redirected_copies = &self.found.redirected_copies;
         let gating: Vec<(usize, Vec<usize>)> = edged
             .iter()
             .filter_map(|&source| {
@@ -747,7 +733,6 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     .get(&canonical)
                     .into_iter()
                     .flatten()
-                    .filter(|clock| !redirected_copies.contains(&topology.canonical(clock.clock)))
                     .filter_map(|clock| index_of.get(&topology.canonical(clock.clock)).copied())
                     .filter(|gated| derived.contains(gated))
                     .collect();

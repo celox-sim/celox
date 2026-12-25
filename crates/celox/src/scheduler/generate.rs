@@ -163,19 +163,6 @@ impl Plan<'_> {
             slots,
             finish_sites: &self.finish_sites,
             exits: Vec::new(),
-            event_copy_syncs: self
-                .event_copy_syncs
-                .iter()
-                .map(|&(index, copy, src)| (copy, src, tracked.binary_search(&index).ok()))
-                .collect(),
-            event_copy_level_syncs: self
-                .event_copy_level_syncs
-                .iter()
-                .filter_map(|&(index, src)| {
-                    tracked.binary_search(&index).ok().map(|bit| (bit, src))
-                })
-                .collect(),
-            event_copy_multi_pass: false,
             settle_reads: self.settle_reads.as_ref(),
             incremental: self.incremental.as_ref(),
             partitioned_glue: program
@@ -351,13 +338,6 @@ impl Plan<'_> {
         // A host that watches every update sees each kernel run, the host
         // clocks a slot applies and each settle (IEEE 1800-2023 38.36.1).
         let updates = g.update_service();
-        g.event_copy_multi_pass = !g.event_copy_syncs.is_empty()
-            && (!waits.is_empty()
-                || !deferred.is_empty()
-                || assertions
-                || updates.is_some()
-                || !self.inactive.is_empty()
-                || !publishers.is_empty());
         let pick = g.b.new_block();
         let entry_done = pick;
         self.apply_host_clocks(
@@ -516,26 +496,15 @@ impl Plan<'_> {
         g.store(slots.next, SCHEDULER_TIME_WIDTH, unknown);
         g.b.seal_block(SIRTerminator::Jump(stopped, Vec::new()));
         tag(&mut g, "slot end");
-        let settle_finish_exit = if g.settle_can_finish && !self.event_copy_syncs.is_empty() {
-            let block = g.b.new_block();
-            g.b.switch_to_block(block);
-            g.sync_event_copies();
-            let code = g.constant(SchedulerExit::Finish as u64, SCHEDULER_FLAG_WIDTH);
-            g.store(slots.exit, SCHEDULER_FLAG_WIDTH, code);
-            g.b.seal_block(SIRTerminator::Return);
-            block
-        } else {
-            finish_exit
-        };
         g.emit_settle(
             &program.sir.updates.observe,
-            settle_finish_exit,
+            finish_exit,
             internal_exit,
             updates.map(|service| (service, &checks[..], &self.events[..])),
         );
         tag(&mut g, "settle");
         if let Some(lazy) = &self.lazy {
-            g.emit_eager(&lazy.eager, settle_finish_exit, internal_exit);
+            g.emit_eager(&lazy.eager, finish_exit, internal_exit);
         }
         if let Some(guards) = guards {
             guards.emit(&mut g, internal_exit);
