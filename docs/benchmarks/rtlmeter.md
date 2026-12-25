@@ -132,7 +132,14 @@ clock count and prints the same program output:
   settle by what requested it, the settle's runs and skips with the cause
   (inputs, clock or time only, published values), the groups of an
   event-driven settle, the observers, and the partitions of a partitioned
-  settle with the runs that changed nothing they compare.
+  settle with the runs that changed nothing they compare. The output JSON also
+  includes a zero-runtime-overhead `"plan"` object (`SchedulerPlanReport`)
+  recording the chosen `domain_path` (`simple`, `waves`, `active_waves`,
+  `ordered_waves`), `settle_mode` (`lazy`, `event_schedule`, `partition_cone`,
+  `clock_cone`, `skip_unchanged`, `always_full`), `derived_events`,
+  `active_commits`, `ordered_reasons`, `clock_settle_reads`,
+  `sensed_signal_events`, and any `lazy_disabled_reason` /
+  `incremental_disabled_reason`.
 - A clean run has no counters. Its `CELOX_TEST_COUNTERS` line (`--report`)
   gives the user instructions and cycles of the execute phase alone, without
   compilation: the totals to judge a change by. The report also says how many
