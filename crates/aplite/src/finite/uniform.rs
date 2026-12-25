@@ -16,6 +16,7 @@ mod matching;
 pub(super) use matching::infeasible_matching;
 mod modular;
 mod offset;
+mod order;
 mod pairs;
 mod probe;
 mod quotas;
@@ -43,6 +44,7 @@ enum Plan {
     Buckets(Box<diagram::Buckets>),
     Matching(Box<matching::Matching>),
     Modular(modular::Product),
+    Order(Box<order::Order>),
     Sum(sum::Sum),
     Quotas(Box<quotas::Quotas>),
     Cases(Box<cofactor::Cases>),
@@ -344,6 +346,7 @@ impl Plan {
             Self::Distinct(distinct) => &distinct.total,
             Self::Matching(m) => &m.total,
             Self::Modular(product) => &product.total,
+            Self::Order(order) => &order.total,
             Self::Sum(sum) => &sum.total,
             Self::Quotas(table) => &table.total,
             Self::Cases(cases) => &cases.total,
@@ -361,6 +364,7 @@ impl Plan {
             Self::Sum(sum) => sum.storage(),
             Self::Quotas(table) => table.storage(),
             Self::Matching(m) => m.storage(),
+            Self::Order(order) => order.storage(),
             Self::Dpll(tree) => tree.storage(),
             Self::Buckets(tree) => tree.storage(),
             Self::Cases(cases) => cases.storage(),
@@ -484,6 +488,9 @@ impl Plan {
             if let Some(m) = matching::Matching::new(formula, &inputs, selected, budget)? {
                 return Ok(Self::Matching(Box::new(m)));
             }
+            if let Some(order) = order::Order::new(formula, &inputs, selected, budget)? {
+                return Ok(Self::Order(Box::new(order)));
+            }
             if inputs.len() == 2
                 && let Some(product) =
                     modular::Product::new(formula, projection.len(), selected, budget)?
@@ -535,6 +542,7 @@ impl Plan {
             Self::Distinct(distinct) => return Ok(distinct.unrank(rank)),
             Self::Matching(m) => return Ok(m.unrank(rank)),
             Self::Modular(product) => return Ok(product.unrank(rank)),
+            Self::Order(order) => return Ok(order.unrank(rank)),
             Self::Sum(sum) => return Ok(sum.unrank(rank)),
             Self::Quotas(table) => return Ok(table.unrank(rank)),
             Self::Cases(cases) => return cases.unrank(rank, b),
