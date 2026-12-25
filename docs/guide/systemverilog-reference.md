@@ -165,9 +165,9 @@ Forcing an instance's input port forces that port rather than the connected net;
 
 | Feature | Not supported |
 | --- | --- |
-| **Scope `randomize()` / `std::randomize()` (18.12)** | `with` constraints on non-integral or > 64-bit variables (such as enums); enums with unresolved/X/Z values; unpacked arrays, nets, constants, selects, and concatenation arguments |
-| **Class `randomize()` and `randc` (18.3–18.4, 18.8, 18.11)** | Aggregate properties (static or non-static); `randc` static properties or `randc` arrays; random arrays of non-integral values other than fixed arrays of class handles, general arithmetic on wide array elements, random `string` properties, `randc` domains > 16 bits or > 65,536 enum members; enums with unresolved/X/Z values |
-| **Constraint blocks and expressions (18.5)** | Constrained enums or `randc`; 4-state static properties read as state or 4-state members of other objects; constraints naming static properties in a `rand`-handle-reached object; `sum() with`, random array indices, `%`, divisors other than positive constant powers of two, `dist` with `default :/`, solver-dependent weights or `:=` range bounds; `unique` on other variables, arrays, or slices; `$countbits` control bits that are not constants or that count `'x` without `'z` (or `'z` without `'x`); class function calls in loops, inline constraints or other calls, and multi-statement constraint functions on child objects; typed parameters in constraints; associative arrays, arrays of the caller, nested arrays, X/Z wildcard items, or `$` bounds in `inside` sets |
+| **Scope `randomize()` / `std::randomize()` (18.12)** | `with` constraints on non-integral or > 64-bit variables; enums with unresolved/X/Z values; unpacked arrays, nets, constants, selects, and concatenation arguments |
+| **Class `randomize()` and `randc` (18.3–18.4, 18.8, 18.11)** | Aggregate properties (static or non-static); `randc` static properties or `randc` arrays; random arrays of non-integral values other than fixed arrays of class handles; multiplication, division, remainder, and non-constant shifts or bit-selects on wide (> 64-bit) values, or constrained wide values over 65,536 bits; random `string` properties; `randc` domains > 16 bits or > 65,536 enum members; enums with unresolved/X/Z values |
+| **Constraint blocks and expressions (18.5)** | 4-state static properties read as state or 4-state members of other objects; constraints naming static properties in a `rand`-handle-reached object; random array indices over arrays of more than 1,024 elements; `dist` with `default :/`, solver-dependent weights or `:=` range bounds; `unique` on associative arrays or on an array member of another object reached through a handle; `$countbits` control bits that are not constants or that count `'x` without `'z` (or `'z` without `'x`); class function calls in loops, inline constraints or other calls, and multi-statement constraint functions on child objects; typed parameters in constraints; associative arrays, arrays of the caller, nested arrays, or X/Z wildcard items in `inside` sets |
 | **Inline `randomize() with { .. }` (18.7)** | Aggregate caller-scope inputs; typed parameter inputs; `local::` naming a property of the caller's class; caller expressions computed from a random variable (`memory[h.addr]` with `rand addr`); unqualified receiver `static` properties (rejected rather than falling back to a caller variable of the same name) |
 | **`randsequence` (18.17)** | Recursive productions; non-`input` formals; formals or values of unpacked, dynamically sized, or `event` types |
 
@@ -558,8 +558,10 @@ Clause 4.7 permits either order in the cases below; Celox is deterministic:
   and such a guard is evaluated before solving (18.5.13). Where the truth
   also depends on random variables, the solution found decides whether
   they reach it.
-- `solve before` (18.5.9) leaves the solutions as they are, and the search
-  does not order its choices by it; a circular order is not diagnosed.
+- `solve before` (18.5.9) leaves the set of legal solutions unchanged and stages
+  uniform draws by topological depth, sampling predecessors uniformly over
+  their feasible values before fixing them for successors; a circular order
+  over variables not fixed by constraints is a runtime error.
 - A function a constraint calls (18.5.11) runs as any call of it does,
   the override of the object's class included, after the random variables
   in its arguments are solved by the constraints that name only them; its
