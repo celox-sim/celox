@@ -1183,6 +1183,7 @@ fn lower_execution_unit_for_target(
     }
 
     let mut next_extra_block_id = block_ids.iter().map(|bid| bid.0).max().unwrap_or(0) + 1;
+    let mut pruned_branch_table_default = false;
     let mut sir_exit_mir_blocks: HashMap<crate::BlockId, BlockId> = HashMap::default();
 
     let mut mask_map = RegMap::new(max_sir_regs);
@@ -1539,8 +1540,9 @@ fn lower_execution_unit_for_target(
         }
         // Lower terminator
         if let Some(plan) = branch_table_plan {
-            let extra =
+            let (extra, dropped_default) =
                 lower_selector_branch_table(&mut ctx, &mut mblock, plan, &mut next_extra_block_id);
+            pruned_branch_table_default |= dropped_default;
             let pred_mir_id = extra.as_ref().map_or(mblock.id, |b| b.id);
             sir_exit_mir_blocks.insert(sir_block_id, pred_mir_id);
             func.blocks.push(mblock);
@@ -1582,6 +1584,41 @@ fn lower_execution_unit_for_target(
         &mask_phi_sources,
         four_state,
     );
+
+    // When a 4-state dense case jump table proves its selector mask is known
+    // zero, the X/Z-only default arm is not emitted and may leave unreachable
+    // MIR blocks behind. Prune them and strip their phi entries so the MIR
+    // CFG stays valid for verification and register allocation.
+    if pruned_branch_table_default && !func.blocks.is_empty() {
+        let block_index: HashMap<BlockId, usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.id, i))
+            .collect();
+        let mut reachable: HashSet<BlockId> = HashSet::default();
+        let mut queue = std::collections::VecDeque::new();
+        let entry_id = func.blocks[0].id;
+        reachable.insert(entry_id);
+        queue.push_back(entry_id);
+        while let Some(bid) = queue.pop_front() {
+            if let Some(&idx) = block_index.get(&bid) {
+                for succ in func.blocks[idx].successors() {
+                    if reachable.insert(succ) {
+                        queue.push_back(succ);
+                    }
+                }
+            }
+        }
+        if reachable.len() < func.blocks.len() {
+            func.blocks.retain(|b| reachable.contains(&b.id));
+            for block in &mut func.blocks {
+                for phi in &mut block.phis {
+                    phi.sources.retain(|(pred, _)| reachable.contains(pred));
+                }
+            }
+        }
+    }
 
     debug_assert_eq!(func.spill_descs.len(), func.vregs.count() as usize);
 
@@ -3578,7 +3615,7 @@ fn lower_selector_branch_table(
     block: &mut MBlock,
     plan: &SelectorBranchTablePlan,
     next_extra_block_id: &mut usize,
-) -> Option<MBlock> {
+) -> (Option<MBlock>, bool) {
     if plan
         .targets
         .iter()
@@ -3587,7 +3624,7 @@ fn lower_selector_branch_table(
         block.push(MInst::Jump {
             target: BlockId(plan.default.0 as u32),
         });
-        return None;
+        return (None, false);
     }
     let emit_jump_table = |ctx: &mut ISelContext, dst_block: &mut MBlock| {
         let selector = ctx.reg_map.get(plan.selector);
@@ -3634,10 +3671,11 @@ fn lower_selector_branch_table(
         });
         let mut table_block = MBlock::new(table_block_id);
         emit_jump_table(ctx, &mut table_block);
-        return Some(table_block);
+        return (Some(table_block), false);
     }
     emit_jump_table(ctx, block);
-    None
+    let dropped_default = ctx.four_state && !plan.targets.contains(&plan.default);
+    (None, dropped_default)
 }
 
 fn lower_terminator(ctx: &mut ISelContext, block: &mut MBlock, term: &SIRTerminator) {
