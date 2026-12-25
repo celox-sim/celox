@@ -68,9 +68,8 @@
         "by_failure_category": {
           "compile_error": 1,
           "runtime_error": 1,
-          "unclassified": 4,
-          "unexpected_success": 5,
-          "unsupported": 4
+          "unclassified": 8,
+          "unexpected_success": 5
         }
       },
       "4state": {
@@ -132,16 +131,15 @@
         "by_failure_category": {
           "compile_error": 1,
           "runtime_error": 1,
-          "unclassified": 4,
-          "unexpected_success": 5,
-          "unsupported": 4
+          "unclassified": 8,
+          "unexpected_success": 5
         }
       }
     }
   },
   "cases": [],
   "driver_profile": "release",
-  "measured_at": "2026-12-24T12:15:03.995234+00:00",
-  "celox_revision": "ae13cb9e6eba8819e6f56cb2652358d8da9b9de2",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/51578043506"
+  "measured_at": "2026-12-25T12:18:41.201695+00:00",
+  "celox_revision": "7e2b93cdc00e934d5d7a2a070eee4b98ab8a666e",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/51779276469"
 }

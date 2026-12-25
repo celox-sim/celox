@@ -73,7 +73,7 @@
         },
         "by_failure_category": {
           "compile_error": 6,
-          "unsupported": 1
+          "unclassified": 1
         }
       },
       "4state": {
@@ -140,7 +140,7 @@
         },
         "by_failure_category": {
           "compile_error": 6,
-          "unsupported": 1
+          "unclassified": 1
         }
       }
     }
@@ -432,8 +432,8 @@
       "result": "fail",
       "mode": "elaboration",
       "tags": "RgGen",
-      "failure_category": "unsupported",
-      "diagnostic": "unsupported_construct",
+      "failure_category": "unclassified",
+      "diagnostic": "unrecognized_diagnostic",
       "input_issue": ""
     },
     {
@@ -442,8 +442,8 @@
       "result": "fail",
       "mode": "elaboration",
       "tags": "RgGen",
-      "failure_category": "unsupported",
-      "diagnostic": "unsupported_construct",
+      "failure_category": "unclassified",
+      "diagnostic": "unrecognized_diagnostic",
       "input_issue": ""
     },
     {
@@ -548,7 +548,7 @@
     }
   ],
   "driver_profile": "release",
-  "measured_at": "2026-12-24T12:12:50.536855+00:00",
-  "celox_revision": "ae13cb9e6eba8819e6f56cb2652358d8da9b9de2",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/51578043506"
+  "measured_at": "2026-12-25T12:15:39.479629+00:00",
+  "celox_revision": "7e2b93cdc00e934d5d7a2a070eee4b98ab8a666e",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/51779276469"
 }
