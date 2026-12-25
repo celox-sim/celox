@@ -1,0 +1,6 @@
+Revision history for #6909:
+
+rev 2 (content) 2026-12-24 17:24 UTC — Preserve apply_sccp_rewrites closure numbering for conformance/optimizer MIR projection
+rev 1 (initial) 2026-12-24 17:24 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6909,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"bf11c2af387bab52301b96f6d3452b4509f2dfa7","timestamp_iso":"2026-12-24T17:24:00Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"bf11c2af387bab52301b96f6d3452b4509f2dfa7","new_sha":"7618512718d491d019a043a5286911e213e35fdc","timestamp_iso":"2026-12-24T17:24:00Z","reason":"Preserve apply_sccp_rewrites closure numbering for conformance/optimizer MIR projection","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/bf11c2af387bab52301b96f6d3452b4509f2dfa7...7618512718d491d019a043a5286911e213e35fdc"}]} -->
