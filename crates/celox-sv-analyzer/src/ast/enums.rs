@@ -108,6 +108,62 @@ impl std::fmt::Display for MemberValue {
         }
     }
 }
+/// What a type is of an enumeration (IEEE 1800-2023 6.19), as its semantic
+/// type tells.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Enumeration {
+    /// The type is an enumerated type or a packed array of one.
+    pub(super) enumeration: bool,
+    /// The type is a packed array of an enumerated type.
+    pub(super) packed: bool,
+    /// The members of an enumerated type that is no array, if resolved.
+    pub(super) domain: Option<std::sync::Arc<EnumDomain>>,
+}
+
+impl Enumeration {
+    /// The type is an enumeration whose members are not resolved, or a
+    /// packed array of one, whose values are not supported where its
+    /// members are needed.
+    pub(super) fn unresolved(&self) -> bool {
+        self.enumeration && self.domain.is_none()
+    }
+
+    /// The enumeration of a type that has no semantic type yet but keeps
+    /// the enumerated type `declaration` declares, with `packed` packed
+    /// dimensions.
+    pub(super) fn kept(
+        declaration: &super::semantic_types::EnumDeclaration,
+        packed: usize,
+    ) -> Self {
+        let array = packed > declaration.dims;
+        Self {
+            enumeration: true,
+            packed: array,
+            domain: declaration.domain.clone().filter(|_| !array),
+        }
+    }
+
+    /// The enumeration of a type, or of the elements of a fixed-size
+    /// unpacked array of it, whose semantic type in `table` is `id`: none
+    /// for a type with none.
+    pub(super) fn of(
+        id: Option<super::semantic_types::TyId>,
+        table: &super::semantic_types::TyTable,
+    ) -> Self {
+        let Some(id) = id.map(|id| table.fixed_element(id)) else {
+            return Self::default();
+        };
+        match table.enumeration(id) {
+            Some(array) => Self {
+                enumeration: true,
+                packed: array,
+                domain: table.enum_domain(id).filter(|_| !array).cloned(),
+            },
+            None => Self::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,61 +231,5 @@ mod tests {
         assert_eq!(minus.literal(8, true), "8'sd254");
         assert_eq!(high.to_string(), "170141183460469231731687303715884105728");
         assert_eq!(minus.bits(), u128::MAX - 1);
-    }
-}
-
-/// What a type is of an enumeration (IEEE 1800-2023 6.19), as its semantic
-/// type tells.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Enumeration {
-    /// The type is an enumerated type or a packed array of one.
-    pub(super) enumeration: bool,
-    /// The type is a packed array of an enumerated type.
-    pub(super) packed: bool,
-    /// The members of an enumerated type that is no array, if resolved.
-    pub(super) domain: Option<std::sync::Arc<EnumDomain>>,
-}
-
-impl Enumeration {
-    /// The type is an enumeration whose members are not resolved, or a
-    /// packed array of one, whose values are not supported where its
-    /// members are needed.
-    pub(super) fn unresolved(&self) -> bool {
-        self.enumeration && self.domain.is_none()
-    }
-
-    /// The enumeration of a type that has no semantic type yet but keeps
-    /// the enumerated type `declaration` declares, with `packed` packed
-    /// dimensions.
-    pub(super) fn kept(
-        declaration: &super::semantic_types::EnumDeclaration,
-        packed: usize,
-    ) -> Self {
-        let array = packed > declaration.dims;
-        Self {
-            enumeration: true,
-            packed: array,
-            domain: declaration.domain.clone().filter(|_| !array),
-        }
-    }
-
-    /// The enumeration of a type, or of the elements of a fixed-size
-    /// unpacked array of it, whose semantic type in `table` is `id`: none
-    /// for a type with none.
-    pub(super) fn of(
-        id: Option<super::semantic_types::TyId>,
-        table: &super::semantic_types::TyTable,
-    ) -> Self {
-        let Some(id) = id.map(|id| table.fixed_element(id)) else {
-            return Self::default();
-        };
-        match table.enumeration(id) {
-            Some(array) => Self {
-                enumeration: true,
-                packed: array,
-                domain: table.enum_domain(id).filter(|_| !array).cloned(),
-            },
-            None => Self::default(),
-        }
     }
 }

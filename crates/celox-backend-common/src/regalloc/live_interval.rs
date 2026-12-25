@@ -67,10 +67,10 @@ impl LiveSegmentStorage for Vec<LiveSegment> {
         Vec::len(self)
     }
     fn segment_get(&self, index: usize) -> Option<LiveSegment> {
-        self.as_slice().get(index).copied()
+        self.get(index).copied()
     }
     fn segment_iter(&self) -> impl ExactSizeIterator<Item = LiveSegment> {
-        self.as_slice().iter().copied()
+        self.iter().copied()
     }
 }
 
@@ -209,7 +209,7 @@ impl LiveSegmentStorage for CompactSegments {
     fn segment_get(&self, index: usize) -> Option<LiveSegment> {
         match &self.0 {
             CompactSegmentStorage::Packed(v) => v.get(index).copied().map(Self::unpack),
-            CompactSegmentStorage::Wide(v) => v.as_slice().get(index).copied(),
+            CompactSegmentStorage::Wide(v) => v.get(index).copied(),
         }
     }
     fn segment_iter(&self) -> impl ExactSizeIterator<Item = LiveSegment> {

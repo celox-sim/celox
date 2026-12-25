@@ -573,16 +573,16 @@ impl SharedNativeCode {
             not(feature = "arm64-codegen")
         )))]
         let mapped: Option<Result<jit_mem::JitCode, std::io::Error>> = None;
-        let jit_image = mapped
-            .unwrap_or_else(|| {
-                jit_mem::JitCode::new_named_with_symbols_profiled(
-                    program_image.code_image(),
-                    "celox_native_image",
-                    &symbols,
-                    program_image.options.perf_map,
-                )
-            })
-            .map_err(|source| codegen_err(CodegenError::NativeMemory { source }))?;
+        let jit_image = match mapped {
+            Some(result) => result,
+            None => jit_mem::JitCode::new_named_with_symbols_profiled(
+                program_image.code_image(),
+                "celox_native_image",
+                &symbols,
+                program_image.options.perf_map,
+            ),
+        }
+        .map_err(|source| codegen_err(CodegenError::NativeMemory { source }))?;
         #[cfg(lazy_native_functions)]
         let lazy_functions = lazy_functions
             .map(|functions| {

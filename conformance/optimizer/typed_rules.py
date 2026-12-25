@@ -295,7 +295,9 @@ def extract(text):
     name = "optimize_bit_extracts"
     graph = blocks(text, name)
     state = match(find(graph, "switchInt(copy _4)"), "switchInt(copy _4) -> [0: @ok, otherwise: @stop];")
-    match(graph[state["stop"]], "return;")
+    if graph[state["stop"]] != "return;":
+        end = match(graph[state["stop"]], "_0 = const (); goto -> @end;")
+        match(graph[end["end"]], "return;")
     call = " -> [return: @next, unwind: @cleanup];"
     branch = "switchInt(move $test) -> [0: @next, otherwise: @skip];"
     writes = match(
