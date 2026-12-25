@@ -256,7 +256,7 @@ fn run_testbench(arguments: RunArgs) -> Result<(), String> {
     }
     let mut arguments = resolve_run_config(arguments);
     arguments.design.opt_level = Some(arguments.opt_level);
-    if arguments.design.is_sv() {
+    if arguments.design.has_sv() {
         return run_sv(arguments, None);
     }
     if let Some(image_path) = arguments.execution.native_image_input.clone()
@@ -385,6 +385,18 @@ fn run_sv(
         None
     };
 
+    let is_mixed = arguments.design.is_mixed();
+    let veryl_sources = if native_image.is_none() && is_mixed {
+        arguments.design.veryl_sources()?
+    } else {
+        Vec::new()
+    };
+    let veryl_metadata = if native_image.is_none() && is_mixed {
+        arguments.design.veryl_metadata()?
+    } else {
+        None
+    };
+
     let has_dpi = !arguments.dpi_sources.is_empty() || !arguments.design.dpi_libraries.is_empty();
     let mut raw_sources = Vec::new();
     let mut sv_design_sources: Option<project::SvDesignSources> = None;
@@ -436,7 +448,8 @@ fn run_sv(
                 .map_err(|error| error.to_string())?;
 
         let (cache_dir, _) = arguments.execution.effective_build_cache_dir();
-        if matches!(backend, runner::Backend::Native)
+        if !is_mixed
+            && matches!(backend, runner::Backend::Native)
             && arguments.execution.dump_settle_plan.is_none()
             && let Some(cache_dir) = cache_dir
         {
@@ -515,6 +528,10 @@ fn run_sv(
         opt
     };
 
+    let veryl_refs: Vec<(&str, &Path)> = veryl_sources
+        .iter()
+        .map(|(text, path)| (text.as_str(), path.as_path()))
+        .collect();
     let builder = if native_image.is_some() {
         celox::Simulation::from_sv_sources(Vec::new(), &arguments.design.top)
     } else if has_dpi {
@@ -522,7 +539,11 @@ fn run_sv(
             .iter()
             .map(|(text, path)| (text.as_str(), path.as_path()))
             .collect();
-        celox::Simulation::from_sv_sources(source_refs, &arguments.design.top)
+        if veryl_refs.is_empty() {
+            celox::Simulation::from_sv_sources(source_refs, &arguments.design.top)
+        } else {
+            celox::Simulation::from_mixed_sources(veryl_refs, source_refs, &arguments.design.top)
+        }
     } else {
         match sv_design_sources.take().expect("loaded above") {
             project::SvDesignSources::Raw(sources) => {
@@ -531,12 +552,32 @@ fn run_sv(
                     .iter()
                     .map(|(text, path)| (text.as_str(), path.as_path()))
                     .collect();
-                celox::Simulation::from_sv_sources(source_refs, &arguments.design.top)
+                if veryl_refs.is_empty() {
+                    celox::Simulation::from_sv_sources(source_refs, &arguments.design.top)
+                } else {
+                    celox::Simulation::from_mixed_sources(
+                        veryl_refs,
+                        source_refs,
+                        &arguments.design.top,
+                    )
+                }
             }
             project::SvDesignSources::Preprocessed(preprocessed) => {
-                celox::Simulation::from_preprocessed_sv(preprocessed, &arguments.design.top)
+                if veryl_refs.is_empty() {
+                    celox::Simulation::from_preprocessed_sv(preprocessed, &arguments.design.top)
+                } else {
+                    celox::Simulation::from_mixed_preprocessed(
+                        veryl_refs,
+                        preprocessed,
+                        &arguments.design.top,
+                    )
+                }
             }
         }
+    };
+    let builder = match veryl_metadata {
+        Some(metadata) => builder.with_metadata(metadata),
+        None => builder,
     }
     .tops(arguments.design.tops.clone())
     .diagnostics_from_env()
@@ -1760,10 +1801,21 @@ fn compile_native_design(
     design: &Design,
     vpi_opts: &VpiBuildOptions,
 ) -> Result<NativeProgramImage, String> {
-    if design.is_sv() {
+    if design.has_sv() {
+        let is_mixed = design.is_mixed();
+        let veryl_sources = if is_mixed {
+            design.veryl_sources()?
+        } else {
+            Vec::new()
+        };
+        let veryl_metadata = if is_mixed {
+            design.veryl_metadata()?
+        } else {
+            None
+        };
         let sv_sources = design.sv_design_sources()?;
         let opt_level = design.opt_level.unwrap_or(celox::OptLevel::O1);
-        let cache = if let Some(cache_dir) = &vpi_opts.build_cache_dir {
+        let cache = if !is_mixed && let Some(cache_dir) = &vpi_opts.build_cache_dir {
             let path_refs: Vec<&Path> = match &sv_sources {
                 project::SvDesignSources::Raw(sources) => {
                     sources.iter().map(|(_, p)| p.as_path()).collect()
@@ -1843,6 +1895,10 @@ fn compile_native_design(
             }
         }
         let raw_sources;
+        let veryl_refs: Vec<(&str, &Path)> = veryl_sources
+            .iter()
+            .map(|(text, path)| (text.as_str(), path.as_path()))
+            .collect();
         let builder = match sv_sources {
             project::SvDesignSources::Raw(sources) => {
                 raw_sources = sources;
@@ -1850,13 +1906,29 @@ fn compile_native_design(
                     .iter()
                     .map(|(text, path)| (text.as_str(), path.as_path()))
                     .collect();
-                celox::Simulation::from_sv_sources(refs, &design.top)
+                if veryl_refs.is_empty() {
+                    celox::Simulation::from_sv_sources(refs, &design.top)
+                } else {
+                    celox::Simulation::from_mixed_sources(veryl_refs, refs, &design.top)
+                }
             }
             project::SvDesignSources::Preprocessed(preprocessed) => {
-                celox::Simulation::from_preprocessed_sv(preprocessed, &design.top)
+                if veryl_refs.is_empty() {
+                    celox::Simulation::from_preprocessed_sv(preprocessed, &design.top)
+                } else {
+                    celox::Simulation::from_mixed_preprocessed(
+                        veryl_refs,
+                        preprocessed,
+                        &design.top,
+                    )
+                }
             }
         }
         .tops(design.tops.clone());
+        let builder = match veryl_metadata {
+            Some(metadata) => builder.with_metadata(metadata),
+            None => builder,
+        };
         // VPI advances time and dispatches callbacks even for a process-free
         // DUT. Compile its process-capable image directly, rather than first
         // compiling an untimed image and repeating analysis and optimization
