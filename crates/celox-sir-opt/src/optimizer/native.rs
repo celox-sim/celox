@@ -16,6 +16,34 @@ pub fn optimize_merged_chain(
     diagnostics: &crate::SirDiagnostics,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<(), crate::OptimizationError> {
+    optimize_merged_chain_with_known_two_state(
+        eu,
+        element_widths,
+        packed_range_is_contiguous,
+        four_state,
+        None,
+        recover_merged_effect_regions,
+        diagnostics,
+        is_cancelled,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn optimize_merged_chain_with_known_two_state(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    element_widths: Arc<crate::HashMap<RegionedAbsoluteAddr, usize>>,
+    packed_range_is_contiguous: impl Fn(RegionedAbsoluteAddr, usize, usize) -> bool,
+    four_state: bool,
+    known_two_state_objects: Option<Arc<crate::HashSet<AbsoluteAddr>>>,
+    recover_merged_effect_regions: bool,
+    diagnostics: &crate::SirDiagnostics,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<(), crate::OptimizationError> {
+    let pass_opts = PassOptions {
+        four_state,
+        known_two_state_objects,
+        ..PassOptions::default()
+    };
     let verify = |eu: &ExecutionUnit<RegionedAbsoluteAddr>, stage| {
         if cfg!(debug_assertions) || diagnostics.verify_boundaries {
             eu.verify_result()
@@ -52,13 +80,7 @@ pub fn optimize_merged_chain(
         skip_final_schedule: false,
         element_widths: Arc::clone(&element_widths),
     }
-    .run(
-        eu,
-        &PassOptions {
-            four_state,
-            ..PassOptions::default()
-        },
-    );
+    .run(eu, &pass_opts);
     verify(eu, "after native block optimization")?;
     report_stage("block optimization");
     // The native function is assembled after the ordinary per-EU pipeline.
@@ -67,13 +89,7 @@ pub fn optimize_merged_chain(
     // the merged blocks.  Run full SCCP here before preserving packed sinks:
     // otherwise constant branches and their entire dead scalar arms survive
     // into lane planning and native lowering.
-    ControlFlowSimplifyPass.run(
-        eu,
-        &PassOptions {
-            four_state,
-            ..PassOptions::default()
-        },
-    );
+    ControlFlowSimplifyPass.run(eu, &pass_opts);
     verify(eu, "after native merged-chain CFG simplification")?;
     report_stage("CFG simplification");
     // The native-only recoveries below do not handle calls yet.
@@ -84,37 +100,32 @@ pub fn optimize_merged_chain(
     if recover_merged_effect_regions {
         pass_guarded_region_sinking::recover_merged_effect_regions(eu, four_state);
         pass_guarded_region_sinking::eliminate_dead_control_regions(eu);
-        ControlFlowSimplifyPass.run(
-            eu,
-            &PassOptions {
-                four_state,
-                ..PassOptions::default()
-            },
-        );
+        ControlFlowSimplifyPass.run(eu, &pass_opts);
         pass_vectorize_concat::remove_dead_definitions(eu);
         verify(eu, "after native merged effect-region recovery")?;
     }
     report_stage("effect-region recovery");
     checkpoint("during native merged-chain optimization")?;
-    if !four_state {
+    {
         let collapsed = pass_vectorize_concat::collapse_packed_conditional_store_chains_with(
             eu,
             packed_range_is_contiguous,
+            &pass_opts,
         );
         if collapsed != 0 {
             // The recovered packed predicate is a real sink for the complete
             // scalar lane graph. Run the ordinary recursive packer now, while
             // that graph is still available, rather than lowering the new
             // Concat back into scalar shifts in ISel.
-            VectorizeConcatPass::default().run(eu, &PassOptions::default());
-            GvnPass.run(eu, &PassOptions::default());
+            VectorizeConcatPass::default().run(eu, &pass_opts);
+            GvnPass.run(eu, &pass_opts);
             verify(eu, "after native packed conditional-store recovery")?;
         }
-    }
-    if !four_state && pass_vectorize_concat::expose_packed_bit_store_sinks(eu) {
-        VectorizeConcatPass::default().run(eu, &PassOptions::default());
-        GvnPass.run(eu, &PassOptions::default());
-        verify(eu, "after native packed bit-store vectorization")?;
+        if pass_vectorize_concat::expose_packed_bit_store_sinks(eu) {
+            VectorizeConcatPass::default().run(eu, &pass_opts);
+            GvnPass.run(eu, &pass_opts);
+            verify(eu, "after native packed bit-store vectorization")?;
+        }
     }
     checkpoint("during native merged-chain optimization")?;
     let recovered_bit_maps = if four_state {
@@ -143,13 +154,7 @@ pub fn optimize_merged_chain(
         pass_guarded_region_sinking::eliminate_dead_control_regions(eu);
         let dead_control_ns = dead_control_start.elapsed().as_nanos();
         let cfg_cleanup_start = crate::timing::now();
-        ControlFlowSimplifyPass.run(
-            eu,
-            &PassOptions {
-                four_state,
-                ..PassOptions::default()
-            },
-        );
+        ControlFlowSimplifyPass.run(eu, &pass_opts);
         let cfg_cleanup_ns = cfg_cleanup_start.elapsed().as_nanos();
         tracing::debug!(
             "[effect-case-dispatch] origin=b{} selector=r{} cases={} sinks={} \
@@ -168,8 +173,8 @@ pub fn optimize_merged_chain(
         );
         verify(eu, "after native effect-case dispatch")?;
     }
-    if !four_state && pass_pack_concat_phi::pack_concat_phis(eu) != 0 {
-        GvnPass.run(eu, &PassOptions::default());
+    if pass_pack_concat_phi::pack_concat_phis(eu, four_state) != 0 {
+        GvnPass.run(eu, &pass_opts);
         verify(eu, "after native packed phi forwarding")?;
     }
     checkpoint("during native merged-chain optimization")?;
@@ -187,5 +192,68 @@ pub fn optimize_merged_chain(
     pass_vectorize_concat::remove_dead_definitions(eu);
     verify(eu, "after native merged-chain DCE")?;
     report_stage("final placement and DCE");
+    Ok(())
+}
+
+/// Run the fast two-state SIR optimization passes that Tier 1 had to skip in
+/// four-state mode, right after Tier 2 speculative specialization exposes
+/// `known_two_state_objects` (`K`).
+#[allow(clippy::too_many_arguments)]
+pub fn optimize_speculative_two_state_unit(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    unpacked_element_widths: Arc<crate::HashMap<AbsoluteAddr, usize>>,
+    four_state: bool,
+    known_two_state_objects: Option<Arc<crate::HashSet<AbsoluteAddr>>>,
+    run_branchify: bool,
+    diagnostics: &crate::SirDiagnostics,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<(), crate::OptimizationError> {
+    let verify = |eu: &ExecutionUnit<RegionedAbsoluteAddr>, stage| {
+        if cfg!(debug_assertions) || diagnostics.verify_boundaries {
+            eu.verify_result()
+                .map_err(|error| crate::OptimizationError::verification(stage, error))
+        } else {
+            Ok(())
+        }
+    };
+    let checkpoint = |stage: &'static str| -> Result<(), crate::OptimizationError> {
+        if is_cancelled() {
+            Err(crate::OptimizationError::cancelled(stage))
+        } else {
+            Ok(())
+        }
+    };
+    let pass_opts = PassOptions {
+        four_state,
+        known_two_state_objects,
+        ..PassOptions::default()
+    };
+
+    StoreLoadForwardingPass.run(eu, &pass_opts);
+    verify(eu, "after spec2s store-load forwarding")?;
+    checkpoint("during spec2s SIR optimization")?;
+
+    BitExtractPeepholePass.run(eu, &pass_opts);
+    verify(eu, "after spec2s bit-extract peephole")?;
+    checkpoint("during spec2s SIR optimization")?;
+
+    VectorizeConcatPass::new(unpacked_element_widths).run(eu, &pass_opts);
+    verify(eu, "after spec2s vectorize concat")?;
+    checkpoint("during spec2s SIR optimization")?;
+
+    XorChainFoldingPass.run(eu, &pass_opts);
+    GvnPass.run(eu, &pass_opts);
+    verify(eu, "after spec2s GVN")?;
+    checkpoint("during spec2s SIR optimization")?;
+
+    if run_branchify && !super::pipeline::pass_manager::makes_calls(eu) {
+        super::passes::control_flow::pass_branchify_mux::run_local_branchify_mux(eu, &pass_opts);
+        verify(eu, "after spec2s branchify mux")?;
+        checkpoint("during spec2s SIR optimization")?;
+    }
+
+    ControlFlowSimplifyPass.run(eu, &pass_opts);
+    pass_vectorize_concat::remove_dead_definitions(eu);
+    verify(eu, "after spec2s CFG simplify")?;
     Ok(())
 }

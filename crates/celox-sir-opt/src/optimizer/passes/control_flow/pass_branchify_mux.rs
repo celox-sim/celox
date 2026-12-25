@@ -57,7 +57,7 @@ use selector::branchify_selector_guarded_predicates;
 use super::pass_manager::ExecutionUnitPass;
 use super::placement_analysis::{PlacementAnalysis, ValueId, ValueOrigin, ValueSafety, ValueUse};
 use super::shared::{def_reg, normalize_branch_condition};
-use super::sir_analysis::known_two_state_registers;
+use super::sir_analysis::known_two_state_registers_for_options;
 use crate::PassOptions;
 use crate::ir::analysis::{visit_instruction_uses, visit_terminator_uses};
 use crate::ir::cfg::{SirCfg, SirDominance};
@@ -444,6 +444,13 @@ pub(in crate::optimizer) fn run_late_branchify_mux(
     run_branchify_mux(eu, options, Some(previous_max_block), true, true);
 }
 
+pub(in crate::optimizer) fn run_local_branchify_mux(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    options: &PassOptions,
+) {
+    run_branchify_mux(eu, options, None, true, false);
+}
+
 fn run_branchify_mux(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     options: &PassOptions,
@@ -467,7 +474,7 @@ fn run_branchify_mux(
             panic!("during branchify_mux {stage}: {error}");
         }
     };
-    let known_two_state = options.four_state.then(|| known_two_state_registers(eu));
+    let known_two_state = known_two_state_registers_for_options(eu, options);
     let allowed = known_two_state.as_ref();
     // First consume Muxes whose arms are already guarded by an existing
     // branch.  This is the CFG case the old block-local pass missed: no
@@ -720,7 +727,7 @@ fn run_branchify_mux(
     // and apply the non-overlapping whole-unit plan atomically.  Running
     // here preserves every existing CFG/block-number decision and appends
     // only complete regions which the leaf transforms could not consume.
-    let known_two_state = options.four_state.then(|| known_two_state_registers(eu));
+    let known_two_state = known_two_state_registers_for_options(eu, options);
     let allowed = known_two_state.as_ref();
     let mut placement = enable_whole_function_rewrites
         .then(|| PlacementAnalysis::analyze(eu).ok())

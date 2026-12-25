@@ -1,4 +1,5 @@
 use crate::HashSet;
+use std::sync::Arc;
 
 // ── OptLevel / SirPass / OptimizeOptions ────────────────────────────
 
@@ -446,6 +447,10 @@ pub struct PassOptions {
     /// Preserve source array element boundaries for a backend layout that
     /// stores each element in its own naturally sized scalar slot.
     pub preserve_element_storage_layout: bool,
+    /// Objects known to store only two-state values (zero mask plane) when
+    /// `four_state` is true. `None` treats all `Load`s conservatively as
+    /// potentially four-state.
+    pub known_two_state_objects: Option<Arc<HashSet<crate::ir::AbsoluteAddr>>>,
 }
 
 impl Default for PassOptions {
@@ -455,6 +460,7 @@ impl Default for PassOptions {
             four_state: false,
             optimize_options: OptimizeOptions::default(),
             preserve_element_storage_layout: false,
+            known_two_state_objects: None,
         }
     }
 }

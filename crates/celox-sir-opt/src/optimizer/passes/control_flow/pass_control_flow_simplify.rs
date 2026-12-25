@@ -14,7 +14,6 @@
 
 use super::pass_manager::ExecutionUnitPass;
 use super::shared::{collect_all_used_registers, def_reg};
-use super::sir_analysis::known_two_state_registers;
 use crate::PassOptions;
 use crate::ir::cfg::SirCfg;
 use crate::ir::*;
@@ -93,14 +92,20 @@ impl ExecutionUnitPass for ControlFlowSimplifyPass {
 
         let mut changed = false;
         loop {
-            let analysis = analyze(eu, options.four_state);
+            let known_two_state =
+                super::sir_analysis::known_two_state_registers_for_options(eu, options);
+            let analysis = analyze(eu, known_two_state.as_ref());
 
             // Rewrite only from the final SCCP lattice.  In particular, an
             // overdefined condition never gets treated as a boolean just
             // because one predecessor happened to carry a constant value.
-            let sccp_changed = apply_sccp_rewrites(eu, &analysis, options.four_state);
+            let sccp_changed =
+                apply_sccp_rewrites(eu, &analysis, options.four_state, known_two_state.as_ref());
             drop(analysis);
+            drop(known_two_state);
 
+            let known_two_state =
+                super::sir_analysis::known_two_state_registers_for_options(eu, options);
             // Constant propagation handles values known independently of
             // control flow.  The second proof is deliberately different: a
             // block reached only through a dominating branch edge has a known
@@ -108,13 +113,14 @@ impl ExecutionUnitPass for ControlFlowSimplifyPass {
             // the CFG fact needed to discard an arm that was materialized
             // before the branch.  It uses dominance, not a single-predecessor
             // or same-block heuristic.
-            let dominated_mux_changed = simplify_dominated_muxes(eu, options.four_state);
+            let dominated_mux_changed = simplify_dominated_muxes(eu, known_two_state.as_ref());
             // GVN gives repeated exact state loads one SSA name.  Use that
             // identity here to recover ordinary case semantics from a chain
             // of independently lowered equality branches: once one equality
             // is true, later comparisons against different exact constants
             // cannot be true and their pure decision blocks can be bypassed.
-            let correlated_thread_changed = thread_correlated_case_edges(eu, options.four_state);
+            let correlated_thread_changed =
+                thread_correlated_case_edges(eu, options.four_state, known_two_state.as_ref());
             if !sccp_changed && !dominated_mux_changed && !correlated_thread_changed {
                 break;
             }
@@ -154,8 +160,11 @@ impl ExecutionUnitPass for PostGvnCfgCleanupPass {
 
         let mut changed = false;
         loop {
-            let dominated_mux_changed = simplify_dominated_muxes(eu, options.four_state);
-            let correlated_thread_changed = thread_correlated_case_edges(eu, options.four_state);
+            let known_two_state =
+                super::sir_analysis::known_two_state_registers_for_options(eu, options);
+            let dominated_mux_changed = simplify_dominated_muxes(eu, known_two_state.as_ref());
+            let correlated_thread_changed =
+                thread_correlated_case_edges(eu, options.four_state, known_two_state.as_ref());
             if !dominated_mux_changed && !correlated_thread_changed {
                 break;
             }
@@ -225,12 +234,8 @@ fn apply_sccp_rewrites(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     analysis: &Analysis,
     four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> bool {
-    let known_two_state = if four_state {
-        Some(known_two_state_registers(eu))
-    } else {
-        None
-    };
     let mut changed = false;
     let mut executable = analysis.executable.iter().copied().collect::<Vec<_>>();
     executable.sort_unstable_by_key(|id| id.0);
@@ -258,7 +263,7 @@ fn apply_sccp_rewrites(
                         analysis,
                         &eu.register_map,
                         four_state,
-                        known_two_state.as_ref(),
+                        known_two_state,
                     )
                 })
                 .or_else(|| match instruction {
@@ -356,7 +361,7 @@ fn algebraic_replacement(
     if lhs == rhs {
         match op {
             BinaryOp::And | BinaryOp::Or if two_state(*lhs) => return identity(*lhs),
-            BinaryOp::Sub | BinaryOp::Xor if !four_state => {
+            BinaryOp::Sub | BinaryOp::Xor if two_state(*lhs) => {
                 return Some(SIRInstruction::Imm(*dst, SIRValue::new(0u8)));
             }
             _ => {}
@@ -394,7 +399,7 @@ fn algebraic_replacement(
 
 fn simplify_dominated_muxes(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
-    four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> bool {
     if !eu.blocks.values().any(|block| {
         block
@@ -470,7 +475,9 @@ fn simplify_dominated_muxes(
                         aliases.insert(*dst, (*source, false));
                     }
                 }
-                SIRInstruction::Unary(dst, UnaryOp::LogicNot, source) if !four_state => {
+                SIRInstruction::Unary(dst, UnaryOp::LogicNot, source)
+                    if known_two_state.is_none_or(|known| known.contains(source)) =>
+                {
                     if let Some(&(root, inverted)) = aliases.get(source) {
                         aliases.insert(*dst, (root, !inverted));
                     } else {
@@ -748,12 +755,13 @@ struct CaseThreadPlan {
 fn thread_correlated_case_edges(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> bool {
     let Ok(cfg) = SirCfg::analyze_forward_structure(eu) else {
         return false;
     };
     let definitions = instruction_definition_locations(eu);
-    let repeated_booleans = repeated_branch_predicates(eu, &definitions, four_state);
+    let repeated_booleans = repeated_branch_predicates(eu, &definitions, known_two_state);
     let edges = correlated_edges(eu, &cfg);
     let edge_facts = analyze_correlated_facts(
         eu,
@@ -762,6 +770,7 @@ fn thread_correlated_case_edges(
         &repeated_booleans,
         &edges,
         four_state,
+        known_two_state,
     );
     let transparent_targets = transparent_jump_targets(eu, &cfg);
 
@@ -792,7 +801,7 @@ fn thread_correlated_case_edges(
             continue;
         }
         let Some((selector, constant, equal_when_true)) =
-            exact_equality_predicate(eu, &definitions, *cond, four_state)
+            exact_equality_predicate(eu, &definitions, *cond, known_two_state)
         else {
             continue;
         };
@@ -1197,6 +1206,7 @@ fn analyze_correlated_facts(
     repeated_booleans: &HashSet<RegisterId>,
     edges: &[Vec<CorrelatedEdge>],
     four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Vec<Vec<Option<Arc<CorrelatedFacts>>>> {
     let mut incoming = vec![Vec::<(usize, usize)>::new(); cfg.block_ids.len()];
     for (source, outgoing) in edges.iter().enumerate() {
@@ -1253,6 +1263,7 @@ fn analyze_correlated_facts(
                     outgoing.truth,
                     facts,
                     four_state,
+                    known_two_state,
                 )
             });
             if edge_facts[source][edge] == contribution {
@@ -1277,6 +1288,7 @@ fn facts_on_correlated_edge(
     truth: Option<bool>,
     facts: &Arc<CorrelatedFacts>,
     four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<Arc<CorrelatedFacts>> {
     let Some(truth) = truth else {
         return Some(Arc::clone(facts));
@@ -1284,7 +1296,7 @@ fn facts_on_correlated_edge(
     let SIRTerminator::Branch { cond, .. } = &eu.blocks[&source].terminator else {
         return None;
     };
-    if known_correlated_condition(eu, definitions, facts, *cond, four_state)
+    if known_correlated_condition(eu, definitions, facts, *cond, known_two_state)
         .is_some_and(|known| known != truth)
     {
         return None;
@@ -1292,12 +1304,15 @@ fn facts_on_correlated_edge(
 
     let mut result = None;
     if let Some((selector, constant, equal_when_true)) =
-        exact_equality_predicate(eu, definitions, *cond, four_state)
+        exact_equality_predicate(eu, definitions, *cond, known_two_state)
     {
         // In four-state mode, taking the false edge of `selector != C` can
         // happen when `selector` has X/Z bits, so only the true edge of a
-        // positive equality proves `selector === C` (zero unknown mask).
-        if truth == equal_when_true && (!four_state || truth) {
+        // positive equality (or a selector proven two-state) proves
+        // `selector === C` (zero unknown mask).
+        if truth == equal_when_true
+            && (!four_state || truth || known_two_state.is_none_or(|k| k.contains(&selector)))
+        {
             if facts
                 .equalities
                 .get(&selector)
@@ -1310,7 +1325,7 @@ fn facts_on_correlated_edge(
             result = Some(updated);
         }
     } else {
-        let (root, inverted) = resolve_thread_condition(eu, definitions, *cond, four_state);
+        let (root, inverted) = resolve_thread_condition(eu, definitions, *cond, known_two_state);
         if repeated_booleans.contains(&root) {
             let root_truth = truth ^ inverted;
             if facts
@@ -1333,33 +1348,33 @@ fn known_correlated_condition(
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     facts: &CorrelatedFacts,
     condition: RegisterId,
-    four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<bool> {
     if let Some((selector, constant, equal_when_true)) =
-        exact_equality_predicate(eu, definitions, condition, four_state)
+        exact_equality_predicate(eu, definitions, condition, known_two_state)
         && let Some(known) = facts.equalities.get(&selector)
     {
         let equal = known == &constant;
         return Some(if equal_when_true { equal } else { !equal });
     }
-    let (root, inverted) = resolve_thread_condition(eu, definitions, condition, four_state);
+    let (root, inverted) = resolve_thread_condition(eu, definitions, condition, known_two_state);
     facts.booleans.get(&root).map(|truth| *truth ^ inverted)
 }
 
 fn repeated_branch_predicates(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
-    four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> HashSet<RegisterId> {
     let mut counts = HashMap::<RegisterId, usize>::default();
     for block in eu.blocks.values() {
         let SIRTerminator::Branch { cond, .. } = &block.terminator else {
             continue;
         };
-        if exact_equality_predicate(eu, definitions, *cond, four_state).is_some() {
+        if exact_equality_predicate(eu, definitions, *cond, known_two_state).is_some() {
             continue;
         }
-        let (root, _) = resolve_thread_condition(eu, definitions, *cond, four_state);
+        let (root, _) = resolve_thread_condition(eu, definitions, *cond, known_two_state);
         *counts.entry(root).or_default() += 1;
     }
     counts
@@ -1375,7 +1390,7 @@ fn exact_equality_predicate(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     mut condition: RegisterId,
-    four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<(RegisterId, ExactCaseConstant, bool)> {
     let mut inverted = false;
     let mut seen = HashSet::default();
@@ -1408,15 +1423,15 @@ fn exact_equality_predicate(
         }
     };
 
-    let left_constant = exact_case_constant(eu, definitions, lhs, four_state);
-    let right_constant = exact_case_constant(eu, definitions, rhs, four_state);
+    let left_constant = exact_case_constant(eu, definitions, lhs, known_two_state);
+    let right_constant = exact_case_constant(eu, definitions, rhs, known_two_state);
     let (selector, constant) = match (left_constant, right_constant) {
         (None, Some(constant)) => (
-            canonical_case_register(eu, definitions, lhs, four_state),
+            canonical_case_register(eu, definitions, lhs, known_two_state),
             constant,
         ),
         (Some(constant), None) => (
-            canonical_case_register(eu, definitions, rhs, four_state),
+            canonical_case_register(eu, definitions, rhs, known_two_state),
             constant,
         ),
         _ => return None,
@@ -1432,7 +1447,7 @@ fn exact_case_constant(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     mut register: RegisterId,
-    four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<ExactCaseConstant> {
     let mut seen = HashSet::default();
     while seen.insert(register) {
@@ -1447,7 +1462,9 @@ fn exact_case_constant(
             SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
                 register = *source;
             }
-            SIRInstruction::Unary(_, UnaryOp::ToTwoState, source) if !four_state => {
+            SIRInstruction::Unary(_, UnaryOp::ToTwoState, source)
+                if known_two_state.is_none_or(|known| known.contains(source)) =>
+            {
                 register = *source;
             }
             _ => return None,
@@ -1460,7 +1477,7 @@ fn canonical_case_register(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     mut register: RegisterId,
-    four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> RegisterId {
     let mut seen = HashSet::default();
     while seen.insert(register) {
@@ -1471,7 +1488,9 @@ fn canonical_case_register(
             SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
                 register = *source;
             }
-            SIRInstruction::Unary(_, UnaryOp::ToTwoState, source) if !four_state => {
+            SIRInstruction::Unary(_, UnaryOp::ToTwoState, source)
+                if known_two_state.is_none_or(|known| known.contains(source)) =>
+            {
                 register = *source;
             }
             _ => break,
@@ -1484,7 +1503,7 @@ fn resolve_thread_condition(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     mut register: RegisterId,
-    four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> (RegisterId, bool) {
     let mut inverted = false;
     let mut seen = HashSet::default();
@@ -1496,10 +1515,14 @@ fn resolve_thread_condition(
             SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
                 register = *source;
             }
-            SIRInstruction::Unary(_, UnaryOp::ToTwoState, source) if !four_state => {
+            SIRInstruction::Unary(_, UnaryOp::ToTwoState, source)
+                if known_two_state.is_none_or(|known| known.contains(source)) =>
+            {
                 register = *source;
             }
-            SIRInstruction::Unary(_, UnaryOp::LogicNot, source) if !four_state => {
+            SIRInstruction::Unary(_, UnaryOp::LogicNot, source)
+                if known_two_state.is_none_or(|known| known.contains(source)) =>
+            {
                 register = *source;
                 inverted = !inverted;
             }
@@ -1780,7 +1803,10 @@ fn replace_register_uses_in_block(
     }
 }
 
-fn analyze(eu: &ExecutionUnit<RegionedAbsoluteAddr>, four_state: bool) -> Analysis {
+fn analyze(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    known_two_state: Option<&HashSet<RegisterId>>,
+) -> Analysis {
     let mut edges = HashMap::<BlockId, Vec<Edge>>::default();
     let users = sccp_use_blocks(eu);
 
@@ -1850,7 +1876,8 @@ fn analyze(eu: &ExecutionUnit<RegionedAbsoluteAddr>, four_state: bool) -> Analys
             let Some(dst) = def_reg(instruction) else {
                 continue;
             };
-            let result = evaluate_instruction(instruction, &values, &eu.register_map, four_state);
+            let result =
+                evaluate_instruction(instruction, &values, &eu.register_map, known_two_state);
             if merge_value(&mut values, dst, result) {
                 if let Some(blocks) = users.get(&dst) {
                     for &user in blocks {
@@ -1974,7 +2001,7 @@ fn evaluate_instruction(
     instruction: &SIRInstruction<RegionedAbsoluteAddr>,
     values: &LatticeValues,
     types: &HashMap<RegisterId, RegisterType>,
-    four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> LatticeValue {
     let state = |register: RegisterId| {
         values
@@ -2089,7 +2116,8 @@ fn evaluate_instruction(
             }
         },
         SIRInstruction::Binary(dst, lhs, op, rhs) => {
-            if !four_state && lhs == rhs {
+            let reg_two_state = |reg: RegisterId| known_two_state.is_none_or(|k| k.contains(&reg));
+            if reg_two_state(*lhs) && lhs == rhs {
                 match op {
                     BinaryOp::Eq => return LatticeValue::Constant(SIRValue::new(1u8)),
                     BinaryOp::Ne | BinaryOp::Sub | BinaryOp::Xor => {
@@ -2219,14 +2247,18 @@ fn evaluate_instruction(
                     *dst,
                 ),
                 BinaryOp::Mul
-                    if !four_state
-                        && [state(*lhs), state(*rhs)].into_iter().any(|value| {
-                            matches!(
-                                value,
-                                LatticeValue::Constant(value)
-                                    if value.mask.is_zero() && value.payload.is_zero()
-                            )
-                        }) =>
+                    if (matches!(
+                        state(*lhs),
+                        LatticeValue::Constant(value)
+                            if value.mask.is_zero() && value.payload.is_zero()
+                    ) && (reg_two_state(*rhs)
+                        || matches!(state(*rhs), LatticeValue::Constant(v) if v.mask.is_zero())))
+                        || (matches!(
+                            state(*rhs),
+                            LatticeValue::Constant(value)
+                                if value.mask.is_zero() && value.payload.is_zero()
+                        ) && (reg_two_state(*lhs)
+                            || matches!(state(*lhs), LatticeValue::Constant(v) if v.mask.is_zero()))) =>
                 {
                     LatticeValue::Constant(SIRValue::new(0u8))
                 }
