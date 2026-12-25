@@ -8,6 +8,7 @@ mod ranges;
 mod research;
 mod sv_cases;
 mod transactions;
+mod verald;
 
 type Counted = (Case, BigUint);
 
@@ -311,6 +312,7 @@ pub(super) enum Corpus {
     Offline,
     Transactions,
     Adversarial,
+    Verald,
     Guards,
     Ranges,
     Satlib(std::path::PathBuf),
@@ -333,6 +335,7 @@ pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, larg
         Corpus::Offline => cases(),
         Corpus::Adversarial => adversarial::cases(),
         Corpus::Transactions => transactions::cases(),
+        Corpus::Verald => verald::cases(),
         Corpus::Guards => guards::cases(),
         Corpus::Satlib(dir) => research::satlib(&dir),
         Corpus::Ranges => ranges::cases(),
