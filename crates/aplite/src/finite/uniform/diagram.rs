@@ -30,6 +30,12 @@ pub(super) struct Wire {
     pub(super) hidden: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct OrderKey {
+    pub(super) group: (usize, usize, u8, usize, usize),
+    pub(super) within: (std::cmp::Reverse<usize>, usize),
+}
+
 pub(super) struct Circuit {
     gates: Vec<Option<[Lit; 3]>>,
     fixed: Vec<i8>,
@@ -58,13 +64,17 @@ impl Circuit {
     // Interleaving independent operands multiplies the states needed to
     // track their partial values. Group words that share a conjunct, with
     // narrow selectors first so e.g. multiple strobes can share one size
-    // without interleaving the bits of every strobe.
+    // without interleaving the bits of every strobe. Further refine wide
+    // multi-limb groups using word-level atomic predicates so coupled limbs
+    // stay adjacent regardless of variable names.
     pub(super) fn groups(
         &self,
+        formula: &Term,
         blast: &Blast,
         root: Lit,
+        inputs: &[Input],
         b: &mut Budget,
-    ) -> Res<Vec<(usize, usize)>> {
+    ) -> Res<Vec<OrderKey>> {
         let mut conjunct = vec![false; self.gates.len()];
         if root > 0 {
             conjunct[root as usize] = true;
@@ -85,7 +95,16 @@ impl Circuit {
         // selectors before every component causes a similar blow-up.
         let components = self.components(blast, &conjunct, 0, b)?;
         let operands = self.components(blast, &conjunct, 4, b)?;
-        Ok(components.into_iter().zip(operands).collect())
+        let (clusters, degrees) = atom_clusters(formula, blast, inputs, b)?;
+        Ok((0..inputs.len())
+            .map(|i| {
+                let (tier, width, seen) = clusters[i];
+                OrderKey {
+                    group: (components[i], operands[i], tier, width, seen),
+                    within: (std::cmp::Reverse(degrees[i]), i),
+                }
+            })
+            .collect())
     }
 
     fn components(
@@ -135,6 +154,295 @@ impl Circuit {
             })
             .collect()
     }
+}
+
+fn sv_bit_predicate(t: &Term) -> Option<&Term> {
+    if t.0.op != "=" || t.0.args.len() != 2 {
+        return None;
+    }
+    let [a, b] = t.0.args.as_slice() else {
+        return None;
+    };
+    let is_bit = |x: &Term| x.0.op == "(_ bv0 1)" || x.0.op == "(_ bv1 1)";
+    for (ite_node, bit_const) in [(a, b), (b, a)] {
+        if ite_node.0.op == "ite"
+            && ite_node.0.args.len() == 3
+            && is_bit(bit_const)
+            && is_bit(&ite_node.0.args[1])
+            && is_bit(&ite_node.0.args[2])
+        {
+            return Some(&ite_node.0.args[0]);
+        }
+    }
+    None
+}
+
+fn is_eliminated_alias(t: &Term, blast: &Blast) -> bool {
+    if blast.aliases.definitions.is_empty() || t.0.op != "=" || t.0.args.len() != 2 {
+        return false;
+    }
+    let [a, b] = t.0.args.as_slice() else {
+        return false;
+    };
+    for (lhs, rhs) in [(a, b), (b, a)] {
+        if let Some(name) = lhs.0.op.strip_prefix('@')
+            && blast.aliases.definitions.get(name) == Some(rhs)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Partition bit-vector inputs into word-level affinity clusters induced by
+/// BV-to-Bool atomic predicates, ignoring purely Boolean connectives (`and`,
+/// `or`, `not`, `xor`, `=>`, Boolean `ite`). This keeps strongly coupled limb
+/// pairs adjacent even when all limbs share a wide Boolean OR or carry chain,
+/// completely independent of alphabetical variable naming.
+fn atom_clusters(
+    formula: &Term,
+    blast: &Blast,
+    inputs: &[Input],
+    b: &mut Budget,
+) -> Res<(Vec<(u8, usize, usize)>, Vec<usize>)> {
+    let n = inputs.len();
+    let default = || (vec![(0, 0, 0); n], vec![0; n]);
+    if n < 2 || !inputs.iter().any(|x| matches!(x.sort, Sort::Bv(_))) {
+        return Ok(default());
+    }
+    let bv_index: HashMap<&str, usize> = inputs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, x)| matches!(x.sort, Sort::Bv(_)).then_some((x.name.as_str(), i)))
+        .collect();
+    if bv_index.len() < 2 {
+        return Ok(default());
+    }
+
+    let mut groups = Groups::default();
+    for _ in 0..n {
+        groups.push();
+    }
+    let mut degrees = vec![0usize; n];
+    let mut first_seen = vec![usize::MAX; n];
+    let mut tick = 0usize;
+
+    // Collect top-level conjuncts and process multi-atom Boolean trees before
+    // standalone word-level atoms so encounter order follows cross-cluster
+    // Boolean chains rather than arbitrary top-level conjunct ordering.
+    let mut top_conjuncts = Vec::new();
+    let mut split_stack = vec![formula];
+    let mut split_seen = HashSet::new();
+    while let Some(raw) = split_stack.pop() {
+        b.tick(1)?;
+        let t = functional::predicate(raw, b)?;
+        if !split_seen.insert(std::rc::Rc::as_ptr(&t.0)) {
+            continue;
+        }
+        if t.0.op == "and" {
+            split_stack.extend(t.0.args.iter().rev());
+        } else if !is_eliminated_alias(t, blast) {
+            top_conjuncts.push(t);
+        }
+    }
+
+    let is_bool_comb = |t: &Term| -> bool {
+        if t.0.sort != Sort::Bool {
+            return false;
+        }
+        if sv_bit_predicate(t).is_some() {
+            return true;
+        }
+        match t.0.op.as_str() {
+            "and" | "or" | "not" | "xor" | "=>" => true,
+            "ite" => t.0.args.get(1).is_some_and(|a| a.0.sort == Sort::Bool),
+            "=" => t.0.args.first().is_some_and(|a| a.0.sort == Sort::Bool),
+            _ => false,
+        }
+    };
+
+    // Order multi-atom Boolean combinators first, standalone atoms second.
+    let mut ordered_roots = Vec::with_capacity(top_conjuncts.len());
+    for &c in &top_conjuncts {
+        if is_bool_comb(c) {
+            ordered_roots.push(c);
+        }
+    }
+    for &c in &top_conjuncts {
+        if !is_bool_comb(c) {
+            ordered_roots.push(c);
+        }
+    }
+
+    // Memoize representative BV input per subterm so shared DAGs stay O(|DAG|).
+    let mut bv_rep = HashMap::<*const crate::Node, Option<usize>>::new();
+    let mut bool_seen = HashSet::<*const crate::Node>::new();
+
+    for root in ordered_roots {
+        let mut bool_stack = vec![root];
+        while let Some(raw) = bool_stack.pop() {
+            b.tick(1)?;
+            let t = functional::predicate(raw, b)?;
+            let ptr = std::rc::Rc::as_ptr(&t.0);
+            if !bool_seen.insert(ptr) {
+                continue;
+            }
+            if let Some(inner) = sv_bit_predicate(t) {
+                bool_stack.push(inner);
+                continue;
+            }
+            if is_bool_comb(t) {
+                bool_stack.extend(t.0.args.iter().rev());
+                continue;
+            }
+            if is_eliminated_alias(t, blast) {
+                continue;
+            }
+            // Word-level atomic predicate: join all BV inputs inside it.
+            let mut atom_rep: Option<usize> = None;
+            let mut atom_vars = Vec::new();
+            let mut atom_stack = vec![(t, false)];
+            while let Some((sub, ready)) = atom_stack.pop() {
+                b.tick(1)?;
+                let sp = std::rc::Rc::as_ptr(&sub.0);
+                if let Some(&cached) = bv_rep.get(&sp) {
+                    if let Some(idx) = cached {
+                        if first_seen[idx] == usize::MAX {
+                            first_seen[idx] = tick;
+                            tick += 1;
+                        }
+                        if let Some(prev) = atom_rep {
+                            groups.join(prev, idx, b)?;
+                        } else {
+                            atom_rep = Some(idx);
+                        }
+                    }
+                    continue;
+                }
+                if let Some(name) = sub.0.op.strip_prefix('@') {
+                    if let Some(&idx) = bv_index.get(name) {
+                        bv_rep.insert(sp, Some(idx));
+                        atom_vars.push(idx);
+                        if first_seen[idx] == usize::MAX {
+                            first_seen[idx] = tick;
+                            tick += 1;
+                        }
+                        if let Some(prev) = atom_rep {
+                            groups.join(prev, idx, b)?;
+                        } else {
+                            atom_rep = Some(idx);
+                        }
+                    } else if let Some(def) = blast.aliases.definitions.get(name) {
+                        if !ready {
+                            atom_stack.push((sub, true));
+                            atom_stack.push((def, false));
+                        } else {
+                            let rep = bv_rep.get(&std::rc::Rc::as_ptr(&def.0)).copied().flatten();
+                            bv_rep.insert(sp, rep);
+                            if let Some(idx) = rep {
+                                if let Some(prev) = atom_rep {
+                                    groups.join(prev, idx, b)?;
+                                } else {
+                                    atom_rep = Some(idx);
+                                }
+                            }
+                        }
+                    } else {
+                        bv_rep.insert(sp, None);
+                    }
+                    continue;
+                }
+                if sub.0.args.is_empty() {
+                    bv_rep.insert(sp, None);
+                    continue;
+                }
+                if ready {
+                    let mut rep: Option<usize> = None;
+                    for arg in &sub.0.args {
+                        if let Some(idx) =
+                            bv_rep.get(&std::rc::Rc::as_ptr(&arg.0)).copied().flatten()
+                        {
+                            if let Some(prev) = rep {
+                                groups.join(prev, idx, b)?;
+                            } else {
+                                rep = Some(idx);
+                            }
+                        }
+                    }
+                    bv_rep.insert(sp, rep);
+                    if let Some(idx) = rep {
+                        if let Some(prev) = atom_rep {
+                            groups.join(prev, idx, b)?;
+                        } else {
+                            atom_rep = Some(idx);
+                        }
+                    }
+                } else {
+                    atom_stack.push((sub, true));
+                    for arg in sub.0.args.iter().rev() {
+                        atom_stack.push((arg, false));
+                    }
+                }
+            }
+            // Also record direct variable appearances in this atom for hub degree.
+            // Walk only up to direct variables (bounded by atom_vars + shallow check)
+            // when the atom actually mentions >= 2 distinct variables.
+            let mut direct_seen = HashSet::new();
+            let mut deg_stack = vec![t];
+            let mut deg_visited = HashSet::new();
+            while let Some(sub) = deg_stack.pop() {
+                if !deg_visited.insert(std::rc::Rc::as_ptr(&sub.0)) {
+                    continue;
+                }
+                if deg_visited.len() > 64 {
+                    break;
+                }
+                if let Some(name) = sub.0.op.strip_prefix('@') {
+                    if let Some(&idx) = bv_index.get(name) {
+                        direct_seen.insert(idx);
+                    }
+                } else {
+                    deg_stack.extend(sub.0.args.iter());
+                }
+            }
+            if direct_seen.len() >= 2 {
+                for idx in direct_seen {
+                    degrees[idx] += 1;
+                }
+            }
+            let _ = atom_vars;
+        }
+    }
+
+    let mut cluster_bits = vec![0usize; n];
+    let mut cluster_seen = vec![usize::MAX; n];
+    let mut roots = vec![0usize; n];
+    for (i, input) in inputs.iter().enumerate() {
+        let r = groups.root(i, b)?;
+        roots[i] = r;
+        if let Sort::Bv(w) = input.sort {
+            cluster_bits[r] += w as usize;
+            cluster_seen[r] = cluster_seen[r].min(first_seen[i]);
+        }
+    }
+
+    let mut out = Vec::with_capacity(n);
+    for (i, input) in inputs.iter().enumerate() {
+        if matches!(input.sort, Sort::Bv(_)) {
+            let r = roots[i];
+            let bits = cluster_bits[r];
+            let seen = cluster_seen[r];
+            let key = if bits <= 16 {
+                (0u8, bits, seen)
+            } else {
+                (1u8, 0, seen)
+            };
+            out.push(key);
+        } else {
+            out.push((0, 0, 0));
+        }
+    }
+    Ok((out, degrees))
 }
 
 struct Builder {
@@ -653,6 +961,95 @@ impl Diagram {
 mod tests {
     use super::*;
     use crate::{and, eq, node, var};
+
+    #[test]
+    fn wide_limb_clusters_are_independent_of_variable_names() {
+        // Scramble alphabetical names across 8 limbs of 64-bit `a < b && c == a ^ b`
+        // and 4x512-bit masked data `mask != 0 && (d_j & mask) == d_j`.
+        let names_a = ["z_0", "b_1", "y_2", "d_3", "x_4", "f_5", "w_6", "h_7"];
+        let names_b = ["a_0", "m_1", "c_2", "o_3", "e_4", "q_5", "g_6", "s_7"];
+        let names_c = ["k_0", "u_1", "l_2", "v_3", "n_4", "p_5", "r_6", "t_7"];
+        let a: Vec<_> = names_a
+            .iter()
+            .map(|s| var((*s).into(), Sort::Bv(64)))
+            .collect();
+        let b: Vec<_> = names_b
+            .iter()
+            .map(|s| var((*s).into(), Sort::Bv(64)))
+            .collect();
+        let c: Vec<_> = names_c
+            .iter()
+            .map(|s| var((*s).into(), Sort::Bv(64)))
+            .collect();
+        let mut ult = crate::boolv(false);
+        for i in 0..8 {
+            ult = node(
+                Sort::Bool,
+                "or",
+                vec![
+                    node(Sort::Bool, "bvult", vec![a[i].clone(), b[i].clone()]),
+                    and(eq(a[i].clone(), b[i].clone()), ult),
+                ],
+            );
+        }
+        let mut terms = vec![ult];
+        for i in 0..8 {
+            terms.push(eq(
+                c[i].clone(),
+                node(Sort::Bv(64), "bvxor", vec![a[i].clone(), b[i].clone()]),
+            ));
+        }
+        let formula = terms.into_iter().reduce(and).unwrap();
+        let env: Env = a
+            .iter()
+            .chain(&b)
+            .chain(&c)
+            .map(|t| (t.0.op[1..].to_owned(), t.clone()))
+            .collect();
+        let sampler = UniformSampler::new(&formula, &env, Limits::default()).unwrap();
+        let two_512 = BigUint::from(1u8) << 512usize;
+        assert_eq!(sampler.count(), &((&two_512 * (&two_512 - 1u8)) >> 1usize));
+        for rank in [BigUint::ZERO, sampler.count() - 1u8] {
+            assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
+        }
+
+        // 4 x 512-bit mask with data variables alphabetically before mask variables.
+        let m: Vec<_> = (0..8)
+            .map(|i| var(format!("m_{i}"), Sort::Bv(64)))
+            .collect();
+        let mut mask_env: Env = m
+            .iter()
+            .map(|t| (t.0.op[1..].to_owned(), t.clone()))
+            .collect();
+        let mut mask_terms = vec![
+            m.iter()
+                .map(|l| crate::not(eq(l.clone(), crate::bv(64, 0))))
+                .reduce(|x, y| node(Sort::Bool, "or", vec![x, y]))
+                .unwrap(),
+        ];
+        for j in 0..4 {
+            for (i, limb) in m.iter().enumerate() {
+                let d = var(format!("d{j}_{i}"), Sort::Bv(64));
+                mask_terms.push(eq(
+                    node(Sort::Bv(64), "bvand", vec![d.clone(), limb.clone()]),
+                    d.clone(),
+                ));
+                mask_env.insert(format!("d{j}_{i}"), d);
+            }
+        }
+        let mask_formula = mask_terms.into_iter().reduce(and).unwrap();
+        let mask_sampler =
+            UniformSampler::new(&mask_formula, &mask_env, Limits::default()).unwrap();
+        assert_eq!(mask_sampler.count(), &(BigUint::from(17u8).pow(512) - 1u8));
+        for rank in [BigUint::ZERO, mask_sampler.count() - 1u8] {
+            assert!(
+                mask_sampler
+                    .model_at(&rank)
+                    .unwrap()
+                    .original_formula_validated
+            );
+        }
+    }
 
     #[test]
     fn masked_reversal_keeps_visible_slots_and_hidden_witnesses_after_sifting() {

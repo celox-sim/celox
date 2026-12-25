@@ -180,6 +180,25 @@ an odd factor with a modular inverse. The zero factor has its own block
 when the target is zero. Projecting one factor counts each feasible
 value once, even when it has many partners.
 
+When a general formula contains a variable-by-variable `bvmul` and one
+operand depends only on a projected bit-vector variable restricted to at
+most 16 values, Aplite can cofactor that variable, fold constant
+products and shifts in each branch, and sum the disjoint branch counts.
+
+For pure partial-order constraints (`<` / `<=`, signed or unsigned) over
+up to 64 projected words sharing an effective interval `[lo, hi]`, Aplite
+decomposes valid assignments into ordered tie-class partitions over the
+order-ideal lattice paired with strictly increasing `k`-subsets of
+`[lo, hi]`, unranking wide chains and grids directly without building a
+decision diagram.
+
+Before building a bit-blasted arithmetic decision diagram, Aplite
+propagates exact unsigned intervals through mandatory top-level
+conjuncts (comparisons, non-wrapping sums/products, and shifts) to fix
+guaranteed-constant high bits, and clusters bit-vector inputs by
+word-level atomic predicates so coupled limbs stay adjacent regardless
+of variable names.
+
 The sampler partitions independent conjuncts using all source variables,
 including hidden ones. For up to 256 components it can choose a different
 representation for each and multiply their counts. Each global rank then
