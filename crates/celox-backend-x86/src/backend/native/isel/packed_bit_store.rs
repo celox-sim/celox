@@ -23,6 +23,7 @@ pub(super) fn find_packed_bit_store_plans(
     block: &BasicBlock<RegionedAbsoluteAddr>,
     register_types: &HashMap<RegisterId, RegisterType>,
     layout: &MemoryLayout,
+    known_zero_masks: Option<&[bool]>,
 ) -> PackedBitStorePlans {
     let mut plans = PackedBitStorePlans::default();
     let mut index = 0usize;
@@ -31,6 +32,12 @@ pub(super) fn find_packed_bit_store_plans(
             index += 1;
             continue;
         };
+        if let Some(known_zero) = known_zero_masks
+            && !known_zero.get(source.0).copied().unwrap_or(false)
+        {
+            index += 1;
+            continue;
+        }
         let SIRInstruction::Store(
             address,
             SIROffset::Static(first_store_lane),
@@ -43,6 +50,17 @@ pub(super) fn find_packed_bit_store_plans(
             index += 1;
             continue;
         };
+        if known_zero_masks.is_some()
+            && layout.four_state
+            && layout
+                .is_4states
+                .get(&address.absolute_addr())
+                .copied()
+                .unwrap_or(false)
+        {
+            index += 1;
+            continue;
+        }
         let SIRInstruction::Slice(first_slice_definition, _, _, _) = block.instructions[index]
         else {
             unreachable!();

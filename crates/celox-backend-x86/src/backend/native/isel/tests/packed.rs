@@ -308,8 +308,12 @@ fn combines_packed_bits_stored_to_one_byte_lanes() {
     layout.triggered_bits_offset = 8;
     layout.scratch_base_offset = 8;
 
-    let plans =
-        find_packed_bit_store_plans(&unit.blocks[&SirBlockId(0)], &unit.register_map, &layout);
+    let plans = find_packed_bit_store_plans(
+        &unit.blocks[&SirBlockId(0)],
+        &unit.register_map,
+        &layout,
+        None,
+    );
     assert_eq!(plans.roots.len(), 1);
     assert_eq!(plans.skip_indices.len(), 16);
     let plan = plans.roots.values().next().unwrap();
@@ -449,4 +453,141 @@ fn recognizes_dynamic_constant_lane_offsets_in_packed_layout() {
             .count(),
         1
     );
+}
+
+#[test]
+fn mixed_four_state_unit_uses_packed_bit_store_only_for_two_state_target() {
+    let k_abs = AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: VarId::default(),
+    };
+    let mut x_var = VarId::default();
+    x_var.0 += 1;
+    let x_abs = AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: x_var,
+    };
+    let k_addr = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, k_abs);
+    let x_addr = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, x_abs);
+
+    let mut next_register = 0usize;
+    let mut register_map = HashMap::default();
+    let mut allocate = |ty: RegisterType| {
+        let reg = RegisterId(next_register);
+        next_register += 1;
+        register_map.insert(reg, ty);
+        reg
+    };
+    let source = allocate(RegisterType::Bit {
+        width: 8,
+        signed: false,
+    });
+    let x_val = allocate(RegisterType::Logic { width: 64 });
+    let mut x_dst_var = VarId::default();
+    x_dst_var.0 += 2;
+    let x_dst_abs = AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: x_dst_var,
+    };
+    let x_dst_addr = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, x_dst_abs);
+    let mut instructions = vec![
+        SIRInstruction::Imm(source, SIRValue::new(0xA5u8)),
+        SIRInstruction::Load(x_val, x_addr, SIROffset::Static(0), 64),
+        SIRInstruction::Store(
+            x_dst_addr,
+            SIROffset::Static(0),
+            64,
+            x_val,
+            Vec::new(),
+            Vec::new(),
+        ),
+    ];
+    for bit in 0..8 {
+        let slice = allocate(RegisterType::Bit {
+            width: 1,
+            signed: false,
+        });
+        instructions.push(SIRInstruction::Slice(slice, source, bit, 1));
+        instructions.push(SIRInstruction::Store(
+            k_addr,
+            SIROffset::Static(bit),
+            1,
+            slice,
+            Vec::new(),
+            Vec::new(),
+        ));
+    }
+    let unit = ExecutionUnit {
+        entry_block_id: SirBlockId(0),
+        blocks: [(
+            SirBlockId(0),
+            BasicBlock {
+                id: SirBlockId(0),
+                params: vec![],
+                instructions,
+                terminator: SIRTerminator::Return,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        register_map,
+    };
+    unit.verify();
+
+    let mut layout = empty_layout();
+    layout.four_state = true;
+    layout.mode = MemoryLayoutMode::ElementStrided;
+    layout.offsets.insert(k_abs, 0);
+    layout.widths.insert(k_abs, 8);
+    layout.is_4states.insert(k_abs, false);
+    layout.unpacked_arrays.insert(
+        k_abs,
+        celox_state_layout::UnpackedArrayLayout {
+            element_width: 1,
+            element_count: 8,
+            element_stride: 1,
+            plane_size: 8,
+        },
+    );
+    layout.offsets.insert(x_abs, 8);
+    layout.widths.insert(x_abs, 64);
+    layout.is_4states.insert(x_abs, true);
+    layout.offsets.insert(x_dst_abs, 24);
+    layout.widths.insert(x_dst_abs, 64);
+    layout.is_4states.insert(x_dst_abs, true);
+    layout.total_size = 40;
+    layout.working_base_offset = 40;
+    layout.sparse_base_offset = 40;
+    layout.merged_total_size = 40;
+    layout.triggered_bits_offset = 40;
+    layout.scratch_base_offset = 40;
+
+    // In a mixed 4-state unit (`four_state = true`), `k_addr` (2-state) must
+    // still receive a packed store while `x_dst_addr` (4-state, 64-bit)
+    // preserves both value (offset 24) and mask (offset 32) stores.
+    let function = lower_execution_unit(&unit, &layout, true);
+    function.verify();
+    let stores_x_mask = function.blocks.iter().flat_map(|b| &b.insts).any(|inst| {
+        matches!(
+            inst,
+            MInst::Store {
+                offset: 32,
+                size: OpSize::S64,
+                ..
+            }
+        )
+    });
+    assert!(stores_x_mask, "4-state sibling must still store mask plane");
+    if crate::native::features::X86Features::detect().bmi2() {
+        let pdep_count = function
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter(|inst| matches!(inst, MInst::Pdep { .. }))
+            .count();
+        assert_eq!(
+            pdep_count, 1,
+            "2-state target in mixed 4-state unit should pack via PDEP"
+        );
+    }
 }

@@ -214,8 +214,7 @@ pub(super) fn try_lower_repeated_msb_concat(
 
     if ctx.four_state {
         if ctx.const_mask_value(repeated) == Some(0) && ctx.const_mask_value(suffix) == Some(0) {
-            let zero = ctx.get_mask(repeated, block);
-            ctx.set_mask(dst, zero);
+            ctx.set_zero_mask(dst);
         } else if ctx.const_mask_value(repeated) == Some(0) {
             let suffix_mask = ctx.get_mask(suffix, block);
             ctx.set_mask(dst, suffix_mask);
@@ -323,7 +322,7 @@ pub(super) fn try_lower_concat_of_muxes(
             .iter()
             .all(|&(reg, _)| ctx.is_mask_known_zero(reg));
         if ctx.vreg_const_value(cond_unknown) == Some(0) && then_all_known && else_all_known {
-            ctx.set_zero_mask(block, dst, total_width);
+            ctx.set_zero_mask(dst);
             lower_mux_chunk_blend(
                 ctx,
                 block,
@@ -464,7 +463,7 @@ pub(super) fn try_lower_concat_of_adjacent_slices(
     ctx.set_wide_chunks(destination, values);
     if ctx.four_state {
         if parts.iter().all(|&(reg, _)| ctx.is_mask_known_zero(reg)) {
-            ctx.set_zero_mask(block, destination, width);
+            ctx.set_zero_mask(destination);
         } else {
             let masks = lower_concat_register_parts_to_chunks(
                 ctx,
@@ -1051,8 +1050,11 @@ pub(super) fn lower_concat(
                 }
                 m_shift += aw;
             }
-            let m_res = m_acc.unwrap_or_else(|| ctx.alloc_zero_vreg(block));
-            ctx.set_mask(*dst, m_res);
+            if let Some(m_res) = m_acc {
+                ctx.set_mask(*dst, m_res);
+            } else {
+                ctx.set_zero_mask(*dst);
+            }
         }
     } else {
         // Wide concat (>64 bits): record chunk vregs for use by Store.
@@ -1082,7 +1084,7 @@ pub(super) fn lower_concat(
         // 4-state: repack mask chunks the same way
         if ctx.four_state {
             if args.iter().all(|a| ctx.is_mask_known_zero(*a)) {
-                ctx.set_zero_mask(block, *dst, total_width);
+                ctx.set_zero_mask(*dst);
             } else {
                 let mut mask_flat: Vec<(VReg, usize)> = Vec::new();
                 for arg in args.iter().rev() {

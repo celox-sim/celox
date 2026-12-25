@@ -49,12 +49,7 @@ pub(super) fn lower_load(
                         ctx.wide_masks.insert(*dst, mask_chunks);
                     }
                 } else if ctx.four_state {
-                    let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-                    block.push(MInst::LoadImm {
-                        dst: zero,
-                        value: 0,
-                    });
-                    ctx.set_mask(*dst, zero);
+                    ctx.set_zero_mask(*dst);
                 }
                 return;
             }
@@ -139,12 +134,7 @@ pub(super) fn lower_load(
                         ctx.wide_masks.insert(*dst, mask_chunks);
                     }
                 } else if ctx.four_state {
-                    let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-                    block.push(MInst::LoadImm {
-                        dst: zero,
-                        value: 0,
-                    });
-                    ctx.set_mask(*dst, zero);
+                    ctx.set_zero_mask(*dst);
                 }
                 return;
             }
@@ -299,12 +289,7 @@ fn lower_static_wide_load(
         ctx.set_mask(*dst, mvreg);
         ctx.wide_masks.insert(*dst, mchunks);
     } else if ctx.four_state {
-        let mvreg = ctx.alloc_vreg(SpillDesc::remat(0));
-        block.push(MInst::LoadImm {
-            dst: mvreg,
-            value: 0,
-        });
-        ctx.set_mask(*dst, mvreg);
+        ctx.set_zero_mask(*dst);
     }
 }
 
@@ -630,11 +615,6 @@ fn lower_narrow_load_mask(
         }
     } else if ctx.four_state {
         // Non-4-state variable in 4-state mode: mask is always 0
-        let mvreg = ctx.alloc_vreg(SpillDesc::remat(0));
-        block.push(MInst::LoadImm {
-            dst: mvreg,
-            value: 0,
-        });
-        ctx.set_mask(*dst, mvreg);
+        ctx.set_zero_mask(*dst);
     }
 }

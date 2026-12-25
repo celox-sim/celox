@@ -27,7 +27,7 @@ pub(super) fn lower_wide_binary_mask(
             BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
         )
     {
-        ctx.set_zero_mask(block, dst, d_width);
+        ctx.set_zero_mask(dst);
         return;
     }
 
@@ -56,13 +56,7 @@ pub(super) fn lower_wide_binary_mask(
             lower_wide_logical_mask(ctx, block, dst, lhs, op, rhs, d_width);
         }
         BinaryOp::EqCase | BinaryOp::NeCase => {
-            let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-            block.push(MInst::LoadImm {
-                dst: zero,
-                value: 0,
-            });
-            ctx.set_mask(dst, zero);
-            ctx.wide_masks.insert(dst, vec![(zero, d_width)]);
+            ctx.set_zero_mask(dst);
         }
         _ => {
             lower_wide_conservative_mask(ctx, block, dst, op, rhs, d_width, &lm_chunks, &rm_chunks);
@@ -570,7 +564,7 @@ fn lower_wide_conservative_mask(
     }
     let has_x = any_chunk_has_x(ctx, block, &all_masks);
     if ctx.vreg_const_value(has_x) == Some(0) {
-        ctx.set_zero_mask(block, dst, d_width);
+        ctx.set_zero_mask(dst);
         return;
     }
 
