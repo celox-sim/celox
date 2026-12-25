@@ -2061,6 +2061,7 @@ fn native_runtime_schema(
         scheduler: sir.runtime().runtime_schema.scheduler.clone(),
         derived_edges: sir.runtime().runtime_schema.derived_edges.clone(),
         activation_sites: sir.runtime().activation_sites.clone(),
+        scheduler_plan: sir.runtime().scheduler_plan.clone(),
     }
 }
 

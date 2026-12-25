@@ -1421,6 +1421,7 @@ impl InterpBackend {
                 .program
                 .map(|program| program.with_random_seed_option(plan.testbench_random_seed)),
             activation_sites: Vec::new(),
+            scheduler_plan: None,
             direct_comb_deferrals,
         };
         let mode = if record_waveforms {

@@ -1057,7 +1057,7 @@ fn report_outcome(
 /// runs that changed nothing (`--settle-profile`). Partition numbers are
 /// those of `--dump-settle-plan`.
 /// Write the activation profile of a run to `path`, when asked
-/// (`--activation-profile`): the compiled scheduler's counters, the
+/// (`--activation-profile`): the compiled scheduler's plan and counters, the
 /// partitioned settle's, and the scheduler's statistics, as JSON.
 pub(super) fn write_activation_profile(
     path: Option<&std::path::Path>,
@@ -1072,6 +1072,12 @@ pub(super) fn write_activation_profile(
     out.insert("version".into(), 1.into());
     match activations {
         Some(activations) => {
+            if let Some(plan) = activations.plan {
+                out.insert(
+                    "plan".into(),
+                    serde_json::to_value(plan).expect("plan serializes"),
+                );
+            }
             out.insert(
                 "counters".into(),
                 serde_json::to_value(activations.counters).expect("counters serialize"),
