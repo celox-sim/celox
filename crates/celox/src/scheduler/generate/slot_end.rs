@@ -182,12 +182,7 @@ impl Plan<'_> {
         let zero = g.constant(0, g.ready_bits);
         let more = g.binary(1, ready, BinaryOp::Ne, zero);
         let domains = g.b.new_block();
-        let resume_domains = (!self.active.is_empty()
-            || self.ordered.is_some()
-            || !self.derived.is_empty()
-            || !self.counted.is_empty()
-            || self.events.iter().any(|event| event.any_settled))
-        .then(|| g.b.new_block());
+        let resume_domains = self.uses_waves().then(|| g.b.new_block());
         let route_domains = resume_domains.map(|_| g.b.new_block()).unwrap_or(domains);
         let another = if wait_observers {
             g.b.new_block()
