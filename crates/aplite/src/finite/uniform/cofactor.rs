@@ -820,6 +820,46 @@ fn fold_node(orig: &Term, op: &Op, args: Vec<Term>, b: &mut Budget) -> Res<Term>
                 Some(node(Sort::Bv(w), "bvmul", vec![var_arg.clone(), bv(w, k)]))
             }
         }
+        Op::UDiv => {
+            let Sort::Bv(w) = orig.0.sort else {
+                unreachable!()
+            };
+            as_word(&args[1]).and_then(|k| {
+                if k == 0 {
+                    Some(bv(w, mask(w)))
+                } else if k == 1 {
+                    Some(args[0].clone())
+                } else if k.is_power_of_two() {
+                    Some(node(
+                        Sort::Bv(w),
+                        "bvlshr",
+                        vec![args[0].clone(), bv(w, u64::from(k.trailing_zeros()))],
+                    ))
+                } else {
+                    None
+                }
+            })
+        }
+        Op::URem => {
+            let Sort::Bv(w) = orig.0.sort else {
+                unreachable!()
+            };
+            as_word(&args[1]).and_then(|k| {
+                if k == 0 {
+                    Some(args[0].clone())
+                } else if k == 1 {
+                    Some(bv(w, 0))
+                } else if k.is_power_of_two() {
+                    Some(node(
+                        Sort::Bv(w),
+                        "bvand",
+                        vec![args[0].clone(), bv(w, k - 1)],
+                    ))
+                } else {
+                    None
+                }
+            })
+        }
         _ => None,
     };
     Ok(simplified.unwrap_or_else(|| node(orig.0.sort.clone(), orig.0.op.clone(), args)))

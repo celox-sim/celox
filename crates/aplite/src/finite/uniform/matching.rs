@@ -89,6 +89,16 @@ impl Branch {
                     continue;
                 }
                 ("true", []) => continue,
+                ("false", []) => {
+                    return Ok(Some((
+                        Self {
+                            domains: vec![0; n],
+                            suffix: Vec::new(),
+                            total: 0,
+                        },
+                        false,
+                    )));
+                }
                 ("not", [eq]) if eq.0.op == "=" => {
                     let [x, y] = eq.0.args.as_slice() else {
                         return Ok(None);
@@ -204,7 +214,7 @@ pub(in crate::finite) fn infeasible_matching(
     variables: &HashMap<String, Sort>,
     b: &mut Budget,
 ) -> Res<bool> {
-    if formula.0.op != "and" || !(2..=16).contains(&variables.len()) {
+    if !(2..=16).contains(&variables.len()) {
         return Ok(false);
     }
     let Some(&Sort::Bv(width @ 1..=4)) = variables.values().next() else {
@@ -213,12 +223,204 @@ pub(in crate::finite) fn infeasible_matching(
     if variables.values().any(|sort| *sort != Sort::Bv(width)) {
         return Ok(false);
     }
+    let root = functional::predicate(formula, b)?;
+    if root.0.op != "and" {
+        return Ok(false);
+    }
     let mut names: Vec<_> = variables.keys().cloned().collect();
     names.sort_unstable();
-    let Some((branch, true)) = Branch::parse(formula, &names, width, 0, false, b)? else {
+    let Some((branch, true)) = Branch::parse(root, &names, width, 0, false, b)? else {
         return Ok(false);
     };
     Ok(!feasible(&branch.domains, b)?)
+}
+
+/// If `term` is a 1-bit predicate equating a selected `Bv(1)` variable `name`
+/// to 0 or 1, return `(name, body_applies_when_one)` for a disjunction
+/// `or(term, body)` (where `body` holds when `term` is false).
+fn selector_guard<'a>(
+    term: &'a Term,
+    selected: &HashSet<&str>,
+    b: &mut Budget,
+) -> Res<Option<(&'a str, bool)>> {
+    let mut neg = false;
+    let mut t = functional::predicate(term, b)?;
+    while t.0.op == "not" && t.0.args.len() == 1 {
+        neg = !neg;
+        t = functional::predicate(&t.0.args[0], b)?;
+    }
+    let Some((key, val)) = functional::equation(t, b)? else {
+        return Ok(None);
+    };
+    let Some(name) = key.0.op.strip_prefix('@') else {
+        return Ok(None);
+    };
+    let Op::Word(v) = operation(val)? else {
+        return Ok(None);
+    };
+    if key.0.sort != Sort::Bv(1) || !selected.contains(name) {
+        return Ok(None);
+    }
+    Ok(Some((name, (v == 0) ^ neg)))
+}
+
+fn mentions_var(term: &Term, target: &str, b: &mut Budget) -> Res<bool> {
+    let mut stack = vec![term];
+    let mut seen = HashSet::new();
+    while let Some(t) = stack.pop() {
+        b.tick(1)?;
+        if !seen.insert(t) {
+            continue;
+        }
+        if t.0.op.strip_prefix('@') == Some(target) {
+            return Ok(true);
+        }
+        stack.extend(&t.0.args);
+    }
+    Ok(false)
+}
+
+/// If `term` constrains one selected `Bv(1)` variable `name` to a constant
+/// Boolean value (`enable == 1`, `(_ zero_extend 31) @enable == 1`, `!enable`,
+/// etc.), return `(name, allowed_mask)` where bit 0 allows `0` and bit 1 allows `1`.
+fn selector_pin<'a>(
+    term: &'a Term,
+    selected: &HashSet<&str>,
+    b: &mut Budget,
+) -> Res<Option<(&'a str, u8)>> {
+    let mut neg = false;
+    let mut t = functional::predicate(term, b)?;
+    while t.0.op == "not" && t.0.args.len() == 1 {
+        neg = !neg;
+        t = functional::predicate(&t.0.args[0], b)?;
+    }
+    if t.0.op != "=" {
+        return Ok(None);
+    }
+    let [a, c] = t.0.args.as_slice() else {
+        return Ok(None);
+    };
+    let unwrap_sel = |x: &'a Term| -> Option<&'a str> {
+        let inner = if x.0.op.starts_with("(_ zero_extend ") {
+            x.0.args.first()?
+        } else {
+            x
+        };
+        if inner.0.sort != Sort::Bv(1) {
+            return None;
+        }
+        let name = inner.0.op.strip_prefix('@')?;
+        selected.contains(name).then_some(name)
+    };
+    let (name, val) = if let Some(name) = unwrap_sel(a) {
+        let Op::Word(v) = operation(c)? else {
+            return Ok(None);
+        };
+        (name, v)
+    } else if let Some(name) = unwrap_sel(c) {
+        let Op::Word(v) = operation(a)? else {
+            return Ok(None);
+        };
+        (name, v)
+    } else {
+        return Ok(None);
+    };
+    let mut allowed = match val {
+        0 => 0b01u8,
+        1 => 0b10u8,
+        _ => 0b00u8,
+    };
+    if neg {
+        allowed ^= 0b11;
+    }
+    Ok(Some((name, allowed)))
+}
+
+/// Recognize SV `if (sel) { A; } else { B; }` lowered as a conjunction of
+/// `or(!sel, A_k)` and `or(sel, B_k)` clauses over one selected `Bv(1)` flag,
+/// optionally with unit equalities pinning `sel` (e.g. `enable == 1`).
+fn split_guarded_conjunction(
+    root: &Term,
+    selected: &HashSet<&str>,
+    b: &mut Budget,
+) -> Res<Option<(String, Vec<Term>)>> {
+    if root.0.op != "and" {
+        return Ok(None);
+    }
+    let mut pending = vec![root];
+    let mut seen = HashSet::new();
+    let mut clauses = Vec::new();
+    while let Some(t) = pending.pop() {
+        b.tick(1)?;
+        if !seen.insert(t) {
+            continue;
+        }
+        let t = functional::predicate(t, b)?;
+        match (t.0.op.as_str(), t.0.args.as_slice()) {
+            ("and", [x, y]) => pending.extend([x, y]),
+            ("true", []) => {}
+            _ => clauses.push(t),
+        }
+    }
+    let mut sel_name: Option<&str> = None;
+    let mut allowed_mask = 0b11u8;
+    let mut branch0 = Vec::new();
+    let mut branch1 = Vec::new();
+    let mut unguarded = Vec::new();
+    for clause in clauses {
+        if let ("or", [x, y]) = (clause.0.op.as_str(), clause.0.args.as_slice()) {
+            let guard = if let Some(g) = selector_guard(x, selected, b)? {
+                Some((g, y))
+            } else {
+                selector_guard(y, selected, b)?.map(|g| (g, x))
+            };
+            if let Some(((name, on_one), body)) = guard {
+                if sel_name.replace(name).is_some_and(|prev| prev != name) {
+                    return Ok(None);
+                }
+                if on_one {
+                    branch1.push(body.clone());
+                } else {
+                    branch0.push(body.clone());
+                }
+                continue;
+            }
+        }
+        if let Some((name, allowed)) = selector_pin(clause, selected, b)? {
+            if sel_name.replace(name).is_some_and(|prev| prev != name) {
+                return Ok(None);
+            }
+            allowed_mask &= allowed;
+            continue;
+        }
+        unguarded.push(clause.clone());
+    }
+    let Some(name) = sel_name else {
+        return Ok(None);
+    };
+    for term in unguarded.iter().chain(&branch0).chain(&branch1) {
+        if mentions_var(term, name, b)? {
+            return Ok(None);
+        }
+    }
+    branch0.extend(unguarded.iter().cloned());
+    branch1.extend(unguarded);
+    let fold = |items: Vec<Term>, allowed: bool| {
+        if !allowed {
+            return crate::boolv(false);
+        }
+        items
+            .into_iter()
+            .reduce(crate::and)
+            .unwrap_or_else(|| crate::boolv(true))
+    };
+    Ok(Some((
+        name.to_owned(),
+        vec![
+            fold(branch0, allowed_mask & 0b01 != 0),
+            fold(branch1, allowed_mask & 0b10 != 0),
+        ],
+    )))
 }
 
 impl Matching {
@@ -251,10 +453,16 @@ impl Matching {
                 // A hidden selector could give the same tuple two ranks.
                 (
                     Some(name.to_owned()),
-                    if v == 1 { vec![no, yes] } else { vec![yes, no] },
+                    if v == 1 {
+                        vec![no.clone(), yes.clone()]
+                    } else {
+                        vec![yes.clone(), no.clone()]
+                    },
                 )
+            } else if let Some((name, branches)) = split_guarded_conjunction(root, selected, b)? {
+                (Some(name), branches)
             } else {
-                (None, vec![root])
+                (None, vec![root.clone()])
             };
         let mut rows: Vec<_> = inputs
             .iter()
@@ -276,7 +484,7 @@ impl Matching {
         let names: Vec<_> = rows.into_iter().map(|r| r.name.clone()).collect();
         let mut branches = Vec::new();
         let mut nodes = 0;
-        for term in terms {
+        for term in &terms {
             let Some((mut branch, injective)) =
                 Branch::parse(term, &names, width, visible, selector.is_some(), b)?
             else {
@@ -496,6 +704,75 @@ mod tests {
                 matches!(sampler.plan.as_ref(), Plan::Matching(_)),
                 terms == 256
             );
+        }
+    }
+
+    #[test]
+    fn sv_guarded_conjunction_hits_matching_plan() {
+        let vars = ["a", "b", "c"].map(|s| var(s.into(), Sort::Bv(2)));
+        let enable = var("enable".into(), Sort::Bv(1));
+        let truth = |t: Term| not(eq(t, bv(1, 0)));
+        let as_bv1 = |p: Term| ite(p, bv(1, 1), bv(1, 0));
+        let implies = |cond: Term, body: Term| {
+            node(
+                Sort::Bool,
+                "or",
+                vec![truth(as_bv1(not(truth(cond)))), truth(as_bv1(body))],
+            )
+        };
+        let mut active = boolv(true);
+        for (i, x) in vars.iter().enumerate() {
+            for y in &vars[..i] {
+                active = and(active, not(eq(x.clone(), y.clone())));
+            }
+            active = and(active, not(eq(x.clone(), bv(2, i as u64))));
+        }
+        let idle = and(
+            eq(vars[0].clone(), bv(2, 0)),
+            and(eq(vars[1].clone(), bv(2, 0)), eq(vars[2].clone(), bv(2, 0))),
+        );
+        // SV `if (enable) { active } else { idle }` lowers to
+        // `(!enable || active) && (enable || idle)`.
+        let formula = and(
+            implies(enable.clone(), active),
+            implies(as_bv1(not(truth(enable.clone()))), idle),
+        );
+        let projection = Env::from([
+            ("enable".into(), enable.clone()),
+            ("a".into(), vars[0].clone()),
+            ("b".into(), vars[1].clone()),
+            ("c".into(), vars[2].clone()),
+        ]);
+        let sampler = UniformSampler::new(&formula, &projection, Limits::default()).unwrap();
+        assert!(matches!(sampler.plan.as_ref(), Plan::Matching(_)));
+        // active has 11 derangement-like injections of 3 into 4 where a!=0, b!=1, c!=2; idle has 1.
+        let mut expected = 1u64;
+        for a in 0..4u64 {
+            for b in 0..4u64 {
+                for c in 0..4u64 {
+                    if a != 0 && b != 1 && c != 2 && a != b && b != c && a != c {
+                        expected += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(sampler.count(), &BigUint::from(expected));
+        for i in 0..expected {
+            let model = sampler.model_at(&i.into()).unwrap();
+            assert!(model.original_formula_validated);
+        }
+
+        // Pinning `enable == 1` via 32-bit zero-extension (as SV inline
+        // `with { enable == 1; }` lowers) still hits Plan::Matching directly.
+        let zext_en = node(Sort::Bv(32), "(_ zero_extend 31)", vec![enable]);
+        let pinned = and(formula, eq(zext_en, bv(32, 1)));
+        let pinned_sampler = UniformSampler::new(&pinned, &projection, Limits::default()).unwrap();
+        assert!(matches!(pinned_sampler.plan.as_ref(), Plan::Matching(_)));
+        assert_eq!(pinned_sampler.count(), &BigUint::from(expected - 1));
+        for i in 0..(expected - 1) {
+            let model = pinned_sampler.model_at(&i.into()).unwrap();
+            assert!(model.original_formula_validated);
+            assert_eq!(model.context_values["enable"].word(), 1);
         }
     }
 }
