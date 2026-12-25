@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.19.0 (2026-12-25)
+
+## What's Changed
+* chore(deps): update mbx to 2.5.1 by @celox-bot[bot] in https://github.com/celox-sim/celox/pull/6829
+* chore(deps): update dependency pygments to v2.21.1 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6836
+* ci(release): verify CLI assets on a draft before publishing by @tignear in https://github.com/celox-sim/celox/pull/6835
+* fix(sv): preserve operand types inside $signed and $unsigned by @tignear in https://github.com/celox-sim/celox/pull/6840
+* chore(deps): update rust crate libc to v0.2.192 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6842
+* chore(deps): update rust toolchain to cbb147b by @renovate[bot] in https://github.com/celox-sim/celox/pull/6847
+* feat(sv): support plusargs in SVA assertions by @tignear in https://github.com/celox-sim/celox/pull/6846
+* ci(renovate): group mimalloc and libmimalloc-sys updates by @tignear in https://github.com/celox-sim/celox/pull/6851
+* chore(deps): update dependency @biomejs/biome to v2.6.11 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6443
+* fix(deps): update mimalloc crates to v3 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6853
+* chore: remove unpublished lydite crates and workflows by @tignear in https://github.com/celox-sim/celox/pull/6856
+* feat(sim): add four-state event driving APIs preserving X/Z levels by @tignear in https://github.com/celox-sim/celox/pull/6859
+* refactor(jit)!: remove SIR hotspot compiler by @tignear in https://github.com/celox-sim/celox/pull/6861
+* chore(deps): update pnpm to v12.30.0 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6866
+* perf(sv): skip unused automatic input formals in inlined calls by @tignear in https://github.com/celox-sim/celox/pull/6863
+* feat(sim): add Simulation::from_mixed_sources constructor by @tignear in https://github.com/celox-sim/celox/pull/6868
+* fix(sim): settle combinational logic before checking host event writes by @tignear in https://github.com/celox-sim/celox/pull/6867
+* perf(sv): intern constant string literals at startup by @tignear in https://github.com/celox-sim/celox/pull/6864
+* perf(scheduler): check heap attention inline at slot end by @tignear in https://github.com/celox-sim/celox/pull/6865
+* fix(deps): update cranelift crates to 0.139.0 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6873
+* fix(ci): skip doctests for packages without doctest targets by @tignear in https://github.com/celox-sim/celox/pull/6879
+* chore: remove unused layout-spike and ad-hoc dev examples by @tignear in https://github.com/celox-sim/celox/pull/6875
+* refactor!: remove deprecated optimize options and coverage constants by @tignear in https://github.com/celox-sim/celox/pull/6876
+* feat(veryl): support external module direct lowering by @tignear in https://github.com/celox-sim/celox/pull/6881
+* feat(sv): add mixed-language direct hierarchy lowering by @tignear in https://github.com/celox-sim/celox/pull/6882
+* feat(sim): enable direct interpreter and direct JIT for mixed designs by @tignear in https://github.com/celox-sim/celox/pull/6883
+* chore(deps): update dependency @tybys/wasm-util to v0.11.1 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6886
+* chore(deps): update dependency @tybys/wasm-util to v0.11.2 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6889
+* feat(sv): add single-pass SV preprocessing API and builder options by @tignear in https://github.com/celox-sim/celox/pull/6857
+* chore(deps): update pnpm to v12.30.1 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6901
+* feat(parallel): add multi-cycle LanePool::run_many, RepCut replication, and SIR partitioner by @tignear in https://github.com/celox-sim/celox/pull/6892
+* feat(jit): integrate parallel execution with Tiered JIT, Direct JIT, and Compiled Scheduler by @tignear in https://github.com/celox-sim/celox/pull/6893
+* perf(parallel): enable activity-aware settle, net inlining, and FF graph lowering in parallel mode by @tignear in https://github.com/celox-sim/celox/pull/6894
+* perf(parallel): tune Tier 3 lane scaling and skip empty parallel layouts on single-core SoCs by @tignear in https://github.com/celox-sim/celox/pull/6899
+* docs(benchmarks): add parallel JIT benchmarks and update parallel simulation docs by @tignear in https://github.com/celox-sim/celox/pull/6902
+* chore(deps): update rust toolchain to 1d4d0e1 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6900
+* chore(deps): update dependency typescript to v7.1.2 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6917
+* chore(deps): update rust toolchain to d4c1605 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6916
+* fix(deps): update dependency release-please to v17.13.0 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6920
+* chore(deps): update dependency @playwright/test to v1.66.1 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6922
+* perf(four-state): enable symbolic_star, net inlining, NextStateDag, and 4-state aliasing by @tignear in https://github.com/celox-sim/celox/pull/6908
+* perf(optimizer): recover known-two-state CFG, concat folding, and case threading in 4-state by @tignear in https://github.com/celox-sim/celox/pull/6909
+* perf(frontend): eliminate redundant 4-state wildcard gates and collapse guarded array indices by @tignear in https://github.com/celox-sim/celox/pull/6910
+* feat(backend): add portable native target CPU ISA profiles by @tignear in https://github.com/celox-sim/celox/pull/6913
+* feat(cli): add CI build cache and native image support for SV and VPI by @tignear in https://github.com/celox-sim/celox/pull/6914
+* fix(diagnostics): improve error messages, source locations, and snapshot coverage by @tignear in https://github.com/celox-sim/celox/pull/6887
+* perf(x86): specialize 4-state ISel idioms, jump tables, and canonical scalar loads by @tignear in https://github.com/celox-sim/celox/pull/6911
+* perf(native): add speculative all-known 2-state dual-path fast path for 4-state kernels by @tignear in https://github.com/celox-sim/celox/pull/6912
+* chore(deps): Bump brace-expansion from 5.0.7 to 5.1.6 by @dependabot[bot] in https://github.com/celox-sim/celox/pull/6906
+* chore(deps): update rust toolchain to cd348bd by @renovate[bot] in https://github.com/celox-sim/celox/pull/6931
+* perf(scheduler): enable incremental settles on stateless wave paths by @tignear in https://github.com/celox-sim/celox/pull/6932
+* perf(scheduler): tighten active-commit observers and constant event planning by @tignear in https://github.com/celox-sim/celox/pull/6933
+* perf(scheduler): optimize quiet ordered waves and unchanged sample shadows by @tignear in https://github.com/celox-sim/celox/pull/6934
+* perf(scheduler): redirect pure identity event copies to source signals by @tignear in https://github.com/celox-sim/celox/pull/6935
+* perf(slt): separate clock-input combinational cones from FF domains by @tignear in https://github.com/celox-sim/celox/pull/6939
+* feat(scheduler): report scheduling path and downgrade reasons in ActivationProfile by @tignear in https://github.com/celox-sim/celox/pull/6940
+* fix(arm64): enable scheduler callee outlining for AArch64 native images by @tignear in https://github.com/celox-sim/celox/pull/6944
+* fix(scheduler): unify domain halt NBA boundary across reference and compiled paths by @tignear in https://github.com/celox-sim/celox/pull/6941
+* refactor(ir): represent multi-edge event domains with EventTopology::sensed_signals by @tignear in https://github.com/celox-sim/celox/pull/6942
+* docs(scheduler): document scheduler IR, halt boundary, and activation plan report by @tignear in https://github.com/celox-sim/celox/pull/6951
+* feat(sv): support virtual interfaces in mixed direct lowering by @tignear in https://github.com/celox-sim/celox/pull/6953
+* feat(cli): support mixed Veryl and SystemVerilog designs in celox CLI by @tignear in https://github.com/celox-sim/celox/pull/6954
+* feat(examples): add mixed Veryl and UVM 1.2 template verified in CI by @tignear in https://github.com/celox-sim/celox/pull/6955
+
+
+**Full Changelog**: https://github.com/celox-sim/celox/compare/v0.18.0...v0.19.0
+
 ## 0.18.0 (2026-12-22)
 
 ## What's Changed
