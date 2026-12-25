@@ -1,0 +1,1 @@
+Resolve the multiple-state failure by giving compilation units distinct storage owners. Keep the registration in its lexical scope, including exports, and add the shared state support below #7003.
