@@ -1,0 +1,1 @@
+Preserve Lean-projected optimize_bit_extracts and fold_xor_chains signatures and dispatch mixed four-state known-two-state helpers separately
