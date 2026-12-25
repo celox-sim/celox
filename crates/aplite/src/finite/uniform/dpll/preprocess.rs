@@ -1193,6 +1193,95 @@ fn peel_terminal_gates(
     Ok(peeled_any)
 }
 
+/// Run lightweight normalization + unit propagation only (preserving binary-component
+/// structure before BVE can lengthen clauses).
+pub(super) fn preprocess_up_only(
+    n: usize,
+    raw_clauses: &[Vec<CLit>],
+    projected: &[bool],
+    b: &mut Budget,
+) -> Res<Preprocessed> {
+    let mut clauses = Vec::with_capacity(raw_clauses.len());
+    for raw in raw_clauses {
+        let mut c = raw.clone();
+        b.tick(1 + c.len() as u64)?;
+        if normalize_clause(&mut c) {
+            if c.is_empty() {
+                return Ok(Preprocessed {
+                    active_to_orig: Vec::new(),
+                    is_projected: Vec::new(),
+                    clauses: Vec::new(),
+                    free_projected: Vec::new(),
+                    undo: Vec::new(),
+                    undo_words: 0,
+                    unsat: true,
+                });
+            }
+            clauses.push(c);
+        }
+    }
+    let mut values = vec![0i8; n];
+    let mut is_projected = projected.to_vec();
+    let mut undo = Vec::new();
+    let mut undo_words = 0usize;
+    if !unit_propagate(
+        &mut clauses,
+        &mut values,
+        &mut is_projected,
+        &mut undo,
+        &mut undo_words,
+        b,
+    )? {
+        return Ok(Preprocessed {
+            active_to_orig: Vec::new(),
+            is_projected: Vec::new(),
+            clauses: Vec::new(),
+            free_projected: Vec::new(),
+            undo: Vec::new(),
+            undo_words: 0,
+            unsat: true,
+        });
+    }
+    clauses.sort_unstable();
+    clauses.dedup();
+
+    let mut active_mark = vec![false; n];
+    for c in &clauses {
+        for &l in c {
+            active_mark[lit_var(l)] = true;
+        }
+    }
+    let mut active_to_orig = Vec::new();
+    let mut orig_to_active = vec![u32::MAX; n];
+    let mut active_proj = Vec::new();
+    let mut free_projected = Vec::new();
+    for v in 0..n {
+        if active_mark[v] {
+            orig_to_active[v] = active_to_orig.len() as u32;
+            active_to_orig.push(v);
+            active_proj.push(is_projected[v]);
+        } else if values[v] == 0 && is_projected[v] {
+            free_projected.push(v);
+        }
+    }
+    for c in &mut clauses {
+        for l in c.iter_mut() {
+            let new_v = orig_to_active[lit_var(*l)] as usize;
+            *l = mk_lit(new_v, lit_pos(*l));
+        }
+        c.sort_unstable();
+    }
+    Ok(Preprocessed {
+        active_to_orig,
+        is_projected: active_proj,
+        clauses,
+        free_projected,
+        undo,
+        undo_words,
+        unsat: false,
+    })
+}
+
 /// Run the full exact preprocessing pipeline on a Boolean CNF.
 pub(super) fn preprocess(
     n: usize,
