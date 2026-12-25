@@ -42,7 +42,9 @@ impl SLTToSIRLowerer {
             SLTNode::Unary(UnaryOp::LogicNot, inner) => {
                 Self::static_true_probability(*inner, arena).inverted()
             }
-            SLTNode::Unary(UnaryOp::Ident, inner) => Self::static_true_probability(*inner, arena),
+            SLTNode::Unary(UnaryOp::Ident | UnaryOp::ToTwoState, inner) => {
+                Self::static_true_probability(*inner, arena)
+            }
             SLTNode::Binary(
                 lhs,
                 op @ (BinaryOp::Eq | BinaryOp::Ne | BinaryOp::EqWildcard | BinaryOp::NeWildcard),
@@ -86,7 +88,7 @@ impl SLTToSIRLowerer {
                 SLTNode::Binary(lhs, BinaryOp::LogicAnd, rhs) => {
                     work.extend([*lhs, *rhs]);
                 }
-                SLTNode::Unary(UnaryOp::Ident, inner) => work.push(*inner),
+                SLTNode::Unary(UnaryOp::Ident | UnaryOp::ToTwoState, inner) => work.push(*inner),
                 _ => {
                     probability =
                         probability.conjunction(Self::static_true_probability(node, arena));
@@ -166,7 +168,7 @@ impl SLTToSIRLowerer {
         // Control flow selects one arm, while a four-state Mux bitwise-merges
         // both arms for X/Z conditions. No expression shape may bypass this
         // semantic policy.
-        if self.four_state {
+        if self.four_state && !crate::is_known_two_state_node(cond, arena) {
             self.with_mux_stats(|stats| stats.kept_four_state += 1);
             return None;
         }
@@ -224,7 +226,7 @@ impl SLTToSIRLowerer {
         materialized: &crate::HashMap<NodeId, RegisterId>,
         allow_cache: bool,
     ) -> Option<MuxCfgPlan> {
-        if self.four_state {
+        if self.four_state && !crate::is_known_two_state_node(cond, arena) {
             self.with_mux_stats(|stats| stats.kept_four_state += 1);
             return None;
         }
@@ -294,7 +296,7 @@ impl SLTToSIRLowerer {
         arena: &SLTNodeArena<A>,
     ) -> Option<bool> {
         if !self.four_state
-            && super::index_bounds::in_bounds_knownness(arena, cond).is_some()
+            && super::index_bounds::in_bounds_knownness(arena, cond, false).is_some()
             && self.is_speculatable_pure(cond, arena)
             && !self.contains_div_rem(cond, arena)
         {

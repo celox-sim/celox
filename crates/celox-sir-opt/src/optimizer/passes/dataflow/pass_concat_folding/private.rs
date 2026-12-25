@@ -29,11 +29,8 @@ fn selected_fields<'a>(
 
 pub(in crate::optimizer) fn fold_private_concat_consumers(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
-    four_state: bool,
+    _four_state: bool,
 ) -> bool {
-    if four_state {
-        return false;
-    }
     let mut packs: HashMap<_, _> = eu
         .blocks
         .values()

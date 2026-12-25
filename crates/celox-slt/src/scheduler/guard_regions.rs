@@ -66,9 +66,6 @@ pub(super) fn form_scheduled_guard_regions<A: Clone + Eq + Hash>(
     arena: &SLTNodeArena<A>,
     four_state: bool,
 ) -> Vec<ScheduledWork> {
-    if four_state {
-        return work;
-    }
     let mut result = Vec::with_capacity(work.len());
     let mut pending = work.into_iter().peekable();
     while let Some(item) = pending.next() {
@@ -80,6 +77,10 @@ pub(super) fn form_scheduled_guard_regions<A: Clone + Eq + Hash>(
             result.push(ScheduledWork::CombPath(first_path));
             continue;
         };
+        if four_state && !crate::is_known_two_state_node(condition, arena) {
+            result.push(ScheduledWork::CombPath(first_path));
+            continue;
+        }
 
         let mut paths = vec![first_path];
         while let Some(ScheduledWork::CombPath(next_path)) = pending.peek() {

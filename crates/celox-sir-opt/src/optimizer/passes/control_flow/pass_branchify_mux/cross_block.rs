@@ -2,10 +2,20 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(super) fn find_cross_block_priority_chain_plans(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     use_counts: &HashMap<RegisterId, usize>,
     multiple: bool,
+) -> Option<Vec<CrossBlockPriorityChainPlan>> {
+    find_cross_block_priority_chain_plans_with_filter(eu, use_counts, multiple, None)
+}
+
+pub(super) fn find_cross_block_priority_chain_plans_with_filter(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    use_counts: &HashMap<RegisterId, usize>,
+    multiple: bool,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<Vec<CrossBlockPriorityChainPlan>> {
     let cfg = SirDominance::analyze(eu).ok()?;
     let locations = instruction_def_locations(eu);
@@ -27,6 +37,9 @@ pub(super) fn find_cross_block_priority_chain_plans(
             else {
                 continue;
             };
+            if allowed_conditions.is_some_and(|allowed| !allowed.contains(cond)) {
+                continue;
+            }
             let mut muxes = vec![PriorityChainMux {
                 mux_idx: first_mux_idx,
                 dst: *dst,
@@ -40,6 +53,9 @@ pub(super) fn find_cross_block_priority_chain_plans(
                 else {
                     break;
                 };
+                if allowed_conditions.is_some_and(|allowed| !allowed.contains(cond)) {
+                    break;
+                }
                 if *false_val != muxes.last().expect("chain has a first mux").dst {
                     break;
                 }
@@ -431,10 +447,20 @@ pub(super) fn collect_cross_condition_defs(
     .map(|defs| closed_cross_block_condition_slice(defs, mux_block))
 }
 
+#[cfg(test)]
 pub(super) fn find_cross_block_branchify_plans(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     use_counts: &HashMap<RegisterId, usize>,
     multiple: bool,
+) -> Option<Vec<CrossBlockBranchifyPlan>> {
+    find_cross_block_branchify_plans_with_filter(eu, use_counts, multiple, None)
+}
+
+pub(super) fn find_cross_block_branchify_plans_with_filter(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    use_counts: &HashMap<RegisterId, usize>,
+    multiple: bool,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<Vec<CrossBlockBranchifyPlan>> {
     let cfg = SirDominance::analyze(eu).ok()?;
     let def_locations = instruction_def_locations(eu);
@@ -455,6 +481,9 @@ pub(super) fn find_cross_block_branchify_plans(
             let SIRInstruction::Mux(dst, cond, true_val, false_val) = inst else {
                 continue;
             };
+            if allowed_conditions.is_some_and(|allowed| !allowed.contains(cond)) {
+                continue;
+            }
             let could_cross = |root: RegisterId| {
                 let Some(&(definition_block, index)) = def_locations.get(&root) else {
                     return false;
@@ -684,8 +713,16 @@ pub(super) fn closed_cross_block_condition_slice(
 /// merge.  The group analysis below classifies all uses of the candidate DAG,
 /// so a definition is moved only when every use is on the same arm or is
 /// another Mux in this group.
+#[cfg(test)]
 pub(super) fn find_cross_block_group_branchify_plan(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+) -> Option<CrossBlockGroupBranchifyPlan> {
+    find_cross_block_group_branchify_plan_with_filter(eu, None)
+}
+
+pub(super) fn find_cross_block_group_branchify_plan_with_filter(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<CrossBlockGroupBranchifyPlan> {
     let cfg = SirDominance::analyze(eu).ok()?;
     let def_locations = instruction_def_locations(eu);
@@ -701,7 +738,11 @@ pub(super) fn find_cross_block_group_branchify_plan(
             let SIRInstruction::Mux(dst, condition, true_val, false_val) = inst else {
                 continue;
             };
-            let (root, condition_inverted) = resolve_boolean_alias(eu, &def_locations, *condition);
+            if allowed_conditions.is_some_and(|allowed| !allowed.contains(condition)) {
+                continue;
+            }
+            let (root, condition_inverted) =
+                resolve_boolean_alias(eu, &def_locations, *condition, allowed_conditions);
             groups
                 .entry((root, condition_inverted))
                 .or_default()
