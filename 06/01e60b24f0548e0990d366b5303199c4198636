@@ -1,0 +1,6 @@
+Revision history for #6942:
+
+rev 2 (content) 2026-12-25 11:47 UTC — Update stale covergroup expectations that encoded pre-sensed_signals FfEventVars copy bugs (negedge div post-NBA sample and 4-state time-0 interface port negedge)
+rev 1 (initial) 2026-12-25 11:47 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6942,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f81565b086eb03b8a3280d9947b76669509d9b04","timestamp_iso":"2026-12-25T11:47:14Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f81565b086eb03b8a3280d9947b76669509d9b04","new_sha":"fd4b75f4a5772bce9586107c3618366baab62237","timestamp_iso":"2026-12-25T11:47:14Z","reason":"Update stale covergroup expectations that encoded pre-sensed_signals FfEventVars copy bugs (negedge div post-NBA sample and 4-state time-0 interface port negedge)","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f81565b086eb03b8a3280d9947b76669509d9b04...fd4b75f4a5772bce9586107c3618366baab62237"}]} -->
