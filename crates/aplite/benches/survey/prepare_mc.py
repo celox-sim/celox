@@ -1,4 +1,4 @@
-"""Extract the selected Model Counting Competition inputs (Python 3.11+)."""
+"""Extract Model Counting Competition inputs (manifest subset or full archive, Python 3.11+)."""
 
 import argparse
 import csv
@@ -79,7 +79,51 @@ def suites(year: int) -> tuple[str, ...]:
     return (f"mc{year}",)
 
 
-def prepare(directory: Path, year: int) -> None:
+def verify_archive(path: Path, digest: str) -> None:
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise SystemExit(f"Incorrect SHA-256 for {path}")
+
+
+def prepare(
+    directory: Path,
+    year: int,
+    *,
+    extract_all: bool = False,
+    tracks: set[str] | None = None,
+    output_dir: Path | None = None,
+    overwrite: bool = False,
+) -> int:
+    out = output_dir or directory
+    out.mkdir(parents=True, exist_ok=True)
+    selected_tracks = {
+        t: info for t, info in ARCHIVES[year].items() if tracks is None or t in tracks
+    }
+    if not selected_tracks:
+        return 0
+    extracted = 0
+    if extract_all:
+        for _track, (name, digest) in selected_tracks.items():
+            path = directory / f"{name}.tar"
+            verify_archive(path, digest)
+            with tarfile.open(path) as archive:
+                for member in sorted(archive.getmembers(), key=lambda m: m.name):
+                    if not member.isfile() or not member.name.endswith(".cnf.xz"):
+                        continue
+                    filename = Path(member.name).name.removesuffix(".xz")
+                    dest = out / filename
+                    if dest.exists() and not overwrite:
+                        extracted += 1
+                        continue
+                    src = archive.extractfile(member)
+                    if src is None:
+                        continue
+                    with src, lzma.open(src, "rb") as decompressed, dest.open("wb") as dst:
+                        while chunk := decompressed.read(1 << 20):
+                            dst.write(chunk)
+                    extracted += 1
+        return extracted
+
     cases = []
     for suite in suites(year):
         filename = suite.replace("-", "_") + ".csv"
@@ -89,24 +133,65 @@ def prepare(directory: Path, year: int) -> None:
         raise SystemExit(f"Duplicate MC {year} instance")
     if {c["track"] for c in cases} != set(ARCHIVES[year]):
         raise SystemExit(f"Missing or unexpected MC {year} track")
-    for track, (name, digest) in ARCHIVES[year].items():
+    for track, (name, digest) in selected_tracks.items():
         path = directory / f"{name}.tar"
-        with path.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                raise SystemExit(f"Incorrect SHA-256 for {path}")
+        verify_archive(path, digest)
         root = f"./{name}" if year <= 2023 else name
         with tarfile.open(path) as archive:
             for case in cases:
                 if case["track"] != track:
                     continue
                 filename = f"mc{year}_track{track}_{case['id']}.cnf"
+                dest = out / filename
+                if dest.exists() and not overwrite:
+                    extracted += 1
+                    continue
                 with archive.extractfile(f"{root}/{filename}.xz") as member:
-                    (directory / filename).write_bytes(lzma.decompress(member.read()))
+                    dest.write_bytes(lzma.decompress(member.read()))
+                extracted += 1
+    return extracted
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("--year", type=int, choices=ARCHIVES, required=True)
+    parser.add_argument("directory", type=Path, help="directory containing the MC .tar archives")
+    year_group = parser.add_mutually_exclusive_group(required=True)
+    year_group.add_argument("--year", type=int, choices=ARCHIVES, action="append")
+    year_group.add_argument("--all-years", action="store_true", help="process all MC 2020-2026 years")
+    parser.add_argument(
+        "--all",
+        dest="extract_all",
+        action="store_true",
+        help="extract every .cnf.xz in the verified archive(s) instead of only the manifest subset",
+    )
+    parser.add_argument(
+        "--track",
+        choices=("1", "3"),
+        action="append",
+        help="restrict extraction to the given track(s)",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="optional destination directory for extracted .cnf files (defaults to directory)",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="re-extract even when the destination .cnf already exists",
+    )
     args = parser.parse_args()
-    prepare(args.directory, args.year)
+    years = sorted(ARCHIVES) if args.all_years else args.year
+    tracks = set(args.track) if args.track else None
+    total = 0
+    for year in years:
+        total += prepare(
+            args.directory,
+            year,
+            extract_all=args.extract_all,
+            tracks=tracks,
+            output_dir=args.output,
+            overwrite=args.overwrite,
+        )
+    if args.extract_all:
+        print(f"Prepared {total} CNF files in {args.output or args.directory}")
