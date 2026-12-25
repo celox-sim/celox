@@ -63,6 +63,10 @@ pub struct DirectExternalHierarchy {
     foreign_targets: HashMap<LoweredSvModuleKey, String>,
     roots: HashMap<String, LoweredSvModuleKey>,
     resolved_nets: HashMap<LoweredSvModuleKey, (ModuleId, NetModule<ModuleId>)>,
+    virtual_instances: Option<virtual_interfaces::Instances>,
+    virtual_references: HashMap<ModuleId, Vec<hierarchy::HierarchicalReference>>,
+    foreign_writes: HashMap<ModuleId, HashMap<String, hierarchy::ForeignWrites>>,
+    site_homes: celox_design::SiteHomes,
     property_keys: Vec<u32>,
     property_names: Vec<String>,
     time_format: bool,
@@ -431,12 +435,6 @@ fn prepare_direct_collecting(
         }
     }
 
-    let no_instances = HashMap::default();
-    let expansion = sv::ir::InstanceExpansion::new(&no_instances, &overrides);
-    for ir in analyses.values_mut() {
-        ir.expand_instances(&expansion);
-    }
-
     let mut roots: HashMap<_, _> = module_ids
         .keys()
         .filter(|key| key.parameter_overrides.is_empty() && key.defparams.is_empty())
@@ -447,6 +445,76 @@ fn prepare_direct_collecting(
         && let Some(key) = queue.iter().find(|key| key.name == top)
     {
         roots.insert(top.to_string(), key.clone());
+    }
+
+    let sv_root_id = top_parameters
+        .and_then(|(top, _)| roots.get(top))
+        .or_else(|| {
+            (root_names.len() == 1)
+                .then(|| root_names.iter().next().and_then(|name| roots.get(name)))
+                .flatten()
+        })
+        .and_then(|key| module_ids.get(key).copied())
+        .filter(|id| !foreign_signatures.contains_key(id));
+
+    let virtual_interfaces_def = design.virtual_interfaces().cloned();
+    let definitions = virtual_interfaces::Definitions {
+        interfaces: virtual_interfaces_def.as_deref(),
+        modules: HashMap::default(),
+        outward: HashMap::default(),
+    };
+    let virtual_instances =
+        sv_root_id
+            .filter(|_| definitions.interfaces.is_some())
+            .map(|root_id| {
+                virtual_interfaces::Instances::elaborate(
+                    root_id,
+                    &module_ids,
+                    &elaborated,
+                    &definitions,
+                )
+            });
+    let port_homes = sv_root_id
+        .map(|root_id| virtual_interfaces::port_homes(root_id, &module_ids, &elaborated))
+        .unwrap_or_default();
+    let virtual_ids = virtual_instances
+        .as_ref()
+        .map(|instances| instances.ids())
+        .unwrap_or_default();
+    let site_homes = celox_design::SiteHomes {
+        instances: virtual_instances
+            .as_ref()
+            .map(|instances| instances.site_homes())
+            .unwrap_or_default(),
+        ports: port_homes,
+    };
+
+    let expansion = sv::ir::InstanceExpansion::new(&virtual_ids, &overrides);
+    for ir in analyses.values_mut() {
+        ir.expand_instances(&expansion);
+    }
+
+    let mut virtual_references: HashMap<ModuleId, Vec<hierarchy::HierarchicalReference>> =
+        HashMap::default();
+    let mut foreign_writes: HashMap<ModuleId, HashMap<String, hierarchy::ForeignWrites>> =
+        HashMap::default();
+    if let Some(instances) = &virtual_instances {
+        let keys: HashMap<ModuleId, &LoweredSvModuleKey> =
+            module_ids.iter().map(|(key, &id)| (id, key)).collect();
+        for (&module_id, ir) in &analyses {
+            let Some(key) = keys.get(&module_id) else {
+                continue;
+            };
+            let Some(module) = ir.modules().iter().find(|m| m.name() == key.name) else {
+                continue;
+            };
+            let references = instances.references(module, &definitions, &mut design);
+            if references.is_empty() {
+                continue;
+            }
+            hierarchy::collect_virtual_writes(module, &references, &mut foreign_writes);
+            virtual_references.insert(module_id, references);
+        }
     }
 
     let property_names = property_change_names(&properties);
@@ -467,6 +535,10 @@ fn prepare_direct_collecting(
         foreign_targets,
         roots,
         resolved_nets,
+        virtual_instances,
+        virtual_references,
+        foreign_writes,
+        site_homes,
         property_keys,
         property_names,
         time_format,
@@ -750,10 +822,11 @@ impl DirectExternalHierarchy {
         {
             return Err(unsupported_sv_inout(port.name().to_owned()).into());
         }
-        if module
-            .interface_handles()
-            .iter()
-            .any(|handle| handle.handle != sv::ir::MODULE_HANDLE)
+        if self.virtual_instances.is_none()
+            && module
+                .interface_handles()
+                .iter()
+                .any(|handle| handle.handle != sv::ir::MODULE_HANDLE)
         {
             return Ok(None);
         }
@@ -794,6 +867,7 @@ impl DirectExternalHierarchy {
         let mut diagnostic = direct::Diagnostics::default();
         let mut child_error: Option<FrontendError> = None;
         let mut resized_nets = std::collections::BTreeMap::new();
+        let no_foreign_writes = HashMap::default();
         let plan = direct::lower_with(
             module,
             self.four_state,
@@ -808,7 +882,7 @@ impl DirectExternalHierarchy {
                 },
                 ..Default::default()
             },
-            &HashMap::default(),
+            self.foreign_writes.get(&id).unwrap_or(&no_foreign_writes),
             &[],
             &self.property_keys,
             self.dump_ports,
@@ -946,8 +1020,156 @@ impl DirectExternalHierarchy {
         sv_top_name: Option<&str>,
         state: &mut DirectExternalState,
     ) -> Result<Option<Plan>, FrontendError> {
-        if !plan.bindings.is_empty() {
+        if !plan.bindings.is_empty()
+            || self.virtual_instances.is_some()
+            || !self.virtual_references.is_empty()
+        {
+            use celox_frontend_core::symbolic::artifact::HierarchicalStart;
             let mut slots: Vec<usize> = (0..plan.variables.len()).collect();
+            let mut referenced_nets = HashMap::default();
+            if let Some(root_id) = sv_top_name
+                .and_then(|top| self.roots.get(top))
+                .and_then(|key| self.module_ids.get(key).copied())
+            {
+                let mut scopes = HashMap::default();
+                let mut scopes_in_order = vec![(&[][..], 0usize, root_id)];
+                scopes.insert(&[][..], (0usize, root_id));
+                for (i, instance) in plan.instances.iter().enumerate() {
+                    let Some((name, parent)) = instance.path.split_last() else {
+                        continue;
+                    };
+                    let Some(&(_, parent_module)) = scopes.get(parent) else {
+                        continue;
+                    };
+                    let Some(decl) = self.elaborated.get(&parent_module) else {
+                        continue;
+                    };
+                    let Some(child) = decl.instances().iter().find(|c| c.instance_name == name.0)
+                    else {
+                        continue;
+                    };
+                    let Some(&child_id) = self
+                        .module_ids
+                        .get(&LoweredSvModuleKey::instance_key(child))
+                    else {
+                        continue;
+                    };
+                    scopes.insert(instance.path.as_slice(), (i + 1, child_id));
+                    scopes_in_order.push((instance.path.as_slice(), i + 1, child_id));
+                }
+                let find = |scope: usize, name: &str| {
+                    let start = if scope == 0 {
+                        0
+                    } else {
+                        plan.instances[scope - 1].first
+                    };
+                    let end = plan
+                        .instances
+                        .get(scope)
+                        .map_or(plan.variables.len(), |i| i.first);
+                    (start..end).find(|&i| {
+                        let path = &plan.variables[i].path;
+                        path.first().is_some_and(|s| s == name)
+                            || (path.len() > 1 && path.join("$") == name)
+                    })
+                };
+                for (path, scope, module) in scopes_in_order {
+                    if let Some(instances) = &self.virtual_instances {
+                        let start = if scope == 0 {
+                            0
+                        } else {
+                            plan.instances[scope - 1].first
+                        };
+                        let end = plan
+                            .instances
+                            .get(scope)
+                            .map_or(plan.variables.len(), |i| i.first);
+                        for address in start..end {
+                            let var = &plan.variables[address];
+                            let [name] = var.path.as_slice() else {
+                                continue;
+                            };
+                            if let Some(sv::VirtualInterfaceSignal::Identity { handle }) =
+                                sv::VirtualInterfaceSignal::of(name)
+                            {
+                                let Some(value) = instances.identity(path, handle) else {
+                                    return Ok(None);
+                                };
+                                plan.initial.push(InitialStateValue {
+                                    address,
+                                    data: celox_design::InitialStateData::Packed {
+                                        value: value.into(),
+                                        mask: BigUint::default(),
+                                        written_mask: (BigUint::from(1u8) << var.width) - 1u8,
+                                    },
+                                });
+                            }
+                        }
+                    }
+                    for reference in self.virtual_references.get(&module).into_iter().flatten() {
+                        if reference.signal.local || reference.signal.constant.is_some() {
+                            continue;
+                        }
+                        let mut target = match reference.start {
+                            HierarchicalStart::Root => Vec::new(),
+                            HierarchicalStart::Ancestor(levels) => {
+                                let Some(prefix_len) = path.len().checked_sub(levels) else {
+                                    return Ok(None);
+                                };
+                                path[..prefix_len].to_vec()
+                            }
+                        };
+                        target.extend(reference.path.iter().cloned());
+                        let Some(&(owner, id)) = scopes.get(target.as_slice()) else {
+                            return Ok(None);
+                        };
+                        let Some((_, name)) = reference.targets.iter().find(|(key, _)| *key == id)
+                        else {
+                            return Ok(None);
+                        };
+                        let Some(alias) = find(scope, &reference.signal.name) else {
+                            return Ok(None);
+                        };
+                        let Some(slot) = find(owner, name) else {
+                            return Ok(None);
+                        };
+                        if plan.variables[alias].width != plan.variables[slot].width {
+                            return Ok(None);
+                        }
+                        if reference.signal.is_net
+                            && let Some((key, _)) =
+                                self.module_ids.iter().find(|(_, target)| **target == id)
+                            && let Some(target_mod) = self.source(key)
+                            && let Some(kind) = target_mod
+                                .signals()
+                                .iter()
+                                .find(|s| s.name() == name)
+                                .map(|s| s.net_resolution())
+                                .or_else(|| {
+                                    target_mod
+                                        .ports()
+                                        .iter()
+                                        .find(|p| p.name() == name)
+                                        .map(|p| p.net_resolution())
+                                })
+                        {
+                            referenced_nets.insert(slot, kind);
+                        }
+                        if let Some(local) = plan.forces.iter().find(|f| f.target == alias) {
+                            let Some(target_force) = plan.forces.iter().find(|f| f.target == slot)
+                            else {
+                                return Ok(None);
+                            };
+                            slots[local.enable] = target_force.enable;
+                            slots[local.value] = target_force.value;
+                            if let (Some(left), Some(right)) = (local.hold, target_force.hold) {
+                                slots[left] = right;
+                            }
+                        }
+                        slots[alias] = slot;
+                    }
+                }
+            }
             for (formal, actual) in std::mem::take(&mut plan.bindings) {
                 slots[formal] = actual;
             }
@@ -963,7 +1185,6 @@ impl DirectExternalHierarchy {
                 }
                 slots[i] = owner;
             }
-            let mut referenced_nets = HashMap::default();
             for (alias, &target) in slots.iter().enumerate() {
                 if alias == target {
                     continue;
@@ -1134,7 +1355,7 @@ impl DirectExternalHierarchy {
                 }
             }
         }
-        if plan.bind_host_scopes(&Default::default()).is_none() {
+        if plan.bind_host_scopes(&self.site_homes).is_none() {
             return Ok(None);
         }
         if !self.analyzed.is_empty() {
