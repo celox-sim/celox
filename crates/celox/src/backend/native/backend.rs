@@ -1165,6 +1165,7 @@ impl NativeBackend {
                 std::ptr::write_bytes(mask_ptr, 0xFF, allocated_size);
             }
         }
+        crate::backend::canonicalize_four_state_padding(memory.as_mut_bytes(), &shared.layout);
 
         let slow_calls = shared.layout.settle_check();
         let avail_bytes = memory.len_words() * 8;
@@ -1203,6 +1204,7 @@ impl NativeBackend {
         mut comb_capture_enabled: Vec<u8>,
         heap: Box<celox_heap::Heap>,
     ) -> Self {
+        crate::backend::canonicalize_four_state_padding(memory.as_mut_bytes(), &shared.layout);
         comb_capture_enabled.resize(
             shared
                 .layout

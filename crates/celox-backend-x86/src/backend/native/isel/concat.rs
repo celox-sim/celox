@@ -18,12 +18,18 @@ pub(super) fn match_guarded_cmp_select_cond(
     if let Some((cmp_lhs, cmp_rhs, kind)) =
         match_cmp_sir_value(ctx, block, sir_block, sir_defs, lhs)
     {
+        if ctx.four_state && (ctx.sir_width(&rhs) > 64 || ctx.const_mask_value(rhs) != Some(0)) {
+            return None;
+        }
         let guard = lower_sir_bool_value(ctx, block, rhs)?;
         return Some((guard, cmp_lhs, cmp_rhs, kind));
     }
     if let Some((cmp_lhs, cmp_rhs, kind)) =
         match_cmp_sir_value(ctx, block, sir_block, sir_defs, rhs)
     {
+        if ctx.four_state && (ctx.sir_width(&lhs) > 64 || ctx.const_mask_value(lhs) != Some(0)) {
+            return None;
+        }
         let guard = lower_sir_bool_value(ctx, block, lhs)?;
         return Some((guard, cmp_lhs, cmp_rhs, kind));
     }
@@ -58,6 +64,11 @@ fn match_cmp_sir_value(
         || ctx.sir_width(&rhs) > 64
         || ctx.wide_regs.contains_key(&lhs)
         || ctx.wide_regs.contains_key(&rhs)
+    {
+        return None;
+    }
+    if ctx.four_state
+        && (ctx.const_mask_value(lhs) != Some(0) || ctx.const_mask_value(rhs) != Some(0))
     {
         return None;
     }
@@ -202,18 +213,26 @@ pub(super) fn try_lower_repeated_msb_concat(
     debug_assert_eq!(value, destination);
 
     if ctx.four_state {
-        let repeated_mask = ctx.get_mask(repeated, block);
-        let suffix_mask = ctx.get_mask(suffix, block);
-        let result_mask = lower_plane(
-            ctx,
-            block,
-            repeated_mask,
-            suffix_mask,
-            suffix_width,
-            result_width,
-            None,
-        );
-        ctx.set_mask(dst, result_mask);
+        if ctx.const_mask_value(repeated) == Some(0) && ctx.const_mask_value(suffix) == Some(0) {
+            let zero = ctx.get_mask(repeated, block);
+            ctx.set_mask(dst, zero);
+        } else if ctx.const_mask_value(repeated) == Some(0) {
+            let suffix_mask = ctx.get_mask(suffix, block);
+            ctx.set_mask(dst, suffix_mask);
+        } else {
+            let repeated_mask = ctx.get_mask(repeated, block);
+            let suffix_mask = ctx.get_mask(suffix, block);
+            let result_mask = lower_plane(
+                ctx,
+                block,
+                repeated_mask,
+                suffix_mask,
+                suffix_width,
+                result_width,
+                None,
+            );
+            ctx.set_mask(dst, result_mask);
+        }
     }
 
     true
@@ -297,46 +316,78 @@ pub(super) fn try_lower_concat_of_muxes(
         sir_defs,
     );
     let result_chunks = if ctx.four_state {
-        let then_masks = lower_concat_register_parts_to_chunks(
-            ctx,
-            block,
-            &then_parts.iter().copied().rev().collect::<Vec<_>>(),
-            total_width,
-            true,
-            sir_block,
-            sir_defs,
-        );
-        let else_masks = lower_concat_register_parts_to_chunks(
-            ctx,
-            block,
-            &else_parts.iter().copied().rev().collect::<Vec<_>>(),
-            total_width,
-            true,
-            sir_block,
-            sir_defs,
-        );
-        let mut values = Vec::with_capacity(then_chunks.len());
-        let mut masks = Vec::with_capacity(then_chunks.len());
-        for (index, &(then_value, width)) in then_chunks.iter().enumerate() {
-            let (value, mask) = lower_four_state_mux_chunk(
+        let then_all_known = then_parts
+            .iter()
+            .all(|&(reg, _)| ctx.is_mask_known_zero(reg));
+        let else_all_known = else_parts
+            .iter()
+            .all(|&(reg, _)| ctx.is_mask_known_zero(reg));
+        if ctx.vreg_const_value(cond_unknown) == Some(0) && then_all_known && else_all_known {
+            ctx.set_zero_mask(block, dst, total_width);
+            lower_mux_chunk_blend(
                 ctx,
                 block,
                 cond_vreg,
-                cond_unknown,
-                then_value,
-                then_masks[index].0,
-                else_chunks[index].0,
-                else_masks[index].0,
-                width,
-            );
-            values.push((value, width));
-            masks.push((mask, width));
+                &then_chunks,
+                &else_chunks,
+                total_width,
+            )
+        } else {
+            let zero_chunks = |ctx: &mut ISelContext, block: &mut MBlock| {
+                then_chunks
+                    .iter()
+                    .map(|&(_, w)| (ctx.alloc_zero_vreg(block), w))
+                    .collect::<Vec<_>>()
+            };
+            let then_masks = if then_all_known {
+                zero_chunks(ctx, block)
+            } else {
+                lower_concat_register_parts_to_chunks(
+                    ctx,
+                    block,
+                    &then_parts.iter().copied().rev().collect::<Vec<_>>(),
+                    total_width,
+                    true,
+                    sir_block,
+                    sir_defs,
+                )
+            };
+            let else_masks = if else_all_known {
+                zero_chunks(ctx, block)
+            } else {
+                lower_concat_register_parts_to_chunks(
+                    ctx,
+                    block,
+                    &else_parts.iter().copied().rev().collect::<Vec<_>>(),
+                    total_width,
+                    true,
+                    sir_block,
+                    sir_defs,
+                )
+            };
+            let mut values = Vec::with_capacity(then_chunks.len());
+            let mut masks = Vec::with_capacity(then_chunks.len());
+            for (index, &(then_value, width)) in then_chunks.iter().enumerate() {
+                let (value, mask) = lower_four_state_mux_chunk(
+                    ctx,
+                    block,
+                    cond_vreg,
+                    cond_unknown,
+                    then_value,
+                    then_masks[index].0,
+                    else_chunks[index].0,
+                    else_masks[index].0,
+                    width,
+                );
+                values.push((value, width));
+                masks.push((mask, width));
+            }
+            ctx.set_mask(dst, masks[0].0);
+            if total_width > 64 {
+                ctx.wide_masks.insert(dst, masks);
+            }
+            values
         }
-        ctx.set_mask(dst, masks[0].0);
-        if total_width > 64 {
-            ctx.wide_masks.insert(dst, masks);
-        }
-        values
     } else {
         lower_mux_chunk_blend(
             ctx,
@@ -412,18 +463,22 @@ pub(super) fn try_lower_concat_of_adjacent_slices(
     );
     ctx.set_wide_chunks(destination, values);
     if ctx.four_state {
-        let masks = lower_concat_register_parts_to_chunks(
-            ctx,
-            block,
-            &parts,
-            width,
-            true,
-            sir_block,
-            definitions,
-        );
-        ctx.set_mask(destination, masks[0].0);
-        if width > 64 {
-            ctx.wide_masks.insert(destination, masks);
+        if parts.iter().all(|&(reg, _)| ctx.is_mask_known_zero(reg)) {
+            ctx.set_zero_mask(block, destination, width);
+        } else {
+            let masks = lower_concat_register_parts_to_chunks(
+                ctx,
+                block,
+                &parts,
+                width,
+                true,
+                sir_block,
+                definitions,
+            );
+            ctx.set_mask(destination, masks[0].0);
+            if width > 64 {
+                ctx.wide_masks.insert(destination, masks);
+            }
         }
     }
     true
@@ -545,11 +600,16 @@ fn collapse_repeated_single_bit_concat_parts(
             continue;
         }
 
-        let fill = ctx.alloc_vreg(SpillDesc::transient());
-        block.push(MInst::Neg {
-            dst: fill,
-            src: source,
-        });
+        let fill = if ctx.vreg_const_value(source) == Some(0) {
+            source
+        } else {
+            let fill = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Neg {
+                dst: fill,
+                src: source,
+            });
+            fill
+        };
         let mut remaining = run_width;
         while remaining != 0 {
             let take = remaining.min(64);
@@ -601,44 +661,46 @@ pub(super) fn lower_flat_concat_to_chunks(
             let need = chunk_width - acc_pos;
             let take = remaining_in_flat.min(need);
 
-            let mut piece = fv;
-            if flat_consumed > 0 {
-                let shifted = ctx.alloc_vreg(SpillDesc::transient());
-                block.push(MInst::ShrImm {
-                    dst: shifted,
-                    src: piece,
-                    imm: flat_consumed as u8,
-                });
-                piece = shifted;
-            }
-            if take < 64 {
-                let masked = ctx.alloc_vreg(SpillDesc::transient());
-                ctx.emit_and_imm(block, masked, piece, mask_for_width(take));
-                piece = masked;
-            }
-
-            if acc_pos > 0 {
-                let shifted = ctx.alloc_vreg(SpillDesc::transient());
-                block.push(MInst::ShlImm {
-                    dst: shifted,
-                    src: piece,
-                    imm: acc_pos as u8,
-                });
-                piece = shifted;
-            }
-
-            acc = Some(match acc {
-                None => piece,
-                Some(previous) => {
-                    let merged = ctx.alloc_vreg(SpillDesc::transient());
-                    block.push(MInst::Or {
-                        dst: merged,
-                        lhs: previous,
-                        rhs: piece,
+            if ctx.vreg_const_value(fv) != Some(0) {
+                let mut piece = fv;
+                if flat_consumed > 0 {
+                    let shifted = ctx.alloc_vreg(SpillDesc::transient());
+                    block.push(MInst::ShrImm {
+                        dst: shifted,
+                        src: piece,
+                        imm: flat_consumed as u8,
                     });
-                    merged
+                    piece = shifted;
                 }
-            });
+                if take < 64 {
+                    let masked = ctx.alloc_vreg(SpillDesc::transient());
+                    ctx.emit_and_imm(block, masked, piece, mask_for_width(take));
+                    piece = masked;
+                }
+
+                if acc_pos > 0 {
+                    let shifted = ctx.alloc_vreg(SpillDesc::transient());
+                    block.push(MInst::ShlImm {
+                        dst: shifted,
+                        src: piece,
+                        imm: acc_pos as u8,
+                    });
+                    piece = shifted;
+                }
+
+                acc = Some(match acc {
+                    None => piece,
+                    Some(previous) => {
+                        let merged = ctx.alloc_vreg(SpillDesc::transient());
+                        block.push(MInst::Or {
+                            dst: merged,
+                            lhs: previous,
+                            rhs: piece,
+                        });
+                        merged
+                    }
+                });
+            }
 
             acc_pos += take;
             flat_consumed += take;
@@ -955,38 +1017,42 @@ pub(super) fn lower_concat(
             }
         }
 
-        // 4-state: concat masks the same way
+        // 4-state: concat masks the same way, skipping known-zero pieces
         if ctx.four_state {
             let mut m_acc: Option<VReg> = None;
             let mut m_shift = 0usize;
             for arg in args.iter().rev() {
-                let m = ctx.get_mask(*arg, block);
                 let aw = ctx.sir_width(arg);
-                match m_acc {
-                    None => {
-                        m_acc = Some(m);
-                    }
-                    Some(a) => {
+                if ctx.const_mask_value(*arg) != Some(0) {
+                    let m = ctx.get_mask(*arg, block);
+                    let shifted = if m_shift == 0 {
+                        m
+                    } else {
                         let sh = ctx.alloc_vreg(SpillDesc::transient());
                         block.push(MInst::ShlImm {
                             dst: sh,
                             src: m,
                             imm: m_shift as u8,
                         });
-                        let mg = ctx.alloc_vreg(SpillDesc::transient());
-                        block.push(MInst::Or {
-                            dst: mg,
-                            lhs: a,
-                            rhs: sh,
-                        });
-                        m_acc = Some(mg);
-                    }
+                        sh
+                    };
+                    m_acc = Some(match m_acc {
+                        None => shifted,
+                        Some(a) => {
+                            let mg = ctx.alloc_vreg(SpillDesc::transient());
+                            block.push(MInst::Or {
+                                dst: mg,
+                                lhs: a,
+                                rhs: shifted,
+                            });
+                            mg
+                        }
+                    });
                 }
                 m_shift += aw;
             }
-            if let Some(m_res) = m_acc {
-                ctx.set_mask(*dst, m_res);
-            }
+            let m_res = m_acc.unwrap_or_else(|| ctx.alloc_zero_vreg(block));
+            ctx.set_mask(*dst, m_res);
         }
     } else {
         // Wide concat (>64 bits): record chunk vregs for use by Store.
@@ -1015,30 +1081,38 @@ pub(super) fn lower_concat(
 
         // 4-state: repack mask chunks the same way
         if ctx.four_state {
-            let mut mask_flat: Vec<(VReg, usize)> = Vec::new();
-            for arg in args.iter().rev() {
-                let arg_width = ctx.sir_width(arg);
-                if arg_width > 64 {
-                    let mc =
-                        get_wide_mask_chunks(ctx, block, arg, ISelContext::num_chunks(arg_width));
-                    for (i, mv) in mc.into_iter().enumerate() {
-                        let cw = if i == ISelContext::num_chunks(arg_width) - 1 {
-                            let r = arg_width % 64;
-                            if r == 0 { 64 } else { r }
-                        } else {
-                            64
-                        };
-                        mask_flat.push((mv, cw));
+            if args.iter().all(|a| ctx.is_mask_known_zero(*a)) {
+                ctx.set_zero_mask(block, *dst, total_width);
+            } else {
+                let mut mask_flat: Vec<(VReg, usize)> = Vec::new();
+                for arg in args.iter().rev() {
+                    let arg_width = ctx.sir_width(arg);
+                    if arg_width > 64 {
+                        let mc = get_wide_mask_chunks(
+                            ctx,
+                            block,
+                            arg,
+                            ISelContext::num_chunks(arg_width),
+                        );
+                        for (i, mv) in mc.into_iter().enumerate() {
+                            let cw = if i == ISelContext::num_chunks(arg_width) - 1 {
+                                let r = arg_width % 64;
+                                if r == 0 { 64 } else { r }
+                            } else {
+                                64
+                            };
+                            mask_flat.push((mv, cw));
+                        }
+                    } else {
+                        let m = ctx.get_mask(*arg, block);
+                        mask_flat.push((m, arg_width));
                     }
-                } else {
-                    let m = ctx.get_mask(*arg, block);
-                    mask_flat.push((m, arg_width));
                 }
-            }
 
-            let dst_m_chunks = lower_flat_concat_to_chunks(ctx, block, mask_flat, total_width);
-            ctx.set_mask(*dst, dst_m_chunks[0].0);
-            ctx.wide_masks.insert(*dst, dst_m_chunks);
+                let dst_m_chunks = lower_flat_concat_to_chunks(ctx, block, mask_flat, total_width);
+                ctx.set_mask(*dst, dst_m_chunks[0].0);
+                ctx.wide_masks.insert(*dst, dst_m_chunks);
+            }
         }
     }
 }

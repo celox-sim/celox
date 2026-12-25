@@ -2181,6 +2181,12 @@ impl InterpBackend {
                 std::ptr::write_bytes(mask_ptr, 0xFF, allocated_size);
             }
         }
+        if four_state {
+            crate::backend::canonicalize_four_state_padding(
+                memory_bytes(memory.as_mut_slice()),
+                &layout,
+            );
+        }
 
         let mut backend = Self {
             direct: None,
@@ -2957,6 +2963,13 @@ impl SimBackend for InterpBackend {
         }
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         let bytes = get_byte_size(signal.width);
+        let keep = if signal.width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << signal.width) - 1
+        };
+        let value = value & keep;
+        let mask = mask & keep;
         let image = memory_bytes(self.memory.as_mut_slice());
         let offset = signal.offset;
         image[offset..offset + bytes].copy_from_slice(&value.to_le_bytes()[..bytes]);

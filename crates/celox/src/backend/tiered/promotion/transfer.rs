@@ -459,7 +459,55 @@ impl Transfer {
         let view = celox_runtime::timing::StateView::new(from);
         for &(src, dst) in variables {
             if let Some(bytes) = view.transfer_image(src, dst) {
-                to.write_memory(dst.offset, bytes);
+                if dst.is_4state
+                    && let Some(array) = dst.array_layout
+                    && bytes.len() == 2 * array.plane_size
+                {
+                    let used_bytes = array.element_width.div_ceil(8);
+                    let partial_byte = !array.element_width.is_multiple_of(8) && used_bytes > 0;
+                    let stride_pad = used_bytes < array.element_stride;
+                    let tail_start = array.element_count * array.element_stride;
+                    if partial_byte || stride_pad || tail_start < array.plane_size {
+                        let top_mask = if partial_byte {
+                            (1u8 << (array.element_width % 8)) - 1
+                        } else {
+                            0xff
+                        };
+                        let mut masked = bytes.to_vec();
+                        for plane_base in [0, array.plane_size] {
+                            for elem in 0..array.element_count {
+                                let base = plane_base + elem * array.element_stride;
+                                if partial_byte {
+                                    masked[base + used_bytes - 1] &= top_mask;
+                                }
+                                if stride_pad {
+                                    masked[base + used_bytes..base + array.element_stride].fill(0);
+                                }
+                            }
+                            if tail_start < array.plane_size {
+                                masked[plane_base + tail_start..plane_base + array.plane_size]
+                                    .fill(0);
+                            }
+                        }
+                        to.write_memory(dst.offset, &masked);
+                    } else {
+                        to.write_memory(dst.offset, bytes);
+                    }
+                } else if dst.is_4state
+                    && dst.array_layout.is_none()
+                    && dst.width != 0
+                    && !dst.width.is_multiple_of(8)
+                    && bytes.len() == 2 * celox_state_layout::get_byte_size(dst.width)
+                {
+                    let plane = bytes.len() / 2;
+                    let top_mask = (1u8 << (dst.width % 8)) - 1;
+                    let mut masked = bytes.to_vec();
+                    masked[plane - 1] &= top_mask;
+                    masked[2 * plane - 1] &= top_mask;
+                    to.write_memory(dst.offset, &masked);
+                } else {
+                    to.write_memory(dst.offset, bytes);
+                }
             } else {
                 let (value, mask) = from.get_four_state(src);
                 to.set_four_state(dst, value, mask);

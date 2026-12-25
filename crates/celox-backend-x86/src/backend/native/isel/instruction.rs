@@ -99,7 +99,7 @@ pub(super) fn lower_instruction(
         }
 
         SIRInstruction::Unary(dst, op, src) => {
-            unary::lower_unary(ctx, block, dst, op, src);
+            unary::lower_unary(ctx, block, dst, op, src, sir_block, sir_defs);
         }
 
         SIRInstruction::Concat(dst, args) => {

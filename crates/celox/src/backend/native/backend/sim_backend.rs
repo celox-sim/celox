@@ -506,6 +506,14 @@ impl super::super::super::SimBackend for NativeBackend {
 
     fn write_memory(&mut self, offset: usize, bytes: &[u8]) {
         self.memory.write_bytes(offset, bytes);
+        let stable = self.compiled.layout.stable_data_range();
+        if self.compiled.layout.four_state && offset == stable.start && bytes.len() == stable.len()
+        {
+            crate::backend::canonicalize_four_state_padding(
+                self.memory.as_mut_bytes(),
+                &self.compiled.layout,
+            );
+        }
         self.mark_settle_range(offset, bytes.len());
         if !self.memory.vcd_tracking_enabled() {
             self.mark_settle_untracked();
