@@ -315,9 +315,279 @@ pub(super) enum Corpus {
     Ranges,
     Satlib(std::path::PathBuf),
     Mc(u16, std::path::PathBuf, &'static str),
+    CnfDir(std::path::PathBuf),
+}
+
+fn exact_limits(large: bool) -> (&'static str, Limits) {
+    if large {
+        (
+            "uniform_large",
+            Limits {
+                max_clauses: 1 << 27,
+                max_terms: 1 << 22,
+                max_work: 8_000_000_000,
+                timeout_ms: 120_000,
+                ..Limits::default()
+            },
+        )
+    } else {
+        ("uniform", Limits::default())
+    }
+}
+
+fn run_cnf_dir(samples: usize, filter: &str, exact: bool, dir: &std::path::Path, large: bool) {
+    let paths = research::cnf_dir_paths(dir, filter);
+    assert!(!paths.is_empty(), "no matching benchmarks");
+    let refs = research::builtin_mc_references();
+    let mut coverage = BTreeMap::<&'static str, Coverage>::new();
+    println!(
+        "case,solver,verdict,models,status,requested,completed,preparation_ns,first_ns,mean_ns,p50_ns,p95_ns,distinct,limit_ns,reason"
+    );
+    let _ = std::io::stdout().flush();
+
+    for (name, path) in paths {
+        let ref_count = refs.get(&name);
+        if exact {
+            let (solver, limits) = exact_limits(large);
+            let start = Instant::now();
+            let parsed = research::parse_cnf_file(name.clone(), &path, &limits);
+            match parsed {
+                Err(reason) => {
+                    let setup = start.elapsed().as_nanos();
+                    let dummy = Case {
+                        name,
+                        formula: boolv(true),
+                        context: Env::new(),
+                        expected: Verdict::Unknown,
+                    };
+                    let mut results = Results::default();
+                    results.record_limit(&dummy, reason, setup);
+                    report_unlabeled(
+                        coverage.entry(solver).or_default(),
+                        &dummy.name,
+                        Verdict::Unknown,
+                        None,
+                        solver,
+                        samples,
+                        setup,
+                        results,
+                    );
+                }
+                Ok(u) => {
+                    let prepared = UniformSampler::new(&u.formula, &u.context, limits);
+                    let setup = start.elapsed().as_nanos();
+                    match prepared {
+                        Ok(sampler) => {
+                            let count = sampler.count().clone();
+                            if let Some(expected_count) = ref_count {
+                                assert_eq!(&count, expected_count, "{}", u.name);
+                            }
+                            let verdict = if count == BigUint::ZERO {
+                                Verdict::Unsat
+                            } else {
+                                Verdict::Sat
+                            };
+                            let case = Case {
+                                name: u.name,
+                                formula: u.formula,
+                                context: u.context,
+                                expected: verdict,
+                            };
+                            let results = draws(&case, &sampler, samples);
+                            check_ranks(&case, &sampler, 256);
+                            report_unlabeled(
+                                coverage.entry(solver).or_default(),
+                                &case.name,
+                                verdict,
+                                Some(&count),
+                                solver,
+                                samples,
+                                setup,
+                                results,
+                            );
+                        }
+                        Err(reason) => {
+                            let dummy = Case {
+                                name: u.name,
+                                formula: u.formula,
+                                context: u.context,
+                                expected: Verdict::Unknown,
+                            };
+                            let mut results = Results::default();
+                            results.record_limit(&dummy, reason, setup);
+                            report_unlabeled(
+                                coverage.entry(solver).or_default(),
+                                &dummy.name,
+                                Verdict::Unknown,
+                                None,
+                                solver,
+                                samples,
+                                setup,
+                                results,
+                            );
+                        }
+                    }
+                }
+            }
+        } else {
+            let limits = Limits::default();
+            let start = Instant::now();
+            match research::parse_cnf_file(name.clone(), &path, &limits) {
+                Err(reason) => {
+                    let setup = start.elapsed().as_nanos();
+                    let dummy = Case {
+                        name,
+                        formula: boolv(true),
+                        context: Env::new(),
+                        expected: Verdict::Unknown,
+                    };
+                    for solver in ["cdcl", "hybrid"] {
+                        let mut results = Results::default();
+                        results.record_limit(&dummy, reason.clone(), setup);
+                        report_unlabeled(
+                            coverage.entry(solver).or_default(),
+                            &dummy.name,
+                            Verdict::Unknown,
+                            None,
+                            solver,
+                            samples,
+                            0,
+                            results,
+                        );
+                    }
+                }
+                Ok(u) => {
+                    let expected_ref = ref_count.map(|c| {
+                        if *c == BigUint::ZERO {
+                            Verdict::Unsat
+                        } else {
+                            Verdict::Sat
+                        }
+                    });
+                    let mut known_verdict = expected_ref;
+                    let solvers: [(&'static str, fn(&Term, &Env, Limits, u64) -> Outcome); 2] =
+                        [("cdcl", solve_seeded_cdcl), ("hybrid", solve_seeded)];
+                    let mut all_res = [Results::default(), Results::default()];
+                    let mut verdicts = [Verdict::Unknown, Verdict::Unknown];
+                    for seed in 0..samples {
+                        for i in 0..solvers.len() {
+                            let index = (seed + i) % solvers.len();
+                            if all_res[index].limit.is_some() {
+                                continue;
+                            }
+                            let t0 = Instant::now();
+                            let outcome = black_box(solvers[index].1(
+                                &u.formula,
+                                &u.context,
+                                limits.clone(),
+                                seed as u64,
+                            ));
+                            let ns = t0.elapsed().as_nanos();
+                            if outcome.verdict == Verdict::Unknown {
+                                let reason = outcome.reason.expect("missing unknown reason");
+                                let dummy = Case {
+                                    name: u.name.clone(),
+                                    formula: boolv(true),
+                                    context: Env::new(),
+                                    expected: Verdict::Unknown,
+                                };
+                                all_res[index].record_limit(&dummy, reason, ns);
+                            } else {
+                                if let Some(prev) = known_verdict {
+                                    assert_eq!(outcome.verdict, prev, "{} seed {seed}", u.name);
+                                } else {
+                                    known_verdict = Some(outcome.verdict);
+                                }
+                                verdicts[index] = outcome.verdict;
+                                let case = Case {
+                                    name: u.name.clone(),
+                                    formula: u.formula.clone(),
+                                    context: u.context.clone(),
+                                    expected: outcome.verdict,
+                                };
+                                all_res[index].record(&case, seed as u64, outcome, ns);
+                            }
+                        }
+                    }
+                    let [cdcl, hybrid] = all_res;
+                    for ((solver, res), verdict) in [("cdcl", cdcl), ("hybrid", hybrid)]
+                        .into_iter()
+                        .zip(verdicts)
+                    {
+                        report_unlabeled(
+                            coverage.entry(solver).or_default(),
+                            &u.name,
+                            verdict,
+                            None,
+                            solver,
+                            samples,
+                            0,
+                            res,
+                        );
+                    }
+                }
+            }
+        }
+        let _ = std::io::stdout().flush();
+    }
+
+    let mut summary = std::io::stderr().lock();
+    for (solver, c) in coverage {
+        write!(
+            summary,
+            "{solver} completed {}/{} cases. First result within",
+            c.ok, c.total
+        )
+        .unwrap();
+        for (ms, n) in DEADLINES_MS.into_iter().zip(c.within) {
+            write!(summary, " {ms}ms={n}").unwrap();
+        }
+        writeln!(summary).unwrap();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn report_unlabeled(
+    cov: &mut Coverage,
+    name: &str,
+    verdict: Verdict,
+    count: Option<&BigUint>,
+    solver: &str,
+    samples: usize,
+    setup: u128,
+    mut results: Results,
+) {
+    cov.total += 1;
+    let completed = results.ns.len();
+    let latency = if let Some(first) = results.ns.first().copied() {
+        let cold = setup + first;
+        if results.limit.is_none() {
+            cov.ok += 1;
+            for (within, ms) in cov.within.iter_mut().zip(DEADLINES_MS) {
+                *within += usize::from(cold <= ms * 1_000_000);
+            }
+        }
+        let (mean, p50, p95) = results.latencies();
+        format!("{cold},{mean},{p50},{p95}")
+    } else {
+        ",,,".into()
+    };
+    let (status, failure) = match &results.limit {
+        Some((reason, ns)) => ("limit", format!("{ns},\"{}\"", reason.replace('"', "\"\""))),
+        None => ("ok", ",".to_owned()),
+    };
+    let count_str = count.map(ToString::to_string).unwrap_or_default();
+    println!(
+        "{name},{solver},{},{count_str},{status},{samples},{completed},{setup},{latency},{},{failure}",
+        verdict.as_str(),
+        results.models.len()
+    );
 }
 
 pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, large: bool) {
+    if let Corpus::CnfDir(dir) = suite {
+        return run_cnf_dir(samples, filter, exact, &dir, large);
+    }
     let mut coverage = BTreeMap::<_, Coverage>::new();
     println!(
         "case,solver,expected,expected_models,status,requested,completed,preparation_ns,first_ns,mean_ns,p50_ns,p95_ns,distinct,limit_ns,reason"
@@ -337,26 +607,14 @@ pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, larg
         Corpus::Satlib(dir) => research::satlib(&dir),
         Corpus::Ranges => ranges::cases(),
         Corpus::Mc(year, dir, manifest) => research::mc(year, &dir, manifest),
+        Corpus::CnfDir(_) => unreachable!(),
     };
     for (case, count) in inputs {
         if !case.name.contains(filter) {
             continue;
         }
         if exact {
-            let (solver, limits) = if large {
-                (
-                    "uniform_large",
-                    Limits {
-                        max_clauses: 1 << 27,
-                        max_terms: 1 << 22,
-                        max_work: 8_000_000_000,
-                        timeout_ms: 120_000,
-                        ..Limits::default()
-                    },
-                )
-            } else {
-                ("uniform", Limits::default())
-            };
+            let (solver, limits) = exact_limits(large);
             let (results, setup) = exact_results(&case, &count, samples, limits, rank_limit);
             coverage
                 .entry(solver)
