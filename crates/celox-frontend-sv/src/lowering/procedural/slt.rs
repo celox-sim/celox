@@ -588,10 +588,13 @@ pub(in crate::lowering) fn slt_truth<A: std::hash::Hash + Eq + Clone>(
         let truth = !(value & known).is_zero();
         return slt_constant(arena, BigUint::from(u8::from(truth)), 1, false);
     }
-    if celox_slt::get_width(condition, arena) == 1
-        && let SLTNode::Unary(UnaryOp::ToTwoState, _) = arena.get(condition)
-    {
-        return Ok(condition);
+    if celox_slt::get_width(condition, arena) == 1 {
+        if let SLTNode::Unary(UnaryOp::ToTwoState, _) = arena.get(condition) {
+            return Ok(condition);
+        }
+        return arena
+            .alloc(SLTNode::Unary(UnaryOp::ToTwoState, condition))
+            .map_err(slt_error);
     }
     let any = arena
         .alloc(SLTNode::Unary(UnaryOp::Or, condition))

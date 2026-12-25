@@ -34,7 +34,7 @@ pub use wait::{Baseline, Waiter, Waiters};
 
 use self::round::Round;
 use crate::{
-    SignalRef, SimulatorErrorCode,
+    SignalSlot, SimulatorErrorCode,
     backend::SimBackend,
     schedule::ResolvedSchedule,
     scheduler::{Scheduler, SimEvent},
@@ -58,6 +58,7 @@ type ProcessWakeup = Reverse<(u64, usize)>;
 pub struct EventInfo<B: SimBackend> {
     pub canonical_id: usize,
     pub is_cascaded: bool,
+    pub may_halt: bool,
     pub eval_ff_event: Option<B::Event>,
     pub eval_only_event: Option<B::Event>,
     pub apply_event: Option<B::Event>,
@@ -76,6 +77,7 @@ impl<B: SimBackend> std::fmt::Debug for EventInfo<B> {
         f.debug_struct("EventInfo")
             .field("canonical_id", &self.canonical_id)
             .field("is_cascaded", &self.is_cascaded)
+            .field("may_halt", &self.may_halt)
             .field("eval_ff_event", &self.eval_ff_event)
             .field("eval_only_event", &self.eval_only_event)
             .field("apply_event", &self.apply_event)
@@ -790,7 +792,7 @@ impl<B: SimBackend> SimulationState<B> {
     /// When data without an event bit is observed, slots that can resume
     /// waiters a domain wakes also use the reference loop, preserving the
     /// boundary between a domain's change and the processes it wakes.
-    pub fn set_observed_signals(&mut self, signals: impl IntoIterator<Item = SignalRef>) {
+    pub fn set_observed_signals(&mut self, signals: impl IntoIterator<Item = SignalSlot>) {
         // Residency is judged once per run loop, from the observed events.
         debug_assert!(self.native.is_none());
         let Some(scheduler) = &self.model.scheduler else {
@@ -798,14 +800,19 @@ impl<B: SimBackend> SimulationState<B> {
         };
         self.observed_data = false;
         self.observed_events =
-            crate::schedule::EventMask::of(signals.into_iter().filter_map(|signal| {
-                let bit = self
+            crate::schedule::EventMask::of(signals.into_iter().flat_map(|signal| {
+                let mut found = false;
+                let bits: Vec<usize> = self
                     .model
-                    .signal_to_id
+                    .signal_to_ids
                     .get(&signal)
-                    .and_then(|event| scheduler.events.iter().position(|id| id == event));
-                self.observed_data |= bit.is_none();
-                bit
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|event| scheduler.events.iter().position(|id| id == event))
+                    .inspect(|_| found = true)
+                    .collect();
+                self.observed_data |= !found;
+                bits
             }));
     }
 

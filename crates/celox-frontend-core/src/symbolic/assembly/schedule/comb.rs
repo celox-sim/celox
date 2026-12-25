@@ -212,7 +212,7 @@ pub(super) fn event_nets(
         .collect()
 }
 
-fn startup_source(
+pub(super) fn startup_source(
     mut source: VarAtomBase<AbsoluteAddr>,
     copies: &TransparentCopies<'_>,
     global_arena: &SLTNodeArena<AbsoluteAddr>,
@@ -329,6 +329,7 @@ pub(super) fn inline_unobserved_nets(
     counted: &BTreeMap<AbsoluteAddr, EventWatch<AbsoluteAddr>>,
     occurrence_probes: &[(VarAtomBase<AbsoluteAddr>, AbsoluteAddr)],
     declaration_probes: &[(VarAtomBase<AbsoluteAddr>, AbsoluteAddr)],
+    comb_startups: &BTreeMap<AbsoluteAddr, celox_slt::CombStartup<AbsoluteAddr>>,
 ) -> Result<Vec<AbsoluteAddr>, ParserError> {
     let Design {
         instance_modules,
@@ -357,7 +358,6 @@ pub(super) fn inline_unobserved_nets(
     // A `$dumpvars` may select any object at run time.
     let mut inlined_nets: Vec<AbsoluteAddr> = Vec::new();
     if parallel.unobserved_nets != celox_design::DeadStorePolicy::Off
-        && !four_state
         && !timing
             .host_request_sites
             .iter()
@@ -406,6 +406,23 @@ pub(super) fn inline_unobserved_nets(
             comb_blocks,
             unpacked_element_widths,
         );
+        if four_state {
+            // Two-state nets clear unknown bits when written, so inlining a
+            // four-state driver across one would drop the conversion. Keep
+            // two-state nets and resolved wildcard startup inputs pinned.
+            for (&instance_id, module_id) in instance_modules {
+                let module = &modules[module_id];
+                for (&var_id, info) in &module.variables {
+                    if !info.metadata.is_4state {
+                        pinned.insert(bindings.locate(instance_id, var_id));
+                    }
+                }
+            }
+            for startup in comb_startups.values() {
+                pinned.insert(startup.initialized);
+                pinned.extend(startup.inputs.iter().map(|(source, _)| source.id));
+            }
+        }
         // Clock bodies regenerated from source still access their declared
         // state. Both schedules consume the same optimized wire drivers.
         for action in actions.values().flatten() {

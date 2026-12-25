@@ -747,22 +747,23 @@ fn sampled_bank_publishes_only_assigned_registers() {
         let publish = sim.backend.resolve_apply_event(&clock).unwrap();
         let [en, data, a, b, feedback] =
             ["en", "data", "a", "b", "feedback"].map(|s| sim.signal(s));
-        sim.backend.set(a, 5u8);
-        sim.backend.set(feedback, 7u8);
+        let [en_s, data_s, a_s, feedback_s] = [en, data, a, feedback].map(|s| sim.signal_layout(s));
+        sim.backend.set(a_s, 5u8);
+        sim.backend.set(feedback_s, 7u8);
         sim.backend.eval_comb().unwrap();
         sim.backend.eval_only_ff_at(sample).unwrap();
-        sim.backend.set(a, 9u8);
-        sim.backend.set(feedback, 11u8);
-        sim.backend.set(en, 1u8);
+        sim.backend.set(a_s, 9u8);
+        sim.backend.set(feedback_s, 11u8);
+        sim.backend.set(en_s, 1u8);
         sim.backend.apply_ff_at(publish).unwrap();
         assert_eq!(sim.get(a), 9u8.into());
         assert_eq!(sim.get(feedback), 7u8.into());
 
-        sim.backend.set(data, 13u8);
+        sim.backend.set(data_s, 13u8);
         sim.backend.eval_comb().unwrap();
         sim.backend.eval_only_ff_at(sample).unwrap();
-        sim.backend.set(en, 0u8);
-        sim.backend.set(data, 19u8);
+        sim.backend.set(en_s, 0u8);
+        sim.backend.set(data_s, 19u8);
         sim.backend.eval_comb().unwrap();
         // A second edge with no assignment keeps the previously queued NBA.
         sim.backend.eval_only_ff_at(sample).unwrap();
@@ -770,7 +771,7 @@ fn sampled_bank_publishes_only_assigned_registers() {
         assert_eq!(sim.get(a), 13u8.into());
         assert_eq!(sim.get(b), 9u8.into());
 
-        sim.backend.set(a, 21u8);
+        sim.backend.set(a_s, 21u8);
         sim.backend.eval_only_ff_at(sample).unwrap();
         sim.backend.apply_ff_at(publish).unwrap();
         assert_eq!(sim.get(a), 21u8.into());

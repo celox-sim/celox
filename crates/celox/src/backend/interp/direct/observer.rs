@@ -39,9 +39,9 @@ pub(super) struct Observer {
     // lookup independent of the number and kind of registered probes.
     observed: Vec<bool>,
     gated: HashMap<usize, Vec<GatedWriteRefs>>,
-    sensitivity: HashMap<usize, Sensitivity<SignalRef>>,
+    sensitivity: HashMap<usize, Sensitivity<SignalSlot>>,
     counters: HashMap<usize, CountedRefs>,
-    slices: HashMap<usize, Vec<SliceCounter<SignalRef>>>,
+    slices: HashMap<usize, Vec<SliceCounter<SignalSlot>>>,
 }
 
 // A host read or declaration initializer can settle continuous drivers
@@ -117,7 +117,7 @@ pub(super) fn initial_waits(
 }
 
 impl InitialWaits<AbsoluteAddr> {
-    pub(super) fn resolve(self, backend: &InterpBackend) -> InitialWaits<SignalRef> {
+    pub(super) fn resolve(self, backend: &InterpBackend) -> InitialWaits<SignalSlot> {
         InitialWaits {
             settled: backend.resolve_signal(&self.settled),
             terms: self.terms,
@@ -141,11 +141,11 @@ impl InitialWaits<AbsoluteAddr> {
     }
 }
 
-impl InitialWaits<SignalRef> {
+impl InitialWaits<SignalSlot> {
     // The initial active queue can run before the first settle. A drive
     // after construction must also wake a control that has not run yet.
     #[cold]
-    pub(super) fn enter(&self, backend: &mut InterpBackend, index: usize, resume: SignalRef) {
+    pub(super) fn enter(&self, backend: &mut InterpBackend, index: usize, resume: SignalSlot) {
         if let Some(inputs) = self.inputs.get(&index)
             && inputs.iter().any(|&(input, copy)| {
                 !Observer::input_matches(backend, input, 0, copy).unwrap_or_else(|| {
@@ -161,7 +161,7 @@ impl InitialWaits<SignalRef> {
 // An undriven Z and an initial all-X drive both lack a resolved bit.
 // Keep partially known baselines so a change to any other bit still
 // counts. Later events use the normal X/Z counters.
-fn initial_value(backend: &InterpBackend, signal: SignalRef) -> Option<SampledValue> {
+fn initial_value(backend: &InterpBackend, signal: SignalSlot) -> Option<SampledValue> {
     #[cfg(target_endian = "little")]
     if let Some((bits, mask)) = read_lane(backend, signal, 0, signal.width) {
         return (mask != narrow_mask(signal.width)).then_some(SampledValue::Word(bits, mask));
@@ -427,11 +427,19 @@ pub(super) fn declare(
         let width = design.state_objects[&signal].width;
         let four_state = design.state_objects[&signal].is_4state;
         let canonical = design.events.canonical(signal);
-        let domains: Vec<_> = kinds
+        let mut domains: Vec<_> = kinds
             .get(&canonical)
             .map(|&kind| (canonical, CounterKind::for_domain(kind)))
             .into_iter()
             .collect();
+        for sibling in design.events.same_signal_siblings(canonical) {
+            if let Some(&kind) = kinds.get(&sibling) {
+                let entry = (sibling, CounterKind::for_domain(kind));
+                if !domains.contains(&entry) {
+                    domains.push(entry);
+                }
+            }
+        }
         let mut counter = |kind| {
             if pulses.contains(&i) {
                 let id = design.allocate_testbench_slot(EVENT_COUNTER_WIDTH, false);
@@ -643,7 +651,7 @@ fn expression_inputs(expr: &Expr, reads: &mut Reads) {
 }
 
 impl Declaration {
-    pub(super) fn resolve(self, backend: &InterpBackend, signals: &[SignalRef]) -> Observer {
+    pub(super) fn resolve(self, backend: &InterpBackend, signals: &[SignalSlot]) -> Observer {
         let signal = |addr| backend.resolve_signal(&addr);
         let sensitivity = self
             .sensitivity
@@ -738,9 +746,9 @@ impl Observer {
     // bytes with the saved planes before allocating either BigUint pair.
     fn input_matches(
         backend: &InterpBackend,
-        signal: SignalRef,
+        signal: SignalSlot,
         lsb: usize,
-        copy: SignalRef,
+        copy: SignalSlot,
     ) -> Option<bool> {
         use celox_runtime::timing::{StateView, planes_equal};
         let state = StateView::new(backend);
@@ -841,7 +849,7 @@ impl Observer {
         &self,
         backend: &InterpBackend,
         index: usize,
-        signal: SignalRef,
+        signal: SignalSlot,
     ) -> Option<Value> {
         self.observed(index).then(|| backend.get_four_state(signal))
     }
@@ -882,7 +890,7 @@ impl Observer {
         &self,
         backend: &mut InterpBackend,
         index: usize,
-        signal: SignalRef,
+        signal: SignalSlot,
         before: Option<Value>,
     ) {
         let Some(old) = before else {

@@ -2,7 +2,7 @@
 //! each child owns its control slots and compiler temporaries.
 use super::{SimulationState, wait::wake_in_region};
 use crate::{
-    SignalRef, SimulatorErrorCode,
+    SignalSlot, SimulatorErrorCode,
     backend::SimBackend,
     timing::{Halt, Value, read},
 };
@@ -118,7 +118,7 @@ impl ActivationCall {
     fn shadow<B: SimBackend>(
         &mut self,
         backend: &B,
-        slots: &[SignalRef],
+        slots: &[SignalSlot],
         index: usize,
         previous: Option<usize>,
         cells: &mut [Value],
@@ -137,7 +137,7 @@ impl ActivationCall {
     fn bind_references<B: SimBackend>(
         &mut self,
         backend: &mut B,
-        slots: &[SignalRef],
+        slots: &[SignalSlot],
         locals: &mut [Option<usize>],
         live: &mut LiveLocals,
         cells: &mut [Value],
@@ -208,10 +208,10 @@ impl Activation {
     // array in a suspended process can contain hundreds of MiB.
     fn visit_roots(
         &self,
-        frame: &celox_design::ProcessFrame<SignalRef>,
+        frame: &celox_design::ProcessFrame<SignalSlot>,
         cells: &[Value],
-        needed: impl Fn(SignalRef) -> bool,
-        visit: &mut dyn FnMut(SignalRef, Cow<'_, Value>),
+        needed: impl Fn(SignalSlot) -> bool,
+        visit: &mut dyn FnMut(SignalSlot, Cow<'_, Value>),
     ) {
         for (index, &slot) in frame.private.iter().take(self.private.len()).enumerate() {
             if needed(slot)
@@ -256,7 +256,7 @@ impl Activation {
 /// The bytes of the resume slot of a function unit.
 const UNIT_RESUME_BYTES: usize = celox_design::PROCESS_RESUME_WIDTH.div_ceil(8);
 
-fn write<B: SimBackend>(backend: &mut B, signal: SignalRef, value: &Value) {
+fn write<B: SimBackend>(backend: &mut B, signal: SignalSlot, value: &Value) {
     backend.set_four_state(signal, value.0.clone(), value.1.clone());
 }
 impl<B: SimBackend> SimulationState<B> {
@@ -1120,7 +1120,7 @@ impl<B: SimBackend> SimulationState<B> {
 /// Check, in a debug build, that `image` holds the values that reading
 /// each of `slots` from the state memory of `backend` gives. An activation
 /// that has not run keeps no image.
-fn debug_assert_frame<B: SimBackend>(backend: &B, slots: &[SignalRef], image: &FrameImage) {
+fn debug_assert_frame<B: SimBackend>(backend: &B, slots: &[SignalSlot], image: &FrameImage) {
     if cfg!(debug_assertions) && !image.is_empty() {
         for (index, &slot) in slots.iter().enumerate() {
             assert_eq!(
@@ -1136,7 +1136,7 @@ fn debug_assert_frame<B: SimBackend>(backend: &B, slots: &[SignalRef], image: &F
 /// Resolve the position once per static kernel, including absent signals.
 /// An activation can be recycled or rebind a local to a different cell.
 #[derive(Default)]
-pub(super) struct WaitLocals(fxhash::FxHashMap<(usize, SignalRef), Option<usize>>);
+pub(super) struct WaitLocals(fxhash::FxHashMap<(usize, SignalSlot), Option<usize>>);
 
 /// The value of `signal` in the frame of activation `process`: a cell of
 /// one of its locals, or one of its private slots, decoded.
@@ -1146,7 +1146,7 @@ pub(super) fn activation_value<'a>(
     cells: &'a [Value],
     refs: &crate::timing::ProcessRefs,
     process: usize,
-    signal: SignalRef,
+    signal: SignalSlot,
 ) -> Option<std::borrow::Cow<'a, Value>> {
     let frame = refs.frame.as_ref()?;
     let activation = activations.get(process)?;
@@ -1187,15 +1187,15 @@ struct ProbePlan {
 
 #[derive(Default)]
 struct ProbeInputs {
-    locals: Vec<(usize, SignalRef)>,
-    private: Vec<SignalRef>,
+    locals: Vec<(usize, SignalSlot)>,
+    private: Vec<SignalSlot>,
 }
 
 impl ProbePlan {
     fn new(
         refs: &crate::timing::ProcessRefs,
-        frame: &celox_design::ProcessFrame<SignalRef>,
-        explicit: Option<&celox_design::ProcessEventProbe<SignalRef>>,
+        frame: &celox_design::ProcessFrame<SignalSlot>,
+        explicit: Option<&celox_design::ProcessEventProbe<SignalSlot>>,
         four_state: bool,
     ) -> Self {
         let mut slots = vec![refs.resume, refs.status, refs.delay];
@@ -1242,7 +1242,7 @@ pub(super) fn event_probe<B: SimBackend>(
     refs: &crate::timing::ProcessRefs,
     activation: &Activation,
     cells: &[Value],
-    probe: &celox_design::ProcessEventProbe<SignalRef>,
+    probe: &celox_design::ProcessEventProbe<SignalSlot>,
 ) -> Result<Value, Halt> {
     let frame = refs
         .frame
@@ -1322,7 +1322,7 @@ mod process_root_tests {
 
     #[test]
     fn process_root_filter_keeps_frame_indices_and_cell_aliases() {
-        let slot = |offset, width| SignalRef {
+        let slot = |offset, width| SignalSlot {
             offset,
             width,
             is_4state: true,

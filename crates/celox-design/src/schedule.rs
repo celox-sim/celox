@@ -49,6 +49,10 @@ pub struct ScheduleModel<A> {
     /// Canonical event domains whose evaluation commits their blocking
     /// results ([`RuntimeSchema::active_commits`]).
     pub active_commits: Vec<A>,
+    /// Canonical event domains whose evaluation may halt the simulation
+    /// ([`RuntimeSchema::halt_domains`]).
+    #[serde(default)]
+    pub halt_domains: Vec<A>,
     /// Objects the scheduler stores the current time into
     /// ([`RuntimeSchema::time_slots`]).
     pub time_slots: Vec<A>,
@@ -217,7 +221,11 @@ impl<A: Copy + Eq + std::hash::Hash> ScheduleModel<A> {
             .iter()
             .any(|process| process.nbas.iter().any(|site| site.pending.is_some()));
         let has_combinational_events = !design.events.combinational_derived.is_empty()
-            || design.events.ordered_events.iter().any(combinational);
+            || design
+                .events
+                .ordered_events
+                .iter()
+                .any(|event| combinational(&design.events.sensed_signal(*event)));
         Self {
             events: design.events.clone(),
             kinds: design.event_kinds(),
@@ -235,6 +243,7 @@ impl<A: Copy + Eq + std::hash::Hash> ScheduleModel<A> {
                 .iter()
                 .any(|site| matches!(site.kind, RuntimeEventKind::Finish)),
             active_commits: schema.active_commits.clone(),
+            halt_domains: schema.halt_domains.clone(),
             // Kernels with value change points read the time of their slot
             // from the scheduler's `now` slot, outside compiled runs too.
             time_slots: schema

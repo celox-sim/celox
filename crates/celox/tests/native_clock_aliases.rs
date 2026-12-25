@@ -85,7 +85,10 @@ fn falling_edges_publish_aliases_and_dirty_inputs_still_settle() {
         sim.inactive_edge(clk).unwrap();
         // Inspect the backend directly so this assertion cannot cause a
         // deferred full settle and hide a missing alias publication.
-        assert_eq!(sim.backend_ref().get(child_clk), 0u8.into());
+        assert_eq!(
+            sim.backend_ref().get(sim.signal_layout(child_clk)),
+            0u8.into()
+        );
         // Already settled rising edge takes the specialized path.
         sim.active_edge(clk).unwrap();
         assert_eq!(sim.get(q), value.into());
@@ -133,7 +136,7 @@ fn coincident_clock_moves_publish_both_wiring_cones() {
         sim.edges(&[(b, Falling), (a, Falling)]).unwrap();
         for child in ["first", "second"] {
             let clk = sim.child_signal(&[(child, 0)], "clk");
-            assert_eq!(sim.backend_ref().get(clk), 0u8.into());
+            assert_eq!(sim.backend_ref().get(sim.signal_layout(clk)), 0u8.into());
         }
     }
 }

@@ -246,7 +246,7 @@ fn recognizes_full_domain_selector_branch_spine() {
     let fixture = dense_branch_table_fixture();
     let constants = collect_exact_sir_constants(&fixture);
     let uses = collect_sir_use_sites(&fixture);
-    let plans = find_selector_branch_table_plans(&fixture, &constants, &uses);
+    let plans = find_selector_branch_table_plans(&fixture, &constants, &uses, false);
 
     let plan = &plans.roots[&SirBlockId(0)];
     assert_eq!(plan.selector, RegisterId(0));
@@ -277,7 +277,7 @@ fn recognizes_partial_selector_branch_spine_with_original_default() {
     }
     let constants = collect_exact_sir_constants(&fixture);
     let uses = collect_sir_use_sites(&fixture);
-    let plans = find_selector_branch_table_plans(&fixture, &constants, &uses);
+    let plans = find_selector_branch_table_plans(&fixture, &constants, &uses, false);
 
     let plan = &plans.roots[&SirBlockId(0)];
     assert_eq!(plan.selector_width, 3);
@@ -1280,5 +1280,551 @@ fn packed_constant_load_returns_only_the_requested_bits_at_every_byte() {
         state[0] = index as u8;
         assert_eq!(unsafe { jit.call(&mut state) }, 0);
         assert_eq!(state[8], expected & 31);
+    }
+}
+
+#[test]
+fn lowers_four_state_full_domain_branch_table_with_unknown_mask_guard() {
+    let address = |id| AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: VarId(id),
+    };
+    let region = |id| RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address(id));
+    let selector = RegisterId(0);
+    let mut register_map = HashMap::from_iter([(selector, RegisterType::Logic { width: 2 })]);
+    let mut blocks = HashMap::default();
+    let mut next_register = 1usize;
+
+    for key in 0..4usize {
+        let key_reg = RegisterId(next_register);
+        let cmp = RegisterId(next_register + 1);
+        let red = RegisterId(next_register + 2);
+        let cond = RegisterId(next_register + 3);
+        next_register += 4;
+        register_map.insert(key_reg, RegisterType::Logic { width: 2 });
+        register_map.insert(cmp, RegisterType::Logic { width: 1 });
+        register_map.insert(red, RegisterType::Logic { width: 1 });
+        register_map.insert(
+            cond,
+            RegisterType::Bit {
+                width: 1,
+                signed: false,
+            },
+        );
+        let mut instructions = Vec::new();
+        if key == 0 {
+            instructions.push(SIRInstruction::Load(
+                selector,
+                region(0),
+                SIROffset::Static(0),
+                2,
+            ));
+        }
+        instructions.extend([
+            SIRInstruction::Imm(key_reg, SIRValue::new(BigUint::from(key as u64))),
+            SIRInstruction::Binary(cmp, selector, BinaryOp::EqWildcard, key_reg),
+            SIRInstruction::Unary(red, UnaryOp::Or, cmp),
+            SIRInstruction::Unary(cond, UnaryOp::ToTwoState, red),
+        ]);
+        let false_target = if key + 1 < 4 {
+            SirBlockId(key + 1)
+        } else {
+            SirBlockId(8)
+        };
+        blocks.insert(
+            SirBlockId(key),
+            BasicBlock {
+                id: SirBlockId(key),
+                params: vec![],
+                instructions,
+                terminator: SIRTerminator::Branch {
+                    cond,
+                    true_block: (SirBlockId(4 + key), vec![]),
+                    false_block: (false_target, vec![]),
+                },
+            },
+        );
+    }
+
+    for key in 0..4usize {
+        let out_reg = RegisterId(next_register);
+        next_register += 1;
+        register_map.insert(out_reg, RegisterType::Logic { width: 8 });
+        blocks.insert(
+            SirBlockId(4 + key),
+            BasicBlock {
+                id: SirBlockId(4 + key),
+                params: vec![],
+                instructions: vec![
+                    SIRInstruction::Imm(out_reg, SIRValue::new(0x10u8 + key as u8)),
+                    SIRInstruction::Store(
+                        region(1),
+                        SIROffset::Static(0),
+                        8,
+                        out_reg,
+                        vec![],
+                        vec![],
+                    ),
+                ],
+                terminator: SIRTerminator::Return,
+            },
+        );
+    }
+    let default_reg = RegisterId(next_register);
+    register_map.insert(default_reg, RegisterType::Logic { width: 8 });
+    blocks.insert(
+        SirBlockId(8),
+        BasicBlock {
+            id: SirBlockId(8),
+            params: vec![],
+            instructions: vec![
+                SIRInstruction::Imm(default_reg, SIRValue::new(0xeeu8)),
+                SIRInstruction::Store(
+                    region(1),
+                    SIROffset::Static(0),
+                    8,
+                    default_reg,
+                    vec![],
+                    vec![],
+                ),
+            ],
+            terminator: SIRTerminator::Return,
+        },
+    );
+
+    let unit = ExecutionUnit {
+        entry_block_id: SirBlockId(0),
+        blocks,
+        register_map,
+    };
+    unit.verify();
+
+    let constants = collect_exact_sir_constants(&unit);
+    let uses = collect_sir_use_sites(&unit);
+    let plans = find_selector_branch_table_plans(&unit, &constants, &uses, true);
+    let plan = &plans.roots[&SirBlockId(0)];
+    assert_eq!(plan.default, SirBlockId(8));
+    assert_eq!(
+        plan.targets.as_ref(),
+        &[SirBlockId(4), SirBlockId(5), SirBlockId(6), SirBlockId(7)]
+    );
+
+    let mut layout = empty_layout();
+    layout.four_state = true;
+    layout.offsets = [(address(0), 0), (address(1), 8)].into_iter().collect();
+    layout.widths = [(address(0), 2), (address(1), 8)].into_iter().collect();
+    layout.is_4states = [(address(0), true), (address(1), true)]
+        .into_iter()
+        .collect();
+    layout.total_size = 16;
+    layout.merged_total_size = 16;
+
+    let mut function = lower_execution_unit(&unit, &layout, true);
+    assert!(
+        function
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .any(|i| matches!(i, MInst::JumpTable { .. })),
+        "expected a 4-state selector jump table"
+    );
+    mir_legalize::legalize(&mut function);
+    mir_opt::optimize(&mut function);
+    let allocation = regalloc::run_regalloc(&mut function).unwrap();
+    let emitted = emit::emit(
+        &function,
+        &allocation.assignment,
+        allocation.spill_frame_size,
+    )
+    .unwrap();
+    let jit = JitCode::new(&emitted.code).unwrap();
+
+    for val in 0u8..4 {
+        for mask in 0u8..4 {
+            let mut state = vec![0u8; 16];
+            state[0] = val;
+            state[1] = mask;
+            assert_eq!(unsafe { jit.call(&mut state) }, 0);
+            let expected = if mask == 0 { 0x10 + val } else { 0xee };
+            assert_eq!(
+                (state[8], state[9]),
+                (expected, 0),
+                "selector val={val:#b} mask={mask:#b}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lowers_four_state_full_domain_branch_table_with_known_two_state_selector_and_prunes_unreachable_default()
+ {
+    let address = |id| AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: VarId(id),
+    };
+    let region = |id| RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address(id));
+    let selector = RegisterId(0);
+    let join_param = RegisterId(99);
+    let mut register_map = HashMap::from_iter([
+        (
+            selector,
+            RegisterType::Bit {
+                width: 2,
+                signed: false,
+            },
+        ),
+        (join_param, RegisterType::Logic { width: 8 }),
+    ]);
+    let mut blocks = HashMap::default();
+    let mut next_register = 1usize;
+
+    for key in 0..4usize {
+        let key_reg = RegisterId(next_register);
+        let cmp = RegisterId(next_register + 1);
+        let red = RegisterId(next_register + 2);
+        let cond = RegisterId(next_register + 3);
+        next_register += 4;
+        register_map.insert(key_reg, RegisterType::Logic { width: 2 });
+        register_map.insert(cmp, RegisterType::Logic { width: 1 });
+        register_map.insert(red, RegisterType::Logic { width: 1 });
+        register_map.insert(
+            cond,
+            RegisterType::Bit {
+                width: 1,
+                signed: false,
+            },
+        );
+        let mut instructions = Vec::new();
+        if key == 0 {
+            instructions.push(SIRInstruction::Load(
+                selector,
+                region(0),
+                SIROffset::Static(0),
+                2,
+            ));
+        }
+        instructions.extend([
+            SIRInstruction::Imm(key_reg, SIRValue::new(BigUint::from(key as u64))),
+            SIRInstruction::Binary(cmp, selector, BinaryOp::EqWildcard, key_reg),
+            SIRInstruction::Unary(red, UnaryOp::Or, cmp),
+            SIRInstruction::Unary(cond, UnaryOp::ToTwoState, red),
+        ]);
+        let false_target = if key + 1 < 4 {
+            SirBlockId(key + 1)
+        } else {
+            SirBlockId(8)
+        };
+        blocks.insert(
+            SirBlockId(key),
+            BasicBlock {
+                id: SirBlockId(key),
+                params: vec![],
+                instructions,
+                terminator: SIRTerminator::Branch {
+                    cond,
+                    true_block: (SirBlockId(4 + key), vec![]),
+                    false_block: (false_target, vec![]),
+                },
+            },
+        );
+    }
+
+    for key in 0..4usize {
+        let out_reg = RegisterId(next_register);
+        next_register += 1;
+        register_map.insert(out_reg, RegisterType::Logic { width: 8 });
+        blocks.insert(
+            SirBlockId(4 + key),
+            BasicBlock {
+                id: SirBlockId(4 + key),
+                params: vec![],
+                instructions: vec![SIRInstruction::Imm(
+                    out_reg,
+                    SIRValue::new(0x20u8 + key as u8),
+                )],
+                terminator: SIRTerminator::Jump(SirBlockId(9), vec![out_reg]),
+            },
+        );
+    }
+    let default_reg = RegisterId(next_register);
+    register_map.insert(default_reg, RegisterType::Logic { width: 8 });
+    blocks.insert(
+        SirBlockId(8),
+        BasicBlock {
+            id: SirBlockId(8),
+            params: vec![],
+            instructions: vec![SIRInstruction::Imm(default_reg, SIRValue::new(0xeeu8))],
+            terminator: SIRTerminator::Jump(SirBlockId(9), vec![default_reg]),
+        },
+    );
+    blocks.insert(
+        SirBlockId(9),
+        BasicBlock {
+            id: SirBlockId(9),
+            params: vec![join_param],
+            instructions: vec![SIRInstruction::Store(
+                region(1),
+                SIROffset::Static(0),
+                8,
+                join_param,
+                vec![],
+                vec![],
+            )],
+            terminator: SIRTerminator::Return,
+        },
+    );
+
+    let unit = ExecutionUnit {
+        entry_block_id: SirBlockId(0),
+        blocks,
+        register_map,
+    };
+    unit.verify();
+
+    let mut layout = empty_layout();
+    layout.four_state = true;
+    layout.offsets = [(address(0), 0), (address(1), 8)].into_iter().collect();
+    layout.widths = [(address(0), 2), (address(1), 8)].into_iter().collect();
+    // Selector is specialized to 2-state inside a mixed 4-state unit.
+    layout.is_4states = [(address(0), false), (address(1), true)]
+        .into_iter()
+        .collect();
+    layout.total_size = 16;
+    layout.merged_total_size = 16;
+
+    let mut function = lower_execution_unit(&unit, &layout, true);
+    function.verify();
+    assert!(
+        function
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .any(|i| matches!(i, MInst::JumpTable { .. })),
+        "expected jump table for full-domain known-2-state selector"
+    );
+    mir_legalize::legalize(&mut function);
+    function.verify();
+    mir_opt::optimize(&mut function);
+    function.verify();
+    let allocation = regalloc::run_regalloc(&mut function).unwrap();
+    let emitted = emit::emit(
+        &function,
+        &allocation.assignment,
+        allocation.spill_frame_size,
+    )
+    .unwrap();
+    let jit = JitCode::new(&emitted.code).unwrap();
+
+    for val in 0u8..4 {
+        let mut state = vec![0u8; 16];
+        state[0] = val;
+        assert_eq!(unsafe { jit.call(&mut state) }, 0);
+        assert_eq!((state[8], state[9]), (0x20 + val, 0));
+    }
+}
+
+#[test]
+fn four_state_scalar_idioms_match_ieee_truth_tables() {
+    let address = |id| AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: VarId(id),
+    };
+    let region = |id| RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address(id));
+
+    let mut b = celox_sir::SIRBuilder::new();
+    let a = b.alloc_logic(1);
+    let b_reg = b.alloc_logic(1);
+    let wide = b.alloc_logic(4);
+
+    b.emit(SIRInstruction::Load(a, region(0), SIROffset::Static(0), 1));
+    b.emit(SIRInstruction::Load(
+        b_reg,
+        region(1),
+        SIROffset::Static(0),
+        1,
+    ));
+    b.emit(SIRInstruction::Load(
+        wide,
+        region(2),
+        SIROffset::Static(0),
+        4,
+    ));
+
+    // 1-bit LogicNot and ToTwoState(LogicNot(a))
+    let lnot_a = b.alloc_logic(1);
+    b.emit(SIRInstruction::Unary(lnot_a, UnaryOp::LogicNot, a));
+    let lnot_a_2s = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Unary(
+        lnot_a_2s,
+        UnaryOp::ToTwoState,
+        lnot_a,
+    ));
+
+    // ToTwoState(Or(wide))
+    let red_or = b.alloc_logic(1);
+    b.emit(SIRInstruction::Unary(red_or, UnaryOp::Or, wide));
+    let red_or_2s = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Unary(
+        red_or_2s,
+        UnaryOp::ToTwoState,
+        red_or,
+    ));
+
+    // EqCase(wide, ToTwoState(wide)) and NeCase(wide, ToTwoState(wide))
+    let wide_2s = b.alloc_bit(4, false);
+    b.emit(SIRInstruction::Unary(wide_2s, UnaryOp::ToTwoState, wide));
+    let is_known = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Binary(
+        is_known,
+        wide,
+        BinaryOp::EqCase,
+        wide_2s,
+    ));
+    let is_unknown = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Binary(
+        is_unknown,
+        wide,
+        BinaryOp::NeCase,
+        wide_2s,
+    ));
+
+    // 1-bit And, Or, Xor
+    let and_ab = b.alloc_logic(1);
+    b.emit(SIRInstruction::Binary(and_ab, a, BinaryOp::And, b_reg));
+    let or_ab = b.alloc_logic(1);
+    b.emit(SIRInstruction::Binary(or_ab, a, BinaryOp::Or, b_reg));
+    let xor_ab = b.alloc_logic(1);
+    b.emit(SIRInstruction::Binary(xor_ab, a, BinaryOp::Xor, b_reg));
+
+    for (slot, reg) in [
+        (3, lnot_a),
+        (4, lnot_a_2s),
+        (5, red_or_2s),
+        (6, is_known),
+        (7, is_unknown),
+        (8, and_ab),
+        (9, or_ab),
+        (10, xor_ab),
+    ] {
+        b.emit(SIRInstruction::Store(
+            region(slot),
+            SIROffset::Static(0),
+            1,
+            reg,
+            vec![],
+            vec![],
+        ));
+    }
+
+    let entry_block_id = b.seal_block(SIRTerminator::Return);
+    let (blocks, register_map, _) = b.drain();
+    let unit = ExecutionUnit {
+        entry_block_id,
+        blocks,
+        register_map,
+    };
+    unit.verify();
+
+    let mut layout = empty_layout();
+    layout.four_state = true;
+    let widths = [1usize, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1];
+    let is_4states = [
+        true, true, true, true, false, false, false, false, true, true, true,
+    ];
+    for id in 0..11u32 {
+        let addr = address(id);
+        layout.offsets.insert(addr, id as usize * 2);
+        layout.widths.insert(addr, widths[id as usize]);
+        layout.is_4states.insert(addr, is_4states[id as usize]);
+    }
+    layout.total_size = 32;
+    layout.merged_total_size = 32;
+
+    let mut function = lower_execution_unit(&unit, &layout, true);
+    mir_legalize::legalize(&mut function);
+    mir_opt::optimize(&mut function);
+    let allocation = regalloc::run_regalloc(&mut function).unwrap();
+    let emitted = emit::emit(
+        &function,
+        &allocation.assignment,
+        allocation.spill_frame_size,
+    )
+    .unwrap();
+    let jit = JitCode::new(&emitted.code).unwrap();
+
+    // Four-state 1-bit encoding: 0=(0,0), 1=(1,0), Z=(0,1), X=(1,1)
+    let bits = [(0u8, 0u8), (1, 0), (0, 1), (1, 1)];
+    for &(av, am) in &bits {
+        for &(bv, bm) in &bits {
+            for wv in [0u8, 0b0101, 0b1111] {
+                for wm in [0u8, 0b0010, 0b0101, 0b1111] {
+                    let mut state = vec![0u8; 32];
+                    state[0] = av;
+                    state[1] = am;
+                    state[2] = bv;
+                    state[3] = bm;
+                    state[4] = wv;
+                    state[5] = wm;
+                    assert_eq!(unsafe { jit.call(&mut state) }, 0);
+
+                    let exp_lnot = if am != 0 { (1, 1) } else { (1 ^ av, 0) };
+                    assert_eq!((state[6], state[7]), exp_lnot, "lnot a=({av},{am})");
+
+                    let exp_lnot_2s = u8::from(av == 0 && am == 0);
+                    assert_eq!(state[8], exp_lnot_2s, "lnot_2s a=({av},{am})");
+
+                    let known_ones = wv & !wm;
+                    let exp_red_or_2s = u8::from(known_ones != 0);
+                    assert_eq!(state[10], exp_red_or_2s, "red_or_2s w=({wv:#b},{wm:#b})");
+
+                    assert_eq!(state[12], u8::from(wm == 0), "is_known w=({wv:#b},{wm:#b})");
+                    assert_eq!(
+                        state[14],
+                        u8::from(wm != 0),
+                        "is_unknown w=({wv:#b},{wm:#b})"
+                    );
+
+                    // IEEE 4-state 1-bit And/Or/Xor (Z normalizes to X when result is unknown)
+                    let a_zero = av == 0 && am == 0;
+                    let b_zero = bv == 0 && bm == 0;
+                    let a_one = av == 1 && am == 0;
+                    let b_one = bv == 1 && bm == 0;
+                    let exp_and = if a_zero || b_zero {
+                        (0, 0)
+                    } else if a_one && b_one {
+                        (1, 0)
+                    } else {
+                        (1, 1)
+                    };
+                    let exp_or = if a_one || b_one {
+                        (1, 0)
+                    } else if a_zero && b_zero {
+                        (0, 0)
+                    } else {
+                        (1, 1)
+                    };
+                    let exp_xor = if am == 0 && bm == 0 {
+                        (av ^ bv, 0)
+                    } else {
+                        (1, 1)
+                    };
+                    assert_eq!(
+                        (state[16], state[17]),
+                        exp_and,
+                        "and a=({av},{am}) b=({bv},{bm})"
+                    );
+                    assert_eq!(
+                        (state[18], state[19]),
+                        exp_or,
+                        "or a=({av},{am}) b=({bv},{bm})"
+                    );
+                    assert_eq!(
+                        (state[20], state[21]),
+                        exp_xor,
+                        "xor a=({av},{am}) b=({bv},{bm})"
+                    );
+                }
+            }
+        }
     }
 }

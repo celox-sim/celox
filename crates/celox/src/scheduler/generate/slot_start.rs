@@ -404,19 +404,32 @@ impl Plan<'_> {
                 false_block: (kept, Vec::new()),
             });
             g.b.switch_to_block(refresh);
+            let mut shadow_dirty = None;
             for &(source, copy) in &schema.sample_shadows {
                 let width = program.layout().widths[&source];
                 let value = g.load_state(source, 0, width);
+                if g.settle_reads(copy) {
+                    if width <= 64
+                        && !program.layout().unpacked_arrays.contains_key(&copy)
+                        && g.keeps_unknowns(source) == g.keeps_unknowns(copy)
+                    {
+                        let before = g.load_state(copy, 0, width);
+                        let changed = g.binary(1, before, BinaryOp::NeCase, value);
+                        let changed = g.widen(changed, SCHEDULER_FLAG_WIDTH);
+                        shadow_dirty = Some(match shadow_dirty {
+                            Some(acc) => g.binary(SCHEDULER_FLAG_WIDTH, acc, BinaryOp::Or, changed),
+                            None => changed,
+                        });
+                    } else {
+                        g.mark_dirty();
+                    }
+                }
                 g.store_state(copy, 0, width, value);
             }
-            // A continuous assignment can read the sampled values. Advancing
-            // time can then change its result without a write in this slot.
-            if schema
-                .sample_shadows
-                .iter()
-                .any(|&(_, copy)| g.settle_reads(copy))
-            {
-                g.mark_dirty();
+            if let Some(changed) = shadow_dirty {
+                let dirty = g.load(slots.dirty, SCHEDULER_FLAG_WIDTH);
+                let dirty = g.binary(SCHEDULER_FLAG_WIDTH, dirty, BinaryOp::Or, changed);
+                g.store(slots.dirty, SCHEDULER_FLAG_WIDTH, dirty);
             }
             g.b.seal_block(SIRTerminator::Jump(kept, Vec::new()));
             g.b.switch_to_block(kept);
@@ -601,8 +614,9 @@ impl Plan<'_> {
                 } else if g.settle_reads(event.signal) {
                     // Other clocks in this batch may not be due. Writing
                     // their old level does not invalidate settled inputs.
+                    let wrote = g.binary(1, due, BinaryOp::And, changed);
                     let dirty = g.load(slots.dirty, SCHEDULER_FLAG_WIDTH);
-                    let dirty = g.binary(SCHEDULER_FLAG_WIDTH, dirty, BinaryOp::Or, changed);
+                    let dirty = g.binary(SCHEDULER_FLAG_WIDTH, dirty, BinaryOp::Or, wrote);
                     g.store(slots.dirty, SCHEDULER_FLAG_WIDTH, dirty);
                 }
                 if !shared_clocks {

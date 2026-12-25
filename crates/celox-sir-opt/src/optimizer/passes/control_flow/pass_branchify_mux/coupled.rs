@@ -2,9 +2,28 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(super) fn branchify_coupled_state_updates(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     use_counts: &HashMap<RegisterId, usize>,
+    next_block_id: &mut usize,
+    reg_counter: &mut usize,
+    verify: impl FnMut(&ExecutionUnit<RegionedAbsoluteAddr>),
+) -> usize {
+    branchify_coupled_state_updates_with_filter(
+        eu,
+        use_counts,
+        None,
+        next_block_id,
+        reg_counter,
+        verify,
+    )
+}
+
+pub(super) fn branchify_coupled_state_updates_with_filter(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    use_counts: &HashMap<RegisterId, usize>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
     next_block_id: &mut usize,
     reg_counter: &mut usize,
     mut verify: impl FnMut(&ExecutionUnit<RegionedAbsoluteAddr>),
@@ -14,7 +33,8 @@ pub(super) fn branchify_coupled_state_updates(
     let mut applied = 0usize;
 
     for block_id in block_ids {
-        let plans = plan_coupled_state_updates_in_block(eu, block_id, use_counts);
+        let plans =
+            plan_coupled_state_updates_in_block(eu, block_id, use_counts, allowed_conditions);
         if plans.is_empty() {
             continue;
         }
@@ -27,9 +47,28 @@ pub(super) fn branchify_coupled_state_updates(
     applied
 }
 
+#[cfg(test)]
 pub(super) fn branchify_coupled_priority_chains(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     use_counts: &HashMap<RegisterId, usize>,
+    next_block_id: &mut usize,
+    reg_counter: &mut usize,
+    verify: impl FnMut(&ExecutionUnit<RegionedAbsoluteAddr>),
+) -> usize {
+    branchify_coupled_priority_chains_with_filter(
+        eu,
+        use_counts,
+        None,
+        next_block_id,
+        reg_counter,
+        verify,
+    )
+}
+
+pub(super) fn branchify_coupled_priority_chains_with_filter(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    use_counts: &HashMap<RegisterId, usize>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
     next_block_id: &mut usize,
     reg_counter: &mut usize,
     mut verify: impl FnMut(&ExecutionUnit<RegionedAbsoluteAddr>),
@@ -40,7 +79,9 @@ pub(super) fn branchify_coupled_priority_chains(
     let mut applied = 0usize;
 
     while let Some(block_id) = worklist.pop_front() {
-        let Some(plan) = find_coupled_priority_chain_in_block(eu, block_id, use_counts) else {
+        let Some(plan) =
+            find_coupled_priority_chain_in_block(eu, block_id, use_counts, allowed_conditions)
+        else {
             continue;
         };
         let merge = apply_coupled_priority_chain(eu, plan, next_block_id, reg_counter);
@@ -63,6 +104,7 @@ fn find_coupled_priority_chain_in_block(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     block_id: BlockId,
     use_counts: &HashMap<RegisterId, usize>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<CoupledPriorityChainPlan> {
     let block = eu.blocks.get(&block_id)?;
     let mut best = None;
@@ -72,7 +114,9 @@ fn find_coupled_priority_chain_in_block(
         if let Some(register) = def_reg(instruction) {
             def_pos.insert(register, mux_idx);
         }
-        if let SIRInstruction::Mux(dst, cond, true_val, false_val) = instruction {
+        if let SIRInstruction::Mux(dst, cond, true_val, false_val) = instruction
+            && allowed_conditions.is_none_or(|allowed| allowed.contains(cond))
+        {
             muxes.push(PriorityChainMux {
                 mux_idx,
                 dst: *dst,
@@ -306,6 +350,7 @@ fn plan_coupled_state_updates_in_block(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     block_id: BlockId,
     use_counts: &HashMap<RegisterId, usize>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Vec<CoupledStateUpdatePlan> {
     let Some(block) = eu.blocks.get(&block_id) else {
         return Vec::new();
@@ -316,7 +361,9 @@ fn plan_coupled_state_updates_in_block(
         if let Some(register) = def_reg(instruction) {
             def_pos.insert(register, mux_idx);
         }
-        if let SIRInstruction::Mux(dst, cond, true_val, false_val) = instruction {
+        if let SIRInstruction::Mux(dst, cond, true_val, false_val) = instruction
+            && allowed_conditions.is_none_or(|allowed| allowed.contains(cond))
+        {
             all_muxes.push(PriorityChainMux {
                 mux_idx,
                 dst: *dst,
@@ -365,6 +412,7 @@ fn plan_coupled_state_updates_in_block(
         start_index,
         &removed,
         &params,
+        allowed_conditions,
     ) {
         start_index = plan.first_mux_idx + 1;
         params = plan.muxes.iter().map(|mux| mux.dst).collect();
@@ -393,6 +441,7 @@ fn find_coupled_state_update_in_source_block(
     start_index: usize,
     removed: &HashSet<usize>,
     params: &HashSet<RegisterId>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<CoupledStateUpdatePlan> {
     for &(cond, ref group_indices) in condition_groups {
         let group = group_indices
@@ -484,6 +533,7 @@ fn find_coupled_state_update_in_source_block(
             removed,
             cond,
             &selected_locations,
+            allowed_conditions,
         );
 
         return Some(CoupledStateUpdatePlan {
@@ -507,6 +557,7 @@ fn find_coupled_short_circuit(
     previously_removed: &HashSet<usize>,
     cond: RegisterId,
     selected_locations: &HashSet<usize>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<CoupledShortCircuit> {
     let mut current = cond;
     let mut removed_defs = Vec::new();
@@ -520,12 +571,15 @@ fn find_coupled_short_circuit(
                 dst,
                 crate::ir::UnaryOp::Ident | crate::ir::UnaryOp::ToTwoState,
                 source,
-            ) if *dst == current => {
+            ) if *dst == current
+                && allowed_conditions.is_none_or(|allowed| allowed.contains(source)) =>
+            {
                 removed_defs.push(index);
                 current = *source;
             }
             SIRInstruction::Unary(dst, crate::ir::UnaryOp::Or, source)
                 if *dst == current
+                    && allowed_conditions.is_none_or(|allowed| allowed.contains(source))
                     && eu
                         .register_map
                         .get(source)
@@ -535,7 +589,9 @@ fn find_coupled_short_circuit(
                 current = *source;
             }
             SIRInstruction::Binary(dst, lhs, crate::ir::BinaryOp::LogicAnd, rhs)
-                if *dst == current =>
+                if *dst == current
+                    && allowed_conditions
+                        .is_none_or(|allowed| allowed.contains(lhs) && allowed.contains(rhs)) =>
             {
                 removed_defs.push(index);
                 break (*lhs, *rhs);

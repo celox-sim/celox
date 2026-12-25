@@ -18,6 +18,7 @@ pub fn compile_native_image_with_state(
     access: crate::SignalAccessOptions,
     parameters: &BTreeMap<String, u64>,
     four_state: bool,
+    target_cpu: crate::NativeTargetCpu,
 ) -> Result<(NativeProgramImage, Vec<CompilationWarning>), String> {
     let compiled = if let Ok(metadata_path) = Metadata::search_from(source) {
         let mut metadata = Metadata::load(&metadata_path)
@@ -45,7 +46,8 @@ pub fn compile_native_image_with_state(
             .native_force_support(false)
             .observable_updates(true)
             .signal_access(access.clone())
-            .opt_level(level);
+            .opt_level(level)
+            .target_cpu(target_cpu);
         parameters
             .iter()
             .fold(builder, |builder, (name, value)| {
@@ -62,7 +64,8 @@ pub fn compile_native_image_with_state(
             .native_force_support(false)
             .observable_updates(true)
             .signal_access(access.clone())
-            .opt_level(level);
+            .opt_level(level)
+            .target_cpu(target_cpu);
         parameters
             .iter()
             .fold(builder, |builder, (name, value)| {

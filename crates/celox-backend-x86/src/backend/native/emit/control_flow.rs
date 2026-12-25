@@ -602,7 +602,26 @@ pub(super) fn emission_block_order(func: &MFunction) -> Vec<usize> {
     }
     debug_assert_eq!(order.len(), func.blocks.len());
     place_array_reads(func, &cfg, &mut order, &mut placed);
-    super::settle_layout::cluster_clean_guards(func, order)
+    let order = super::settle_layout::cluster_clean_guards(func, order);
+    // Push cold single-instruction `ReturnError` blocks (such as speculative
+    // deoptimization traps and fatal exits) to the end of the function so hot
+    // guard checks fall straight through without polluting L1i cache lines.
+    let mut hot = Vec::with_capacity(order.len());
+    let mut cold = Vec::new();
+    for (pos, &block_idx) in order.iter().enumerate() {
+        let block = &func.blocks[block_idx];
+        let is_cold_error = pos > 0
+            && block.phis.is_empty()
+            && block.insts.len() == 1
+            && matches!(block.insts[0], MInst::ReturnError { .. });
+        if is_cold_error {
+            cold.push(block_idx);
+        } else {
+            hot.push(block_idx);
+        }
+    }
+    hot.extend(cold);
+    hot
 }
 
 pub(super) fn branch_label(labels: &BlockLabels, block: BlockId) -> Result<CodeLabel, EmitError> {

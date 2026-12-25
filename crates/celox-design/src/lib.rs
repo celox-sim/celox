@@ -2180,6 +2180,11 @@ pub struct RuntimeSchema<A> {
     /// their blocking assignments, in the active region; their apply units
     /// commit only the nonblocking results.
     pub active_commits: Vec<A>,
+    /// Canonical event domains whose evaluation may halt the simulation
+    /// (`$finish`, `$stop`, `$fatal`, or a runtime error), so single-domain
+    /// evaluation splits `eval_only` and `apply` and leaves NBAs unpublished
+    /// when evaluation halts.
+    pub halt_domains: Vec<A>,
     /// Objects through which design code reads the simulation time, at
     /// most one per module instance. Before each round a timed scheduler
     /// stores the current time into each, as [`TIME_SLOT_WIDTH`] bits.
@@ -2654,6 +2659,7 @@ impl<A> Default for RuntimeSchema<A> {
             nba_sites: Vec::new(),
             host_request_sites: Vec::new(),
             active_commits: Vec::new(),
+            halt_domains: Vec::new(),
             time_slots: Vec::new(),
             sample_shadows: Vec::new(),
             initial_copies: Vec::new(),
@@ -2676,6 +2682,13 @@ impl<A> Default for RuntimeSchema<A> {
 pub struct EventTopology<A> {
     /// Alias event address to the canonical event-domain address.
     pub aliases: HashMap<A, A>,
+    /// Virtual event domain handles to the underlying physical signal whose
+    /// storage they sense (e.g., `clk@negedge -> clk` when one signal is
+    /// sensed at both edges or as both clock and reset). These handles have
+    /// no independent state bytes and no combinational copy assignment; their
+    /// `MemoryLayout` offset aliases their sensed signal directly.
+    #[serde(default)]
+    pub sensed_signals: HashMap<A, A>,
     /// Canonical event domains in evaluation order.
     pub ordered_events: Vec<A>,
     /// Canonical clocks whose value may be changed by another event domain.
@@ -2811,6 +2824,7 @@ impl<A> Default for EventTopology<A> {
     fn default() -> Self {
         Self {
             aliases: HashMap::default(),
+            sensed_signals: HashMap::default(),
             ordered_events: Vec::new(),
             cascaded_events: BTreeSet::new(),
             reset_clocks: HashMap::default(),
@@ -2826,6 +2840,27 @@ impl<A> Default for EventTopology<A> {
 impl<A: Copy + Eq + std::hash::Hash> EventTopology<A> {
     pub fn canonical(&self, address: A) -> A {
         self.aliases.get(&address).copied().unwrap_or(address)
+    }
+
+    /// The underlying physical signal whose storage `address` senses
+    /// (following [`Self::sensed_signals`], or returning `address` itself).
+    pub fn sensed_signal(&self, address: A) -> A {
+        self.sensed_signals
+            .get(&address)
+            .copied()
+            .unwrap_or(address)
+    }
+
+    /// Canonical event domains (other than `domain` itself) that sense the
+    /// same underlying physical signal as `domain`, in [`Self::ordered_events`]
+    /// order.
+    pub fn same_signal_siblings(&self, domain: A) -> impl Iterator<Item = A> + '_ {
+        let canonical = self.canonical(domain);
+        let signal = self.sensed_signal(canonical);
+        self.ordered_events
+            .iter()
+            .copied()
+            .filter(move |&other| other != canonical && self.sensed_signal(other) == signal)
     }
 
     /// Number declared events in semantic order, then any additional kernel

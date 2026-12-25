@@ -49,7 +49,8 @@ struct Kernel {
 /// direct layout an elided identity wire still has an unused slot.
 #[derive(Default)]
 pub(super) struct Variables {
-    pub(super) bindings: Vec<(SignalRef, SignalRef)>,
+    pub(super) bindings: Vec<(SignalSlot, SignalSlot)>,
+    pub(super) addr_bindings: Vec<(AbsoluteAddr, AbsoluteAddr)>,
     owners: usize,
 }
 
@@ -57,9 +58,11 @@ impl Variables {
     pub(super) fn bind(
         &mut self,
         aliases: &HashMap<AbsoluteAddr, AbsoluteAddr>,
+        old_addr: AbsoluteAddr,
         address: &AbsoluteAddr,
-        pair: (SignalRef, SignalRef),
+        pair: (SignalSlot, SignalSlot),
     ) {
+        self.addr_bindings.push((old_addr, *address));
         let index = self.bindings.len();
         self.bindings.push(pair);
         if !aliases.contains_key(address) {
@@ -74,12 +77,26 @@ impl Variables {
     }
 }
 
+struct CombFiredTargetTransfer {
+    direct: SignalSlot,
+    lsb: usize,
+    width: usize,
+    default_value: BigUint,
+    default_mask: BigUint,
+}
+
+struct CombFiredTransfer {
+    fired: SignalSlot,
+    targets: Vec<CombFiredTargetTransfer>,
+}
+
 pub(crate) struct Transfer {
-    comb_initialized: Vec<SignalRef>,
-    comb_inputs: Vec<(SignalRef, usize, SignalRef)>,
+    comb_initialized: Vec<SignalSlot>,
+    comb_inputs: Vec<(SignalSlot, usize, SignalSlot)>,
+    comb_fired: Vec<CombFiredTransfer>,
     pub(super) variables: Variables,
-    pub(super) histories: Vec<(SignalRef, SignalRef)>,
-    pub(super) captures: Vec<(usize, SignalRef, SignalRef)>,
+    pub(super) histories: Vec<(SignalSlot, SignalSlot)>,
+    pub(super) captures: Vec<(usize, SignalSlot, SignalSlot)>,
     pub(super) monitors: HashMap<usize, usize>,
     kernels: Vec<Option<Kernel>>,
     source_count: usize,
@@ -163,7 +180,7 @@ impl Transfer {
                 if from.width != to.width {
                     return Err(failure("incompatible captured operand widths"));
                 }
-                variables.bind(&target.storage_aliases, dst, (from, to));
+                variables.bind(&target.storage_aliases, *src, dst, (from, to));
                 Ok(())
             };
         let mut streams = Vec::new();
@@ -310,7 +327,7 @@ impl Transfer {
         let design = &compiled.design;
         let bind = |key: celox_frontend_core::SourceAddr,
                     address: &AbsoluteAddr|
-         -> Result<(SignalRef, SignalRef), SimulatorError> {
+         -> Result<(AbsoluteAddr, SignalSlot, SignalSlot), SimulatorError> {
             let previous = direct.address(key)?;
             let src = signal(&direct.layout, &previous)?;
             let dst = signal(target_layout, address)?;
@@ -320,7 +337,7 @@ impl Transfer {
                     src.width, dst.width
                 )));
             }
-            Ok((src, dst))
+            Ok((previous, src, dst))
         };
         for instance in design.instances() {
             let end = bindings.declarations[instance.id.0];
@@ -339,30 +356,33 @@ impl Transfer {
                     instance_id: instance.id,
                     var_id: id,
                 };
-                let pair = bind(key, address)?;
-                variables.bind(&target.storage_aliases, address, pair);
+                let (old_addr, src, dst) = bind(key, address)?;
+                variables.bind(&target.storage_aliases, old_addr, address, (src, dst));
             }
         }
         for (key, address) in bindings.locals {
             if target_layout.offsets.contains_key(&address) {
-                variables.bind(&target.storage_aliases, &address, bind(key, &address)?);
+                let (old_addr, src, dst) = bind(key, &address)?;
+                variables.bind(&target.storage_aliases, old_addr, &address, (src, dst));
             }
         }
         let mut histories = Vec::new();
         for (key, address) in bindings.histories {
             if target_layout.offsets.contains_key(&address) {
-                histories.push(bind(key, &address)?);
+                let (_, src, dst) = bind(key, &address)?;
+                histories.push((src, dst));
             }
         }
         let mut captures = streams;
         for (owner, from, to) in captured {
             if target_layout.offsets.contains_key(&to) {
-                let (src, dst) = bind(from, &to)?;
+                let (_, src, dst) = bind(from, &to)?;
                 captures.push((owner, src, dst));
             }
         }
         let mut comb_initialized = Vec::new();
         let mut comb_inputs = Vec::new();
+        let mut comb_fired = Vec::new();
         for init in bindings.comb_initialized {
             if target_layout.offsets.contains_key(&init) {
                 comb_initialized.push(signal(target_layout, &init)?);
@@ -377,9 +397,30 @@ impl Transfer {
                 ));
             }
         }
+        for entry in bindings.comb_fired {
+            if target_layout.offsets.contains_key(&entry.fired) {
+                let mut targets = Vec::with_capacity(entry.targets.len());
+                for target in entry.targets {
+                    let previous = direct.address(target.source)?;
+                    let direct_sig = signal(&direct.layout, &previous)?;
+                    targets.push(CombFiredTargetTransfer {
+                        direct: direct_sig,
+                        lsb: target.access.lsb,
+                        width: target.access.msb - target.access.lsb + 1,
+                        default_value: target.default_value,
+                        default_mask: target.default_mask,
+                    });
+                }
+                comb_fired.push(CombFiredTransfer {
+                    fired: signal(target_layout, &entry.fired)?,
+                    targets,
+                });
+            }
+        }
         Ok(Self {
             comb_initialized,
             comb_inputs,
+            comb_fired,
             captures,
             monitors,
             histories,
@@ -392,7 +433,7 @@ impl Transfer {
 
     /// The next activation starts from a settled slot. A new native
     /// scheduler would otherwise execute time-zero latch bodies again.
-    pub(super) fn arm_comb(&self, to: &mut TieredBackend) {
+    pub(super) fn arm_comb(&self, from: &TieredBackend, to: &mut TieredBackend) {
         for &init in &self.comb_initialized {
             to.set_four_state_word(init, 1, 0);
         }
@@ -401,17 +442,77 @@ impl Transfer {
             let keep = (BigUint::from(1u8) << saved.width) - 1u8;
             to.set_four_state(saved, (value >> lsb) & &keep, (mask >> lsb) & keep);
         }
+        for entry in &self.comb_fired {
+            let already_fired = entry.targets.iter().any(|target| {
+                let (value, mask) = from.get_four_state(target.direct);
+                let keep = (BigUint::from(1u8) << target.width) - 1u8;
+                let actual_value = (value >> target.lsb) & &keep;
+                let actual_mask = (mask >> target.lsb) & keep;
+                actual_value != target.default_value || actual_mask != target.default_mask
+            });
+            if already_fired {
+                to.set_four_state_word(entry.fired, 1, 0);
+            }
+        }
     }
 
     pub(super) fn copy(
-        variables: &[(SignalRef, SignalRef)],
+        variables: &[(SignalSlot, SignalSlot)],
         from: &TieredBackend,
         to: &mut TieredBackend,
     ) {
         let view = celox_runtime::timing::StateView::new(from);
         for &(src, dst) in variables {
             if let Some(bytes) = view.transfer_image(src, dst) {
-                to.write_memory(dst.offset, bytes);
+                if dst.is_4state
+                    && let Some(array) = dst.array_layout
+                    && bytes.len() == 2 * array.plane_size
+                {
+                    let used_bytes = array.element_width.div_ceil(8);
+                    let partial_byte = !array.element_width.is_multiple_of(8) && used_bytes > 0;
+                    let stride_pad = used_bytes < array.element_stride;
+                    let tail_start = array.element_count * array.element_stride;
+                    if partial_byte || stride_pad || tail_start < array.plane_size {
+                        let top_mask = if partial_byte {
+                            (1u8 << (array.element_width % 8)) - 1
+                        } else {
+                            0xff
+                        };
+                        let mut masked = bytes.to_vec();
+                        for plane_base in [0, array.plane_size] {
+                            for elem in 0..array.element_count {
+                                let base = plane_base + elem * array.element_stride;
+                                if partial_byte {
+                                    masked[base + used_bytes - 1] &= top_mask;
+                                }
+                                if stride_pad {
+                                    masked[base + used_bytes..base + array.element_stride].fill(0);
+                                }
+                            }
+                            if tail_start < array.plane_size {
+                                masked[plane_base + tail_start..plane_base + array.plane_size]
+                                    .fill(0);
+                            }
+                        }
+                        to.write_memory(dst.offset, &masked);
+                    } else {
+                        to.write_memory(dst.offset, bytes);
+                    }
+                } else if dst.is_4state
+                    && dst.array_layout.is_none()
+                    && dst.width != 0
+                    && !dst.width.is_multiple_of(8)
+                    && bytes.len() == 2 * celox_state_layout::get_byte_size(dst.width)
+                {
+                    let plane = bytes.len() / 2;
+                    let top_mask = (1u8 << (dst.width % 8)) - 1;
+                    let mut masked = bytes.to_vec();
+                    masked[plane - 1] &= top_mask;
+                    masked[2 * plane - 1] &= top_mask;
+                    to.write_memory(dst.offset, &masked);
+                } else {
+                    to.write_memory(dst.offset, bytes);
+                }
             } else {
                 let (value, mask) = from.get_four_state(src);
                 to.set_four_state(dst, value, mask);
@@ -528,12 +629,12 @@ impl Kernel {
 pub(super) fn signal(
     layout: &MemoryLayout,
     addr: &AbsoluteAddr,
-) -> Result<SignalRef, SimulatorError> {
+) -> Result<SignalSlot, SimulatorError> {
     let offset = *layout
         .offsets
         .get(addr)
         .ok_or_else(|| failure("unallocated declaration"))?;
-    Ok(SignalRef {
+    Ok(SignalSlot {
         offset,
         width: layout.widths[addr],
         is_4state: layout.is_4states[addr],

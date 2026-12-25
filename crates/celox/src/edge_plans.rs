@@ -117,20 +117,29 @@ pub fn edge_plans(program: &LaidOutProgram) -> EdgePlans {
                     })
                     .map(domain)
                     .collect(),
-                gated: events
-                    .combinational_derived
-                    .get(&canonical)
-                    .into_iter()
-                    .flatten()
-                    .filter(|derived| {
-                        program
-                            .sir
-                            .updates
-                            .at(&derived.clock, celox_sir::UpdateEntry::Transition)
-                            .is_some()
-                    })
-                    .map(|derived| domain(&derived.clock))
-                    .collect(),
+                gated: {
+                    let mut seen = crate::HashSet::default();
+                    events
+                        .same_signal_siblings(canonical)
+                        .chain(
+                            events
+                                .combinational_derived
+                                .get(&canonical)
+                                .into_iter()
+                                .flatten()
+                                .map(|derived| derived.clock),
+                        )
+                        .filter(|target| {
+                            seen.insert(*target)
+                                && program
+                                    .sir
+                                    .updates
+                                    .at(target, celox_sir::UpdateEntry::Transition)
+                                    .is_some()
+                        })
+                        .map(|target| domain(&target))
+                        .collect()
+                },
             };
             (program.get_path(address), plan)
         })

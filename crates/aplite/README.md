@@ -180,6 +180,25 @@ an odd factor with a modular inverse. The zero factor has its own block
 when the target is zero. Projecting one factor counts each feasible
 value once, even when it has many partners.
 
+When a general formula contains a variable-by-variable `bvmul` and one
+operand depends only on a projected bit-vector variable restricted to at
+most 16 values, Aplite can cofactor that variable, fold constant
+products and shifts in each branch, and sum the disjoint branch counts.
+
+For pure partial-order constraints (`<` / `<=`, signed or unsigned) over
+up to 64 projected words sharing an effective interval `[lo, hi]`, Aplite
+decomposes valid assignments into ordered tie-class partitions over the
+order-ideal lattice paired with strictly increasing `k`-subsets of
+`[lo, hi]`, unranking wide chains and grids directly without building a
+decision diagram.
+
+Before building a bit-blasted arithmetic decision diagram, Aplite
+propagates exact unsigned intervals through mandatory top-level
+conjuncts (comparisons, non-wrapping sums/products, and shifts) to fix
+guaranteed-constant high bits, and clusters bit-vector inputs by
+word-level atomic predicates so coupled limbs stay adjacent regardless
+of variable names.
+
 The sampler partitions independent conjuncts using all source variables,
 including hidden ones. For up to 256 components it can choose a different
 representation for each and multiply their counts. Each global rank then
@@ -253,8 +272,35 @@ bit, that bit is fixed. Opposite implications identify equal or inverted
 bits. A projected representative takes priority over hidden variables.
 The sampler restores removed bits before checking the original formula.
 
-For Boolean clauses on at most 1,024 inputs per component, Aplite can
-count with #DPLL. Unit propagation fixes forced values. If the remaining
+For general Boolean CNF components, Aplite runs an exact preprocessing,
+decomposition and Decision-DNNF compilation pipeline before falling back
+to legacy clause search or full decision diagrams:
+
+- **Exact preprocessing and support minimization**: unit propagation,
+  SCC equivalence reduction, subsumption and self-subsuming resolution,
+  deterministic gate extraction, and sound hidden-variable elimination
+  with deterministic undo reconstruction; independent support
+  minimization drops projected variables uniquely determined by the
+  remaining projection.
+- **Total-circuit complement compilation**: for projected circuits where
+  most or all visible inputs extend to a witness, Aplite checks
+  gate-defined tautologies, swap-complement circuits and inclusion-exclusion
+  within a bounded trial budget.
+- **Treewidth decomposition and CDCL Decision-DNNF compilation**:
+  min-degree / min-fill elimination orders guide bottom-up separator or
+  local treewidth tables (including shared-OR factoring for wide clauses)
+  and a component-caching CDCL Decision-DNNF compiler with VSADS,
+  1-step lookahead, UNSAT-cached SAT probing, and exact rank decoding.
+- **Specialized exact component solvers**: pure 2-SAT contraction and
+  treewidth DP, monotone 2/3-CNF counting, clause-cut OR-convolution /
+  antichain DP, twin-clause quotient DP, a `u128`-bitset solver for
+  under-constrained and sparse projected small CNFs, and a high-treewidth
+  all-decision `u128`-bitset DPLL + SWAR treewidth-DP engine with
+  bijective top-down unranking.
+
+For smaller components or when earlier passes are inconclusive, Aplite
+also retains its legacy `#DPLL` counter (up to 1,024 inputs per
+component). Unit propagation fixes forced values. If the remaining
 clauses separate, their counts multiply. A cache indexed by the complete
 residual clauses reuses the same subproblem across different decisions.
 Each free projected bit doubles the count. A branch on a projected bit
@@ -536,6 +582,23 @@ quotas after each row. Every legal first row extends to a solution by
 alternating it with its complement. For an 8×8 matrix this gives 70
 first rows and 116,963,796,250 complete matrices.
 
+### Verald SV constraint patterns
+
+Use `--sv-verald` to measure 34 counted cases adapted from
+[Verald](https://github.com/taichi-ishitani/verald)'s constrained-random
+patterns, with companion [SystemVerilog classes](benches/survey/verald.sv)
+and [solver models](benches/survey/verald.rs). The suite spans scalar ranges,
+monotone chains (`array_8`, `array_16`), 3×3 strict grids (`grid_5b`,
+`grid_16b`), chunked 512-bit words (`wide_tied_512`, `wide_mask_4x512`),
+bus/AXI4 4 KiB boundary arithmetic (`axi4_4kb_mul` vs `axi4_4kb_casesplit`),
+relational division/remainder, nested `foreach` equalities, and projections
+used by `solve before` stages.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --sv-verald --samples=4
+cargo bench --locked -p aplite --bench constrained_random -- --sv-verald --uniform --samples=8
+```
+
 ### Aggregate constraints
 
 The optional `--ranges` suite covers 24 synthetic SV-style workloads.
@@ -609,13 +672,19 @@ cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work
 ### Model Counting Competition
 
 The [competition survey](benches/survey/competitions.md) covers 185
-problems from 2020 through 2026, including 88 projected counts.
-Download the archives for the year of interest and run the matching
-suite. This example uses the two 2026 public TAR files in `work/mc`.
+problems from 2020 through 2026, including 88 projected counts. All 185
+problems match their reference counts and pass 32 checked uniform draws
+at default limits. Download the archives for the year of interest and
+run the matching suite. This example uses the two 2026 public TAR files
+in `work/mc`.
 
 ```sh
 python3 crates/aplite/benches/survey/prepare_mc.py work/mc --year 2026
 cargo bench --locked -p aplite --bench constrained_random -- --mc2026="$PWD/work/mc" --uniform --samples=32
+
+# Or extract and run every problem in an archive (unfiltered directory mode):
+python3 crates/aplite/benches/survey/prepare_mc.py work/mc --year 2026 --all --output work/mc2026-all
+cargo bench --locked -p aplite --bench constrained_random -- --cnf-dir="$PWD/work/mc2026-all" --uniform --samples=32
 ```
 
 Each year has a `--mcYEAR=DIR` suite. For MC 2024, also run

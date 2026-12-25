@@ -90,8 +90,14 @@ pub(super) fn lower_mux(
             ctx.reg_map.get(*else_val)
         };
 
-        if !ctx.four_state
-            && d_width <= 64
+        // A wide mask's low word alone cannot establish that the whole
+        // condition or arm is known.
+        let known_two_state = !ctx.four_state
+            || [*cond, *then_val, *else_val]
+                .into_iter()
+                .all(|r| ctx.sir_width(&r) <= 64 && ctx.const_mask_value(r) == Some(0));
+
+        if known_two_state
             && let Some(shift) =
                 match_loaded_bit_select(sir_block, sir_defs, *cond, *then_val, *else_val)
         {
@@ -111,11 +117,14 @@ pub(super) fn lower_mux(
                 });
             }
             ctx.known_bits.insert(dst_vreg, shift as usize + 1);
+            if ctx.four_state {
+                let zero = ctx.get_mask(*cond, block);
+                ctx.set_mask(*dst, zero);
+            }
             return;
         }
 
-        if !ctx.four_state
-            && d_width <= 64
+        if known_two_state
             && ctx
                 .known_bits
                 .get(&cond_is_true)
@@ -155,10 +164,14 @@ pub(super) fn lower_mux(
             });
             ctx.known_bits
                 .insert(dst_vreg, ctx.known_bits.get(&kept).copied().unwrap_or(64));
+            if ctx.four_state {
+                let zero = ctx.get_mask(*cond, block);
+                ctx.set_mask(*dst, zero);
+            }
             return;
         }
 
-        if !ctx.four_state && d_width == 1 {
+        if known_two_state && d_width == 1 {
             let tv = lower_low_bit(ctx, block, tv);
             let ev = lower_low_bit(ctx, block, ev);
 
@@ -169,11 +182,14 @@ pub(super) fn lower_mux(
                 false_val: ev,
             });
             ctx.known_bits.insert(dst_vreg, 1);
+            if ctx.four_state {
+                let zero = ctx.get_mask(*cond, block);
+                ctx.set_mask(*dst, zero);
+            }
             return;
         }
 
-        if !ctx.four_state
-            && d_width <= 64
+        if known_two_state
             && ctx.known_bits.get(&tv).copied().unwrap_or(64) <= d_width
             && ctx.known_bits.get(&ev).copied().unwrap_or(64) <= d_width
             && let Some((guard, lhs, rhs, kind)) =
@@ -189,11 +205,14 @@ pub(super) fn lower_mux(
                 false_val: ev,
             });
             ctx.known_bits.insert(dst_vreg, d_width);
+            if ctx.four_state {
+                let zero = ctx.get_mask(*cond, block);
+                ctx.set_mask(*dst, zero);
+            }
             return;
         }
 
-        if !ctx.four_state
-            && d_width <= 64
+        if known_two_state
             && ctx.known_bits.get(&tv).copied().unwrap_or(64) <= d_width
             && ctx.known_bits.get(&ev).copied().unwrap_or(64) <= d_width
         {
@@ -204,16 +223,14 @@ pub(super) fn lower_mux(
                 false_val: ev,
             });
             ctx.known_bits.insert(dst_vreg, d_width);
+            if ctx.four_state {
+                let zero = ctx.get_mask(*cond, block);
+                ctx.set_mask(*dst, zero);
+            }
             return;
         }
 
-        // A wide mask's low word alone cannot establish that the whole
-        // condition or arm is known.
-        let known = ctx.four_state
-            && [*cond, *then_val, *else_val]
-                .into_iter()
-                .all(|r| ctx.sir_width(&r) <= 64 && ctx.const_mask_value(r) == Some(0));
-        if ctx.four_state && !known {
+        if !known_two_state {
             let tm = ctx.get_mask(*then_val, block);
             let em = ctx.get_mask(*else_val, block);
             let (value, mask) = lower_four_state_mux_chunk(
@@ -230,7 +247,7 @@ pub(super) fn lower_mux(
             ctx.emit_mov(block, dst_vreg, value);
             ctx.set_mask(*dst, mask);
         } else {
-            if known {
+            if ctx.four_state {
                 let zero = ctx.get_mask(*cond, block);
                 ctx.set_mask(*dst, zero);
             }

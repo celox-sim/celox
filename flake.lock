@@ -51,17 +51,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1798101307,
-        "narHash": "sha256-haDRG2CRLc/xHMMx4mXyP+V4gugRZKQ7KT8Dy5EJBPM=",
+        "lastModified": 1798188568,
+        "narHash": "sha256-zR9G53h4TAvsmN52sMBS+rL/vtlmomckxqg9Fj0D1aY=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "1d4d0e1bdcafcbabe88c47b106d403765008b47e",
+        "rev": "cd348bd66904e06aa4b086710f02488146d47b65",
         "type": "github"
       },
       "original": {
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "1d4d0e1bdcafcbabe88c47b106d403765008b47e",
+        "rev": "cd348bd66904e06aa4b086710f02488146d47b65",
         "type": "github"
       }
     },

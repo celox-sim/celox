@@ -210,7 +210,7 @@ impl ArrayPosition {
 }
 
 struct ZeroFill {
-    signal: SignalRef,
+    signal: SignalSlot,
     data: std::ops::Range<usize>,
     mask: Option<std::ops::Range<usize>>,
 }

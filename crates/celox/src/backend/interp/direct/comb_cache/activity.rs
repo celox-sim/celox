@@ -23,7 +23,7 @@ enum Watch {
 // reads a fixed part of a signal, an unchanged operand gives us the same
 // value again. Track the operand until rearm, including writes by the body.
 // Keep normal tracking for any conflicting store, even through an alias.
-fn sampled_inputs(kernel: &Kernel, signals: &[SignalRef]) -> Vec<(usize, usize)> {
+fn sampled_inputs(kernel: &Kernel, signals: &[SignalSlot]) -> Vec<(usize, usize)> {
     let (samples, body) = if let Some((body, samples)) = kernel.delayed_wait() {
         (samples, body)
     } else {
@@ -107,7 +107,7 @@ pub(super) struct Activity {
 }
 
 impl Activity {
-    pub(super) fn new(kernels: &[Kernel], signals: &[SignalRef], observer: &Observer) -> Self {
+    pub(super) fn new(kernels: &[Kernel], signals: &[SignalSlot], observer: &Observer) -> Self {
         let mut activity = Self::default();
         // The runtime indexes shared waits starting at eight processes.
         // Even within one word, marking only the affected listeners avoids
@@ -180,7 +180,7 @@ impl Activity {
         activity
     }
 
-    pub(super) fn bind_driver(&mut self, outputs: Option<impl Iterator<Item = SignalRef>>) {
+    pub(super) fn bind_driver(&mut self, outputs: Option<impl Iterator<Item = SignalSlot>>) {
         if !self.ranges.is_empty() {
             let readers = outputs.map_or(Readers::ALL, |writes| self.bind(writes));
             self.drivers.push(readers);
@@ -209,13 +209,13 @@ impl Activity {
 
     // Coalesce duplicate terms and all consumers in the same 64-process
     // block. Zero denotes an empty write set and needs no table entry.
-    pub(super) fn bind(&mut self, signals: impl Iterator<Item = SignalRef>) -> Readers {
+    pub(super) fn bind(&mut self, signals: impl Iterator<Item = SignalSlot>) -> Readers {
         self.bind_writes(signals, None)
     }
 
     pub(super) fn bind_writes(
         &mut self,
-        signals: impl Iterator<Item = SignalRef>,
+        signals: impl Iterator<Item = SignalSlot>,
         writer: Option<usize>,
     ) -> Readers {
         let start = self.blocks.len();

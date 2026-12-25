@@ -24,10 +24,10 @@ pub(crate) struct Wait {
 }
 
 pub(crate) struct Frame {
-    pub current: (SignalRef, SignalRef),
-    pub limit: (SignalRef, SignalRef),
-    pub singleton: (Option<SignalRef>, SignalRef),
-    pub remaining: SignalRef,
+    pub current: (SignalSlot, SignalSlot),
+    pub limit: (SignalSlot, SignalSlot),
+    pub singleton: (Option<SignalSlot>, SignalSlot),
+    pub remaining: SignalSlot,
 }
 
 impl Transfer {
@@ -62,7 +62,7 @@ impl Transfer {
                     return Err(failure("incompatible Veryl declaration widths"));
                 }
                 homes.insert(*address, previous);
-                variables.bind(&target.storage_aliases, address, (from, to));
+                variables.bind(&target.storage_aliases, previous, address, (from, to));
             }
         }
         let before = source
@@ -223,6 +223,14 @@ impl Host {
         native
             .adopt_waveforms(self, &transfer.variables.bindings)
             .ok_or_else(|| failure("inconsistent Veryl waveform layout"))?;
+        let next_addrs: Vec<_> = native.backend.layout().offsets.keys().copied().collect();
+        let mut signals = std::mem::take(&mut self.signals);
+        signals.rebind_transferred(
+            &transfer.variables.addr_bindings,
+            next_addrs,
+            &native.backend,
+        );
+        native.signals = signals;
         std::mem::swap(self.files_mut(), native.files_mut());
         std::mem::swap(&mut self.stochastic_queues, &mut native.stochastic_queues);
         native.warnings = std::mem::take(&mut self.warnings);

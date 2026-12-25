@@ -103,7 +103,9 @@ fn native_member_coordinate_checks_keep_nonzero_declared_origins_and_neighbor_bo
         let tree = parsed("[7:4]", statement);
         assert!(
             matches!(
-                Source::from_syntax(&tree),
+                Source::from_syntax(&tree)
+                    .as_ref()
+                    .map_err(AnalyzerError::source_error),
                 Err(AnalyzerError::Unsupported(_))
             ),
             "{statement}"
@@ -155,7 +157,9 @@ fn native_net_member_coordinates_preserve_declared_origin_and_neighbor_rejection
         let tree = parsed("[7:4]", &format!("assign {target}=a;"));
         assert!(
             matches!(
-                Source::from_syntax(&tree),
+                Source::from_syntax(&tree)
+                    .as_ref()
+                    .map_err(AnalyzerError::source_error),
                 Err(AnalyzerError::Unsupported(_))
             ),
             "{target}"

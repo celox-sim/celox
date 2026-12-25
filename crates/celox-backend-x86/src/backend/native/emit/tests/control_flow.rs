@@ -564,3 +564,55 @@ fn unchanged_outputs_fall_through_past_the_reader_publication_chain() {
         assert_eq!(state[8..10], [a | pending_a, b | pending_b]);
     }
 }
+
+#[test]
+fn emission_layout_pushes_cold_return_error_blocks_to_end() {
+    let mut vregs = VRegAllocator::new();
+    let flag = vregs.alloc();
+    let mut func = MFunction::new(vregs, vec![SpillDesc::transient()]);
+
+    let mut entry = MBlock::new(BlockId(0));
+    entry.push(MInst::Load {
+        dst: flag,
+        base: BaseReg::SimState,
+        offset: 0,
+        size: OpSize::S8,
+    });
+    entry.push(MInst::Branch {
+        cond: flag,
+        true_bb: BlockId(1),
+        false_bb: BlockId(2),
+    });
+
+    let mut cold_deopt = MBlock::new(BlockId(1));
+    cold_deopt.push(MInst::ReturnError { code: -100 });
+
+    let mut cont = MBlock::new(BlockId(2));
+    cont.push(MInst::StoreImm {
+        base: BaseReg::SimState,
+        offset: 1,
+        size: OpSize::S8,
+        imm: 0x5a,
+    });
+    cont.push(MInst::Return);
+
+    func.blocks = vec![entry, cold_deopt, cont];
+    func.verify();
+
+    let order = emission_block_order(&func);
+    let ordered_ids: Vec<BlockId> = order.iter().map(|&idx| func.blocks[idx].id).collect();
+    assert_eq!(ordered_ids, vec![BlockId(0), BlockId(2), BlockId(1)]);
+
+    let allocation = regalloc::run_regalloc(&mut func).unwrap();
+    let code = emit(&func, &allocation.assignment, allocation.spill_frame_size).unwrap();
+    let jit = JitCode::new(&code.code).unwrap();
+
+    let mut clean = vec![0u8; (code.required_state_size as usize).max(8)];
+    assert_eq!(unsafe { jit.call(&mut clean) }, 0);
+    assert_eq!(clean[1], 0x5a);
+
+    let mut trapped = vec![0u8; (code.required_state_size as usize).max(8)];
+    trapped[0] = 1;
+    assert_eq!(unsafe { jit.call(&mut trapped) }, -100);
+    assert_eq!(trapped[1], 0);
+}

@@ -42,8 +42,8 @@ pub(super) struct NativeRuntimeOptions {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(in crate::backend::native) struct NativeForceBinding {
     pub signal: celox_runtime::ReflectionSignalId,
-    pub enabled: SignalRef,
-    pub value: SignalRef,
+    pub enabled: SignalSlot,
+    pub value: SignalSlot,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -78,6 +78,8 @@ pub(crate) struct NativeRuntimeSchema {
     pub(crate) nba_sites: Vec<celox_design::NbaSite<AbsoluteAddr>>,
     pub(crate) host_request_sites: Vec<celox_design::HostRequestSite<AbsoluteAddr>>,
     pub(crate) active_commits: Vec<AbsoluteAddr>,
+    #[serde(default)]
+    pub(crate) halt_domains: Vec<AbsoluteAddr>,
     pub(crate) time_slots: Vec<AbsoluteAddr>,
     #[serde(default)]
     pub(crate) sample_shadows: Vec<(AbsoluteAddr, AbsoluteAddr)>,
@@ -90,6 +92,19 @@ pub(crate) struct NativeRuntimeSchema {
     /// allocate them, or that code writes through a null pointer.
     #[serde(default)]
     pub(crate) activation_sites: Vec<crate::ActivationSite>,
+    #[serde(default)]
+    pub(crate) scheduler_plan: Option<crate::SchedulerPlanReport>,
+}
+
+/// Target of a `NATIVE_KERNEL_CALL_TAG` extern slot called for a pure RTL
+/// kernel, used by speculative two-state Tier 2 to patch specialized kernels
+/// and deoptimization trampolines in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::backend::native) enum RtlDispatchTarget {
+    Comb,
+    CombChunk(usize),
+    EventTransition(usize),
+    SchedulerCallee(usize),
 }
 
 /// Pointer-free native compiler artifact which can be attached to the
@@ -119,6 +134,14 @@ pub struct NativeProgramImage {
     pub(super) four_state_inits: Vec<(usize, usize)>,
     /// Lane-partitioned kernels, one function per task.
     pub(super) lanes: Option<super::super::lanes::NativeLaneImage>,
+    /// In-process metadata for speculative two-state RTL dispatch patching.
+    /// Omitted from serialized image containers.
+    #[serde(skip)]
+    pub(super) rtl_dispatch_slots: Vec<(usize, RtlDispatchTarget)>,
+    #[serde(skip)]
+    pub(super) comb_chunk_slots: Vec<usize>,
+    #[serde(skip)]
+    pub(super) scheduler_callee_arena_ceiling: usize,
 }
 
 // Keep this private Postcard decoder in field order with NativeProgramImage.
@@ -153,6 +176,12 @@ pub(super) struct PostcardNativeProgramImage {
     pub(super) four_state_inits: Vec<(usize, usize)>,
     /// Lane-partitioned kernels, one function per task.
     pub(super) lanes: Option<super::super::lanes::NativeLaneImage>,
+    #[serde(skip)]
+    pub(super) rtl_dispatch_slots: Vec<(usize, RtlDispatchTarget)>,
+    #[serde(skip)]
+    pub(super) comb_chunk_slots: Vec<usize>,
+    #[serde(skip)]
+    pub(super) scheduler_callee_arena_ceiling: usize,
 }
 
 pub(super) fn deserialize_postcard_code<'de, D>(
@@ -272,6 +301,24 @@ impl NativeProgramImage {
         self.options.four_state
     }
 
+    /// Host CPU feature bitmask required to execute this image's machine code.
+    pub fn required_native_features(&self) -> u8 {
+        self.required_native_features
+    }
+
+    /// Whether this image carries a Veryl `$tb` testbench program.
+    pub fn has_veryl_testbench(&self) -> bool {
+        self.testbench.is_some()
+    }
+
+    /// Name of the primary top-level module retained in this image.
+    pub fn top_name(&self) -> Option<&str> {
+        self.design
+            .top_instances()
+            .first()
+            .map(|instance| instance.module_name.as_str())
+    }
+
     /// Canonical event-domain topology used by the runtime scheduler.
     pub(crate) fn event_topology(&self) -> &celox_design::EventTopology<AbsoluteAddr> {
         &self.design.events
@@ -308,7 +355,7 @@ impl NativeProgramImage {
     pub fn force_slots(
         &self,
         id: celox_runtime::ReflectionSignalId,
-    ) -> Vec<(SignalRef, SignalRef)> {
+    ) -> Vec<(SignalSlot, SignalSlot)> {
         self.runtime_schema
             .force_bindings
             .iter()
@@ -318,7 +365,7 @@ impl NativeProgramImage {
     }
 
     /// Every reflected signal stored at `identity`, in storage order.
-    pub fn signal_aliases(&self, identity: super::super::NativeSignalIdentity) -> Vec<SignalRef> {
+    pub fn signal_aliases(&self, identity: super::super::NativeSignalIdentity) -> Vec<SignalSlot> {
         let mut signals = self
             .reflection
             .signals()
@@ -343,6 +390,7 @@ impl NativeProgramImage {
             design: self.design.clone(),
             rtl_accesses: self.runtime_schema.rtl_accesses.iter().copied().collect(),
             activation_sites: self.runtime_schema.activation_sites.clone(),
+            scheduler_plan: self.runtime_schema.scheduler_plan.clone(),
             direct_comb_deferrals: false,
             runtime_schema: RuntimeSchema {
                 runtime_errors: self.runtime_schema.runtime_errors.clone(),
@@ -372,6 +420,7 @@ impl NativeProgramImage {
                 nba_sites: self.runtime_schema.nba_sites.clone(),
                 host_request_sites: self.runtime_schema.host_request_sites.clone(),
                 active_commits: self.runtime_schema.active_commits.clone(),
+                halt_domains: self.runtime_schema.halt_domains.clone(),
                 time_slots: self.runtime_schema.time_slots.clone(),
                 sample_shadows: self.runtime_schema.sample_shadows.clone(),
                 initial_copies: self.runtime_schema.initial_copies.clone(),
@@ -707,7 +756,7 @@ pub(super) fn build_force_bindings(
         return Ok(Vec::new());
     }
     let reflection = program.build_design_reflection(layout);
-    let signal_ref = |addr: &AbsoluteAddr| SignalRef {
+    let signal_ref = |addr: &AbsoluteAddr| SignalSlot {
         offset: layout.offsets[addr],
         width: layout.widths[addr],
         is_4state: layout.is_4states[addr],
@@ -738,7 +787,7 @@ pub(super) fn build_force_bindings(
                 if instance.resolves_path_to(&var.path, *address)
                     && var.path.len() > 1
                     && var.var_kind.is_port()
-                    && layout.offsets[address] == target.signal.offset
+                    && *address == target.state_address
                 {
                     return Err(codegen_message(format!(
                         "force signal `{path}` is a structured port alias; select the owning interface variable"

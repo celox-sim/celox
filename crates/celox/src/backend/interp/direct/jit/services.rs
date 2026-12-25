@@ -41,7 +41,7 @@ pub(super) struct Services {
 #[repr(C)]
 struct Frame<'a> {
     entry: NativeSimFunc,
-    slot: SignalRef,
+    slot: SignalSlot,
     services: &'a Services,
     eval: Eval<'a>,
     pending: &'a mut Vec<Write>,

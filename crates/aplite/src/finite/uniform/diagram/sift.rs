@@ -53,6 +53,10 @@ impl Layers {
         let i = self.order[pos];
         let j = self.order[pos + 1];
         self.order.swap(pos, pos + 1);
+        if self.levels[i].is_empty() || self.levels[j].is_empty() {
+            b.tick(1)?;
+            return Ok(());
+        }
         b.tick(1 + self.levels[i].len() as u64)?;
         if !self.levels[i].iter().any(|&id| {
             let node = self.nodes[id];
@@ -144,34 +148,81 @@ impl Layers {
 
     fn optimize(&mut self, b: &mut Budget) -> Res<()> {
         let n = self.order.len();
-        let mut candidates = (0..n).collect::<Vec<_>>();
+        let mut candidates: Vec<usize> = (0..n).filter(|&x| !self.levels[x].is_empty()).collect();
+        if candidates.len() <= 1 {
+            return Ok(());
+        }
         candidates.sort_unstable_by_key(|&x| (std::cmp::Reverse(self.levels[x].len()), x));
-        // Try the widest layers first. Stop a sweep after 25% growth,
+        // Try the widest active layers first. Stop a sweep after 25% growth,
         // then return to the smallest diagram encountered in either direction.
         // Spend larger work budgets on a wider sweep. A variable missed
         // here can dominate the next join of two independent circuits.
-        let cap = (b.limits.max_work / 1_000_000).clamp(128, 512) as usize;
-        for x in candidates.into_iter().take(cap) {
+        let cap = (b.limits.max_work / 250_000).clamp(384, 512) as usize;
+        let size_start = self.size();
+        let growth_div = if size_start >= 40_000 {
+            12
+        } else if size_start >= 20_000 {
+            10
+        } else {
+            5
+        };
+        let (stale_min_idx, stale_lim, improve_num, improve_den) = if size_start >= 40_000 {
+            (48usize, 12usize, 200usize, 199usize)
+        } else {
+            (96usize, 24usize, 1000usize, 999usize)
+        };
+        let mut stale = 0usize;
+        for (idx, x) in candidates.into_iter().take(cap).enumerate() {
+            if self.levels[x].is_empty() {
+                continue;
+            }
+            let size_before = self.size();
             b.tick(n as u64)?;
             let start = self.order.iter().position(|&y| x == y).unwrap();
-            let mut best = (self.size(), start);
+            let lo_edge = self
+                .order
+                .iter()
+                .position(|&y| !self.levels[y].is_empty())
+                .unwrap_or(0)
+                .min(start);
+            let hi_edge = self
+                .order
+                .iter()
+                .rposition(|&y| !self.levels[y].is_empty())
+                .unwrap_or(n - 1)
+                .max(start);
+            let mut best = (size_before, start);
             let mut pos = start;
-            for edge in [0, n - 1] {
+            let hard_cap = b.limits.max_terms.saturating_sub(b.limits.max_terms / 16);
+            for edge in [lo_edge, hi_edge] {
                 self.shift(pos, start, b)?;
                 pos = start;
                 while pos != edge {
-                    let next = if edge == 0 { pos - 1 } else { pos + 1 };
-                    self.swap(next.min(pos), b)?;
+                    let next = if pos > edge { pos - 1 } else { pos + 1 };
+                    let lo_idx = next.min(pos);
+                    let upper_len = self.levels[self.order[lo_idx]].len();
+                    if self.size() + 2 * upper_len >= hard_cap {
+                        break;
+                    }
+                    self.swap(lo_idx, b)?;
                     pos = next;
                     if self.size() < best.0 {
                         best = (self.size(), pos);
                     }
-                    if self.size() > best.0 + best.0 / 4 {
+                    if self.size() > (best.0 + best.0 / growth_div).min(hard_cap) {
                         break;
                     }
                 }
             }
             self.shift(pos, best.1, b)?;
+            if best.0 * improve_num < size_before * improve_den {
+                stale = 0;
+            } else {
+                stale += 1;
+                if idx >= stale_min_idx && stale >= stale_lim {
+                    break;
+                }
+            }
         }
         Ok(())
     }

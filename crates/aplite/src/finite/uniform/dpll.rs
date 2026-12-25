@@ -3,12 +3,23 @@
 use super::*;
 
 mod blocked;
+mod cdcl;
+mod clause_cut;
+mod complement;
 mod enumerate;
 pub(super) use enumerate::prefer_search;
+mod indep;
 mod local;
+mod monotone;
 mod parity;
+mod preprocess;
 mod reduce;
+mod sat2;
 mod separate;
+mod small_all_dec;
+mod small_cnf;
+mod td;
+mod twin_cut;
 mod words;
 
 // Specialize small components to one pair of 128-bit masks. Larger
@@ -130,6 +141,8 @@ pub(super) fn factors(
 
 enum Kind {
     Blocked(Box<blocked::Blocked>),
+    Cdcl(Box<cdcl::CdclPlan>),
+    TotalCircuit(Box<complement::TotalCircuit>),
     Models(Vec<Box<[u64]>>),
     Local(Box<local::Tree>),
     Separate(Box<separate::Tables>),
@@ -394,6 +407,106 @@ fn split<const N: usize>(
 }
 
 impl Dpll {
+    pub(super) fn try_enumerate(
+        formula: &Term,
+        variables: &HashMap<String, Sort>,
+        selected: &HashSet<&str>,
+        b: &mut Budget,
+    ) -> Res<Option<Self>> {
+        if !matches!(formula.0.op.as_str(), "and" | "or")
+            || variables.is_empty()
+            || variables.len() > (Lit::MAX - 1) as usize
+            || variables.values().any(|s| *s != Sort::Bool)
+            || !enumerate::can_enumerate(variables.len(), selected.len())
+        {
+            return Ok(None);
+        }
+        let remaining = b.limits.max_work - b.work;
+        let mut trial = Budget {
+            limits: Limits {
+                max_work: remaining / 4,
+                ..b.limits.clone()
+            },
+            start: b.start,
+            work: 0,
+            time_check_in: 0,
+        };
+        let mut inputs = variables.keys().map(String::as_str).collect::<Vec<_>>();
+        inputs.sort_unstable();
+        let result = Self::sparse(formula, &inputs, selected, &mut trial);
+        b.tick(trial.work)?;
+        b.check_time()?;
+        Ok(result.unwrap_or(None))
+    }
+
+    /// Fast pre-probe total-circuit / Skolem-witness / bridge-split check for large
+    /// projected Boolean CNFs (`n >= 128`). Runs before `probe::reduce` so variable
+    /// aliasing cannot obscure circuit gate structure or unit assertions.
+    pub(super) fn try_total_circuit(
+        formula: &Term,
+        variables: &HashMap<String, Sort>,
+        projection: &Env,
+        b: &mut Budget,
+    ) -> Res<Option<Self>> {
+        let n = variables.len();
+        if formula.0.op != "and"
+            || n < 128
+            || n > (Lit::MAX - 1) as usize
+            || variables.values().any(|s| *s != Sort::Bool)
+        {
+            return Ok(None);
+        }
+        let selected = projection_names(projection, b)?;
+        if selected.is_empty() || selected.len() >= n {
+            return Ok(None);
+        }
+        let mut inputs = variables.keys().map(String::as_str).collect::<Vec<_>>();
+        inputs.sort_unstable();
+        let Some(raw_factors) = factors(formula, &inputs, b)? else {
+            return Ok(None);
+        };
+        let projected: Vec<bool> = inputs.iter().map(|name| selected.contains(*name)).collect();
+        let clits: Vec<Vec<preprocess::CLit>> = raw_factors
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|&(v, pos)| preprocess::mk_lit(v, pos))
+                    .collect()
+            })
+            .collect();
+        // Bound the speculative pre-pass so a miss still leaves ample work
+        // for `probe::reduce`, `Buckets::propagate`, and `Dpll::new`.
+        let remaining = b.limits.max_work - b.work;
+        let mut trial = Budget {
+            limits: Limits {
+                max_work: (remaining / 8).saturating_mul(3),
+                ..b.limits.clone()
+            },
+            start: b.start,
+            work: 0,
+            time_check_in: 0,
+        };
+        let res = complement::try_total_circuit(n, &clits, &projected, &mut trial);
+        b.tick(trial.work)?;
+        b.check_time()?;
+        let Some(plan) = res.ok().flatten() else {
+            return Ok(None);
+        };
+        let count = plan.total.clone();
+        let words = plan.words;
+        Ok(Some(Self {
+            replay: replay::Replay::new(formula, b)?,
+            names: inputs.iter().map(|x| x.to_string()).collect(),
+            definitions: Vec::new(),
+            nodes: vec![Node {
+                count,
+                kind: Kind::TotalCircuit(Box::new(plan)),
+            }],
+            root: 0,
+            words,
+        }))
+    }
+
     pub(super) fn new(
         formula: &Term,
         variables: &HashMap<String, Sort>,
@@ -407,15 +520,13 @@ impl Dpll {
         {
             return Ok(None);
         }
-        // Some small diagrams require exponential branching. Reserve work
-        // for the diagram path, charging this attempt even on a miss.
-        // Beyond the dense masks only enumeration is available here.
-        // Reserve an eighth for the general diagram in that case.
+        // Reserve work for the diagram fallback on small formulas; on large pure-Boolean
+        // CNFs the CDCL Decision-DNNF compiler is the primary engine.
         let remaining = b.limits.max_work - b.work;
         let mut trial = Budget {
             limits: Limits {
-                max_work: if variables.len() > 2048 {
-                    remaining - remaining / 8
+                max_work: if variables.len() > 32 {
+                    remaining - remaining / 32
                 } else {
                     remaining / 4
                 },
@@ -427,26 +538,110 @@ impl Dpll {
         };
         let mut inputs = variables.keys().map(String::as_str).collect::<Vec<_>>();
         inputs.sort_unstable();
-        let compile = match inputs.len() {
-            0..=128 => Self::compile::<1>,
-            129..=256 => Self::compile::<2>,
-            257..=1024 => Self::compile::<8>,
-            1025..=2048 => Self::compile::<16>,
-            _ => Self::sparse,
-        };
-        let result = if selected.len() >= 64 && selected.len() < inputs.len() {
-            Self::blocked(formula, &inputs, selected, &mut trial).and_then(|tree| match tree {
-                Some(_) => Ok(tree),
-                None => compile(formula, &inputs, selected, &mut trial),
-            })
-        } else {
-            compile(formula, &inputs, selected, &mut trial)
-        };
+        let result = Self::compile_smart(formula, &inputs, selected, &mut trial);
         b.tick(trial.work)?;
         b.check_time()?;
         // All failures here are local resource limits. A partial DAG never
         // supplies a count or a sample.
         Ok(result.unwrap_or(None))
+    }
+
+    fn compile_smart(
+        formula: &Term,
+        inputs: &[&str],
+        selected: &HashSet<&str>,
+        b: &mut Budget,
+    ) -> Res<Option<Self>> {
+        if selected.len() >= 64
+            && selected.len() < inputs.len()
+            && let Some(tree) = Self::blocked(formula, inputs, selected, b)?
+        {
+            return Ok(Some(tree));
+        }
+        let Some(raw_factors) = factors(formula, inputs, b)? else {
+            return Ok(None);
+        };
+        let n = inputs.len();
+        let projected: Vec<bool> = inputs.iter().map(|name| selected.contains(*name)).collect();
+        let clits: Vec<Vec<preprocess::CLit>> = raw_factors
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|&(v, pos)| preprocess::mk_lit(v, pos))
+                    .collect()
+            })
+            .collect();
+
+        // Fast total-circuit tautology / complement check for small projected circuits
+        // (`n >= 128` already ran before `probe::reduce` in `UniformSampler::new`).
+        if selected.len() < n
+            && n < 128
+            && let Some(plan) = complement::try_total_circuit(n, &clits, &projected, b)?
+        {
+            let count = plan.total.clone();
+            let words = plan.words;
+            return Ok(Some(Self {
+                replay: replay::Replay::new(formula, b)?,
+                names: inputs.iter().map(|x| x.to_string()).collect(),
+                definitions: Vec::new(),
+                nodes: vec![Node {
+                    count,
+                    kind: Kind::TotalCircuit(Box::new(plan)),
+                }],
+                root: 0,
+                words,
+            }));
+        }
+
+        // Fast bounded SAT enumeration for huge CNFs with tiny projections.
+        if enumerate::can_enumerate(n, selected.len()) {
+            let proj_ids: Vec<usize> = projected
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &p)| p.then_some(i))
+                .collect();
+            let mut enum_trial = Budget {
+                limits: Limits {
+                    max_work: (b.limits.max_work - b.work) / 4,
+                    ..b.limits.clone()
+                },
+                start: b.start,
+                work: 0,
+                time_check_in: 0,
+            };
+            let enum_res = Self::enumerate(formula, inputs, raw_factors, proj_ids, &mut enum_trial);
+            b.tick(enum_trial.work)?;
+            if let Ok(Some(tree)) = enum_res {
+                return Ok(Some(tree));
+            }
+        }
+
+        // Primary engine: Exact Preprocessor + Independent Support + Min-Fill TD +
+        // CDCL Component-Caching Decision-DNNF compiler.
+        if let Ok(plan) = cdcl::CdclPlan::compile(n, clits, &projected, b) {
+            let count = plan.total.clone();
+            let words = plan.word_count;
+            return Ok(Some(Self {
+                replay: replay::Replay::new(formula, b)?,
+                names: inputs.iter().map(|x| x.to_string()).collect(),
+                definitions: Vec::new(),
+                nodes: vec![Node {
+                    count,
+                    kind: Kind::Cdcl(Box::new(plan)),
+                }],
+                root: 0,
+                words,
+            }));
+        }
+
+        // Legacy fallback if any budget remains.
+        match inputs.len() {
+            0..=128 => Self::compile::<1>(formula, inputs, selected, b),
+            129..=256 => Self::compile::<2>(formula, inputs, selected, b),
+            257..=1024 => Self::compile::<8>(formula, inputs, selected, b),
+            1025..=2048 => Self::compile::<16>(formula, inputs, selected, b),
+            _ => Self::sparse(formula, inputs, selected, b),
+        }
     }
 
     fn compile<const N: usize>(
@@ -526,6 +721,13 @@ impl Dpll {
     }
 
     pub(super) fn storage(&self) -> (usize, usize) {
+        if let Some(node) = self.nodes.get(self.root) {
+            match &node.kind {
+                Kind::Cdcl(plan) => return (plan.node_count, plan.word_count),
+                Kind::TotalCircuit(plan) => return (plan.nodes, plan.words),
+                _ => {}
+            }
+        }
         (self.nodes.len(), self.words)
     }
 
@@ -541,6 +743,8 @@ impl Dpll {
                     }
                 }
                 Kind::Blocked(ref plan) => plan.unrank(&r, &mut bits),
+                Kind::Cdcl(ref plan) => plan.unrank(&r, &mut bits),
+                Kind::TotalCircuit(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Local(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Words(ref table) => table.unrank(&r, &mut bits),
                 Kind::Separate(ref plan) => plan.unrank(&r, &mut bits),

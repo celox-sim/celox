@@ -124,9 +124,10 @@ impl NativeSimulationHandle {
         let (_, total_size) = sim.memory_as_ptr();
         let stable_size = sim.stable_region_size();
 
-        let layout_map = build_signal_layout(&signals, opts.four_state);
+        let resolve = |sig| sim.signal_layout(sig);
+        let layout_map = build_signal_layout(&signals, opts.four_state, &resolve);
         let event_map = build_event_map(&events);
-        let hierarchy_node = build_hierarchy_node(&hierarchy, opts.four_state);
+        let hierarchy_node = build_hierarchy_node(&hierarchy, opts.four_state, &resolve);
 
         let layout_json = serde_json::to_string(&layout_map)
             .map_err(|e| Error::from_reason(format!("Failed to serialize layout: {}", e)))?;
@@ -167,9 +168,10 @@ impl NativeSimulationHandle {
         let hierarchy = sim.named_hierarchy();
         let (_, total_size) = sim.memory_as_ptr();
         let stable_size = sim.stable_region_size();
-        let layout_map = build_signal_layout(&signals, opts.four_state);
+        let resolve = |sig| sim.signal_layout(sig);
+        let layout_map = build_signal_layout(&signals, opts.four_state, &resolve);
         let event_map = build_event_map(&events);
-        let hierarchy_node = build_hierarchy_node(&hierarchy, opts.four_state);
+        let hierarchy_node = build_hierarchy_node(&hierarchy, opts.four_state, &resolve);
         let layout_json = serde_json::to_string(&layout_map)
             .map_err(|error| Error::from_reason(format!("Failed to serialize layout: {error}")))?;
         let events_json = serde_json::to_string(&event_map)
@@ -223,9 +225,10 @@ impl NativeSimulationHandle {
         let (_, total_size) = sim.memory_as_ptr();
         let stable_size = sim.stable_region_size();
 
-        let layout_map = build_signal_layout(&signals, opts.four_state);
+        let resolve = |sig| sim.signal_layout(sig);
+        let layout_map = build_signal_layout(&signals, opts.four_state, &resolve);
         let event_map = build_event_map(&events);
-        let hierarchy_node = build_hierarchy_node(&hierarchy, opts.four_state);
+        let hierarchy_node = build_hierarchy_node(&hierarchy, opts.four_state, &resolve);
 
         let layout_json = serde_json::to_string(&layout_map)
             .map_err(|e| Error::from_reason(format!("Failed to serialize layout: {}", e)))?;

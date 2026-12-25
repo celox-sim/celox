@@ -1143,7 +1143,7 @@ pub struct TranLink {
     pub other_bit: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct Port {
     pub(crate) tran_links: Vec<TranLink>,
     name: String,
@@ -1155,9 +1155,25 @@ pub struct Port {
     net_resolution: crate::ast::NetResolution,
     default: Option<ConstExpr>,
     pattern_target: Option<crate::ast::Type>,
+    site: Option<SourceSpan>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl PartialEq for Port {
+    fn eq(&self, other: &Self) -> bool {
+        self.tran_links == other.tran_links
+            && self.name == other.name
+            && self.direction == other.direction
+            && self.r#type == other.r#type
+            && self.is_const == other.is_const
+            && self.is_net == other.is_net
+            && self.unresolved_net == other.unresolved_net
+            && self.net_resolution == other.net_resolution
+            && self.default == other.default
+            && self.pattern_target == other.pattern_target
+    }
+}
+
+#[derive(Debug, Clone, Eq)]
 pub struct Signal {
     name: String,
     r#type: Type,
@@ -1169,6 +1185,22 @@ pub struct Signal {
     hierarchical: Option<String>,
     pub(crate) shared_process_control: bool,
     force_control: Option<ForceControl>,
+    site: Option<SourceSpan>,
+}
+
+impl PartialEq for Signal {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.r#type == other.r#type
+            && self.is_const == other.is_const
+            && self.is_net == other.is_net
+            && self.unresolved_net == other.unresolved_net
+            && self.net_resolution == other.net_resolution
+            && self.package_variable == other.package_variable
+            && self.hierarchical == other.hierarchical
+            && self.shared_process_control == other.shared_process_control
+            && self.force_control == other.force_control
+    }
 }
 
 /// What a hidden variable holds for the procedural force of a variable or
@@ -1225,7 +1257,17 @@ impl Signal {
             hierarchical: None,
             shared_process_control: false,
             force_control: None,
+            site: None,
         }
+    }
+
+    pub(crate) fn with_site(mut self, site: Option<&SourceSpan>) -> Self {
+        self.site = site.cloned();
+        self
+    }
+
+    pub fn site(&self) -> Option<&SourceSpan> {
+        self.site.as_ref()
     }
 
     /// A signal `name` of type `r#type` that denotes the object of another
@@ -1342,7 +1384,17 @@ impl Port {
             net_resolution: crate::ast::NetResolution::Wire,
             default: None,
             pattern_target: None,
+            site: None,
         }
+    }
+
+    pub(crate) fn with_site(mut self, site: Option<&SourceSpan>) -> Self {
+        self.site = site.cloned();
+        self
+    }
+
+    pub fn site(&self) -> Option<&SourceSpan> {
+        self.site.as_ref()
     }
 
     /// Passive switches solved at the connected nets in the caller (28.8).

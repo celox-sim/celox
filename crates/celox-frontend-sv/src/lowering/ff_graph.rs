@@ -168,11 +168,12 @@ impl EdgeSchedule {
         &self,
         module: &mut SimModule,
         wires: &HashSet<SourceVarId>,
+        four_state: bool,
     ) -> Result<(), String> {
         if self.batches.is_empty() {
             return Ok(());
         }
-        let values = super::dataflow::optimize(module, wires)?;
+        let values = super::dataflow::optimize(module, wires, four_state)?;
         for (trigger, batches) in &self.batches {
             let mut plan = Vec::with_capacity(batches.len() + 1);
             for batch in batches {

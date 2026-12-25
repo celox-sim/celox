@@ -7,14 +7,42 @@ impl super::super::super::SimBackend for NativeBackend {
 
     fn finish_background_work(&mut self) {
         self.parallel_dispatch.stop_tier3_worker();
+        self.speculative.finish_run();
         #[cfg(lazy_native_functions)]
         if let Some(functions) = self.compiled.lazy_functions() {
             functions.finish();
         }
     }
 
+    fn layout_epoch(&self) -> u64 {
+        self.speculative.layout_epoch()
+    }
+
+    fn is_speculative_two_state(&self, addr: &AbsoluteAddr) -> bool {
+        self.speculative.is_known_2s(addr)
+    }
+
+    fn deopt_on_external_x(&mut self, addr: &AbsoluteAddr) {
+        if self.speculative.deopt_on_external_x(addr) {
+            self.install_extern_functions();
+        }
+    }
+
+    fn compiled_scheduler_budget(&self) -> u64 {
+        self.speculative.scheduler_budget()
+    }
+
+    fn account_compiled_slots(&mut self, count: u64) {
+        self.speculative_poll_and_adopt(count);
+    }
+
     fn eval_comb(&mut self) -> Result<(), SimulatorErrorCode> {
         self.sync_tier3_memory();
+        self.speculative_poll_and_adopt(1);
+        if let Some(entry) = self.speculative.active_comb() {
+            let tier1 = self.compiled.comb_func;
+            return self.call_speculative_or_tier1(entry, tier1, true);
+        }
         if self.lane_comb_kernel() && !self.compiled.layout.settle_check() {
             let compiled = Arc::clone(&self.compiled);
             let selection = compiled.options.kernel_selection;
@@ -53,7 +81,11 @@ impl super::super::super::SimBackend for NativeBackend {
             );
             return native_status(code).map_err(|error| self.compiled.lazy_error(error));
         }
-        self.call_func_timed(func)
+        let res = self.call_func_timed(func);
+        if self.speculative.take_deopt_pending() {
+            self.finalize_speculative_deopt();
+        }
+        res
     }
 
     fn eval_clock_aliases(&mut self, event: NativeEventRef) -> Result<bool, SimulatorErrorCode> {
@@ -66,6 +98,10 @@ impl super::super::super::SimBackend for NativeBackend {
 
     fn eval_apply_ff_at(&mut self, event: NativeEventRef) -> Result<(), SimulatorErrorCode> {
         self.sync_tier3_memory();
+        self.speculative_poll_and_adopt(1);
+        if let Some(entry) = self.speculative.active_event(event.id) {
+            return self.call_speculative_or_tier1(entry, event.func, false);
+        }
         if self.lane_event_kernel(event) {
             let compiled = Arc::clone(&self.compiled);
             let selection = compiled.options.kernel_selection;
@@ -116,6 +152,15 @@ impl super::super::super::SimBackend for NativeBackend {
 
     fn eval_comb_apply_ff_at(&mut self, event: NativeEventRef) -> Result<(), SimulatorErrorCode> {
         self.sync_tier3_memory();
+        self.speculative_poll_and_adopt(1);
+        if self.speculative.is_active() {
+            if let Some(entry) = self.speculative.active_comb_apply(event.id) {
+                let tier1 = event.comb_apply_func.unwrap_or(event.func);
+                return self.call_speculative_or_tier1(entry, tier1, false);
+            }
+            self.eval_comb()?;
+            return self.eval_apply_ff_at(event);
+        }
         // Partitioned fused comb+FF runs as a single cross-phase kernel,
         // competing with the sequential fused (or sequential comb+FF) path.
         if self.lane_fused_kernel(event) && !self.compiled.layout.settle_check() {
@@ -216,6 +261,31 @@ impl super::super::super::SimBackend for NativeBackend {
             return (0, Ok(()));
         }
         self.sync_tier3_memory();
+        self.speculative_poll_and_adopt(0);
+        if self.speculative.is_active() {
+            if let Some(entry) = self.speculative.active_comb_apply(event.id) {
+                if self.compiled.options.native_tick_loop && !entry.has_guards {
+                    return self.call_func_many_timed(entry.func, count);
+                }
+                return (1, self.eval_comb_apply_ff_at(event));
+            }
+            return (1, self.eval_comb_apply_ff_at(event));
+        }
+        let spec_budget = self.speculative.scheduler_budget();
+        if spec_budget < u64::MAX {
+            let batch = count.min(spec_budget);
+            let (completed, result) = if let Some(comb_apply_func) = event.comb_apply_func {
+                if self.compiled.options.native_tick_loop {
+                    self.call_func_many_timed(comb_apply_func, batch)
+                } else {
+                    (1, self.call_func_timed(comb_apply_func))
+                }
+            } else {
+                (1, self.eval_comb_apply_ff_at(event))
+            };
+            self.speculative_poll_and_adopt(completed);
+            return (completed, result);
+        }
         let has_parallel = self.lane_fused_kernel(event)
             || self.lane_comb_kernel()
             || self.lane_event_kernel(event);
@@ -306,11 +376,22 @@ impl super::super::super::SimBackend for NativeBackend {
     }
 
     fn eval_only_ff_at(&mut self, event: NativeEventRef) -> Result<(), SimulatorErrorCode> {
+        self.speculative_poll_and_adopt(1);
+        self.pending_split_applies = self.pending_split_applies.saturating_add(1);
+        if let Some(entry) = self.speculative.active_eval_only(&event.addr) {
+            return self.call_speculative_or_tier1(entry, event.func, false);
+        }
         self.call_func_timed(event.func)
     }
 
     fn apply_ff_at(&mut self, event: NativeEventRef) -> Result<(), SimulatorErrorCode> {
-        self.call_func_timed(event.func)
+        let res = if let Some(entry) = self.speculative.active_apply(&event.addr) {
+            self.call_speculative_or_tier1(entry, event.func, false)
+        } else {
+            self.call_func_timed(event.func)
+        };
+        self.pending_split_applies = self.pending_split_applies.saturating_sub(1);
+        res
     }
 
     fn retains_call_stack(&self) -> bool {
@@ -319,16 +400,22 @@ impl super::super::super::SimBackend for NativeBackend {
 
     fn run_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
         self.sync_tier3_memory();
+        self.speculative_poll_and_adopt(0);
         let func = *self
             .compiled
             .process_funcs
             .get(index)
             .ok_or(SimulatorErrorCode::InternalError)?;
-        self.call_func_timed(func)
+        let res = self.call_func_timed(func);
+        if self.speculative.take_deopt_pending() {
+            self.finalize_speculative_deopt();
+        }
+        res
     }
 
     fn prepare_process(&mut self, index: usize) -> Option<celox_runtime::backend::PreparedProcess> {
         self.sync_tier3_memory();
+        self.speculative_poll_and_adopt(0);
         self.compiled.process_funcs.get(index)?;
         Some(celox_runtime::backend::PreparedProcess::new(
             self.compiled.clone(),
@@ -341,13 +428,16 @@ impl super::super::super::SimBackend for NativeBackend {
     }
 
     fn complete_process(&mut self, elapsed: Option<std::time::Duration>) {
+        if self.speculative.take_deopt_pending() {
+            self.finalize_speculative_deopt();
+        }
         if let (Some(elapsed), Some(timing)) = (elapsed, &mut self.execution_timing) {
             timing.elapsed = timing.elapsed.saturating_add(elapsed);
             timing.calls = timing.calls.saturating_add(1);
         }
     }
 
-    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalRef {
+    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalSlot {
         let layout = &self.compiled.layout;
         let offset = layout.offsets.get(addr).copied().unwrap_or(0);
         let width = layout.widths.get(addr).copied().unwrap_or(0);
@@ -361,7 +451,7 @@ impl super::super::super::SimBackend for NativeBackend {
                 element_stride: array.element_stride,
                 plane_size: array.plane_size,
             });
-        SignalRef {
+        SignalSlot {
             offset,
             width,
             is_4state,
@@ -389,13 +479,13 @@ impl super::super::super::SimBackend for NativeBackend {
         self.compiled.apply_event_map.get(addr).copied()
     }
 
-    fn set<T: Copy>(&mut self, signal: SignalRef, val: T) {
+    fn set<T: Copy>(&mut self, signal: SignalSlot, val: T) {
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         self.store_scalar(signal, val);
     }
 
     #[inline]
-    fn set_scheduler_slot<T: Copy>(&mut self, signal: SignalRef, val: T) {
+    fn set_scheduler_slot<T: Copy>(&mut self, signal: SignalSlot, val: T) {
         if Self::exact_scalar::<T>(signal)
             && !(self.compiled.options.four_state && signal.is_4state)
         {
@@ -412,7 +502,7 @@ impl super::super::super::SimBackend for NativeBackend {
         }
     }
 
-    fn set_wide(&mut self, signal: SignalRef, val: BigUint) {
+    fn set_wide(&mut self, signal: SignalSlot, val: BigUint) {
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         let clear_mask = self.compiled.options.four_state && signal.is_4state;
         self.write_signal_plane(signal, false, &val);
@@ -421,7 +511,12 @@ impl super::super::super::SimBackend for NativeBackend {
         }
     }
 
-    fn set_four_state(&mut self, signal: SignalRef, val: BigUint, mask: BigUint) {
+    fn set_four_state(&mut self, signal: SignalSlot, val: BigUint, mask: BigUint) {
+        if mask.bits() != 0
+            && let Some(addr) = self.speculative.known_2s_at_offset(signal.offset)
+        {
+            self.deopt_on_external_x(&addr);
+        }
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         let write_mask = self.compiled.options.four_state && signal.is_4state;
         self.write_signal_plane(signal, false, &val);
@@ -430,12 +525,12 @@ impl super::super::super::SimBackend for NativeBackend {
         }
     }
 
-    fn get(&self, signal: SignalRef) -> BigUint {
+    fn get(&self, signal: SignalSlot) -> BigUint {
         self.read_signal_plane(signal, false)
     }
 
     #[inline]
-    fn get_scheduler_slot<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_scheduler_slot<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         if Self::exact_scalar::<T>(signal) {
             // SAFETY: the slot is a scalar of exactly `T`'s bytes inside the
             // state image.
@@ -450,7 +545,7 @@ impl super::super::super::SimBackend for NativeBackend {
         }
     }
 
-    fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_as<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         let bs = get_byte_size(signal.width);
         let provided_size = std::mem::size_of::<T>();
         if signal.array_layout.is_some() {
@@ -477,7 +572,7 @@ impl super::super::super::SimBackend for NativeBackend {
         val
     }
 
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         let val = self.read_signal_plane(signal, false);
         let mask = if self.compiled.options.four_state && signal.is_4state {
             self.read_signal_plane(signal, true)
@@ -492,6 +587,9 @@ impl super::super::super::SimBackend for NativeBackend {
     }
 
     fn memory_as_mut_ptr(&mut self) -> (*mut u8, usize) {
+        if self.speculative.deopt_on_raw_memory_write() {
+            self.install_extern_functions();
+        }
         let view = (
             self.memory.expose_mut_ptr().cast(),
             self.memory.len_words() * 8,
@@ -505,7 +603,18 @@ impl super::super::super::SimBackend for NativeBackend {
     }
 
     fn write_memory(&mut self, offset: usize, bytes: &[u8]) {
+        if self.speculative.deopt_on_raw_memory_write() {
+            self.install_extern_functions();
+        }
         self.memory.write_bytes(offset, bytes);
+        let stable = self.compiled.layout.stable_data_range();
+        if self.compiled.layout.four_state && offset == stable.start && bytes.len() == stable.len()
+        {
+            crate::backend::canonicalize_four_state_padding(
+                self.memory.as_mut_bytes(),
+                &self.compiled.layout,
+            );
+        }
         self.mark_settle_range(offset, bytes.len());
         if !self.memory.vcd_tracking_enabled() {
             self.mark_settle_untracked();

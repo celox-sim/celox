@@ -123,8 +123,8 @@ struct Found<'units> {
     eager_candidate_instructions: Option<usize>,
     /// See [`Plan::lazy`].
     lazy: Option<Lazy>,
-    /// See [`Plan::incremental`].
-    incremental: Option<Incremental>,
+    /// Why deferred settles (`lazy`) were not enabled, if inactive.
+    lazy_disabled_reason: Option<&'static str>,
     /// See [`Plan::edged`].
     edged: Vec<usize>,
     /// The event of each event signal.
@@ -133,10 +133,14 @@ struct Found<'units> {
     derived: BTreeSet<usize>,
     /// Whether the slots need ordered waves (see [`Plan::ordered`]).
     needs_ordered: bool,
+    /// Structured reasons why ordered waves were selected, if any.
+    ordered_reasons: Vec<String>,
     /// The storage the domains, the kernels and nonblocking sites write.
     scheduled_stores: HashSet<AbsoluteAddr>,
     /// The events RTL logic drives that cannot change in a compiled run.
     stable_host_events: BTreeSet<usize>,
+    /// The events RTL logic drives from constants alone (zero external inputs).
+    constant_events: BTreeSet<usize>,
     /// The events RTL logic drives that no clock derivation covers.
     unhandled_rtl_events: Vec<usize>,
 }
@@ -243,17 +247,17 @@ fn derived_events<'a>(
     index_of: &'a HashMap<AbsoluteAddr, usize>,
 ) -> impl Fn(usize) -> Vec<usize> + 'a {
     move |event: usize| -> Vec<usize> {
-        let signal = plan.events[event].signal;
+        let canonical = plan.events[event].canonical;
         topology
             .derived_events
-            .get(&signal)
+            .get(&canonical)
             .into_iter()
             .flatten()
             .copied()
             .chain(
                 topology
                     .combinational_derived
-                    .get(&signal)
+                    .get(&canonical)
                     .into_iter()
                     .flatten()
                     .map(|clock| clock.clock),
@@ -379,15 +383,24 @@ impl<'units> Plan<'units> {
         builder.wait_feedback(wait_slicer)?;
         builder.settle_inputs();
         builder.deferred_settles(&mut comb_slicer);
-        builder.incremental_settle(&mut comb_slicer);
         let mut plan = builder.plan()?;
         builder.derived_clocks(&plan);
         builder.active_ordering(&plan)?;
         builder.stable_events(&plan, &mut comb_slicer);
-        builder.orphan_clocks(&plan, &mut comb_slicer);
+        builder.orphan_clocks(&mut plan, &mut comb_slicer);
         builder.ordered_waves(&mut plan);
-        builder.finish(&mut plan)?;
+        builder.finish(&mut plan, &mut comb_slicer)?;
         Ok(plan)
+    }
+
+    /// Whether the slot loop uses domain waves (`batch`, `batch_active`, or
+    /// `batch_ordered`) instead of `simple_domains`.
+    pub(super) fn uses_waves(&self) -> bool {
+        !self.active.is_empty()
+            || self.ordered.is_some()
+            || !self.derived.is_empty()
+            || !self.counted.is_empty()
+            || self.events.iter().any(|event| event.any_settled)
     }
 
     /// The events whose levels the slots record and compare: those that

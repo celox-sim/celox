@@ -4,7 +4,7 @@ use celox_design::{DomainKind, HostRequestKind, InstanceId, ProcessOp, schedule:
 use fxhash::{FxHashMap, FxHashSet};
 
 use crate::{
-    AbsoluteAddr, EventDomain, EventInfo, HostWatch, SignalRef,
+    AbsoluteAddr, EventDomain, EventInfo, HostWatch, SignalSlot,
     backend::{EventHandle, SimBackend},
     timing::{
         CountedDomainRefs, CountedRefs, GateCounterRefs, GateRefs, GatedWriteRefs, NbaSiteRefs,
@@ -26,7 +26,7 @@ pub(crate) struct EventSources(Vec<(usize, usize)>);
 impl EventSources {
     pub(crate) fn overlapping(
         &self,
-        signal: SignalRef,
+        signal: SignalSlot,
         four_state: bool,
     ) -> impl Iterator<Item = usize> + '_ {
         let plane = signal
@@ -61,7 +61,7 @@ pub(crate) struct WaitListener {
 pub struct ResolvedSchedule<B: SimBackend> {
     /// Event signals in evaluation order and their event IDs, `usize::MAX`
     /// for a signal without one.
-    pub(crate) topo_signals: Vec<(SignalRef, usize)>,
+    pub(crate) topo_signals: Vec<(SignalSlot, usize)>,
     /// Byte offsets, unknown-bit selectors and event IDs in the same order, for
     /// schedules whose edge sources are all scalar and contiguous.
     pub(crate) scalar_events: Option<Vec<(usize, u8, usize)>>,
@@ -70,7 +70,7 @@ pub struct ResolvedSchedule<B: SimBackend> {
     pub(crate) event_bytes: Option<std::ops::Range<usize>>,
     pub(crate) domain_kinds: Vec<Option<DomainKind>>,
     pub(crate) event_info: Vec<EventInfo<B>>,
-    pub(crate) signal_to_id: FxHashMap<SignalRef, usize>,
+    pub(crate) signal_to_ids: FxHashMap<SignalSlot, Vec<usize>>,
     pub(crate) signal_index_by_id: Vec<usize>,
     /// The description of each process by activation: a kernel's, which
     /// the activations it spawns share.
@@ -123,9 +123,9 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// Canonical event IDs whose evaluation commits their blocking results.
     pub(crate) active_commits: bit_set::BitSet,
     /// Signals the current time is stored into before each round.
-    pub(crate) time_slots: Vec<SignalRef>,
+    pub(crate) time_slots: Vec<SignalSlot>,
     /// Sampled variables and their copies, captured before entering a later timestamp.
-    pub(crate) sample_shadows: Vec<(SignalRef, SignalRef)>,
+    pub(crate) sample_shadows: Vec<(SignalSlot, SignalSlot)>,
     /// The compiled scheduler refreshes the sampled copies at every slot
     /// it starts, so compiled runs need not stop at each timestamp for
     /// the runtime to refresh them.
@@ -187,28 +187,28 @@ impl EventMask {
 
 pub(crate) struct SchedulerRefs {
     pub(crate) unit: usize,
-    pub(crate) limit: SignalRef,
-    pub(crate) now: SignalRef,
-    pub(crate) next: SignalRef,
-    pub(crate) exit: SignalRef,
-    pub(crate) exit_arg: SignalRef,
-    pub(crate) finish: SignalRef,
-    pub(crate) dirty: SignalRef,
-    pub(crate) count: SignalRef,
-    pub(crate) budget: SignalRef,
-    pub(crate) runtime_events: SignalRef,
-    pub(crate) current: SignalRef,
-    pub(crate) levels: SignalRef,
-    pub(crate) unknown_levels: SignalRef,
-    pub(crate) ready: SignalRef,
+    pub(crate) limit: SignalSlot,
+    pub(crate) now: SignalSlot,
+    pub(crate) next: SignalSlot,
+    pub(crate) exit: SignalSlot,
+    pub(crate) exit_arg: SignalSlot,
+    pub(crate) finish: SignalSlot,
+    pub(crate) dirty: SignalSlot,
+    pub(crate) count: SignalSlot,
+    pub(crate) budget: SignalSlot,
+    pub(crate) runtime_events: SignalSlot,
+    pub(crate) current: SignalSlot,
+    pub(crate) levels: SignalSlot,
+    pub(crate) unknown_levels: SignalSlot,
+    pub(crate) ready: SignalSlot,
     /// The wake and waiting slots of each kernel the scheduler runs, by
     /// process index. A kernel waits for its wake time when its status is
     /// a delay.
-    pub(crate) wake: Vec<Option<(SignalRef, SignalRef)>>,
+    pub(crate) wake: Vec<Option<(SignalSlot, SignalSlot)>>,
     /// The waiting and baseline slots of each kernel the scheduler runs that
     /// waits for edges, by process index, with the index of the edge of
     /// each of its wait sites (`ProcessModel::wait_terms`).
-    pub(crate) waits: Vec<Option<(SignalRef, SignalRef, Vec<usize>)>>,
+    pub(crate) waits: Vec<Option<(SignalSlot, SignalSlot, Vec<usize>)>>,
     /// Raw-plane snapshots by process and wait site. The active site's full
     /// index selects the encoding, independently of the compact fast path.
     pub(crate) raw_waits: Vec<Option<Vec<celox_design::schedule::CompiledWaitLayout>>>,
@@ -221,7 +221,7 @@ pub(crate) struct SchedulerRefs {
     pub(crate) events: Vec<usize>,
     /// The event id and signal of each host clock the scheduler may run,
     /// in the order of its clock slots.
-    pub(crate) clocks: Vec<(usize, SignalRef)>,
+    pub(crate) clocks: Vec<(usize, SignalSlot)>,
     /// Per process kernel, the bits of `levels` of the events it writes.
     pub(crate) kernel_events: Vec<EventMask>,
     /// Per process kernel, whether a domain may wake one of its waits
@@ -232,18 +232,18 @@ pub(crate) struct SchedulerRefs {
     /// The bits of `levels` of clocks derived from the others, which any
     /// slot may change.
     pub(crate) derived_events: EventMask,
-    pub(crate) clock_next: SignalRef,
-    pub(crate) clock_period: SignalRef,
-    pub(crate) clock_value: SignalRef,
-    pub(crate) clock_armed: SignalRef,
+    pub(crate) clock_next: SignalSlot,
+    pub(crate) clock_period: SignalSlot,
+    pub(crate) clock_value: SignalSlot,
+    pub(crate) clock_armed: SignalSlot,
 }
 
 impl SchedulerRefs {
     /// The low word of `exit_arg`, where an exit that names a clock stores
     /// its index. The slot is wider when it holds the edges of more than 64
     /// events.
-    pub(crate) fn exit_index(&self) -> SignalRef {
-        SignalRef {
+    pub(crate) fn exit_index(&self) -> SignalSlot {
+        SignalSlot {
             width: self.exit_arg.width.min(celox_design::SCHEDULER_TIME_WIDTH),
             ..self.exit_arg
         }
@@ -253,8 +253,8 @@ impl SchedulerRefs {
         &self,
         signal: usize,
         kind: celox_design::CounterKind,
-    ) -> SignalRef {
-        SignalRef {
+    ) -> SignalSlot {
+        SignalSlot {
             offset: self.levels.offset
                 + self.unknown_levels.width / 8
                 + (signal * 3 + crate::timing::kind_index(kind)) * 4,
@@ -265,9 +265,9 @@ impl SchedulerRefs {
     }
 
     /// Element `bit` of the per-clock slot `slots`.
-    pub(crate) fn clock_element(slots: SignalRef, bit: usize) -> SignalRef {
+    pub(crate) fn clock_element(slots: SignalSlot, bit: usize) -> SignalSlot {
         let width = celox_design::SCHEDULER_TIME_WIDTH;
-        SignalRef {
+        SignalSlot {
             offset: slots.offset + bit * width / 8,
             width,
             is_4state: false,
@@ -276,7 +276,7 @@ impl SchedulerRefs {
     }
 
     /// The clock slot that runs a scheduled `event` of `signal`, if any.
-    pub(crate) fn clock_of(&self, event: usize, signal: SignalRef) -> Option<usize> {
+    pub(crate) fn clock_of(&self, event: usize, signal: SignalSlot) -> Option<usize> {
         self.clocks
             .iter()
             .position(|&(id, clock)| id == event && clock == signal)
@@ -310,7 +310,7 @@ fn counter_bytes(triggers: &[CountedTrigger]) -> Option<std::ops::Range<usize>> 
 struct WaitCounters<'a> {
     counted: &'a [CountedDomainRefs],
     by_offset: FxHashMap<usize, usize>,
-    shadowed: FxHashMap<SignalRef, usize>,
+    shadowed: FxHashMap<SignalSlot, usize>,
 }
 
 impl<'a> WaitCounters<'a> {
@@ -331,7 +331,7 @@ impl<'a> WaitCounters<'a> {
             shadowed,
         }
     }
-    fn get(&self, signal: SignalRef) -> Option<&'a CountedRefs> {
+    fn get(&self, signal: SignalSlot) -> Option<&'a CountedRefs> {
         let &index = self
             .shadowed
             .get(&signal)
@@ -345,7 +345,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
     pub fn resolve(backend: &B, model: &ScheduleModel<AbsoluteAddr>) -> Self {
         let num_events = backend.num_events();
         let events = &model.events;
-        let topo_signals: Vec<(SignalRef, usize)> = events
+        let topo_signals: Vec<(SignalSlot, usize)> = events
             .ordered_events
             .iter()
             .map(|addr| {
@@ -370,6 +370,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             EventInfo {
                 canonical_id: usize::MAX,
                 is_cascaded: false,
+                may_halt: false,
                 eval_ff_event: None,
                 eval_only_event: None,
                 apply_event: None,
@@ -380,11 +381,13 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             let addr = backend.id_to_addr_slice()[id];
             let canonical = events.canonical(addr);
             let is_cascaded = events.cascaded_events.contains(&canonical);
+            let may_halt = model.halt_domains.contains(&canonical);
 
             if let Some(domain) = EventDomain::resolve(backend, &canonical) {
                 *info = EventInfo {
                     canonical_id: domain.eval_apply.id(),
                     is_cascaded,
+                    may_halt,
                     eval_ff_event: Some(domain.eval_apply),
                     eval_only_event: domain.eval_only,
                     apply_event: domain.apply,
@@ -392,13 +395,13 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             }
         }
 
-        let mut signal_to_id = FxHashMap::default();
+        let mut signal_to_ids: FxHashMap<SignalSlot, Vec<usize>> = FxHashMap::default();
         let mut signal_index_by_id = vec![usize::MAX; num_events];
         for (index, (signal, id)) in topo_signals.iter().copied().enumerate() {
             if id == usize::MAX {
                 continue;
             }
-            signal_to_id.insert(signal, id);
+            signal_to_ids.entry(signal).or_default().push(id);
             signal_index_by_id[id] = index;
         }
 
@@ -747,7 +750,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             topo_signals,
             domain_kinds,
             event_info,
-            signal_to_id,
+            signal_to_ids,
             signal_index_by_id,
             flagged_processes: if model.has_pending_nba_sites {
                 flagged_processes(processes.iter().map(|p| p.nba_sites.as_slice()))
@@ -1041,7 +1044,7 @@ mod tests {
 
     #[test]
     fn pending_nbas_keep_fused_writers_and_skip_queue_only_processes() {
-        let slot = SignalRef {
+        let slot = SignalSlot {
             offset: 0,
             width: 1,
             is_4state: false,
@@ -1085,14 +1088,14 @@ mod tests {
 
     #[test]
     fn wait_counter_index_keeps_the_first_exact_signal_and_last_offset() {
-        let bit = |offset| SignalRef {
+        let bit = |offset| SignalSlot {
             offset,
             width: 1,
             is_4state: false,
             array_layout: None,
         };
-        let packed = SignalRef { width: 4, ..bit(0) };
-        let logic = SignalRef {
+        let packed = SignalSlot { width: 4, ..bit(0) };
+        let logic = SignalSlot {
             is_4state: true,
             ..bit(0)
         };
@@ -1115,8 +1118,8 @@ mod tests {
             assert_eq!(index.shadowed.is_empty(), n < 3);
             for signal in signals.into_iter().chain([
                 bit(77),
-                SignalRef { width: 7, ..bit(0) },
-                SignalRef {
+                SignalSlot { width: 7, ..bit(0) },
+                SignalSlot {
                     is_4state: true,
                     ..bit(8)
                 },
@@ -1170,7 +1173,7 @@ mod tests {
     #[test]
     fn event_source_ranges_include_aliases_and_both_array_planes() {
         let sources = EventSources(vec![(3, 0), (10, 1), (10, 2), (19, 3), (20, 4)]);
-        let target = SignalRef {
+        let target = SignalSlot {
             offset: 4,
             width: 12,
             is_4state: true,
@@ -1183,7 +1186,7 @@ mod tests {
         };
         assert!(sources.overlapping(target, false).eq([1, 2]));
         assert!(sources.overlapping(target, true).eq([1, 2, 3]));
-        let packed = SignalRef {
+        let packed = SignalSlot {
             array_layout: None,
             ..target
         };

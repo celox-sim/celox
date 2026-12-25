@@ -14,13 +14,14 @@
 
 use super::pass_manager::ExecutionUnitPass;
 use super::shared::{collect_all_used_registers, def_reg};
+use super::sir_analysis::known_two_state_registers;
 use crate::PassOptions;
 use crate::ir::cfg::SirCfg;
 use crate::ir::*;
 use crate::{HashMap, HashSet};
 use num_bigint::BigUint;
-use num_traits::{One, Zero};
-use std::cmp::Reverse;
+use num_traits::{One, ToPrimitive, Zero};
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -113,7 +114,7 @@ impl ExecutionUnitPass for ControlFlowSimplifyPass {
             // of independently lowered equality branches: once one equality
             // is true, later comparisons against different exact constants
             // cannot be true and their pure decision blocks can be bypassed.
-            let correlated_thread_changed = !options.four_state && thread_correlated_case_edges(eu);
+            let correlated_thread_changed = thread_correlated_case_edges(eu, options.four_state);
             if !sccp_changed && !dominated_mux_changed && !correlated_thread_changed {
                 break;
             }
@@ -154,7 +155,7 @@ impl ExecutionUnitPass for PostGvnCfgCleanupPass {
         let mut changed = false;
         loop {
             let dominated_mux_changed = simplify_dominated_muxes(eu, options.four_state);
-            let correlated_thread_changed = !options.four_state && thread_correlated_case_edges(eu);
+            let correlated_thread_changed = thread_correlated_case_edges(eu, options.four_state);
             if !dominated_mux_changed && !correlated_thread_changed {
                 break;
             }
@@ -225,6 +226,11 @@ fn apply_sccp_rewrites(
     analysis: &Analysis,
     four_state: bool,
 ) -> bool {
+    let known_two_state = if four_state {
+        Some(known_two_state_registers(eu))
+    } else {
+        None
+    };
     let mut changed = false;
     let mut executable = analysis.executable.iter().copied().collect::<Vec<_>>();
     executable.sort_unstable_by_key(|id| id.0);
@@ -247,7 +253,13 @@ fn apply_sccp_rewrites(
                     _ => None,
                 })
                 .or_else(|| {
-                    algebraic_replacement(instruction, analysis, &eu.register_map, four_state)
+                    algebraic_replacement(
+                        instruction,
+                        analysis,
+                        &eu.register_map,
+                        four_state,
+                        known_two_state.as_ref(),
+                    )
                 })
                 .or_else(|| match instruction {
                     SIRInstruction::Mux(dst, condition, then_value, else_value) => {
@@ -315,6 +327,7 @@ fn algebraic_replacement(
     analysis: &Analysis,
     types: &HashMap<RegisterId, RegisterType>,
     four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<SIRInstruction<RegionedAbsoluteAddr>> {
     let SIRInstruction::Binary(dst, lhs, op, rhs) = instruction else {
         return None;
@@ -334,8 +347,11 @@ fn algebraic_replacement(
     let identity = |source| {
         same_type(*dst, source).then_some(SIRInstruction::Unary(*dst, UnaryOp::Ident, source))
     };
-    let two_state =
-        |source| !four_state || matches!(types.get(&source), Some(RegisterType::Bit { .. }));
+    let two_state = |source| {
+        !four_state
+            || matches!(types.get(&source), Some(RegisterType::Bit { .. }))
+            || known_two_state.is_some_and(|known| known.contains(&source))
+    };
 
     if lhs == rhs {
         match op {
@@ -729,14 +745,24 @@ struct CaseThreadPlan {
 /// entire equality spine before rewriting any edge.  Walking the suffix once
 /// per taken arm is quadratic for large generated cases; the indexed form is
 /// linear in CFG size plus one constant lookup per candidate edge.
-fn thread_correlated_case_edges(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) -> bool {
+fn thread_correlated_case_edges(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    four_state: bool,
+) -> bool {
     let Ok(cfg) = SirCfg::analyze_forward_structure(eu) else {
         return false;
     };
     let definitions = instruction_definition_locations(eu);
-    let repeated_booleans = repeated_branch_predicates(eu, &definitions);
+    let repeated_booleans = repeated_branch_predicates(eu, &definitions, four_state);
     let edges = correlated_edges(eu, &cfg);
-    let edge_facts = analyze_correlated_facts(eu, &cfg, &definitions, &repeated_booleans, &edges);
+    let edge_facts = analyze_correlated_facts(
+        eu,
+        &cfg,
+        &definitions,
+        &repeated_booleans,
+        &edges,
+        four_state,
+    );
     let transparent_targets = transparent_jump_targets(eu, &cfg);
 
     let mut decisions = Vec::<CaseDecision>::new();
@@ -766,7 +792,7 @@ fn thread_correlated_case_edges(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) ->
             continue;
         }
         let Some((selector, constant, equal_when_true)) =
-            exact_equality_predicate(eu, &definitions, *cond)
+            exact_equality_predicate(eu, &definitions, *cond, four_state)
         else {
             continue;
         };
@@ -1170,6 +1196,7 @@ fn analyze_correlated_facts(
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     repeated_booleans: &HashSet<RegisterId>,
     edges: &[Vec<CorrelatedEdge>],
+    four_state: bool,
 ) -> Vec<Vec<Option<Arc<CorrelatedFacts>>>> {
     let mut incoming = vec![Vec::<(usize, usize)>::new(); cfg.block_ids.len()];
     for (source, outgoing) in edges.iter().enumerate() {
@@ -1225,6 +1252,7 @@ fn analyze_correlated_facts(
                     cfg.block_ids[source],
                     outgoing.truth,
                     facts,
+                    four_state,
                 )
             });
             if edge_facts[source][edge] == contribution {
@@ -1248,6 +1276,7 @@ fn facts_on_correlated_edge(
     source: BlockId,
     truth: Option<bool>,
     facts: &Arc<CorrelatedFacts>,
+    four_state: bool,
 ) -> Option<Arc<CorrelatedFacts>> {
     let Some(truth) = truth else {
         return Some(Arc::clone(facts));
@@ -1255,16 +1284,20 @@ fn facts_on_correlated_edge(
     let SIRTerminator::Branch { cond, .. } = &eu.blocks[&source].terminator else {
         return None;
     };
-    if known_correlated_condition(eu, definitions, facts, *cond).is_some_and(|known| known != truth)
+    if known_correlated_condition(eu, definitions, facts, *cond, four_state)
+        .is_some_and(|known| known != truth)
     {
         return None;
     }
 
     let mut result = None;
     if let Some((selector, constant, equal_when_true)) =
-        exact_equality_predicate(eu, definitions, *cond)
+        exact_equality_predicate(eu, definitions, *cond, four_state)
     {
-        if truth == equal_when_true {
+        // In four-state mode, taking the false edge of `selector != C` can
+        // happen when `selector` has X/Z bits, so only the true edge of a
+        // positive equality proves `selector === C` (zero unknown mask).
+        if truth == equal_when_true && (!four_state || truth) {
             if facts
                 .equalities
                 .get(&selector)
@@ -1277,7 +1310,7 @@ fn facts_on_correlated_edge(
             result = Some(updated);
         }
     } else {
-        let (root, inverted) = resolve_thread_condition(eu, definitions, *cond);
+        let (root, inverted) = resolve_thread_condition(eu, definitions, *cond, four_state);
         if repeated_booleans.contains(&root) {
             let root_truth = truth ^ inverted;
             if facts
@@ -1300,31 +1333,33 @@ fn known_correlated_condition(
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     facts: &CorrelatedFacts,
     condition: RegisterId,
+    four_state: bool,
 ) -> Option<bool> {
     if let Some((selector, constant, equal_when_true)) =
-        exact_equality_predicate(eu, definitions, condition)
+        exact_equality_predicate(eu, definitions, condition, four_state)
         && let Some(known) = facts.equalities.get(&selector)
     {
         let equal = known == &constant;
         return Some(if equal_when_true { equal } else { !equal });
     }
-    let (root, inverted) = resolve_thread_condition(eu, definitions, condition);
+    let (root, inverted) = resolve_thread_condition(eu, definitions, condition, four_state);
     facts.booleans.get(&root).map(|truth| *truth ^ inverted)
 }
 
 fn repeated_branch_predicates(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
+    four_state: bool,
 ) -> HashSet<RegisterId> {
     let mut counts = HashMap::<RegisterId, usize>::default();
     for block in eu.blocks.values() {
         let SIRTerminator::Branch { cond, .. } = &block.terminator else {
             continue;
         };
-        if exact_equality_predicate(eu, definitions, *cond).is_some() {
+        if exact_equality_predicate(eu, definitions, *cond, four_state).is_some() {
             continue;
         }
-        let (root, _) = resolve_thread_condition(eu, definitions, *cond);
+        let (root, _) = resolve_thread_condition(eu, definitions, *cond, four_state);
         *counts.entry(root).or_default() += 1;
     }
     counts
@@ -1334,12 +1369,13 @@ fn repeated_branch_predicates(
 }
 
 /// Return `(selector, constant, condition_is_true_when_equal)` for an exact
-/// two-state equality predicate, following the normal boolean aliases emitted
-/// by SIR lowering.
+/// equality predicate, following the normal boolean aliases emitted by SIR
+/// lowering.
 fn exact_equality_predicate(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     mut condition: RegisterId,
+    four_state: bool,
 ) -> Option<(RegisterId, ExactCaseConstant, bool)> {
     let mut inverted = false;
     let mut seen = HashSet::default();
@@ -1359,7 +1395,11 @@ fn exact_equality_predicate(
             SIRInstruction::Binary(_, lhs, op, rhs)
                 if matches!(
                     op,
-                    BinaryOp::Eq | BinaryOp::Ne | BinaryOp::EqWildcard | BinaryOp::NeWildcard
+                    BinaryOp::Eq
+                        | BinaryOp::Ne
+                        | BinaryOp::EqCase
+                        | BinaryOp::EqWildcard
+                        | BinaryOp::NeWildcard
                 ) =>
             {
                 break (*lhs, *op, *rhs);
@@ -1368,17 +1408,23 @@ fn exact_equality_predicate(
         }
     };
 
-    let left_constant = exact_case_constant(eu, definitions, lhs);
-    let right_constant = exact_case_constant(eu, definitions, rhs);
+    let left_constant = exact_case_constant(eu, definitions, lhs, four_state);
+    let right_constant = exact_case_constant(eu, definitions, rhs, four_state);
     let (selector, constant) = match (left_constant, right_constant) {
-        (None, Some(constant)) => (canonical_case_register(eu, definitions, lhs), constant),
-        (Some(constant), None) => (canonical_case_register(eu, definitions, rhs), constant),
+        (None, Some(constant)) => (
+            canonical_case_register(eu, definitions, lhs, four_state),
+            constant,
+        ),
+        (Some(constant), None) => (
+            canonical_case_register(eu, definitions, rhs, four_state),
+            constant,
+        ),
         _ => return None,
     };
     if eu.register_map.get(&selector)?.width() != constant.width {
         return None;
     }
-    let raw_equal_when_true = matches!(op, BinaryOp::Eq | BinaryOp::EqWildcard);
+    let raw_equal_when_true = matches!(op, BinaryOp::Eq | BinaryOp::EqCase | BinaryOp::EqWildcard);
     Some((selector, constant, raw_equal_when_true ^ inverted))
 }
 
@@ -1386,6 +1432,7 @@ fn exact_case_constant(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     mut register: RegisterId,
+    four_state: bool,
 ) -> Option<ExactCaseConstant> {
     let mut seen = HashSet::default();
     while seen.insert(register) {
@@ -1397,7 +1444,10 @@ fn exact_case_constant(
                     value.payload.to_u64_digits(),
                 ));
             }
-            SIRInstruction::Unary(_, UnaryOp::Ident | UnaryOp::ToTwoState, source) => {
+            SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
+                register = *source;
+            }
+            SIRInstruction::Unary(_, UnaryOp::ToTwoState, source) if !four_state => {
                 register = *source;
             }
             _ => return None,
@@ -1410,6 +1460,7 @@ fn canonical_case_register(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     mut register: RegisterId,
+    four_state: bool,
 ) -> RegisterId {
     let mut seen = HashSet::default();
     while seen.insert(register) {
@@ -1417,7 +1468,10 @@ fn canonical_case_register(
             break;
         };
         match &eu.blocks[&block].instructions[index] {
-            SIRInstruction::Unary(_, UnaryOp::Ident | UnaryOp::ToTwoState, source) => {
+            SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
+                register = *source;
+            }
+            SIRInstruction::Unary(_, UnaryOp::ToTwoState, source) if !four_state => {
                 register = *source;
             }
             _ => break,
@@ -1430,6 +1484,7 @@ fn resolve_thread_condition(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     mut register: RegisterId,
+    four_state: bool,
 ) -> (RegisterId, bool) {
     let mut inverted = false;
     let mut seen = HashSet::default();
@@ -1438,10 +1493,13 @@ fn resolve_thread_condition(
             break;
         };
         match &eu.blocks[&block].instructions[index] {
-            SIRInstruction::Unary(_, UnaryOp::Ident | UnaryOp::ToTwoState, source) => {
+            SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
                 register = *source;
             }
-            SIRInstruction::Unary(_, UnaryOp::LogicNot, source) => {
+            SIRInstruction::Unary(_, UnaryOp::ToTwoState, source) if !four_state => {
+                register = *source;
+            }
+            SIRInstruction::Unary(_, UnaryOp::LogicNot, source) if !four_state => {
                 register = *source;
                 inverted = !inverted;
             }
@@ -1966,31 +2024,39 @@ fn evaluate_instruction(
                     (&value.payload & (&width_mask ^ &value.mask)) & width_mask,
                 ))
             }),
-            UnaryOp::LogicNot => unary(*source, |value, _| {
-                if value.mask.is_zero() {
-                    Some(SIRValue::new(if value.payload.is_zero() {
-                        1u8
-                    } else {
-                        0u8
-                    }))
+            UnaryOp::LogicNot => unary(*source, |value, ty| {
+                let wmask = width_mask(ty.width());
+                let known_ones = (&value.payload & &wmask) & (&wmask ^ (&value.mask & &wmask));
+                if !known_ones.is_zero() {
+                    Some(SIRValue::new(0u8))
+                } else if (&value.mask & &wmask).is_zero() {
+                    Some(SIRValue::new(1u8))
                 } else {
                     None
                 }
             }),
-            UnaryOp::Or => unary(*source, |value, _| {
-                value
-                    .mask
-                    .is_zero()
-                    .then(|| SIRValue::new(if value.payload.is_zero() { 0u8 } else { 1u8 }))
+            UnaryOp::Or => unary(*source, |value, ty| {
+                let wmask = width_mask(ty.width());
+                let known_ones = (&value.payload & &wmask) & (&wmask ^ (&value.mask & &wmask));
+                if !known_ones.is_zero() {
+                    Some(SIRValue::new(1u8))
+                } else if (&value.mask & &wmask).is_zero() {
+                    Some(SIRValue::new(0u8))
+                } else {
+                    None
+                }
             }),
             UnaryOp::And => unary(*source, |value, ty| {
-                value.mask.is_zero().then(|| {
-                    SIRValue::new(if value.payload == width_mask(ty.width()) {
-                        1u8
-                    } else {
-                        0u8
-                    })
-                })
+                let wmask = width_mask(ty.width());
+                let known_zeros =
+                    (&wmask ^ (&value.payload & &wmask)) & (&wmask ^ (&value.mask & &wmask));
+                if !known_zeros.is_zero() {
+                    Some(SIRValue::new(0u8))
+                } else if (&value.mask & &wmask).is_zero() {
+                    Some(SIRValue::new(1u8))
+                } else {
+                    None
+                }
             }),
             UnaryOp::Xor => unary(*source, |value, _| {
                 value.mask.is_zero().then(|| {
@@ -2182,6 +2248,106 @@ fn evaluate_instruction(
                     },
                     *dst,
                 ),
+                BinaryOp::EqCase | BinaryOp::NeCase => {
+                    let lw = types.get(lhs).map(RegisterType::width);
+                    let rw = types.get(rhs).map(RegisterType::width);
+                    binary(
+                        *lhs,
+                        *rhs,
+                        &|lval, rval, _| {
+                            let width = lw?.max(rw?);
+                            let mask = width_mask(width);
+                            let equal = (&lval.payload & &mask) == (&rval.payload & &mask)
+                                && (&lval.mask & &mask) == (&rval.mask & &mask);
+                            let result = if matches!(op, BinaryOp::EqCase) {
+                                equal
+                            } else {
+                                !equal
+                            };
+                            Some(SIRValue::new(u8::from(result)))
+                        },
+                        *dst,
+                    )
+                }
+                BinaryOp::LtU | BinaryOp::LeU | BinaryOp::GtU | BinaryOp::GeU => {
+                    let lw = types.get(lhs).map(RegisterType::width);
+                    let rw = types.get(rhs).map(RegisterType::width);
+                    binary(
+                        *lhs,
+                        *rhs,
+                        &|lval, rval, _| {
+                            if !lval.mask.is_zero() || !rval.mask.is_zero() {
+                                return None;
+                            }
+                            let lv = &lval.payload & width_mask(lw?);
+                            let rv = &rval.payload & width_mask(rw?);
+                            let result = match op {
+                                BinaryOp::LtU => lv < rv,
+                                BinaryOp::LeU => lv <= rv,
+                                BinaryOp::GtU => lv > rv,
+                                BinaryOp::GeU => lv >= rv,
+                                _ => unreachable!(),
+                            };
+                            Some(SIRValue::new(u8::from(result)))
+                        },
+                        *dst,
+                    )
+                }
+                BinaryOp::LtS | BinaryOp::LeS | BinaryOp::GtS | BinaryOp::GeS => {
+                    let lw = types.get(lhs).map(RegisterType::width);
+                    let rw = types.get(rhs).map(RegisterType::width);
+                    binary(
+                        *lhs,
+                        *rhs,
+                        &|lval, rval, _| {
+                            if !lval.mask.is_zero() || !rval.mask.is_zero() {
+                                return None;
+                            }
+                            let lw = lw?;
+                            let rw = rw?;
+                            let lv = &lval.payload & width_mask(lw);
+                            let rv = &rval.payload & width_mask(rw);
+                            let ord = compare_signed_biguint(&lv, lw, &rv, rw);
+                            let result = match op {
+                                BinaryOp::LtS => ord == Ordering::Less,
+                                BinaryOp::LeS => ord != Ordering::Greater,
+                                BinaryOp::GtS => ord == Ordering::Greater,
+                                BinaryOp::GeS => ord != Ordering::Less,
+                                _ => unreachable!(),
+                            };
+                            Some(SIRValue::new(u8::from(result)))
+                        },
+                        *dst,
+                    )
+                }
+                BinaryOp::Shl | BinaryOp::Shr => {
+                    let lw = types.get(lhs).map(RegisterType::width);
+                    binary(
+                        *lhs,
+                        *rhs,
+                        &|lval, rval, ty| {
+                            if !lval.mask.is_zero() || !rval.mask.is_zero() {
+                                return None;
+                            }
+                            let shift = rval.payload.to_usize()?;
+                            let lv = &lval.payload & width_mask(lw?);
+                            let out_mask = width_mask(ty.width());
+                            let payload = match op {
+                                BinaryOp::Shl => {
+                                    if shift >= ty.width() {
+                                        BigUint::zero()
+                                    } else {
+                                        (lv << shift) & &out_mask
+                                    }
+                                }
+                                BinaryOp::Shr => (lv >> shift) & &out_mask,
+                                _ => unreachable!(),
+                            };
+                            Some(SIRValue::new(payload))
+                        },
+                        *dst,
+                    )
+                }
                 _ => LatticeValue::Overdefined,
             }
         }
@@ -2252,6 +2418,21 @@ fn evaluate_instruction(
         }
         // State reads and effects are never constant.
         _ => LatticeValue::Overdefined,
+    }
+}
+
+fn compare_signed_biguint(lv: &BigUint, lw: usize, rv: &BigUint, rw: usize) -> Ordering {
+    let l_neg = lw > 0 && lv.bit((lw - 1) as u64);
+    let r_neg = rw > 0 && rv.bit((rw - 1) as u64);
+    match (l_neg, r_neg) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => lv.cmp(rv),
+        (true, true) => {
+            let l_mag = (BigUint::one() << lw) - lv;
+            let r_mag = (BigUint::one() << rw) - rv;
+            r_mag.cmp(&l_mag)
+        }
     }
 }
 

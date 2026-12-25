@@ -454,11 +454,11 @@ mod tests {
         let signals = host.named_signals();
         let waveform = host.build_vcd_descs(true);
         for name in ["bytes", "words"] {
-            let offset = sim.signal(name).offset;
+            let offset = sim.signal_layout(sim.signal(name)).offset;
             assert!(
                 signals
                     .iter()
-                    .any(|s| s.name == name && s.signal.offset == offset)
+                    .any(|s| s.name == name && sim.signal_layout(s.signal).offset == offset)
             );
             assert!(
                 waveform

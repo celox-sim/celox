@@ -44,7 +44,7 @@ use crate::{
     backend::{MemoryLayout, SimBackend},
     ir::{
         DisplaySizing, InitialMemoryData, InitialMemoryWriteRun, InstancePath, RuntimeEventKind,
-        RuntimeEventSite, RuntimeProgram, SignalRef, VariableInfo,
+        RuntimeEventSite, RuntimeProgram, SignalRef, SignalSlot, VariableInfo,
     },
 };
 use celox_design::{AssertionSite, ReportLocation, Severity};
@@ -139,6 +139,9 @@ pub struct Simulator<B: SimBackend = crate::DefaultBackend> {
     pub(crate) finish_sites: bool,
     /// Per event ID, its signal and polarity for explicit edges.
     event_edges: celox_runtime::EventEdges,
+    /// Layout-independent signal handle table mapping opaque [`SignalRef`] IDs
+    /// to the active backend's physical [`SignalSlot`]s.
+    pub(crate) signals: celox_runtime::SignalTable,
 }
 
 impl<B: SimBackend> std::fmt::Debug for Simulator<B> {
@@ -220,8 +223,7 @@ impl<B: SimBackend> Simulator<B> {
         let schedule =
             celox_design::schedule::ScheduleModel::derive(&program.design, &program.runtime_schema);
         let derived = DerivedClocks::new(&backend, &schedule, &program.runtime_schema);
-        let event_edges =
-            celox_runtime::build_event_edges(&backend, &schedule.events, &schedule.kinds);
+        let event_edges = celox_runtime::build_event_edges(&backend, &schedule);
         let comb_observers = CombObservers::new(&backend, &program.runtime_schema);
         let sites = &program.runtime_schema.runtime_event_sites;
         let timestamped_reports = sites.iter().any(|site| site.timestamp_arg);
@@ -247,6 +249,13 @@ impl<B: SimBackend> Simulator<B> {
         // The tables of the state layout, which checkpoints, state files,
         // collections and testbench writes read through `&self`.
         let heap = super::heap::HeapRoots::new(&backend, &program);
+        let signals = celox_runtime::SignalTable::from_backend(
+            &backend,
+            program
+                .design
+                .instances()
+                .flat_map(|instance| instance.state_addresses().iter().copied()),
+        );
         #[expect(
             clippy::disallowed_types,
             reason = "cross-thread: creates the pending-event queue shared with a RuntimeEventDrain thread"
@@ -293,6 +302,7 @@ impl<B: SimBackend> Simulator<B> {
             observation,
             finish_sites: false,
             event_edges,
+            signals,
         };
         sim.initialize_copies();
         // The host file system, until a builder gives the simulator its own.

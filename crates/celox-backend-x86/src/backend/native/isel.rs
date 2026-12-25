@@ -1149,36 +1149,24 @@ fn lower_execution_unit_for_target(
         .is_some()
         .then(|| func.intern_constant_table(sparse_descriptor_table(layout)));
     let native_priority_encode = !four_state;
-    let sir_use_sites = (!four_state).then(|| collect_sir_use_sites(eu));
-    let exact_constants = (!four_state).then(|| collect_exact_sir_constants(eu));
-    let selector_branch_table_plans = if !four_state {
-        find_selector_branch_table_plans(
-            eu,
-            exact_constants
-                .as_ref()
-                .expect("two-state branch tables require exact constants"),
-            sir_use_sites
-                .as_ref()
-                .expect("two-state branch tables require SIR uses"),
-        )
-    } else {
-        SelectorBranchTablePlans::default()
-    };
+    let sir_use_sites = collect_sir_use_sites(eu);
+    let exact_constants = collect_exact_sir_constants(eu);
+    let selector_branch_table_plans =
+        find_selector_branch_table_plans(eu, &exact_constants, &sir_use_sites, four_state);
     block_ids.retain(|block| !selector_branch_table_plans.removed_blocks.contains(block));
     let mut dense_lookup_plans_by_block: HashMap<crate::BlockId, DenseLookupPlans> =
         HashMap::default();
     if !four_state {
-        let uses = sir_use_sites
-            .as_ref()
-            .expect("two-state lookup planning must collect SIR uses");
-        let constants = exact_constants
-            .as_ref()
-            .expect("two-state lowering must collect exact constants");
         let byte_lookups = celox_sir::byte_lookup::collect(eu);
         for &block_id in &block_ids {
             let block = &eu.blocks[&block_id];
-            let mut plans =
-                find_dense_lookup_plans(block, &eu.register_map, constants, uses, &byte_lookups);
+            let mut plans = find_dense_lookup_plans(
+                block,
+                &eu.register_map,
+                &exact_constants,
+                &sir_use_sites,
+                &byte_lookups,
+            );
             let mut root_indices: Vec<_> = plans.roots.keys().copied().collect();
             root_indices.sort_unstable();
             for root_idx in root_indices {
@@ -1195,6 +1183,7 @@ fn lower_execution_unit_for_target(
     }
 
     let mut next_extra_block_id = block_ids.iter().map(|bid| bid.0).max().unwrap_or(0) + 1;
+    let mut pruned_branch_table_default = false;
     let mut sir_exit_mir_blocks: HashMap<crate::BlockId, BlockId> = HashMap::default();
 
     let mut mask_map = RegMap::new(max_sir_regs);
@@ -1223,7 +1212,7 @@ fn lower_execution_unit_for_target(
             eu,
             &block_ids,
             max_sir_regs,
-            sir_use_sites.as_ref(),
+            Some(&sir_use_sites),
         ),
         associative_children: HashSet::default(),
         case_compared_values: HashSet::default(),
@@ -1269,7 +1258,7 @@ fn lower_execution_unit_for_target(
         }
 
         let priority_plans = if native_priority_encode {
-            find_priority_encode_plans(sir_block, sir_use_sites.as_ref().unwrap())
+            find_priority_encode_plans(sir_block, &sir_use_sites)
         } else {
             PriorityEncodePlans::default()
         };
@@ -1286,13 +1275,9 @@ fn lower_execution_unit_for_target(
             find_packed_lane_compare_plans(
                 sir_block,
                 &eu.register_map,
-                exact_constants
-                    .as_ref()
-                    .expect("two-state packed compares must collect exact constants"),
+                &exact_constants,
                 layout,
-                sir_use_sites
-                    .as_ref()
-                    .expect("two-state packed compares must collect SIR uses"),
+                &sir_use_sites,
             )
         } else {
             PackedLaneComparePlans::default()
@@ -1301,12 +1286,8 @@ fn lower_execution_unit_for_target(
             find_packed_field_compare_plans(
                 sir_block,
                 &eu.register_map,
-                exact_constants
-                    .as_ref()
-                    .expect("two-state packed field compares require exact constants"),
-                sir_use_sites
-                    .as_ref()
-                    .expect("two-state packed field compares require SIR uses"),
+                &exact_constants,
+                &sir_use_sites,
             )
         } else {
             PackedFieldComparePlans::default()
@@ -1315,12 +1296,8 @@ fn lower_execution_unit_for_target(
             find_packed_byte_affine_compare_plans(
                 sir_block,
                 &eu.register_map,
-                exact_constants
-                    .as_ref()
-                    .expect("two-state packed compares must collect exact constants"),
-                sir_use_sites
-                    .as_ref()
-                    .expect("two-state packed compares must collect SIR uses"),
+                &exact_constants,
+                &sir_use_sites,
             )
         } else {
             PackedByteAffineComparePlans::default()
@@ -1563,14 +1540,21 @@ fn lower_execution_unit_for_target(
         }
         // Lower terminator
         if let Some(plan) = branch_table_plan {
-            lower_selector_branch_table(&mut ctx, &mut mblock, plan);
+            let (extra, dropped_default) =
+                lower_selector_branch_table(&mut ctx, &mut mblock, plan, &mut next_extra_block_id);
+            pruned_branch_table_default |= dropped_default;
+            let pred_mir_id = extra.as_ref().map_or(mblock.id, |b| b.id);
+            sir_exit_mir_blocks.insert(sir_block_id, pred_mir_id);
+            func.blocks.push(mblock);
+            if let Some(table_block) = extra {
+                func.blocks.push(table_block);
+            }
         } else {
             lower_terminator(&mut ctx, &mut mblock, &sir_block.terminator);
+            let pred_mir_id = mblock.id;
+            sir_exit_mir_blocks.insert(sir_block_id, pred_mir_id);
+            func.blocks.push(mblock);
         }
-        let pred_mir_id = mblock.id;
-        sir_exit_mir_blocks.insert(sir_block_id, pred_mir_id);
-
-        func.blocks.push(mblock);
     }
 
     // Extract mask_map for phi node construction (ctx borrows func fields)
@@ -1600,6 +1584,41 @@ fn lower_execution_unit_for_target(
         &mask_phi_sources,
         four_state,
     );
+
+    // When a 4-state dense case jump table proves its selector mask is known
+    // zero, the X/Z-only default arm is not emitted and may leave unreachable
+    // MIR blocks behind. Prune them and strip their phi entries so the MIR
+    // CFG stays valid for verification and register allocation.
+    if pruned_branch_table_default && !func.blocks.is_empty() {
+        let block_index: HashMap<BlockId, usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.id, i))
+            .collect();
+        let mut reachable: HashSet<BlockId> = HashSet::default();
+        let mut queue = std::collections::VecDeque::new();
+        let entry_id = func.blocks[0].id;
+        reachable.insert(entry_id);
+        queue.push_back(entry_id);
+        while let Some(bid) = queue.pop_front() {
+            if let Some(&idx) = block_index.get(&bid) {
+                for succ in func.blocks[idx].successors() {
+                    if reachable.insert(succ) {
+                        queue.push_back(succ);
+                    }
+                }
+            }
+        }
+        if reachable.len() < func.blocks.len() {
+            func.blocks.retain(|b| reachable.contains(&b.id));
+            for block in &mut func.blocks {
+                for phi in &mut block.phis {
+                    phi.sources.retain(|(pred, _)| reachable.contains(pred));
+                }
+            }
+        }
+    }
 
     debug_assert_eq!(func.spill_descs.len(), func.vregs.count() as usize);
 
@@ -1741,15 +1760,62 @@ impl<'a> ISelContext<'a> {
         }
     }
 
+    fn vreg_const_value(&self, vreg: VReg) -> Option<u64> {
+        match self.spill_descs.get(vreg.0 as usize).map(|desc| &desc.kind) {
+            Some(SpillKind::Remat { value }) => Some(*value),
+            _ => None,
+        }
+    }
+
     fn const_mask_value(&self, reg: RegisterId) -> Option<u64> {
         if !self.four_state {
             return Some(0);
         }
 
         let vreg = self.mask_map.map.get(reg.0).copied().flatten()?;
-        match self.spill_descs.get(vreg.0 as usize).map(|desc| &desc.kind) {
-            Some(SpillKind::Remat { value }) => Some(*value),
-            _ => None,
+        self.vreg_const_value(vreg)
+    }
+
+    fn is_mask_known_zero(&self, reg: RegisterId) -> bool {
+        if !self.four_state {
+            return true;
+        }
+        if let Some(chunks) = self.wide_masks.get(&reg) {
+            return chunks
+                .iter()
+                .all(|&(vreg, _)| self.vreg_const_value(vreg) == Some(0));
+        }
+        self.const_mask_value(reg) == Some(0)
+    }
+
+    fn alloc_zero_vreg(&mut self, block: &mut MBlock) -> VReg {
+        let zero = self.alloc_vreg(SpillDesc::remat(0));
+        block.push(MInst::LoadImm {
+            dst: zero,
+            value: 0,
+        });
+        zero
+    }
+
+    fn set_zero_mask(&mut self, block: &mut MBlock, dst: RegisterId, width: usize) {
+        if !self.four_state {
+            return;
+        }
+        let zero = self.alloc_zero_vreg(block);
+        self.set_mask(dst, zero);
+        if width > 64 {
+            let n_chunks = Self::num_chunks(width);
+            let mut chunks = Vec::with_capacity(n_chunks);
+            for index in 0..n_chunks {
+                let chunk_width = (width - index * 64).min(64);
+                let z = if index == 0 {
+                    zero
+                } else {
+                    self.alloc_zero_vreg(block)
+                };
+                chunks.push((z, chunk_width));
+            }
+            self.wide_masks.insert(dst, chunks);
         }
     }
 
@@ -2314,6 +2380,7 @@ struct SelectorBranchTablePlan {
     selector: RegisterId,
     selector_width: usize,
     targets: Box<[crate::BlockId]>,
+    default: crate::BlockId,
     skip_indices: HashSet<usize>,
 }
 
@@ -2355,7 +2422,7 @@ fn match_dense_branch_condition(
     };
     let (selector, key_register, key) = match operation {
         BinaryOp::EqWildcard => (*lhs, *rhs, constants.get(rhs)?.value),
-        BinaryOp::Eq => match (constants.get(lhs), constants.get(rhs)) {
+        BinaryOp::Eq | BinaryOp::EqCase => match (constants.get(lhs), constants.get(rhs)) {
             (None, Some(key)) => (*lhs, *rhs, key.value),
             (Some(key), None) => (*rhs, *lhs, key.value),
             _ => return None,
@@ -2398,6 +2465,7 @@ fn find_selector_branch_table_plans(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     constants: &HashMap<RegisterId, ExactSirConstant>,
     uses: &HashMap<RegisterId, Vec<SirUseSite>>,
+    four_state: bool,
 ) -> SelectorBranchTablePlans {
     let mut predecessors: HashMap<crate::BlockId, Vec<crate::BlockId>> =
         eu.blocks.keys().map(|&block| (block, Vec::new())).collect();
@@ -2497,7 +2565,13 @@ fn find_selector_branch_table_plans(
             targets[key] = Some(true_block.0);
             decision_blocks.push(current);
             if targets.iter().all(Option::is_some) {
-                default = targets[0];
+                // In four-state mode, an X/Z selector fails every equality test
+                // and falls through to the last decision's false successor.
+                default = if four_state {
+                    Some(false_block.0)
+                } else {
+                    targets[0]
+                };
                 break;
             }
 
@@ -2521,11 +2595,15 @@ fn find_selector_branch_table_plans(
             continue;
         }
         let default = default.expect("accepted selector dispatch has a default");
+        if !eu.blocks[&default].params.is_empty() {
+            continue;
+        }
         let targets = targets
             .into_iter()
             .map(|target| target.unwrap_or(default))
             .collect::<Vec<_>>();
-        let target_blocks = targets.iter().copied().collect::<HashSet<_>>();
+        let mut target_blocks = targets.iter().copied().collect::<HashSet<_>>();
+        target_blocks.insert(default);
         if decision_blocks
             .iter()
             .skip(1)
@@ -2542,6 +2620,7 @@ fn find_selector_branch_table_plans(
                 selector: selector.expect("valid branch table has a selector"),
                 selector_width: selector_width.expect("valid branch table has a width"),
                 targets: targets.into(),
+                default,
                 skip_indices: root_skip,
             },
         );
@@ -2555,6 +2634,7 @@ fn find_selector_branch_table_plans(
         }
         if let Some(plan) = result.roots.get(&block_id) {
             worklist.extend(plan.targets.iter().copied());
+            worklist.push(plan.default);
             continue;
         }
         let block = &eu.blocks[&block_id];
@@ -3534,39 +3614,68 @@ fn lower_selector_branch_table(
     ctx: &mut ISelContext,
     block: &mut MBlock,
     plan: &SelectorBranchTablePlan,
-) {
+    next_extra_block_id: &mut usize,
+) -> (Option<MBlock>, bool) {
     if plan
         .targets
-        .first()
-        .is_some_and(|target| plan.targets.iter().all(|candidate| candidate == target))
+        .iter()
+        .all(|candidate| *candidate == plan.default)
     {
         block.push(MInst::Jump {
-            target: BlockId(plan.targets[0].0 as u32),
+            target: BlockId(plan.default.0 as u32),
         });
-        return;
+        return (None, false);
     }
-    let selector = ctx.reg_map.get(plan.selector);
-    let normalized = ctx.alloc_vreg(SpillDesc::transient());
-    ctx.emit_and_imm(
-        block,
-        normalized,
-        selector,
-        mask_for_width(plan.selector_width),
-    );
-    let table_base = ctx.alloc_vreg(SpillDesc::transient());
-    let target = ctx.alloc_vreg(SpillDesc::transient());
-    block.push(MInst::Scratch { dst: table_base });
-    block.push(MInst::Scratch { dst: target });
-    block.push(MInst::JumpTable {
-        index: normalized,
-        table_base,
-        target,
-        targets: plan
-            .targets
-            .iter()
-            .map(|target| BlockId(target.0 as u32))
-            .collect(),
-    });
+    let emit_jump_table = |ctx: &mut ISelContext, dst_block: &mut MBlock| {
+        let selector = ctx.reg_map.get(plan.selector);
+        let normalized = ctx.alloc_vreg(SpillDesc::transient());
+        ctx.emit_and_imm(
+            dst_block,
+            normalized,
+            selector,
+            mask_for_width(plan.selector_width),
+        );
+        let table_base = ctx.alloc_vreg(SpillDesc::transient());
+        let target = ctx.alloc_vreg(SpillDesc::transient());
+        dst_block.push(MInst::Scratch { dst: table_base });
+        dst_block.push(MInst::Scratch { dst: target });
+        dst_block.push(MInst::JumpTable {
+            index: normalized,
+            table_base,
+            target,
+            targets: plan
+                .targets
+                .iter()
+                .map(|target| BlockId(target.0 as u32))
+                .collect(),
+        });
+    };
+    if ctx.four_state && !ctx.is_mask_known_zero(plan.selector) {
+        let sel_mask = ctx.get_mask(plan.selector, block);
+        let masked_mask =
+            four_state::mask_to_width_if_needed(ctx, block, sel_mask, plan.selector_width);
+        let zero = ctx.alloc_zero_vreg(block);
+        let has_unknown = ctx.alloc_vreg(SpillDesc::transient());
+        block.push(MInst::Cmp {
+            dst: has_unknown,
+            lhs: masked_mask,
+            rhs: zero,
+            kind: CmpKind::Ne,
+        });
+        let table_block_id = BlockId(*next_extra_block_id as u32);
+        *next_extra_block_id += 1;
+        block.push(MInst::Branch {
+            cond: has_unknown,
+            true_bb: BlockId(plan.default.0 as u32),
+            false_bb: table_block_id,
+        });
+        let mut table_block = MBlock::new(table_block_id);
+        emit_jump_table(ctx, &mut table_block);
+        return (Some(table_block), false);
+    }
+    emit_jump_table(ctx, block);
+    let dropped_default = ctx.four_state && !plan.targets.contains(&plan.default);
+    (None, dropped_default)
 }
 
 fn lower_terminator(ctx: &mut ISelContext, block: &mut MBlock, term: &SIRTerminator) {

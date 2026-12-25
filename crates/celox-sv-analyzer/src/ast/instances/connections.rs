@@ -22,7 +22,15 @@ pub(super) fn connections(
     // denote.
     let declarations_only = imported.declarations_only;
     let resolved = move |connection: Converted<PortConnection>| match connection {
-        Err(AnalyzerError::HierarchicalReference { .. }) if declarations_only => Ok(None),
+        Err(error)
+            if declarations_only
+                && matches!(
+                    error.source_error(),
+                    AnalyzerError::HierarchicalReference { .. }
+                ) =>
+        {
+            Ok(None)
+        }
         connection => connection.map(Some),
     };
     let ordered = native

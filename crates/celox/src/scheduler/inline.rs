@@ -71,7 +71,7 @@ impl Generator<'_> {
             .and_then(|schedule| {
                 schedule
                     .writers
-                    .get(&event.signal)
+                    .get(&event.canonical)
                     .map(|&index| (index, schedule.publication_offset))
             })
         else {
@@ -88,7 +88,7 @@ impl Generator<'_> {
                     .sir
                     .parallel
                     .as_ref()
-                    .is_some_and(|p| p.events.contains_key(&event.signal))
+                    .is_some_and(|p| p.events.contains_key(&event.canonical))
                 && !units.iter().any(|u| self.unit_finishes(u))
                 && (self.event_batch.is_none()
                     || !units.iter().any(|u| {
@@ -419,6 +419,43 @@ impl Generator<'_> {
                             })
                     })
             });
+        // Only force-outline small (< OUTLINE_MIN_INSTRUCTIONS) RTL units when
+        // every RTL unit in the design is small (compact testbenches) so they
+        // still get hot-swappable Tier 2 slots. On real cores (`servant`,
+        // `e902`, `e906`, etc.), large units are already outlined by `budgeted`
+        // while keeping tiny cones/groups inlined avoids indirect-call IPC loss
+        // on Tier 1 baseline execution.
+        let small_rtl_design = self.program.sir.updates.observe.iter().all(|u| {
+            u.blocks
+                .values()
+                .map(|b| b.instructions.len())
+                .sum::<usize>()
+                < OUTLINE_MIN_INSTRUCTIONS
+        }) && self
+            .program
+            .sir
+            .updates
+            .events
+            .values()
+            .flat_map(|e| e.units())
+            .all(|u| {
+                u.blocks
+                    .values()
+                    .map(|b| b.instructions.len())
+                    .sum::<usize>()
+                    < OUTLINE_MIN_INSTRUCTIONS
+            });
+        let force_speculative_outline = small_rtl_design
+            && self
+                .outlined
+                .as_ref()
+                .is_some_and(|outlines| outlines.speculative_outline)
+            && self.program.layout().four_state
+            && (self.role == "settle"
+                || self.role == "partial cone"
+                || self.role.starts_with("settle group ")
+                || self.role.starts_with("domain "))
+            && unit_is_pure_four_state_rtl(unit, self.program.layout());
         let outline = match self.outlined.as_deref_mut() {
             Some(outlines) => {
                 // Native allocation grows faster than the function: past a
@@ -428,7 +465,10 @@ impl Generator<'_> {
                         .inline_budget
                         .is_some_and(|budget| inlined + size > budget);
                 outlines.budgeted |= budgeted && size <= OUTLINE_INSTRUCTIONS;
-                (force_parallel_outline || size > OUTLINE_INSTRUCTIONS || budgeted)
+                (force_parallel_outline
+                    || force_speculative_outline
+                    || size > OUTLINE_INSTRUCTIONS
+                    || budgeted)
                     .then_some(outlines)
             }
             None => None,
@@ -637,4 +677,53 @@ impl Generator<'_> {
         }
         unit
     }
+}
+
+/// Whether `unit` is a pure RTL body that accesses at least one four-state
+/// state object and has no captures or external DPI/function calls. Outlining
+/// such units lets `CompiledScheduler` dispatch them through
+/// `ExternFunctionTable`, enabling speculative two-state Tier 2 specialization
+/// and zero-copy mid-slot deoptimization.
+fn unit_is_pure_four_state_rtl(unit: &Unit, layout: &crate::backend::MemoryLayout) -> bool {
+    let mut touches_4s = false;
+    for block in unit.blocks.values() {
+        for inst in &block.instructions {
+            match inst {
+                SIRInstruction::CombCaptureEvent { .. }
+                | SIRInstruction::CombCaptureEnableIfChanged { .. }
+                | SIRInstruction::Call { .. } => return false,
+                SIRInstruction::ExternCall { func, .. } => {
+                    if celox_sir::native_memory::NativeMemoryOp::decode(*func).is_none() {
+                        return false;
+                    }
+                }
+                SIRInstruction::Load(_, addr, ..) | SIRInstruction::Store(addr, ..) => {
+                    if layout
+                        .is_4states
+                        .get(&addr.absolute_addr())
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        touches_4s = true;
+                    }
+                }
+                SIRInstruction::Commit(src, dst, ..)
+                    if layout
+                        .is_4states
+                        .get(&src.absolute_addr())
+                        .copied()
+                        .unwrap_or(false)
+                        || layout
+                            .is_4states
+                            .get(&dst.absolute_addr())
+                            .copied()
+                            .unwrap_or(false) =>
+                {
+                    touches_4s = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    touches_4s
 }

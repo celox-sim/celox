@@ -297,7 +297,7 @@ mod activity {
         .vcd(dir.path().join("unused.vcd"))
         .build_cranelift()
         .unwrap();
-        let input = sim.signal("a");
+        let input = sim.signal_layout(sim.signal("a"));
         let descs = sim.build_vcd_descs(false);
         let mut backend = sim.into_backend();
         let mut writer = VcdWriter::from_writer(Vec::new(), &descs);
@@ -377,8 +377,8 @@ mod activity {
                 .vcd(dir.path().join("unused.vcd"))
                 .build_cranelift()
                 .unwrap();
-                let a = sim.signal("a");
-                let b = sim.signal("b");
+                let a = sim.signal_layout(sim.signal("a"));
+                let b = sim.signal_layout(sim.signal("b"));
                 let descs = sim.build_vcd_descs(false);
                 let mut backend = sim.into_backend();
                 let mut writer = VcdWriter::from_writer(FailWrites::default(), &descs);
@@ -495,10 +495,11 @@ mod activity {
         sim.set_wide(data, old);
         dump(&mut sim, &mut reference, 35);
         // A retained mutable pointer bypasses setters on more than one dump.
+        let data_offset = sim.signal_layout(data).offset;
         let (raw, _) = sim.memory_as_mut_ptr();
         for time in 36..39 {
             unsafe {
-                *raw.add(data.offset) ^= 1;
+                *raw.add(data_offset) ^= 1;
             }
             sim.modify(|_| {}).unwrap();
             dump(&mut sim, &mut reference, time);
@@ -528,9 +529,10 @@ mod activity {
             unsafe {
                 std::ptr::copy_nonoverlapping(snapshot.as_ptr(), raw, writable_size);
             }
+            let a_offset = sim.signal_layout(a).offset;
             for time in 1..4 {
                 unsafe {
-                    *raw.add(a.offset) = time as u8;
+                    *raw.add(a_offset) = time as u8;
                 }
                 sim.dump(time);
                 reference
@@ -601,7 +603,7 @@ mod activity {
         sim.modify(|io| io.set(rst, 0u8)).unwrap();
         // The reference writer reads the same committed state after the scheduler.
         let descs = ["clk", "rst", "div", "q"].map(|name| {
-            let signal = sim.signal(name);
+            let signal = sim.signal_layout(sim.signal(name));
             celox::VcdSignalDesc {
                 scope: "reference".into(),
                 name: name.into(),

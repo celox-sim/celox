@@ -6,7 +6,7 @@
 
 use super::*;
 
-pub(super) fn combine(stmt: &mut Stmt, signals: &[SignalRef]) {
+pub(super) fn combine(stmt: &mut Stmt, signals: &[SignalSlot]) {
     if let Stmt::Assign(dest, e) = stmt
         && let Op::Concat(parts) = &e.op
         && (4..=64).contains(&parts.len())
@@ -18,7 +18,7 @@ pub(super) fn combine(stmt: &mut Stmt, signals: &[SignalRef]) {
     }
 }
 
-fn vector(bits: &[&Expr], signals: &[SignalRef], depth: usize) -> Option<Expr> {
+fn vector(bits: &[&Expr], signals: &[SignalSlot], depth: usize) -> Option<Expr> {
     let w = bits.len();
     if depth > 24 || bits.iter().any(|e| e.width != 1) {
         return None;
@@ -152,7 +152,7 @@ mod tests {
                 offset,
             ),
         };
-        let signal = |width| SignalRef {
+        let signal = |width| SignalSlot {
             offset: 0,
             width,
             is_4state: true,

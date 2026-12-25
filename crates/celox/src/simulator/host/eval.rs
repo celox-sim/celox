@@ -171,12 +171,15 @@ impl<B: SimBackend> Simulator<B> {
         // Only observers need activation tracking and only a fatal record
         // can change this result. The drain still sees all backend output.
         if !self.runtime_events.has_fatal && self.program.runtime_schema.comb_observers.is_empty() {
-            return self
+            let result = self
                 .backend
                 .eval_comb()
                 .map_err(|error| self.decorate_runtime_error(error));
+            self.sync_signals();
+            return result;
         }
         let (result, events) = self.eval_comb_capturing_events();
+        self.sync_signals();
         let fatal_status = matches!(
             &result,
             Err(RuntimeErrorCode::DetectedTrueLoopCode(code)) if self.comb_fatal_site(*code).is_some()
@@ -346,7 +349,7 @@ impl<B: SimBackend> Simulator<B> {
     pub(crate) fn put_native_host_inputs(
         &mut self,
         pending: bool,
-        writes: Vec<(SignalRef, (num_bigint::BigUint, num_bigint::BigUint))>,
+        writes: Vec<(SignalSlot, (num_bigint::BigUint, num_bigint::BigUint))>,
     ) {
         if let Some(metadata) = &self.native.file_io {
             native_io::pack_host_inputs(&self.backend, metadata, &mut self.native.arena, writes);
@@ -391,6 +394,7 @@ impl<B: SimBackend> Simulator<B> {
                     backend: &mut self.backend,
                     observer: self.observation.observer.as_deref_mut(),
                     watch: &mut self.host_watch,
+                    signals: &mut self.signals,
                     dirty: &mut self.dirty,
                     changed: &mut self.observation.value_changed,
                 };
@@ -449,6 +453,7 @@ impl<B: SimBackend> Simulator<B> {
             }
             self.comb_observers.initial_eval = self.native.arena.header.observer_initial != 0;
         }
+        self.sync_signals();
         self.checked_kernel_result(result, start)
     }
 
@@ -458,6 +463,7 @@ impl<B: SimBackend> Simulator<B> {
     ) -> Result<(), RuntimeErrorCode> {
         let start = self.fatal_event_start();
         let result = self.backend.eval_apply_ff_at(event);
+        self.sync_signals();
         self.checked_kernel_result(result, start)
     }
 
@@ -467,6 +473,7 @@ impl<B: SimBackend> Simulator<B> {
     ) -> Result<(), RuntimeErrorCode> {
         let start = self.fatal_event_start();
         let result = self.backend.eval_comb_apply_ff_at(event);
+        self.sync_signals();
         self.checked_kernel_result(result, start)
     }
 
@@ -476,12 +483,14 @@ impl<B: SimBackend> Simulator<B> {
     ) -> Result<(), RuntimeErrorCode> {
         let start = self.fatal_event_start();
         let result = self.backend.eval_only_ff_at(event);
+        self.sync_signals();
         self.checked_kernel_result(result, start)
     }
 
     pub(crate) fn apply_ff_at_checked(&mut self, event: B::Event) -> Result<(), RuntimeErrorCode> {
         let start = self.fatal_event_start();
         let result = self.backend.apply_ff_at(event);
+        self.sync_signals();
         self.checked_kernel_result(result, start)
     }
 
@@ -497,8 +506,13 @@ impl<B: SimBackend> Simulator<B> {
     /// design has a compiled scheduler that can count them.
     pub fn activation_profile(&self) -> Option<crate::ActivationProfile> {
         let sites = &self.program.activation_sites;
-        (!sites.is_empty())
-            .then(|| crate::ActivationProfile::new(sites, &self.native.arena.profile))
+        (!sites.is_empty()).then(|| {
+            crate::ActivationProfile::new(
+                sites,
+                &self.native.arena.profile,
+                self.program.scheduler_plan.clone(),
+            )
+        })
     }
 
     /// The work a partitioned settle counted since the simulation

@@ -187,6 +187,136 @@ impl Tables {
         }
     }
 
+    /// Exact inverse of `unrank`: returns the unique rank in `0..total` if `bits`
+    /// satisfies every clause in this separator-table decomposition, or `None` otherwise.
+    pub(super) fn rank(&self, bits: &[bool]) -> Option<BigUint> {
+        let m = self.bags.len();
+        if m == 0 {
+            return None;
+        }
+        let mut assignment = 0u128;
+        for (i, &original) in self.names.iter().enumerate() {
+            if bits[original] {
+                assignment |= 1u128 << i;
+            }
+        }
+        let mut ranks = vec![0u128; m];
+        for index in 0..m {
+            let bag = &self.bags[index];
+            let high = assignment & bag.bit != 0;
+            if !bag.allows(assignment, high) {
+                return None;
+            }
+            let mut r = 0u128;
+            for &child in bag.children.iter().rev() {
+                let radix = self.count(child, assignment);
+                r = r * radix + ranks[child];
+            }
+            if high {
+                let low_assign = assignment & !bag.bit;
+                let low = if bag.allows(low_assign, false) {
+                    bag.children
+                        .iter()
+                        .map(|&child| self.count(child, low_assign))
+                        .product()
+                } else {
+                    0
+                };
+                r += low;
+            }
+            ranks[index] = r;
+        }
+        Some(BigUint::from(ranks[m - 1]))
+    }
+
+    /// Compile an all-visible `<= 127`-variable CNF directly from a precomputed
+    /// min-fill/SA elimination order using compact released separator tables.
+    pub(super) fn compile_clits(
+        n: usize,
+        clauses: &[Vec<preprocess::CLit>],
+        order: &[usize],
+        b: &mut Budget,
+    ) -> Res<Option<(Self, BigUint, usize)>> {
+        if n == 0 || n > 127 || order.len() != n {
+            return Ok(None);
+        }
+        if clauses.iter().any(|c| c.len() > MAX_WIDTH + 1) {
+            return Ok(None);
+        }
+        let mut adj = [0u128; 127];
+        for c in clauses {
+            if c.is_empty() {
+                return Ok(None);
+            }
+            b.tick(1 + c.len() as u64)?;
+            let mut mask = 0u128;
+            for &l in c {
+                mask |= 1u128 << preprocess::lit_var(l);
+            }
+            for i in Mask([mask]).indices() {
+                adj[i] |= mask & !(1u128 << i);
+            }
+        }
+        let mut bags = Vec::with_capacity(n);
+        let mut rank = vec![0usize; n];
+        for (index, &i) in order.iter().enumerate() {
+            rank[i] = index;
+            let sep = adj[i];
+            if sep.count_ones() as usize > MAX_WIDTH {
+                return Ok(None);
+            }
+            let clear_i = !(1u128 << i);
+            for j in Mask([sep]).indices() {
+                adj[j] = (adj[j] | sep) & clear_i & !(1u128 << j);
+            }
+            bags.push(Bag {
+                bit: 1u128 << i,
+                separator: sep,
+                require: [(0, 0); 2],
+                longer: Vec::new(),
+                children: Vec::new(),
+                counts: Counts::Released,
+                maximum: 0,
+            });
+        }
+        for c in clauses {
+            let mut vars = 0u128;
+            let mut neg = 0u128;
+            let mut first = usize::MAX;
+            for &l in c {
+                let v = preprocess::lit_var(l);
+                let bit = 1u128 << v;
+                vars |= bit;
+                if !preprocess::lit_pos(l) {
+                    neg |= bit;
+                }
+                first = first.min(rank[v]);
+            }
+            let bag = &mut bags[first];
+            if c.len() >= 3 {
+                bag.longer.push((vars, neg));
+            } else {
+                let (ones, zeros) = &mut bag.require[(neg & bag.bit != 0) as usize];
+                *ones |= vars & !neg & !bag.bit;
+                *zeros |= neg & !bag.bit;
+            }
+        }
+        for i in 0..n - 1 {
+            let parent = (i + 1..n)
+                .find(|&j| bags[i].separator & bags[j].bit != 0)
+                .unwrap_or(i + 1);
+            bags[parent].children.push(i);
+        }
+        let mut tables = Self {
+            names: (0..n).collect(),
+            bags,
+        };
+        let Some((count, words)) = tables.fill(b, 0)? else {
+            return Ok(None);
+        };
+        Ok(Some((tables, count.into(), words)))
+    }
+
     fn fill(&mut self, b: &mut Budget, mut words: usize) -> Res<Option<(u128, usize)>> {
         // Reject a wide decomposition before spending work on any of
         // its tables. At most 2^25 compact entries per separator.

@@ -232,8 +232,9 @@ fn difference<B: SimBackend>(
             .named_signals()
             .into_iter()
             .find(|named| {
-                let start = named.signal.offset;
-                (start..start + named.signal.width.div_ceil(8)).contains(&offset)
+                let slot = primary.signal_layout(named.signal);
+                let start = slot.offset;
+                (start..start + slot.width.div_ceil(8)).contains(&offset)
             })
             .map_or_else(|| "no named signal".to_string(), |named| named.name);
         return Some(format!("state byte {offset} ({signal})"));

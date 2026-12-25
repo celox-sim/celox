@@ -23,7 +23,7 @@ pub(super) struct DerivedClocks<B: SimBackend> {
     pub(super) units: Arc<[Option<DerivedEdgeUnit>]>,
     /// The flag a derived-edge unit reads to settle combinational logic
     /// before the domains evaluate.
-    pub(super) settle: Option<SignalRef>,
+    pub(super) settle: Option<SignalSlot>,
 }
 
 impl<B: SimBackend> DerivedClocks<B> {
@@ -59,7 +59,7 @@ pub(super) fn derived_edge_units<B: SimBackend>(
     backend: &B,
     schema: &celox_design::RuntimeSchema<crate::ir::AbsoluteAddr>,
     plans: &celox_runtime::DerivedTickPlans<B::Event>,
-) -> (Arc<[Option<DerivedEdgeUnit>]>, Option<SignalRef>) {
+) -> (Arc<[Option<DerivedEdgeUnit>]>, Option<SignalSlot>) {
     if schema.derived_edges.is_empty() {
         return (Arc::from([]), None);
     }
@@ -222,6 +222,24 @@ impl<B: SimBackend> Simulator<B> {
         self.end_host_slot()
     }
 
+    fn eval_domain_checked(&mut self, event: B::Event) -> Result<(), RuntimeErrorCode> {
+        if self.event_edges[event.id()].may_halt {
+            let addr = self.backend.id_to_addr_slice()[event.id()];
+            if let (Some(eval_only), Some(apply)) = (
+                self.backend.resolve_eval_only_event(&addr),
+                self.backend.resolve_apply_event(&addr),
+            ) {
+                let before_seq = self.runtime_event_write_seq();
+                self.eval_only_ff_at_checked(eval_only)?;
+                if !self.has_runtime_finish_since(before_seq) {
+                    self.apply_ff_at_checked(apply)?;
+                }
+                return Ok(());
+            }
+        }
+        self.eval_apply_ff_at_checked(event)
+    }
+
     pub(super) fn fire_unit<const BEGIN: bool>(
         &mut self,
         event: B::Event,
@@ -235,26 +253,26 @@ impl<B: SimBackend> Simulator<B> {
         if self.dirty {
             if BEGIN && self.slot_end.work && !self.timed {
                 self.settle_host_slot()?;
-                self.eval_apply_ff_at_checked(event)?;
+                self.eval_domain_checked(event)?;
             } else if timing_enabled {
                 let start = crate::timing::now();
                 self.eval_comb_checked()?;
                 eval_comb_ns = eval_comb_ns.saturating_add(start.elapsed().as_nanos() as u64);
                 let start = crate::timing::now();
-                self.eval_apply_ff_at_checked(event)?;
+                self.eval_domain_checked(event)?;
                 eval_apply_ns = eval_apply_ns.saturating_add(start.elapsed().as_nanos() as u64);
             } else {
                 self.eval_comb_checked()?;
-                self.eval_apply_ff_at_checked(event)?;
+                self.eval_domain_checked(event)?;
             }
             self.dirty = false;
         } else {
             if timing_enabled {
                 let start = crate::timing::now();
-                self.eval_apply_ff_at_checked(event)?;
+                self.eval_domain_checked(event)?;
                 eval_apply_ns = eval_apply_ns.saturating_add(start.elapsed().as_nanos() as u64);
             } else {
-                self.eval_apply_ff_at_checked(event)?;
+                self.eval_domain_checked(event)?;
             }
         }
         if timing_enabled {
@@ -637,11 +655,13 @@ impl<B: SimBackend> Simulator<B> {
                 eval_apply: event,
                 eval_only: Some(eval_only),
                 apply: Some(apply),
+                may_halt: self.event_edges[event.id()].may_halt,
             })
             .chain(unsplit.iter().map(|&event| celox_runtime::EventDomain {
                 eval_apply: event,
                 eval_only: None,
                 apply: None,
+                may_halt: self.event_edges[event.id()].may_halt,
             }))
             .collect();
         let plans = std::sync::Arc::clone(&self.derived.ticks);
@@ -848,7 +868,12 @@ impl<B: SimBackend> Simulator<B> {
             self.begin_host_slot()?;
             return self.fire(event);
         }
-        if self.dirty {
+        if self.event_edges[event.id()].may_halt {
+            if self.dirty {
+                self.eval_comb_checked()?;
+            }
+            self.eval_domain_checked(event)?;
+        } else if self.dirty {
             self.eval_comb_apply_ff_at_checked(event)?;
         } else {
             self.eval_apply_ff_at_checked(event)?;
@@ -885,6 +910,7 @@ impl<B: SimBackend> Simulator<B> {
             || !self.dirty
             || matches!(self.derived.ticks.get(event.id()), Some(Some(_)))
             || self.slot_end.work
+            || self.event_edges[event.id()].may_halt
         {
             return (1, self.tick_deferred_comb(event));
         }

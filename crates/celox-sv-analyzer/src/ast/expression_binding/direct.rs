@@ -451,14 +451,16 @@ fn class_cast(
     objects::check_assignment(tree, session, operand, native, dimensions, &class, || {
         "static cast".to_owned()
     })
-    .map_err(|error| match error {
-        AnalyzerError::IncompatibleClassHandle { actual, target, .. } => {
-            AnalyzerError::InvalidCast(format!(
-                "a handle of class `{actual}` is not assignment compatible with class \
-                 `{target}`; a downcast needs `$cast`"
-            ))
-        }
-        error => error,
+    .map_err(|error| {
+        error.map_source(|error| match error {
+            AnalyzerError::IncompatibleClassHandle { actual, target, .. } => {
+                AnalyzerError::InvalidCast(format!(
+                    "a handle of class `{actual}` is not assignment compatible with class \
+                     `{target}`; a downcast needs `$cast`"
+                ))
+            }
+            error => error,
+        })
     })?;
     Ok(true)
 }
@@ -887,6 +889,12 @@ pub(in crate::ast) fn bind_value(
         ChandleUse::None,
         session,
     )
+    .map_err(|error| {
+        error.with_location(procedural::source_span_in(
+            native.expression(root).tokens,
+            native,
+        ))
+    })
 }
 
 /// Bind value native expression `root`, which may be a chandle: a condition
@@ -908,6 +916,12 @@ pub(in crate::ast) fn bind_chandle_value(
         ChandleUse::Scalar,
         session,
     )
+    .map_err(|error| {
+        error.with_location(procedural::source_span_in(
+            native.expression(root).tokens,
+            native,
+        ))
+    })
 }
 
 /// Bind a verified array operand, preserving opaque elements through aggregate

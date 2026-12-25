@@ -8,10 +8,16 @@ pub(super) fn unify_clock_domains(
     instance_modules: &HashMap<InstanceId, ModuleId>,
     modules: &HashMap<ModuleId, SimModule>,
     four_state: bool,
-) -> HashMap<AbsoluteAddr, AbsoluteAddr> {
+) -> (
+    HashMap<AbsoluteAddr, AbsoluteAddr>,
+    HashMap<AbsoluteAddr, AbsoluteAddr>,
+) {
     let mut drive_graph: HashMap<AbsoluteAddr, Vec<AbsoluteAddr>> = HashMap::default();
     // The edge each clock is sensed at: `true` rising, `false` falling.
     let mut polarities: HashMap<AbsoluteAddr, bool> = HashMap::default();
+    // Virtual event handles (`handle -> signal`) that share their signal's
+    // physical storage instead of using a combinational copy.
+    let mut virtual_sensed: HashMap<AbsoluteAddr, AbsoluteAddr> = HashMap::default();
     // Every range definition by its target, to follow single bits through
     // wiring.
     let mut wires: HashMap<AbsoluteAddr, Vec<Wire<'_>>> = HashMap::default();
@@ -69,6 +75,25 @@ pub(super) fn unify_clock_domains(
                     .or_default()
                     .push(bindings.locate(*id, target));
             }
+        }
+        // Virtual event handles sensing a signal at another edge or role
+        // participate in domain unification and opposite-edge sharing just
+        // like whole-variable copies, without emitting any combinational store.
+        for &(handle, signal) in &sim_module.event_sensed_signals {
+            for var in [handle, signal] {
+                if let Some(polarity) =
+                    metadata(var).and_then(|m| celox_design::edges::polarity(m.kind))
+                {
+                    polarities.insert(bindings.locate(*id, var), polarity);
+                }
+            }
+            let handle_addr = bindings.locate(*id, handle);
+            let signal_addr = bindings.locate(*id, signal);
+            virtual_sensed.insert(handle_addr, signal_addr);
+            drive_graph
+                .entry(signal_addr)
+                .or_default()
+                .push(handle_addr);
         }
     }
 
@@ -241,8 +266,25 @@ pub(super) fn unify_clock_domains(
         }
         clock_domains.insert(addr, current);
     }
-    share_opposite_edge_copies(&mut clock_domains, cut);
-    clock_domains
+    share_opposite_edge_copies(&mut clock_domains, cut, &virtual_sensed);
+    let mut sensed_signals = HashMap::default();
+    for (&handle, &signal) in &virtual_sensed {
+        let mut target = signal;
+        let mut seen = HashSet::default();
+        while seen.insert(target) {
+            let canonical = clock_domains.get(&target).copied().unwrap_or(target);
+            if let Some(&next) = virtual_sensed.get(&canonical) {
+                target = next;
+            } else {
+                target = canonical;
+                break;
+            }
+        }
+        if target != handle {
+            sensed_signals.insert(handle, target);
+        }
+    }
+    (clock_domains, sensed_signals)
 }
 
 /// Join the copies of one clock that are sensed at the opposite edge of
@@ -251,13 +293,20 @@ pub(super) fn unify_clock_domains(
 /// the clock through their ports or `assign c = clk`. Waking their
 /// processes together is the order of one Active-region event of that edge
 /// (IEEE 1800-2023 4.7). Each `(source domain, edge)` keeps the lowest of
-/// its copies as its root; a copy of such a copy joins after its source
-/// has joined.
+/// its copies as its root, preferring virtual event handles over real wire
+/// copies; a copy of such a copy joins after its source has joined.
 fn share_opposite_edge_copies(
     clock_domains: &mut HashMap<AbsoluteAddr, AbsoluteAddr>,
     mut cut: Vec<(AbsoluteAddr, AbsoluteAddr, bool)>,
+    virtual_sensed: &HashMap<AbsoluteAddr, AbsoluteAddr>,
 ) {
-    let key = |addr: &AbsoluteAddr| (addr.instance_id, addr.var_id);
+    let key = |addr: &AbsoluteAddr| {
+        (
+            !virtual_sensed.contains_key(addr),
+            addr.instance_id,
+            addr.var_id,
+        )
+    };
     cut.sort_unstable_by_key(|(src, sink, _)| (key(src), key(sink)));
     // A cut copy that copies on to nothing is its own root.
     for &(src, sink, _) in &cut {

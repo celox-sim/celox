@@ -6,7 +6,7 @@ Choose from 185 problems across seven editions of the
 [Model Counting Competition](https://mccompetition.org/past_iterations).
 Aplite found a witness for every selected problem with both CDCL and the
 hybrid solver. For exact sampling it matched the reference count and
-returned 32 checked samples on 128 problems at default limits.
+returned 32 checked samples on all 185 problems at default limits.
 
 Track 1 counts assignments to all declared variables. Track 3 counts
 distinct tuples of the requested variables. For example, MC 2024 track 3
@@ -15,14 +15,14 @@ gets the same probability regardless of how many full solutions it has.
 
 | Suite | Track 1 completed | Track 3 completed | Total completed | Download |
 | --- | ---: | ---: | ---: | --- |
-| [MC 2020](mc2020.csv) | 9/12 | — | 9/12 | [Zenodo](https://zenodo.org/records/10031810) |
-| [MC 2021](mc2021.csv) | 4/6 | — | 4/6 | [Zenodo](https://zenodo.org/records/10012857) |
-| [MC 2022](mc2022.csv) | 10/12 | 3/11 | 13/23 | [Zenodo](https://zenodo.org/records/10012860) |
-| [MC 2023](mc2023.csv) | 3/15 | 6/15 | 9/30 | [Zenodo](https://zenodo.org/records/10012864) |
-| [MC 2024](#running-the-mc-2024-subset) | 19/28 | 26/33 | 45/61 | [Zenodo](https://zenodo.org/records/14249068) |
-| [MC 2025](mc2025.csv) | 9/11 | 15/16 | 24/27 | [Draft](https://nextcloud.liu.se/s/6t5t2r3CRJZzMCX) |
-| [MC 2026](mc2026.csv) | 11/13 | 13/13 | 24/26 | [Public instances](https://nextcloud.liu.se/s/STzdpXNgZDZaPRo) |
-| Total | 65/97 | 63/88 | 128/185 | |
+| [MC 2020](mc2020.csv) | 12/12 | — | 12/12 | [Zenodo](https://zenodo.org/records/10031810) |
+| [MC 2021](mc2021.csv) | 6/6 | — | 6/6 | [Zenodo](https://zenodo.org/records/10012857) |
+| [MC 2022](mc2022.csv) | 12/12 | 11/11 | 23/23 | [Zenodo](https://zenodo.org/records/10012860) |
+| [MC 2023](mc2023.csv) | 15/15 | 15/15 | 30/30 | [Zenodo](https://zenodo.org/records/10012864) |
+| [MC 2024](#running-the-mc-2024-subset) | 28/28 | 33/33 | 61/61 | [Zenodo](https://zenodo.org/records/14249068) |
+| [MC 2025](mc2025.csv) | 11/11 | 16/16 | 27/27 | [Draft](https://nextcloud.liu.se/s/6t5t2r3CRJZzMCX) |
+| [MC 2026](mc2026.csv) | 13/13 | 13/13 | 26/26 | [Public instances](https://nextcloud.liu.se/s/STzdpXNgZDZaPRo) |
+| Total | 97/97 | 88/88 | 185/185 | |
 
 The selection favors compact CNFs with an independent reference count.
 It includes easy checks such as the tautology in MC 2020 track 1 problem
@@ -57,9 +57,40 @@ cargo bench --locked -p aplite --bench constrained_random -- \
   "--mc$year=$dir" --samples=1
 ```
 
-Use `--large-count` with `--uniform` for more time and memory. The larger
-profile completed 26/27 in MC 2025 and 26/26 in MC 2026. To isolate the
-remaining MC 2025 case, append `track1_160` to the sampling command.
+### Running every problem in an archive
+
+To benchmark every `.cnf.xz` problem in one or more verified competition
+archives rather than only the 185-case manifest subset, pass `--all` to
+`prepare_mc.py` (optionally with `--all-years`, `--track 1`/`--track 3`,
+or `--output DIR`) and point `constrained_random` at the directory with
+`--cnf-dir=DIR`:
+
+```sh
+all_dir="$PWD/work/mc2026-all"
+python3 crates/aplite/benches/survey/prepare_mc.py "$PWD/work/mc" \
+  --year 2026 --all --output "$all_dir"
+cargo bench --locked -p aplite --bench constrained_random -- \
+  --cnf-dir="$all_dir" --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- \
+  --cnf-dir="$all_dir" --samples=1
+```
+
+`--cnf-dir=DIR` streams one `.cnf` file at a time (recursively, sorted by
+name, filtered by any positional substring such as `track3_`), respects
+`c p show` / `c ind` projections when present (falling back to all
+declared variables otherwise), validates every returned SAT sample
+against the original formula, exhaustively checks all ranks when the
+count is at most 256, and automatically cross-checks any instance whose
+name matches the built-in MC 2020–2026 manifests. Cases that exceed
+`Limits` are recorded as `status=limit` rather than aborting the run.
+Add `--large-count` with `--uniform` for the larger budget profile.
+
+Use `--large-count` with `--uniform` when benchmarking larger custom
+workloads that need more time or memory. All 185 problems across MC
+2020–2026 now finish at default limits (10-second deadline per case;
+the slowest case, MC 2023 `track1_145`, completed in 5.01 seconds on a
+release build). To isolate a single case such as MC 2025 `track1_160`,
+append its substring to the sampling command.
 
 The MC 2020–2023 datasets are by Johannes Fichte and Markus Hecher,
 with Florim Hamiti for MC 2020, under
@@ -69,13 +100,13 @@ Only the manifests and reference counts are distributed here.
 ### Projected counting after resolution
 
 MC 2022 track 3 problems 012 and 037 test whether the counter can
-handle longer clauses after it eliminates hidden variables. Both need
-the larger profile. With the MC 2022 files in `work/mc`, run
+handle longer clauses after it eliminates hidden variables. Both now
+complete at default limits. With the MC 2022 files in `work/mc`, run
 
 ```sh
 for id in 012 037; do
   cargo bench --locked -p aplite --bench constrained_random -- \
-    --mc2022="$PWD/work/mc" --uniform --large-count --samples=32 "track3_$id"
+    --mc2022="$PWD/work/mc" --uniform --samples=32 "track3_$id"
 done
 ```
 
@@ -88,11 +119,11 @@ Both completions contribute a single rank together.
 MC 2024 has three suites. The yearly command runs the first one.
 Each problem appears once across the three manifests.
 
-| Suite | Ordinary | Projected | Default | `--large-count` |
-| --- | ---: | ---: | ---: | ---: |
-| [`--mc2024`](mc2024.csv) | 10 | 10 | 16/20 | 20/20 |
-| [`--mc2024-extra`](mc2024_extra.csv) | 10 | 10 | 18/20 | 20/20 |
-| [`--mc2024-wide`](mc2024_wide.csv) | 8 | 13 | 11/21 | 15/21 |
+| Suite | Ordinary | Projected | Default |
+| --- | ---: | ---: | ---: |
+| [`--mc2024`](mc2024.csv) | 10 | 10 | 20/20 |
+| [`--mc2024-extra`](mc2024_extra.csv) | 10 | 10 | 20/20 |
+| [`--mc2024-wide`](mc2024_wide.csv) | 8 | 13 | 21/21 |
 
 The wide suite includes dense clauses
 on as few as 101 variables and circuits with up to 3,637 variables.
@@ -164,6 +195,7 @@ To try one MC 2024 case, append `--filter track3_131` to either MC 2024 command.
 ```sh
 script=crates/aplite/benches/survey/compare_counters.py
 python3 "$script" work/mc --suite mc2026 --ganak > work/ganak-2026.csv
+python3 "$script" work/mc2026-all --cnf-dir --ganak > work/ganak-2026-all.csv
 python3 "$script" work/mc2024 --ganak > work/ganak.csv
 python3 "$script" work/mc2024 --d4 /path/to/d4 > work/d4.csv
 ```
@@ -188,44 +220,26 @@ establish a competition ranking.
 
 ## Counting with a larger budget
 
-Start with the default limits. Retry cases marked `limit` with
-`--large-count`. A larger budget can slow down an otherwise easy case by
-allowing an expensive strategy to run longer before switching. Run each
-case in a separate process to measure peak memory. These commands
-retry the six unfinished cases from `--mc2024` and `--mc2024-extra`.
+Start with the default limits. If a harder custom instance hits `limit`,
+retry it with `--large-count`. A larger budget can slow down an otherwise
+easy case by allowing an expensive strategy to run longer before
+switching. Run each case in a separate process to measure peak memory.
 
-```sh
-for id in 028 029 030 031; do
-  cargo bench --locked -p aplite --bench constrained_random -- \
-    --mc2024="$PWD/work/mc2024" --uniform --large-count --samples=32 "track1_$id"
-done
-for id in 026 037; do
-  cargo bench --locked -p aplite --bench constrained_random -- \
-    --mc2024-extra="$PWD/work/mc2024" --uniform --large-count --samples=32 "track3_$id"
-done
-```
-
-The optional profile sets `max_terms` to 2²², `max_clauses` to 2²⁷,
-`max_work` to 8 billion and the deadline to 120 seconds per case.
+The optional `--large-count` profile sets `max_terms` to 2²², `max_clauses`
+to 2²⁷, `max_work` to 8 billion and the deadline to 120 seconds per case.
 The count-word budget alone allows 1 GiB of 64-bit words. Decision
-nodes, caches and other structures can take additional memory. Allow
-several GiB for the wide suite, especially for ordinary problem 055.
+nodes, caches and other structures can take additional memory.
 The CSV labels these rows `uniform_large` to keep the two budgets separate.
 
-With this profile, all 40 cases in `--mc2024` and `--mc2024-extra` matched
-their reference integers and validated 32 samples each. In a single
-Linux run with concurrent builds, preparation took 4.3 seconds for
-projected 026 and 4.6 seconds for 037. The `--mc2024-extra` process peaked
-at 629 MiB of resident memory.
-
-The wide suite peaked at 4.2 GiB. The larger budget also completed
-ordinary problems 013, 185 and 190 and projected problem 191, bringing
-the total to 55 of 61. The six remaining cases
-reached the decision diagram node limit. To retry 190 alone, run
+All 61 cases across `--mc2024`, `--mc2024-extra` and `--mc2024-wide`
+now match their reference integers and validate 32 samples each at
+default limits (including ordinary cases 028–031, 055 and 190, and
+projected cases 026, 037 and 191). To run a single case such as
+`track1_190` alone, pass its substring filter:
 
 ```sh
 cargo bench --locked -p aplite --bench constrained_random -- \
-  --mc2024-wide="$PWD/work/mc2024" --uniform --large-count --samples=32 track1_190
+  --mc2024-wide="$PWD/work/mc2024" --uniform --samples=32 track1_190
 ```
 
 On ordinary cases 028–031, the solver connects the three variables
@@ -243,20 +257,14 @@ case with GNU time.
 
 ```sh
 /usr/bin/time -f 'peak KiB %M' "$BENCH" --mc2024="$PWD/work/mc2024" \
-  --uniform --large-count --samples=32 track1_029
+  --uniform --samples=32 track1_029
 ```
 
-The following single runs on Linux include loading the corpus. Other
-builds were active, so allow for variation in preparation times.
+In a release run at default limits on Linux, preparation took 0.22 s for
+028, 1.31 s for 029, 0.28 s for 030 and 2.32 s for 031 (with 0.10 s for
+projected 026, 0.97 s for projected 037 and 1.14 s for ordinary 055).
 Aplite selects an integer width per table and releases some intermediate
 tables to save memory. It reconstructs the rows needed for each draw.
-
-| Track 1 | Peak resident memory (MiB) | Preparation (s) |
-| --- | ---: | ---: |
-| 028 | 40.3 | 0.53 |
-| 029 | 339.1 | 2.76 |
-| 030 | 35.8 | 0.42 |
-| 031 | 256.9 | 1.66 |
 
 ## What can tensor methods contribute?
 
@@ -329,11 +337,12 @@ clause in a deletion sequence, then reconstructs witnesses in reverse
 order. It can therefore sample from 2⁴³² and 2⁵¹² tuples directly.
 
 In 026 and 037 a small fraction of input patterns have no witness.
-Use `--large-count` to give the solver more room to reorder projected bits.
-In 037 some hidden bits constrain each other. For example, if a clause
-requires `x OR y` and `y` cannot be true for an input, then `x` must be
-true for that input. The solver propagates such implications and keeps
-the original clauses to check the resulting assignments.
+Both now finish at default limits via exact complement / swap-complement
+compilation and active-layer diagram sifting. In 037 some hidden bits
+constrain each other. For example, if a clause requires `x OR y` and `y`
+cannot be true for an input, then `x` must be true for that input. The
+solver propagates such implications and keeps the original clauses to
+check the resulting assignments.
 
 ## Which techniques transfer?
 

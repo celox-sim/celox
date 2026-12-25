@@ -120,6 +120,9 @@ pub struct SplitCommit<A> {
 pub struct CombAlternative {
     /// The `process` of the unit's paths.
     pub process: SourceVarId,
+    /// Optional symbolic startup-gate `process` paired with the symbolic paths
+    /// (for four-state `always @*`), dropped when the imperative alternative is kept.
+    pub symbolic_gate: Option<SourceVarId>,
     /// The ranges the symbolic definitions write; other drivers may write
     /// the other bits of the same variables.
     pub targets: Vec<VarAtomBase<SourceVarId>>,
@@ -196,6 +199,9 @@ pub struct SimModule {
     pub comb_boundaries: HashMap<SourceVarId, BTreeSet<usize>>,
     pub arena: SLTNodeArena<SourceVarId>,
     pub reset_clock_map: HashMap<SourceVarId, SourceVarId>,
+    /// Virtual event domain handles `(handle, signal)` that sense `signal` at
+    /// another edge or role without a combinational copy assignment.
+    pub event_sensed_signals: Vec<(SourceVarId, SourceVarId)>,
     /// Resumable processes in declaration order.
     pub processes: Vec<SymbolicProcess>,
     /// Subroutines the frontend lowered out of line, which the module's

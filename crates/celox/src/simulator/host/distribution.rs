@@ -5,7 +5,7 @@ use celox_runtime::{Halt, SimulatorErrorCode, distribution::Distribution};
 impl<B: SimBackend> Simulator<B> {
     pub(crate) fn run_distribution_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
         _timestamp: u64,
     ) -> Result<(), Halt> {
         let error = |message| {

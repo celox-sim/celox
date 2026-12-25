@@ -15,6 +15,7 @@ mod reflection;
 pub mod scan;
 mod schedule;
 pub mod scheduler;
+mod signal_table;
 mod simulation;
 mod state_file;
 mod testbench;
@@ -31,7 +32,10 @@ pub use edge::{
     at_level, build_event_edges, move_signal, run_edge, run_edge_level, run_edges,
     run_edges_levels, run_tick, set_edge_level, set_level,
 };
-pub use error::{SimulatorErrorCode, comb_fatal_code, comb_fatal_site};
+pub use error::{
+    NATIVE_DEOPT_STATUS_TAG, SimulatorErrorCode, comb_fatal_code, comb_fatal_site,
+    decode_deopt_site, encode_deopt_status,
+};
 pub use event_buffer::RuntimeEventBuffer;
 pub use fst::FstWriter;
 pub use reflection::{
@@ -39,6 +43,7 @@ pub use reflection::{
     SignalDirection,
 };
 pub use schedule::{ResolvedSchedule, host_watch};
+pub use signal_table::{ResolvedSignal, SignalRef, SignalSlot, SignalSlotFlags, SignalTable};
 pub use simulation::{
     Activation, ActivationCall, CallBindings, CompiledSlots, EventInfo, FrameImage, HostBoundary,
     ImageLayout, KernelSchedule, PersistedSimulationSnapshot, ProcessControl, ProcessEntry,
@@ -157,19 +162,9 @@ impl SignalArrayLayout {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub struct SignalRef {
-    pub offset: usize,
-    pub width: usize,
-    pub is_4state: bool,
-    pub array_layout: Option<SignalArrayLayout>,
-}
-
 /// Copy the value of `from`, with its unknown bits, into `to`, a signal of
 /// the same width and state form.
-pub fn copy_signal<B: backend::SimBackend>(backend: &mut B, from: SignalRef, to: SignalRef) {
+pub fn copy_signal<B: backend::SimBackend>(backend: &mut B, from: SignalSlot, to: SignalSlot) {
     if from.array_layout.is_some() || to.array_layout.is_some() {
         // Each array has its own layout, packed or with strided elements:
         // the backend gathers and scatters the elements.

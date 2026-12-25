@@ -145,7 +145,7 @@ impl Queue {
 impl<B: SimBackend> Simulator<B> {
     pub(crate) fn run_stochastic_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
         now: u64,
     ) -> Result<(), Halt> {
         let malformed = || {

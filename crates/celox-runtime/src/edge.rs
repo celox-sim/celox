@@ -14,12 +14,13 @@
 //! settle on the next active edge.
 
 use celox_design::{
-    DomainKind, EventTopology, GateOp,
+    DomainKind, GateOp,
     edges::{LEVEL_UNKNOWN, settled_edge},
+    schedule::ScheduleModel,
 };
 
 use crate::{
-    AbsoluteAddr, SignalRef,
+    AbsoluteAddr, SignalSlot,
     backend::{EventHandle, SimBackend},
     derived_tick::{
         DerivedTickPlan, DerivedTickPlans, DerivedTickScratch, EdgeRun, EventDomain, TickExecutor,
@@ -115,7 +116,7 @@ impl Edge {
 #[derive(Clone, Copy, Debug)]
 pub struct EventEdge {
     /// The event's canonical signal.
-    pub signal: SignalRef,
+    pub signal: SignalSlot,
     pub kind: Option<DomainKind>,
     /// Combinational logic reads the signal.
     pub comb_read: bool,
@@ -128,6 +129,10 @@ pub struct EventEdge {
     /// nothing commits on that edge, so no domain clocked from state runs
     /// either, and a host only needs to store the level.
     pub inactive_runs: bool,
+    /// Evaluation of this domain may halt (`$finish`, `$stop`, `$fatal`, or a
+    /// runtime error), so single-domain evaluation splits `eval_only` + `apply`
+    /// and leaves NBAs unpublished on halt.
+    pub may_halt: bool,
 }
 
 impl EventEdge {
@@ -178,9 +183,10 @@ pub type EventEdges = std::sync::Arc<[EventEdge]>;
 /// Resolve the edge information of every event of `backend`.
 pub fn build_event_edges<B: SimBackend>(
     backend: &B,
-    events: &EventTopology<AbsoluteAddr>,
-    kinds: &fxhash::FxHashMap<AbsoluteAddr, DomainKind>,
+    model: &ScheduleModel<AbsoluteAddr>,
 ) -> EventEdges {
+    let events = &model.events;
+    let kinds = &model.kinds;
     backend
         .id_to_addr_slice()
         .iter()
@@ -194,9 +200,14 @@ pub fn build_event_edges<B: SimBackend>(
                 comb_read,
                 level_read: comb_read || !events.level_unread_by_domain.contains(&canonical),
                 inactive_runs: false,
+                may_halt: model.halt_domains.contains(&canonical),
             };
             let inactive = info.active_edge().opposite();
             info.inactive_runs = info.can_fire(inactive)
+                || events.same_signal_siblings(canonical).any(|sibling| {
+                    backend.resolve_event_opt(&sibling).is_some()
+                        && Dependence::Positive.can_reach(inactive, kinds.get(&sibling).copied())
+                })
                 || events
                     .combinational_derived
                     .get(&canonical)
@@ -336,7 +347,7 @@ fn moved_only(comb_read: bool) -> EdgeOutcome {
 
 /// The edge level of `signal` (see [`celox_design::edges`]): 0, 1, or, in a
 /// four-state design, x or z.
-fn level<B: SimBackend>(backend: &B, signal: SignalRef) -> u8 {
+fn level<B: SimBackend>(backend: &B, signal: SignalSlot) -> u8 {
     if signal.is_4state && backend.layout().four_state {
         edge_level::<true, _>(backend, signal)
     } else {
@@ -353,23 +364,23 @@ fn known(level: u8) -> Option<bool> {
 /// which a host observing its writes (a timed simulation's waits and
 /// counters) routes through its watch.
 pub trait SignalWrite<B> {
-    fn write(&mut self, backend: &mut B, signal: SignalRef, level: u8);
+    fn write(&mut self, backend: &mut B, signal: SignalSlot, level: u8);
 }
 
-impl<B, F: FnMut(&mut B, SignalRef, u8)> SignalWrite<B> for F {
-    fn write(&mut self, backend: &mut B, signal: SignalRef, level: u8) {
+impl<B, F: FnMut(&mut B, SignalSlot, u8)> SignalWrite<B> for F {
+    fn write(&mut self, backend: &mut B, signal: SignalSlot, level: u8) {
         self(backend, signal, level);
     }
 }
 
 /// A plain write of the level, for hosts that observe nothing.
-pub fn set_level<B: SimBackend>(backend: &mut B, signal: SignalRef, level: u8) {
+pub fn set_level<B: SimBackend>(backend: &mut B, signal: SignalSlot, level: u8) {
     backend.set(signal, level);
 }
 
 /// Write an encoded edge level (`0`, `1`, `LEVEL_UNKNOWN | 1` for X, or
 /// `LEVEL_UNKNOWN` for Z) to `signal`. Two-state signals collapse X/Z to `0`.
-pub fn set_edge_level<B: SimBackend>(backend: &mut B, signal: SignalRef, level: u8) {
+pub fn set_edge_level<B: SimBackend>(backend: &mut B, signal: SignalSlot, level: u8) {
     if level & LEVEL_UNKNOWN != 0 {
         if signal.is_4state && backend.layout().four_state {
             backend.set_four_state(
@@ -385,7 +396,7 @@ pub fn set_edge_level<B: SimBackend>(backend: &mut B, signal: SignalRef, level: 
     }
 }
 
-fn normalize_target<B: SimBackend>(backend: &B, signal: SignalRef, target: LogicLevel) -> u8 {
+fn normalize_target<B: SimBackend>(backend: &B, signal: SignalSlot, target: LogicLevel) -> u8 {
     let encoded = target.edge_level();
     if encoded & LEVEL_UNKNOWN != 0 && !(signal.is_4state && backend.layout().four_state) {
         0
@@ -485,6 +496,21 @@ where
     if !fires {
         return Ok(moved_only(comb_read));
     }
+    if info.may_halt {
+        let addr = executor.backend().id_to_addr_slice()[event.id()];
+        if let (Some(eval_only), Some(apply)) = (
+            executor.backend().resolve_eval_only_event(&addr),
+            executor.backend().resolve_apply_event(&addr),
+        ) {
+            if settle {
+                executor.eval_comb()?;
+            }
+            executor.eval_only_ff_at(eval_only)?;
+            executor.apply_ff_at(apply)?;
+            executor.eval_comb()?;
+            return Ok(EdgeOutcome::Settled);
+        }
+    }
     if settle {
         executor.eval_comb_apply_ff_at(event)?;
     } else {
@@ -560,6 +586,21 @@ where
     }
     if !fires {
         return Ok(moved_only(comb_read));
+    }
+    if info.may_halt {
+        let addr = executor.backend().id_to_addr_slice()[event.id()];
+        if let (Some(eval_only), Some(apply)) = (
+            executor.backend().resolve_eval_only_event(&addr),
+            executor.backend().resolve_apply_event(&addr),
+        ) {
+            if settle {
+                executor.eval_comb()?;
+            }
+            executor.eval_only_ff_at(eval_only)?;
+            executor.apply_ff_at(apply)?;
+            executor.eval_comb()?;
+            return Ok(EdgeOutcome::Settled);
+        }
     }
     if settle {
         executor.eval_comb_apply_ff_at(event)?;
@@ -770,7 +811,7 @@ where
     let mut sources: Vec<EventDomain<E>> = Vec::with_capacity(if cached { 0 } else { moves.len() });
     let mut moved_plans = Vec::new();
     let mut changed = Vec::with_capacity(if cached { moves.len() } else { 0 });
-    let mut transitions: Vec<(SignalRef, (u8, u8))> = Vec::new();
+    let mut transitions: Vec<(SignalSlot, (u8, u8))> = Vec::new();
     let mut comb_read = false;
     let mut any_moved = false;
     for &(event, from, to) in moves {
@@ -809,6 +850,7 @@ where
                     eval_apply: event,
                     eval_only: executor.backend().resolve_eval_only_event(&address),
                     apply: executor.backend().resolve_apply_event(&address),
+                    may_halt: info.may_halt,
                 });
             }
             if let Some(Some(plan)) = plans.get(id) {
@@ -832,6 +874,7 @@ where
                     eval_apply: event,
                     eval_only: executor.backend().resolve_eval_only_event(&address),
                     apply: executor.backend().resolve_apply_event(&address),
+                    may_halt: edges[id].may_halt,
                 });
             }
             if let Some(Some(plan)) = plans.get(id) {
@@ -905,7 +948,7 @@ where
     let mut sources: Vec<EventDomain<E>> = Vec::with_capacity(if cached { 0 } else { moves.len() });
     let mut moved_plans = Vec::new();
     let mut changed = Vec::with_capacity(if cached { moves.len() } else { 0 });
-    let mut transitions: Vec<(SignalRef, (u8, u8))> = Vec::new();
+    let mut transitions: Vec<(SignalSlot, (u8, u8))> = Vec::new();
     let mut comb_read = false;
     let mut any_moved = false;
     for &(event, edge) in moves {
@@ -931,6 +974,7 @@ where
                     eval_apply: event,
                     eval_only: executor.backend().resolve_eval_only_event(&address),
                     apply: executor.backend().resolve_apply_event(&address),
+                    may_halt: info.may_halt,
                 });
             }
             if let Some(Some(plan)) = plans.get(id) {
@@ -954,6 +998,7 @@ where
                     eval_apply: event,
                     eval_only: executor.backend().resolve_eval_only_event(&address),
                     apply: executor.backend().resolve_apply_event(&address),
+                    may_halt: edges[id].may_halt,
                 });
             }
             if let Some(Some(plan)) = plans.get(id) {
@@ -1014,7 +1059,7 @@ pub fn run_tick<X, E>(
     scratch: &mut DerivedTickScratch,
     event: E,
     dirty: bool,
-    mut write: impl FnMut(&mut X::Backend, SignalRef, u8),
+    mut write: impl FnMut(&mut X::Backend, SignalSlot, u8),
 ) -> Result<(), Halt>
 where
     X: TickExecutor,

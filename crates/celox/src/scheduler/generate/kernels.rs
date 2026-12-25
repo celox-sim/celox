@@ -255,7 +255,8 @@ impl Plan<'_> {
         }
         self.full_wait_check(g, cx, full_wait_check, &wait_continuations, internal_exit);
         if let Some(leave) = leave {
-            // The exit slot holds why.
+            // The exit slot holds why (Finish or DelayOverflow from an outlined
+            // kernel during the process phase).
             g.b.switch_to_block(leave);
             g.b.seal_block(SIRTerminator::Return);
         }

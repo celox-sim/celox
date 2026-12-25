@@ -406,11 +406,13 @@ impl RuntimeDesign {
             })?;
             instance.state_addresses.push(address);
             instance.source_variables.insert(info.id, address);
-            instance
-                .path_index
-                .entry(info.path.clone())
-                .and_modify(|v| *v = None)
-                .or_insert(Some(address));
+            if !semantic.events.sensed_signals.contains_key(&address) {
+                instance
+                    .path_index
+                    .entry(info.path.clone())
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(address));
+            }
             semantic.state_objects.insert(address, info.metadata);
             variables.insert(
                 address,
@@ -762,6 +764,10 @@ pub struct RuntimeProgram {
     /// empty when it counts none. Only a host runtime reads them.
     #[cfg_attr(not(feature = "host-runtime"), allow(dead_code))]
     pub(crate) activation_sites: Vec<crate::ActivationSite>,
+    /// Static scheduling choices and downgrade causes recorded alongside
+    /// `activation_sites` when `activation_profile` is enabled.
+    #[cfg_attr(not(feature = "host-runtime"), allow(dead_code))]
+    pub(crate) scheduler_plan: Option<crate::SchedulerPlanReport>,
     /// All deferred records are nonfatal combinational actions with
     /// explicit flush records in the direct execution plan.
     #[cfg_attr(not(feature = "host-runtime"), allow(dead_code))]
@@ -1842,7 +1848,7 @@ impl RuntimeProgram {
                     name: name.clone(),
                     parent: scope_ids[&parent_name],
                     state_address: *state_address,
-                    signal: SignalRef {
+                    signal: SignalSlot {
                         offset: layout.offsets[state_address],
                         width: layout.widths[state_address],
                         is_4state: layout.is_4states[state_address],
@@ -1976,6 +1982,7 @@ impl RuntimeProgram {
                 testbench: None,
                 rtl_accesses,
                 activation_sites: Vec::new(),
+                scheduler_plan: None,
                 direct_comb_deferrals: false,
             },
         ))
@@ -2414,7 +2421,7 @@ pub use celox_frontend_core::TraceSimModule as SimModule;
     )
 ))]
 pub(crate) use celox_runtime::SignalArrayLayout;
-pub use celox_runtime::SignalRef;
+pub use celox_runtime::{SignalRef, SignalSlot};
 
 /// The objects that `units` access in the working region, through the
 /// functions they call too.

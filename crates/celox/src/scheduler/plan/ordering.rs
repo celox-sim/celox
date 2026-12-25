@@ -26,7 +26,6 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let finish_sites = std::mem::take(&mut self.found.finish_sites);
         let settle_reads = std::mem::take(&mut self.found.settle_reads);
         let lazy = std::mem::take(&mut self.found.lazy);
-        let incremental = std::mem::take(&mut self.found.incremental);
         let mut counted_events = Vec::new();
         let counter_base = program.layout().widths[&slots.unknown_levels];
         for (index, counted) in model.counted.iter().enumerate() {
@@ -36,7 +35,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     .iter()
                     .filter(|(_, candidate)| *candidate == kind)
                     .filter_map(|(signal, _)| {
-                        events.iter().position(|event| event.signal == *signal)
+                        events.iter().position(|event| event.canonical == *signal)
                     })
                     .collect();
                 if domains.is_empty() {
@@ -84,13 +83,16 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             cyclic,
             settle_reads,
             lazy,
-            incremental,
+            incremental: None,
             derived: Vec::new(),
             active: active_commits.iter().copied().collect(),
             observed_active: Vec::new(),
             gating: Vec::new(),
             event_bits,
             activation_profile: false,
+            ordered_reasons: Vec::new(),
+            lazy_disabled_reason: self.found.lazy_disabled_reason,
+            incremental_disabled_reason: None,
         };
         Ok(plan)
     }
@@ -98,6 +100,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
     /// The clocks derived from the events the slots change, transitively.
     pub(super) fn derived_clocks(&mut self, plan: &Plan) {
         let topology = self.topology;
+        let storage = home(self.shared);
         let edged = plan.edged();
         // The clocks derived from the events the slots change, transitively:
         // their levels change only through those events' domains and
@@ -106,7 +109,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             .events
             .iter()
             .enumerate()
-            .map(|(index, event)| (event.signal, index))
+            .map(|(index, event)| (event.canonical, index))
             .collect();
         self.found.index_of = index_of;
         let index_of = &self.found.index_of;
@@ -126,6 +129,19 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             for next in derived_from(event) {
                 if !edged.contains(&next) && derived.insert(next) {
                     pending.push(next);
+                }
+                // Any redirected identity copy sharing storage with a derived
+                // clock derives alongside it.
+                if let Some(siblings) = self
+                    .found
+                    .event_storage
+                    .get(&storage(plan.events[next].signal))
+                {
+                    for &sibling in siblings {
+                        if !edged.contains(&sibling) && derived.insert(sibling) {
+                            pending.push(sibling);
+                        }
+                    }
                 }
             }
         }
@@ -155,11 +171,18 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         // mixed Active/NBA gate inputs, unknown-to-known edge sequences,
         // direct procedural clock writes, and Active-clock feedback need an
         // ordered queue rather than a domain mask.
-        let mut needs_ordered = event_writing_waits || !plan.inactive.is_empty();
+        let mut ordered_reasons = Vec::new();
+        if event_writing_waits {
+            ordered_reasons.push("event_writing_waits".to_string());
+        }
+        if !plan.inactive.is_empty() {
+            ordered_reasons.push("inactive_delays".to_string());
+        }
+        let mut needs_ordered = !ordered_reasons.is_empty();
         if !plan.active.is_empty() {
             let mut active_stores: HashMap<AbsoluteAddr, Vec<usize>> = HashMap::default();
             for (index, event) in plan.events.iter().enumerate() {
-                if !model.active_commits.contains(&event.signal) {
+                if !model.active_commits.contains(&event.canonical) {
                     continue;
                 }
                 for unit in event.eval_only.iter().flat_map(|units| units.iter()) {
@@ -181,6 +204,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     return Err("an Active-region update directly drives an event".into());
                 }
                 needs_ordered = true;
+                ordered_reasons.push("active_store_drives_event".to_string());
             }
             let nba_stores: HashSet<_> = sir
                 .updates
@@ -210,6 +234,10 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                             );
                         }
                         needs_ordered = true;
+                        ordered_reasons.push(format!(
+                            "active_clock_unknown_cone: {}",
+                            program.get_path(&clock.clock)
+                        ));
                         continue;
                     };
                     let inputs: Vec<_> = gate
@@ -237,6 +265,10 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                             return Err("an Active-region clock requires ordered updates".into());
                         }
                         needs_ordered = true;
+                        ordered_reasons.push(format!(
+                            "active_clock_ordered_gate: {}",
+                            program.get_path(&clock.clock)
+                        ));
                     }
                     if program.layout().four_state
                         && std::iter::once(&source).chain(&inputs).any(|input| {
@@ -254,6 +286,10 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                             );
                         }
                         needs_ordered = true;
+                        ordered_reasons.push(format!(
+                            "active_clock_four_state: {}",
+                            program.get_path(&clock.clock)
+                        ));
                     }
                     if plan.kernels.iter().enumerate().any(|(index, kernel)| {
                         kernel.as_ref().is_some_and(|kernel| {
@@ -278,11 +314,16 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                             );
                         }
                         needs_ordered = true;
+                        ordered_reasons.push(format!(
+                            "active_clock_multiple_writes: {}",
+                            program.get_path(&clock.clock)
+                        ));
                     }
                 }
             }
         }
         self.found.needs_ordered = needs_ordered;
+        self.found.ordered_reasons = ordered_reasons;
         Ok(())
     }
 
@@ -367,6 +408,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     .iter()
                     .any(|slot| storage(*slot) == address)
         };
+        let mut constant_events: BTreeSet<usize> = BTreeSet::new();
         let mut stable_host_events: BTreeSet<usize> = topology
             .combinational_derived
             .iter()
@@ -381,7 +423,20 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     })
                 })
             })
-            .filter_map(|clock| index_of.get(&topology.canonical(clock.clock)).copied())
+            .filter_map(|clock| {
+                let index = index_of.get(&topology.canonical(clock.clock)).copied()?;
+                if clock.gate.as_ref().is_some_and(|gate| {
+                    gate.iter().all(|op| {
+                        !matches!(
+                            op,
+                            celox_design::GateOp::Source | celox_design::GateOp::Load { .. }
+                        )
+                    })
+                }) {
+                    constant_events.insert(index);
+                }
+                Some(index)
+            })
             .collect();
         // Partition flags cache which combinational work is pending; they
         // do not determine its settled values. Following their shared home
@@ -395,40 +450,43 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             let mut completed = CompletedControl::default();
             for &index in rtl_written.difference(derived) {
                 let signal = plan.events[index].signal;
-                if stable_host_events.contains(&index)
-                    || scheduled_stores.contains(&storage(signal))
-                {
+                if constant_events.contains(&index) || scheduled_stores.contains(&storage(signal)) {
                     continue;
                 }
-                if comb_slicer
-                    .get()
-                    .stateless_cone(signal, partition_flags, &mut completed)
-                    .is_some_and(|(writes, inputs)| {
-                        tracing::debug!(target: "celox::scheduler", signal = ?program.get_path(&signal), scheduled = ?writes.intersection(&scheduled_stores).map(|a| program.get_path(a)).take(8).collect::<Vec<_>>(), unstable = ?inputs.iter().filter(|a| Some(**a) != partition_flags && !stable_input(**a)).map(|a| program.get_path(a)).take(8).collect::<Vec<_>>(), "event cone external dependencies");
-                        writes.is_disjoint(&scheduled_stores)
-                            && inputs
-                                .into_iter()
-                                .all(|input| Some(input) == partition_flags || stable_input(input))
-                    })
+                if let Some((writes, inputs)) =
+                    comb_slicer
+                        .get()
+                        .stateless_cone(signal, partition_flags, &mut completed)
                 {
-                    stable_host_events.insert(index);
+                    tracing::debug!(target: "celox::scheduler", signal = ?program.get_path(&signal), scheduled = ?writes.intersection(&scheduled_stores).map(|a| program.get_path(a)).take(8).collect::<Vec<_>>(), unstable = ?inputs.iter().filter(|a| Some(**a) != partition_flags && !stable_input(**a)).map(|a| program.get_path(a)).take(8).collect::<Vec<_>>(), "event cone external dependencies");
+                    if writes.is_disjoint(&scheduled_stores)
+                        && inputs
+                            .iter()
+                            .all(|&input| Some(input) == partition_flags || stable_input(input))
+                    {
+                        stable_host_events.insert(index);
+                        if inputs.iter().all(|&input| Some(input) == partition_flags) {
+                            constant_events.insert(index);
+                        }
+                    }
                 }
             }
         }
         self.found.scheduled_stores = scheduled_stores;
         self.found.stable_host_events = stable_host_events;
+        self.found.constant_events = constant_events;
     }
 
     /// The clocks combinational logic computes without an upstream event
     /// domain run as derived clocks.
     pub(super) fn orphan_clocks<F: FnOnce() -> CombSlicer<'a>>(
         &mut self,
-        plan: &Plan,
+        plan: &mut Plan,
         comb_slicer: &mut Slicer<'a, F>,
     ) {
         let model = self.model;
+        let schema = self.schema;
         let topology = self.topology;
-        let sir = self.sir;
         let shared = self.shared;
         let rtl_written = &self.found.rtl_written;
         let ordered_available = self.found.ordered_available;
@@ -446,6 +504,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         // (including latch-based gates) are observed after the same settles
         // as in the reference loop. Topology only supplies their downstream
         // FF domains; it must not be an admission requirement for the root.
+        let mut extra_active = Vec::new();
         if !effects {
             let candidates: Vec<_> = rtl_written
                 .difference(&derived)
@@ -458,29 +517,61 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 .collect();
             if !candidates.is_empty() {
                 // A blocking FF write may move this clock repeatedly before
-                // NBA. Use the ordered path when its cone reads such a write.
-                let active_stores: HashSet<_> = model
-                    .active_commits
-                    .iter()
-                    .filter_map(|event| sir.updates.at(event, celox_sir::UpdateEntry::Sample))
-                    .flatten()
-                    .flat_map(instructions)
-                    .flat_map(written_storage)
-                    .filter(|target| target.region == STABLE_REGION)
-                    .map(|target| storage(target.absolute_addr()))
-                    .collect();
+                // NBA. Record the exact active-commit domains whose blocking
+                // writes reach this orphan clock and enable ordered waves.
+                let mut active_writers: HashMap<AbsoluteAddr, Vec<usize>> = HashMap::default();
+                let mut opaque_active: Vec<usize> = Vec::new();
+                for (ev_index, event) in plan.events.iter().enumerate() {
+                    if !model.active_commits.contains(&event.canonical) {
+                        continue;
+                    }
+                    let Some(units) = event.eval_only.as_deref() else {
+                        opaque_active.push(ev_index);
+                        continue;
+                    };
+                    for unit in units {
+                        let constants = unit_constants(unit);
+                        for inst in instructions(unit) {
+                            if makes_opaque_calls(inst, &schema.extern_functions)
+                                && !container_value_call(inst, &constants)
+                            {
+                                opaque_active.push(ev_index);
+                            }
+                            for target in written_storage(inst) {
+                                if target.region == STABLE_REGION {
+                                    active_writers
+                                        .entry(storage(target.absolute_addr()))
+                                        .or_default()
+                                        .push(ev_index);
+                                }
+                            }
+                        }
+                    }
+                }
+                opaque_active.sort_unstable();
+                opaque_active.dedup();
                 let mut pending = Vec::new();
                 for index in candidates {
-                    let active = !active_stores.is_empty()
-                        && comb_slicer
-                            .get()
-                            .input_signals([plan.events[index].signal])
-                            .iter()
-                            .any(|input| active_stores.contains(&storage(*input)));
+                    let mut writers = opaque_active.clone();
+                    if !active_writers.is_empty() {
+                        for input in comb_slicer.get().input_signals([plan.events[index].signal]) {
+                            if let Some(events) = active_writers.get(&storage(input)) {
+                                writers.extend(events.iter().copied());
+                            }
+                        }
+                    }
+                    let active = !writers.is_empty();
                     if active && !ordered_available {
                         continue;
                     }
-                    needs_ordered |= active;
+                    if active {
+                        needs_ordered = true;
+                        self.found.ordered_reasons.push(format!(
+                            "active_orphan_clock: {}",
+                            self.program.get_path(&plan.events[index].canonical)
+                        ));
+                        extra_active.extend(writers);
+                    }
                     pending.push(index);
                 }
                 while let Some(event) = pending.pop() {
@@ -489,6 +580,12 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     }
                 }
             }
+        }
+        drop(derived_from);
+        if !extra_active.is_empty() {
+            plan.active.extend(extra_active);
+            plan.active.sort_unstable();
+            plan.active.dedup();
         }
         self.found.derived = derived;
         self.found.needs_ordered = needs_ordered;
@@ -507,6 +604,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let mut derived = std::mem::take(&mut self.found.derived);
         let mut needs_ordered = self.found.needs_ordered;
         let stable_host_events = &self.found.stable_host_events;
+        let constant_events = &self.found.constant_events;
         let storage = home(shared);
         let nba_written: BTreeSet<_> = plan
             .nba_processes
@@ -516,13 +614,32 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             .flatten()
             .copied()
             .collect();
+        let mut ordered_reasons = std::mem::take(&mut self.found.ordered_reasons);
         if !nba_written.is_empty() {
             derived.extend(nba_written.iter().filter(|event| !edged.contains(event)));
+            for &event in &nba_written {
+                ordered_reasons.push(format!(
+                    "nba_drives_event: {}",
+                    program.get_path(&plan.events[event].canonical)
+                ));
+            }
             needs_ordered = true;
+        }
+        // Pure constant clocks/resets never change, even on host writes.
+        // Host-input-only combinational clocks/resets can change on a
+        // `host_entry` slot when native host writes are enabled: tracking them
+        // in `derived` observes their edges in `batch` without forcing ordered
+        // waves.
+        if ordered_available {
+            for &event in stable_host_events {
+                if !constant_events.contains(&event) && !edged.contains(&event) {
+                    derived.insert(event);
+                }
+            }
         }
         let unhandled_rtl_events: Vec<_> = rtl_written
             .difference(&derived)
-            .filter(|event| ordered_available || !stable_host_events.contains(event))
+            .filter(|event| !constant_events.contains(event) && !stable_host_events.contains(event))
             .copied()
             .collect();
         if ordered_available && !unhandled_rtl_events.is_empty() {
@@ -535,6 +652,12 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     .iter()
                     .filter(|event| !edged.contains(event)),
             );
+            for &event in &unhandled_rtl_events {
+                ordered_reasons.push(format!(
+                    "unhandled_rtl_event: {}",
+                    program.get_path(&plan.events[event].canonical)
+                ));
+            }
             needs_ordered = true;
         }
         if needs_ordered {
@@ -546,6 +669,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
             if self.found.effects
+                || !unhandled_rtl_events.is_empty()
                 || plan.observers.is_some()
                 || self.sir.updates.observe.iter().any(fails)
             {
@@ -553,6 +677,9 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             } else {
                 plan.observed_active = extra;
             }
+            ordered_reasons.sort();
+            ordered_reasons.dedup();
+            plan.ordered_reasons = ordered_reasons;
             plan.ordered = Some(ordered::Ordered::new(
                 program,
                 plan.events.len(),
@@ -566,7 +693,11 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
 
     /// The derived clocks and gated sources of the plan, and whether its
     /// events have the units their waves need.
-    pub(super) fn finish(&mut self, plan: &mut Plan) -> Result<(), String> {
+    pub(super) fn finish<F: FnOnce() -> CombSlicer<'a>>(
+        &mut self,
+        plan: &mut Plan,
+        comb_slicer: &mut Slicer<'a, F>,
+    ) -> Result<(), String> {
         let program = self.program;
         let slots = self.slots;
         let schema = self.schema;
@@ -574,7 +705,6 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let sir = self.sir;
         let shared = self.shared;
         let event_bits = self.found.event_bits;
-        let active_commits = &self.found.active_commits;
         let ordered_available = self.found.ordered_available;
         let effects = self.found.effects;
         let watched_comb = &self.found.watched_comb;
@@ -586,6 +716,38 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let unhandled_rtl_events = &self.found.unhandled_rtl_events;
         let storage = home(shared);
         let written = written_events(&self.found.event_storage, storage);
+        if !ordered_available && !unhandled_rtl_events.is_empty() {
+            tracing::debug!(target: "celox::scheduler",
+                signals = ?unhandled_rtl_events.iter().map(|&event| program.get_path(&plan.events[event].canonical)).collect::<Vec<_>>(),
+                edged = ?edged.iter().map(|&event| program.get_path(&plan.events[event].canonical)).collect::<Vec<_>>(),
+                "compiled scheduler rejected RTL-driven events");
+
+            return Err("RTL logic drives an event signal".into());
+        }
+        let gating: Vec<(usize, Vec<usize>)> = edged
+            .iter()
+            .filter_map(|&source| {
+                let canonical = plan.events[source].canonical;
+                let gated: Vec<usize> = topology
+                    .combinational_derived
+                    .get(&canonical)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|clock| index_of.get(&topology.canonical(clock.clock)).copied())
+                    .filter(|gated| derived.contains(gated))
+                    .collect();
+                (!gated.is_empty()).then_some((source, gated))
+            })
+            .collect();
+        plan.derived = derived.into_iter().collect();
+        plan.gating = gating;
+        // Domain-wave and ordered paths settle eagerly before judging edges
+        // and after every wave, so `lazy` cannot defer settles across slots
+        // there; keeping it enabled would only suppress `incremental_settle`.
+        if plan.uses_waves() && plan.lazy.take().is_some() {
+            plan.lazy_disabled_reason = Some("waves");
+        }
+        self.incremental_settle(plan, comb_slicer);
         tracing::debug!(target: "celox::scheduler",
                 incremental_instructions = plan.incremental.as_ref().map(|cone| cone.units.iter().flat_map(instructions).count()),
                 incremental_source = ?plan.incremental.as_ref().and_then(|cone| cone.source.as_ref()).map(|source| program.get_path(source)),
@@ -599,34 +761,9 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 ?eager_candidate_instructions,
                 comb_instructions = sir.updates.observe.iter().flat_map(instructions).count(),
                 eager_instructions = plan.lazy.as_ref().map(|lazy| lazy.eager.iter().flat_map(instructions).count()),
-                active_commits = ?active_commits.iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>(),
-                kernels = ?plan.fallback.iter().enumerate().map(|(index, reason)| (index, schema.process_origins.get(index).map(ToString::to_string), reason, written(&sir.processes[index]).iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>())).collect::<Vec<_>>(),
+                active_commits = ?plan.active.iter().map(|&event| program.get_path(&plan.events[event].canonical)).collect::<Vec<_>>(),
+                kernels = ?plan.fallback.iter().enumerate().map(|(index, reason)| (index, schema.process_origins.get(index).map(ToString::to_string), reason, written(&sir.processes[index]).iter().map(|&event| program.get_path(&plan.events[event].canonical)).collect::<Vec<_>>())).collect::<Vec<_>>(),
                 "compiled scheduler process plans");
-        if !ordered_available && !unhandled_rtl_events.is_empty() {
-            tracing::debug!(target: "celox::scheduler",
-                signals = ?unhandled_rtl_events.iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>(),
-                edged = ?edged.iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>(),
-                "compiled scheduler rejected RTL-driven events");
-
-            return Err("RTL logic drives an event signal".into());
-        }
-        let gating: Vec<(usize, Vec<usize>)> = edged
-            .iter()
-            .filter_map(|&source| {
-                let signal = plan.events[source].signal;
-                let gated: Vec<usize> = topology
-                    .combinational_derived
-                    .get(&signal)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|clock| index_of.get(&topology.canonical(clock.clock)).copied())
-                    .filter(|gated| derived.contains(gated))
-                    .collect();
-                (!gated.is_empty()).then_some((source, gated))
-            })
-            .collect();
-        plan.derived = derived.into_iter().collect();
-        plan.gating = gating;
         let tracked = plan.tracked();
         if (!plan.active.is_empty() || plan.ordered.is_some())
             && (program.layout().widths[&slots.exit_arg] < event_bits * 2

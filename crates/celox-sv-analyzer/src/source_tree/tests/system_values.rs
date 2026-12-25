@@ -179,7 +179,9 @@ fn native_numeric_call_catalog_and_typed_operand_diagnostics_are_preserved() {
         .unwrap();
         assert!(
             matches!(
-                Source::from_syntax(&tree),
+                Source::from_syntax(&tree)
+                    .as_ref()
+                    .map_err(AnalyzerError::source_error),
                 Err(AnalyzerError::InvalidSystemTfCall { .. })
             ),
             "{call}"
@@ -195,7 +197,7 @@ fn native_numeric_call_catalog_and_typed_operand_diagnostics_are_preserved() {
         )
         .unwrap();
         assert!(
-            matches!(Source::from_syntax(&tree),Err(AnalyzerError::Unsupported(message)) if message.contains(detail)),
+            matches!(Source::from_syntax(&tree).as_ref().map_err(AnalyzerError::source_error), Err(AnalyzerError::Unsupported(message)) if message.contains(detail)),
             "{call}"
         );
     }

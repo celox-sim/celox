@@ -1659,15 +1659,16 @@ fn raw_go(four_state: bool) -> FrontendArtifact {
 
 /// Write `value` to `signal` through the raw memory view.
 fn write_raw<B: SimBackend>(sim: &mut Simulation<B>, signal: crate::SignalRef, value: u8) {
-    let four_state = sim.layout().four_state && signal.is_4state;
-    let bytes = signal.width.div_ceil(8);
+    let slot = sim.signal_layout(signal);
+    let four_state = sim.layout().four_state && slot.is_4state;
+    let bytes = slot.width.div_ceil(8);
     let (pointer, size) = sim.memory_as_mut_ptr();
-    assert!(signal.offset + 2 * bytes <= size);
+    assert!(slot.offset + (1 + usize::from(four_state)) * bytes <= size);
     // Safety: the view holds `size` writable bytes.
     unsafe {
-        *pointer.add(signal.offset) = value;
+        *pointer.add(slot.offset) = value;
         if four_state {
-            *pointer.add(signal.offset + bytes) = 0;
+            *pointer.add(slot.offset + bytes) = 0;
         }
     }
 }
@@ -2021,7 +2022,7 @@ impl<B: SimBackend> celox_runtime::UnitExecutor for Tracing<'_, B> {
 }
 
 impl<B: SimBackend> celox_runtime::HostBoundary for Tracing<'_, B> {
-    fn take_host_writes(&mut self) -> Vec<(crate::SignalRef, celox_runtime::timing::Value)> {
+    fn take_host_writes(&mut self) -> Vec<(crate::SignalSlot, celox_runtime::timing::Value)> {
         let writes = celox_runtime::HostBoundary::take_host_writes(self.sim);
         self.calls.push(format!("host_writes({})", writes.len()));
         writes
@@ -2831,7 +2832,7 @@ endprogram"#;
     }
     assert_eq!((module, program), (2, 2));
     let update = |value: u8| celox_runtime::NbaUpdate {
-        target: sim.signal("q"),
+        target: sim.signal_layout(sim.signal("q")),
         lsb: 0,
         width: 32,
         value: (value.into(), 0u8.into()),
@@ -2894,8 +2895,8 @@ fn public_step_reenters_native_code_until_the_timestamp_is_quiescent() {
 
     struct Capped<'a, B: SimBackend> {
         sim: &'a mut Simulator<B>,
-        budget: crate::SignalRef,
-        value: crate::SignalRef,
+        budget: crate::SignalSlot,
+        value: crate::SignalSlot,
         calls: usize,
         boundaries: Vec<(u64, u8)>,
     }
@@ -2913,7 +2914,7 @@ fn public_step_reenters_native_code_until_the_timestamp_is_quiescent() {
         fn put_compiled_host_inputs(
             &mut self,
             pending: bool,
-            writes: Vec<(crate::SignalRef, celox_runtime::timing::Value)>,
+            writes: Vec<(crate::SignalSlot, celox_runtime::timing::Value)>,
         ) -> Result<(), celox_runtime::SimulatorErrorCode> {
             UnitExecutor::put_compiled_host_inputs(self.sim, pending, writes)
         }
@@ -2939,7 +2940,7 @@ fn public_step_reenters_native_code_until_the_timestamp_is_quiescent() {
         }
     }
     impl<B: SimBackend> HostBoundary for Capped<'_, B> {
-        fn take_host_writes(&mut self) -> Vec<(crate::SignalRef, celox_runtime::timing::Value)> {
+        fn take_host_writes(&mut self) -> Vec<(crate::SignalSlot, celox_runtime::timing::Value)> {
             HostBoundary::take_host_writes(self.sim)
         }
         fn compiled_slots(&self) -> CompiledSlots {
@@ -2971,7 +2972,7 @@ fn public_step_reenters_native_code_until_the_timestamp_is_quiescent() {
             .unwrap();
         sim.run_until(0).unwrap();
         let before = sim.scheduler_stats().reference_steps;
-        let value = sim.signal("x");
+        let value = sim.signal_layout(sim.signal("x"));
         let slots = &sim
             .simulator
             .program
@@ -3029,7 +3030,7 @@ fn public_step_reenters_native_code_until_the_timestamp_is_quiescent() {
                 sim.modify(|io| io.set(pulse, 1u8)).unwrap();
             }
             let before = sim.scheduler_stats().reference_steps;
-            let value = sim.signal("x");
+            let value = sim.signal_layout(sim.signal("x"));
             let slots = &sim
                 .simulator
                 .program
@@ -3091,7 +3092,7 @@ fn public_step_reenters_native_code_until_the_timestamp_is_quiescent() {
             .unwrap();
         sim.run_until(0).unwrap();
         sim.state.set_slot_budgets(3, 100);
-        let value = sim.signal("x");
+        let value = sim.signal_layout(sim.signal("x"));
         let slots = &sim
             .simulator
             .program

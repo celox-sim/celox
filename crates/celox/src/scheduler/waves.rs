@@ -19,7 +19,7 @@ impl Plan<'_> {
         let signals: HashSet<_> = self
             .events
             .iter()
-            .map(|event| storage(event.signal))
+            .flat_map(|event| [storage(event.canonical), storage(event.signal)])
             .collect();
         let mut mask = g.constant(0, g.ready_bits);
         for check in checks.iter().filter(|check| {
@@ -482,16 +482,38 @@ impl Plan<'_> {
                     .iter()
                     .any(|unit| fails(unit) || emits_finish(unit, &self.finish_sites))
                 {
-                    // The reference stops after an evaluation unit that
-                    // ends the run, before publishing its deferred NBAs.
-                    // A combined unit would publish them before `inline`
-                    // can inspect the finish flag.
-                    for units in [event.eval_only.as_ref(), event.apply.as_ref()] {
-                        g.inline_event_writers(
-                            event,
-                            units.expect("derived domains have separate units"),
-                            finish_exit,
-                        );
+                    let eval = event
+                        .eval_only
+                        .as_ref()
+                        .expect("derived domains have separate units");
+                    let apply = event
+                        .apply
+                        .as_ref()
+                        .expect("derived domains have separate units");
+                    if let Some(guard) = &event.termination_guard {
+                        let split_block = g.b.new_block();
+                        let fast_block = g.b.new_block();
+                        let done = g.b.new_block();
+                        guard.emit(g, split_block, fast_block);
+
+                        g.b.switch_to_block(split_block);
+                        g.inline_event_writers(event, eval, finish_exit);
+                        g.inline_event_writers(event, apply, finish_exit);
+                        g.b.seal_block(SIRTerminator::Jump(done, Vec::new()));
+
+                        g.b.switch_to_block(fast_block);
+                        g.inline_event_writers(event, &event.eval_apply, finish_exit);
+                        g.b.seal_block(SIRTerminator::Jump(done, Vec::new()));
+
+                        g.b.switch_to_block(done);
+                    } else {
+                        // The reference stops after an evaluation unit that
+                        // ends the run, before publishing its deferred NBAs.
+                        // A combined unit would publish them before `inline`
+                        // can inspect the finish flag.
+                        for units in [eval, apply] {
+                            g.inline_event_writers(event, units, finish_exit);
+                        }
                     }
                 } else {
                     g.inline_event_writers(event, &event.eval_apply, finish_exit);

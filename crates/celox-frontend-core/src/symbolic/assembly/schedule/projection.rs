@@ -17,6 +17,7 @@ pub(super) fn project_design(
     direct_writes_by_event: HashMap<AbsoluteAddr, Vec<VarAtomBase<RegionedAbsoluteAddr>>>,
     counted: BTreeMap<AbsoluteAddr, EventWatch<AbsoluteAddr>>,
     active_commits: Vec<AbsoluteAddr>,
+    halt_domains: Vec<AbsoluteAddr>,
     settle_flags: Option<scheduler::SettlePartitioning<AbsoluteAddr>>,
     settle_partitions: Vec<scheduler::SettlePartition<AbsoluteAddr>>,
     settle_copies: Vec<(AbsoluteAddr, AbsoluteAddr)>,
@@ -41,6 +42,7 @@ pub(super) fn project_design(
         instance_time_scales,
         bindings,
         clock_domains,
+        sensed_signals,
         ..
     } = design;
     // Transfer each module's metadata to the lookup before allocating
@@ -144,6 +146,7 @@ pub(super) fn project_design(
     let events = project_events(
         clocks,
         clock_domains,
+        sensed_signals,
         reset_clock_map,
         &source_to_state,
         project,
@@ -187,6 +190,7 @@ pub(super) fn project_design(
         .map(|site| site.map(project))
         .collect();
     let active_commits: Vec<StateAddr> = active_commits.into_iter().map(project).collect();
+    let halt_domains: Vec<StateAddr> = halt_domains.into_iter().map(project).collect();
     let time_slots: Vec<StateAddr> = time_slots.into_iter().map(project).collect();
     let sample_shadows: Vec<(StateAddr, StateAddr)> = sample_shadows
         .into_iter()
@@ -295,6 +299,7 @@ pub(super) fn project_design(
             nba_sites,
             host_request_sites,
             active_commits,
+            halt_domains,
             time_slots,
             sample_shadows,
             initial_copies,
@@ -377,6 +382,7 @@ fn state_addresses(
 fn project_events(
     clocks: ClockAnalysis,
     clock_domains: HashMap<AbsoluteAddr, AbsoluteAddr>,
+    sensed_signals: HashMap<AbsoluteAddr, AbsoluteAddr>,
     reset_clock_map: HashMap<AbsoluteAddr, AbsoluteAddr>,
     source_to_state: &HashMap<AbsoluteAddr, StateAddr>,
     project: impl Fn(AbsoluteAddr) -> StateAddr + Copy,
@@ -394,6 +400,10 @@ fn project_events(
         aliases: clock_domains
             .into_iter()
             .map(|(alias, canonical)| (project(alias), project(canonical)))
+            .collect(),
+        sensed_signals: sensed_signals
+            .into_iter()
+            .map(|(handle, signal)| (project(handle), project(signal)))
             .collect(),
         ordered_events: topological_clocks.into_iter().map(project).collect(),
         cascaded_events: cascaded_clocks.into_iter().map(project).collect(),
@@ -562,12 +572,20 @@ fn event_watches(
         .map(|slots| {
             let signal = project(slots.signal);
             let canonical = events.canonical(signal);
-            let domains = event_kinds
+            let mut domains: Vec<_> = event_kinds
                 .get(&canonical)
                 .filter(|_| events.ordered_events.contains(&signal) || canonical != signal)
                 .map(|&kind| (canonical, CounterKind::for_domain(kind)))
                 .into_iter()
                 .collect();
+            for sibling in events.same_signal_siblings(canonical) {
+                if let Some(&kind) = event_kinds.get(&sibling) {
+                    let entry = (sibling, CounterKind::for_domain(kind));
+                    if !domains.contains(&entry) {
+                        domains.push(entry);
+                    }
+                }
+            }
             let object = &design.state_objects[&signal];
             EventWatch {
                 width: object.width,

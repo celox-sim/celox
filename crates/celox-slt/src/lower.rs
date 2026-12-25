@@ -461,6 +461,10 @@ impl SLTToSIRLowerer {
         }
     }
 
+    pub(crate) fn is_four_state(&self) -> bool {
+        self.four_state
+    }
+
     pub fn with_unpacked_input_types<A: Hash + Eq + Clone>(
         mut self,
         arena: &SLTNodeArena<A>,
@@ -555,9 +559,8 @@ impl SLTToSIRLowerer {
         let width = self.get_width(node, arena);
         // A RAM write samples validity as a boolean operand of its enable.
         // Both operands have already been lowered, including any effects.
-        if !self.four_state
-            && *op == BinaryOp::LogicAnd
-            && let Some(known) = index_bounds::in_bounds_knownness(arena, node)
+        if *op == BinaryOp::LogicAnd
+            && let Some(known) = index_bounds::in_bounds_knownness(arena, node, self.four_state)
         {
             return if known == *lhs { l } else { r };
         }

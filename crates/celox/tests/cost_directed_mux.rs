@@ -168,7 +168,8 @@ fn check_shared_scalar_bank(data_type: &str) {
         .unwrap();
     let bank: Vec<_> = (1..=33).map(|i| sim.signal(&format!("data{i}"))).collect();
     assert!(
-        bank.windows(2).all(|p| p[0].offset + 1 == p[1].offset),
+        bank.windows(2)
+            .all(|p| sim.signal_layout(p[0]).offset + 1 == sim.signal_layout(p[1]).offset),
         "{bank:?}"
     );
     let (a, b, x, y) = (

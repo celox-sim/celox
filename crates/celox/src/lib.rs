@@ -56,11 +56,15 @@ mod value_change;
 #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[doc(hidden)]
 pub mod vpi;
-pub use activation_profile::{ActivationCount, ActivationKind, ActivationProfile, ActivationSite};
+pub use activation_profile::{
+    ActivationCount, ActivationKind, ActivationProfile, ActivationSite, DomainSchedulePath,
+    SchedulerPlanReport, SettleScheduleMode,
+};
 pub use backend::SimulatorErrorCode as RuntimeErrorCode;
 pub use backend::{
     EventHandle, LayoutRequirements, MemoryLayout, MemoryLayoutMode, SimBackend, get_byte_size,
 };
+pub use celox_backend_common::NativeTargetCpu;
 pub use celox_design::{
     AssertionDeferral, AssertionDirective, AssertionOutcome, AssertionSite, DomainKind,
     ElaboratedDesign, EventTopology, ProcessOrigin, ReportLocation, RuntimeSchema, Severity,
@@ -85,16 +89,24 @@ pub fn preprocess_sv_sources(
     sources: &[(&str, &std::path::Path)],
     options: &SvPreprocessOptions,
 ) -> Result<PreprocessedSv, SimulatorError> {
-    celox_frontend_sv::preprocess_sv_sources(sources, options)
-        .map_err(|error| SimulatorError::from(parser::sv_analysis_error(error)))
+    celox_frontend_sv::preprocess_sv_sources(sources, options).map_err(|error| {
+        SimulatorError::from(parser::sv_analysis_error(
+            error,
+            parser::SvInput::Raw(sources),
+        ))
+    })
 }
 
 /// Report whether `code` contains any SystemVerilog preprocessor directive or
 /// macro invocation token outside comments, string literals, and escaped
 /// identifiers.
 pub fn sv_has_directives(code: &str, path: &std::path::Path) -> Result<bool, SimulatorError> {
-    celox_frontend_sv::sv_has_directives(code, path)
-        .map_err(|error| SimulatorError::from(parser::sv_analysis_error(error)))
+    celox_frontend_sv::sv_has_directives(code, path).map_err(|error| {
+        SimulatorError::from(parser::sv_analysis_error(
+            error,
+            parser::SvInput::Raw(&[(code, path)]),
+        ))
+    })
 }
 pub use celox_frontend_veryl::{FrontendDiagnostic, LoweringPhase, ParserError};
 /// The functional coverage of covergroups (IEEE 1800-2023 clause 19), as
@@ -130,8 +142,8 @@ pub use interpreter::{
 pub use ir::{
     AbsoluteAddr, AddrLookupError, FrontendLookup, InstancePath, LaidOutProgram, OptimizedSir,
     PortTypeKind, RuntimeDesign, RuntimeErrorInfo, RuntimeInstance, RuntimeProgram,
-    RuntimeVariable, SignalRef, SirProgram, SourceAddr, SourceVarId, UnoptimizedSir, VariableInfo,
-    VariableKind,
+    RuntimeVariable, SignalRef, SignalSlot, SirProgram, SourceAddr, SourceVarId, UnoptimizedSir,
+    VariableInfo, VariableKind,
 };
 pub use memory_file_reader::HostMemoryFileReader;
 pub use num_bigint::BigUint;
@@ -187,9 +199,10 @@ mod host_api {
     pub use celox_macros::veryl_test;
     pub use celox_runtime::{
         BackendExecutor, DerivedTickPlan, DerivedTickPlans, DerivedTickScratch, Edge, EdgeOutcome,
-        EventEdge, EventEdges, FstWriter, Halt, LogicLevel, SignalWrite, VcdSignalDesc,
-        VcdStatistics, VcdWriter, WaveformStatistics, WaveformWriter, move_signal, run_edge,
-        run_edge_level, run_edges, run_edges_levels, run_tick, set_edge_level, set_level,
+        EventEdge, EventEdges, FstWriter, Halt, LogicLevel, ResolvedSignal, SignalSlotFlags,
+        SignalTable, SignalWrite, VcdSignalDesc, VcdStatistics, VcdWriter, WaveformStatistics,
+        WaveformWriter, move_signal, run_edge, run_edge_level, run_edges, run_edges_levels,
+        run_tick, set_edge_level, set_level,
     };
 
     pub struct IOContext<'a, B: SimBackend = DefaultBackend> {
@@ -197,20 +210,34 @@ mod host_api {
         /// Writes a timed simulation observes one at a time; empty
         /// otherwise.
         pub(crate) watch: &'a mut celox_runtime::HostWatch,
+        pub(crate) signals: &'a mut celox_runtime::SignalTable,
     }
 
     impl<'a, B: SimBackend> IOContext<'a, B> {
-        fn write(&mut self, signal: crate::SignalRef, write: impl FnOnce(&mut B)) {
+        fn sync_signals(&mut self) {
+            if self.backend.layout_epoch() != self.signals.epoch() {
+                self.signals.rebind_same_program(&*self.backend);
+            }
+        }
+
+        fn write(&mut self, slot: crate::SignalSlot, write: impl FnOnce(&mut B)) {
             if self.watch.is_empty() {
                 write(self.backend);
             } else {
-                self.watch.write(self.backend, signal, write);
+                self.watch.write(self.backend, slot, write);
             }
+        }
+
+        /// Read the current stored value without evaluating combinational logic.
+        pub fn get(&self, signal: crate::SignalRef) -> crate::BigUint {
+            let slot = self.signals.slot(signal);
+            self.backend.get(slot)
         }
 
         /// Read the bytes of a string slot without evaluating the design.
         pub fn get_string(&self, signal: crate::SignalRef) -> Vec<u8> {
-            let handle = self.backend.get_as::<u32>(signal);
+            let slot = self.signals.slot(signal);
+            let handle = self.backend.get_as::<u32>(slot);
             self.backend.heap().string(handle).to_vec()
         }
 
@@ -221,17 +248,22 @@ mod host_api {
         }
 
         pub fn set<T: Copy>(&mut self, signal: crate::SignalRef, val: T) {
-            self.write(signal, |backend| backend.set(signal, val));
+            self.sync_signals();
+            let slot = self.signals.slot(signal);
+            self.write(slot, |backend| backend.set(slot, val));
         }
 
         pub fn set_wide(&mut self, signal: crate::SignalRef, val: crate::BigUint) {
-            self.write(signal, |backend| backend.set_wide(signal, val));
+            self.sync_signals();
+            let slot = self.signals.slot(signal);
+            self.write(slot, |backend| backend.set_wide(slot, val));
         }
 
         /// Read the current stored payload and X/Z mask without evaluating
         /// combinational logic. Includes earlier writes in this `modify` call.
         pub fn get_four_state(&self, signal: crate::SignalRef) -> (crate::BigUint, crate::BigUint) {
-            self.backend.get_four_state(signal)
+            let slot = self.signals.slot(signal);
+            self.backend.get_four_state(slot)
         }
 
         pub fn set_four_state(
@@ -240,7 +272,46 @@ mod host_api {
             val: crate::BigUint,
             mask: crate::BigUint,
         ) {
-            self.write(signal, |backend| backend.set_four_state(signal, val, mask));
+            self.sync_signals();
+            let resolved = self.signals.resolve(signal);
+            if resolved.flags.is_speculative_2s() && mask.bits() != 0 {
+                if let Some(addr) = self.signals.addr(signal) {
+                    self.backend.deopt_on_external_x(&addr);
+                    self.sync_signals();
+                }
+            }
+            let slot = self.signals.slot(signal);
+            self.write(slot, |backend| backend.set_four_state(slot, val, mask));
+        }
+
+        #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        pub(crate) fn get_four_state_slot(
+            &self,
+            slot: crate::SignalSlot,
+        ) -> (crate::BigUint, crate::BigUint) {
+            self.backend.get_four_state(slot)
+        }
+
+        #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        pub(crate) fn set_four_state_slot(
+            &mut self,
+            slot: crate::SignalSlot,
+            val: crate::BigUint,
+            mask: crate::BigUint,
+        ) {
+            self.write(slot, |backend| backend.set_four_state(slot, val, mask));
+        }
+
+        #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        pub(crate) fn get_string_slot(&self, slot: crate::SignalSlot) -> Vec<u8> {
+            let handle = self.backend.get_as::<u32>(slot);
+            self.backend.heap().string(handle).to_vec()
+        }
+
+        #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        pub(crate) fn set_string_slot(&mut self, slot: crate::SignalSlot, bytes: &[u8]) {
+            let handle = self.backend.heap_mut().intern(bytes);
+            self.write(slot, |backend| backend.set(slot, handle));
         }
     }
 
@@ -288,7 +359,7 @@ mod host_api {
 
         /// The stored value, with X/Z bits as their payload.
         pub fn get(&self, signal: crate::SignalRef) -> crate::BigUint {
-            self.io.backend.get(signal)
+            self.io.get(signal)
         }
 
         /// The stored payload and X/Z mask.
@@ -326,6 +397,36 @@ mod host_api {
             self.wrote = true;
             self.io.set_four_state(signal, val, mask);
         }
+
+        #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        pub(crate) fn get_four_state_slot(
+            &self,
+            slot: crate::SignalSlot,
+        ) -> (crate::BigUint, crate::BigUint) {
+            self.io.get_four_state_slot(slot)
+        }
+
+        #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        pub(crate) fn set_four_state_slot(
+            &mut self,
+            slot: crate::SignalSlot,
+            val: crate::BigUint,
+            mask: crate::BigUint,
+        ) {
+            self.wrote = true;
+            self.io.set_four_state_slot(slot, val, mask);
+        }
+
+        #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        pub(crate) fn get_string_slot(&self, slot: crate::SignalSlot) -> Vec<u8> {
+            self.io.get_string_slot(slot)
+        }
+
+        #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        pub(crate) fn set_string_slot(&mut self, slot: crate::SignalSlot, bytes: &[u8]) {
+            self.wrote = true;
+            self.io.set_string_slot(slot, bytes);
+        }
     }
 
     #[cfg(any(
@@ -353,6 +454,7 @@ mod host_api {
         AppendedNativeImage, InitialMemoryFileReport, NativeBackend, NativeCodeEntry,
         NativeImageArchitecture, NativeImageContainerError, NativeProgramImage,
         NativeProgramInstance, NativeProgramLoadError, NativeSignalIdentity, SharedNativeCode,
+        Speculative2sStats,
     };
     #[cfg(any(
         target_arch = "x86_64",

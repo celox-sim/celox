@@ -18,6 +18,7 @@ macro_rules! timed_sub {
 }
 
 mod comb;
+mod comb_startup_elim;
 mod dependencies;
 mod design;
 mod flip_flops;
@@ -55,6 +56,7 @@ struct Design {
     global_boundaries: HashMap<AbsoluteAddr, BTreeSet<usize>>,
     unpacked_element_widths: HashMap<AbsoluteAddr, usize>,
     clock_domains: HashMap<AbsoluteAddr, AbsoluteAddr>,
+    sensed_signals: HashMap<AbsoluteAddr, AbsoluteAddr>,
     /// The readiness bit gated `always_comb` units read, if any is gated.
     startup_ready: Option<AbsoluteAddr>,
     /// See [`SymbolicRtl::site_homes`].
@@ -327,6 +329,7 @@ pub fn schedule_with_hierarchy(
             &logic.comb_blocks,
             &logic.global_arena,
             &design.clock_domains,
+            &design.sensed_signals,
             &design.expanded,
             &design.instance_modules,
             &design.modules,
@@ -337,13 +340,17 @@ pub fn schedule_with_hierarchy(
 
     // The event signals and their aliases: a partitioned settle keeps their
     // paths apart from the rest.
-    let clock_nets = event_nets(
+    let mut clock_nets = event_nets(
         &clocks.topological_clocks.iter().copied().collect(),
         &design.clock_domains,
     );
+    clock_nets.extend(design.sensed_signals.values().copied());
     // Stores to event signals update shared trigger bytes; their writers stay
     // in one lane of a partitioned schedule.
     let lane0_objects = parallel.enabled().then(|| clock_nets.clone());
+    comb_startup_elim::eliminate_time_zero_wildcard_gates(
+        &design, &mut logic, &units, &variables, four_state,
+    );
     let (mut persistent_comb_state, comb_startups) =
         comb_process_state(&logic, &variables, four_state);
     let inlined_nets = inline_unobserved_nets(
@@ -359,6 +366,7 @@ pub fn schedule_with_hierarchy(
         &counted,
         &occurrence_probes,
         &declaration_probes,
+        &comb_startups,
     )?;
     if !four_state {
         celox_slt::decode::reduce_two_state_decodes(
@@ -414,6 +422,7 @@ pub fn schedule_with_hierarchy(
             &clock_nets,
             &shared_calculations,
             &design.unpacked_element_widths,
+            four_state,
         )
     } else {
         EventUnits::default()
@@ -422,7 +431,16 @@ pub fn schedule_with_hierarchy(
     let grouping = if let Some(request) = settle_flags.clone() {
         scheduler::CombGrouping::Partitioned(request)
     } else if !parallel.enabled() && !units.updates.events.is_empty() {
-        scheduler::CombGrouping::EventDomains(write_domains)
+        let clock_inputs = clock_nets
+            .iter()
+            .copied()
+            .filter(|addr| !write_domains.contains_key(addr))
+            .chain(units.timing.time_slots.iter().copied())
+            .collect();
+        scheduler::CombGrouping::EventDomains {
+            write_domains,
+            clock_inputs,
+        }
     } else {
         scheduler::CombGrouping::Whole
     };
@@ -529,12 +547,98 @@ pub fn schedule_with_hierarchy(
         .map(|(_, units)| units)
         .filter(|units| !units.is_empty())
         .count();
+    let halt_sites: HashSet<u32> = units
+        .runtime_event_sites
+        .iter()
+        .enumerate()
+        .filter(|(_, site)| {
+            matches!(
+                site.kind,
+                celox_design::RuntimeEventKind::Finish | celox_design::RuntimeEventKind::Stop
+            ) || site.kind.is_fatal()
+        })
+        .map(|(index, _)| index as u32)
+        .collect();
+    let unit_directly_halts = |unit: &ExecutionUnit<RegionedAbsoluteAddr>| {
+        unit.blocks
+            .values()
+            .any(|block| matches!(block.terminator, celox_sir::SIRTerminator::Error(_)))
+            || unit
+                .blocks
+                .values()
+                .flat_map(|block| &block.instructions)
+                .any(|inst| {
+                    inst.may_fail()
+                        || matches!(
+                            inst,
+                            celox_sir::SIRInstruction::RuntimeEvent { site_id, .. }
+                                if halt_sites.contains(site_id)
+                        )
+                })
+    };
+    let mut fn_halts: Vec<bool> = units
+        .functions
+        .iter()
+        .map(|func| unit_directly_halts(&func.unit))
+        .collect();
+    loop {
+        let mut changed = false;
+        for (idx, func) in units.functions.iter().enumerate() {
+            if fn_halts[idx] {
+                continue;
+            }
+            if func
+                .unit
+                .blocks
+                .values()
+                .flat_map(|block| &block.instructions)
+                .any(|inst| {
+                    matches!(
+                        inst,
+                        celox_sir::SIRInstruction::Call { function, .. }
+                            if fn_halts.get(function.0 as usize).copied().unwrap_or(false)
+                    )
+                })
+            {
+                fn_halts[idx] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let unit_may_halt = |unit: &ExecutionUnit<RegionedAbsoluteAddr>| {
+        unit_directly_halts(unit)
+            || unit
+                .blocks
+                .values()
+                .flat_map(|block| &block.instructions)
+                .any(|inst| {
+                    matches!(
+                        inst,
+                        celox_sir::SIRInstruction::Call { function, .. }
+                            if fn_halts.get(function.0 as usize).copied().unwrap_or(false)
+                    )
+                })
+    };
+    let mut halt_domains: Vec<AbsoluteAddr> = units
+        .updates
+        .groups(UpdateEntry::Transition)
+        .filter(|(_, eus)| eus.iter().any(unit_may_halt))
+        .map(|(&domain, _)| domain)
+        .collect();
+    halt_domains.sort_unstable();
+    halt_domains.dedup();
     // With process kernels, a round in which a zero delay is pending after
     // domains triggered evaluates them before the inactive region and
-    // publishes them in the NBA region (IEEE 1800-2023 4.5). Only those
-    // rounds use the split units; the fused units stay the default.
-    let needs_split_path =
-        active_ff_domains > 1 || !clocks.cascaded_clocks.is_empty() || !units.processes.is_empty();
+    // publishes them in the NBA region (IEEE 1800-2023 4.5). Domains that may
+    // halt (`$finish`, `$fatal`, runtime error) also need split units so NBAs
+    // are not published when evaluation halts.
+    let needs_split_path = active_ff_domains > 1
+        || !clocks.cascaded_clocks.is_empty()
+        || !units.processes.is_empty()
+        || !halt_domains.is_empty();
     let parallel_sir = plan_parallel_sir(
         parallel,
         &units.updates,
@@ -590,6 +694,7 @@ pub fn schedule_with_hierarchy(
         direct_writes_by_event,
         counted,
         active_commits,
+        halt_domains,
         settle_flags,
         settle_partitions,
         settle_copies,

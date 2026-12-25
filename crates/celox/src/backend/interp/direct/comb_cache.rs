@@ -185,7 +185,7 @@ impl WireRead {
 impl WireCopy {
     fn bind(
         stmt: &Stmt,
-        signals: &[SignalRef],
+        signals: &[SignalSlot],
         observer: &Observer,
         four_state: bool,
     ) -> Option<Self> {
@@ -230,7 +230,7 @@ impl WireCopy {
 
 // Physical bits within one storage plane. For selections spanning
 // unpacked elements the interval may include padding between elements.
-fn selected_bits(s: SignalRef, selection: Option<(usize, usize)>) -> Option<std::ops::Range<u64>> {
+fn selected_bits(s: SignalSlot, selection: Option<(usize, usize)>) -> Option<std::ops::Range<u64>> {
     let (lsb, width) = selection?;
     let end = lsb.checked_add(width)?;
     if width == 0 || end > s.width {
@@ -260,7 +260,7 @@ fn subscription_mask(word: usize, bits: &std::ops::Range<u64>) -> u64 {
 // A static part-select only reads its own bits. A wide packed bus
 // may otherwise exhaust the budget or wake all its consumers.
 fn subscribe_words(
-    signal: SignalRef,
+    signal: SignalSlot,
     four_state: bool,
     selection: Option<(usize, usize)>,
     mut remaining: usize,
@@ -386,7 +386,7 @@ fn scatter_ranges(parts: &[Stmt], target: usize) -> Option<Vec<(usize, usize, us
 // stores also prove that no RHS can read a previously written slice.
 pub(super) fn pack(
     stmt: &mut Stmt,
-    signals: &[SignalRef],
+    signals: &[SignalSlot],
     observed: impl FnOnce(usize) -> bool,
 ) -> Option<()> {
     let sequential = matches!(stmt, Stmt::Block(_));
@@ -463,9 +463,9 @@ pub(super) fn pack(
 // either can have changed since the last pass, including via a restore.
 struct MemoryRead {
     inverted: bool,
-    address: SignalRef,
-    memory: SignalRef,
-    target: SignalRef,
+    address: SignalSlot,
+    memory: SignalSlot,
+    target: SignalSlot,
     previous: Option<(u64, u64)>,
     window: Option<Window>,
 }
@@ -482,7 +482,7 @@ impl MemoryRead {
         Some((base, index, inverted))
     }
 
-    fn bind(stmt: &Stmt, signals: &[SignalRef], four_state: bool) -> Option<Self> {
+    fn bind(stmt: &Stmt, signals: &[SignalSlot], four_state: bool) -> Option<Self> {
         let Stmt::Assign(dest, expr) = stmt else {
             return None;
         };
@@ -628,7 +628,7 @@ fn initializes_frame(f: &Function, call: &Invocation, slots: &[usize]) -> bool {
 // A slice store evaluates its RHS only after finding a valid window.
 // A single store can occur inside a concatenation assignment. Keep the
 // destination subscribed even when its call frame is overwritten.
-fn assigned_value<'a>(mut stmt: &'a Stmt, signals: &[SignalRef]) -> Option<(usize, &'a Expr)> {
+fn assigned_value<'a>(mut stmt: &'a Stmt, signals: &[SignalSlot]) -> Option<(usize, &'a Expr)> {
     while let Stmt::Block(parts) | Stmt::Parallel(parts) = stmt {
         let [only] = parts.as_slice() else {
             return None;
@@ -661,7 +661,7 @@ fn unconditional_calls(e: &Expr) -> bool {
     }
 }
 
-fn storage_words(signal: SignalRef, four_state: bool) -> std::ops::Range<usize> {
+fn storage_words(signal: SignalSlot, four_state: bool) -> std::ops::Range<usize> {
     let plane = signal
         .array_layout
         .map_or_else(|| get_byte_size(signal.width), |a| a.plane_size);
@@ -717,7 +717,7 @@ impl Cache {
     pub(super) fn new(
         body: &[Stmt],
         feedback: &[celox_frontend_core::direct::Feedback],
-        signals: &[SignalRef],
+        signals: &[SignalSlot],
         drivers: Drivers<'_>,
         backend: &InterpBackend,
         domains: &[Domain],
@@ -1090,7 +1090,7 @@ impl Cache {
     // Compile the write sets against the final image layout. A slot here
     // indexes a watched word, not a declaration. This includes aliases,
     // unaligned writes and both planes of four-state storage.
-    fn slots(&self, writes: impl IntoIterator<Item = SignalRef>) -> Vec<usize> {
+    fn slots(&self, writes: impl IntoIterator<Item = SignalSlot>) -> Vec<usize> {
         let mut slots = Vec::new();
         for signal in writes {
             let (offset, len) = extent(signal);
@@ -1317,7 +1317,7 @@ impl Cache {
         }
     }
 
-    pub(in crate::backend::interp) fn signal(&mut self, signal: SignalRef) {
+    pub(in crate::backend::interp) fn signal(&mut self, signal: SignalSlot) {
         let (offset, len) = extent(signal);
         self.track_range(offset, len);
     }
@@ -1590,7 +1590,7 @@ impl Cache {
 
 // A subview of an unpacked array retains the full distance between
 // planes. Cover the last element even when each element has padding.
-pub(super) fn extent(signal: SignalRef) -> (usize, usize) {
+pub(super) fn extent(signal: SignalSlot) -> (usize, usize) {
     let (data, plane) = signal.array_layout.map_or_else(
         || {
             let bytes = get_byte_size(signal.width);
@@ -2832,8 +2832,8 @@ mod tests {
         .four_state(true)
         .build_interpreter()
         .unwrap();
-        let a = sim.signal("a");
-        let q = sim.signal("q");
+        let a = sim.signal_layout(sim.signal("a"));
+        let q = sim.signal_layout(sim.signal("q"));
         let p = sim.simulator.backend.direct.as_ref().unwrap();
         let id = p
             .kernels
@@ -3133,7 +3133,7 @@ mod tests {
         .four_state(true)
         .build_interpreter()
         .unwrap();
-        let q = sim.signal("q");
+        let q = sim.signal_layout(sim.signal("q"));
         let p = sim.simulator.backend.direct.as_mut().unwrap();
         let consumer = p
             .kernels
@@ -3185,7 +3185,7 @@ mod tests {
 
     #[test]
     fn a_slice_must_be_in_range_before_its_call_can_overwrite_a_frame() {
-        let signals = [SignalRef {
+        let signals = [SignalSlot {
             offset: 0,
             width: 256,
             is_4state: true,
@@ -3691,6 +3691,7 @@ mod tests {
             .build_interpreter()
             .unwrap();
             let q = sim.signal("q");
+            let q_slot = sim.signal_layout(q);
             let full = low_mask(135);
             sim.run_until(1).unwrap();
             let cp = sim.checkpoint().unwrap();
@@ -3701,7 +3702,7 @@ mod tests {
                     plan.cache
                         .memory_reads
                         .values()
-                        .any(|r| r.target.offset == q.offset && r.previous.is_some())
+                        .any(|r| r.target.offset == q_slot.offset && r.previous.is_some())
                 );
             }
             let changed = &full ^ (BigUint::from(1u8) << 132usize);
@@ -3802,7 +3803,7 @@ mod tests {
     }
     #[test]
     fn subscriptions_wake_only_for_selected_bits_across_words_and_strides() {
-        let signal = SignalRef {
+        let signal = SignalSlot {
             offset: 0,
             width: 13 * 8,
             is_4state: true,
@@ -3909,7 +3910,7 @@ mod tests {
 
     #[test]
     fn pack_sequential_slices_preserves_dependencies_and_original_bit_order() {
-        let signal = |offset, width| SignalRef {
+        let signal = |offset, width| SignalSlot {
             offset,
             width,
             is_4state: true,

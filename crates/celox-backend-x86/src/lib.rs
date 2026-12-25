@@ -11,6 +11,8 @@
 //! layout. It does not know about the Veryl frontend, simulator facade, or
 //! testbench runtime.
 
+pub use celox_backend_common::NativeTargetCpu;
+
 pub type HashMap<K, V> = fxhash::FxHashMap<K, V>;
 pub type HashSet<K> = fxhash::FxHashSet<K>;
 
@@ -74,6 +76,10 @@ pub struct X86BackendOptions {
     /// scratch live on the machine stack, one copy per activation.
     pub function: Option<FunctionId>,
     pub diagnostics: NativeDiagnostics,
+    /// Target CPU ISA profile (`native` detects host features, `portable`
+    /// restricts to baseline x86-64 with `R15` state base, `x86-64-v3` enables
+    /// BMI1/BMI2/AVX/POPCNT with `R15` state base).
+    pub target_cpu: NativeTargetCpu,
     /// The target features to compile for instead of the host's, so a test
     /// can compile through the whole pipeline for a host it does not run on.
     #[cfg(test)]
@@ -112,6 +118,7 @@ impl Default for X86BackendOptions {
             functions: None,
             function: None,
             diagnostics: NativeDiagnostics::default(),
+            target_cpu: NativeTargetCpu::Native,
             #[cfg(test)]
             target_features: None,
         }

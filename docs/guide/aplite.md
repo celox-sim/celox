@@ -111,9 +111,10 @@ uniform over the projection.
 
 Finding one solution can cost much less than counting all solutions for
 uniform sampling. Aplite found a witness for all 185 selected problems
-from the [2020–2026 Model Counting Competitions](https://mccompetition.org/past_iterations).
-At default limits it completed exact sampling on 128 of them. These
-figures describe the selected cases, which favor smaller inputs.
+from the [2020–2026 Model Counting Competitions](https://mccompetition.org/past_iterations)
+and completed exact counting and uniform sampling on all 185 of them at
+default limits. These figures describe the selected cases, which favor
+smaller inputs.
 
 | Workload | What it tests | Completed |
 | --- | --- | ---: |
@@ -123,8 +124,8 @@ figures describe the selected cases, which favor smaller inputs.
 | Aggregate constraints | Credit limits, signed ranges and wrapping sums over 4–16 fields | 24/24 |
 | Veryl combinational loop examples | Whether branch conditions along a path can hold together | 13/13 |
 | [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 150/150 |
-| MC 2020–2026 ordinary | Count assignments to all variables | 65/97 |
-| MC 2022–2026 projected | Count distinct values of selected variables | 63/88 |
+| MC 2020–2026 ordinary | Count assignments to all variables | 97/97 |
+| MC 2022–2026 projected | Count distinct values of selected variables | 88/88 |
 
 The DMA cases model [OpenTitan buffer placement](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/ip/dma/dv/env/dma_seq_item.sv#L142-L331).
 In `sv_dma_soc`, each 64-bit address lies in a 4 GiB window. The two
@@ -141,14 +142,13 @@ reversing 32 data bits and applying a 32-bit mask gives 2⁶⁴ distinct
 Each output counts once, even when many input pairs produce it.
 
 Completion requires a matching reference count and, for satisfiable
-inputs, 32 draws checked against the original formula. Start with the
-default limits and retry cases marked `limit` with `--large-count`.
-The larger profile completed 26/27 problems from MC 2025 and all 26
-from the [MC 2026 public set](https://mccompetition.org/2026/mc_description).
-For MC 2024 it completed **55 of 61** problems, including
-all 40 in `--mc2024` and `--mc2024-extra`. On the 21 problems in
-`--mc2024-wide`, it completed 15 compared with 11 at default limits.
-The wide suite peaked at 4.2 GiB with a 120-second deadline per problem.
+inputs, 32 draws checked against the original formula. All 185 selected
+problems across MC 2020–2026 — including all 61 in MC 2024 (`--mc2024`,
+`--mc2024-extra`, and `--mc2024-wide`), all 27 in MC 2025, and all 26 in
+the [MC 2026 public set](https://mccompetition.org/2026/mc_description)
+— complete at default limits (10-second deadline per problem; slowest
+preparation was 5.01 s on MC 2023 `track1_145`). An optional
+`--large-count` profile remains available for larger custom workloads.
 See the [selection criteria and commands](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md).
 These measurements exclude simulator overhead.
 

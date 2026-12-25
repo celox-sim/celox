@@ -1,0 +1,14 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+sv_analysis_error
+
+  × multiple variable drivers for `y`, written at drivers.sv:5, drivers.sv:6
+   ╭─[drivers.sv:5:5]
+ 4 │ );
+ 5 │     always_comb y = a;
+   ·     ─────────┬────────
+   ·              ╰── invalid here
+ 6 │     always_comb y = ~a;
+   ╰────

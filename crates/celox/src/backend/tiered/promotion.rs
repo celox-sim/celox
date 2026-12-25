@@ -339,6 +339,21 @@ impl Simulation<TieredBackend> {
         next.simulator
             .adopt_waveforms(&mut self.simulator, &transfer.variables.bindings)
             .ok_or_else(|| failure("inconsistent waveform layout"))?;
+        let next_addrs: Vec<_> = next
+            .simulator
+            .backend
+            .layout()
+            .offsets
+            .keys()
+            .copied()
+            .collect();
+        let mut signals = std::mem::take(&mut self.simulator.signals);
+        signals.rebind_transferred(
+            &transfer.variables.addr_bindings,
+            next_addrs,
+            &next.simulator.backend,
+        );
+        next.simulator.signals = signals;
         next.simulator.backend.promotion = Promotion::NativeRun {
             after_slots: 0,
             compile,
@@ -352,17 +367,13 @@ impl Simulation<TieredBackend> {
 
     /// Poll between slots with all output drained. Return the number of
     /// slots that may run before checking the asynchronous compiler again.
-    /// The caller lends every signal handle retained between slots. Rewrite
-    /// these handles from the same declaration table used to transfer state.
+    /// Retained [`SignalRef`] handles are rebound automatically through the
+    /// simulator's [`celox_runtime::SignalTable`].
     #[doc(hidden)]
-    pub fn native_run_budget(
-        &mut self,
-        steps: u64,
-        handles: &mut [SignalRef],
-    ) -> Result<u64, &SimulatorError> {
+    pub fn native_run_budget(&mut self, steps: u64) -> Result<u64, &SimulatorError> {
         // A failed compile or transfer is an error of this run. It must
         // never grant an unlimited budget to the direct executor.
-        let budget = match self.poll_native_run(steps, handles) {
+        let budget = match self.poll_native_run(steps) {
             Ok(budget) => budget,
             Err(error) => {
                 self.simulator.backend.promotion = Promotion::Failed(error);
@@ -375,11 +386,7 @@ impl Simulation<TieredBackend> {
         }
     }
 
-    fn poll_native_run(
-        &mut self,
-        steps: u64,
-        handles: &mut [SignalRef],
-    ) -> Result<u64, SimulatorError> {
+    fn poll_native_run(&mut self, steps: u64) -> Result<u64, SimulatorError> {
         const WARMUP: u64 = 128;
         const POLL: u64 = 1024;
         let backend = &mut self.simulator.backend;
@@ -402,7 +409,7 @@ impl Simulation<TieredBackend> {
             .process_stops(backend)
             .ok_or_else(|| failure("inconsistent scheduler state at a completed time slot"))?;
         let compile = image.compile;
-        let next = image.enter(self, &stops, handles)?;
+        let next = image.enter(self, &stops)?;
         // Releasing the direct runtime is part of the pause between slots.
         *self = next;
         self.simulator.backend.promotion = Promotion::NativeRun {
@@ -461,25 +468,9 @@ impl Image {
         Ok((next, self.transfer))
     }
 
-    fn enter(
-        self,
-        old: &mut Run,
-        stops: &[ProcessStop],
-        handles: &mut [SignalRef],
-    ) -> Result<Run, SimulatorError> {
+    fn enter(self, old: &mut Run, stops: &[ProcessStop]) -> Result<Run, SimulatorError> {
         let (mut next, transfer) = self.instantiate(old)?;
         let roots = transfer.resume(stops, |id| old.state.activation_kernel(id))?;
-        let relocated = handles
-            .iter()
-            .map(|handle| {
-                transfer
-                    .variables
-                    .bindings
-                    .iter()
-                    .find_map(|(src, dst)| (src == handle).then_some(*dst))
-                    .ok_or_else(|| failure("unknown live signal handle"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let from = &old.simulator.backend;
         let to = &mut next.simulator.backend;
         transfer.variables.copy(from, to);
@@ -501,7 +492,7 @@ impl Image {
             to.set_four_state(dst, value, mask);
         }
         next.state.set_time(to, old.time());
-        transfer.arm_comb(to);
+        transfer.arm_comb(from, to);
         next.simulator.settle_imported_state()?;
         next.simulator.initialize_copies();
         // Event baselines start with the settled value. Restore the
@@ -529,7 +520,21 @@ impl Image {
             .adopt_waveforms(&mut old.simulator, &transfer.variables.bindings)
             .ok_or_else(|| failure("inconsistent waveform layout"))?;
         // All fallible work precedes the ownership transfer.
-        handles.copy_from_slice(&relocated);
+        let next_addrs: Vec<_> = next
+            .simulator
+            .backend
+            .layout()
+            .offsets
+            .keys()
+            .copied()
+            .collect();
+        let mut signals = std::mem::take(&mut old.simulator.signals);
+        signals.rebind_transferred(
+            &transfer.variables.addr_bindings,
+            next_addrs,
+            &next.simulator.backend,
+        );
+        next.simulator.signals = signals;
         std::mem::swap(old.simulator.files_mut(), next.simulator.files_mut());
         std::mem::swap(
             &mut old.simulator.stochastic_queues,
@@ -575,7 +580,7 @@ mod tests {
 
     fn adopt(sim: &mut Run) {
         let before = (sim.time(), sim.next_event_time());
-        sim.native_run_budget(0, &mut []).unwrap();
+        sim.native_run_budget(0).unwrap();
         assert!(
             sim.simulator.backend.is_compiled(),
             "promotion error: {:?}, stops: {:?}",
@@ -605,26 +610,60 @@ mod tests {
         direct.run_until(1).unwrap();
         let count = direct.signal("count");
         let unused = direct.signal("unused");
+        let count_slot = direct.signal_layout(count);
+        let unused_slot = direct.signal_layout(unused);
         assert_eq!(direct.get(count), 13762u32.into());
         assert_eq!(direct.get(unused), 0u32.into());
         let mut next = run(source, false);
         let home = next.signal("count");
+        let home_slot = next.signal_layout(home);
         for (alias, owner) in [(addr(0), addr(1)), (addr(1), addr(0))] {
             let aliases = HashMap::from_iter([(alias, owner)]);
-            let mut entries = [(alias, unused), (owner, count)];
+            let mut entries = [(alias, unused_slot), (owner, count_slot)];
             for _ in 0..2 {
                 let mut variables = transfer::Variables::default();
                 for (address, from) in entries {
-                    variables.bind(&aliases, &address, (from, home));
+                    variables.bind(&aliases, address, &address, (from, home_slot));
                 }
                 assert_eq!(variables.bindings.len(), 2);
-                assert!(variables.bindings.contains(&(unused, home)));
-                assert!(variables.bindings.contains(&(count, home)));
-                next.simulator.backend.set(home, 0u32);
+                assert!(variables.bindings.contains(&(unused_slot, home_slot)));
+                assert!(variables.bindings.contains(&(count_slot, home_slot)));
+                next.simulator.backend.set(home_slot, 0u32);
                 variables.copy(&direct.simulator.backend, &mut next.simulator.backend);
                 assert_eq!(next.get(home), 13762u32.into());
                 entries.reverse();
             }
+        }
+    }
+
+    #[test]
+    fn signal_ref_survives_layout_changing_native_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(input logic [15:0] ext_in, output logic [15:0] acc);
+                bit clk;
+                always #1 clk = !clk;
+                always @(posedge clk) acc <= acc + ext_in;
+                initial begin acc = 16'h0010; end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            // Resolve SignalRefs BEFORE layout-changing direct -> native promotion.
+            let ext_in = sim.signal("ext_in");
+            let acc = sim.signal("acc");
+            sim.modify(|io| io.set(ext_in, 3u16)).unwrap();
+            sim.run_until(3).unwrap();
+            let before_val = sim.get(acc);
+            assert_eq!(before_val, 0x16u16.into());
+
+            compile(&mut sim);
+            adopt(&mut sim);
+
+            // Same SignalRef handles must remain valid for reads and writes after promotion.
+            assert_eq!(sim.get(acc), before_val);
+            sim.modify(|io| io.set(ext_in, 5u16)).unwrap();
+            sim.run_until(5).unwrap();
+            assert_eq!(sim.get(acc), 0x1bu16.into());
         }
     }
 
@@ -1155,7 +1194,7 @@ mod tests {
             std::thread::yield_now();
         }
         for _ in 0..2 {
-            assert!(sim.native_run_budget(128, &mut []).is_err());
+            assert!(sim.native_run_budget(128).is_err());
             assert_eq!(
                 sim.native_run_status().0,
                 crate::TieredPromotionStatus::Failed
@@ -1418,7 +1457,7 @@ mod tests {
             sim.native_run_status().0,
             crate::TieredPromotionStatus::Pending
         );
-        sim.native_run_budget(13, &mut []).unwrap();
+        sim.native_run_budget(13).unwrap();
         assert_eq!(
             sim.native_run_status().0,
             crate::TieredPromotionStatus::Promoted

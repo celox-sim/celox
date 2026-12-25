@@ -238,6 +238,9 @@ pub(super) fn choose_comb_alternatives(
                         .or_default()
                         .push(target.access);
                 }
+                if let Some(gate) = alternative.symbolic_gate {
+                    imperative.insert(locate(gate));
+                }
             } else {
                 imperative.insert(locate(alternative.process));
             }

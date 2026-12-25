@@ -95,6 +95,20 @@ export function affectsHeliodorArm64(files) {
     );
 }
 
+export function affectsWorkflowLockfile(files) {
+  return files
+    .map((path) => path.replace(/^\.\//, ""))
+    .some(
+      (path) =>
+        startsWithAny(path, [
+          ".github/workflows/",
+          ".github/actions/",
+          "scripts/ci-changes.",
+          "scripts/check-workflow-lockfile-scope.",
+        ]) || /(?:^|\/)action\.ya?ml$/.test(path),
+    );
+}
+
 export function cutsRelease(files) {
   return files.some(
     (path) => path.replace(/^\.\//, "") === ".release-please-manifest.json",
@@ -186,6 +200,11 @@ export function classifyFiles(files, { releasePlease = false } = {}) {
       continue;
     }
 
+    if (startsWithAny(path, ["examples/mixed-template/"])) {
+      affected.rust = true;
+      continue;
+    }
+
     if (
       startsWithAny(path, ["packages/", "examples/"]) ||
       [
@@ -274,10 +293,11 @@ if (
     (process.env.QUEUE_VALIDATION !== "false" && process.env.GITHUB_EVENT_NAME !== "pull_request");
   const affected =
     files === null
-      ? { ...ALL_AFFECTED, heliodor_arm64: true }
+      ? { ...ALL_AFFECTED, heliodor_arm64: true, workflow_lockfile: true }
       : {
           ...classifyFiles(files, { releasePlease: !queue && process.env.RELEASE_PLEASE_PR === "true" }),
           heliodor_arm64: affectsHeliodorArm64(files),
+          workflow_lockfile: affectsWorkflowLockfile(files),
         };
   const scope = rustScopeOutputs(
     process.env.GITHUB_EVENT_NAME === "pull_request" &&

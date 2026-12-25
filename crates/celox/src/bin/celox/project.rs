@@ -201,6 +201,7 @@ struct Target {
 #[derive(Default)]
 pub(super) struct Design {
     pub project_root: Option<PathBuf>,
+    pub manifest_dir: Option<PathBuf>,
     pub diagnostics: celox::DiagnosticPolicy,
     /// Compatibility: zero results for empty SV array reductions.
     pub legacy_empty_reductions: bool,
@@ -343,6 +344,7 @@ impl DesignArgs {
                     .map_err(|error| format!("invalid project {}: {error}", path.display()))?;
                 let base = path.parent().expect("canonical project has a parent");
                 manifest_source_root = Some(base.to_path_buf());
+                design.manifest_dir = Some(base.to_path_buf());
                 let target_name = self.target.as_ref().or(config.default_target.as_ref());
                 let selected = match target_name {
                     Some(name) => Some(config.targets.get(name).ok_or_else(|| {
@@ -552,25 +554,25 @@ impl DesignArgs {
                 "provide sources, -f FILE, or a celox.toml project with sources".to_string(),
             );
         }
-        if design.top.trim().is_empty() {
+        if design.top.trim().is_empty() && !image_input {
             return Err("provide --top MODULE or set top in celox.toml".to_string());
         }
-        if !design.is_sv() && design.single_unit.is_some() {
+        if !design.has_sv() && design.single_unit.is_some() {
             return Err("compilation-unit options require SystemVerilog sources".into());
         }
-        if !design.is_sv() && design.strict_source_encoding.is_some() {
+        if !design.has_sv() && design.strict_source_encoding.is_some() {
             return Err("source encoding options require SystemVerilog sources".into());
         }
-        if !design.is_sv() && design.timescale.is_some() {
+        if !design.has_sv() && design.timescale.is_some() {
             return Err("timescale requires SystemVerilog sources".into());
         }
-        if !design.is_sv() && !design.sv_parameters.is_empty() {
+        if !design.has_sv() && !design.sv_parameters.is_empty() {
             return Err("SV parameter literals require .sv/.v sources".to_string());
         }
-        if !design.is_sv() && !design.dpi_libraries.is_empty() {
+        if !design.has_sv() && !image_input && !design.dpi_libraries.is_empty() {
             return Err("DPI-C libraries require SystemVerilog sources".into());
         }
-        if !design.is_sv() && (!design.include_dirs.is_empty() || !design.defines.is_empty()) {
+        if !design.has_sv() && (!design.include_dirs.is_empty() || !design.defines.is_empty()) {
             return Err(
                 "include directories and defines require SystemVerilog sources".to_string(),
             );
@@ -706,18 +708,64 @@ impl Design {
         Ok(())
     }
 
-    pub fn is_sv(&self) -> bool {
-        let is_module_source = |path: &PathBuf| {
+    fn is_veryl_path(path: &Path) -> bool {
+        path.extension()
+            .is_some_and(|extension| extension == "veryl")
+    }
+
+    pub fn has_sv(&self) -> bool {
+        self.sources.iter().any(|path| {
             path.extension()
                 .is_some_and(|extension| extension == "sv" || extension == "v")
-        };
-        // File lists name library and header files with any extension
-        // (`cells.vlib`); only a Veryl source makes the design a Veryl one.
-        self.sources.iter().any(is_module_source)
-            && !self.sources.iter().any(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "veryl")
+        })
+    }
+
+    pub fn has_veryl(&self) -> bool {
+        self.sources.iter().any(|path| Self::is_veryl_path(path))
+    }
+
+    pub fn is_mixed(&self) -> bool {
+        self.has_sv() && self.has_veryl()
+    }
+
+    pub fn sv_source_paths(&self) -> Vec<PathBuf> {
+        self.sources
+            .iter()
+            .filter(|path| !Self::is_veryl_path(path))
+            .cloned()
+            .collect()
+    }
+
+    pub fn veryl_sources(&self) -> Result<Vec<(String, PathBuf)>, String> {
+        self.sources
+            .iter()
+            .filter(|path| Self::is_veryl_path(path))
+            .map(|path| {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+                Ok((text, path.clone()))
             })
+            .collect()
+    }
+
+    pub fn veryl_metadata(&self) -> Result<Option<veryl_metadata::Metadata>, String> {
+        if !self.has_veryl() {
+            return Ok(None);
+        }
+        let Some(root) = self
+            .project_root
+            .as_deref()
+            .or(self.manifest_dir.as_deref())
+        else {
+            return Ok(None);
+        };
+        let manifest = root.join("Veryl.toml");
+        if !manifest.is_file() {
+            return Ok(None);
+        }
+        veryl_metadata::Metadata::load(&manifest)
+            .map(Some)
+            .map_err(|error| format!("failed to load {}: {error}", manifest.display()))
     }
 
     fn extend(
@@ -823,6 +871,25 @@ impl Design {
         Ok(())
     }
 
+    pub fn sv_parameters(&self) -> &BTreeMap<String, String> {
+        &self.sv_parameters
+    }
+
+    pub fn report_preprocessed_warnings(
+        &self,
+        warnings: &[celox::SvFrontendWarning],
+    ) -> Result<(), String> {
+        let mut warnings: Vec<_> = warnings
+            .iter()
+            .cloned()
+            .map(celox::CompilationWarning::SystemVerilog)
+            .collect();
+        self.diagnostics
+            .apply(&mut warnings)
+            .map_err(|error| format!("preprocessing failed:\n{error}"))?;
+        super::report_warnings(&warnings)
+    }
+
     /// Report what the preprocessor accepted as compilation diagnostics,
     /// at the levels of the design's diagnostic policy.
     fn report_preprocessor_warnings(
@@ -847,14 +914,15 @@ impl Design {
         } else {
             celox::SvSourceEncoding::default()
         };
+        let sv_paths = self.sv_source_paths();
         let single_unit = self.single_unit.unwrap_or(true);
         let sources = if single_unit {
-            sv_files::read_unit(&self.sources, encoding)?
+            sv_files::read_unit(&sv_paths, encoding)?
                 .into_iter()
                 .map(|(text, path)| (text, path.clone()))
                 .collect()
         } else {
-            self.sources
+            sv_paths
                 .iter()
                 .map(|path| {
                     let text = encoding
@@ -911,8 +979,9 @@ impl Design {
             .iter()
             .map(PathBuf::as_path)
             .collect::<Vec<_>>();
+        let sv_paths = self.sv_source_paths();
         if self.single_unit.unwrap_or(true) {
-            let sources = sv_files::read_unit(&self.sources, encoding)?;
+            let sources = sv_files::read_unit(&sv_paths, encoding)?;
             // The analyzer preprocesses its input. With a single file and
             // no substitutions, it can read the original source and path
             // directly, including a retained timescale directive.
@@ -936,10 +1005,10 @@ impl Design {
             self.report_preprocessor_warnings(&expanded.warnings)?;
             return Ok(vec![(
                 expanded.text,
-                self.sources.first().cloned().unwrap_or_default(),
+                sv_paths.first().cloned().unwrap_or_default(),
             )]);
         }
-        self.sources
+        sv_paths
             .iter()
             .map(|path| {
                 let text = encoding

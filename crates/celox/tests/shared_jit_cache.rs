@@ -149,9 +149,9 @@ fn copied_native_image_executes_from_recorded_entry_offset() {
     // test preserves the complete image while resolving the copied base.
     let eval_comb = unsafe { std::mem::transmute::<*const u8, CopiedNativeFunc>(entry_ptr) };
 
-    let a = sim.signal("a");
-    let b = sim.signal("b");
-    let sum = sim.signal("sum");
+    let a = sim.signal_layout(sim.signal("a"));
+    let b = sim.signal_layout(sim.signal("b"));
+    let sum = sim.signal_layout(sim.signal("sum"));
     let mut backend = NativeBackend::from_shared(shared);
     backend.set(a, 19u8);
     backend.set(b, 23u8);
@@ -168,9 +168,9 @@ fn precompiled_runtime_reattaches_pointer_free_program_image() {
     let reloaded = Arc::new(unsafe { SharedNativeCode::from_image(image) }.unwrap());
     let mut backend = NativeBackend::from_shared(reloaded);
     let clock = backend.id_to_event_slice()[0];
-    let reset = sim.signal("i_rst");
-    let data = sim.signal("d");
-    let output = sim.signal("q");
+    let reset = sim.signal_layout(sim.signal("i_rst"));
+    let data = sim.signal_layout(sim.signal("d"));
+    let output = sim.signal_layout(sim.signal("q"));
 
     backend.set(reset, 1u8);
     backend.set(data, 77u8);
@@ -210,9 +210,9 @@ fn native_program_image_round_trips_through_appended_runtime() {
     let reloaded = Arc::new(unsafe { SharedNativeCode::from_image(appended.image) }.unwrap());
     let mut backend = NativeBackend::from_shared(reloaded);
     let clock = backend.id_to_event_slice()[0];
-    let reset = sim.signal("i_rst");
-    let data = sim.signal("d");
-    let output = sim.signal("q");
+    let reset = sim.signal_layout(sim.signal("i_rst"));
+    let data = sim.signal_layout(sim.signal("d"));
+    let output = sim.signal_layout(sim.signal("q"));
     backend.set(reset, 1u8);
     backend.set(data, 91u8);
     backend.eval_comb().unwrap();
@@ -933,9 +933,9 @@ fn shared_code_produces_independent_instances() {
     let sim = Simulator::builder(ADDER, "Top").build().unwrap();
     let shared = sim.shared_code();
 
-    let a = sim.signal("a");
-    let b = sim.signal("b");
-    let sum = sim.signal("sum");
+    let a = sim.signal_layout(sim.signal("a"));
+    let b = sim.signal_layout(sim.signal("b"));
+    let sum = sim.signal_layout(sim.signal("sum"));
 
     let mut b1 = NativeBackend::from_shared(Arc::clone(&shared));
     let mut b2 = NativeBackend::from_shared(shared);
@@ -1000,7 +1000,7 @@ fn shared_code_sequential_logic() {
 fn shared_code_memory_isolation() {
     let sim = Simulator::builder(ADDER, "Top").build().unwrap();
     let shared = sim.shared_code();
-    let a = sim.signal("a");
+    let a = sim.signal_layout(sim.signal("a"));
 
     let mut b1 = NativeBackend::from_shared(Arc::clone(&shared));
     let mut b2 = NativeBackend::from_shared(shared);
@@ -1032,9 +1032,9 @@ fn shared_code_layout_consistency() {
 fn shared_code_concurrent_comb() {
     let sim = Simulator::builder(ADDER, "Top").build().unwrap();
     let shared = sim.shared_code();
-    let a = sim.signal("a");
-    let b = sim.signal("b");
-    let sum = sim.signal("sum");
+    let a = sim.signal_layout(sim.signal("a"));
+    let b = sim.signal_layout(sim.signal("b"));
+    let sum = sim.signal_layout(sim.signal("sum"));
 
     let threads: Vec<_> = (0..8)
         .map(|i| {
@@ -1062,9 +1062,9 @@ fn shared_code_concurrent_comb() {
 fn shared_code_concurrent_ff() {
     let sim = Simulator::builder(FF, "Top").build().unwrap();
     let shared = sim.shared_code();
-    let d = sim.signal("d");
-    let q = sim.signal("q");
-    let rst = sim.signal("i_rst");
+    let d = sim.signal_layout(sim.signal("d"));
+    let q = sim.signal_layout(sim.signal("q"));
+    let rst = sim.signal_layout(sim.signal("i_rst"));
     let clk_event = sim.event("i_clk");
 
     let threads: Vec<_> = (0..8)
@@ -1100,9 +1100,9 @@ fn shared_code_concurrent_ff() {
 fn shared_code_concurrent_stress() {
     let sim = Simulator::builder(FF, "Top").build().unwrap();
     let shared = sim.shared_code();
-    let d = sim.signal("d");
-    let q = sim.signal("q");
-    let rst = sim.signal("i_rst");
+    let d = sim.signal_layout(sim.signal("d"));
+    let q = sim.signal_layout(sim.signal("q"));
+    let rst = sim.signal_layout(sim.signal("i_rst"));
     let clk_event = sim.event("i_clk");
 
     let threads: Vec<_> = (0..4)

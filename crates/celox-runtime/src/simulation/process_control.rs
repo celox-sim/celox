@@ -1,6 +1,6 @@
 //! Fine-grain process control over dynamic activations (IEEE 1800-2023 9.7).
 use super::{SimulationExecutor, SimulationState, SuspendedProcess, wait::wake_in_region};
-use crate::{SignalRef, SimulatorErrorCode, backend::SimBackend, timing::Halt};
+use crate::{SignalSlot, SimulatorErrorCode, backend::SimBackend, timing::Halt};
 use celox_design::{HostRequestSite, PROCESS_LEVEL_WAIT, ProcessOp};
 // The class of the heap objects the scheduler owns, semaphores and mailboxes.
 use celox_heap::SCHEDULER_CLASS;
@@ -14,7 +14,7 @@ fn error(message: impl Into<String>) -> Halt {
 }
 
 impl<B: SimBackend> SimulationState<B> {
-    fn process_slot(&self, backend: &B, current: usize, target: usize, slot: SignalRef) -> u64 {
+    fn process_slot(&self, backend: &B, current: usize, target: usize, slot: SignalSlot) -> u64 {
         if current == target {
             return backend.get_as(slot);
         }
@@ -33,7 +33,7 @@ impl<B: SimBackend> SimulationState<B> {
         backend: &mut B,
         current: usize,
         target: usize,
-        slot: SignalRef,
+        slot: SignalSlot,
         value: u64,
     ) {
         if current == target {
@@ -192,7 +192,7 @@ impl<B: SimBackend> SimulationState<B> {
         executor: &mut E,
         now: u64,
         current: usize,
-        request: &HostRequestSite<SignalRef>,
+        request: &HostRequestSite<SignalSlot>,
     ) -> Result<bool, Halt> {
         let op = ProcessOp::from_code(request.operation & 0xff)
             .ok_or(SimulatorErrorCode::InternalError)?;
@@ -522,7 +522,7 @@ impl<B: SimBackend> SimulationState<B> {
         now: u64,
         current: usize,
         op: ProcessOp,
-        request: &HostRequestSite<SignalRef>,
+        request: &HostRequestSite<SignalSlot>,
     ) -> Result<bool, Halt> {
         let valid = match op {
             ProcessOp::WaitEvent | ProcessOp::WaitOrder => !request.args.is_empty(),
@@ -823,7 +823,7 @@ impl<B: SimBackend> SimulationState<B> {
         executor: &mut E,
         current: usize,
         op: ProcessOp,
-        request: &HostRequestSite<SignalRef>,
+        request: &HostRequestSite<SignalSlot>,
     ) -> Result<bool, Halt> {
         let count = if op == ProcessOp::SemaphoreNew { 1 } else { 2 };
         if request.args.len() != count || request.results.len() != 1 {
@@ -1092,7 +1092,7 @@ impl<B: SimBackend> SimulationState<B> {
         executor: &mut E,
         current: usize,
         op: ProcessOp,
-        request: &HostRequestSite<SignalRef>,
+        request: &HostRequestSite<SignalSlot>,
     ) -> Result<bool, Halt> {
         let (count, results) = match op {
             ProcessOp::MailboxNew | ProcessOp::MailboxPut | ProcessOp::MailboxTryPut => (2, 1),

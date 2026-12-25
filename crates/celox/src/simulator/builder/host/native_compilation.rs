@@ -156,9 +156,19 @@ pub(super) fn initialize_native_image(
     // Safety: callers either produced the image in this process or loaded
     // it from an explicitly trusted native-image artifact.
     let backend = match unsafe {
-        crate::backend::native::NativeBackend::from_image_with_dpi(image, &options.dpi)
+        crate::backend::native::SharedNativeCode::from_image_with_dpi(image, &options.dpi)
     } {
-        Ok(backend) => backend,
+        Ok(mut shared) => {
+            if crate::backend::native::speculative_2s::supports_speculative_2s(&program, &options) {
+                shared = shared.with_speculative_source(std::sync::Arc::new(
+                    crate::backend::native::speculative_2s::Speculative2sSource {
+                        program: std::sync::Arc::new(program.clone()),
+                        options: options.clone(),
+                    },
+                ));
+            }
+            crate::backend::native::NativeBackend::from_shared(std::sync::Arc::new(shared))
+        }
         Err(error) => return Err(error.with_warnings(warnings)),
     };
     initialize_native_backend(

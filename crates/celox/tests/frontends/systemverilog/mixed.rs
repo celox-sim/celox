@@ -1995,7 +1995,7 @@ fn mixed_hierarchies_reject_overrides_that_select_module_instances() {
     else {
         panic!("the override is rejected");
     };
-    let error = error.to_string();
+    let error = crate::unwrap_diagnostic_lines(&error.to_string());
     assert!(error.contains("in a mixed-language hierarchy"), "{error}");
 }
 
@@ -2090,4 +2090,78 @@ fn mixed_designs_use_direct_interpreter_across_boundaries() {
     let a = sim.signal("a");
     sim.modify(|io| io.set(a, 0x5au8)).unwrap();
     assert_eq!(sim.get(sim.signal("y")), BigUint::from(0x5au8));
+}
+
+#[test]
+fn mixed_sv_top_virtual_interface_drives_veryl_child_on_direct_jit() {
+    let veryl = r#"
+        pub module Inc (
+            clk: input  clock          ,
+            rst: input  reset_async_low,
+            d  : input  logic<8>       ,
+            q  : output logic<8>       ,
+        ) {
+            always_ff (clk, rst) {
+                if_reset {
+                    q = 8'd0;
+                } else {
+                    q = d + 8'd1;
+                }
+            }
+        }
+    "#;
+    let sv = r#"
+        `timescale 1ns/1ps
+        interface bus_if(input logic clk);
+            logic rst_n;
+            logic [7:0] d;
+            logic [7:0] q;
+        endinterface
+
+        class driver;
+            virtual bus_if vif;
+            function new(virtual bus_if v);
+                vif = v;
+            endfunction
+            task drive(input logic [7:0] val);
+                vif.d <= val;
+                @(posedge vif.clk);
+            endtask
+        endclass
+
+        module Top(output logic [7:0] result);
+            logic clk = 1'b0;
+            always #5 clk = ~clk;
+            bus_if vif(.clk(clk));
+            prj_Inc dut(.clk(clk), .rst(vif.rst_n), .d(vif.d), .q(vif.q));
+            assign result = vif.q;
+            initial begin
+                driver drv = new(vif);
+                vif.rst_n = 1'b0;
+                vif.d = 8'd0;
+                #12;
+                vif.rst_n = 1'b1;
+                @(posedge clk);
+                drv.drive(8'h2a);
+                #1;
+                $finish;
+            end
+        endmodule
+    "#;
+
+    let mut sim = celox::Simulation::from_mixed_sources(
+        vec![(veryl, Path::new("inc.veryl"))],
+        vec![(sv, Path::new("top.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    #[cfg(any(
+        all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+        all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+    ))]
+    assert!(sim.hotspot_stats().is_some());
+    sim.run_until(50_000).unwrap();
+    assert_eq!(sim.get(sim.signal("result")), BigUint::from(0x2bu8));
 }

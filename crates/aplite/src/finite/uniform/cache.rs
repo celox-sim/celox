@@ -19,8 +19,91 @@ struct Entry {
     limits: Limits,
     plan: Arc<Plan>,
     work: u64,
-    has_definitions: bool,
+    derived: FrozenDerived,
     addresses: Vec<offset::Address>,
+}
+
+// Detached, DAG-preserving snapshot of `UniformSampler::derived` so cache
+// hits replay the exact definitions chosen by preparation (including from
+// component partitioning, probe reduction, or address rebasing) without
+// retaining caller `Rc`s or re-running elimination on the outer formula.
+pub(super) struct FrozenDerived {
+    nodes: Vec<(Sort, String, Vec<usize>)>,
+    roots: Vec<(String, usize)>,
+}
+
+impl FrozenDerived {
+    pub(super) fn empty() -> Self {
+        Self {
+            nodes: Vec::new(),
+            roots: Vec::new(),
+        }
+    }
+
+    pub(super) fn freeze(derived: &[(String, Term)], max_nodes: usize) -> Option<Self> {
+        if derived.is_empty() {
+            return Some(Self {
+                nodes: Vec::new(),
+                roots: Vec::new(),
+            });
+        }
+        let mut nodes = Vec::new();
+        let mut index = HashMap::<*const crate::Node, usize>::new();
+        let mut roots = Vec::with_capacity(derived.len());
+        let mut pending = Vec::<(&Term, bool)>::new();
+        for (name, term) in derived {
+            let root_ptr = std::rc::Rc::as_ptr(&term.0);
+            if !index.contains_key(&root_ptr) {
+                pending.push((term, false));
+            }
+            while let Some((t, ready)) = pending.pop() {
+                let ptr = std::rc::Rc::as_ptr(&t.0);
+                if index.contains_key(&ptr) {
+                    continue;
+                }
+                if ready {
+                    if nodes.len() >= max_nodes {
+                        return None;
+                    }
+                    let args =
+                        t.0.args
+                            .iter()
+                            .map(|a| index[&std::rc::Rc::as_ptr(&a.0)])
+                            .collect();
+                    let id = nodes.len();
+                    nodes.push((t.0.sort.clone(), t.0.op.clone(), args));
+                    index.insert(ptr, id);
+                } else {
+                    if nodes.len() >= max_nodes {
+                        return None;
+                    }
+                    pending.push((t, true));
+                    for arg in t.0.args.iter().rev() {
+                        if !index.contains_key(&std::rc::Rc::as_ptr(&arg.0)) {
+                            pending.push((arg, false));
+                        }
+                    }
+                }
+            }
+            roots.push((name.clone(), index[&root_ptr]));
+        }
+        Some(Self { nodes, roots })
+    }
+
+    pub(super) fn thaw(&self) -> Vec<(String, Term)> {
+        if self.roots.is_empty() {
+            return Vec::new();
+        }
+        let mut built = Vec::<Term>::with_capacity(self.nodes.len());
+        for (sort, op, args) in &self.nodes {
+            let children = args.iter().map(|&i| built[i].clone()).collect();
+            built.push(crate::node(sort.clone(), op.clone(), children));
+        }
+        self.roots
+            .iter()
+            .map(|(name, idx)| (name.clone(), built[*idx].clone()))
+            .collect()
+    }
 }
 
 // Preorder plus arity fully describes a tree. Bound expansion of shared
@@ -72,26 +155,11 @@ impl UniformCache {
             && entry.limits == *limits
             && entry.key == *key
         {
-            // A matching key guarantees the same validated expression and
-            // projection. Rebuild just the local RHS references in the same
-            // deterministic order, keeping the shared plan free of Rc.
-            let derived = if entry.has_definitions {
-                let mut budget = Budget {
-                    limits: limits.clone(),
-                    start: Instant::now(),
-                    work: 0,
-                    time_check_in: 0,
-                };
-                let selected = projection_names(projection, &mut budget)?;
-                functional::eliminate(formula, &selected, &mut Blast::new(), &mut budget)?
-            } else {
-                Vec::new()
-            };
             return Ok(UniformSampler {
                 formula: formula.clone(),
                 projection: projection.clone(),
                 plan: Arc::clone(&entry.plan),
-                derived,
+                derived: entry.derived.thaw(),
                 addresses: entry.addresses.clone(),
                 limits: limits.clone(),
                 preparation_work: entry.work,
@@ -100,16 +168,14 @@ impl UniformCache {
         let sampler = UniformSampler::new(formula, projection, limits.clone())?;
         if let Some(key) = key
             && sampler.preparation_work <= 100_000
-            // The original DAG cannot rebuild definitions that refer to
-            // a narrower offset. Only cache those two paths separately.
-            && (sampler.addresses.is_empty() || sampler.derived.is_empty())
+            && let Some(derived) = FrozenDerived::freeze(&sampler.derived, 4096)
         {
             self.0 = Some(Arc::new(Entry {
                 key,
                 limits: limits.clone(),
                 plan: Arc::clone(&sampler.plan),
                 work: sampler.preparation_work,
-                has_definitions: !sampler.derived.is_empty(),
+                derived,
                 addresses: sampler.addresses.clone(),
             }));
         }
@@ -120,7 +186,7 @@ impl UniformCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{and, bv, eq, var};
+    use crate::{and, bv, eq, ite, node, not, var};
 
     #[test]
     fn cached_plan_recreates_dependent_words_in_order() {
@@ -202,5 +268,82 @@ mod tests {
             large = and(large.clone(), large);
         }
         assert!(Key::new(&large, &only_x).is_none());
+    }
+
+    #[test]
+    fn cached_plan_preserves_sv_wrapped_foreach_definitions_across_components() {
+        let carry = |p: Term| not(eq(ite(p, bv(1, 1), bv(1, 0)), bv(1, 0)));
+        let ule = |a: Term, b: Term| node(Sort::Bool, "bvule", vec![a, b]);
+        let ult = |a: Term, b: Term| node(Sort::Bool, "bvult", vec![a, b]);
+        let query = || {
+            let [len, dmin, dmax, b0min, b0max, b1min, b1max] =
+                ["0", "1", "2", "3", "4", "5", "6"].map(|n| var(n.into(), Sort::Bv(8)));
+            let env = Env::from([
+                ("0".into(), len.clone()),
+                ("1".into(), dmin.clone()),
+                ("2".into(), dmax.clone()),
+                ("3".into(), b0min.clone()),
+                ("4".into(), b0max.clone()),
+                ("5".into(), b1min.clone()),
+                ("6".into(), b1max.clone()),
+            ]);
+            let foreach = carry(and(
+                carry(eq(b0max.clone(), dmax.clone())),
+                carry(eq(b1max.clone(), dmax.clone())),
+            ));
+            let formula = and(
+                and(
+                    and(carry(ule(bv(8, 1), len.clone())), carry(ule(len, bv(8, 2)))),
+                    and(
+                        and(
+                            carry(ule(dmin.clone(), dmax.clone())),
+                            carry(ult(dmax.clone(), bv(8, 20))),
+                        ),
+                        carry(ult(bv(8, 5), dmin)),
+                    ),
+                ),
+                and(
+                    and(
+                        and(
+                            carry(ule(b0min, b0max.clone())),
+                            carry(ult(b0max, bv(8, 20))),
+                        ),
+                        and(
+                            carry(ule(b1min, b1max.clone())),
+                            carry(ult(b1max, bv(8, 20))),
+                        ),
+                    ),
+                    foreach,
+                ),
+            );
+            (formula, env)
+        };
+        let mut cache = UniformCache::default();
+        let (f1, e1) = query();
+        let first = cache.prepare(&f1, &e1, &Limits::default()).unwrap();
+        let (f2, e2) = query();
+        let hit = cache.prepare(&f2, &e2, &Limits::default()).unwrap();
+        assert!(Arc::ptr_eq(&first.plan, &hit.plan));
+        assert_eq!(first.count(), hit.count());
+        for rank in [BigUint::ZERO, first.count() - 1u8] {
+            let m1 = first.model_at(&rank).unwrap();
+            let m2 = hit.model_at(&rank).unwrap();
+            assert_eq!(m1.assignments, m2.assignments);
+            assert!(m2.original_formula_validated);
+        }
+    }
+
+    #[test]
+    fn frozen_derived_handles_shared_dag_with_duplicate_descendants() {
+        let x = var("x".into(), Sort::Bv(4));
+        let shared = node(Sort::Bv(4), "bvnot", vec![x.clone()]);
+        let left = node(Sort::Bv(4), "bvadd", vec![shared.clone(), bv(4, 1)]);
+        // `shared` appears both inside `left` and directly as the right sibling.
+        let rhs = node(Sort::Bv(4), "bvxor", vec![left, shared]);
+        let frozen = FrozenDerived::freeze(&[("y".into(), rhs.clone())], 16).unwrap();
+        let thawed = frozen.thaw();
+        assert_eq!(thawed.len(), 1);
+        assert_eq!(thawed[0].0, "y");
+        assert_eq!(thawed[0].1, rhs);
     }
 }

@@ -89,12 +89,14 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             } else {
                 (eval_only, apply)
             };
+            let sensed = topology.sensed_signal(signal);
             let event = Event {
-                signal,
+                canonical: signal,
+                signal: sensed,
                 width: *program
                     .layout()
                     .widths
-                    .get(&signal)
+                    .get(&sensed)
                     .ok_or("an event signal has no storage")?,
                 active,
                 any_settled: matches!(model.kinds.get(&signal), Some(DomainKind::Other) | None),
@@ -104,9 +106,13 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 aliases: None,
                 eval_only,
                 apply,
+                termination_guard: None,
             };
-            let same_signal = event_storage.entry(storage(signal)).or_default();
-            if !native_observers && !same_signal.is_empty() {
+            let same_signal = event_storage.entry(storage(sensed)).or_default();
+            if !native_observers
+                && !same_signal.is_empty()
+                && !topology.sensed_signals.contains_key(&signal)
+            {
                 return Err("two events share a signal".into());
             }
             same_signal.push(events.len());
@@ -186,11 +192,28 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             .copied()
             .chain(events.iter().map(|event| storage(event.signal)))
             .collect();
-        let wait_slicer = if wait_reads.is_empty() {
+        let comb_events: Vec<AbsoluteAddr> = if sir
+            .updates
+            .retained
+            .as_ref()
+            .is_none_or(|targets| !targets.is_empty())
+        {
+            Vec::new()
+        } else {
+            let comb_written: HashSet<AbsoluteAddr> =
+                sir.updates.observe.iter().flat_map(stores).collect();
+            rtl_written
+                .iter()
+                .map(|&index| events[index].signal)
+                .filter(|signal| comb_written.contains(&storage(*signal)))
+                .collect()
+        };
+        let slicer = if wait_reads.is_empty() && comb_events.is_empty() {
             None
         } else {
             Some(comb_slicer.get())
         };
+        let wait_slicer = if wait_reads.is_empty() { None } else { slicer };
         let observed_inputs = wait_slicer
             .as_ref()
             .map(|slicer| slicer.input_signals(wait_reads.iter().copied()))
@@ -206,16 +229,25 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         // blocking result even when no waiter or clock reads it. Include all
         // combinational inputs so indirect cones are covered too. Missing
         // statefulness metadata is conservative for the same reason.
-        // Ordered waves can observe orphan clocks as well as clocks described
-        // by the gate topology. Include every settle input in that case.
-        if self.found.ordered_available
-            || sir
-                .updates
-                .retained
-                .as_ref()
-                .is_none_or(|targets| !targets.is_empty())
+        if sir
+            .updates
+            .retained
+            .as_ref()
+            .is_none_or(|targets| !targets.is_empty())
         {
             active_observers.extend(sir.updates.observe.iter().flat_map(loads).map(storage));
+        } else if !comb_events.is_empty() {
+            // Any event signal computed by combinational logic (including
+            // orphan clocks and FF-derived combinational clocks absent from
+            // `topology.combinational_derived`) can observe an Active-region
+            // blocking write through its combinational cone.
+            active_observers.extend(
+                slicer
+                    .expect("slicer built for comb_events")
+                    .input_signals(comb_events)
+                    .into_iter()
+                    .map(storage),
+            );
         }
         let mut unknown_gate = false;
         for clock in topology.combinational_derived.values().flatten() {
@@ -233,7 +265,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let active_commits: HashSet<usize> = events
             .iter()
             .enumerate()
-            .filter(|(_, event)| model.active_commits.contains(&event.signal))
+            .filter(|(_, event)| model.active_commits.contains(&event.canonical))
             .filter(|(_, event)| {
                 // A container operation of the heap reaches the design only
                 // through the handle the unit stores, as the testbench memory
@@ -333,7 +365,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 && waited.contains(&event.signal)
                 && source_of_events(&event.signal)
         };
-        let clocks: Vec<usize> = events
+        let mut clocks: Vec<usize> = events
             .iter()
             .enumerate()
             .filter(|(_, event)| {
@@ -344,6 +376,24 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             })
             .map(|(index, _)| index)
             .collect();
+        // Include any virtual event handle whose sensed signal shares storage
+        // with a host clock (e.g. a reset domain sharing a host-clocked signal)
+        // so `apply_host_clocks` judges its edges alongside the source.
+        if !topology.sensed_signals.is_empty() && !clocks.is_empty() {
+            let clock_homes: HashSet<AbsoluteAddr> = clocks
+                .iter()
+                .map(|&index| storage(events[index].signal))
+                .collect();
+            for (index, event) in events.iter().enumerate() {
+                if topology.sensed_signals.contains_key(&event.canonical)
+                    && clock_homes.contains(&storage(event.signal))
+                    && !clocks.contains(&index)
+                {
+                    clocks.push(index);
+                }
+            }
+            clocks.sort_unstable();
+        }
         if clocks.len() > program.layout().widths[&slots.clock_armed]
             || clocks.len() > program.layout().widths[&slots.clock_value]
             || clocks.len() > program.layout().widths[&slots.clock_next] / SCHEDULER_TIME_WIDTH
@@ -365,8 +415,8 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 .collect();
             for &index in &clocks {
                 let event = &mut self.found.events[index];
-                if roots.contains(&event.signal) {
-                    event.aliases = crate::clock_aliases::extract(program, event.signal);
+                if roots.contains(&event.canonical) {
+                    event.aliases = crate::clock_aliases::extract(program, event.canonical);
                 }
             }
         }

@@ -21,7 +21,7 @@ pub use injected::{
 };
 
 use crate::testbench::eval_backend_expr;
-use crate::{EventHandle, SignalRef, SimBackend};
+use crate::{EventHandle, SignalSlot, SimBackend};
 
 /// Registers an in-process Veryl component implementation.
 ///
@@ -42,7 +42,7 @@ pub fn register_static_component_manifest(name: &str, json: &str) {
 struct LiveInput {
     port: u32,
     expr: CompiledExpr,
-    mask_source: Option<TestbenchTarget<SignalRef, CompiledExpr>>,
+    mask_source: Option<TestbenchTarget<SignalSlot, CompiledExpr>>,
     // Direct input bindings permit a chain of bitwise complements. Preserve
     // the source payload under X/Z at the component ABI, even though HDL
     // evaluation may canonicalize those unobservable payload bits.
@@ -53,7 +53,7 @@ struct LiveInput {
 struct LiveOutput {
     port: u32,
     name: String,
-    target: TestbenchTarget<SignalRef, CompiledExpr>,
+    target: TestbenchTarget<SignalSlot, CompiledExpr>,
     rtl_driven: bool,
 }
 
@@ -90,7 +90,7 @@ impl ComponentRuntime {
 }
 
 pub(crate) struct ComponentWrite {
-    pub(crate) target: TestbenchTarget<SignalRef, CompiledExpr>,
+    pub(crate) target: TestbenchTarget<SignalSlot, CompiledExpr>,
     pub(crate) value: num_bigint::BigUint,
     pub(crate) mask_xz: num_bigint::BigUint,
     /// Bits written within the port. None means a whole-port write.
@@ -162,7 +162,7 @@ struct ComponentOutputRange {
 }
 
 impl ComponentOutputRange {
-    fn from_target(target: &TestbenchTarget<SignalRef, CompiledExpr>) -> Option<Self> {
+    fn from_target(target: &TestbenchTarget<SignalSlot, CompiledExpr>) -> Option<Self> {
         let (start, width) = match &target.selection {
             Some(selection) => (
                 usize::try_from(selection.offset.constant_u64()?).ok()?,
@@ -360,7 +360,7 @@ fn stage_component_inputs<B: SimBackend>(component: &mut LiveComponent, backend:
 // A clock supplied by a method becomes active only at the call. Check for
 // such a binding before requiring a clock to be resolved during creation.
 fn passes_clock<Event>(
-    body: &[celox_testbench::ExecutableStatement<Event, SignalRef>],
+    body: &[celox_testbench::ExecutableStatement<Event, SignalSlot>],
     name: &str,
 ) -> bool {
     use celox_testbench::TestbenchStatement as Statement;
@@ -383,7 +383,7 @@ fn passes_clock<Event>(
 impl ComponentRuntime {
     pub(crate) fn initialize<B: SimBackend>(
         &mut self,
-        testbench: &ExecutableTestbench<B::Event, SignalRef>,
+        testbench: &ExecutableTestbench<B::Event, SignalSlot>,
         seed_base: u64,
         runtime_args: &[String],
         test_name: &str,
@@ -399,7 +399,7 @@ impl ComponentRuntime {
         self.active_reset_events.clear();
         let mut initialized = Vec::with_capacity(descriptors.len());
         let mut initial_writes = Vec::new();
-        let mut driven_outputs = HashMap::<SignalRef, Vec<ComponentOutputDriver>>::default();
+        let mut driven_outputs = HashMap::<SignalSlot, Vec<ComponentOutputDriver>>::default();
         let libraries: HashMap<_, _> = libraries
             .iter()
             .map(|library| (library.export.as_str(), library))
@@ -909,7 +909,7 @@ impl ComponentRuntime {
         reference: &celox_testbench::ComponentReference<
             B::Event,
             CompiledExpr,
-            TestbenchTarget<SignalRef, CompiledExpr>,
+            TestbenchTarget<SignalSlot, CompiledExpr>,
         >,
     ) -> Result<HostValue, String> {
         use veryl_component_sys::{PortDesc, PortDescDir, VRL_REF_MODPORT, VRL_REF_SIGNAL};

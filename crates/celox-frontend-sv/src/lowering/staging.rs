@@ -93,6 +93,9 @@ pub struct TierBindings {
     pub comb_initialized: Vec<StateAddr>,
     /// The precise input ranges compared by these guards on the next activation.
     pub comb_inputs: Vec<(VarAtomBase<StateAddr>, StateAddr)>,
+    /// Startup-fired latches for symbolic four-state `always @*` processes,
+    /// paired with their direct target slices and declaration default bits.
+    pub comb_fired: Vec<CombFiredBinding>,
     /// Compiled continuations indexed by the address of the resume slot.
     pub continuations: HashMap<StateAddr, Continuation>,
     /// Direct (PC, wait site) replaced by an actual clocked or combinational
@@ -152,6 +155,23 @@ fn histories(variables: &HashMap<SourceVarId, SvVariable>) -> HashMap<HistoryId,
         .collect()
 }
 
+/// One target slice checked in the direct backend to determine whether a
+/// symbolic four-state `always @*` has already fired before promotion.
+#[derive(Clone, Debug)]
+pub struct CombFiredTarget {
+    pub source: celox_frontend_core::SourceAddr,
+    pub access: BitAccess,
+    pub default_value: BigUint,
+    pub default_mask: BigUint,
+}
+
+/// Startup-fired latch binding for a symbolic four-state `always @*`.
+#[derive(Clone, Debug)]
+pub struct CombFiredBinding {
+    pub fired: StateAddr,
+    pub targets: Vec<CombFiredTarget>,
+}
+
 /// One record per lowered procedure, independent of its output paths and
 /// of whether it also has time-zero initialization or write exclusions.
 pub(crate) struct CombGuard {
@@ -159,6 +179,10 @@ pub(crate) struct CombGuard {
     pub streams: Streams,
     pub initialized: SourceVarId,
     pub inputs: Vec<(VarAtomBase<SourceVarId>, SourceVarId)>,
+    pub fired: Option<(
+        SourceVarId,
+        Vec<(VarAtomBase<SourceVarId>, BigUint, BigUint)>,
+    )>,
 }
 
 #[derive(Debug, Clone)]
@@ -423,6 +447,7 @@ impl Identities {
         }
         let mut comb_initialized = Vec::new();
         let mut comb_inputs = Vec::new();
+        let mut comb_fired = Vec::new();
         let mut histories = Vec::new();
         let mut frame_streams = Vec::new();
         let mut locals = Vec::new();
@@ -497,6 +522,23 @@ impl Identities {
                         to,
                     ));
                 }
+                if let Some((fired_var, ref targets)) = guard.fired
+                    && let Some(fired) = lookup.state_address(&address(fired_var))
+                {
+                    comb_fired.push(CombFiredBinding {
+                        fired,
+                        targets: targets
+                            .iter()
+                            .filter(|(target, _, _)| target.id.0 < direct.end.0)
+                            .map(|(target, default_value, default_mask)| CombFiredTarget {
+                                source: address(target.id),
+                                access: target.access,
+                                default_value: default_value.clone(),
+                                default_mask: default_mask.clone(),
+                            })
+                            .collect(),
+                    });
+                }
             }
             for (key, &to) in &scheduled.histories {
                 if let Some(target) = lookup.state_address(&address(to)) {
@@ -558,6 +600,7 @@ impl Identities {
         Ok(TierBindings {
             comb_initialized,
             comb_inputs,
+            comb_fired,
             histories,
             frame_streams,
             locals,

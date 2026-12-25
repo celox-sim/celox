@@ -258,10 +258,22 @@ impl Comb<'_, '_> {
                 sv::AnalyzerError::Unsupported(construct)
                     if construct == "combinational expression" =>
                 {
-                    unsupported(format!(
-                        "combinational expression assigned to `{}`",
-                        lhs.name()
-                    ))
+                    if let Some(missing) =
+                        first_undeclared_ident(rhs, self.m.name_to_id, self.m.constants)
+                    {
+                        sv::AnalyzerError::UndeclaredIdentifier {
+                            name: missing.to_string(),
+                            context: format!(
+                                "combinational expression assigned to `{}`",
+                                lhs.name()
+                            ),
+                        }
+                    } else {
+                        unsupported(format!(
+                            "combinational expression assigned to `{}`",
+                            lhs.name()
+                        ))
+                    }
                 }
                 error => error,
             })?;
@@ -677,4 +689,43 @@ pub(super) enum Offset {
         /// Only these bits, above a run-time position, are written.
         moving: Option<Box<MovingWindow>>,
     },
+}
+
+fn first_undeclared_ident<'a>(
+    expr: &'a sv::ir::Expr,
+    name_to_id: &VariableNames,
+    constants: &HashMap<String, i128>,
+) -> Option<&'a str> {
+    match expr {
+        sv::ir::Expr::Ident(name) => {
+            if !name_to_id.contains_key(name) && !constants.contains_key(name) {
+                Some(name.as_str())
+            } else {
+                None
+            }
+        }
+        sv::ir::Expr::Unary { expr, .. }
+        | sv::ir::Expr::Select { expr, .. }
+        | sv::ir::Expr::Resize { expr, .. }
+        | sv::ir::Expr::Inside { expr, .. } => first_undeclared_ident(expr, name_to_id, constants),
+        sv::ir::Expr::Binary { left, right, .. } => {
+            first_undeclared_ident(left, name_to_id, constants)
+                .or_else(|| first_undeclared_ident(right, name_to_id, constants))
+        }
+        sv::ir::Expr::Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } => first_undeclared_ident(condition, name_to_id, constants)
+            .or_else(|| first_undeclared_ident(then_expr, name_to_id, constants))
+            .or_else(|| first_undeclared_ident(else_expr, name_to_id, constants)),
+        sv::ir::Expr::Concat(parts) | sv::ir::Expr::RepeatConcat { parts, .. } => parts
+            .iter()
+            .find_map(|part| first_undeclared_ident(part, name_to_id, constants)),
+        sv::ir::Expr::Call { args, .. } => args
+            .iter()
+            .flatten()
+            .find_map(|arg| first_undeclared_ident(arg, name_to_id, constants)),
+        sv::ir::Expr::Literal(_) => None,
+    }
 }

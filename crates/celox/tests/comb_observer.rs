@@ -5194,7 +5194,7 @@ module Top (
     let x = sim.signal("x");
     let y = sim.signal("y");
     assert!(
-        x.offset != y.offset,
+        sim.signal_layout(x).offset != sim.signal_layout(y).offset,
         "capture-enabled duplicate store must retain a distinct state home",
     );
 }

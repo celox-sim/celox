@@ -4,13 +4,13 @@
 
 use crate::{
     BigUint, DesignReflection, NativeBackend, NativeProgramImage, NativeProgramInstance,
-    NativeSignalIdentity, ReflectionSignalId, RuntimeEvent, RuntimeFormatContext, SignalRef,
+    NativeSignalIdentity, ReflectionSignalId, RuntimeEvent, RuntimeFormatContext, SignalSlot,
     SimBackend, Simulation, SlotIo,
 };
 
 // Called only for packed storage of at most128 bits. Keep the common64-bit
 // path in one machine word instead of promoting every scalar operation.
-fn packed_u64(backend: &NativeBackend, signal: SignalRef) -> u64 {
+fn packed_u64(backend: &NativeBackend, signal: SignalSlot) -> u64 {
     let mask = u64::MAX
         .checked_shr((64 - signal.width) as u32)
         .unwrap_or(0);
@@ -23,7 +23,7 @@ fn packed_u64(backend: &NativeBackend, signal: SignalRef) -> u64 {
     value & mask
 }
 
-fn packed_word(backend: &NativeBackend, signal: SignalRef) -> BigUint {
+fn packed_word(backend: &NativeBackend, signal: SignalSlot) -> BigUint {
     if signal.width <= 64 {
         BigUint::from(packed_u64(backend, signal))
     } else {
@@ -58,16 +58,16 @@ pub(crate) trait VpiState {
     fn save_state(&self) -> Result<crate::StateFile, String>;
 
     /// The stored value, without settling the design.
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint);
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint);
 
     /// Packed native words, when the runtime can read them without allocating.
-    fn get_word(&self, _signal: SignalRef) -> Option<(u64, u64)> {
+    fn get_word(&self, _signal: SignalSlot) -> Option<(u64, u64)> {
         None
     }
 
-    fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint);
-    fn get_string(&self, signal: SignalRef) -> Vec<u8>;
-    fn set_string(&mut self, signal: SignalRef, bytes: &[u8]);
+    fn set_four_state(&mut self, signal: SignalSlot, value: BigUint, mask: BigUint);
+    fn get_string(&self, signal: SignalSlot) -> Vec<u8>;
+    fn set_string(&mut self, signal: SignalSlot, bytes: &[u8]);
 
     /// Override a signal until [`Self::release`]; `false` when it cannot be
     /// forced.
@@ -89,7 +89,7 @@ impl VpiState for NativeProgramInstance {
         self.program_image()
     }
 
-    fn get_word(&self, signal: SignalRef) -> Option<(u64, u64)> {
+    fn get_word(&self, signal: SignalSlot) -> Option<(u64, u64)> {
         if signal.array_layout.is_some() || signal.width > 64 {
             return None;
         }
@@ -97,7 +97,7 @@ impl VpiState for NativeProgramInstance {
         let mask = if signal.is_4state && self.program_image().four_state() {
             packed_u64(
                 self.backend(),
-                SignalRef {
+                SignalSlot {
                     offset: signal.offset + signal.width.div_ceil(8),
                     ..signal
                 },
@@ -108,13 +108,13 @@ impl VpiState for NativeProgramInstance {
         Some((value, mask))
     }
 
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         // Packed scalar reads dominate callback polling. Read their stored
         // word directly; arrays keep the backend's gather/plane layout.
         if signal.array_layout.is_none() && signal.width <= 128 {
             let value = packed_word(self.backend(), signal);
             let unknown = if signal.is_4state && self.program_image().four_state() {
-                let mask_signal = SignalRef {
+                let mask_signal = SignalSlot {
                     offset: signal.offset + signal.width.div_ceil(8),
                     ..signal
                 };
@@ -128,7 +128,7 @@ impl VpiState for NativeProgramInstance {
         }
     }
 
-    fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
+    fn set_four_state(&mut self, signal: SignalSlot, value: BigUint, mask: BigUint) {
         // The typed setter writes packed words and clears a four-state mask
         // without allocating an intermediate byte vector. Unknown four-state
         // values and arrays retain the backend's general plane writer.
@@ -149,13 +149,13 @@ impl VpiState for NativeProgramInstance {
         }
     }
 
-    fn get_string(&self, signal: SignalRef) -> Vec<u8> {
+    fn get_string(&self, signal: SignalSlot) -> Vec<u8> {
         self.backend()
             .heap()
             .string(self.backend().get_as::<u32>(signal))
             .to_vec()
     }
-    fn set_string(&mut self, signal: SignalRef, bytes: &[u8]) {
+    fn set_string(&mut self, signal: SignalSlot, bytes: &[u8]) {
         let handle = self.backend_mut().heap_mut().intern(bytes);
         self.backend_mut().set(signal, handle);
     }
@@ -231,15 +231,15 @@ impl TimedRuntime {
         self.slot.map(|slot| unsafe { &*slot })
     }
 
-    fn write(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
+    fn write(&mut self, signal: SignalSlot, value: BigUint, mask: BigUint) {
         self.wrote = true;
         if let Some(slot) = self.slot {
             // Safety: `enter_slot`'s caller keeps the slot live and unaliased.
-            unsafe { &mut *slot }.set_four_state(signal, value, mask);
+            unsafe { &mut *slot }.set_four_state_slot(signal, value, mask);
         } else if let Some(simulation) = &mut self.simulation {
             // A write outside a step is the host's at the current time; the
             // design reports its failures when the next step settles it.
-            let _ = simulation.modify(|io| io.set_four_state(signal, value, mask));
+            let _ = simulation.modify(|io| io.set_four_state_slot(signal, value, mask));
         }
     }
 }
@@ -262,36 +262,36 @@ impl VpiState for TimedRuntime {
         &self.image
     }
 
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         if let Some(slot) = self.slot() {
-            slot.get_four_state(signal)
+            slot.get_four_state_slot(signal)
         } else if let Some(simulation) = &self.simulation {
-            simulation.peek_four_state(signal)
+            simulation.peek_four_state_slot(signal)
         } else {
             (BigUint::default(), BigUint::default())
         }
     }
 
-    fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
+    fn set_four_state(&mut self, signal: SignalSlot, value: BigUint, mask: BigUint) {
         self.write(signal, value, mask);
     }
 
-    fn get_string(&self, signal: SignalRef) -> Vec<u8> {
+    fn get_string(&self, signal: SignalSlot) -> Vec<u8> {
         if let Some(slot) = self.slot() {
-            slot.get_string(signal)
+            slot.get_string_slot(signal)
         } else if let Some(simulation) = &self.simulation {
-            simulation.peek_string(signal)
+            simulation.peek_string_slot(signal)
         } else {
             Vec::new()
         }
     }
-    fn set_string(&mut self, signal: SignalRef, bytes: &[u8]) {
+    fn set_string(&mut self, signal: SignalSlot, bytes: &[u8]) {
         self.wrote = true;
         if let Some(slot) = self.slot {
             // Safety: the observer owns the live slot through leave_slot.
-            unsafe { &mut *slot }.set_string(signal, bytes);
+            unsafe { &mut *slot }.set_string_slot(signal, bytes);
         } else if let Some(simulation) = &mut self.simulation {
-            let _ = simulation.modify(|io| io.set_string(signal, bytes));
+            let _ = simulation.modify(|io| io.set_string_slot(signal, bytes));
         }
     }
 
@@ -440,7 +440,7 @@ mod tests {
                         "width={width}, four_state={four_state}, pattern={pattern:x}"
                     );
                 }
-                let empty = SignalRef { width: 0, ..signal };
+                let empty = SignalSlot { width: 0, ..signal };
                 assert_eq!(
                     VpiState::get_four_state(&instance, empty),
                     instance.backend().get_four_state(empty)

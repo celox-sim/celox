@@ -1805,7 +1805,9 @@ pub(super) fn parameters_from_native_with_environment(
                     // Deferred name/type resolution may be completed by a
                     // later collection pass. Native shape/identity errors
                     // are final and must not disappear with that deferral.
-                    Err(error @ AnalyzerError::Parse(_)) => return Err(error),
+                    Err(error) if matches!(error.source_error(), AnalyzerError::Parse(_)) => {
+                        return Err(error);
+                    }
                     Err(_) => None,
                 }
             } else {
@@ -1818,7 +1820,7 @@ pub(super) fn parameters_from_native_with_environment(
                     // to a later collection pass like that parameter, as
                     // its selected values are, when only those values are
                     // missing: it is a constant once they are given any value.
-                    Err(error) if !matches!(error, AnalyzerError::Parse(_)) => {
+                    Err(error) if !matches!(error.source_error(), AnalyzerError::Parse(_)) => {
                         let unresolved = unresolved_parameters(
                             root,
                             syntax_tree.declarations(),

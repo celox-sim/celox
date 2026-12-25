@@ -92,7 +92,7 @@ fn signal_copy_accepts_an_aliased_four_state_view() {
         .four_state(true)
         .build_interpreter()
         .unwrap();
-    let signal = sim.try_child_signal(&[], "data").unwrap();
+    let signal = sim.signal_layout(sim.try_child_signal(&[], "data").unwrap());
     let value = BigUint::from(0x1234u32);
     let mask = BigUint::from(0x00ffu32);
     sim.backend
@@ -110,18 +110,18 @@ fn signal_copy_handles_mask_only_changes_and_overlapping_planes() {
     .four_state(true)
     .build_interpreter()
     .unwrap();
-    let a = sim.try_child_signal(&[], "a").unwrap();
-    let b = sim.try_child_signal(&[], "b").unwrap();
+    let a = sim.signal_layout(sim.try_child_signal(&[], "a").unwrap());
+    let b = sim.signal_layout(sim.try_child_signal(&[], "b").unwrap());
     for width in [1usize, 9, 32, 64, 65, 127] {
-        let from = celox_runtime::SignalRef { width, ..a };
-        let to = celox_runtime::SignalRef { width, ..b };
+        let from = celox_runtime::SignalSlot { width, ..a };
+        let to = celox_runtime::SignalSlot { width, ..b };
         let high = BigUint::from(1u8) << (width - 1);
         let data = high.clone() | BigUint::from(1u8);
         sim.backend.set_four_state(from, data.clone(), high.clone());
         sim.backend.set_four_state(to, data.clone(), 0u8.into());
         celox_runtime::copy_signal(&mut sim.backend, from, to);
         assert_eq!(sim.backend.get_four_state(to), (data.clone(), high.clone()));
-        let overlap = celox_runtime::SignalRef {
+        let overlap = celox_runtime::SignalSlot {
             offset: from.offset + 1,
             ..from
         };
@@ -141,10 +141,10 @@ fn signal_copy_marks_the_destination_for_vcd_tracking() {
     .vcd(dir.path().join("copy.vcd"))
     .build_interpreter()
     .unwrap();
-    let a = sim.try_child_signal(&[], "a").unwrap();
-    let b = sim.try_child_signal(&[], "b").unwrap();
+    let a = sim.signal_layout(sim.try_child_signal(&[], "a").unwrap());
+    let b = sim.signal_layout(sim.try_child_signal(&[], "b").unwrap());
     let group =
-        |signal: celox_runtime::SignalRef| signal.offset / celox_state_layout::TRACE_GROUP_BYTES;
+        |signal: celox_runtime::SignalSlot| signal.offset / celox_state_layout::TRACE_GROUP_BYTES;
     let mut groups = Vec::new();
     assert!(sim.backend.take_vcd_activity(&mut groups));
     sim.backend.set(a, 0xa5u8);
@@ -284,7 +284,7 @@ fn edges_write_the_clock_through_the_host_watch() {
     ] {
         let mut sim = Simulator::builder(design, "Top").build().unwrap();
         let clk = sim.event("clk");
-        let clk_signal = sim.signal("clk");
+        let clk_signal = sim.signal_layout(sim.signal("clk"));
         let waited = [clk_signal.offset].into_iter().collect();
         sim.host_watch = celox_runtime::HostWatch::new([], waited);
         sim.posedge(clk).unwrap();

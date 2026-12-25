@@ -478,6 +478,7 @@ impl SLTToSIRLowerer {
                         let then_block = builder.new_block();
                         let else_block = builder.new_block();
                         let merge_block = builder.new_block_with(vec![result]);
+                        let cond_reg = builder.normalize_branch_condition(cond_reg);
                         builder.seal_block(SIRTerminator::Branch {
                             cond: cond_reg,
                             true_block: (then_block, vec![]),

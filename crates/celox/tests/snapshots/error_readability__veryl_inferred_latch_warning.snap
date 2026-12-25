@@ -1,0 +1,17 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: warning
+---
+inferred_latch
+
+  ⚠ latch inference inside always_comb: assignments retain their previous values
+   ╭─[:5:17]
+ 4 │                 always_comb {
+ 5 │ ╭─▶                 if sel {
+ 6 │ │                       x = a;
+ 7 │ │                   }
+ 8 │ ├─▶                 y = x;
+   · ╰──── retained assignment in this process
+ 9 │                 }
+   ╰────
+  help: assign every output on every path, or configure diagnostics.inferred_latch as warn or allow

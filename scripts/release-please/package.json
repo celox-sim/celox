@@ -1,6 +1,6 @@
 {
   "private": true,
   "dependencies": {
-    "release-please": "17.12.1"
+    "release-please": "17.13.1"
   }
 }

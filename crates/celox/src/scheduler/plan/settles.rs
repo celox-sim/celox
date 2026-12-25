@@ -123,7 +123,6 @@ impl<'a> PlanBuilder<'a, '_> {
         let topology = self.topology;
         let sir = self.sir;
         let shared = self.shared;
-        let events = &self.found.events;
         let kernels = &self.found.kernels;
         let finish_sites = &self.found.finish_sites;
         let settle_reads = &self.found.settle_reads;
@@ -185,14 +184,22 @@ impl<'a> PlanBuilder<'a, '_> {
         // A pending settle cannot pass a reader whose loads are unknown, nor
         // move the records of the captures it makes.
         let effects = self.found.effects;
+        let mut lazy_disabled_reason = if settle_reads.is_none() {
+            Some("comb_effects_unskippable")
+        } else if update_points {
+            Some("update_points")
+        } else if opaque_dependencies {
+            Some("opaque_dependencies")
+        } else if effects {
+            Some("comb_effects")
+        } else if sir.updates.observe.iter().any(fails) {
+            Some("comb_fallible")
+        } else {
+            None
+        };
         let eager = settle_reads
             .as_ref()
-            .filter(|_| {
-                !update_points
-                    && !opaque_dependencies
-                    && !effects
-                    && !sir.updates.observe.iter().any(fails)
-            })
+            .filter(|_| lazy_disabled_reason.is_none())
             .and_then(|_| {
                 let stateful = sir.updates.retained.as_ref();
                 let eager = stateful.and_then(|stateful| {
@@ -223,11 +230,49 @@ impl<'a> PlanBuilder<'a, '_> {
                     .then(Vec::new)
                 })
             });
+        if eager.is_none() && lazy_disabled_reason.is_none() {
+            lazy_disabled_reason = if eager_candidate_instructions.is_some() {
+                Some("eager_slice_too_large")
+            } else if !watched_comb.is_empty() {
+                Some("watched_comb_without_retained_metadata")
+            } else {
+                Some("retains_state")
+            };
+        }
+        let ends = |unit: &Unit| fails(unit) || emits_finish(unit, finish_sites);
+        let eager_stores: HashSet<AbsoluteAddr> = eager
+            .as_ref()
+            .map(|units| units.iter().flat_map(stores).map(storage).collect())
+            .unwrap_or_default();
+        let deferred_comb_stores: HashSet<AbsoluteAddr> = if eager.is_some() {
+            comb_stores
+                .iter()
+                .copied()
+                .filter(|target| !eager_stores.contains(target))
+                .collect()
+        } else {
+            HashSet::default()
+        };
+        for event in &mut self.found.events {
+            if event.eval_apply.iter().any(ends)
+                && let (Some(eval), Some(apply)) =
+                    (event.eval_only.as_deref(), event.apply.as_deref())
+            {
+                event.termination_guard = termination_guard::TerminationGuard::extract(
+                    eval,
+                    apply,
+                    finish_sites,
+                    shared,
+                    &schema.extern_functions,
+                    &deferred_comb_stores,
+                );
+            }
+        }
+        let events = &self.found.events;
         let lazy = eager.map(|eager| {
             // Pending settles may leave unrelated outputs unpublished. Every
             // combinational signal a waiter reads belongs to the eager cone.
             // Kernels that read other pending outputs request a full settle.
-            let eager_stores: HashSet<_> = eager.iter().flat_map(stores).map(storage).collect();
             debug_assert!(
                 watched_comb
                     .iter()
@@ -239,7 +284,6 @@ impl<'a> PlanBuilder<'a, '_> {
                     comb_stores.contains(&source) && !eager_stores.contains(&source)
                 })
             };
-            let ends = |unit: &Unit| fails(unit) || emits_finish(unit, finish_sites);
             let observes = |unit: &Unit| reads(unit) || ends(unit);
             let mut longest = 0;
             for (index, kernel) in kernels.iter().enumerate() {
@@ -251,7 +295,14 @@ impl<'a> PlanBuilder<'a, '_> {
             let domains = events
                 .iter()
                 .map(|event| {
-                    if event.eval_apply.iter().any(ends) {
+                    if event.eval_apply.iter().any(ends)
+                        && (event.eval_only.is_none()
+                            || event.apply.is_none()
+                            || event
+                                .termination_guard
+                                .as_ref()
+                                .is_none_or(|guard| guard.reads_deferred_comb))
+                    {
                         return DomainSettle::Settled;
                     }
                     if !event.eval_apply.iter().any(reads) {
@@ -264,9 +315,9 @@ impl<'a> PlanBuilder<'a, '_> {
                     }
                     let entry = celox_sir::UpdateEntry::FromInputs;
                     let aliased = sir.updates.groups(entry).any(|(key, _)| {
-                        *key != event.signal && topology.canonical(*key) == event.signal
+                        *key != event.canonical && topology.canonical(*key) == event.canonical
                     });
-                    match sir.updates.at(&event.signal, entry) {
+                    match sir.updates.at(&event.canonical, entry) {
                         Some(units) if !aliased => DomainSettle::Fused(units.clone()),
                         _ => DomainSettle::Settled,
                     }
@@ -314,38 +365,52 @@ impl<'a> PlanBuilder<'a, '_> {
         self.found.retained = retained;
         self.found.eager_candidate_instructions = eager_candidate_instructions;
         self.found.lazy = lazy;
+        self.found.lazy_disabled_reason = lazy_disabled_reason;
     }
 
     /// The cone of the settle a single clock write invalidates, when it is
     /// small enough to run alone (see [`Incremental`]).
     pub(super) fn incremental_settle<F: FnOnce() -> CombSlicer<'a>>(
-        &mut self,
+        &self,
+        plan: &mut Plan<'_>,
         comb_slicer: &mut Slicer<'a, F>,
     ) {
         let program = self.program;
         let schema = self.schema;
         let sir = self.sir;
         let shared = self.shared;
-        let events = &self.found.events;
-        let kernels = &self.found.kernels;
-        let settle_reads = &self.found.settle_reads;
-        let lazy = &self.found.lazy;
+        let events = &plan.events;
+        let kernels = &plan.kernels;
+        let settle_reads = &plan.settle_reads;
+        let lazy = &plan.lazy;
         let storage = home(shared);
         // A cone leaves out the captures of the processes outside it.
-        let incremental = if lazy.is_none()
-            && settle_reads.is_some()
-            && !self.found.effects
-            && !sir.updates.observe.iter().any(fails)
-            && sir
+        let mut incremental_disabled_reason =
+            if lazy.is_some() {
+                None
+            } else if settle_reads.is_none() {
+                Some("comb_effects_unskippable")
+            } else if self.found.effects {
+                Some("comb_effects")
+            } else if sir.updates.observe.iter().any(fails) {
+                Some("comb_fallible")
+            } else if !sir
                 .updates
                 .observe
                 .iter()
                 .flat_map(instructions)
                 .flat_map(read_storage)
                 .all(|read| read.region == STABLE_REGION)
-            && sir.updates.observe.iter().all(|unit| {
+            {
+                Some("non_stable_region_reads")
+            } else if !sir.updates.observe.iter().all(|unit| {
                 celox_sir::cfg::SirCfg::analyze(unit).is_ok_and(|cfg| cfg.loops.is_empty())
             }) {
+                Some("comb_cfg_loops")
+            } else {
+                None
+            };
+        let incremental = if lazy.is_none() && incremental_disabled_reason.is_none() {
             // A partitioned settle has a cone of its own: the partitions the
             // kernels' event writes dirty and those they publish to.
             let partition_cone = || -> Option<Incremental> {
@@ -404,28 +469,35 @@ impl<'a> PlanBuilder<'a, '_> {
                 if schema.settle_partitions.is_some() {
                     return None;
                 }
-                self.event_schedule(comb_slicer.get())
+                self.event_schedule(plan, comb_slicer.get())
             })
         } else {
             None
         };
-        self.found.incremental = incremental;
+        if lazy.is_none() && incremental.is_none() && incremental_disabled_reason.is_none() {
+            incremental_disabled_reason = if schema.settle_partitions.is_some() {
+                Some("partition_cone_unavailable_or_too_large")
+            } else {
+                Some("event_schedule_unavailable")
+            };
+        }
+        plan.incremental = incremental;
+        plan.incremental_disabled_reason = incremental_disabled_reason;
     }
 
     /// Assign each unit the union of its driving register events after SIR
     /// optimization and storage aliasing. Clock inputs and retained state
     /// have their own activation conditions.
-    fn event_schedule(&self, slicer: &CombSlicer<'_>) -> Option<Incremental> {
+    fn event_schedule(&self, plan: &Plan<'_>, slicer: &CombSlicer<'_>) -> Option<Incremental> {
         let program = self.program;
         let sir = self.sir;
         let schema = self.schema;
-        let kernels = &self.found.kernels;
-        let events = &self.found.events;
+        let kernels = &plan.kernels;
+        let events = &plan.events;
         let storage = home(self.shared);
         let retained = &self.found.retained;
-        let reads = self.found.settle_reads.as_ref()?;
-        let mut sources: HashSet<_> = self
-            .found
+        let reads = plan.settle_reads.as_ref()?;
+        let mut sources: HashSet<_> = plan
             .clocks
             .iter()
             .map(|&event| storage(events[event].signal))
@@ -517,7 +589,7 @@ impl<'a> PlanBuilder<'a, '_> {
             if !precise || inputs.is_empty() {
                 continue;
             }
-            writers.insert(event.signal, index);
+            writers.insert(event.canonical, index);
             register_inputs.extend(inputs.iter().copied());
             let affected = forward.affected_storage(inputs);
             for (writes, activation) in outputs.iter().zip(&mut activations) {
@@ -672,8 +744,8 @@ impl<'a> PlanBuilder<'a, '_> {
             };
             tracing::debug!(target: "celox::scheduler", groups=groups.len(), units=sizes.len(),
                         full=sizes.iter().sum::<usize>(),
-                        events=?events.iter().enumerate().filter(|(_, event)| writers.contains_key(&event.signal))
-                            .map(|(i,event)| (program.get_path(&event.signal),active(i))).collect::<Vec<_>>(),
+                        events=?events.iter().enumerate().filter(|(_, event)| writers.contains_key(&event.canonical))
+                            .map(|(i,event)| (program.get_path(&event.canonical),active(i))).collect::<Vec<_>>(),
                         "static event schedule");
         }
         Some(Incremental {

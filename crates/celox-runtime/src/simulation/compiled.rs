@@ -546,7 +546,7 @@ impl<B: SimBackend> SimulationState<B> {
             // kernels do not write kept theirs.
             // The frontend sizes the slots from an estimate, so they can be
             // wider than the events need.
-            let plane = |slot: crate::SignalRef| -> Box<dyn Fn(usize) -> bool> {
+            let plane = |slot: crate::SignalSlot| -> Box<dyn Fn(usize) -> bool> {
                 if slot.width <= 64 {
                     let bits: u64 = executor.backend().get_as(slot);
                     Box::new(move |bit| bits >> bit & 1 != 0)
@@ -984,7 +984,7 @@ impl<B: SimBackend> SimulationState<B> {
             // The frontend reserves room for a raw snapshot before the plan
             // selects the compact scalar form. Read only the compact prefix;
             // some backends require get_as's storage view to fit its type.
-            let packed = backend.get_as::<u64>(crate::SignalRef {
+            let packed = backend.get_as::<u64>(crate::SignalSlot {
                 width: baseline.width.min(u64::BITS as usize),
                 ..baseline
             });

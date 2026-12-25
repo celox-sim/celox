@@ -9,7 +9,7 @@ use super::host::SimulationExecutor;
 use super::nba::{restore_working_image, working_image};
 use super::{EventInfo, SimulationState, Suspended};
 use crate::{
-    SignalRef, SimulatorErrorCode,
+    SignalSlot, SimulatorErrorCode,
     backend::SimBackend,
     scheduler::SimEvent,
     timing::{Halt, read, write_gated},
@@ -585,11 +585,13 @@ impl<B: SimBackend> SimulationState<B> {
         // evaluation's transient trigger bits have since been cleared.
         round
             .transitions
-            .extend(events_to_process.iter().filter_map(|event| {
+            .extend(events_to_process.iter().flat_map(|event| {
                 self.model
-                    .signal_to_id
+                    .signal_to_ids
                     .get(&event.signal)
-                    .map(|&id| (id, u8::from(event.next_val != 0)))
+                    .into_iter()
+                    .flatten()
+                    .map(move |&id| (id, u8::from(event.next_val != 0)))
             }));
 
         // The check after the batch already saw every signal.
@@ -597,7 +599,7 @@ impl<B: SimBackend> SimulationState<B> {
         self.continue_round(executor, current_time, round, events_to_process, entry)
     }
 
-    fn trigger_signal(&self, id: usize) -> Option<SignalRef> {
+    fn trigger_signal(&self, id: usize) -> Option<SignalSlot> {
         self.model
             .topo_signals
             .get(self.model.signal_index_by_id[id])
@@ -727,7 +729,7 @@ impl<B: SimBackend> SimulationState<B> {
                 if can_use_eval_apply {
                     let single_id = marked_bits.iter().next().expect("one marked trigger");
                     let info = self.model.event_info[single_id];
-                    can_use_eval_apply = !info.is_cascaded;
+                    can_use_eval_apply = !info.is_cascaded && !info.may_halt;
                     if can_use_eval_apply {
                         if let Some(event) = info.eval_ff_event {
                             triggered_domains.insert(info.canonical_id);

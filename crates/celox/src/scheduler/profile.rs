@@ -5,8 +5,91 @@
 //! (`native_arena::Header::profile`), which the unit increments where the
 //! counted work runs; [`ActivationSite`] names it.
 use super::*;
-use crate::activation_profile::{ActivationKind, ActivationSite};
+use crate::activation_profile::{
+    ActivationKind, ActivationSite, DomainSchedulePath, SchedulerPlanReport, SettleScheduleMode,
+};
 use crate::simulator::native_io::ArenaHeader;
+
+impl Plan<'_> {
+    /// Summarize the static scheduling decisions and downgrade causes of this
+    /// plan for [`crate::ActivationProfile::plan`].
+    pub(super) fn report(&self, program: &LaidOutProgram) -> SchedulerPlanReport {
+        let domain_path = if self.ordered.is_some() {
+            DomainSchedulePath::OrderedWaves
+        } else if !self.active.is_empty() {
+            DomainSchedulePath::ActiveWaves
+        } else if self.uses_waves() {
+            DomainSchedulePath::Waves
+        } else {
+            DomainSchedulePath::Simple
+        };
+        let settle_mode = if self.lazy.is_some() {
+            SettleScheduleMode::Lazy
+        } else if let Some(incremental) = &self.incremental {
+            if incremental.events.is_some() {
+                SettleScheduleMode::EventSchedule
+            } else if incremental.untracked.is_some() {
+                SettleScheduleMode::PartitionCone
+            } else {
+                SettleScheduleMode::ClockCone
+            }
+        } else if self.settle_reads.is_some() {
+            SettleScheduleMode::SkipUnchanged
+        } else {
+            SettleScheduleMode::AlwaysFull
+        };
+        let derived_events = self
+            .derived
+            .iter()
+            .map(|&index| program.get_path(&self.events[index].canonical))
+            .collect();
+        let active_commits = self
+            .active
+            .iter()
+            .map(|&index| program.get_path(&self.events[index].canonical))
+            .collect();
+        let mut clock_settle_reads = Vec::new();
+        if let Some(reads) = &self.settle_reads {
+            let shared = program.shared_storage();
+            let home = |addr: AbsoluteAddr| shared.get(&addr).copied().unwrap_or(addr);
+            let mut seen = HashSet::default();
+            for event in &self.events {
+                let signal_home = home(event.signal);
+                if reads.contains(&signal_home) && seen.insert(signal_home) {
+                    clock_settle_reads.push(program.get_path(&event.signal));
+                }
+            }
+            clock_settle_reads.sort();
+            clock_settle_reads.dedup();
+        }
+        let mut sensed_signal_events: Vec<String> = program
+            .design
+            .events
+            .sensed_signals
+            .iter()
+            .filter(|(handle, _)| program.design.events.ordered_events.contains(handle))
+            .map(|(handle, signal)| {
+                format!(
+                    "{} -> {}",
+                    program.get_path(handle),
+                    program.get_path(signal)
+                )
+            })
+            .collect();
+        sensed_signal_events.sort();
+        SchedulerPlanReport {
+            domain_path,
+            settle_mode,
+            derived_events,
+            active_commits,
+            ordered_reasons: self.ordered_reasons.clone(),
+            clock_settle_reads,
+            sensed_signal_events,
+            lazy_disabled_reason: self.lazy_disabled_reason.map(str::to_string),
+            incremental_disabled_reason: self.incremental_disabled_reason.map(str::to_string),
+        }
+    }
+}
 
 /// The counters a unit being generated increments.
 #[derive(Default)]
@@ -95,7 +178,7 @@ impl Generator<'_> {
 
     /// The name of event `event`'s signal.
     pub(super) fn event_name(program: &LaidOutProgram, event: &Event) -> String {
-        program.get_path(&event.signal)
+        program.get_path(&event.canonical)
     }
 }
 

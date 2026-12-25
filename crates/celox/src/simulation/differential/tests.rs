@@ -41,7 +41,7 @@ fn differential_ignores_storage_padding_but_checks_each_value_and_mask_plane() {
         let mut primary = make();
         let reference = make();
         for name in ["scalar", "words"] {
-            let signal = primary.signal(name);
+            let signal = primary.signal_layout(primary.signal(name));
             let (elements, stride, plane_size) = signal.array_layout.map_or((1, 2, 2), |array| {
                 (array.element_count, array.element_stride, array.plane_size)
             });
@@ -262,6 +262,8 @@ fn compiled_slots_end_at_a_finish_in_a_domain() {
     let mut reference = build_in(source, SchedulerMode::Reference);
     reference.run_until(100).unwrap();
     assert!(reference.is_finished());
+    let ref_n = reference.signal("n");
+    assert_eq!(reference.get(ref_n), 3u8.into());
     for mode in MODES {
         let mut sim = build_in(source, mode);
         sim.run_until(100).unwrap();

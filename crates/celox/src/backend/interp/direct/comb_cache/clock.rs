@@ -54,7 +54,7 @@ impl Clock {
     }
 }
 
-fn span(signal: SignalRef) -> std::ops::Range<usize> {
+fn span(signal: SignalSlot) -> std::ops::Range<usize> {
     let (offset, len) = extent(signal);
     offset..offset + len
 }
@@ -64,7 +64,7 @@ fn span(signal: SignalRef) -> std::ops::Range<usize> {
 // single execution path. Only one arm of an if can run at an edge.
 fn possible_writes(
     body: &[Stmt],
-    signals: &[SignalRef],
+    signals: &[SignalSlot],
     range: &std::ops::Range<usize>,
     budget: &mut usize,
 ) -> usize {
@@ -143,7 +143,7 @@ impl Cache {
     // Coalesce only adjacent or overlapping slots. The allocator may
     // interleave clock operands, masks and ordinary signals.
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-    pub(super) fn index_samples(&mut self, slots: impl Iterator<Item = SignalRef>) {
+    pub(super) fn index_samples(&mut self, slots: impl Iterator<Item = SignalSlot>) {
         let mut ranges: Vec<_> = slots.map(span).collect();
         ranges.sort_unstable_by_key(|r| r.start);
         for range in ranges {
@@ -170,7 +170,7 @@ impl Cache {
     pub(super) fn bind_clock(
         &mut self,
         domain: &Domain,
-        signals: &[SignalRef],
+        signals: &[SignalSlot],
         observer: &Observer,
         subscriptions: &mut Vec<(usize, usize, u64, usize)>,
         four_state: bool,
@@ -545,7 +545,7 @@ mod tests {
     #[test]
     fn sample_storage_covers_both_planes_without_covering_holes() {
         let mut cache = Cache::default();
-        let slot = |offset| SignalRef {
+        let slot = |offset| SignalSlot {
             offset,
             width: 12,
             is_4state: true,
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn count_writes_on_one_clocked_path_including_aliases() {
-        let signal = |offset| SignalRef {
+        let signal = |offset| SignalSlot {
             offset,
             width: 16,
             is_4state: true,

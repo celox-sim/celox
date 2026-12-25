@@ -1,0 +1,30 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+sv_analysis_error
+
+  × assignment: a handle of class `A` is not assignment compatible with class `B`
+    ╭─[tb.sv:9:13]
+  8 │         B b;
+  9 │         b = a;
+    ·             ┬
+    ·             ╰── invalid here
+ 10 │         $finish;
+    ╰────
+
+
+--- warnings ---
+
+implicit_static_initializer
+
+  ⚠ static variable `a` has an initializer but is not declared `static`
+   ╭─[tb.sv:7:11]
+ 6 │     initial begin
+ 7 │         A a = new();
+   ·           ────┬────
+   ·               ╰── initializer without explicit `static`
+ 8 │         B b;
+   ╰────
+  help: IEEE 1800-2023 6.21 requires an explicit `static` when a declaration specifies an initialization value;
+        declare the variable `static`, or silence with implicit_static_initializer=allow

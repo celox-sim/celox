@@ -491,7 +491,9 @@ fn outward_name(error: &AnalyzerError) -> Option<&Vec<String>> {
             interface: None,
             ..
         } => Some(components),
-        AnalyzerError::WithWarnings { error, .. } => outward_name(error),
+        AnalyzerError::WithWarnings { error, .. } | AnalyzerError::WithLocation { error, .. } => {
+            outward_name(error)
+        }
         _ => None,
     }
 }

@@ -27,10 +27,19 @@ pub(super) fn analyze_clock_dependencies(
     comb_blocks: &[LogicPath<AbsoluteAddr>],
     arena: &SLTNodeArena<AbsoluteAddr>,
     clock_domains: &HashMap<AbsoluteAddr, AbsoluteAddr>,
+    sensed_signals: &HashMap<AbsoluteAddr, AbsoluteAddr>,
     expanded: &HashMap<InstancePath, InstanceId>,
     instance_modules: &HashMap<InstanceId, ModuleId>,
     modules: &HashMap<ModuleId, SimModule>,
 ) -> ClockAnalysis {
+    let mut sensed_by: HashMap<AbsoluteAddr, Vec<AbsoluteAddr>> = HashMap::default();
+    for (&handle, &signal) in sensed_signals {
+        sensed_by.entry(signal).or_default().push(handle);
+    }
+    for handles in sensed_by.values_mut() {
+        handles.sort_unstable();
+        handles.dedup();
+    }
     // Build static clock dependency graph & Topo Sort
     let mut clock_deps: BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>> = BTreeMap::new();
     let mut unique_clocks: BTreeSet<AbsoluteAddr> = BTreeSet::new();
@@ -61,6 +70,7 @@ pub(super) fn analyze_clock_dependencies(
     record_ff_writes(
         updates,
         clock_domains,
+        &sensed_by,
         &unique_clocks,
         &mut ff_outputs,
         &mut ff_writers,
@@ -76,11 +86,16 @@ pub(super) fn analyze_clock_dependencies(
     // from the event's signal, or from state the event's domain writes.
     let mut trigger_edges: BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>> = BTreeMap::new();
     let mut comb_derived_clocks: BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>> = BTreeMap::new();
-    let combinational_inputs = clock_cone_inputs(comb_blocks, arena, &unique_clocks);
+    let physical_clocks: BTreeSet<AbsoluteAddr> = unique_clocks
+        .iter()
+        .map(|&clk| sensed_signals.get(&clk).copied().unwrap_or(clk))
+        .collect();
+    let combinational_inputs = clock_cone_inputs(comb_blocks, arena, &physical_clocks);
     record_comb_clock_edges(
         &unique_clocks,
         &comb_deps,
         clock_domains,
+        sensed_signals,
         &ff_writers,
         &mut trigger_edges,
         &mut comb_derived_clocks,
@@ -91,6 +106,7 @@ pub(super) fn analyze_clock_dependencies(
         &ff_outputs,
         &comb_deps,
         &unique_clocks,
+        sensed_signals,
         acd_timing,
         &mut clock_deps,
     );
@@ -130,6 +146,7 @@ pub(super) fn analyze_clock_dependencies(
             comb_blocks,
             arena,
             clock_domains,
+            sensed_signals,
             instance_modules,
             modules,
             &unique_clocks,
@@ -155,6 +172,7 @@ pub(super) fn analyze_clock_dependencies(
 fn record_ff_writes(
     updates: &ScheduledUpdates,
     clock_domains: &HashMap<AbsoluteAddr, AbsoluteAddr>,
+    sensed_by: &HashMap<AbsoluteAddr, Vec<AbsoluteAddr>>,
     unique_clocks: &BTreeSet<AbsoluteAddr>,
     ff_outputs: &mut BTreeSet<AbsoluteAddr>,
     ff_writers: &mut BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>>,
@@ -182,13 +200,16 @@ fn record_ff_writes(
                     ff_outputs.insert(abs);
                     ff_writers.entry(abs).or_default().insert(*domain_clock);
 
-                    if canonical_target != *domain_clock
-                        && unique_clocks.contains(&canonical_target)
-                    {
-                        clock_deps
-                            .entry(canonical_target)
-                            .or_default()
-                            .insert(*domain_clock);
+                    for target in std::iter::once(canonical_target).chain(
+                        sensed_by
+                            .get(&canonical_target)
+                            .into_iter()
+                            .flatten()
+                            .copied(),
+                    ) {
+                        if target != *domain_clock && unique_clocks.contains(&target) {
+                            clock_deps.entry(target).or_default().insert(*domain_clock);
+                        }
                     }
                 }
             }
@@ -269,16 +290,21 @@ fn record_comb_clock_edges(
     unique_clocks: &BTreeSet<AbsoluteAddr>,
     comb_deps: &BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>>,
     clock_domains: &HashMap<AbsoluteAddr, AbsoluteAddr>,
+    sensed_signals: &HashMap<AbsoluteAddr, AbsoluteAddr>,
     ff_writers: &BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>>,
     trigger_edges: &mut BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>>,
     comb_derived_clocks: &mut BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>>,
     clock_deps: &mut BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>>,
 ) {
     for target_clock in unique_clocks {
+        let physical = sensed_signals
+            .get(target_clock)
+            .copied()
+            .unwrap_or(*target_clock);
         let mut sources = BTreeSet::new();
         let mut upstream = BTreeSet::new();
         collect_upstream_clocks(
-            *target_clock,
+            physical,
             *target_clock,
             comb_deps,
             clock_domains,
@@ -286,6 +312,7 @@ fn record_comb_clock_edges(
             &mut upstream,
             &mut sources,
         );
+        sources.remove(&physical);
         for source in &sources {
             trigger_edges
                 .entry(*source)
@@ -318,6 +345,7 @@ fn mark_ff_derived_clocks(
     ff_outputs: &BTreeSet<AbsoluteAddr>,
     comb_deps: &BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>>,
     unique_clocks: &BTreeSet<AbsoluteAddr>,
+    sensed_signals: &HashMap<AbsoluteAddr, AbsoluteAddr>,
     acd_timing: bool,
     clock_deps: &mut BTreeMap<AbsoluteAddr, BTreeSet<AbsoluteAddr>>,
 ) {
@@ -350,7 +378,8 @@ fn mark_ff_derived_clocks(
     // 4. Any clock domain that is derived from an FF is a cascaded clock!
     // We add them to a special "pseudo-domain" or just add themselves to trigger cascade marking.
     for clk in unique_clocks {
-        if derived_from_ff.contains(clk) {
+        let physical = sensed_signals.get(clk).copied().unwrap_or(*clk);
+        if derived_from_ff.contains(&physical) {
             // Self-dependency ensures it appears in `clock_deps.keys()`
             clock_deps.entry(*clk).or_default().insert(*clk);
         }
@@ -500,6 +529,7 @@ fn combinational_derived_clocks(
     comb_blocks: &[LogicPath<AbsoluteAddr>],
     arena: &SLTNodeArena<AbsoluteAddr>,
     clock_domains: &HashMap<AbsoluteAddr, AbsoluteAddr>,
+    sensed_signals: &HashMap<AbsoluteAddr, AbsoluteAddr>,
     instance_modules: &HashMap<InstanceId, ModuleId>,
     modules: &HashMap<ModuleId, SimModule>,
     unique_clocks: &BTreeSet<AbsoluteAddr>,
@@ -576,18 +606,22 @@ fn combinational_derived_clocks(
     // A domain reads its own clock's level when a flip-flop samples it as
     // data. An external call may read anything.
     let canonical = |address: AbsoluteAddr| clock_domains.get(&address).copied().unwrap_or(address);
+    let physical = |address: AbsoluteAddr| sensed_signals.get(&address).copied().unwrap_or(address);
     let level_unread_by_domain: BTreeSet<AbsoluteAddr> = updates
         .groups(UpdateEntry::Transition)
         .filter(|(domain, units)| {
             let domain = canonical(**domain);
+            let domain_phys = physical(domain);
             !units
                 .iter()
                 .flat_map(|unit| unit.blocks.values())
                 .flat_map(|block| &block.instructions)
                 .any(|instruction| {
                     instruction.host_effects().extern_calls
-                        || super::super::read_objects(instruction)
-                            .any(|address| canonical(address.absolute_addr()) == domain)
+                        || super::super::read_objects(instruction).any(|address| {
+                            let c = canonical(address.absolute_addr());
+                            c == domain || physical(c) == domain_phys
+                        })
                 })
         })
         .map(|(domain, _)| canonical(*domain))
@@ -599,6 +633,43 @@ fn combinational_derived_clocks(
         .map(|source| clock_domains.get(source).copied().unwrap_or(*source))
         .filter(|source| unique_clocks.contains(source))
         .collect();
+    let siblings_of = |event: AbsoluteAddr| -> Vec<AbsoluteAddr> {
+        let target = physical(event);
+        let mut siblings: Vec<_> = unique_clocks
+            .iter()
+            .copied()
+            .filter(|&other| other != event && physical(other) == target)
+            .collect();
+        siblings.sort_by_key(|clock| order.get(clock).copied().unwrap_or(usize::MAX));
+        siblings
+    };
+    let is_independent = |event: AbsoluteAddr, clocks: &[AbsoluteAddr]| {
+        let siblings = siblings_of(event);
+        (|| {
+            let mut written = BTreeSet::new();
+            for domain in siblings
+                .iter()
+                .chain(clocks.iter())
+                .chain(std::iter::once(&event))
+            {
+                let (reads, writes) = access(domain)?;
+                if !reads.is_disjoint(&written) || !writes.is_disjoint(&written) {
+                    return None;
+                }
+                written.extend(writes);
+            }
+            Some(())
+        })()
+        .is_some()
+    };
+    for &event in unique_clocks {
+        if !comb_derived_clocks.contains_key(&event)
+            && !siblings_of(event).is_empty()
+            && is_independent(event, &[])
+        {
+            independent_derived.insert(event);
+        }
+    }
     let combinational_derived = comb_derived_clocks
         .into_iter()
         .map(|(event, clocks)| {
@@ -606,27 +677,19 @@ fn combinational_derived_clocks(
             clocks.sort_by_key(|clock| order.get(clock).copied().unwrap_or(usize::MAX));
             // Run in turn, the derived domains in order and then the event's
             // own, each must find the state the earlier ones left untouched.
-            let independent = (|| {
-                let mut written = BTreeSet::new();
-                for domain in clocks.iter().chain(std::iter::once(&event)) {
-                    let (reads, writes) = access(domain)?;
-                    if !reads.is_disjoint(&written) || !writes.is_disjoint(&written) {
-                        return None;
-                    }
-                    written.extend(writes);
-                }
-                Some(())
-            })()
-            .is_some();
-            if independent {
+            if is_independent(event, &clocks) {
                 independent_derived.insert(event);
             }
+            let event_phys = physical(event);
             let clocks = clocks
                 .into_iter()
-                .map(|clock| CombDerivedClock {
-                    clock,
-                    gate: gates.program(event, clock),
-                    inputs: combinational_inputs.get(&clock).cloned(),
+                .map(|clock| {
+                    let clock_phys = physical(clock);
+                    CombDerivedClock {
+                        clock,
+                        gate: gates.program(event_phys, clock_phys),
+                        inputs: combinational_inputs.get(&clock_phys).cloned(),
+                    }
                 })
                 .collect();
             (event, clocks)

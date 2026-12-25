@@ -1340,7 +1340,10 @@ impl SIRTranslator {
 
             self.translate_copy_bytes(state, src_addr_val, dst_addr_val, byte_len);
 
-            if self.options.four_state {
+            if self.options.four_state
+                && self.layout.is_4states[&src_abs]
+                && self.layout.is_4states[&dst_abs]
+            {
                 let var_byte_size_src = self.layout.plane_size(&src_abs);
                 let var_byte_size_dst = self.layout.plane_size(&dst_abs);
                 let src_addr_m = state
@@ -1389,7 +1392,10 @@ impl SIRTranslator {
                 max_bit_shift(offset),
             );
 
-            if self.options.four_state {
+            if self.options.four_state
+                && self.layout.is_4states[&src_abs]
+                && self.layout.is_4states[&dst_abs]
+            {
                 let var_byte_size_src = self.layout.plane_size(&src_abs);
                 let var_byte_size_dst = self.layout.plane_size(&dst_abs);
                 let src_final_addr_m = state
@@ -1433,7 +1439,10 @@ impl SIRTranslator {
                 &chunks,
             );
 
-            if self.options.four_state {
+            if self.options.four_state
+                && self.layout.is_4states[&src_abs]
+                && self.layout.is_4states[&dst_abs]
+            {
                 let var_byte_size_src = self.layout.plane_size(&src_abs);
                 let var_byte_size_dst = self.layout.plane_size(&dst_abs);
                 let src_final_addr_m = state

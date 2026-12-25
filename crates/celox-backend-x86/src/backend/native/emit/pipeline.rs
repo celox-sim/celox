@@ -37,8 +37,7 @@ fn target_features(options: &crate::X86BackendOptions) -> crate::native::feature
     if let Some(features) = options.target_features {
         return features;
     }
-    let _ = options;
-    crate::native::features::X86Features::detect()
+    crate::native::features::X86Features::for_target_cpu(options.target_cpu)
 }
 
 /// Consume the prepared SIR so its storage can be released after instruction
@@ -466,6 +465,18 @@ impl AllocatedFunction {
         assert!(!self.tick_loop && self.function.frame_window.is_none());
         self.function.region_entry = true;
         self
+    }
+
+    pub(super) fn region_entry(&self) -> bool {
+        self.function.region_entry
+    }
+
+    pub(super) fn tick_loop(&self) -> bool {
+        self.tick_loop
+    }
+
+    pub(super) fn target_features(&self) -> crate::native::features::X86Features {
+        self.function.target_features
     }
 
     /// The layout used for selection also owns the scratch reservation.

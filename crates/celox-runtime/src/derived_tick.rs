@@ -35,7 +35,7 @@ use celox_design::{
 };
 
 use crate::{
-    AbsoluteAddr, SignalRef, SimulatorErrorCode,
+    AbsoluteAddr, SignalSlot, SimulatorErrorCode,
     backend::{EventHandle, SimBackend},
     simulation::{HostBoundary, UnitExecutor, edge_level},
     timing::Halt,
@@ -47,6 +47,7 @@ pub struct EventDomain<E> {
     pub eval_apply: E,
     pub eval_only: Option<E>,
     pub apply: Option<E>,
+    pub may_halt: bool,
 }
 
 impl<E: Copy> EventDomain<E> {
@@ -58,6 +59,7 @@ impl<E: Copy> EventDomain<E> {
             eval_apply,
             eval_only,
             apply,
+            may_halt: false,
         })
     }
 
@@ -78,7 +80,7 @@ impl<E: Copy> EventDomain<E> {
 #[derive(Clone, Copy, Debug)]
 pub struct DerivedDomain<E> {
     /// The derived clock or reset whose level is sensed.
-    pub signal: SignalRef,
+    pub signal: SignalSlot,
     pub kind: Option<DomainKind>,
     pub domain: EventDomain<E>,
 }
@@ -88,7 +90,7 @@ pub struct DerivedDomain<E> {
 enum GateInstr {
     Source,
     Load {
-        signal: SignalRef,
+        signal: SignalSlot,
         lsb: u32,
         mask: u64,
     },
@@ -130,6 +132,12 @@ pub struct Gate {
 }
 
 impl Gate {
+    fn source() -> Self {
+        Self {
+            program: Box::new([GateInstr::Source]),
+        }
+    }
+
     fn resolve<B: SimBackend>(backend: &B, ops: &[GateOp<AbsoluteAddr>]) -> Option<Self> {
         let mut depth = 0usize;
         let mut program = Vec::with_capacity(ops.len());
@@ -275,7 +283,7 @@ pub struct DerivedTickPlan<E> {
     /// Domains clocked from state the ticked domains write.
     domains: Box<[DerivedDomain<E>]>,
     /// Ticked signals that gate [`Self::gated`], with their active level.
-    levers: Box<[(SignalRef, u8)]>,
+    levers: Box<[(SignalSlot, u8)]>,
     /// Every gate has a program over two-state values, so gates are judged
     /// without settling the design.
     fast: bool,
@@ -325,15 +333,20 @@ pub fn build_derived_tick_plans<B: SimBackend>(
 ) -> (DerivedTickPlans<B::Event>, DerivedTickScratch) {
     let events = &model.events;
     let mut scratch = DerivedTickScratch::default();
-    if events.derived_events.is_empty() && events.combinational_derived.is_empty() {
+    if events.derived_events.is_empty()
+        && events.combinational_derived.is_empty()
+        && events.sensed_signals.is_empty()
+    {
         return (std::sync::Arc::from([]), scratch);
     }
     let two_state = !backend.layout().four_state;
     let derived = |target: &AbsoluteAddr| {
+        let mut domain = EventDomain::resolve(backend, target)?;
+        domain.may_halt = model.halt_domains.contains(target);
         Some(DerivedDomain {
             signal: backend.resolve_signal(target),
             kind: model.kind(target),
-            domain: EventDomain::resolve(backend, target)?,
+            domain,
         })
     };
     let mut plans = Vec::with_capacity(backend.num_events());
@@ -351,22 +364,41 @@ pub fn build_derived_tick_plans<B: SimBackend>(
             .flatten()
             .filter_map(derived)
             .collect();
-        let gated: Box<[_]> = events
+        let mut gated: Vec<GatedDomain<B::Event>> = events
+            .same_signal_siblings(canonical)
+            .filter_map(|sibling| {
+                Some(GatedDomain {
+                    derived: derived(&sibling)?,
+                    lever: 0,
+                    gate: Some(Gate::source()),
+                })
+            })
+            .collect();
+        for clock in events
             .combinational_derived
             .get(&canonical)
             .into_iter()
             .flatten()
-            .filter_map(|clock| {
-                Some(GatedDomain {
-                    derived: derived(&clock.clock)?,
-                    lever: 0,
-                    gate: clock
-                        .gate
-                        .as_deref()
-                        .and_then(|ops| Gate::resolve(backend, ops)),
-                })
-            })
-            .collect();
+        {
+            let Some(target) = derived(&clock.clock) else {
+                continue;
+            };
+            if gated
+                .iter()
+                .any(|known| known.derived.domain.eval_apply.id() == target.domain.eval_apply.id())
+            {
+                continue;
+            }
+            gated.push(GatedDomain {
+                derived: target,
+                lever: 0,
+                gate: clock
+                    .gate
+                    .as_deref()
+                    .and_then(|ops| Gate::resolve(backend, ops)),
+            });
+        }
+        let gated: Box<[_]> = gated.into_boxed_slice();
         if domains.is_empty() && gated.is_empty() {
             plans.push(None);
             continue;
@@ -386,6 +418,7 @@ pub fn build_derived_tick_plans<B: SimBackend>(
             eval_apply: *event,
             eval_only,
             apply,
+            may_halt: model.halt_domains.contains(&canonical),
         };
         scratch.prepare(domains.len() + gated.len(), levers.len());
         any = true;
@@ -422,7 +455,7 @@ impl<E: EventHandle> DerivedTickPlan<E> {
         };
         let mut gated: Vec<GatedDomain<E>> = Vec::new();
         let mut domains: Vec<DerivedDomain<E>> = Vec::new();
-        let mut levers: Vec<(SignalRef, u8)> = Vec::new();
+        let mut levers: Vec<(SignalSlot, u8)> = Vec::new();
         let mut fast = true;
         let mut four_state = false;
         for plan in plans {
@@ -487,7 +520,7 @@ impl<E: EventHandle> DerivedTickPlan<E> {
         X: TickExecutor,
         X::Backend: SimBackend<Event = E>,
     {
-        let pulse = |&(_, active): &(SignalRef, u8)| (active ^ 1, active);
+        let pulse = |&(_, active): &(SignalSlot, u8)| (active ^ 1, active);
         fn run(transitions: &[(u8, u8)]) -> EdgeRun<'_> {
             EdgeRun {
                 transitions,
@@ -513,7 +546,7 @@ impl<E: EventHandle> DerivedTickPlan<E> {
 
     /// Ticked signals that gate derived clocks, in the order
     /// [`EdgeRun::transitions`] lists their levels.
-    pub fn lever_signals(&self) -> impl Iterator<Item = SignalRef> + '_ {
+    pub fn lever_signals(&self) -> impl Iterator<Item = SignalSlot> + '_ {
         self.levers.iter().map(|&(signal, _)| signal)
     }
 
@@ -702,7 +735,10 @@ impl<E: EventHandle> DerivedTickPlan<E> {
         X::Backend: SimBackend<Event = E>,
     {
         let gated = ready.iter().map(|&index| &self.gated[index].derived.domain);
-        if !self.independent || ready.is_empty() {
+        if !self.independent
+            || ready.is_empty()
+            || sources.iter().chain(gated.clone()).any(|d| d.may_halt)
+        {
             return fire(executor, settle, sources.iter().chain(gated));
         }
         // Each domain finds the state the others leave alone, so running
@@ -848,7 +884,15 @@ where
             Ok(())
         }
         (Some(domain), None) => {
-            if settle {
+            if domain.may_halt
+                && let (Some(eval_only), Some(apply)) = (domain.eval_only, domain.apply)
+            {
+                if settle {
+                    executor.eval_comb()?;
+                }
+                executor.eval_only_ff_at(eval_only)?;
+                executor.apply_ff_at(apply)
+            } else if settle {
                 executor.eval_comb_apply_ff_at(domain.eval_apply)
             } else {
                 executor.eval_apply_ff_at(domain.eval_apply)

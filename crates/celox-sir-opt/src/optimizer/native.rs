@@ -43,12 +43,9 @@ pub fn optimize_merged_chain(
             stage_start = crate::timing::now();
         }
     };
-    let mut changed = false;
-    if crate::ir::inline_single_predecessor_jumps(eu).map_err(|error| {
+    crate::ir::inline_single_predecessor_jumps(eu).map_err(|error| {
         crate::OptimizationError::verification("during native jump inlining", error)
-    })? {
-        changed = true;
-    }
+    })?;
     verify(eu, "after native jump inlining")?;
     report_stage("jump inlining");
     OptimizeBlocksPass {
@@ -84,7 +81,7 @@ pub fn optimize_merged_chain(
         return Ok(());
     }
     checkpoint("during native merged-chain optimization")?;
-    if recover_merged_effect_regions && !four_state {
+    if recover_merged_effect_regions {
         pass_guarded_region_sinking::recover_merged_effect_regions(eu, four_state);
         pass_guarded_region_sinking::eliminate_dead_control_regions(eu);
         ControlFlowSimplifyPass.run(
@@ -96,7 +93,6 @@ pub fn optimize_merged_chain(
         );
         pass_vectorize_concat::remove_dead_definitions(eu);
         verify(eu, "after native merged effect-region recovery")?;
-        changed = true;
     }
     report_stage("effect-region recovery");
     checkpoint("during native merged-chain optimization")?;
@@ -106,7 +102,6 @@ pub fn optimize_merged_chain(
             packed_range_is_contiguous,
         );
         if collapsed != 0 {
-            changed = true;
             // The recovered packed predicate is a real sink for the complete
             // scalar lane graph. Run the ordinary recursive packer now, while
             // that graph is still available, rather than lowering the new
@@ -117,7 +112,6 @@ pub fn optimize_merged_chain(
         }
     }
     if !four_state && pass_vectorize_concat::expose_packed_bit_store_sinks(eu) {
-        changed = true;
         VectorizeConcatPass::default().run(eu, &PassOptions::default());
         GvnPass.run(eu, &PassOptions::default());
         verify(eu, "after native packed bit-store vectorization")?;
@@ -129,7 +123,6 @@ pub fn optimize_merged_chain(
         pass_circular_priority::recover_native_fixed_bit_map_loops(eu)
     };
     if recovered_bit_maps != 0 {
-        changed = true;
         GvnPass.run(eu, &PassOptions::default());
         OptimizeBlocksPass {
             skip_final_schedule: false,
@@ -146,7 +139,6 @@ pub fn optimize_merged_chain(
         && diagnostics.effect_case_dispatch
         && let Some(result) = pass_effect_case_dispatch::run(eu)
     {
-        changed = true;
         let dead_control_start = crate::timing::now();
         pass_guarded_region_sinking::eliminate_dead_control_regions(eu);
         let dead_control_ns = dead_control_start.elapsed().as_nanos();
@@ -177,30 +169,23 @@ pub fn optimize_merged_chain(
         verify(eu, "after native effect-case dispatch")?;
     }
     if !four_state && pass_pack_concat_phi::pack_concat_phis(eu) != 0 {
-        changed = true;
         GvnPass.run(eu, &PassOptions::default());
         verify(eu, "after native packed phi forwarding")?;
     }
     checkpoint("during native merged-chain optimization")?;
-    if !four_state {
-        // Fusion and the native-only packed/control rewrites above can create
-        // new branch-local pure suffixes after the ordinary per-EU placement
-        // pass has already run.  Recompute placement on this final CFG so a
-        // value used only by one selected arm is not evaluated in the branch
-        // head and kept live across the edge.
-        pass_guarded_region_sinking::sink_pure_values_with_predicate_repair(eu);
-        changed = true;
-        verify(eu, "after native final pure-value placement")?;
-    }
-    changed |=
-        super::passes::analysis::dead_working_stores::eliminate_overwritten_working_stores(eu);
+    // Fusion and the native-only packed/control rewrites above can create
+    // new branch-local pure suffixes after the ordinary per-EU placement
+    // pass has already run.  Recompute placement on this final CFG so a
+    // value used only by one selected arm is not evaluated in the branch
+    // head and kept live across the edge.
+    pass_guarded_region_sinking::sink_pure_values_with_predicate_repair(eu);
+    verify(eu, "after native final pure-value placement")?;
+    super::passes::analysis::dead_working_stores::eliminate_overwritten_working_stores(eu);
     // The schedule and packed-store decisions are final. Removing a pack
     // here cannot change which settle regions execute on an input change.
-    changed |= pass_concat_folding::fold_private_concat_consumers(eu, four_state);
-    if changed {
-        pass_vectorize_concat::remove_dead_definitions(eu);
-        verify(eu, "after native merged-chain DCE")?;
-    }
+    pass_concat_folding::fold_private_concat_consumers(eu, four_state);
+    pass_vectorize_concat::remove_dead_definitions(eu);
+    verify(eu, "after native merged-chain DCE")?;
     report_stage("final placement and DCE");
     Ok(())
 }

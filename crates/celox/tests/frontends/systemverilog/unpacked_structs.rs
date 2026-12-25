@@ -713,7 +713,7 @@ fn unsupported_and_illegal_uses_are_rejected() {
         else {
             panic!("`{body}` must be rejected");
         };
-        let error = error.to_string();
+        let error = crate::unwrap_diagnostic_lines(&error.to_string());
         assert!(error.contains(want), "`{body}`: {error}");
     }
 }

@@ -2,11 +2,22 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(super) fn find_branchify_mux_in_block(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     block_id: BlockId,
     use_counts: &HashMap<RegisterId, usize>,
     def_blocks: &HashMap<RegisterId, BlockId>,
+) -> Option<BranchifyPlan> {
+    find_branchify_mux_in_block_with_filter(eu, block_id, use_counts, def_blocks, None)
+}
+
+pub(super) fn find_branchify_mux_in_block_with_filter(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    block_id: BlockId,
+    use_counts: &HashMap<RegisterId, usize>,
+    def_blocks: &HashMap<RegisterId, BlockId>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<BranchifyPlan> {
     let block = eu.blocks.get(&block_id)?;
     let mut def_pos = HashMap::default();
@@ -24,6 +35,9 @@ pub(super) fn find_branchify_mux_in_block(
         let SIRInstruction::Mux(dst, cond, true_val, false_val) = inst else {
             continue;
         };
+        if allowed_conditions.is_some_and(|allowed| !allowed.contains(cond)) {
+            continue;
+        }
 
         if use_counts.get(dst).copied().unwrap_or(0) > local_uses.get(dst).copied().unwrap_or(0) {
             continue;

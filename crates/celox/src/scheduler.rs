@@ -52,6 +52,7 @@ mod slice;
 mod slot_observers;
 use slot_observers::AfterWrites;
 mod steps;
+mod termination_guard;
 mod testbench;
 mod units;
 mod wait_checks;
@@ -122,6 +123,7 @@ pub(crate) fn hotspot_scheduler<'a>(
         roles: Vec::new(),
         inline_budget,
         budgeted: false,
+        speculative_outline: false,
         cancel: cancel.cloned(),
         cancelled: false,
     };
@@ -249,6 +251,11 @@ struct Outlines {
     roles: Vec<String>,
     inline_budget: Option<usize>,
     budgeted: bool,
+    /// Outline pure 4-state RTL units into `ExternFunctionTable` slots so
+    /// speculative Tier 2 can hot-swap them without recompiling the scheduler.
+    /// Enabled only for `NativeBackend`'s compiled scheduler, not the
+    /// interpreter's hotspot tier.
+    speculative_outline: bool,
     /// Generation stops inlining bodies once this is cancelled, and its
     /// unit is discarded.
     cancel: Option<crate::backend::compile_cancel::CompileCancel>,
@@ -546,7 +553,13 @@ pub(crate) const CALLEE_PLACEHOLDER: u32 = 0x2000_0000;
 /// of into one function with the whole schedule, whose compilation grows
 /// faster than its size.
 pub(crate) fn outlines_callees(native_image: bool) -> bool {
-    native_image && cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
+    native_image
+        && cfg!(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            feature = "x86_64-codegen",
+            feature = "arm64-codegen",
+        ))
 }
 
 impl Plan<'_> {
@@ -569,12 +582,12 @@ impl Plan<'_> {
             .collect();
         let events = tracked
             .into_iter()
-            .map(|event| self.events[event].signal)
+            .map(|event| self.events[event].canonical)
             .collect();
         let clocks = self
             .clocks
             .iter()
-            .map(|&event| self.events[event].signal)
+            .map(|&event| self.events[event].canonical)
             .collect();
         (events, clocks, kernel_events)
     }
@@ -635,6 +648,7 @@ pub(crate) fn attach(
     let mut callees = Vec::new();
     let mut roles = Vec::new();
     let mut sites = Vec::new();
+    let mut plan_report = None;
     let mut block_roles = Vec::new();
     let (fallback, unit, events, clocks, kernel_events) =
         match Plan::new(program, &schema.slots, wiring_clocks) {
@@ -681,6 +695,9 @@ pub(crate) fn attach(
                     );
                     sites = generated.sites;
                     block_roles = generated.block_roles;
+                    if activation_profile {
+                        plan_report = Some(plan.report(program));
+                    }
                     generated.unit
                 });
                 let (events, clocks, kernel_events) = plan.event_bindings();
@@ -711,6 +728,7 @@ pub(crate) fn attach(
     program.scheduler_callee_roles = roles;
     program.scheduler_block_roles = block_roles;
     program.runtime.activation_sites = sites;
+    program.runtime.scheduler_plan = plan_report;
     testbench::attach(program, lazy);
 }
 
@@ -736,6 +754,7 @@ fn generate_unit(
         roles: Vec::new(),
         inline_budget: Some(0),
         budgeted: false,
+        speculative_outline: true,
         cancel: None,
         cancelled: false,
     };
@@ -888,7 +907,10 @@ pub(crate) fn settled_plan(program: &LaidOutProgram, wiring_clocks: bool) -> Opt
 
 /// An event the scheduler records edges of.
 struct Event<'units> {
-    /// The canonical event address, which is also its signal.
+    /// The canonical event address in `design.events` and `sir.updates`.
+    canonical: AbsoluteAddr,
+    /// The physical signal storage the compiled scheduler senses for edges
+    /// (`EventTopology::sensed_signal(canonical)`).
     signal: AbsoluteAddr,
     width: usize,
     /// The level of the signal after an active edge.
@@ -907,6 +929,10 @@ struct Event<'units> {
     /// edge in a slot.
     eval_only: Option<Cow<'units, [Unit]>>,
     apply: Option<Cow<'units, [Unit]>>,
+    /// Pure pre-NBA guard proving when a terminating domain cannot halt on
+    /// this edge, allowing `eval_apply` on non-terminating edges while keeping
+    /// split `eval_only` + `apply` when termination is possible.
+    termination_guard: Option<termination_guard::TerminationGuard>,
 }
 
 /// A kernel the scheduler runs.
@@ -1052,6 +1078,12 @@ struct Plan<'units> {
     event_bits: usize,
     /// The generated unit counts its activations ([`profile`]).
     activation_profile: bool,
+    /// Structured reasons why ordered waves were selected, if any.
+    ordered_reasons: Vec<String>,
+    /// Why deferred settles (`lazy`) were not enabled, if inactive.
+    lazy_disabled_reason: Option<&'static str>,
+    /// Why incremental settles were not enabled, if inactive.
+    incremental_disabled_reason: Option<&'static str>,
 }
 
 /// Deferred settles. The reference loop settles after every pass of the
@@ -1226,6 +1258,8 @@ mod finish_phase_tests;
 mod kernel_run_tests;
 #[cfg(test)]
 mod orphan_clock_tests;
+#[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+mod perf_invariants_tests;
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod reference_reset_compiled_tests;
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]

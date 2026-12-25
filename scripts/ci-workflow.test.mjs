@@ -350,13 +350,22 @@ test("full runs on long-lived branches report every job's result", () => {
 });
 
 test("queue validation rejects missing coverage, producer failures and detection failure", () => {
-  assert.match(job("workflow-lockfile"), /uses: \.\/\.github\/workflows\/verify-lockfile\.yml/);
+  const lockfileJob = job("workflow-lockfile");
+  assert.match(lockfileJob, /uses: \.\/\.github\/workflows\/verify-lockfile\.yml/);
+  assert.match(lockfileJob, /needs: changes/);
+  assert.match(lockfileJob, /needs\.changes\.outputs\.full_validation == 'true'/);
+  assert.match(
+    lockfileJob,
+    /needs\.changes\.outputs\.queue == 'true' && needs\.changes\.outputs\.workflow_lockfile == 'true'/,
+  );
+  assert.match(lockfileJob, /ref: \$\{\{ inputs\.validation_ref \|\| github\.sha \}\}/);
+  assert.match(lockfileJob, /force_verify: true/);
   const gate = job("queue-validation");
   assert.match(gate, /needs: \[changes, workflow-lockfile,/);
   assert.match(gate, /if: \$\{\{ !cancelled\(\) && needs\.changes\.outputs\.queue != 'false'/);
   const script = gate.match(/        run: \|\n([\s\S]*)/)[1];
   const needs = Object.fromEntries(["workflow-lockfile", "lint", "rust", "napi-windows", "napi-linux-arm64", "js-ubuntu", "js-windows", "playground-browser", "docs"].map(name => [name, { result: "success" }]));
-  needs.changes = { result: "success", outputs: { queue: "true", full_validation: "true", fast_queue: "false", rust: "true", napi: "true", napi_arm64: "true", javascript: "true", scripts: "true", docs: "true" } };
+  needs.changes = { result: "success", outputs: { queue: "true", full_validation: "true", fast_queue: "false", rust: "true", napi: "true", napi_arm64: "true", javascript: "true", scripts: "true", docs: "true", workflow_lockfile: "true" } };
   const passes = (value) => spawnSync("bash", ["-e", "-c", script], { env: { ...process.env, NEEDS: JSON.stringify(value) } }).status === 0;
   assert.equal(passes(needs), true);
   for (const name of Object.keys(needs)) {
@@ -369,15 +378,27 @@ test("queue validation rejects missing coverage, producer failures and detection
     const light = structuredClone(needs); light.changes.outputs.queue = queue;
     assert.equal(passes(light), false);
   }
+  // A fast docs-only queue batch may skip CI's workflow-lockfile job when no
+  // workflow/action files changed (standalone Verify workflow lockfile still runs),
+  // but must still reject a failed/cancelled lockfile job or a skipped one when
+  // workflow files changed or full validation is active.
   const docs = structuredClone(needs);
-  for (const name of Object.keys(docs)) if (!["changes", "workflow-lockfile", "docs"].includes(name)) docs[name].result = "skipped";
-  for (const flag of ["rust", "napi", "napi_arm64", "javascript", "scripts"]) docs.changes.outputs[flag] = "false";
+  for (const name of Object.keys(docs)) if (!["changes", "docs"].includes(name)) docs[name].result = "skipped";
+  for (const flag of ["full_validation", "rust", "napi", "napi_arm64", "javascript", "scripts", "workflow_lockfile"]) docs.changes.outputs[flag] = "false";
   assert.equal(passes(docs), true);
-  const missingLockfile = structuredClone(docs);
+  for (const result of ["failure", "cancelled"]) {
+    const badLockfile = structuredClone(docs);
+    badLockfile["workflow-lockfile"].result = result;
+    assert.equal(passes(badLockfile), false, `docs workflow-lockfile: ${result}`);
+  }
+  const workflowBatch = structuredClone(docs);
+  workflowBatch.changes.outputs.workflow_lockfile = "true";
+  assert.equal(passes(workflowBatch), false);
+  workflowBatch["workflow-lockfile"].result = "success";
+  assert.equal(passes(workflowBatch), true);
+  const missingLockfile = structuredClone(workflowBatch);
   delete missingLockfile["workflow-lockfile"];
   assert.equal(passes(missingLockfile), false);
-  docs["workflow-lockfile"].result = "skipped";
-  assert.equal(passes(docs), false);
 });
 
 test("PR caches cannot evict the shared default-branch Rust caches", () => {
@@ -693,6 +714,7 @@ test("rtlmeter qualification runs all pinned cases and verifies completion and c
   assert.match(rtlmeter, /python scripts\/run-rtlmeter-bench\.py prepare/);
   assert.match(rtlmeter, /python scripts\/run-rtlmeter-bench\.py check\s+all/);
   assert.match(rtlmeter, /--states two-state,four-state/);
+  assert.match(rtlmeter, /node examples\/mixed-template\/scripts\/verify\.mjs target\/release\/celox/);
   assert.match(rtlmeter, /if: always\(\)/);
   assert.match(rtlmeter, /retention-days: 14/);
   assert.match(job("rust"), /rtlmeter,/);

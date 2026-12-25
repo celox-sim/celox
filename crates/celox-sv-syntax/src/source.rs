@@ -222,6 +222,7 @@ impl SourceMap {
 
     pub(crate) fn error(&self, origin: Origin, message: impl Into<String>) -> Error {
         let span = self.invocation(origin);
+        let physical_path = self.file(span.file).path.clone();
         let (path, line, column) = self.logical_location(span);
         Error {
             message: message.into(),
@@ -229,8 +230,21 @@ impl SourceMap {
             path: path.to_owned(),
             line,
             column,
+            physical: Box::new(ErrorSpan {
+                path: physical_path,
+                start: span.start,
+                end: span.end,
+            }),
         }
     }
+}
+
+/// Physical file path and UTF-8 byte range of a diagnostic.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ErrorSpan {
+    pub path: PathBuf,
+    pub start: usize,
+    pub end: usize,
 }
 
 /// An error always refers to original source, including expanded macro text.
@@ -241,6 +255,8 @@ pub struct Error {
     pub path: PathBuf,
     pub line: usize,
     pub column: usize,
+    /// Physical file path and UTF-8 byte range where the diagnostic points.
+    pub physical: Box<ErrorSpan>,
 }
 
 impl fmt::Display for Error {

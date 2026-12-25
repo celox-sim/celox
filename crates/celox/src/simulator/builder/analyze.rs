@@ -313,7 +313,9 @@ pub(super) fn analyze(
             }
         }
         .map_err(|error| match error {
-            celox_frontend_sv::FrontendError::Analyzer(error) => parser::sv_analysis_error(error),
+            celox_frontend_sv::FrontendError::Analyzer(error) => {
+                parser::sv_analysis_error(error, sv_sources)
+            }
             celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
         })
         .and_then(|mut signatures| {

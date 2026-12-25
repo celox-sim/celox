@@ -48,6 +48,9 @@ pub struct Plan {
     pub sample_shadows: Vec<(usize, usize)>,
     /// Source and history registers initialized before the first time slot.
     pub initial_copies: Vec<(usize, usize)>,
+    /// Virtual event domain handles `(handle, signal)` sensing `signal` at
+    /// another edge or role without a combinational copy assignment.
+    pub sensed_signals: Vec<(usize, usize)>,
     /// Single procedural assignments can look like net copies. Their
     /// outputs change only when the procedure actually executes.
     pub procedural_outputs: Vec<usize>,
@@ -1099,6 +1102,33 @@ impl Stmt {
             | Self::Block(body)
             | Self::Call(body)
             | Self::Parallel(body) => body.iter().any(Self::commits_in_active),
+            _ => false,
+        }
+    }
+
+    /// May sampling this clock halt the simulation (`$finish`, `$stop`, `$fatal`)?
+    pub fn may_halt(&self, sites: &[celox_design::RuntimeEventSite]) -> bool {
+        match self {
+            Self::Emit(site, _) => sites.get(*site).is_some_and(|site| {
+                matches!(
+                    site.kind,
+                    celox_design::RuntimeEventKind::Finish | celox_design::RuntimeEventKind::Stop
+                ) || site.kind.is_fatal()
+            }),
+            Self::Active(inner) | Self::Blocking(inner) | Self::CopyOut(inner) => {
+                inner.may_halt(sites)
+            }
+            Self::If(_, a, b)
+            | Self::Loop {
+                body: a, step: b, ..
+            } => a.iter().chain(b).any(|stmt| stmt.may_halt(sites)),
+            Self::For(spec) => spec.body.iter().any(|stmt| stmt.may_halt(sites)),
+            Self::OnChange(_, body, _)
+            | Self::Named(_, _, body)
+            | Self::RandomStream { body, .. }
+            | Self::Block(body)
+            | Self::Call(body)
+            | Self::Parallel(body) => body.iter().any(|stmt| stmt.may_halt(sites)),
             _ => false,
         }
     }

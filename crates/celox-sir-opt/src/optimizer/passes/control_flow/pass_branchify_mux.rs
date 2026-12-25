@@ -16,28 +16,40 @@ mod profitability;
 mod selector;
 
 use cleanup::inline_param_only_jump_blocks;
+#[cfg(test)]
 use controlled_joins::eliminate_controlled_join_muxes;
+use controlled_joins::eliminate_controlled_join_muxes_with_filter;
 use coupled::{
-    branchify_coupled_priority_chains, branchify_coupled_state_updates, verify_coupled_rewrites,
+    branchify_coupled_priority_chains_with_filter, branchify_coupled_state_updates_with_filter,
+    verify_coupled_rewrites,
 };
 use cross_block::{
     apply_cross_block_branchify, apply_cross_block_group_branchify,
-    apply_cross_block_priority_chain, find_cross_block_branchify_plans,
-    find_cross_block_group_branchify_plan, find_cross_block_priority_chain_plans,
-    is_cross_block_sinkable_input,
+    apply_cross_block_priority_chain, find_cross_block_branchify_plans_with_filter,
+    find_cross_block_group_branchify_plan_with_filter,
+    find_cross_block_priority_chain_plans_with_filter, is_cross_block_sinkable_input,
+};
+#[cfg(test)]
+use cross_block::{
+    find_cross_block_branchify_plans, find_cross_block_group_branchify_plan,
+    find_cross_block_priority_chain_plans,
 };
 use diagnostics::{trace_reg_branchify_plan, trace_reg_in_new_block, trace_reg_in_original};
+#[cfg(test)]
+use local_mux::find_branchify_mux_in_block;
 use local_mux::{
-    apply_branchify_mux, find_branchify_mux_in_block, is_memory_barrier, memory_write,
+    apply_branchify_mux, find_branchify_mux_in_block_with_filter, is_memory_barrier, memory_write,
     removable_defs_after_head_restore, writes_state_opaquely,
 };
 use path_facts::{
     facts_on_edge, indexed_incoming_edges, known_condition_truth, predicate_key,
     resolve_boolean_alias,
 };
+#[cfg(test)]
+use placement::find_atomic_priority_placement;
 use placement::{
-    apply_atomic_priority_placement, apply_existing_cfg_placement, find_atomic_priority_placement,
-    find_existing_cfg_placement,
+    apply_atomic_priority_placement, apply_existing_cfg_placement,
+    find_atomic_priority_placement_with_filter, find_existing_cfg_placement,
 };
 use profitability::{branch_is_profitable, branchified_instruction_cost, static_true_probability};
 use selector::branchify_selector_guarded_predicates;
@@ -45,6 +57,7 @@ use selector::branchify_selector_guarded_predicates;
 use super::pass_manager::ExecutionUnitPass;
 use super::placement_analysis::{PlacementAnalysis, ValueId, ValueOrigin, ValueSafety, ValueUse};
 use super::shared::{def_reg, normalize_branch_condition};
+use super::sir_analysis::known_two_state_registers;
 use crate::PassOptions;
 use crate::ir::analysis::{visit_instruction_uses, visit_terminator_uses};
 use crate::ir::cfg::{SirCfg, SirDominance};
@@ -454,12 +467,8 @@ fn run_branchify_mux(
             panic!("during branchify_mux {stage}: {error}");
         }
     };
-    // A four-state Mux bitwise-merges its arms for an X/Z condition.
-    // Control flow selects only one arm, so branchification cannot preserve
-    // that behavior.
-    if options.four_state {
-        return;
-    }
+    let known_two_state = options.four_state.then(|| known_two_state_registers(eu));
+    let allowed = known_two_state.as_ref();
     // First consume Muxes whose arms are already guarded by an existing
     // branch.  This is the CFG case the old block-local pass missed: no
     // new control flow is needed, so the selected value can be carried as
@@ -467,7 +476,7 @@ fn run_branchify_mux(
     // Plan all such rewrites from one CFG snapshot; do not repeatedly
     // rescan the whole function for each Mux.
     if recover_controlled_joins {
-        eliminate_controlled_join_muxes(eu, controlled_join_after);
+        eliminate_controlled_join_muxes_with_filter(eu, controlled_join_after, allowed);
     }
     verify_stage(eu, "controlled-join elimination");
     report_stage("controlled-join elimination");
@@ -498,9 +507,10 @@ fn run_branchify_mux(
     // repeatedly rescanning the whole execution unit.
     if enable_whole_function_rewrites {
         let priority_start = stage_timing.then(crate::timing::now);
-        applied += branchify_coupled_priority_chains(
+        applied += branchify_coupled_priority_chains_with_filter(
             eu,
             &use_counts,
+            allowed,
             &mut next_block_id,
             &mut reg_counter,
             verify_coupled_rewrites,
@@ -512,9 +522,10 @@ fn run_branchify_mux(
             );
         }
         let state_start = stage_timing.then(crate::timing::now);
-        applied += branchify_coupled_state_updates(
+        applied += branchify_coupled_state_updates_with_filter(
             eu,
             &use_counts,
+            allowed,
             &mut next_block_id,
             &mut reg_counter,
             verify_coupled_rewrites,
@@ -535,7 +546,8 @@ fn run_branchify_mux(
     // single-Mux motion below so later conditions and their pure compare
     // DAGs are evaluated only on the fall-through path.
     while enable_whole_function_rewrites
-        && let Some(plans) = find_cross_block_priority_chain_plans(eu, &use_counts, true)
+        && let Some(plans) =
+            find_cross_block_priority_chain_plans_with_filter(eu, &use_counts, true, allowed)
     {
         let mut offsets = CrossBlockOffsets::default();
         for mut plan in plans {
@@ -624,7 +636,7 @@ fn run_branchify_mux(
     // Preserve these already-proved short-circuit regions before the
     // whole-unit placement pass considers the residual Mux graph.
     while enable_whole_function_rewrites
-        && let Some(plan) = find_cross_block_group_branchify_plan(eu)
+        && let Some(plan) = find_cross_block_group_branchify_plan_with_filter(eu, allowed)
     {
         apply_cross_block_group_branchify(eu, plan, &mut next_block_id, &mut reg_counter);
         applied += 1;
@@ -634,7 +646,8 @@ fn run_branchify_mux(
     verify_stage(eu, "cross-block groups");
     report_stage("cross-block groups");
     while enable_whole_function_rewrites
-        && let Some(plans) = find_cross_block_branchify_plans(eu, &use_counts, true)
+        && let Some(plans) =
+            find_cross_block_branchify_plans_with_filter(eu, &use_counts, true, allowed)
     {
         let mut offsets = CrossBlockOffsets::default();
         for mut plan in plans {
@@ -665,7 +678,9 @@ fn run_branchify_mux(
         if !eu.blocks.contains_key(&block_id) {
             continue;
         }
-        while let Some(plan) = find_branchify_mux_in_block(eu, block_id, &use_counts, &def_blocks) {
+        while let Some(plan) =
+            find_branchify_mux_in_block_with_filter(eu, block_id, &use_counts, &def_blocks, allowed)
+        {
             let new_blocks = apply_branchify_mux(
                 eu,
                 plan,
@@ -705,12 +720,14 @@ fn run_branchify_mux(
     // and apply the non-overlapping whole-unit plan atomically.  Running
     // here preserves every existing CFG/block-number decision and appends
     // only complete regions which the leaf transforms could not consume.
+    let known_two_state = options.four_state.then(|| known_two_state_registers(eu));
+    let allowed = known_two_state.as_ref();
     let mut placement = enable_whole_function_rewrites
         .then(|| PlacementAnalysis::analyze(eu).ok())
         .flatten();
     let mut placement_stale = false;
     if let Some(placement) = &placement
-        && let Some(plan) = find_atomic_priority_placement(eu, placement)
+        && let Some(plan) = find_atomic_priority_placement_with_filter(eu, placement, allowed)
     {
         let regions =
             apply_atomic_priority_placement(eu, plan, &mut next_block_id, &mut reg_counter);
@@ -746,7 +763,7 @@ fn run_branchify_mux(
     // only the selected payload DAG executes.  Planning is whole-EU and
     // each source block is rewritten once; newly added decision blocks do
     // not trigger a repeated global scan.
-    if enable_whole_function_rewrites {
+    if enable_whole_function_rewrites && !options.four_state {
         applied += branchify_selector_guarded_predicates(eu, &mut next_block_id, &mut reg_counter);
     }
     verify_stage(eu, "selector predicates");
@@ -874,7 +891,10 @@ fn instruction_def_locations(
 }
 
 impl CfgAnalysis {
-    fn compute(eu: &ExecutionUnit<RegionedAbsoluteAddr>) -> Option<Self> {
+    fn compute(
+        eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+        allowed_conditions: Option<&HashSet<RegisterId>>,
+    ) -> Option<Self> {
         let stats = tracing::enabled!(tracing::Level::DEBUG);
         // Controlled-join recovery needs predecessor, dominance, and
         // post-dominance queries, but not the potentially dense dominance
@@ -891,7 +911,13 @@ impl CfgAnalysis {
         if stats {
             tracing::debug!("[branchify-stats] controlled_join incoming");
         }
-        let path_facts = PathFacts::compute(eu, &def_locations, &graph, &incoming_edges);
+        let path_facts = PathFacts::compute(
+            eu,
+            &def_locations,
+            &graph,
+            &incoming_edges,
+            allowed_conditions,
+        );
         if stats {
             tracing::debug!("[branchify-stats] controlled_join path_facts");
         }
@@ -917,6 +943,7 @@ impl PathFacts {
         def_locations: &HashMap<RegisterId, (BlockId, usize)>,
         graph: &SirCfg,
         indexed_incoming: &[Vec<(BlockId, Option<bool>)>],
+        allowed_conditions: Option<&HashSet<RegisterId>>,
     ) -> Self {
         let mut entry_facts = HashMap::<BlockId, HashMap<PathFactKey, bool>>::default();
         for &block_id in &graph.block_ids {
@@ -945,6 +972,7 @@ impl PathFacts {
                         target,
                         edge_truth,
                         facts,
+                        allowed_conditions,
                     ) else {
                         continue;
                     };
@@ -977,9 +1005,18 @@ impl PathFacts {
         predecessor: BlockId,
         target: BlockId,
         edge_truth: Option<bool>,
+        allowed_conditions: Option<&HashSet<RegisterId>>,
     ) -> Option<HashMap<PathFactKey, bool>> {
         let facts = self.entry_facts.get(&predecessor)?;
-        facts_on_edge(eu, def_locations, predecessor, target, edge_truth, facts)
+        facts_on_edge(
+            eu,
+            def_locations,
+            predecessor,
+            target,
+            edge_truth,
+            facts,
+            allowed_conditions,
+        )
     }
 }
 
