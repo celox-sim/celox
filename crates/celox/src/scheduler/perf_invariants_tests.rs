@@ -275,3 +275,123 @@ endmodule"#;
         verify_differential(source, four_state, &[12, 88, 2500]);
     }
 }
+
+/// One-shot startup `initial` blocks that target an asynchronous reset via NBA
+/// or a runtime-computed delay (`plan.inactive`) must keep ~1 dirty settle per
+/// cycle and skip quiet `negedge` ordered waves via `finish_read_only_wave`
+/// once startup completes.
+#[test]
+fn oneshot_initial_async_reset_keeps_one_settle_and_skips_quiet_waves() {
+    let nba_reset = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0, rst = 1;
+  int unsigned n = 0, x = 0;
+  always #5 clk = ~clk;
+  initial @(negedge clk) if (rst) rst <= 0;
+  wire [31:0] y = {x[24:0], x[31:25]} + (n ^ x);
+  always_ff @(posedge clk or posedge rst) begin
+    if (rst) begin
+      n <= 0;
+      x <= 0;
+    end else begin
+      n <= n + 1;
+      x <= y;
+    end
+  end
+  initial begin
+    #2000;
+    $finish;
+  end
+endmodule"#;
+    let runtime_delay_reset = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0, rst = 1;
+  int unsigned d = 10;
+  int unsigned n = 0, x = 0;
+  always #5 clk = ~clk;
+  initial begin
+    #(d);
+    rst = 0;
+  end
+  wire [31:0] y = {x[24:0], x[31:25]} + (n ^ x);
+  always_ff @(posedge clk or posedge rst) begin
+    if (rst) begin
+      n <= 0;
+      x <= 0;
+    end else begin
+      n <= n + 1;
+      x <= y;
+    end
+  end
+  initial begin
+    #2000;
+    $finish;
+  end
+endmodule"#;
+    for (label, source, max_services) in [
+        ("nba_async_reset", nba_reset, 1),
+        ("runtime_delay_async_reset", runtime_delay_reset, 1),
+    ] {
+        for four_state in [false, true] {
+            let (profile, _) =
+                run_profiled_with_max_services(source, four_state, 2500, max_services);
+            let dirty = profile
+                .count(ActivationKind::Settle, "dirty", "")
+                .unwrap_or(0);
+            let later_judged = profile
+                .count(
+                    ActivationKind::DomainJudge,
+                    "judged",
+                    "ordered waves: later",
+                )
+                .unwrap_or(0);
+            assert!(
+                dirty <= 210,
+                "{label}, four_state={four_state}: expected ~1 dirty settle/cycle (<=210), got {dirty}"
+            );
+            // Quiet falling-edge slots (~200 of 400 slots) take the read-only
+            // fast exit and do not run `ordered waves: later`.
+            assert!(
+                later_judged <= 215,
+                "{label}, four_state={four_state}: expected quiet negedge slots to skip `ordered waves: later` (<=215), got {later_judged} ({profile:?})"
+            );
+            verify_differential(source, four_state, &[12, 55, 2500]);
+        }
+    }
+}
+
+/// An unchanged `$sampled(...)` shadow read by combinational logic must not
+/// mark `slots.dirty` on every timestamp advance.
+#[test]
+fn unchanged_sample_shadow_does_not_dirty_every_slot() {
+    let source = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0, rst = 1;
+  int unsigned n = 0, x = 0;
+  always #5 clk = ~clk;
+  initial #10 rst = 0;
+  wire sr = $sampled(rst);
+  wire [31:0] y = sr ? 32'd0 : ({x[24:0], x[31:25]} + (n ^ x));
+  always_ff @(posedge clk) begin
+    n <= n + 1;
+    x <= y;
+  end
+  initial begin
+    #2000;
+    $finish;
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        let (profile, _) = run_profiled(source, four_state, 2500);
+        let dirty = profile
+            .count(ActivationKind::Settle, "dirty", "")
+            .unwrap_or(0);
+        // 200 rising edges update n/x (~200 dirty settles); unchanged `sr`
+        // across the 200 falling edges must not add another 200 settles.
+        assert!(
+            dirty <= 215,
+            "four_state={four_state}: expected ~1 dirty settle/cycle (<=215), got {dirty} ({profile:?})"
+        );
+        verify_differential(source, four_state, &[12, 35, 2500]);
+    }
+}
