@@ -158,8 +158,8 @@ impl<'a> UnitEffects<'a> {
         }
     }
 
-    fn planes(&self) -> usize {
-        if self.layout.four_state { 2 } else { 1 }
+    fn planes(&self, object: &AbsoluteAddr) -> usize {
+        self.layout.plane_count(object)
     }
 
     fn region_base(&self, address: &RegionedAbsoluteAddr) -> Option<usize> {
@@ -275,11 +275,12 @@ impl<'a> UnitEffects<'a> {
             return;
         };
         let plane = self.layout.plane_size(&object);
+        let planes = self.planes(&object);
         for part in parts {
             let span = self
                 .footprint
                 .static_write_span(part.shift, part.width, kind);
-            for plane_index in 0..self.planes() {
+            for plane_index in 0..planes {
                 effects.push(Self::envelope_range(
                     base + plane_index * plane + part.byte,
                     span,
@@ -297,10 +298,11 @@ impl<'a> UnitEffects<'a> {
     ) {
         let object = address.absolute_addr();
         let plane = self.layout.plane_size(&object);
+        let planes = self.planes(&object);
         let extent = if address.region == SPARSE_WORKING_REGION {
-            (self.planes() - 1) * plane + align_up(plane, 8)
+            (planes - 1) * plane + align_up(plane, 8)
         } else {
-            plane * self.planes()
+            plane * planes
         };
         effects.push(Self::envelope_range(base, extent + DYNAMIC_WRITE_OVERHANG));
         if address.region == SPARSE_WORKING_REGION
@@ -328,8 +330,9 @@ impl<'a> UnitEffects<'a> {
             return;
         };
         let plane = self.layout.plane_size(&object);
+        let planes = self.planes(&object);
         if address.region == SPARSE_WORKING_REGION {
-            let extent = (self.planes() - 1) * plane + align_up(plane, 8);
+            let extent = (planes - 1) * plane + align_up(plane, 8);
             effects.push(Self::range(base, extent.max(1)));
             if let Some(sparse) = self.layout.sparse_layouts.get(&object) {
                 effects.push(Self::range(
@@ -343,7 +346,7 @@ impl<'a> UnitEffects<'a> {
             }
             return;
         }
-        effects.push(Self::range(base, (plane * self.planes()).max(1)));
+        effects.push(Self::range(base, (plane * planes).max(1)));
     }
 
     /// The bits holding one logical bit range of an object.
@@ -363,11 +366,12 @@ impl<'a> UnitEffects<'a> {
             return;
         };
         let plane = self.layout.plane_size(&object) * 8;
+        let planes = self.planes(&object);
         for part in parts {
             let first = (part.byte * 8 + part.shift).min(plane);
             let end =
                 (part.byte * 8 + part.shift + part.width).clamp(first + 1, plane.max(first + 1));
-            for plane_index in 0..self.planes() {
+            for plane_index in 0..planes {
                 effects.push(Self::bit_range(
                     base * 8 + plane_index * plane + first,
                     end - first,
