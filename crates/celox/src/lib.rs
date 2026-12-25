@@ -454,6 +454,7 @@ mod host_api {
         AppendedNativeImage, InitialMemoryFileReport, NativeBackend, NativeCodeEntry,
         NativeImageArchitecture, NativeImageContainerError, NativeProgramImage,
         NativeProgramInstance, NativeProgramLoadError, NativeSignalIdentity, SharedNativeCode,
+        Speculative2sStats,
     };
     #[cfg(any(
         target_arch = "x86_64",

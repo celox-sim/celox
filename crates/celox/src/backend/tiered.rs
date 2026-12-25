@@ -619,6 +619,19 @@ impl TieredBackend {
                             trigger_min_ns: None,
                         })
                     });
+                    let speculative_source =
+                        crate::backend::native::speculative_2s::supports_speculative_2s(
+                            &program,
+                            &optimizing_options,
+                        )
+                        .then(|| {
+                            Arc::new(
+                                crate::backend::native::speculative_2s::Speculative2sSource {
+                                    program: Arc::clone(&program),
+                                    options: optimizing_options.clone(),
+                                },
+                            )
+                        });
                     #[cfg(lazy_native_functions)]
                     let mut lazy_images = LazyUnitImages::new(&program, &optimizing_options);
                     #[cfg(lazy_native_functions)]
@@ -636,12 +649,19 @@ impl TieredBackend {
                             if let Some(images) = &mut lazy_images {
                                 let code = images.compile(laid_out, options, cancel)?;
                                 if !options.x86_options.baseline
-                                    && let Some(source) = &tier3_source
                                     && let CompiledCode::Native(shared) = code
                                 {
                                     let shared = match Arc::try_unwrap(shared) {
-                                        Ok(inner) => {
-                                            Arc::new(inner.with_tier3_parallel(Arc::clone(source)))
+                                        Ok(mut inner) => {
+                                            if let Some(source) = &tier3_source {
+                                                inner =
+                                                    inner.with_tier3_parallel(Arc::clone(source));
+                                            }
+                                            if let Some(source) = &speculative_source {
+                                                inner = inner
+                                                    .with_speculative_source(Arc::clone(source));
+                                            }
+                                            Arc::new(inner)
                                         }
                                         Err(shared) => shared,
                                     };
@@ -657,10 +677,13 @@ impl TieredBackend {
                             let mut shared = unsafe {
                                 SharedNativeCode::from_image_with_dpi(image, &options.dpi)?
                             };
-                            if !options.x86_options.baseline
-                                && let Some(source) = &tier3_source
-                            {
-                                shared = shared.with_tier3_parallel(Arc::clone(source));
+                            if !options.x86_options.baseline {
+                                if let Some(source) = &tier3_source {
+                                    shared = shared.with_tier3_parallel(Arc::clone(source));
+                                }
+                                if let Some(source) = &speculative_source {
+                                    shared = shared.with_speculative_source(Arc::clone(source));
+                                }
                             }
                             Ok(CompiledCode::Native(Arc::new(shared)))
                         },
@@ -670,7 +693,11 @@ impl TieredBackend {
                     && options.optimize_options.parallel_lanes() > 1
                     && options.optimize_options.parallel_partition()
                         != crate::ParallelPartition::Always;
-                let single_program = lazy_tier3.then(|| {
+                let wants_speculative =
+                    crate::backend::native::speculative_2s::supports_speculative_2s(
+                        laid_out, options,
+                    );
+                let single_program = (lazy_tier3 || wants_speculative).then(|| {
                     shared
                         .cloned()
                         .unwrap_or_else(|| Arc::new(laid_out.clone()))
@@ -717,13 +744,21 @@ impl TieredBackend {
                     let mut shared = unsafe {
                         SharedNativeCode::from_image_with_dpi(image, &compile_options.dpi)?
                     };
-                    if let Some(program) = single_program {
+                    if lazy_tier3 && let Some(program) = &single_program {
                         shared = shared.with_tier3_parallel(Arc::new(
                             crate::backend::native::parallel_jit::Tier3ParallelSource {
-                                program,
-                                options: single_options,
+                                program: Arc::clone(program),
+                                options: single_options.clone(),
                                 max_lanes: compile_options.optimize_options.parallel_lanes(),
                                 trigger_min_ns: None,
+                            },
+                        ));
+                    }
+                    if wants_speculative && let Some(program) = single_program {
+                        shared = shared.with_speculative_source(Arc::new(
+                            crate::backend::native::speculative_2s::Speculative2sSource {
+                                program,
+                                options: single_options,
                             },
                         ));
                     }
@@ -1308,6 +1343,20 @@ impl TieredBackend {
     pub fn tier3_parallel_stats(&self) -> Option<crate::backend::native::Tier3ParallelStats> {
         match &self.phase {
             Phase::Compiled(CompiledTier::Native(native)) => Some(native.tier3_parallel_stats()),
+            _ => None,
+        }
+    }
+
+    /// Return speculative per-object two-state JIT diagnostics when the
+    /// compiled native tier is active.
+    #[cfg(any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    ))]
+    pub fn speculative_2s_stats(&self) -> Option<crate::backend::native::Speculative2sStats> {
+        match &self.phase {
+            Phase::Compiled(CompiledTier::Native(native)) => Some(native.speculative_2s_stats()),
             _ => None,
         }
     }

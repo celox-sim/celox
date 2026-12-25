@@ -96,6 +96,17 @@ pub(crate) struct NativeRuntimeSchema {
     pub(crate) scheduler_plan: Option<crate::SchedulerPlanReport>,
 }
 
+/// Target of a `NATIVE_KERNEL_CALL_TAG` extern slot called for a pure RTL
+/// kernel, used by speculative two-state Tier 2 to patch specialized kernels
+/// and deoptimization trampolines in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::backend::native) enum RtlDispatchTarget {
+    Comb,
+    CombChunk(usize),
+    EventTransition(usize),
+    SchedulerCallee(usize),
+}
+
 /// Pointer-free native compiler artifact which can be attached to the
 /// precompiled Celox runtime.
 #[derive(Clone, Serialize, Deserialize)]
@@ -123,6 +134,14 @@ pub struct NativeProgramImage {
     pub(super) four_state_inits: Vec<(usize, usize)>,
     /// Lane-partitioned kernels, one function per task.
     pub(super) lanes: Option<super::super::lanes::NativeLaneImage>,
+    /// In-process metadata for speculative two-state RTL dispatch patching.
+    /// Omitted from serialized image containers.
+    #[serde(skip)]
+    pub(super) rtl_dispatch_slots: Vec<(usize, RtlDispatchTarget)>,
+    #[serde(skip)]
+    pub(super) comb_chunk_slots: Vec<usize>,
+    #[serde(skip)]
+    pub(super) scheduler_callee_arena_ceiling: usize,
 }
 
 // Keep this private Postcard decoder in field order with NativeProgramImage.
@@ -157,6 +176,12 @@ pub(super) struct PostcardNativeProgramImage {
     pub(super) four_state_inits: Vec<(usize, usize)>,
     /// Lane-partitioned kernels, one function per task.
     pub(super) lanes: Option<super::super::lanes::NativeLaneImage>,
+    #[serde(skip)]
+    pub(super) rtl_dispatch_slots: Vec<(usize, RtlDispatchTarget)>,
+    #[serde(skip)]
+    pub(super) comb_chunk_slots: Vec<usize>,
+    #[serde(skip)]
+    pub(super) scheduler_callee_arena_ceiling: usize,
 }
 
 pub(super) fn deserialize_postcard_code<'de, D>(

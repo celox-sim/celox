@@ -360,22 +360,47 @@ pub(super) fn compile_program_with_outlining_threshold(
         })
         .collect::<Vec<_>>();
     let event_callee_slot_base = next_split_slot;
+    let speculative_callees =
+        !capture_trace && super::super::speculative_2s::supports_speculative_2s(sir, options);
+    let pure_rtl_callees: Vec<bool> = sir
+        .scheduler_callees
+        .iter()
+        .enumerate()
+        .map(|(idx, callee)| {
+            speculative_callees
+                && !shared_callees[idx]
+                && sir
+                    .scheduler_callee_roles
+                    .get(idx)
+                    .is_some_and(|role| super::super::speculative_2s::is_rtl_callee_role(role))
+                && super::super::speculative_2s::is_pure_rtl_unit(callee)
+                && scheduler_callees_called(callee, crate::scheduler::CALLEE_PLACEHOLDER)
+                    .next()
+                    .is_none()
+        })
+        .collect();
+    let mut compiled_callee_indices: Vec<usize> = Vec::new();
     let mut next_compiled = callee_base;
     let callee_calls: Vec<u32> = settle_callees
         .iter()
         .zip(&event_callees)
-        .map(|(settle, event)| match (settle, event) {
-            (Some(offset), _) => kernel_call(kernel_slots + offset, *offset != 0),
+        .enumerate()
+        .map(|(callee_idx, (settle, event))| match (settle, event) {
+            (Some(offset), _) => {
+                kernel_call(kernel_slots + offset, *offset != 0 && !speculative_callees)
+            }
             (None, Some(index)) => kernel_call(event_callee_slot_base + index, false),
             (None, None) => {
+                compiled_callee_indices.push(callee_idx);
                 next_compiled += 1;
-                kernel_call(next_compiled - 1, true)
+                kernel_call(next_compiled - 1, !pure_rtl_callees[callee_idx])
             }
         })
         .collect::<Result<_, _>>()?;
     let callee_jits = compile_scheduler_callees(
         sir,
         &shared_callees,
+        &pure_rtl_callees,
         &callee_calls,
         layout,
         options,
@@ -551,6 +576,7 @@ pub(super) fn compile_program_with_outlining_threshold(
             &mut comb_chunk_jits,
             &task_splits,
             &split_chunks,
+            speculative_callees,
         )?
     } else if serial {
         let comb_jit = compile_units(
@@ -652,6 +678,23 @@ pub(super) fn compile_program_with_outlining_threshold(
     let lane_kernels =
         super::super::lanes::compile_lane_kernels(sir, options, cancel, scheduler_arena_floor)?;
     let clock_alias_jits = compile_clock_aliases(sir, layout, options, cancel, &force_bindings)?;
+    let scheduler_callee_arena_ceiling = if bound_callers.is_empty() {
+        usize::MAX
+    } else {
+        callee_sizes
+            .iter()
+            .copied()
+            .chain((outline_comb || settle_called).then_some(comb_jit.arena_end))
+            .chain(
+                (outline_comb || settle_called)
+                    .then(|| comb_chunk_jits.iter().map(|code| code.arena_end))
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(event_callee_arenas.iter().copied())
+            .max()
+            .unwrap_or(0)
+    };
     assemble_program_image(
         sir,
         layout,
@@ -666,6 +709,8 @@ pub(super) fn compile_program_with_outlining_threshold(
         lazy_functions,
         callee_jits,
         callee_names,
+        &compiled_callee_indices,
+        &pure_rtl_callees,
         comb_chunk_jits,
         split_chunk_jits,
         event_callee_tasks,
@@ -676,6 +721,8 @@ pub(super) fn compile_program_with_outlining_threshold(
         outline_comb,
         split_comb,
         settle_called,
+        speculative_callees,
+        scheduler_callee_arena_ceiling,
     )
 }
 
@@ -729,6 +776,7 @@ fn scheduler_callee_names(sir: &LaidOutProgram, shared_callees: &[bool]) -> Vec<
 fn compile_scheduler_callees(
     sir: &LaidOutProgram,
     shared_callees: &[bool],
+    pure_rtl_callees: &[bool],
     calls: &[u32],
     layout: &MemoryLayout,
     options: &SimulatorOptions,
@@ -852,6 +900,7 @@ fn compile_scheduler_callees(
                         );
                         (&caller_options, Some(calls))
                     };
+                let region_entry = NATIVE_REGIONS && !pure_rtl_callees[compiled[index]];
                 compile_unit_refs_inspected(
                     &[callees[index]],
                     layout,
@@ -862,7 +911,7 @@ fn compile_scheduler_callees(
                     capture_trace,
                     &options.optimize_options.diagnostics,
                     cancel,
-                    NATIVE_REGIONS,
+                    region_entry,
                     calls,
                     &mut |_| {},
                 )
@@ -1212,6 +1261,7 @@ fn expanded_process_sizes(
 /// Compile each combinational unit as a kernel of its own, on one pool with
 /// the FF tasks, and the `eval_comb` that calls them. Returns that caller
 /// and the FF functions by task; the kernels go to `comb_chunk_jits`.
+#[allow(clippy::too_many_arguments)]
 fn compile_split_comb(
     sir: &LaidOutProgram,
     layout: &MemoryLayout,
@@ -1224,6 +1274,7 @@ fn compile_split_comb(
     comb_chunk_jits: &mut Vec<CompiledNativeFunction>,
     task_splits: &[Option<TaskSplit>],
     split_chunks: &SplitChunks,
+    speculative_callees: bool,
 ) -> Result<
     (
         CompiledNativeFunction,
@@ -1278,7 +1329,7 @@ fn compile_split_comb(
                 false,
                 &options.optimize_options.diagnostics,
                 cancel,
-                NATIVE_REGIONS,
+                NATIVE_REGIONS && !speculative_callees,
                 None,
                 &mut |_| {},
             )
@@ -1298,7 +1349,7 @@ fn compile_split_comb(
     for index in 0..comb_chunk_jits.len() {
         builder.emit(SIRInstruction::ExternCall {
             dst: None,
-            func: kernel_call(first_slot + index, true)?,
+            func: kernel_call(first_slot + index, !speculative_callees)?,
             args: Vec::new(),
         });
     }
@@ -1583,6 +1634,7 @@ fn compile_clock_aliases(
 
 /// Pack every compiled function into one image and bind the events, the
 /// kernels and the runtime schema of the program to their offsets in it.
+#[allow(clippy::too_many_arguments)]
 fn assemble_program_image(
     sir: &LaidOutProgram,
     layout: &MemoryLayout,
@@ -1597,6 +1649,8 @@ fn assemble_program_image(
     lazy_functions: usize,
     callee_jits: Vec<CompiledNativeFunction>,
     callee_names: Vec<String>,
+    compiled_callee_indices: &[usize],
+    pure_rtl_callees: &[bool],
     comb_chunk_jits: Vec<CompiledNativeFunction>,
     split_chunk_jits: Vec<CompiledNativeFunction>,
     event_callee_tasks: Vec<usize>,
@@ -1607,6 +1661,8 @@ fn assemble_program_image(
     outline_comb: bool,
     split_comb: bool,
     settle_called: bool,
+    speculative_callees: bool,
+    scheduler_callee_arena_ceiling: usize,
 ) -> Result<(NativeProgramImage, Option<NativeCodegenTrace>), SimulatorError> {
     let codegen_trace = capture_trace.then(|| {
         format_native_codegen_trace(&comb_jit, &compiled_ff_codes, &compile_tasks, &process_jits)
@@ -1709,7 +1765,14 @@ fn assemble_program_image(
             code,
         )?);
     }
-    for (name, code) in callee_names.into_iter().zip(&callee_jits) {
+    let mut rtl_dispatch_slots: Vec<(usize, RtlDispatchTarget)> = Vec::new();
+    let mut comb_chunk_slots: Vec<usize> = Vec::new();
+    for ((name, code), &orig_callee_idx) in callee_names
+        .into_iter()
+        .zip(&callee_jits)
+        .zip(compiled_callee_indices)
+    {
+        let kernel_slot = native_kernel_offsets.len();
         native_kernel_offsets.push(append_native_code(
             &mut packed_image,
             &mut code_entries,
@@ -1717,11 +1780,22 @@ fn assemble_program_image(
             name,
             code,
         )?);
+        if pure_rtl_callees[orig_callee_idx] {
+            rtl_dispatch_slots.push((
+                kernel_slot,
+                RtlDispatchTarget::SchedulerCallee(orig_callee_idx),
+            ));
+        }
     }
     if outline_comb || split_comb || settle_called {
+        let kernel_slot = native_kernel_offsets.len();
         native_kernel_offsets.push(comb_offset);
+        if !split_comb && speculative_callees {
+            rtl_dispatch_slots.push((kernel_slot, RtlDispatchTarget::Comb));
+        }
     }
     for (index, code) in comb_chunk_jits.iter().enumerate() {
+        let kernel_slot = native_kernel_offsets.len();
         native_kernel_offsets.push(append_native_code(
             &mut packed_image,
             &mut code_entries,
@@ -1729,6 +1803,10 @@ fn assemble_program_image(
             format!("eval_comb_chunk[{index}]"),
             code,
         )?);
+        if speculative_callees {
+            rtl_dispatch_slots.push((kernel_slot, RtlDispatchTarget::CombChunk(index)));
+            comb_chunk_slots.push(kernel_slot);
+        }
     }
     // The chunks of split FF tasks, at the slots `compile_ff_task` calls.
     for (index, code) in split_chunk_jits.iter().enumerate() {
@@ -1792,8 +1870,9 @@ fn assemble_program_image(
         )?;
         task_offsets.insert(task_id, offset);
     }
-    for task_id in event_callee_tasks {
-        native_kernel_offsets.push(task_offsets[&task_id]);
+    let event_callee_first_slot = native_kernel_offsets.len();
+    for task_id in &event_callee_tasks {
+        native_kernel_offsets.push(task_offsets[task_id]);
     }
     for (name, compiled) in &clock_alias_jits {
         append_native_code(
@@ -1814,6 +1893,17 @@ fn assemble_program_image(
         id_to_addr,
         id_to_event,
     } = bind_native_events(sir, &task_bindings, &task_offsets)?;
+    if speculative_callees {
+        for (i, &task_id) in event_callee_tasks.iter().enumerate() {
+            let offset = task_offsets[&task_id];
+            if let Some(ev) = id_to_event.iter().find(|ev| ev.func_offset == offset) {
+                rtl_dispatch_slots.push((
+                    event_callee_first_slot + i,
+                    RtlDispatchTarget::EventTransition(ev.id),
+                ));
+            }
+        }
+    }
     let four_state_inits = four_state_init_regions(layout, options);
 
     Ok((
@@ -1845,6 +1935,9 @@ fn assemble_program_image(
             },
             four_state_inits,
             lanes: lane_image,
+            rtl_dispatch_slots,
+            comb_chunk_slots,
+            scheduler_callee_arena_ceiling,
         },
         codegen_trace,
     ))
