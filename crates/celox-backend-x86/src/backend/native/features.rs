@@ -77,6 +77,26 @@ impl X86Features {
         }
     }
 
+    pub(crate) fn for_target_cpu(target_cpu: crate::NativeTargetCpu) -> Self {
+        match target_cpu {
+            crate::NativeTargetCpu::Native => Self::detect(),
+            crate::NativeTargetCpu::Portable => Self {
+                bmi1: false,
+                bmi2: false,
+                avx: false,
+                popcnt: false,
+                state_base: StateBaseStrategy::R15,
+            },
+            crate::NativeTargetCpu::X86_64V3 => Self {
+                bmi1: true,
+                bmi2: true,
+                avx: true,
+                popcnt: true,
+                state_base: StateBaseStrategy::R15,
+            },
+        }
+    }
+
     pub(crate) const fn bmi1(self) -> bool {
         self.bmi1
     }
@@ -166,6 +186,11 @@ impl X86Features {
 /// Feature bits required by machine code emitted on this host.
 pub fn detected_image_feature_bits() -> u8 {
     image_feature_bits(X86Features::detect())
+}
+
+/// Maximum feature bits that machine code emitted for `target_cpu` may require.
+pub fn target_image_feature_bits(target_cpu: crate::NativeTargetCpu) -> u8 {
+    image_feature_bits(X86Features::for_target_cpu(target_cpu))
 }
 
 pub(crate) const IMAGE_FEATURE_BMI2: u8 = 1 << 0;

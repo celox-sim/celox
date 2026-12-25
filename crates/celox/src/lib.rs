@@ -61,6 +61,7 @@ pub use backend::SimulatorErrorCode as RuntimeErrorCode;
 pub use backend::{
     EventHandle, LayoutRequirements, MemoryLayout, MemoryLayoutMode, SimBackend, get_byte_size,
 };
+pub use celox_backend_common::NativeTargetCpu;
 pub use celox_design::{
     AssertionDeferral, AssertionDirective, AssertionOutcome, AssertionSite, DomainKind,
     ElaboratedDesign, EventTopology, ProcessOrigin, ReportLocation, RuntimeSchema, Severity,
