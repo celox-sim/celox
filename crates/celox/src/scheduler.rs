@@ -52,6 +52,7 @@ mod slice;
 mod slot_observers;
 use slot_observers::AfterWrites;
 mod steps;
+mod termination_guard;
 mod testbench;
 mod units;
 mod wait_checks;
@@ -928,6 +929,10 @@ struct Event<'units> {
     /// edge in a slot.
     eval_only: Option<Cow<'units, [Unit]>>,
     apply: Option<Cow<'units, [Unit]>>,
+    /// Pure pre-NBA guard proving when a terminating domain cannot halt on
+    /// this edge, allowing `eval_apply` on non-terminating edges while keeping
+    /// split `eval_only` + `apply` when termination is possible.
+    termination_guard: Option<termination_guard::TerminationGuard>,
 }
 
 /// A kernel the scheduler runs.

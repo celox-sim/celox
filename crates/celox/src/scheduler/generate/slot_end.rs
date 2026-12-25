@@ -341,18 +341,48 @@ impl Plan<'_> {
                     .any(|unit| fails(unit) || emits_finish(unit, &self.finish_sites))
                     && let (Some(eval), Some(apply)) = (&event.eval_only, &event.apply)
                 {
-                    // Stop before NBA publication when evaluation ends the run,
-                    // matching the reference loop and domain-wave path.
-                    if self.lazy.is_some() {
-                        let evaluate = g.b.new_block();
-                        g.settle_then("domains: before a settled domain", evaluate);
-                        g.b.switch_to_block(evaluate);
+                    if let Some(guard) = &event.termination_guard {
+                        let settled_before_guard = self.lazy.is_some() && guard.reads_deferred_comb;
+                        if settled_before_guard {
+                            let after_settle = g.b.new_block();
+                            g.settle_then("domains: before a settled domain", after_settle);
+                            g.b.switch_to_block(after_settle);
+                        }
+                        let split_block = g.b.new_block();
+                        let fast_block = g.b.new_block();
+                        guard.emit(g, split_block, fast_block);
+
+                        g.b.switch_to_block(split_block);
+                        if self.lazy.is_some() && !settled_before_guard {
+                            let evaluate = g.b.new_block();
+                            g.settle_then("domains: before a settled domain", evaluate);
+                            g.b.switch_to_block(evaluate);
+                        }
+                        g.inline_event_writers(event, eval, finish_exit);
+                        g.inline_event_writers(event, apply, finish_exit);
+                        g.b.seal_block(SIRTerminator::Jump(evaluated, Vec::new()));
+
+                        g.b.switch_to_block(fast_block);
+                        if settled_before_guard {
+                            g.inline_event_writers(event, &event.eval_apply, finish_exit);
+                            g.b.seal_block(SIRTerminator::Jump(evaluated, Vec::new()));
+                            g.b.switch_to_block(next);
+                            continue;
+                        }
+                    } else {
+                        // Stop before NBA publication when evaluation ends the run,
+                        // matching the reference loop and domain-wave path.
+                        if self.lazy.is_some() {
+                            let evaluate = g.b.new_block();
+                            g.settle_then("domains: before a settled domain", evaluate);
+                            g.b.switch_to_block(evaluate);
+                        }
+                        g.inline_event_writers(event, eval, finish_exit);
+                        g.inline_event_writers(event, apply, finish_exit);
+                        g.b.seal_block(SIRTerminator::Jump(evaluated, Vec::new()));
+                        g.b.switch_to_block(next);
+                        continue;
                     }
-                    g.inline_event_writers(event, eval, finish_exit);
-                    g.inline_event_writers(event, apply, finish_exit);
-                    g.b.seal_block(SIRTerminator::Jump(evaluated, Vec::new()));
-                    g.b.switch_to_block(next);
-                    continue;
                 }
                 let units: &[Unit] = match self.lazy.as_ref().map(|lazy| &lazy.domains[index]) {
                     None | Some(DomainSettle::Pending) => &event.eval_apply,
