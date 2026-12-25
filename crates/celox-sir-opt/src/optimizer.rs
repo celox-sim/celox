@@ -21,7 +21,10 @@ pub use api::{
     redirect_final_alias_accesses, remove_dead_sir_definitions, remove_final_identity_alias_stores,
     retain_final_identity_aliases,
 };
-pub use native::optimize_merged_chain;
+pub use native::{
+    optimize_merged_chain, optimize_merged_chain_with_known_two_state,
+    optimize_speculative_two_state_unit,
+};
 pub use passes::analysis::sir_analysis::known_two_state_registers_with_objects;
 pub use passes::{commit_ops, cost_model, pass_eliminate_working_round_trip};
 

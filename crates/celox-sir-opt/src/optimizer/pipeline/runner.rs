@@ -123,6 +123,7 @@ pub(super) fn optimize_with_options(
         four_state,
         optimize_options: opt.clone(),
         preserve_element_storage_layout,
+        known_two_state_objects: None,
     };
     let unpacked_element_widths = Arc::new(
         program

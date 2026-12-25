@@ -16,16 +16,30 @@ impl ExecutionUnitPass for BitExtractPeepholePass {
     }
 
     fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
+        let known_two_state = if options.four_state && options.known_two_state_objects.is_some() {
+            super::sir_analysis::known_two_state_registers_for_options(eu, options)
+        } else {
+            None
+        };
         let block_ids = eu.blocks.keys().copied().collect::<Vec<_>>();
         let global_use_count = collect_global_use_counts(eu);
         for block_id in block_ids {
             if let Some(block) = eu.blocks.get_mut(&block_id) {
-                optimize_bit_extracts(
-                    &mut block.instructions,
-                    &mut eu.register_map,
-                    &global_use_count,
-                    options.four_state,
-                );
+                if let Some(known) = known_two_state.as_ref() {
+                    optimize_known_two_state_bit_extracts(
+                        &mut block.instructions,
+                        &mut eu.register_map,
+                        &global_use_count,
+                        known,
+                    );
+                } else {
+                    optimize_bit_extracts(
+                        &mut block.instructions,
+                        &mut eu.register_map,
+                        &global_use_count,
+                        options.four_state,
+                    );
+                }
             }
         }
     }
@@ -290,6 +304,214 @@ fn optimize_bit_extracts(
     *instructions = out;
 }
 
+/// Mixed four-state variant of [`optimize_bit_extracts`] used when
+/// `PassOptions::known_two_state_objects` certifies a subset of loads as
+/// strictly two-state (`mask == 0`). Only rewrites extractions whose source
+/// load register is in `known_two_state`, preserving `Z -> X` normalization on
+/// all remaining four-state loads.
+fn optimize_known_two_state_bit_extracts(
+    instructions: &mut Vec<SIRInstruction<RegionedAbsoluteAddr>>,
+    register_map: &mut HashMap<RegisterId, RegisterType>,
+    global_use_count: &HashMap<RegisterId, usize>,
+    known_two_state: &crate::HashSet<RegisterId>,
+) {
+    if instructions.len() < 2 {
+        return;
+    }
+
+    optimize_slice_loads(instructions, global_use_count);
+
+    let writes = StateWritePositions::new(instructions);
+    let mut def_map: HashMap<RegisterId, usize> = HashMap::default();
+    for (idx, inst) in instructions.iter().enumerate() {
+        match inst {
+            SIRInstruction::Imm(dst, _)
+            | SIRInstruction::Binary(dst, _, _, _)
+            | SIRInstruction::Unary(dst, _, _)
+            | SIRInstruction::Load(dst, _, _, _)
+            | SIRInstruction::Concat(dst, _)
+            | SIRInstruction::Slice(dst, _, _, _) => {
+                def_map.insert(*dst, idx);
+            }
+            _ => {}
+        }
+    }
+
+    struct Replacement {
+        and_idx: usize,
+        r_result: RegisterId,
+        addr: RegionedAbsoluteAddr,
+        bit_offset: usize,
+        load_width: usize,
+        dead_indices: Vec<usize>,
+    }
+
+    let mut replacements: Vec<Replacement> = Vec::new();
+
+    for (idx, inst) in instructions.iter().enumerate() {
+        let SIRInstruction::Binary(r_result, r_shifted, BinaryOp::And, r_mask) = inst else {
+            continue;
+        };
+        let Some(&mask_def_idx) = def_map.get(r_mask) else {
+            continue;
+        };
+        let SIRInstruction::Imm(_, ref mask_val) = instructions[mask_def_idx] else {
+            continue;
+        };
+        let Some(mask_u64) = sir_value_to_u64(mask_val) else {
+            continue;
+        };
+        let Some(w) = mask_width(mask_u64) else {
+            continue;
+        };
+        let Some(&shifted_def_idx) = def_map.get(r_shifted) else {
+            continue;
+        };
+        let SIRInstruction::Binary(_, r_src, BinaryOp::Shr, r_shift) =
+            &instructions[shifted_def_idx]
+        else {
+            continue;
+        };
+        let Some(&shift_def_idx) = def_map.get(r_shift) else {
+            continue;
+        };
+        let SIRInstruction::Imm(_, ref shift_val) = instructions[shift_def_idx] else {
+            continue;
+        };
+        let Some(k) = sir_value_to_u64(shift_val) else {
+            continue;
+        };
+        let Ok(k) = usize::try_from(k) else { continue };
+
+        if !known_two_state.contains(r_src) {
+            continue;
+        }
+        let Some(&src_def_idx) = def_map.get(r_src) else {
+            continue;
+        };
+        let SIRInstruction::Load(_, ref addr, SIROffset::Static(base), n) =
+            instructions[src_def_idx]
+        else {
+            continue;
+        };
+        if writes.written_between(*addr, src_def_idx, idx) {
+            continue;
+        }
+        if k.checked_add(w).is_none_or(|end| end > n) {
+            continue;
+        }
+        let Some(result_width) = register_map.get(r_result).map(RegisterType::width) else {
+            continue;
+        };
+        let needed_width = w.min(result_width);
+        if register_map
+            .get(r_shifted)
+            .is_none_or(|ty| ty.width() < needed_width)
+        {
+            continue;
+        }
+        replacements.push(Replacement {
+            and_idx: idx,
+            r_result: *r_result,
+            addr: *addr,
+            bit_offset: base + k,
+            load_width: needed_width,
+            dead_indices: vec![shifted_def_idx, shift_def_idx, mask_def_idx],
+        });
+    }
+
+    if replacements.is_empty() {
+        return;
+    }
+
+    let mut use_count = global_use_count.clone();
+    let mut dead_set = crate::HashSet::default();
+    for repl in &replacements {
+        if let SIRInstruction::Binary(_, r_shifted, _, r_mask) = &instructions[repl.and_idx] {
+            *use_count.entry(*r_shifted).or_default() = use_count
+                .get(r_shifted)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(1);
+            *use_count.entry(*r_mask).or_default() = use_count
+                .get(r_mask)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(1);
+        }
+    }
+    for repl in &replacements {
+        for &dead_idx in &repl.dead_indices {
+            let def_reg = match &instructions[dead_idx] {
+                SIRInstruction::Imm(dst, _)
+                | SIRInstruction::Binary(dst, _, _, _)
+                | SIRInstruction::Load(dst, _, _, _) => *dst,
+                _ => continue,
+            };
+            if use_count.get(&def_reg).copied().unwrap_or(0) == 0 && dead_set.insert(dead_idx) {
+                if let SIRInstruction::Binary(_, lhs, _, rhs) = &instructions[dead_idx] {
+                    *use_count.entry(*lhs).or_default() =
+                        use_count.get(lhs).copied().unwrap_or(0).saturating_sub(1);
+                    *use_count.entry(*rhs).or_default() =
+                        use_count.get(rhs).copied().unwrap_or(0).saturating_sub(1);
+                }
+            }
+        }
+    }
+
+    let mut next_register = register_map.keys().map(|reg| reg.0).max().unwrap_or(0);
+    let mut fresh_bit = |register_map: &mut HashMap<RegisterId, RegisterType>, width| {
+        next_register += 1;
+        let reg = RegisterId(next_register);
+        register_map.insert(
+            reg,
+            RegisterType::Bit {
+                width,
+                signed: false,
+            },
+        );
+        reg
+    };
+    let mut replacement_map: HashMap<usize, Vec<SIRInstruction<RegionedAbsoluteAddr>>> =
+        HashMap::default();
+    for repl in replacements {
+        let load = |dst| {
+            SIRInstruction::Load(
+                dst,
+                repl.addr,
+                SIROffset::Static(repl.bit_offset),
+                repl.load_width,
+            )
+        };
+        let result_width = register_map[&repl.r_result].width();
+        let new_insts = if repl.load_width == result_width {
+            vec![load(repl.r_result)]
+        } else {
+            let field = fresh_bit(register_map, repl.load_width);
+            let zeros = fresh_bit(register_map, result_width - repl.load_width);
+            vec![
+                load(field),
+                SIRInstruction::Imm(zeros, SIRValue::new(0u64)),
+                SIRInstruction::Concat(repl.r_result, vec![zeros, field]),
+            ]
+        };
+        replacement_map.insert(repl.and_idx, new_insts);
+    }
+
+    let mut out = Vec::with_capacity(instructions.len());
+    for (i, inst) in instructions.drain(..).enumerate() {
+        if dead_set.contains(&i) {
+            continue;
+        }
+        if let Some(new_insts) = replacement_map.remove(&i) {
+            out.extend(new_insts);
+        } else {
+            out.push(inst);
+        }
+    }
+    *instructions = out;
+}
+
 fn optimize_slice_loads(
     instructions: &mut Vec<SIRInstruction<RegionedAbsoluteAddr>>,
     global_use_count: &HashMap<RegisterId, usize>,
@@ -519,5 +741,148 @@ mod tests {
                 ..
             } if args == &vec![RegisterId(2)]
         )));
+    }
+
+    #[test]
+    fn folds_only_known_two_state_loads_in_mixed_four_state_mode() {
+        let k_addr = test_addr();
+        let x_addr = RegionedAbsoluteAddr {
+            var_id: VarId(1),
+            ..k_addr
+        };
+        let make_unit = || ExecutionUnit {
+            entry_block_id: BlockId(0),
+            blocks: [(
+                BlockId(0),
+                BasicBlock {
+                    id: BlockId(0),
+                    params: Vec::new(),
+                    instructions: vec![
+                        // K object: `(Load(k) >> 2) & 3`
+                        SIRInstruction::Load(RegisterId(0), k_addr, SIROffset::Static(0), 8),
+                        SIRInstruction::Imm(RegisterId(1), SIRValue::new(2u64)),
+                        SIRInstruction::Binary(
+                            RegisterId(2),
+                            RegisterId(0),
+                            BinaryOp::Shr,
+                            RegisterId(1),
+                        ),
+                        SIRInstruction::Imm(RegisterId(3), SIRValue::new(3u64)),
+                        SIRInstruction::Binary(
+                            RegisterId(4),
+                            RegisterId(2),
+                            BinaryOp::And,
+                            RegisterId(3),
+                        ),
+                        // Non-K 4-state object: `(Load(x) >> 2) & 3`
+                        SIRInstruction::Load(RegisterId(5), x_addr, SIROffset::Static(0), 8),
+                        SIRInstruction::Imm(RegisterId(6), SIRValue::new(2u64)),
+                        SIRInstruction::Binary(
+                            RegisterId(7),
+                            RegisterId(5),
+                            BinaryOp::Shr,
+                            RegisterId(6),
+                        ),
+                        SIRInstruction::Imm(RegisterId(8), SIRValue::new(3u64)),
+                        SIRInstruction::Binary(
+                            RegisterId(9),
+                            RegisterId(7),
+                            BinaryOp::And,
+                            RegisterId(8),
+                        ),
+                        SIRInstruction::RuntimeEvent {
+                            site_id: 0,
+                            args: vec![RegisterId(4), RegisterId(9)],
+                        },
+                    ],
+                    terminator: SIRTerminator::Return,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            register_map: [
+                (
+                    RegisterId(0),
+                    RegisterType::Bit {
+                        width: 8,
+                        signed: false,
+                    },
+                ),
+                (
+                    RegisterId(1),
+                    RegisterType::Bit {
+                        width: 8,
+                        signed: false,
+                    },
+                ),
+                (
+                    RegisterId(2),
+                    RegisterType::Bit {
+                        width: 8,
+                        signed: false,
+                    },
+                ),
+                (
+                    RegisterId(3),
+                    RegisterType::Bit {
+                        width: 8,
+                        signed: false,
+                    },
+                ),
+                (
+                    RegisterId(4),
+                    RegisterType::Bit {
+                        width: 8,
+                        signed: false,
+                    },
+                ),
+                (RegisterId(5), RegisterType::Logic { width: 8 }),
+                (
+                    RegisterId(6),
+                    RegisterType::Bit {
+                        width: 8,
+                        signed: false,
+                    },
+                ),
+                (RegisterId(7), RegisterType::Logic { width: 8 }),
+                (
+                    RegisterId(8),
+                    RegisterType::Bit {
+                        width: 8,
+                        signed: false,
+                    },
+                ),
+                (RegisterId(9), RegisterType::Logic { width: 8 }),
+            ]
+            .into_iter()
+            .collect(),
+        };
+
+        let mut unit = make_unit();
+        let mut known = crate::HashSet::default();
+        known.insert(k_addr.absolute_addr());
+        let opts = PassOptions {
+            four_state: true,
+            known_two_state_objects: Some(std::sync::Arc::new(known)),
+            ..PassOptions::default()
+        };
+        BitExtractPeepholePass.run(&mut unit, &opts);
+        unit.verify_result().unwrap();
+
+        let insts = &unit.blocks[&BlockId(0)].instructions;
+        assert!(
+            insts.iter().any(|i| matches!(
+                i,
+                SIRInstruction::Load(_, a, SIROffset::Static(2), 2) if *a == k_addr
+            )),
+            "K object should fold to a narrow bit-extract load: {insts:?}"
+        );
+        assert!(
+            !insts.iter().any(|i| matches!(
+                i,
+                SIRInstruction::Load(_, a, SIROffset::Static(2), 2) if *a == x_addr
+            )),
+            "non-K 4-state object must not fold shift+mask into narrow load: {insts:?}"
+        );
     }
 }

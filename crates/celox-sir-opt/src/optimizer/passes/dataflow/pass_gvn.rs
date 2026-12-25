@@ -38,6 +38,8 @@ impl ExecutionUnitPass for GvnPass {
                 .unwrap_or_default()
         };
         drop(candidates);
+        let known_two_state =
+            super::sir_analysis::known_two_state_registers_for_options(eu, options);
         let cfg = GvnCfg::new(eu);
         let mut state = GvnState::default();
         let mut removed_defs = Vec::new();
@@ -50,7 +52,7 @@ impl ExecutionUnitPass for GvnPass {
                 &cfg,
                 &eu.register_map,
                 &load_versions,
-                options.four_state,
+                known_two_state.as_ref(),
                 &mut state,
                 &mut removed_defs,
             );
@@ -659,7 +661,7 @@ fn gvn_dom_dfs(
     cfg: &GvnCfg,
     register_types: &HashMap<RegisterId, RegisterType>,
     load_versions: &HashMap<RegisterId, StructuralLoadVersion>,
-    four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
     state: &mut GvnState,
     removed_defs: &mut Vec<RegisterId>,
 ) {
@@ -686,7 +688,7 @@ fn gvn_dom_dfs(
                     cfg,
                     register_types,
                     load_versions,
-                    four_state,
+                    known_two_state,
                     state,
                     removed_defs,
                 );
@@ -715,7 +717,7 @@ fn process_gvn_block(
     cfg: &GvnCfg,
     register_types: &HashMap<RegisterId, RegisterType>,
     load_versions: &HashMap<RegisterId, StructuralLoadVersion>,
-    four_state: bool,
+    known_two_state: Option<&HashSet<RegisterId>>,
     state: &mut GvnState,
     removed_defs: &mut Vec<RegisterId>,
 ) {
@@ -803,25 +805,28 @@ fn process_gvn_block(
                 expression,
                 result_type,
             };
+            let concat_is_two_state = |arguments: &[RegisterId]| {
+                known_two_state.is_none_or(|known| arguments.iter().all(|arg| known.contains(arg)))
+            };
             if let Some(&existing) = state.values.get(&key) {
                 state.set_canonical(dst, existing);
                 redundant.insert(dst);
-            } else if !four_state
-                && let PureExprKey::Concat(arguments) = &key.expression
+            } else if let PureExprKey::Concat(arguments) = &key.expression
+                && concat_is_two_state(arguments)
                 && let Some(&existing) = state.two_state_concats.get(arguments)
                 && register_types
                     .get(&existing)
                     .is_some_and(|ty| ty.width() == register_types[&dst].width())
             {
-                // A Bit and a Logic Concat with the same operands have the
-                // same raw value in two-state mode. Keep the destination
+                // A Bit and a Logic Concat with identical two-state operands
+                // have the same zero-mask value. Keep the destination
                 // definition and type, but avoid rebuilding the lanes.
                 *inst = SIRInstruction::Unary(dst, UnaryOp::Ident, existing);
                 state.insert_value(key, dst);
                 state.set_canonical(dst, dst);
             } else {
                 if let PureExprKey::Concat(arguments) = &key.expression
-                    && !four_state
+                    && concat_is_two_state(arguments)
                 {
                     state.insert_two_state_concat(arguments.clone(), dst);
                 }

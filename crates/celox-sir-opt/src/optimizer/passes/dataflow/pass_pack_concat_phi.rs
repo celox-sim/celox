@@ -42,9 +42,10 @@ struct Plan {
 
 pub(in crate::optimizer) fn pack_concat_phis(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    four_state: bool,
 ) -> usize {
     let mut changed = 0;
-    while let Some(plan) = find_plan(eu) {
+    while let Some(plan) = find_plan(eu, four_state) {
         apply_plan(eu, plan);
         changed += 1;
     }
@@ -52,7 +53,7 @@ pub(in crate::optimizer) fn pack_concat_phis(
     changed
 }
 
-fn find_plan(eu: &ExecutionUnit<RegionedAbsoluteAddr>) -> Option<Plan> {
+fn find_plan(eu: &ExecutionUnit<RegionedAbsoluteAddr>, four_state: bool) -> Option<Plan> {
     let uses = collect_uses(eu);
     let parameter_origins = eu
         .blocks
@@ -147,10 +148,20 @@ fn find_plan(eu: &ExecutionUnit<RegionedAbsoluteAddr>) -> Option<Plan> {
                     .find_map(|instruction| match instruction {
                         SIRInstruction::Concat(destination, existing)
                             if *existing == concat_arguments
-                                && eu
-                                    .register_map
-                                    .get(destination)
-                                    .is_some_and(|ty| ty.width() == sink_type.width()) =>
+                                && eu.register_map.get(destination).is_some_and(|ty| {
+                                    if four_state {
+                                        ty == sink_type
+                                            || matches!(
+                                                (ty, sink_type),
+                                                (
+                                                    RegisterType::Bit { width, .. },
+                                                    RegisterType::Logic { width: sink_width }
+                                                ) if width == sink_width
+                                            )
+                                    } else {
+                                        ty.width() == sink_type.width()
+                                    }
+                                }) =>
                         {
                             Some(*destination)
                         }
@@ -360,7 +371,7 @@ mod tests {
             register_map,
         };
         eu.verify_result().unwrap();
-        pack_concat_phis(&mut eu);
+        pack_concat_phis(&mut eu, false);
 
         assert_eq!(eu.blocks[&BlockId(3)].params.len(), 1);
         assert_eq!(

@@ -47,13 +47,6 @@ impl ExecutionUnitPass for VectorizeConcatPass {
     }
 
     fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
-        // This pass rewrites Concat into bitwise/arithmetic operations. In
-        // 4-state mode those operations normalize Z to X, while Concat must
-        // preserve the original value+mask bits exactly.
-        if options.four_state {
-            return;
-        }
-
         let mut max_reg = eu.register_map.keys().map(|r| r.0).max().unwrap_or(0);
         let mut any_changed = expose_packed_bit_store_sinks_with_counter(eu, &mut max_reg);
 
@@ -110,6 +103,8 @@ impl ExecutionUnitPass for VectorizeConcatPass {
         // fixed point for newly exposed leaf Concats and exact-Concat CSE.
         loop {
             let mut iteration_changed = false;
+            let known_two_state =
+                super::sir_analysis::known_two_state_registers_for_options(eu, options);
             let register_use_counts = collect_register_use_counts(eu);
 
             // Build global def map across all blocks. Rebuilding it per
@@ -136,6 +131,7 @@ impl ExecutionUnitPass for VectorizeConcatPass {
                     &lane_definition_credits,
                     &mut claimed_lane_definitions,
                     &self.unpacked_element_widths,
+                    known_two_state.as_ref(),
                 ) {
                     any_changed = true;
                     iteration_changed = true;
@@ -452,23 +448,34 @@ fn plan_packed_conditional_store_chain(
 pub(crate) fn collapse_packed_conditional_store_chains_with(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     physically_contiguous: impl Fn(RegionedAbsoluteAddr, usize, usize) -> bool,
+    options: &PassOptions,
 ) -> usize {
     let Ok(cfg) = SirCfg::analyze_forward_structure(eu) else {
         return 0;
     };
+    let known_two_state = super::sir_analysis::known_two_state_registers_for_options(eu, options);
+    let four_state = options.four_state;
     let definitions = packed_chain_definitions(eu);
     let mut candidates = cfg
         .block_ids
         .iter()
         .copied()
         .filter_map(|block| {
-            plan_packed_conditional_store_chain(
+            let plan = plan_packed_conditional_store_chain(
                 eu,
                 &cfg,
                 &definitions,
                 block,
                 &physically_contiguous,
-            )
+            )?;
+            if !plan
+                .predicates
+                .iter()
+                .all(|pred| is_two_state_reg(known_two_state.as_ref(), *pred))
+            {
+                return None;
+            }
+            Some(plan)
         })
         .collect::<Vec<_>>();
     candidates.sort_unstable_by(|left, right| {
@@ -507,7 +514,15 @@ pub(crate) fn collapse_packed_conditional_store_chains_with(
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 eu.register_map.entry(register)
             {
-                entry.insert(RegisterType::Logic { width });
+                let ty = if four_state {
+                    RegisterType::Bit {
+                        width,
+                        signed: false,
+                    }
+                } else {
+                    RegisterType::Logic { width }
+                };
+                entry.insert(ty);
                 return register;
             }
         }
@@ -733,13 +748,14 @@ fn expose_packed_bit_store_sinks_with_counter(
                     *next_reg += 1;
                 }
                 let slice = RegisterId(*next_reg);
-                eu.register_map.insert(
-                    slice,
-                    RegisterType::Bit {
+                let slice_ty = match eu.register_map.get(&plan.packed) {
+                    Some(RegisterType::Bit { .. }) => RegisterType::Bit {
                         width: 1,
                         signed: false,
                     },
-                );
+                    _ => RegisterType::Logic { width: 1 },
+                };
+                eu.register_map.insert(slice, slice_ty);
                 replacement.push(SIRInstruction::Slice(slice, plan.packed, lane, 1));
                 replacement.push(SIRInstruction::Store(
                     plan.destination,
@@ -965,14 +981,23 @@ enum BitSource {
     },
 }
 
+#[inline]
+fn is_two_state_reg(known_two_state: Option<&HashSet<RegisterId>>, reg: RegisterId) -> bool {
+    known_two_state.is_none_or(|known| known.contains(&reg))
+}
+
 /// Try to resolve a register to a single-bit extraction.
 fn resolve_bit_source(
     reg: RegisterId,
     defs: &HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<BitSource> {
     let mut current = reg;
     let mut identity_steps = 0usize;
     loop {
+        if !is_two_state_reg(known_two_state, current) {
+            return None;
+        }
         // A valid SSA identity chain cannot contain more definitions than the
         // whole unit. This bound detects malformed cycles without allocating a
         // visited set for every ordinary one-step bit source.
@@ -991,6 +1016,9 @@ fn resolve_bit_source(
 
             // Slice(dst, src, offset, 1)
             SIRInstruction::Slice(_, src, offset, 1) => {
+                if !is_two_state_reg(known_two_state, *src) {
+                    return None;
+                }
                 return Some(BitSource::Register {
                     source: *src,
                     bit_position: *offset,
@@ -999,6 +1027,9 @@ fn resolve_bit_source(
 
             // Binary(dst, shifted, And, mask_reg) where mask=1
             SIRInstruction::Binary(_, shifted, BinaryOp::And, mask_reg) => {
+                if !is_two_state_reg(known_two_state, *shifted) {
+                    return None;
+                }
                 let mask_def = defs.get(mask_reg)?;
                 let SIRInstruction::Imm(_, mask_val) = mask_def else {
                     return None;
@@ -1009,6 +1040,9 @@ fn resolve_bit_source(
                 let shifted_def = defs.get(shifted)?;
                 return match shifted_def {
                     SIRInstruction::Binary(_, src, BinaryOp::Shr, shift_reg) => {
+                        if !is_two_state_reg(known_two_state, *src) {
+                            return None;
+                        }
                         let shift_def = defs.get(shift_reg)?;
                         let SIRInstruction::Imm(_, shift_val) = shift_def else {
                             return None;
@@ -1163,6 +1197,7 @@ fn sign_bit_matches_low_msb(
     low: RegisterId,
     low_width: usize,
     defs: &HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> bool {
     if low_width == 0 {
         return false;
@@ -1172,7 +1207,7 @@ fn sign_bit_matches_low_msb(
     }
 
     let sign_bit = low_width - 1;
-    match resolve_bit_source(sign, defs) {
+    match resolve_bit_source(sign, defs, known_two_state) {
         Some(BitSource::Register {
             source,
             bit_position,
@@ -1213,12 +1248,16 @@ fn find_sign_extend(
     concat_width: usize,
     register_map: &HashMap<RegisterId, RegisterType>,
     defs: &HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<(RegisterId, usize, usize)> {
     if args.len() < 2 || concat_width > 64 {
         return None;
     }
 
     let low = *args.last()?;
+    if !is_two_state_reg(known_two_state, low) {
+        return None;
+    }
     let low_width = register_map.get(&low)?.width();
     if low_width == 0 || low_width >= concat_width {
         return None;
@@ -1238,7 +1277,11 @@ fn find_sign_extend(
         return None;
     }
 
-    sign_bit_matches_low_msb(sign, low, low_width, defs).then_some((low, low_width, prefix_width))
+    sign_bit_matches_low_msb(sign, low, low_width, defs, known_two_state).then_some((
+        low,
+        low_width,
+        prefix_width,
+    ))
 }
 
 fn normalized_lane_binary_op(op: BinaryOp) -> Option<BinaryOp> {
@@ -1266,6 +1309,7 @@ fn lane_binary_shape(
     args: &[RegisterId],
     register_map: &HashMap<RegisterId, RegisterType>,
     defs: &HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<(Vec<RegisterId>, Vec<RegisterId>, BinaryOp)> {
     let mut lane_op = None;
     let mut lhs_args = Vec::with_capacity(args.len());
@@ -1279,7 +1323,9 @@ fn lane_binary_shape(
         if lane_op.is_some_and(|lane_op| lane_op != op) {
             return None;
         }
-        if register_map.get(lhs).is_none_or(|rt| rt.width() != 1)
+        if !is_two_state_reg(known_two_state, *lhs)
+            || !is_two_state_reg(known_two_state, *rhs)
+            || register_map.get(lhs).is_none_or(|rt| rt.width() != 1)
             || register_map.get(rhs).is_none_or(|rt| rt.width() != 1)
         {
             return None;
@@ -1297,6 +1343,7 @@ fn lane_unary_shape(
     args: &[RegisterId],
     register_map: &HashMap<RegisterId, RegisterType>,
     defs: &HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<(Vec<RegisterId>, UnaryOp)> {
     let mut lane_op = None;
     let mut inner_args = Vec::with_capacity(args.len());
@@ -1309,9 +1356,10 @@ fn lane_unary_shape(
         if lane_op.is_some_and(|lane_op| lane_op != op) {
             return None;
         }
-        if register_map
-            .get(inner)
-            .is_none_or(|register| register.width() != 1)
+        if !is_two_state_reg(known_two_state, *inner)
+            || register_map
+                .get(inner)
+                .is_none_or(|register| register.width() != 1)
         {
             return None;
         }
@@ -1368,6 +1416,7 @@ fn analyze_lane_pack(
     definition_credits: &HashSet<RegisterId>,
     claimed_definitions: &mut HashSet<RegisterId>,
     memo: &mut HashMap<Vec<RegisterId>, LanePackKind>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> bool {
     if root.len() < 3 {
         return false;
@@ -1398,13 +1447,14 @@ fn analyze_lane_pack(
                     register_map,
                     defs,
                     written_addresses,
+                    known_two_state,
                 ) {
                     memo.insert(key, LanePackKind::ExtractLeaf);
                     continue;
                 }
 
-                let unary = lane_unary_shape(&key, register_map, defs);
-                let binary = lane_binary_shape(&key, register_map, defs);
+                let unary = lane_unary_shape(&key, register_map, defs, known_two_state);
+                let binary = lane_binary_shape(&key, register_map, defs, known_two_state);
                 if unary.is_none() && binary.is_none() {
                     if key.windows(2).all(|pair| pair[0] == pair[1]) {
                         memo.insert(key, LanePackKind::BroadcastLeaf);
@@ -1586,6 +1636,7 @@ fn materialize_lane_pack(
     packed_vectors: &mut HashMap<Vec<RegisterId>, RegisterId>,
     register_map: &mut HashMap<RegisterId, RegisterType>,
     next_reg: &mut usize,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<Vec<SIRInstruction<RegionedAbsoluteAddr>>> {
     if let Some(&packed) = packed_vectors.get(root) {
         return Some(vec![SIRInstruction::Unary(
@@ -1660,7 +1711,7 @@ fn materialize_lane_pack(
                 // SignExtend has precedence over bit-extract lowering and
                 // emits three instructions, so include that conservative
                 // alternative even when the bit-extract form is cheaper.
-                bit_extract_pack_instruction_count(key, width, defs)?.max(3)
+                bit_extract_pack_instruction_count(key, width, defs, known_two_state)?.max(3)
             }
             Some(LanePackKind::BroadcastLeaf) => 3,
             Some(LanePackKind::OpaqueLeaf) => {
@@ -1724,11 +1775,12 @@ fn is_vectorizable_bit_extract_concat(
     register_map: &HashMap<RegisterId, RegisterType>,
     defs: &HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>>,
     written_addresses: &HashSet<RegionedAbsoluteAddr>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> bool {
-    if !args
-        .iter()
-        .all(|arg| register_map.get(arg).is_some_and(|rt| rt.width() == 1))
-    {
+    if !args.iter().all(|arg| {
+        is_two_state_reg(known_two_state, *arg)
+            && register_map.get(arg).is_some_and(|rt| rt.width() == 1)
+    }) {
         return false;
     }
 
@@ -1745,7 +1797,7 @@ fn is_vectorizable_bit_extract_concat(
             continue;
         }
 
-        match resolve_bit_source(arg, defs) {
+        match resolve_bit_source(arg, defs, known_two_state) {
             Some(BitSource::Register {
                 source,
                 bit_position,
@@ -1798,7 +1850,8 @@ fn is_vectorizable_bit_extract_concat(
     if in_place {
         reg_source.is_some() || load_addr.is_some()
     } else {
-        reg_source.is_some() && find_shift_groups(args, concat_width, defs).is_some()
+        reg_source.is_some()
+            && find_shift_groups(args, concat_width, defs, known_two_state).is_some()
     }
 }
 
@@ -1947,6 +2000,7 @@ fn byte_mux_blend(
     args: &[RegisterId],
     register_map: &HashMap<RegisterId, RegisterType>,
     defs: &HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<ByteMuxBlend> {
     if args.len() != 8
         || !args
@@ -1967,11 +2021,12 @@ fn byte_mux_blend(
         let BitSource::Register {
             source: lane_enable,
             bit_position,
-        } = resolve_bit_source(*condition, defs)?
+        } = resolve_bit_source(*condition, defs, known_two_state)?
         else {
             return None;
         };
         if bit_position != lane
+            || !is_two_state_reg(known_two_state, lane_enable)
             || register_map
                 .get(&lane_enable)
                 .is_none_or(|ty| ty.width() > 8)
@@ -1984,6 +2039,8 @@ fn byte_mux_blend(
             || then_lane.width != 8
             || else_lane.start != lane * 8
             || else_lane.width != 8
+            || !is_two_state_reg(known_two_state, then_lane.source)
+            || !is_two_state_reg(known_two_state, else_lane.source)
             || register_map
                 .get(&then_lane.source)
                 .is_none_or(|ty| ty.width() < 64)
@@ -2014,6 +2071,7 @@ fn find_shift_groups(
     args: &[RegisterId],
     concat_width: usize,
     defs: &HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<Vec<(usize, usize, usize)>> {
     // Collect (src_bit, dest_bit) for each non-zero element
     let mut mappings: Vec<(usize, usize)> = Vec::new();
@@ -2022,7 +2080,7 @@ fn find_shift_groups(
         if is_zero(arg, defs) {
             continue;
         }
-        let info = resolve_bit_source(arg, defs)?;
+        let info = resolve_bit_source(arg, defs, known_two_state)?;
         let src_pos = match info {
             BitSource::Register { bit_position, .. } => bit_position,
             BitSource::Load { bit_position, .. } => bit_position,
@@ -2074,6 +2132,7 @@ fn bit_extract_pack_instruction_count(
     args: &[RegisterId],
     concat_width: usize,
     defs: &HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<usize> {
     let mut register_source = None;
     let mut load_address = None;
@@ -2087,7 +2146,7 @@ fn bit_extract_pack_instruction_count(
         if is_zero(arg, defs) {
             continue;
         }
-        match resolve_bit_source(arg, defs)? {
+        match resolve_bit_source(arg, defs, known_two_state)? {
             BitSource::Register {
                 source,
                 bit_position,
@@ -2138,7 +2197,7 @@ fn bit_extract_pack_instruction_count(
     }
 
     register_source?;
-    let groups = find_shift_groups(args, concat_width, defs)?;
+    let groups = find_shift_groups(args, concat_width, defs, known_two_state)?;
     // The actual lowering uses 0/2 instructions for extraction, masking and
     // placement, then (groups - 1) ORs plus one final identity.
     let count = groups.iter().fold(0usize, |count, &(src, dst, len)| {
@@ -2175,8 +2234,10 @@ fn vectorize_concats(
     lane_definition_credits: &HashSet<RegisterId>,
     claimed_lane_definitions: &mut HashSet<RegisterId>,
     unpacked_element_widths: &HashMap<AbsoluteAddr, usize>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> bool {
     let defs = global_defs;
+    let four_state = known_two_state.is_some();
 
     let mut replacements: Vec<Replacement> = Vec::new();
     let mut lane_analysis = HashMap::<Vec<RegisterId>, LanePackKind>::default();
@@ -2190,7 +2251,11 @@ fn vectorize_concats(
             continue;
         };
         let key = args.clone();
-        if let Some(&packed) = packed_vectors.get(&key) {
+        if let Some(&packed) = packed_vectors.get(&key)
+            && (!four_state
+                || !matches!(register_map.get(dst), Some(RegisterType::Bit { .. }))
+                || matches!(register_map.get(&packed), Some(RegisterType::Bit { .. })))
+        {
             replacements.push(Replacement::LaneDag {
                 inst_idx: idx,
                 instructions: vec![SIRInstruction::Unary(*dst, UnaryOp::Ident, packed)],
@@ -2211,6 +2276,9 @@ fn vectorize_concats(
             .any(|argument| register_map[argument].width() != 1)
             && let Some((source, start)) =
                 contiguous_concat_source(args, concat_width, register_map, defs)
+            && (!four_state
+                || !matches!(register_map.get(dst), Some(RegisterType::Bit { .. }))
+                || matches!(register_map.get(&source), Some(RegisterType::Bit { .. })))
         {
             let instruction = if start == 0 && register_map.get(&source) == register_map.get(dst) {
                 SIRInstruction::Unary(*dst, UnaryOp::Ident, source)
@@ -2225,8 +2293,21 @@ fn vectorize_concats(
             continue;
         }
 
+        // The remaining rewrites replace Concat with bitwise/arithmetic ops
+        // that normalize Z to X in 4-state mode, so require every operand to
+        // be proven two-state when `four_state` is enabled.
+        if four_state
+            && (!is_two_state_reg(known_two_state, *dst)
+                || !args
+                    .iter()
+                    .all(|arg| is_two_state_reg(known_two_state, *arg)))
+        {
+            packed_vectors.insert(key, *dst);
+            continue;
+        }
+
         if let Some((low, _low_width, prefix_width)) =
-            find_sign_extend(args, concat_width, register_map, defs)
+            find_sign_extend(args, concat_width, register_map, defs, known_two_state)
         {
             if args.iter().all(|arg| *arg == low)
                 && register_map.get(&low).is_some_and(|ty| ty.width() == 1)
@@ -2251,7 +2332,7 @@ fn vectorize_concats(
         }
 
         if concat_width == 64
-            && let Some(blend) = byte_mux_blend(args, register_map, defs)
+            && let Some(blend) = byte_mux_blend(args, register_map, defs, known_two_state)
         {
             replacements.push(Replacement::ByteMuxBlend {
                 inst_idx: idx,
@@ -2281,6 +2362,7 @@ fn vectorize_concats(
             lane_definition_credits,
             claimed_lane_definitions,
             &mut lane_analysis,
+            known_two_state,
         ) && !matches!(
             lane_analysis.get(args),
             Some(
@@ -2296,6 +2378,7 @@ fn vectorize_concats(
             &mut packed_vectors,
             register_map,
             next_reg,
+            known_two_state,
         ) {
             replacements.push(Replacement::LaneDag {
                 inst_idx: idx,
@@ -2320,7 +2403,7 @@ fn vectorize_concats(
                 continue;
             }
 
-            match resolve_bit_source(arg, defs) {
+            match resolve_bit_source(arg, defs, known_two_state) {
                 Some(BitSource::Register {
                     source,
                     bit_position,
@@ -2421,7 +2504,7 @@ fn vectorize_concats(
             }
         } else if let Some(source) = reg_source {
             // Non-in-place register case: try grouped shift optimization.
-            if let Some(groups) = find_shift_groups(args, concat_width, defs) {
+            if let Some(groups) = find_shift_groups(args, concat_width, defs, known_two_state) {
                 replacements.push(Replacement::GroupedShift {
                     inst_idx: idx,
                     dst: *dst,

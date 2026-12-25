@@ -17,13 +17,16 @@ impl ExecutionUnitPass for StoreLoadForwardingPass {
     }
 
     fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
+        let known_two_state =
+            super::sir_analysis::known_two_state_registers_for_options(eu, options);
         let register_map = &eu.register_map;
         let mut aliases = HashMap::default();
         for block in eu.blocks.values_mut() {
-            aliases.extend(forward_and_simplify(
+            aliases.extend(forward_and_simplify_with_known_two_state(
                 &mut block.instructions,
                 register_map,
                 options.four_state,
+                known_two_state.as_ref(),
             ));
         }
 
@@ -104,10 +107,26 @@ fn boolean_selection(
 
 /// Per-block store-load forwarding + algebraic simplification.
 /// Marks forwarded loads as dead by turning them into identity aliases.
+#[cfg(test)]
 fn forward_and_simplify(
     instructions: &mut [SIRInstruction<RegionedAbsoluteAddr>],
     register_map: &HashMap<RegisterId, RegisterType>,
     four_state: bool,
+) -> HashMap<RegisterId, RegisterId> {
+    let empty = crate::HashSet::default();
+    forward_and_simplify_with_known_two_state(
+        instructions,
+        register_map,
+        four_state,
+        four_state.then_some(&empty),
+    )
+}
+
+fn forward_and_simplify_with_known_two_state(
+    instructions: &mut [SIRInstruction<RegionedAbsoluteAddr>],
+    register_map: &HashMap<RegisterId, RegisterType>,
+    four_state: bool,
+    known_two_state: Option<&crate::HashSet<RegisterId>>,
 ) -> HashMap<RegisterId, RegisterId> {
     struct StoreEntry {
         src: RegisterId,
@@ -216,7 +235,12 @@ fn forward_and_simplify(
                 let lhs_const = known_constants.get(lhs).copied();
                 let rhs_const = known_constants.get(rhs).copied();
 
-                if !four_state
+                let is_two_state =
+                    |reg: RegisterId| known_two_state.is_none_or(|known| known.contains(&reg));
+
+                if is_two_state(*dst)
+                    && is_two_state(*lhs)
+                    && is_two_state(*rhs)
                     && one_bit(register_map, *dst)
                     && one_bit(register_map, *lhs)
                     && one_bit(register_map, *rhs)
@@ -323,7 +347,10 @@ fn forward_and_simplify(
                 aliases.insert(*dst, *src);
             }
             SIRInstruction::Unary(dst, UnaryOp::ToTwoState, src)
-                if !four_state && one_bit(register_map, *dst) && one_bit(register_map, *src) =>
+                if known_two_state
+                    .is_none_or(|known| known.contains(dst) && known.contains(src))
+                    && one_bit(register_map, *dst)
+                    && one_bit(register_map, *src) =>
             {
                 if register_map.get(dst) == register_map.get(src) {
                     aliases.insert(*dst, *src);
@@ -332,7 +359,10 @@ fn forward_and_simplify(
                 }
             }
             SIRInstruction::Unary(dst, UnaryOp::LogicNot | UnaryOp::BitNot, src)
-                if !four_state && one_bit(register_map, *dst) && one_bit(register_map, *src) =>
+                if known_two_state
+                    .is_none_or(|known| known.contains(dst) && known.contains(src))
+                    && one_bit(register_map, *dst)
+                    && one_bit(register_map, *src) =>
             {
                 if let Some(BooleanExpression::Not(inner)) = boolean_definitions.get(src) {
                     let inner = boolean_root(&boolean_definitions, *inner);
@@ -354,7 +384,9 @@ fn forward_and_simplify(
             {
                 aliases.insert(*dst, *then_value);
             }
-            SIRInstruction::Mux(dst, cond, yes, no) if !four_state => {
+            SIRInstruction::Mux(dst, cond, yes, no)
+                if known_two_state.is_none_or(|known| known.contains(cond)) =>
+            {
                 // A condition only tests truth. Its signedness and the register
                 // kind chosen by a two-state conversion cannot affect the arms.
                 *cond = boolean_root(&boolean_definitions, *cond);
@@ -362,7 +394,12 @@ fn forward_and_simplify(
                     *cond = *source;
                     std::mem::swap(yes, no);
                 }
-                if one_bit(register_map, *dst) && one_bit(register_map, *cond) {
+                if one_bit(register_map, *dst)
+                    && one_bit(register_map, *cond)
+                    && known_two_state.is_none_or(|known| {
+                        known.contains(dst) && known.contains(yes) && known.contains(no)
+                    })
+                {
                     let yes_const = known_constants.get(yes).copied();
                     let no_const = known_constants.get(no).copied();
                     if yes_const == Some(1) {

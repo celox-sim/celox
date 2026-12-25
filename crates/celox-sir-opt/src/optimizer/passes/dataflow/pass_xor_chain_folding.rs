@@ -33,16 +33,31 @@ impl ExecutionUnitPass for XorChainFoldingPass {
     }
 
     fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
+        let known_two_state = if options.four_state && options.known_two_state_objects.is_some() {
+            super::sir_analysis::known_two_state_registers_for_options(eu, options)
+        } else {
+            None
+        };
         let mut any_changed = false;
         let mut max_reg = eu.register_map.keys().map(|r| r.0).max().unwrap_or(0);
 
         for block in eu.blocks.values_mut() {
-            if fold_xor_chains(
-                &mut block.instructions,
-                &mut eu.register_map,
-                &mut max_reg,
-                options.four_state,
-            ) {
+            let changed = if let Some(known) = known_two_state.as_ref() {
+                fold_known_two_state_xor_chains(
+                    &mut block.instructions,
+                    &mut eu.register_map,
+                    &mut max_reg,
+                    known,
+                )
+            } else {
+                fold_xor_chains(
+                    &mut block.instructions,
+                    &mut eu.register_map,
+                    &mut max_reg,
+                    options.four_state,
+                )
+            };
+            if changed {
                 any_changed = true;
             }
         }
@@ -164,6 +179,94 @@ fn fold_xor_chains(
         );
 
         // Replace the original XOR with Unary::Xor of masked
+        instructions[idx + 2] = SIRInstruction::Unary(dst, UnaryOp::Xor, masked_reg);
+    }
+
+    true
+}
+
+/// Mixed four-state variant of [`fold_xor_chains`] used when
+/// `PassOptions::known_two_state_objects` certifies a subset of registers as
+/// strictly two-state (`mask == 0`). Allows repeated-bit cancellation only when
+/// the source register is in `known_two_state`.
+fn fold_known_two_state_xor_chains(
+    instructions: &mut Vec<SIRInstruction<RegionedAbsoluteAddr>>,
+    register_map: &mut HashMap<RegisterId, RegisterType>,
+    next_reg: &mut usize,
+    known_two_state: &crate::HashSet<RegisterId>,
+) -> bool {
+    let mut defs: HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>> = HashMap::default();
+    for inst in instructions.iter() {
+        if let Some(d) = def_reg(inst) {
+            defs.insert(d, inst.clone());
+        }
+    }
+
+    let mut replacements: Vec<(usize, RegisterId, RegisterId, BigUint, usize)> = Vec::new();
+    for (idx, inst) in instructions.iter().enumerate() {
+        let SIRInstruction::Binary(dst, lhs, BinaryOp::Xor, rhs) = inst else {
+            continue;
+        };
+        if register_map
+            .get(dst)
+            .is_none_or(|ty| ty.width() != 1 || ty.is_signed())
+        {
+            continue;
+        }
+        let mut bits: Vec<usize> = Vec::new();
+        let mut source: Option<RegisterId> = None;
+        if collect_xor_bits(*lhs, &defs, &mut bits, &mut source)
+            && collect_xor_bits(*rhs, &defs, &mut bits, &mut source)
+            && bits.len() >= 3
+            && let Some(src) = source
+            && let Some(src_width) = register_map.get(&src).map(RegisterType::width)
+        {
+            let mut mask = BigUint::ZERO;
+            for &pos in &bits {
+                let bit = BigUint::from(1u8) << pos;
+                mask ^= bit;
+            }
+            if !known_two_state.contains(&src) && mask.count_ones() < bits.len() as u64 {
+                continue;
+            }
+            if mask != BigUint::ZERO {
+                replacements.push((idx, *dst, src, mask, src_width));
+            }
+        }
+    }
+
+    if replacements.is_empty() {
+        return false;
+    }
+
+    for (idx, dst, src, mask, src_width) in replacements.into_iter().rev() {
+        *next_reg += 1;
+        let mask_reg = RegisterId(*next_reg);
+        register_map.insert(
+            mask_reg,
+            RegisterType::Bit {
+                width: src_width,
+                signed: false,
+            },
+        );
+        *next_reg += 1;
+        let masked_reg = RegisterId(*next_reg);
+        register_map.insert(
+            masked_reg,
+            RegisterType::Bit {
+                width: src_width,
+                signed: false,
+            },
+        );
+        let mask_value = SIRValue {
+            payload: mask,
+            mask: BigUint::ZERO,
+        };
+        instructions.insert(idx, SIRInstruction::Imm(mask_reg, mask_value));
+        instructions.insert(
+            idx + 1,
+            SIRInstruction::Binary(masked_reg, src, BinaryOp::And, mask_reg),
+        );
         instructions[idx + 2] = SIRInstruction::Unary(dst, UnaryOp::Xor, masked_reg);
     }
 

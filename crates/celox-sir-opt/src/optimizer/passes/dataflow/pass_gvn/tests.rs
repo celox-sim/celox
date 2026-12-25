@@ -170,8 +170,8 @@ fn reuses_cross_type_concat_bits_only_in_two_state_mode() {
                 id: block_id,
                 params: Vec::new(),
                 instructions: vec![
-                    SIRInstruction::Imm(r0, SIRValue::new(0u8)),
-                    SIRInstruction::Imm(r1, SIRValue::new(1u8)),
+                    SIRInstruction::Load(r0, address(2), SIROffset::Static(0), 1),
+                    SIRInstruction::Load(r1, address(3), SIROffset::Static(0), 1),
                     SIRInstruction::Concat(packed_bit, vec![r1, r0]),
                     SIRInstruction::Store(
                         address(0),
@@ -214,7 +214,7 @@ fn reuses_cross_type_concat_bits_only_in_two_state_mode() {
     ));
     two_state.verify_result().unwrap();
 
-    let mut four_state = fixture;
+    let mut four_state = fixture.clone();
     GvnPass.run(
         &mut four_state,
         &PassOptions {
@@ -228,6 +228,27 @@ fn reuses_cross_type_concat_bits_only_in_two_state_mode() {
             if dst == packed_logic
     ));
     four_state.verify_result().unwrap();
+
+    let mut mixed_four_state = fixture;
+    let known = std::sync::Arc::new(
+        [address(2).absolute_addr(), address(3).absolute_addr()]
+            .into_iter()
+            .collect(),
+    );
+    GvnPass.run(
+        &mut mixed_four_state,
+        &PassOptions {
+            four_state: true,
+            known_two_state_objects: Some(known),
+            ..PassOptions::default()
+        },
+    );
+    assert!(matches!(
+        mixed_four_state.blocks[&block_id].instructions[4],
+        SIRInstruction::Unary(dst, UnaryOp::Ident, source)
+            if dst == packed_logic && source == packed_bit
+    ));
+    mixed_four_state.verify_result().unwrap();
 }
 
 #[test]
