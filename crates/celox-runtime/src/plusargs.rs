@@ -44,7 +44,7 @@ impl Plusargs {
         precision: Option<FloatPrecision>,
     ) -> Result<Option<(BigUint, BigUint)>, String> {
         let (prefix, conversion) = split_query(query)?;
-        if matches!(conversion, b'e' | b'f' | b'g') {
+        if matches!(conversion, b'e'..=b'g') {
             return Ok(self
                 .find(prefix)
                 .map(|input| real_value(input, width, precision)));
