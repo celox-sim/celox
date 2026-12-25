@@ -181,6 +181,35 @@ impl Plan {
         addr: impl Fn(usize) -> A + Copy,
     ) {
         let canonical = |i| self.aliases.get(&i).copied().unwrap_or(i);
+        let mut sensed: HashMap<usize, usize> = HashMap::default();
+        let mut sensed_by: HashMap<usize, Vec<usize>> = HashMap::default();
+        for &(handle, signal) in &self.sensed_signals {
+            let c_handle = canonical(handle);
+            let mut target = signal;
+            let mut seen = HashSet::default();
+            while seen.insert(target) {
+                let c = canonical(target);
+                if let Some(&next) = sensed.get(&c) {
+                    target = next;
+                } else {
+                    target = c;
+                    break;
+                }
+            }
+            if target != c_handle {
+                sensed.insert(c_handle, target);
+                sensed_by.entry(target).or_default().push(c_handle);
+                events.sensed_signals.insert(addr(handle), addr(target));
+                if c_handle != handle {
+                    events.sensed_signals.insert(addr(c_handle), addr(target));
+                }
+            }
+        }
+        for handles in sensed_by.values_mut() {
+            handles.sort_unstable();
+            handles.dedup();
+        }
+        let physical = |i: usize| sensed.get(&i).copied().unwrap_or(i);
         let mut clocks: BTreeSet<_> = self.ff.iter().map(|(i, _)| canonical(*i)).collect();
         for (i, var) in self.variables.iter().enumerate() {
             if polarity(var.kind).is_some() {
@@ -213,17 +242,18 @@ impl Plan {
         // clocks while visiting the register's writers below.
         let mut consumers: HashMap<usize, Vec<usize>> = HashMap::default();
         for &clock in &clocks {
-            if drivers[clock].is_none() {
+            let root = physical(clock);
+            if drivers[root].is_none() {
                 continue;
             }
             let mut cone = BTreeSet::new();
-            let mut pending = vec![clock];
+            let mut pending = vec![root];
             while let Some(i) = pending.pop() {
                 if !cone.insert(i) {
                     continue;
                 }
                 let source = canonical(i);
-                if source != clock && clocks.contains(&source) {
+                if source != clock && source != root && clocks.contains(&source) {
                     gated.entry(source).or_default().insert(clock);
                     dependencies.entry(clock).or_default().insert(source);
                 }
@@ -245,23 +275,29 @@ impl Plan {
             .extend(clocks.iter().copied().map(addr));
         for (source, body) in &self.ff {
             let source = canonical(*source);
-            if !gated.is_empty() {
+            let source_phys = physical(source);
+            if !gated.is_empty() || !sensed.is_empty() {
                 domains.entry(source).or_default().extend(body);
             }
             for stmt in body {
                 stmt.visit(
                     &mut |i| {
-                        if canonical(i) == source {
+                        let c = canonical(i);
+                        if c == source || physical(c) == source_phys {
                             events.level_unread_by_domain.remove(&addr(source));
                         }
                     },
                     &mut |i| {
                         let target = canonical(i);
-                        if clocks.contains(&target) {
-                            events.cascaded_events.insert(addr(target));
-                            if source != target {
-                                dependencies.entry(target).or_default().insert(source);
-                                triggers.entry(source).or_default().insert(target);
+                        for t in std::iter::once(target)
+                            .chain(sensed_by.get(&target).into_iter().flatten().copied())
+                        {
+                            if clocks.contains(&t) {
+                                events.cascaded_events.insert(addr(t));
+                                if source != t {
+                                    dependencies.entry(t).or_default().insert(source);
+                                    triggers.entry(source).or_default().insert(t);
+                                }
                             }
                         }
                         for &clock in consumers.get(&i).into_iter().flatten() {
@@ -285,6 +321,25 @@ impl Plan {
         events
             .ordered_events
             .extend(order.iter().copied().map(addr));
+        let siblings_of = |source: usize| -> Vec<usize> {
+            let target = physical(source);
+            order
+                .iter()
+                .copied()
+                .filter(|&other| other != source && physical(other) == target)
+                .collect()
+        };
+        for &source in &order {
+            if !triggers.contains_key(&source) {
+                let mut coincident = siblings_of(source);
+                if !coincident.is_empty() {
+                    coincident.push(source);
+                    if independent(&coincident, &domains) {
+                        events.independent_derived.insert(addr(source));
+                    }
+                }
+            }
+        }
         for &source in triggers.keys() {
             let mut reached = HashSet::default();
             let mut pending = vec![source];
@@ -297,7 +352,8 @@ impl Plan {
             }
             let mut derived = Vec::new();
             let mut comb = Vec::new();
-            let mut coincident = Vec::new();
+            let mut coincident = siblings_of(source);
+            let source_phys = physical(source);
             for &clock in &order {
                 if !reached.contains(&clock) {
                     continue;
@@ -306,7 +362,7 @@ impl Plan {
                     coincident.push(clock);
                     comb.push(CombDerivedClock {
                         clock: addr(clock),
-                        gate: gate(source, clock, &drivers, canonical, addr),
+                        gate: gate(source_phys, physical(clock), &drivers, canonical, addr),
                         inputs: Some(inputs[&clock].iter().copied().map(addr).collect()),
                     });
                 } else {
@@ -316,11 +372,13 @@ impl Plan {
             if !derived.is_empty() {
                 events.derived_events.insert(addr(source), derived);
             }
-            if !comb.is_empty() {
+            if !comb.is_empty() || !coincident.is_empty() {
                 coincident.push(source);
                 if independent(&coincident, &domains) {
                     events.independent_derived.insert(addr(source));
                 }
+            }
+            if !comb.is_empty() {
                 events.combinational_derived.insert(addr(source), comb);
             }
         }

@@ -393,3 +393,111 @@ fn the_edge_copy_is_hidden() {
     let addr = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sim.signal("clk@negedge")));
     assert!(addr.is_err(), "the copy resolves by name");
 }
+
+/// An intra-activation pulse (`clk = 1; clk = 0;`) wakes both posedge and
+/// negedge domains in symbolic (native) and direct (interpreter) backends,
+/// and state files round-trip cleanly between them without leaking hidden
+/// virtual event handles.
+#[test]
+fn pulse_and_cross_backend_state_file_with_sensed_signal_events() {
+    let source = r#"`timescale 1ns/1ns
+module Top;
+  logic clk = 0;
+  logic [7:0] rises = 0, falls = 0;
+  always_ff @(posedge clk) rises <= rises + 8'd1;
+  always_ff @(negedge clk) falls <= falls + 8'd1;
+  initial begin
+    #5;
+    clk = 1;
+    clk = 0;
+    #5;
+    clk = 1;
+    #5;
+    $finish;
+  end
+endmodule"#;
+    let path = std::path::Path::new("both_clock_edges_pulse.sv");
+    for four_state in [false, true] {
+        let mut native = Simulation::from_sv_sources(vec![(source, path)], "Top")
+            .four_state(four_state)
+            .build_native()
+            .unwrap();
+        let mut interp = Simulation::from_sv_sources(vec![(source, path)], "Top")
+            .four_state(four_state)
+            .build_interpreter()
+            .unwrap();
+        native.run_until(10).unwrap();
+        interp.run_until(10).unwrap();
+        let n_rises = native.signal("rises");
+        let n_falls = native.signal("falls");
+        let i_rises = interp.signal("rises");
+        let i_falls = interp.signal("falls");
+        assert_eq!(
+            (native.get(n_rises), native.get(n_falls)),
+            (2u8.into(), 1u8.into()),
+            "native pulse four_state={four_state}"
+        );
+        assert_eq!(
+            (interp.get(i_rises), interp.get(i_falls)),
+            (2u8.into(), 1u8.into()),
+            "interp pulse four_state={four_state}"
+        );
+
+        let state = native.save_state().unwrap();
+        assert!(
+            state.objects.iter().all(|obj| !obj.path.contains('@')),
+            "virtual event handles must not leak into StateFile: {:?}",
+            state.objects.iter().map(|o| &o.path).collect::<Vec<_>>()
+        );
+        let mut fresh_native = Simulation::from_sv_sources(vec![(source, path)], "Top")
+            .four_state(four_state)
+            .build_native()
+            .unwrap();
+        fresh_native.load_state(&state).unwrap();
+        let fn_rises = fresh_native.signal("rises");
+        let fn_falls = fresh_native.signal("falls");
+        assert_eq!(
+            (fresh_native.get(fn_rises), fresh_native.get(fn_falls)),
+            (2u8.into(), 1u8.into()),
+            "native load_state four_state={four_state}"
+        );
+    }
+
+    // Non-pulsed dual-edge design: portable StateFile (including `clk@negedge`
+    // schedule baseline) also round-trips cleanly between native and direct.
+    let periodic = r#"`timescale 1ns/1ns
+module Top;
+  logic clk = 0;
+  logic [7:0] rises = 0, falls = 0;
+  always #5 clk = ~clk;
+  always_ff @(posedge clk) rises <= rises + 8'd1;
+  always_ff @(negedge clk) falls <= falls + 8'd1;
+endmodule"#;
+    let periodic_path = std::path::Path::new("both_clock_edges_periodic.sv");
+    for four_state in [false, true] {
+        let mut native = Simulation::from_sv_sources(vec![(periodic, periodic_path)], "Top")
+            .four_state(four_state)
+            .build_native()
+            .unwrap();
+        native.run_until(25).unwrap();
+        let state = native.save_state().unwrap();
+        assert!(
+            state.objects.iter().all(|obj| !obj.path.contains('@')),
+            "virtual event handles must not leak into StateFile"
+        );
+        let mut direct = Simulation::from_sv_sources(vec![(periodic, periodic_path)], "Top")
+            .four_state(four_state)
+            .build_interpreter()
+            .unwrap();
+        direct.load_state(&state).unwrap();
+        direct.run_until(45).unwrap();
+        native.run_until(45).unwrap();
+        let (nr, nf) = (native.signal("rises"), native.signal("falls"));
+        let (dr, df) = (direct.signal("rises"), direct.signal("falls"));
+        assert_eq!(
+            (direct.get(dr), direct.get(df)),
+            (native.get(nr), native.get(nf)),
+            "direct cross-backend load_state four_state={four_state}"
+        );
+    }
+}

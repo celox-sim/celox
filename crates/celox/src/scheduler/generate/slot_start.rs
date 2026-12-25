@@ -382,7 +382,6 @@ impl Plan<'_> {
                 fresh,
             );
         }
-        g.clear_event_copies_synced();
         let count = g.load(slots.count, SCHEDULER_TIME_WIDTH);
         let one = g.constant(1, SCHEDULER_TIME_WIDTH);
         let count = g.binary(SCHEDULER_TIME_WIDTH, count, BinaryOp::Add, one);
@@ -453,10 +452,7 @@ impl Plan<'_> {
         // them: a host clock no clock drives keeps the level the host set.
         let host_entry = host_inputs.then(|| host_inputs::pending(g));
         let host_levels = host_entry.map(|_| g.load_levels());
-        let mut levels = if !self.derived.is_empty()
-            || self.clocks.is_empty()
-            || !self.event_copy_syncs.is_empty()
-        {
+        let mut levels = if !self.derived.is_empty() || self.clocks.is_empty() {
             self.sample_clock_levels(g, tracked)
         } else {
             let mut levels = g.no_levels();

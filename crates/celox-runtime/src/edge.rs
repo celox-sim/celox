@@ -204,6 +204,10 @@ pub fn build_event_edges<B: SimBackend>(
             };
             let inactive = info.active_edge().opposite();
             info.inactive_runs = info.can_fire(inactive)
+                || events.same_signal_siblings(canonical).any(|sibling| {
+                    backend.resolve_event_opt(&sibling).is_some()
+                        && Dependence::Positive.can_reach(inactive, kinds.get(&sibling).copied())
+                })
                 || events
                     .combinational_derived
                     .get(&canonical)

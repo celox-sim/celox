@@ -38,8 +38,9 @@ impl ScheduledRtl {
         let kinds = self.design.event_kinds();
         for (id, address) in self.design.events.ordered_events.iter().enumerate() {
             if let Some(kind) = kinds.get(address) {
+                let sensed = self.design.events.sensed_signal(*address);
                 trigger_map
-                    .entry(*address)
+                    .entry(sensed)
                     .or_insert_with(Vec::new)
                     .push(celox_design::TriggerIdWithKind { kind: *kind, id });
             }
@@ -85,6 +86,14 @@ impl ScheduledRtl {
                         _ => continue,
                     };
                     let canonical = events.canonical(address);
+                    // A virtual event handle shares storage with its sensed
+                    // signal; writes to an alias of that handle (such as
+                    // `assign c = clk` unified with `clk@negedge`) must not
+                    // re-trigger the underlying signal's domains when the
+                    // sensed signal itself already carries their triggers.
+                    if events.sensed_signals.contains_key(&canonical) {
+                        continue;
+                    }
                     let Some(event_triggers) = trigger_map.get(&canonical) else {
                         continue;
                     };

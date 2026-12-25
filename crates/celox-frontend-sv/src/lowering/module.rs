@@ -1013,6 +1013,7 @@ fn lower_module_with_overrides(
             comb_boundaries: HashMap::default(),
             arena,
             reset_clock_map,
+            event_sensed_signals: Vec::new(),
             processes,
             functions: Vec::new(),
             function_frames: Vec::new(),

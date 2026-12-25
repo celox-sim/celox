@@ -115,7 +115,49 @@ module top #(parameter int N = 200);
 endmodule"#
         );
         for four_state in [false, true] {
-            let plan = plan_for_sv(&persistent, four_state);
+            // Verify the IR-level invariant: opposite-edge `clk@negedge` is a
+            // virtual event handle via `EventTopology::sensed_signals` sharing
+            // `clk`'s physical storage, with no combinational copy, no
+            // `cascaded_events`, no `combinational_derived`, and no `clk` in
+            // `combinationally_read`.
+            let (mut program, _, _, _, _) = Simulation::from_sv_sources(
+                vec![(
+                    persistent.as_str(),
+                    std::path::Path::new("perf-invariants.sv"),
+                )],
+                "top",
+            )
+            .four_state(four_state)
+            .emit_triggers()
+            .into_laid_out_program(crate::MemoryLayoutMode::Packed, false, false)
+            .unwrap();
+            let events = &program.design.events;
+            assert!(
+                !events.sensed_signals.is_empty(),
+                "{label}, four_state={four_state}: expected clk@negedge in sensed_signals"
+            );
+            assert!(
+                events.cascaded_events.is_empty(),
+                "{label}, four_state={four_state}: primary dual-edge clock must not be cascaded: {:?}",
+                events.cascaded_events
+            );
+            assert!(
+                events.combinational_derived.is_empty(),
+                "{label}, four_state={four_state}: primary dual-edge clock must not be combinational_derived"
+            );
+            assert!(
+                events.combinationally_read.is_empty(),
+                "{label}, four_state={four_state}: primary dual-edge clock must not be combinationally_read"
+            );
+            for (&handle, &signal) in &events.sensed_signals {
+                assert_eq!(
+                    program.layout().offsets[&handle],
+                    program.layout().offsets[&signal],
+                    "{label}, four_state={four_state}: virtual handle must share its sensed signal's offset"
+                );
+            }
+            crate::scheduler::require_native_services(&mut program);
+            let plan = crate::scheduler::plan_for_test(&program).unwrap();
             assert!(
                 plan.derived.is_empty(),
                 "{label}, four_state={four_state}: clk@negedge should not be derived"

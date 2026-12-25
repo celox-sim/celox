@@ -46,6 +46,8 @@ impl LayoutSource<AbsoluteAddr> for OptimizedSir {
 
         let working = self.collect_working_region_addrs();
         let access_rank = self.access_rank(&working);
+        let mut requirements = self.layout_requirements.clone();
+        *requirements.sensed_signals_mut() = self.design.events.sensed_signals.clone();
         LayoutInput {
             state_objects,
             working_addresses: working.into_iter().collect(),
@@ -54,7 +56,7 @@ impl LayoutSource<AbsoluteAddr> for OptimizedSir {
                 .into_iter()
                 .collect(),
             unpacked_arrays,
-            requirements: self.layout_requirements.clone(),
+            requirements,
             ff_referenced_addresses: collect_ff_referenced_addresses(self),
             num_events: self.num_events(),
             runtime_event_sites: self.runtime_schema.runtime_event_sites.clone(),

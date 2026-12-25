@@ -70,7 +70,7 @@ pub struct ResolvedSchedule<B: SimBackend> {
     pub(crate) event_bytes: Option<std::ops::Range<usize>>,
     pub(crate) domain_kinds: Vec<Option<DomainKind>>,
     pub(crate) event_info: Vec<EventInfo<B>>,
-    pub(crate) signal_to_id: FxHashMap<SignalRef, usize>,
+    pub(crate) signal_to_ids: FxHashMap<SignalRef, Vec<usize>>,
     pub(crate) signal_index_by_id: Vec<usize>,
     /// The description of each process by activation: a kernel's, which
     /// the activations it spawns share.
@@ -395,13 +395,13 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             }
         }
 
-        let mut signal_to_id = FxHashMap::default();
+        let mut signal_to_ids: FxHashMap<SignalRef, Vec<usize>> = FxHashMap::default();
         let mut signal_index_by_id = vec![usize::MAX; num_events];
         for (index, (signal, id)) in topo_signals.iter().copied().enumerate() {
             if id == usize::MAX {
                 continue;
             }
-            signal_to_id.insert(signal, id);
+            signal_to_ids.entry(signal).or_default().push(id);
             signal_index_by_id[id] = index;
         }
 
@@ -750,7 +750,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             topo_signals,
             domain_kinds,
             event_info,
-            signal_to_id,
+            signal_to_ids,
             signal_index_by_id,
             flagged_processes: if model.has_pending_nba_sites {
                 flagged_processes(processes.iter().map(|p| p.nba_sites.as_slice()))
