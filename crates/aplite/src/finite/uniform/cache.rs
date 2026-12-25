@@ -27,13 +27,20 @@ struct Entry {
 // hits replay the exact definitions chosen by preparation (including from
 // component partitioning, probe reduction, or address rebasing) without
 // retaining caller `Rc`s or re-running elimination on the outer formula.
-struct FrozenDerived {
+pub(super) struct FrozenDerived {
     nodes: Vec<(Sort, String, Vec<usize>)>,
     roots: Vec<(String, usize)>,
 }
 
 impl FrozenDerived {
-    fn freeze(derived: &[(String, Term)], max_nodes: usize) -> Option<Self> {
+    pub(super) fn empty() -> Self {
+        Self {
+            nodes: Vec::new(),
+            roots: Vec::new(),
+        }
+    }
+
+    pub(super) fn freeze(derived: &[(String, Term)], max_nodes: usize) -> Option<Self> {
         if derived.is_empty() {
             return Some(Self {
                 nodes: Vec::new(),
@@ -83,7 +90,7 @@ impl FrozenDerived {
         Some(Self { nodes, roots })
     }
 
-    fn thaw(&self) -> Vec<(String, Term)> {
+    pub(super) fn thaw(&self) -> Vec<(String, Term)> {
         if self.roots.is_empty() {
             return Vec::new();
         }
