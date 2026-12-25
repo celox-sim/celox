@@ -36,15 +36,8 @@ impl Plan<'_> {
         finish_exit: BlockId,
         checks: &[WaitCheck<'_>],
     ) {
-        let independent = self.inactive.is_empty()
-            && self.nba_processes.is_empty()
-            && self
-                .kernels
-                .iter()
-                .flatten()
-                .filter_map(|kernel| kernel.wait.as_ref())
-                .all(|wait| wait.sites.is_empty())
-            && g.nbas.is_none()
+        let independent = (self.inactive.is_empty() || g.has_inactive_mask())
+            && (self.nba_processes.is_empty() || g.nbas.is_some())
             && g.observers.is_none()
             && g.settle_reads.is_some();
         if !independent {
@@ -71,7 +64,28 @@ impl Plan<'_> {
         let idle = g.no_host_observers();
         let dirty = g.load(g.slots.dirty, SCHEDULER_FLAG_WIDTH);
         let clean = g.equals(dirty, 0);
-        let skip = g.binary(1, idle, BinaryOp::And, clean);
+        let mut skip = g.binary(1, idle, BinaryOp::And, clean);
+        if let Some(nbas) = g.nbas {
+            let nba_empty = nbas.is_empty(g);
+            skip = g.binary(1, skip, BinaryOp::And, nba_empty);
+        }
+        for site in self
+            .kernels
+            .iter()
+            .flatten()
+            .filter_map(|kernel| kernel.wait.as_ref())
+            .flat_map(|wait| &wait.sites)
+        {
+            let pending = g.load(site.pending, 1);
+            let clear = g.equals(pending, 0);
+            skip = g.binary(1, skip, BinaryOp::And, clear);
+        }
+        if !self.inactive.is_empty() {
+            let pending = g.load_at(g.slots.timed, g.ready_bits, g.ready_bits);
+            let zero = g.constant(0, g.ready_bits);
+            let no_inactive = g.binary(1, pending, BinaryOp::Eq, zero);
+            skip = g.binary(1, skip, BinaryOp::And, no_inactive);
+        }
         let done = g.b.new_block();
         g.b.seal_block(SIRTerminator::Branch {
             cond: skip,
