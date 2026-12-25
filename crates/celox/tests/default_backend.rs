@@ -92,3 +92,50 @@ fn cross_codegen_defaults_keep_unpacked_arrays_strided() {
         .build_tiered()
         .unwrap());
 }
+
+#[test]
+fn cross_codegen_outlines_parallel_scheduler_callees() {
+    let sv = r#"`timescale 1ns/1ns
+module Top;
+    logic clk = 0;
+    logic [31:0] r0 = 32'd1, r1 = 32'd2, r2 = 32'd3, r3 = 32'd4;
+    logic [31:0] c0, c1, c2, c3, out_sum;
+    assign c0 = ((r0 ^ 32'h1111_2222) + 32'd3) ^ (r0 >> 2);
+    assign c1 = ((r1 ^ 32'h3333_4444) + 32'd5) ^ (r1 >> 2);
+    assign c2 = ((r2 ^ 32'h5555_6666) + 32'd7) ^ (r2 >> 2);
+    assign c3 = ((r3 ^ 32'h7777_8888) + 32'd9) ^ (r3 >> 2);
+    assign out_sum = c0 ^ c1 ^ c2 ^ c3;
+    always @(posedge clk) begin
+        r0 <= c0 + 32'd1;
+        r1 <= c1 + 32'd2;
+        r2 <= c2 + 32'd3;
+        r3 <= c3 + 32'd4;
+    end
+    initial begin
+        repeat (40) begin
+            #5 clk = 1;
+            #5 clk = 0;
+        end
+        $finish;
+    end
+endmodule"#;
+
+    let compiled = celox::Simulation::from_sv_sources(
+        vec![(sv, std::path::Path::new("parallel-sched.sv"))],
+        "Top",
+    )
+    .threads(4)
+    .parallel_partition(celox::ParallelPartition::Always)
+    .scheduler_mode(celox::SchedulerMode::Compiled)
+    .compile_native()
+    .unwrap();
+    let image = compiled.into_program_image();
+    let bytes = image.to_container_bytes().unwrap();
+    let reloaded = celox::NativeProgramImage::from_container_bytes(&bytes).unwrap();
+    assert!(
+        reloaded
+            .code_entries()
+            .iter()
+            .any(|entry| entry.name == "eval_comb")
+    );
+}
