@@ -1914,6 +1914,7 @@ pub fn lower_frontend_artifact(
         comb_boundaries: HashMap::default(),
         arena,
         reset_clock_map,
+        event_sensed_signals: Vec::new(),
         processes,
         functions: Vec::new(),
         function_frames: Vec::new(),

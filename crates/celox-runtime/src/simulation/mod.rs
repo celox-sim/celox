@@ -800,14 +800,19 @@ impl<B: SimBackend> SimulationState<B> {
         };
         self.observed_data = false;
         self.observed_events =
-            crate::schedule::EventMask::of(signals.into_iter().filter_map(|signal| {
-                let bit = self
+            crate::schedule::EventMask::of(signals.into_iter().flat_map(|signal| {
+                let mut found = false;
+                let bits: Vec<usize> = self
                     .model
-                    .signal_to_id
+                    .signal_to_ids
                     .get(&signal)
-                    .and_then(|event| scheduler.events.iter().position(|id| id == event));
-                self.observed_data |= bit.is_none();
-                bit
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|event| scheduler.events.iter().position(|id| id == event))
+                    .inspect(|_| found = true)
+                    .collect();
+                self.observed_data |= !found;
+                bits
             }));
     }
 

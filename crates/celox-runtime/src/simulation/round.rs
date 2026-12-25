@@ -585,11 +585,13 @@ impl<B: SimBackend> SimulationState<B> {
         // evaluation's transient trigger bits have since been cleared.
         round
             .transitions
-            .extend(events_to_process.iter().filter_map(|event| {
+            .extend(events_to_process.iter().flat_map(|event| {
                 self.model
-                    .signal_to_id
+                    .signal_to_ids
                     .get(&event.signal)
-                    .map(|&id| (id, u8::from(event.next_val != 0)))
+                    .into_iter()
+                    .flatten()
+                    .map(move |&id| (id, u8::from(event.next_val != 0)))
             }));
 
         // The check after the batch already saw every signal.

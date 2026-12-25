@@ -48,6 +48,9 @@ pub struct Plan {
     pub sample_shadows: Vec<(usize, usize)>,
     /// Source and history registers initialized before the first time slot.
     pub initial_copies: Vec<(usize, usize)>,
+    /// Virtual event domain handles `(handle, signal)` sensing `signal` at
+    /// another edge or role without a combinational copy assignment.
+    pub sensed_signals: Vec<(usize, usize)>,
     /// Single procedural assignments can look like net copies. Their
     /// outputs change only when the procedure actually executes.
     pub procedural_outputs: Vec<usize>,

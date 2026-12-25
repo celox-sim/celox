@@ -427,11 +427,19 @@ pub(super) fn declare(
         let width = design.state_objects[&signal].width;
         let four_state = design.state_objects[&signal].is_4state;
         let canonical = design.events.canonical(signal);
-        let domains: Vec<_> = kinds
+        let mut domains: Vec<_> = kinds
             .get(&canonical)
             .map(|&kind| (canonical, CounterKind::for_domain(kind)))
             .into_iter()
             .collect();
+        for sibling in design.events.same_signal_siblings(canonical) {
+            if let Some(&kind) = kinds.get(&sibling) {
+                let entry = (sibling, CounterKind::for_domain(kind));
+                if !domains.contains(&entry) {
+                    domains.push(entry);
+                }
+            }
+        }
         let mut counter = |kind| {
             if pulses.contains(&i) {
                 let id = design.allocate_testbench_slot(EVENT_COUNTER_WIDTH, false);

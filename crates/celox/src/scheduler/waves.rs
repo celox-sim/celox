@@ -169,7 +169,6 @@ impl Plan<'_> {
                 SCHEDULER_FLAG_WIDTH,
                 flag,
             );
-            g.mark_event_copies_synced(true);
             g.b.seal_block(SIRTerminator::Jump(pick, Vec::new()));
             g.b.switch_to_block(next);
         }
@@ -392,7 +391,6 @@ impl Plan<'_> {
                     SCHEDULER_FLAG_WIDTH,
                     flag,
                 );
-                g.mark_event_copies_synced(true);
                 g.b.seal_block(SIRTerminator::Jump(pick, Vec::new()));
                 g.b.switch_to_block(next);
             }

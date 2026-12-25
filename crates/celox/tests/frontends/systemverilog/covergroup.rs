@@ -6509,8 +6509,8 @@ sv_backends! {
         let report = sim.coverage();
         check_nba_clocks(&report, false);
         for (name, point, values) in [
-            ("Top.on_change", "e", &[0, 2, 2, 4, 4, 6, 6, 8][..]),
-            ("Top.on_edge", "e", &[0, 2, 2, 4, 4, 6, 6, 8]),
+            ("Top.on_change", "e", &[0, 1, 2, 3, 4, 5, 6, 7][..]),
+            ("Top.on_edge", "e", &[0, 1, 2, 3, 4, 5, 6, 7]),
             // `posedge div` sees `r` before its update, `negedge clk`, a
             // blocking clock, not that of `cn`: 0 at 5 and 10, 1 at 20, 3
             // at 25 and 30, and so on.
@@ -8120,17 +8120,16 @@ fn interface_covergroups_sample_alike_in_every_mode() {
                 );
                 let mut sim = build(&clocked);
                 sim.run_until(30).unwrap();
-                // In four-state simulation the port `clk` of each instance,
-                // a net, falls from x to 0 at time zero (9.4.2), one more
-                // sample of the declaration at `negedge clk`.
-                let falling: &[u64] = if four_state { &[16, 16] } else { &[15, 15] };
+                // `Top.clk` has declaration initializer `= 0`, which precedes
+                // every procedure (IEEE 1800-2023 6.8, 10.5), so `negedge clk`
+                // does not fire at time zero in four-state simulation either.
                 assert_eq!(
                     all_samples(&sim.coverage()),
                     expected(&[
                         ("ci.ch", &[15, 15]),
                         ("ci.g", &[15, 15]),
                         ("ci.r", &[15, 15]),
-                        ("ci.s", falling),
+                        ("ci.s", &[15, 15]),
                     ]),
                     "{context}"
                 );

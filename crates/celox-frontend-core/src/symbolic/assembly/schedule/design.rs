@@ -117,7 +117,7 @@ pub(super) fn expand_design(
         })
         .collect::<HashMap<_, _>>();
 
-    let clock_domains = timed_sub!(
+    let (clock_domains, sensed_signals) = timed_sub!(
         flatten_timing,
         "unify_clock_domains",
         unify_clock_domains(bindings, &expanded, &instance_modules, &modules, four_state)
@@ -197,6 +197,7 @@ pub(super) fn expand_design(
             global_boundaries,
             unpacked_element_widths,
             clock_domains,
+            sensed_signals,
             startup_ready,
             site_homes,
         },

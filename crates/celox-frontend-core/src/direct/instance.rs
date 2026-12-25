@@ -326,6 +326,7 @@ impl Plan {
             .sample_shadows
             .iter_mut()
             .chain(&mut self.initial_copies)
+            .chain(&mut self.sensed_signals)
         {
             *src = base.index(*src);
             *copy = base.index(*copy);
@@ -1170,6 +1171,10 @@ impl Plan {
                 stmt.relocate(&mut base);
                 true
             });
+            for (handle, signal) in &mut self.sensed_signals {
+                *handle = aliases[*handle];
+                *signal = aliases[*signal];
+            }
         }
         self.comb = body;
         removed
@@ -1374,6 +1379,7 @@ impl Plan {
             .extend(child.functions.into_iter().map(|(i, f)| (i + base, f)));
         append_child(&mut self.sample_shadows, child.sample_shadows);
         append_child(&mut self.initial_copies, child.initial_copies);
+        append_child(&mut self.sensed_signals, child.sensed_signals);
         for init in &mut child.initial {
             init.address += base;
         }

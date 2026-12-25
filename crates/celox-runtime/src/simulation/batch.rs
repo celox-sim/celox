@@ -265,11 +265,13 @@ impl<B: SimBackend> SimulationState<B> {
         let mut track_stable_edges = events_to_process.is_empty();
         executor.backend_mut().clear_triggered_bits();
 
-        let scheduled = events_to_process.iter().filter_map(|event| {
+        let scheduled = events_to_process.iter().flat_map(|event| {
             self.model
-                .signal_to_id
+                .signal_to_ids
                 .get(&event.signal)
-                .map(|&id| (id, u8::from(event.next_val != 0)))
+                .into_iter()
+                .flatten()
+                .map(move |&id| (id, u8::from(event.next_val != 0)))
         });
         // Scheduled signals that changed level and gate derived clocks.
         let mut gating_sources = Vec::new();

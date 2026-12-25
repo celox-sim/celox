@@ -62,17 +62,21 @@ impl Plan<'_> {
             clock_settle_reads.sort();
             clock_settle_reads.dedup();
         }
-        let sensed_signal_events = self
-            .event_copy_syncs
+        let mut sensed_signal_events: Vec<String> = program
+            .design
+            .events
+            .sensed_signals
             .iter()
-            .map(|&(_, copy, source)| {
+            .filter(|(handle, _)| program.design.events.ordered_events.contains(handle))
+            .map(|(handle, signal)| {
                 format!(
                     "{} -> {}",
-                    program.get_path(&copy),
-                    program.get_path(&source)
+                    program.get_path(handle),
+                    program.get_path(signal)
                 )
             })
             .collect();
+        sensed_signal_events.sort();
         SchedulerPlanReport {
             domain_path,
             settle_mode,

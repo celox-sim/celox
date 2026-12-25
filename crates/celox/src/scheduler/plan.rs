@@ -60,18 +60,6 @@ struct Found<'units> {
     events: Vec<Event<'units>>,
     /// The events of each home an event signal has.
     event_storage: HashMap<AbsoluteAddr, Vec<usize>>,
-    /// Pure identity event copies redirected to sense their source directly:
-    /// `(event_index, copy, source)` triples synced back on scheduler exits
-    /// and host observers.
-    event_copy_syncs: Vec<(usize, AbsoluteAddr, AbsoluteAddr)>,
-    /// `(event_index, source)` pairs for redirected identity copies that
-    /// originate from `topology.combinational_derived`.
-    event_copy_level_syncs: Vec<(usize, AbsoluteAddr)>,
-    /// Canonical addresses of redirected identity event copies.
-    redirected_copies: HashSet<AbsoluteAddr>,
-    /// Combinational `(unit_index, block_id, inst_index)` stores that only
-    /// materialize redirected identity event copies.
-    ignored_copy_stores: HashSet<(usize, celox_sir::BlockId, usize)>,
     /// The events RTL logic drives.
     rtl_written: BTreeSet<usize>,
     /// The storage RTL logic writes.
@@ -257,7 +245,6 @@ fn derived_events<'a>(
     plan: &'a Plan<'_>,
     topology: &'a celox_design::EventTopology<AbsoluteAddr>,
     index_of: &'a HashMap<AbsoluteAddr, usize>,
-    redirected_copies: &'a HashSet<AbsoluteAddr>,
 ) -> impl Fn(usize) -> Vec<usize> + 'a {
     move |event: usize| -> Vec<usize> {
         let canonical = plan.events[event].canonical;
@@ -273,8 +260,7 @@ fn derived_events<'a>(
                     .get(&canonical)
                     .into_iter()
                     .flatten()
-                    .map(|clock| clock.clock)
-                    .filter(|clock| !redirected_copies.contains(&topology.canonical(*clock))),
+                    .map(|clock| clock.clock),
             )
             .filter_map(|address| index_of.get(&topology.canonical(address)).copied())
             .collect()
@@ -389,7 +375,6 @@ impl<'units> Plan<'units> {
             },
         };
         builder.events(sir, retain)?;
-        builder.identity_event_copies();
         let wait_slicer = builder.observers(&mut comb_slicer);
         builder.host_clocks()?;
         builder.services();

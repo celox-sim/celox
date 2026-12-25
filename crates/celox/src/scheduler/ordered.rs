@@ -491,7 +491,6 @@ impl Plan<'_> {
         g.b.switch_to_block(drain);
         g.store_at(g.slots.exit_arg, self.event_bits, self.event_bits, selected);
         self.save_clock_levels(g, tracked);
-        g.clear_event_copies_synced();
         let one = g.constant(1, SCHEDULER_FLAG_WIDTH);
         g.store_at(
             g.slots.defer_limit_settle,
@@ -662,7 +661,6 @@ impl Plan<'_> {
                 SCHEDULER_FLAG_WIDTH,
                 one,
             );
-            g.mark_event_copies_synced(true);
             // Keep the ordered pending records and their working images. The
             // normal Active work loop returns to `wave` after the #0 kernels.
             g.b.seal_block(SIRTerminator::Jump(pick, Vec::new()));

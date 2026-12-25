@@ -94,12 +94,14 @@ pub struct StateObjectLayout<A> {
 #[derive(Debug, Clone)]
 pub struct LayoutRequirements<A> {
     state_aliases: HashMap<A, A>,
+    sensed_signals: HashMap<A, A>,
 }
 
 impl<A> Default for LayoutRequirements<A> {
     fn default() -> Self {
         Self {
             state_aliases: HashMap::default(),
+            sensed_signals: HashMap::default(),
         }
     }
 }
@@ -113,12 +115,21 @@ impl<A> LayoutRequirements<A> {
         &mut self.state_aliases
     }
 
+    pub fn sensed_signals(&self) -> &HashMap<A, A> {
+        &self.sensed_signals
+    }
+
+    pub fn sensed_signals_mut(&mut self) -> &mut HashMap<A, A> {
+        &mut self.sensed_signals
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.state_aliases.is_empty()
+        self.state_aliases.is_empty() && self.sensed_signals.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.state_aliases.clear();
+        self.sensed_signals.clear();
     }
 }
 
@@ -485,8 +496,17 @@ where
 
         let plane_count = if four_state { 2 } else { 1 };
         let mut stable_bytes = STATE_HEADER_SIZE;
+        let working_set: HashSet<A> = working_addresses
+            .iter()
+            .chain(&sparse_addresses)
+            .copied()
+            .collect();
         let mut stable_objects = state_objects
             .into_iter()
+            .filter(|object| {
+                !requirements.sensed_signals.contains_key(&object.address)
+                    || working_set.contains(&object.address)
+            })
             .map(|object| {
                 let size = unpacked_arrays
                     .get(&object.address)
@@ -746,6 +766,20 @@ where
                 && let Some(&canonical_offset) = offsets.get(&canonical)
             {
                 offsets.insert(alias, canonical_offset);
+            }
+        }
+
+        let mut sensed_aliases = requirements.sensed_signals.into_iter().collect::<Vec<_>>();
+        sensed_aliases.sort_unstable();
+        for (handle, target) in sensed_aliases {
+            if let Some(&target_offset) = offsets.get(&target) {
+                offsets.insert(handle, target_offset);
+                if let Some(&width) = widths.get(&target) {
+                    widths.insert(handle, width);
+                }
+                if let Some(&is_4state) = is_4states.get(&target) {
+                    is_4states.insert(handle, is_4state);
+                }
             }
         }
 
