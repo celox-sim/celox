@@ -156,3 +156,122 @@ endmodule"#;
         verify_differential(source, four_state, &[17, 83, 500, 2500]);
     }
 }
+
+/// Blocking assignments in an edge-triggered block that feed ordinary
+/// combinational datapath (not waiters, clocks, orphan clocks, or latches)
+/// must not be classified as `active_commits` solely because `ordered_available`
+/// is true on native JIT; when an orphan clock *does* read such a blocking
+/// write, `plan.active` still captures it.
+#[test]
+fn unobserved_blocking_data_write_stays_on_simple_path() {
+    let plain = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0;
+  int unsigned cnt = 0, q = 0;
+  always #5 clk = ~clk;
+  wire [31:0] y = (cnt * 3) ^ {q[24:0], q[31:25]};
+  always @(posedge clk) begin
+    cnt = cnt + 1;
+    q <= y;
+  end
+  initial begin
+    #2000;
+    $finish;
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        let plan = plan_for_sv(plain, four_state);
+        assert!(
+            plan.active.is_empty(),
+            "four_state={four_state}: unobserved blocking data write must not force active_commits"
+        );
+        assert!(plan.derived.is_empty(), "four_state={four_state}");
+        assert!(plan.lazy.is_some(), "four_state={four_state}");
+
+        let (profile, _) = run_profiled(plain, four_state, 2500);
+        let simple_judged = profile
+            .count(ActivationKind::DomainJudge, "judged", "simple")
+            .unwrap_or(0);
+        let dirty = profile
+            .count(ActivationKind::Settle, "dirty", "")
+            .unwrap_or(0);
+        assert!(simple_judged >= 390, "four_state={four_state}: {profile:?}");
+        assert!(
+            dirty <= 210,
+            "four_state={four_state}: expected ~1 dirty settle/cycle (<=210), got {dirty}"
+        );
+
+        verify_differential(plain, four_state, &[12, 75, 2500]);
+    }
+
+    // Negative control: an orphan clock reading a blocking FF write must still
+    // classify that FF domain as an active commit and match the reference.
+    let orphan_observed = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0, other_clk = 0;
+  bit en = 0;
+  int unsigned q = 0, seen = 0;
+  always #5 clk = ~clk;
+  always #7 other_clk = ~other_clk;
+  wire gclk = other_clk & en;
+  always @(posedge clk) begin
+    en = ~en;
+    q <= q + 1;
+  end
+  always @(posedge gclk) seen <= q;
+  initial begin
+    #400;
+    $finish;
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        let plan = plan_for_sv(orphan_observed, four_state);
+        assert!(
+            !plan.active.is_empty(),
+            "four_state={four_state}: orphan clock observing blocking write must keep active commit"
+        );
+        verify_differential(orphan_observed, four_state, &[15, 77, 450]);
+    }
+}
+
+/// A constant tied-off combinational reset/clock (`assign rst_n = 1'b1;`)
+/// has zero external inputs and must stay on the simple path instead of
+/// falling into `unhandled_rtl_events` / ordered waves when `ordered_available`
+/// is true.
+#[test]
+fn constant_event_signal_stays_on_simple_path() {
+    let source = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0;
+  wire rst_n = 1'b1;
+  int unsigned q = 0;
+  always #5 clk = ~clk;
+  wire [31:0] y = {q[24:0], q[31:25]} + 32'd1;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) q <= 0;
+    else q <= y;
+  end
+  initial begin
+    #2000;
+    $finish;
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        let plan = plan_for_sv(source, four_state);
+        assert!(plan.derived.is_empty(), "four_state={four_state}");
+        assert!(plan.active.is_empty(), "four_state={four_state}");
+        let (profile, _) = run_profiled(source, four_state, 2500);
+        let simple_judged = profile
+            .count(ActivationKind::DomainJudge, "judged", "simple")
+            .unwrap_or(0);
+        let dirty = profile
+            .count(ActivationKind::Settle, "dirty", "")
+            .unwrap_or(0);
+        assert!(simple_judged >= 390, "four_state={four_state}: {profile:?}");
+        assert!(
+            dirty <= 210,
+            "four_state={four_state}: expected ~1 dirty settle/cycle (<=210), got {dirty}"
+        );
+        verify_differential(source, four_state, &[12, 88, 2500]);
+    }
+}
