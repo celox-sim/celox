@@ -694,3 +694,201 @@ endmodule"#;
         verify_differential(source, four_state, &[12, 35, 2500]);
     }
 }
+
+/// A guarded `$finish` on a rising-edge domain (Issue #6964) must keep
+/// non-terminating edges on `eval_apply` while taking split `eval_only` (and
+/// skipping `apply`) on the actual terminating edge so NBAs stay unpublished.
+#[test]
+fn guarded_finish_uses_eval_apply_until_termination() {
+    let never_taken = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0, rst = 1;
+  int unsigned n = 0;
+  int unsigned x [0:3];
+  always #5 clk = ~clk;
+  always @(negedge clk) if (rst) rst <= 0;
+  always @(posedge clk) if (!rst) begin
+    n <= n + 1;
+    x[0] <= n + x[3];
+    for (int i = 1; i < 4; ++i)
+      x[i] <= x[i] + x[i - 1];
+    if (n == 500) $finish;
+  end
+  initial begin
+    #1006;
+    $finish;
+  end
+endmodule"#;
+    let taken = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0, rst = 1;
+  int unsigned n = 0;
+  int unsigned x [0:3];
+  always #5 clk = ~clk;
+  always @(negedge clk) if (rst) rst <= 0;
+  always @(posedge clk) if (!rst) begin
+    n <= n + 1;
+    x[0] <= n + x[3];
+    for (int i = 1; i < 4; ++i)
+      x[i] <= x[i] + x[i - 1];
+    if (n == 50) $finish;
+  end
+endmodule"#;
+
+    for four_state in [false, true] {
+        let (profile, _) = run_profiled(never_taken, four_state, 2000);
+        let eval_apply = profile
+            .count(ActivationKind::Domain, "eval_apply", "clk")
+            .unwrap_or(0);
+        let eval_only = profile
+            .count(ActivationKind::Domain, "eval_only", "clk")
+            .unwrap_or(0);
+        let apply = profile
+            .count(ActivationKind::Domain, "apply", "clk")
+            .unwrap_or(0);
+        assert!(
+            eval_apply >= 100,
+            "four_state={four_state}: expected clk eval_apply >= 100, got {profile:?}"
+        );
+        assert_eq!(eval_only, 0, "four_state={four_state}: {profile:?}");
+        assert_eq!(apply, 0, "four_state={four_state}: {profile:?}");
+        verify_differential(never_taken, four_state, &[15, 250, 2000]);
+
+        let (profile, _) = run_profiled(taken, four_state, 2000);
+        let eval_apply = profile
+            .count(ActivationKind::Domain, "eval_apply", "clk")
+            .unwrap_or(0);
+        let eval_only = profile
+            .count(ActivationKind::Domain, "eval_only", "clk")
+            .unwrap_or(0);
+        let apply = profile
+            .count(ActivationKind::Domain, "apply", "clk")
+            .unwrap_or(0);
+        assert_eq!(
+            eval_apply, 51,
+            "four_state={four_state}: 1 reset edge + 50 non-terminating edges ({profile:?})"
+        );
+        assert_eq!(
+            eval_only, 1,
+            "four_state={four_state}: only the terminating edge should split ({profile:?})"
+        );
+        assert_eq!(
+            apply, 0,
+            "four_state={four_state}: terminating edge must stop before apply ({profile:?})"
+        );
+        verify_differential(taken, four_state, &[15, 250, 2000]);
+    }
+}
+
+/// A guarded `$finish` that reads a deferred combinational signal must still
+/// settle before checking the guard, run `eval_apply` on non-terminating edges,
+/// and stop before NBA publication when the combinational condition becomes true.
+#[test]
+fn guarded_finish_reading_deferred_comb_stays_on_eval_apply() {
+    let source = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0;
+  int unsigned n = 0, acc = 0;
+  always #5 clk = ~clk;
+  wire hit = (n == 32'd40);
+  wire [31:0] next_acc = acc + n;
+  always @(posedge clk) begin
+    n <= n + 1;
+    acc <= next_acc;
+    if (hit) $finish;
+  end
+endmodule"#;
+
+    for four_state in [false, true] {
+        let (profile, _) = run_profiled(source, four_state, 2000);
+        let eval_apply = profile
+            .count(ActivationKind::Domain, "eval_apply", "clk")
+            .unwrap_or(0);
+        let eval_only = profile
+            .count(ActivationKind::Domain, "eval_only", "clk")
+            .unwrap_or(0);
+        let apply = profile
+            .count(ActivationKind::Domain, "apply", "clk")
+            .unwrap_or(0);
+        assert_eq!(eval_apply, 40, "four_state={four_state}: {profile:?}");
+        assert_eq!(eval_only, 1, "four_state={four_state}: {profile:?}");
+        assert_eq!(apply, 0, "four_state={four_state}: {profile:?}");
+        verify_differential(source, four_state, &[15, 200, 2000]);
+    }
+}
+
+/// On the wave path (gated clock), a guarded `$finish` on a single-domain wave
+/// must keep non-terminating edges on `eval_apply` and split only when the
+/// guard fires.
+#[test]
+fn guarded_finish_on_wave_path_uses_eval_apply_until_termination() {
+    let source = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0, en = 0;
+  int unsigned n = 0, g = 0;
+  always #5 clk = ~clk;
+  wire gclk = clk & en;
+  always @(posedge clk) begin
+    n <= n + 1;
+    if (n == 30) $finish;
+  end
+  always @(posedge gclk) g <= g + 1;
+endmodule"#;
+
+    for four_state in [false, true] {
+        let (profile, _) = run_profiled(source, four_state, 2000);
+        let report = profile
+            .plan
+            .as_ref()
+            .expect("profiled build should include plan report");
+        assert_eq!(report.domain_path, DomainSchedulePath::Waves);
+        let eval_apply = profile
+            .count(ActivationKind::Domain, "eval_apply", "clk")
+            .unwrap_or(0);
+        let eval_only = profile
+            .count(ActivationKind::Domain, "eval_only", "clk")
+            .unwrap_or(0);
+        let apply = profile
+            .count(ActivationKind::Domain, "apply", "clk")
+            .unwrap_or(0);
+        assert_eq!(eval_apply, 30, "four_state={four_state}: {profile:?}");
+        assert_eq!(eval_only, 1, "four_state={four_state}: {profile:?}");
+        assert_eq!(apply, 0, "four_state={four_state}: {profile:?}");
+        verify_differential(source, four_state, &[15, 150, 2000]);
+    }
+}
+
+/// When a `$finish` guard depends on a blocking write made inside the same
+/// domain, the pre-NBA guard must NOT hoist that read and must keep the split
+/// `eval_only` + `apply` path so termination happens on the exact right cycle.
+#[test]
+fn blocking_write_before_finish_guard_stays_split_and_exact() {
+    let source = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0;
+  int unsigned c = 0, n = 0;
+  always #5 clk = ~clk;
+  always @(posedge clk) begin
+    c = c + 1;
+    n <= n + 1;
+    if (c == 5) $finish;
+  end
+endmodule"#;
+
+    for four_state in [false, true] {
+        let (profile, _) = run_profiled(source, four_state, 2000);
+        let eval_apply = profile
+            .count(ActivationKind::Domain, "eval_apply", "clk")
+            .unwrap_or(0);
+        let eval_only = profile
+            .count(ActivationKind::Domain, "eval_only", "clk")
+            .unwrap_or(0);
+        let apply = profile
+            .count(ActivationKind::Domain, "apply", "clk")
+            .unwrap_or(0);
+        assert_eq!(eval_apply, 0, "four_state={four_state}: {profile:?}");
+        assert_eq!(eval_only, 5, "four_state={four_state}: {profile:?}");
+        assert_eq!(apply, 4, "four_state={four_state}: {profile:?}");
+        verify_differential(source, four_state, &[15, 2000]);
+    }
+}
