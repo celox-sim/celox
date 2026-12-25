@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798206271299,
+  "lastUpdate": 1798206287583,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -499080,6 +499080,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-tiered-aarch64/heliodor_suite_smp_linux_boot_2hart_end_to_end",
             "unit": "ms",
             "value": 1513439.491845
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "5752db5b559b766abf280455f6f186a3de4ec413",
+          "message": "feat(sv): add single-pass SV preprocessing API and builder options (#6857)",
+          "timestamp": "2026-12-24T07:19:52Z",
+          "url": "https://github.com/celox-sim/celox/commit/5752db5b559b766abf280455f6f186a3de4ec413"
+        },
+        "date": 1798206287583,
+        "cpu": "Neoverse-N2",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-tiered-aarch64/heliodor_suite_smp_linux_boot_2hart_end_to_end",
+            "unit": "ms",
+            "value": 488872.643882
           }
         ]
       }
