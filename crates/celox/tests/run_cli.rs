@@ -257,8 +257,8 @@ fn veryl_project_discovers_sibling_sources() {
 }
 
 #[test]
-fn rejects_mixed_sources_and_veryl_without_a_testbench() {
-    let output = run(&[("top.sv", ""), ("top.veryl", "")], &[]);
+fn rejects_unknown_sources_and_veryl_without_a_testbench() {
+    let output = run(&[("top.txt", "")], &[]);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("Veryl project sources"));
     let output = run(&[("top.veryl", "module Top {}")], &[]);
@@ -2612,4 +2612,56 @@ fn outputs_are_finished_when_the_run_ends() {
     assert!(fst.len() > 64 && fst[0] == 0, "{} bytes", fst.len());
     let left = std::fs::read_dir(scratch.path()).unwrap().count();
     assert_eq!(left, 0, "temporary files left");
+}
+
+#[test]
+fn run_mixed_veryl_and_sv_manifest_with_veryl_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::create_dir_all(dir.path().join("tb")).unwrap();
+    std::fs::write(
+        dir.path().join("Veryl.toml"),
+        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n[build]\nclock_type = \"posedge\"\nreset_type = \"async_low\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/Adder.veryl"),
+        "pub module Adder(a: input logic<8>, b: input logic<8>, y: output logic<8>) { assign y = a + b; }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("tb/defs.svh"), "`define ADD_B 8'd17\n").unwrap();
+    std::fs::write(
+        dir.path().join("tb/tb_top.sv"),
+        "`timescale 1ns/1ps\n`include \"defs.svh\"\nmodule tb_top;\n  logic [7:0] a = `ADD_A, b = `ADD_B, y;\n  demo_Adder dut(.a(a), .b(b), .y(y));\n  initial begin\n    #1;\n    $display(\"MIXED_SUM=%0d\", y);\n    $finish;\n  end\nendmodule\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("celox.toml"),
+        "top = \"tb_top\"\nfour_state = true\nsources = [\"src/Adder.veryl\", \"tb/tb_top.sv\"]\ninclude_dirs = [\"tb\"]\n[defines]\nADD_A = \"8'd25\"\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .current_dir(dir.path())
+        .args(["run", "--report"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("MIXED_SUM=42"),
+        "missing expected display:\n{stdout}"
+    );
+    #[cfg(any(
+        all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+        all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+    ))]
+    assert!(
+        stdout.contains("CELOX_JIT_CONFIG mode=direct"),
+        "expected direct JIT mode:\n{stdout}"
+    );
 }
