@@ -110,8 +110,12 @@ module Top(output int checks);
     pkg::seq.reverse();
     checks += (pkg::seq[0] == 4 && pkg::seq[3] == 1) * 8;
     pkg::seq.shuffle();
-    sum = pkg::seq[0] + pkg::seq[1] + pkg::seq[2] + pkg::seq[3];
-    prod = pkg::seq[0] * pkg::seq[1] * pkg::seq[2] * pkg::seq[3];
+    sum = 0;
+    prod = 1;
+    foreach (pkg::seq[i]) begin
+      sum += pkg::seq[i];
+      prod *= pkg::seq[i];
+    end
     checks += (sum == 10 && prod == 24) * 16;
   end
 endmodule
