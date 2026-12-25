@@ -102,7 +102,6 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 clock,
                 eval_apply,
                 active_commit: model.active_commits.contains(&signal),
-                cascaded: topology.cascaded_events.contains(&signal),
                 aliases: None,
                 eval_only,
                 apply,

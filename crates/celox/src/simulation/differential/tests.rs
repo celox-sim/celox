@@ -262,6 +262,8 @@ fn compiled_slots_end_at_a_finish_in_a_domain() {
     let mut reference = build_in(source, SchedulerMode::Reference);
     reference.run_until(100).unwrap();
     assert!(reference.is_finished());
+    let ref_n = reference.signal("n");
+    assert_eq!(reference.get(ref_n), 3u8.into());
     for mode in MODES {
         let mut sim = build_in(source, mode);
         sim.run_until(100).unwrap();

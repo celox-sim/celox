@@ -220,8 +220,7 @@ impl<B: SimBackend> Simulator<B> {
         let schedule =
             celox_design::schedule::ScheduleModel::derive(&program.design, &program.runtime_schema);
         let derived = DerivedClocks::new(&backend, &schedule, &program.runtime_schema);
-        let event_edges =
-            celox_runtime::build_event_edges(&backend, &schedule.events, &schedule.kinds);
+        let event_edges = celox_runtime::build_event_edges(&backend, &schedule);
         let comb_observers = CombObservers::new(&backend, &program.runtime_schema);
         let sites = &program.runtime_schema.runtime_event_sites;
         let timestamped_reports = sites.iter().any(|site| site.timestamp_arg);

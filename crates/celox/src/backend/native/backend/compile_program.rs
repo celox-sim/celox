@@ -2055,6 +2055,7 @@ fn native_runtime_schema(
         host_request_sites: sir.runtime().runtime_schema.host_request_sites.clone(),
         declaration_startup: sir.runtime().runtime_schema.declaration_startup.clone(),
         active_commits: sir.runtime().runtime_schema.active_commits.clone(),
+        halt_domains: sir.runtime().runtime_schema.halt_domains.clone(),
         time_slots: sir.runtime().runtime_schema.time_slots.clone(),
         sample_shadows: sir.runtime().runtime_schema.sample_shadows.clone(),
         initial_copies: sir.runtime().runtime_schema.initial_copies.clone(),
