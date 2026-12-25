@@ -36,7 +36,7 @@ pub(super) fn lower_unary(
         lower_wide_unary(ctx, block, *dst, op, *src);
         if ctx.four_state {
             if ctx.is_mask_known_zero(*src) {
-                ctx.set_zero_mask(block, *dst, d_width);
+                ctx.set_zero_mask(*dst);
             } else {
                 lower_wide_unary_mask(ctx, block, *dst, op, *src, d_width, src_width);
                 if matches!(op, UnaryOp::ToTwoState) {
@@ -236,11 +236,11 @@ pub(super) fn lower_unary(
 
     // 4-state: compute result mask for unary ops
     if ctx.four_state {
-        let s_m = ctx.get_mask(*src, block);
         if ctx.const_mask_value(*src) == Some(0) {
-            ctx.set_mask(*dst, s_m);
+            ctx.set_zero_mask(*dst);
             return;
         }
+        let s_m = ctx.get_mask(*src, block);
         if matches!(op, UnaryOp::ToTwoState) {
             let defined = ctx.alloc_vreg(SpillDesc::transient());
             block.push(MInst::BitNot {
@@ -254,12 +254,7 @@ pub(super) fn lower_unary(
                 rhs: defined,
             });
             ctx.reg_map.set(*dst, cleared);
-            let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-            block.push(MInst::LoadImm {
-                dst: zero,
-                value: 0,
-            });
-            ctx.set_mask(*dst, zero);
+            ctx.set_zero_mask(*dst);
             return;
         }
         let res_m = lower_unary_mask(ctx, block, op, src_vreg, s_m, d_width, src_width);
@@ -320,8 +315,7 @@ fn try_lower_four_state_to_two_state_idiom(
                 kind: CmpKind::Eq,
             });
             ctx.known_bits.insert(dst_vreg, 1);
-            let zero = ctx.alloc_zero_vreg(block);
-            ctx.set_mask(dst, zero);
+            ctx.set_zero_mask(dst);
             true
         };
     let emit_has_known_one = |ctx: &mut ISelContext, block: &mut MBlock, x: RegisterId| -> bool {
@@ -360,8 +354,7 @@ fn try_lower_four_state_to_two_state_idiom(
             });
         }
         ctx.known_bits.insert(dst_vreg, 1);
-        let zero = ctx.alloc_zero_vreg(block);
-        ctx.set_mask(dst, zero);
+        ctx.set_zero_mask(dst);
         true
     };
 
@@ -415,8 +408,7 @@ fn try_lower_four_state_to_two_state_idiom(
                 });
             }
             ctx.known_bits.insert(dst_vreg, 1);
-            let zero = ctx.alloc_zero_vreg(block);
-            ctx.set_mask(dst, zero);
+            ctx.set_zero_mask(dst);
             true
         }
         _ => false,

@@ -235,7 +235,7 @@ pub(super) fn lower_slice(
 
     if ctx.four_state {
         if ctx.is_mask_known_zero(*src) {
-            ctx.set_zero_mask(block, *dst, *width);
+            ctx.set_zero_mask(*dst);
         } else {
             lower_slice_mask(ctx, block, *dst, *src, *bit_offset, *width);
         }

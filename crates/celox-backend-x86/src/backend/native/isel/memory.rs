@@ -627,12 +627,7 @@ pub(super) fn try_emit_scalar_element_load(
         ctx.emit_and_imm(block, value, shifted, mask_for_width(width));
     }
     if ctx.four_state && planes == 1 {
-        let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-        block.push(MInst::LoadImm {
-            dst: zero,
-            value: 0,
-        });
-        ctx.set_mask(dst, zero);
+        ctx.set_zero_mask(dst);
     }
     true
 }
@@ -2122,12 +2117,7 @@ pub(super) fn lower_block_cached_dynamic_load(
         };
         ctx.set_mask(destination, result_mask);
     } else if ctx.four_state {
-        let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-        block.push(MInst::LoadImm {
-            dst: zero,
-            value: 0,
-        });
-        ctx.set_mask(destination, zero);
+        ctx.set_zero_mask(destination);
     }
 }
 

@@ -166,14 +166,7 @@ pub(super) fn lower_float(
         });
     }
     if binary.is_some() || unary.is_some() {
-        if ctx.four_state {
-            let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-            block.push(MInst::LoadImm {
-                dst: zero,
-                value: 0,
-            });
-            ctx.set_mask(dst, zero);
-        }
+        ctx.set_zero_mask(dst);
         return;
     }
     let a = ctx.reg_map.get(lhs);

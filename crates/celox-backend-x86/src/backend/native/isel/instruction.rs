@@ -155,28 +155,32 @@ fn lower_imm(ctx: &mut ISelContext, block: &mut MBlock, dst: &RegisterId, val: &
         ctx.set_wide_chunks(*dst, chunks);
     }
 
-    // 4-state: load mask immediate
+    // 4-state: load mask immediate (zero masks are tracked lazily without VReg/LoadImm)
     if ctx.four_state {
-        let mask_digits = val.mask.to_u64_digits();
-        let mask_val = mask_digits.first().copied().unwrap_or(0);
-        let mvreg = ctx.alloc_vreg(SpillDesc::remat(mask_val));
-        block.push(MInst::LoadImm {
-            dst: mvreg,
-            value: mask_val,
-        });
-        ctx.set_mask(*dst, mvreg);
+        if val.mask == num_bigint::BigUint::ZERO {
+            ctx.set_zero_mask(*dst);
+        } else {
+            let mask_digits = val.mask.to_u64_digits();
+            let mask_val = mask_digits.first().copied().unwrap_or(0);
+            let mvreg = ctx.alloc_vreg(SpillDesc::remat(mask_val));
+            block.push(MInst::LoadImm {
+                dst: mvreg,
+                value: mask_val,
+            });
+            ctx.set_mask(*dst, mvreg);
 
-        if d_width > 64 {
-            let n_chunks = ISelContext::num_chunks(d_width);
-            let mut mchunks = Vec::with_capacity(n_chunks);
-            mchunks.push((mvreg, 64));
-            for i in 1..n_chunks {
-                let cv = mask_digits.get(i).copied().unwrap_or(0);
-                let mv = ctx.alloc_vreg(SpillDesc::remat(cv));
-                block.push(MInst::LoadImm { dst: mv, value: cv });
-                mchunks.push((mv, 64));
+            if d_width > 64 {
+                let n_chunks = ISelContext::num_chunks(d_width);
+                let mut mchunks = Vec::with_capacity(n_chunks);
+                mchunks.push((mvreg, 64));
+                for i in 1..n_chunks {
+                    let cv = mask_digits.get(i).copied().unwrap_or(0);
+                    let mv = ctx.alloc_vreg(SpillDesc::remat(cv));
+                    block.push(MInst::LoadImm { dst: mv, value: cv });
+                    mchunks.push((mv, 64));
+                }
+                ctx.wide_masks.insert(*dst, mchunks);
             }
-            ctx.wide_masks.insert(*dst, mchunks);
         }
     }
 }
