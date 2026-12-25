@@ -21,6 +21,8 @@ use celox::{
 };
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
+#[path = "celox/build_cache.rs"]
+mod build_cache;
 #[path = "celox/cdsp.rs"]
 mod cdsp;
 #[path = "celox/checkpoint_fs.rs"]
@@ -255,7 +257,26 @@ fn run_testbench(arguments: RunArgs) -> Result<(), String> {
     let mut arguments = resolve_run_config(arguments);
     arguments.design.opt_level = Some(arguments.opt_level);
     if arguments.design.is_sv() {
-        return run_sv(arguments);
+        return run_sv(arguments, None);
+    }
+    if let Some(image_path) = arguments.execution.native_image_input.clone()
+        && arguments.design.sources.is_empty()
+    {
+        let root = arguments
+            .design
+            .project_root
+            .clone()
+            .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let image = build_cache::load_standalone_image(&image_path, &root)
+            .map_err(|error| error.to_string())?;
+        if !image.has_veryl_testbench() {
+            if arguments.design.top.trim().is_empty()
+                && let Some(top) = image.top_name()
+            {
+                arguments.design.top = top.to_owned();
+            }
+            return run_sv(arguments, Some(image));
+        }
     }
     if !arguments.dpi_sources.is_empty() {
         return Err("--dpi-source requires a SystemVerilog design".into());
@@ -287,17 +308,36 @@ fn run_testbench(arguments: RunArgs) -> Result<(), String> {
         arguments.plusargs,
     )
     .map_err(|error| {
-        if let runner::RunError::InvalidConfiguration { .. } = &error {
+        if matches!(
+            &error,
+            runner::RunError::InvalidConfiguration { .. }
+                | runner::RunError::InvalidConfigurationOwned { .. }
+        ) {
             clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, error.to_string()).exit();
         }
         error.to_string()
     })
 }
 
-fn run_sv(arguments: RunConfig) -> Result<(), String> {
+fn run_sv(
+    mut arguments: RunConfig,
+    preloaded_image: Option<NativeProgramImage>,
+) -> Result<(), String> {
     arguments.execution.validate_sv().unwrap_or_else(|message| {
         clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, message).exit()
     });
+    let target_cpu = arguments
+        .execution
+        .resolved_target_cpu()
+        .unwrap_or_else(|message| {
+            clap::Error::raw(clap::error::ErrorKind::InvalidValue, message).exit()
+        });
+    let build_cache_max_size = arguments
+        .execution
+        .resolved_build_cache_max_size()
+        .unwrap_or_else(|message| {
+            clap::Error::raw(clap::error::ErrorKind::InvalidValue, message).exit()
+        });
     if let Some(path) = &arguments.coverage_report {
         check_coverage_report(path, &arguments)?;
     }
@@ -315,10 +355,43 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
             clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, message).exit()
         });
     arguments.execution.report_jit(force_signals, hotspot);
+    let backend = arguments.execution.backend();
+    let native_memory_width = arguments.execution.resolved_native_memory_width();
+    let x86_slp = arguments.execution.resolved_x86_slp();
+    let settle_check = std::env::var_os("CELOX_SETTLE_CHECK").is_some();
+    let trace_native = std::env::var_os("CELOX_TRACE_NATIVE").is_some();
+    let has_waveform = arguments.execution.vcd.is_some() || arguments.execution.fst.is_some();
+    let settle_profile = arguments.execution.settle_profile.is_some()
+        || arguments.execution.activation_profile.is_some();
+    let activation_profile = arguments.execution.activation_profile.is_some();
+
+    let mut native_image = if let Some(image) = preloaded_image {
+        Some(image)
+    } else if let Some(image_path) = &arguments.execution.native_image_input {
+        let root = arguments
+            .design
+            .project_root
+            .clone()
+            .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let image = build_cache::load_standalone_image(image_path, &root)
+            .map_err(|error| error.to_string())?;
+        if arguments.design.top.trim().is_empty()
+            && let Some(top) = image.top_name()
+        {
+            arguments.design.top = top.to_owned();
+        }
+        Some(image)
+    } else {
+        None
+    };
+
     let has_dpi = !arguments.dpi_sources.is_empty() || !arguments.design.dpi_libraries.is_empty();
     let mut raw_sources = Vec::new();
+    let mut sv_design_sources: Option<project::SvDesignSources> = None;
     let native = if has_dpi {
-        raw_sources = arguments.design.sv_sources()?;
+        if native_image.is_none() {
+            raw_sources = arguments.design.sv_sources()?;
+        }
         Some(
             celox::DpiSources::prepare(
                 &mut raw_sources,
@@ -331,14 +404,127 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
     } else {
         None
     };
-    let builder = if has_dpi {
+
+    let mut design_root = arguments
+        .design
+        .project_root
+        .clone()
+        .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let mut sv_build_cache: Option<build_cache::BuildCache> = None;
+    let mut cached_image_loaded = false;
+
+    if native_image.is_none() {
+        if !has_dpi {
+            sv_design_sources = Some(arguments.design.sv_design_sources()?);
+        }
+        let path_refs: Vec<&Path> = if has_dpi {
+            raw_sources.iter().map(|(_, p)| p.as_path()).collect()
+        } else {
+            match sv_design_sources.as_ref().expect("loaded above") {
+                project::SvDesignSources::Raw(sources) => {
+                    sources.iter().map(|(_, p)| p.as_path()).collect()
+                }
+                project::SvDesignSources::Preprocessed(preprocessed) => preprocessed
+                    .observed_files()
+                    .iter()
+                    .map(|file| file.path.as_path())
+                    .collect(),
+            }
+        };
+        design_root =
+            build_cache::sv_design_root(arguments.design.project_root.as_deref(), &path_refs)
+                .map_err(|error| error.to_string())?;
+
+        let (cache_dir, _) = arguments.execution.effective_build_cache_dir();
+        if matches!(backend, runner::Backend::Native)
+            && arguments.execution.dump_settle_plan.is_none()
+            && let Some(cache_dir) = cache_dir
+        {
+            let cache_sources = if has_dpi {
+                build_cache::SvCacheSources::Raw(&raw_sources)
+            } else {
+                build_cache::SvCacheSources::from_design_sources(
+                    sv_design_sources.as_ref().expect("loaded above"),
+                )
+            };
+            let key = build_cache::SvBuildCacheKey {
+                mode: "run",
+                design: &arguments.design,
+                root: &design_root,
+                sources: cache_sources,
+                opt_level: arguments.opt_level,
+                four_state: arguments.design.four_state.unwrap_or(false),
+                target_cpu,
+                threads: arguments.execution.threads,
+                always_partition: arguments.execution.always_partition,
+                native_memory_width,
+                x86_slp,
+                pass_overrides: arguments.execution.pass_overrides(),
+                has_waveform,
+                cdsp: arguments.cdsp.is_some(),
+                settle_check,
+                settle_profile,
+                activation_profile,
+                trace_native,
+                has_dpi,
+            };
+            sv_build_cache =
+                match build_cache::BuildCache::for_sv(&cache_dir, build_cache_max_size, &key) {
+                    Ok(cache) => Some(cache),
+                    Err(error) => {
+                        let _ = writeln!(std::io::stderr().lock(), "build cache disabled: {error}");
+                        if arguments.execution.report {
+                            println!(
+                                "CELOX_BUILD_CACHE test={} status=bypass",
+                                arguments.design.top
+                            );
+                        }
+                        None
+                    }
+                };
+            if let Some(cache) = &sv_build_cache {
+                if let Some(image) = cache.load() {
+                    if let Some(project::SvDesignSources::Preprocessed(preprocessed)) =
+                        sv_design_sources.as_ref()
+                    {
+                        arguments
+                            .design
+                            .report_preprocessed_warnings(preprocessed.warnings())?;
+                    }
+                    native_image = Some(image);
+                    cached_image_loaded = true;
+                }
+                if arguments.execution.report {
+                    println!(
+                        "CELOX_BUILD_CACHE test={} status={} path={}",
+                        arguments.design.top,
+                        if cached_image_loaded { "hit" } else { "miss" },
+                        cache.path().display()
+                    );
+                }
+            }
+        }
+    }
+
+    let optimize_options = {
+        let mut opt = celox::OptimizeOptions::new(arguments.opt_level)
+            .with_max_native_memory_width(native_memory_width);
+        if arguments.execution.always_partition {
+            opt = opt.with_parallel_partition(celox::ParallelPartition::Always);
+        }
+        opt
+    };
+
+    let builder = if native_image.is_some() {
+        celox::Simulation::from_sv_sources(Vec::new(), &arguments.design.top)
+    } else if has_dpi {
         let source_refs = raw_sources
             .iter()
             .map(|(text, path)| (text.as_str(), path.as_path()))
             .collect();
         celox::Simulation::from_sv_sources(source_refs, &arguments.design.top)
     } else {
-        match arguments.design.sv_design_sources()? {
+        match sv_design_sources.take().expect("loaded above") {
             project::SvDesignSources::Raw(sources) => {
                 raw_sources = sources;
                 let source_refs = raw_sources
@@ -354,10 +540,19 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
     }
     .tops(arguments.design.tops.clone())
     .diagnostics_from_env()
-    .four_state(arguments.design.four_state.unwrap_or(false))
+    .four_state(
+        native_image
+            .as_ref()
+            .map_or(arguments.design.four_state.unwrap_or(false), |img| {
+                img.four_state()
+            }),
+    )
     .direct_jit(hotspot && arguments.execution.direct_jit())
     .threads(arguments.execution.threads as usize)
     .opt_level(arguments.opt_level)
+    .optimize_options(optimize_options)
+    .x86_slp(x86_slp)
+    .target_cpu(target_cpu)
     .diagnostic_policy(arguments.design.diagnostics.clone())
     .legacy_empty_reductions(arguments.design.legacy_empty_reductions)
     .sv_timescale(arguments.design.timescale)
@@ -393,23 +588,20 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
                     builder.disable_pass(pass)
                 }
             });
-    let builder = if std::env::var_os("CELOX_TRACE_NATIVE").is_some() {
+    let builder = if trace_native {
         builder.trace_native().trace_on_build()
     } else {
         builder
     };
     // Cross-check every partitioned settle against a full one (slow).
-    let builder = builder.settle_check(std::env::var_os("CELOX_SETTLE_CHECK").is_some());
+    let builder = builder.settle_check(settle_check);
     let builder = match &arguments.execution.dump_settle_plan {
         Some(path) => builder.settle_plan_output(path),
         None => builder,
     };
     let builder = builder
-        .settle_profile(
-            arguments.execution.settle_profile.is_some()
-                || arguments.execution.activation_profile.is_some(),
-        )
-        .activation_profile(arguments.execution.activation_profile.is_some());
+        .settle_profile(settle_profile)
+        .activation_profile(activation_profile);
     let builder = if let Some(path) = &arguments.execution.vcd {
         builder.vcd(path)
     } else if let Some(path) = &arguments.execution.fst {
@@ -423,6 +615,77 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
         builder
     };
     let builder = arguments.design.apply_parameters(builder);
+
+    if arguments.execution.compile_only {
+        let compile_start = std::time::Instant::now();
+        match backend {
+            runner::Backend::Native => {
+                let image = if let Some(image) = native_image.take() {
+                    image
+                } else {
+                    let compiled = builder
+                        .compile_native()
+                        .map_err(|error| format!("compilation failed:\n{error}"))?;
+                    report_warnings(compiled.warnings())?;
+                    if let Some(cache) = &sv_build_cache {
+                        cache.store(compiled.program_image());
+                    }
+                    compiled.into_program_image()
+                };
+                if let Some(output_path) = &arguments.execution.native_image_output {
+                    if let Some(parent) = output_path
+                        .parent()
+                        .filter(|path| !path.as_os_str().is_empty())
+                    {
+                        std::fs::create_dir_all(parent).map_err(|error| {
+                            format!(
+                                "failed to create output directory {}: {error}",
+                                parent.display()
+                            )
+                        })?;
+                    }
+                    build_cache::write_relative_image(&image, &design_root, output_path)
+                        .map_err(|error| error.to_string())?;
+                    if arguments.execution.report {
+                        println!(
+                            "CELOX_NATIVE_IMAGE test={} mode=generated path={}",
+                            arguments.design.top,
+                            output_path.display()
+                        );
+                    }
+                }
+            }
+            #[cfg(feature = "cranelift")]
+            runner::Backend::Cranelift => {
+                let sim = builder
+                    .build_cranelift()
+                    .map_err(|error| format!("compilation failed:\n{error}"))?;
+                report_warnings(sim.warnings())?;
+            }
+            #[cfg(feature = "wasm-runtime")]
+            runner::Backend::Wasm => {
+                let sim = builder
+                    .build_wasm()
+                    .map_err(|error| format!("compilation failed:\n{error}"))?;
+                report_warnings(sim.warnings())?;
+            }
+            runner::Backend::Interpreter | runner::Backend::Tiered => {
+                unreachable!("non-compiled backends were rejected above")
+            }
+        }
+        let compile_elapsed = compile_start.elapsed();
+        if arguments.execution.report {
+            writeln!(
+                std::io::stdout(),
+                "CELOX_TEST_TIMING test={} compile_ns={} execute_ns=0 jit_execute_ns=NA",
+                arguments.design.top,
+                compile_elapsed.as_nanos(),
+            )
+            .ok();
+        }
+        return Ok(());
+    }
+
     let max_steps = if arguments.execution.unlimited {
         u64::MAX
     } else {
@@ -436,14 +699,10 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
         .as_deref()
         .map(system_checkpoint::read)
         .transpose()?;
-    macro_rules! execute {
-        ($build:ident $(, $report_hotspots:ident)?) => {
-            execute!($build => |_, _, _| Ok(u64::MAX) $(, $report_hotspots)?)
-        };
-        ($build:ident => $budget:expr $(, $report_hotspots:ident)? $(; $identify:path, $prepare:path)?) => {{
+    macro_rules! execute_with {
+        ($make_sim:expr => $budget:expr $(, $report_hotspots:ident)? $(; $identify:path, $prepare:path)?) => {{
             let compile_start = std::time::Instant::now();
-            let mut simulation = builder
-                .$build()
+            let mut simulation = ($make_sim)
                 .map_err(|error| format!("compilation failed:\n{error}"))?;
             $(
                 if let Some(saved) = checkpoint.as_ref() {
@@ -486,7 +745,7 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
                     saves,
                     &mut std::io::stdout(),
                     arguments.execution.report,
-                    arguments.execution.backend(),
+                    backend,
                     $budget,
                 );
                 let elapsed = start.elapsed();
@@ -561,8 +820,38 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
             result
         }};
     }
-    match arguments.execution.backend() {
-        runner::Backend::Native => execute!(build),
+    macro_rules! execute {
+        ($build:ident $(, $report_hotspots:ident)?) => {
+            execute_with!(builder.$build() => |_, _, _| Ok(u64::MAX) $(, $report_hotspots)?)
+        };
+        ($build:ident => $budget:expr $(, $report_hotspots:ident)? $(; $identify:path, $prepare:path)?) => {
+            execute_with!(builder.$build() => $budget $(, $report_hotspots)? $(; $identify, $prepare)?)
+        };
+    }
+    match backend {
+        runner::Backend::Native => {
+            if let Some(image) = native_image.take() {
+                if let Some(image_path) = &arguments.execution.native_image_input
+                    && arguments.execution.report
+                {
+                    println!(
+                        "CELOX_NATIVE_IMAGE test={} mode=loaded path={}",
+                        arguments.design.top,
+                        image_path.display()
+                    );
+                }
+                execute_with!(builder.build_native_from_image(image) => |_, _, _| Ok(u64::MAX))
+            } else if let Some(cache) = &sv_build_cache {
+                execute_with!(
+                    builder.compile_native().and_then(|compiled| {
+                        cache.store(compiled.program_image());
+                        compiled.initialize()
+                    }) => |_, _, _| Ok(u64::MAX)
+                )
+            } else {
+                execute!(build)
+            }
+        }
         #[cfg(feature = "cranelift")]
         runner::Backend::Cranelift => execute!(build_cranelift),
         runner::Backend::Interpreter => execute!(build_interpreter),
@@ -1321,6 +1610,30 @@ struct BuildArgs {
     /// Native simulation executable to create.
     #[arg(short, long, default_value = "celox.out")]
     output: PathBuf,
+
+    /// Reuse native compilation artifacts from this trusted local directory
+    /// (defaults to `CELOX_BUILD_CACHE_DIR` when set).
+    #[arg(long, value_name = "DIR")]
+    build_cache_dir: Option<PathBuf>,
+
+    /// Disable the build cache even when `CELOX_BUILD_CACHE_DIR` is set.
+    #[arg(long, conflicts_with = "build_cache_dir")]
+    no_build_cache: bool,
+
+    /// Maximum total size of `*.cache` files retained in the build cache
+    /// directory (e.g. `512M`, `2G`, `0` for unlimited; defaults to
+    /// `CELOX_BUILD_CACHE_MAX_SIZE`).
+    #[arg(long, value_name = "SIZE", value_parser = runner::parse_build_cache_max_size)]
+    build_cache_max_size: Option<u64>,
+
+    /// Target CPU ISA profile for native codegen (`native`, `portable`, or
+    /// `x86-64-v3`; defaults to `CELOX_TARGET_CPU` or `native`).
+    #[arg(long, value_name = "CPU", value_parser = runner::parse_target_cpu)]
+    target_cpu: Option<celox::NativeTargetCpu>,
+
+    /// Emit machine-readable `CELOX_BUILD_CACHE` status records.
+    #[arg(long)]
+    report: bool,
 }
 
 #[derive(Parser)]
@@ -1354,7 +1667,38 @@ struct SimulationArgs {
     results_file: Option<PathBuf>,
 }
 
+struct VpiBuildOptions {
+    build_cache_dir: Option<PathBuf>,
+    build_cache_max_size: Option<u64>,
+    target_cpu: celox::NativeTargetCpu,
+    report: bool,
+}
+
 fn build(arguments: BuildArgs) -> Result<(), String> {
+    let target_cpu =
+        build_cache::effective_target_cpu(arguments.target_cpu).unwrap_or_else(|message| {
+            Cli::command()
+                .error(clap::error::ErrorKind::InvalidValue, message)
+                .exit()
+        });
+    let build_cache_max_size = build_cache::effective_build_cache_max_size(
+        arguments.build_cache_max_size,
+    )
+    .unwrap_or_else(|message| {
+        Cli::command()
+            .error(clap::error::ErrorKind::InvalidValue, message)
+            .exit()
+    });
+    let (build_cache_dir, _) = build_cache::effective_build_cache_dir(
+        arguments.build_cache_dir.as_deref(),
+        arguments.no_build_cache,
+    );
+    let vpi_opts = VpiBuildOptions {
+        build_cache_dir,
+        build_cache_max_size,
+        target_cpu,
+        report: arguments.report,
+    };
     let design = resolve_design(arguments.design);
     // An image is loaded without the command line that names the libraries.
     if !design.dpi_libraries.is_empty() {
@@ -1388,7 +1732,7 @@ fn build(arguments: BuildArgs) -> Result<(), String> {
         })?;
     }
 
-    compile_native_design(&design)?
+    compile_native_design(&design, &vpi_opts)?
         .write_attached_runtime(runtime, &arguments.output)
         .map_err(|error| format!("failed to write {}: {error}", arguments.output.display()))?;
     println!("Created {}", arguments.output.display());
@@ -1399,6 +1743,7 @@ fn build(arguments: BuildArgs) -> Result<(), String> {
 fn configure_sv<'a, T>(
     design: &'a Design,
     builder: celox::SimulatorBuilder<'a, T>,
+    target_cpu: celox::NativeTargetCpu,
 ) -> celox::SimulatorBuilder<'a, T> {
     let builder = builder
         .four_state(design.four_state.unwrap_or(false))
@@ -1406,14 +1751,99 @@ fn configure_sv<'a, T>(
         .legacy_empty_reductions(design.legacy_empty_reductions)
         .sv_timescale(design.timescale)
         .signal_access(design.signal_access.clone())
-        .opt_level(design.opt_level.unwrap_or(celox::OptLevel::O1));
+        .opt_level(design.opt_level.unwrap_or(celox::OptLevel::O1))
+        .target_cpu(target_cpu);
     design.apply_parameters(builder)
 }
 
-fn compile_native_design(design: &Design) -> Result<NativeProgramImage, String> {
+fn compile_native_design(
+    design: &Design,
+    vpi_opts: &VpiBuildOptions,
+) -> Result<NativeProgramImage, String> {
     if design.is_sv() {
+        let sv_sources = design.sv_design_sources()?;
+        let opt_level = design.opt_level.unwrap_or(celox::OptLevel::O1);
+        let cache = if let Some(cache_dir) = &vpi_opts.build_cache_dir {
+            let path_refs: Vec<&Path> = match &sv_sources {
+                project::SvDesignSources::Raw(sources) => {
+                    sources.iter().map(|(_, p)| p.as_path()).collect()
+                }
+                project::SvDesignSources::Preprocessed(preprocessed) => preprocessed
+                    .observed_files()
+                    .iter()
+                    .map(|file| file.path.as_path())
+                    .collect(),
+            };
+            let root = build_cache::sv_design_root(design.project_root.as_deref(), &path_refs)
+                .map_err(|error| error.to_string())?;
+            let key = build_cache::SvBuildCacheKey {
+                mode: "vpi-build",
+                design,
+                root: &root,
+                sources: build_cache::SvCacheSources::from_design_sources(&sv_sources),
+                opt_level,
+                four_state: design.four_state.unwrap_or(false),
+                target_cpu: vpi_opts.target_cpu,
+                threads: 1,
+                always_partition: false,
+                native_memory_width: if cfg!(any(
+                    feature = "x86_64-codegen",
+                    all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+                )) {
+                    128
+                } else {
+                    64
+                },
+                x86_slp: cfg!(any(
+                    feature = "x86_64-codegen",
+                    all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+                )),
+                pass_overrides: &[],
+                has_waveform: false,
+                cdsp: false,
+                settle_check: false,
+                settle_profile: false,
+                activation_profile: false,
+                trace_native: false,
+                has_dpi: false,
+            };
+            match build_cache::BuildCache::for_sv(cache_dir, vpi_opts.build_cache_max_size, &key) {
+                Ok(cache) => Some(cache),
+                Err(error) => {
+                    let _ = writeln!(std::io::stderr().lock(), "build cache disabled: {error}");
+                    if vpi_opts.report {
+                        println!("CELOX_BUILD_CACHE test={} status=bypass", design.top);
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(cache) = &cache {
+            if let Some(image) = cache.load() {
+                if let project::SvDesignSources::Preprocessed(preprocessed) = &sv_sources {
+                    design.report_preprocessed_warnings(preprocessed.warnings())?;
+                }
+                if vpi_opts.report {
+                    println!(
+                        "CELOX_BUILD_CACHE test={} status=hit path={}",
+                        design.top,
+                        cache.path().display()
+                    );
+                }
+                return Ok(image);
+            }
+            if vpi_opts.report {
+                println!(
+                    "CELOX_BUILD_CACHE test={} status=miss path={}",
+                    design.top,
+                    cache.path().display()
+                );
+            }
+        }
         let raw_sources;
-        let builder = match design.sv_design_sources()? {
+        let builder = match sv_sources {
             project::SvDesignSources::Raw(sources) => {
                 raw_sources = sources;
                 let refs: Vec<_> = raw_sources
@@ -1431,11 +1861,14 @@ fn compile_native_design(design: &Design) -> Result<NativeProgramImage, String> 
         // DUT. Compile its process-capable image directly, rather than first
         // compiling an untimed image and repeating analysis and optimization
         // when that builder discovers a process.
-        let simulation = configure_sv(design, builder)
+        let simulation = configure_sv(design, builder, vpi_opts.target_cpu)
             .compile_native()
             .map_err(|error| format!("compilation failed:\n{error}"))?;
         report_warnings(simulation.warnings())?;
         let image = simulation.into_program_image();
+        if let Some(cache) = &cache {
+            cache.store(&image);
+        }
         return Ok(image);
     }
     if design.sources.len() != 1
@@ -1445,17 +1878,62 @@ fn compile_native_design(design: &Design) -> Result<NativeProgramImage, String> 
     {
         return Err("pass .sv/.v sources, or one .veryl project entry file".to_string());
     }
+    let opt_level = design.opt_level.unwrap_or(celox::OptLevel::O1);
+    let cache = if let Some(cache_dir) = &vpi_opts.build_cache_dir {
+        match build_cache::BuildCache::for_veryl_vpi(
+            cache_dir,
+            vpi_opts.build_cache_max_size,
+            &design.sources[0],
+            design,
+            opt_level,
+            vpi_opts.target_cpu,
+        ) {
+            Ok(cache) => Some(cache),
+            Err(error) => {
+                let _ = writeln!(std::io::stderr().lock(), "build cache disabled: {error}");
+                if vpi_opts.report {
+                    println!("CELOX_BUILD_CACHE test={} status=bypass", design.top);
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(cache) = &cache {
+        if let Some(image) = cache.load() {
+            if vpi_opts.report {
+                println!(
+                    "CELOX_BUILD_CACHE test={} status=hit path={}",
+                    design.top,
+                    cache.path().display()
+                );
+            }
+            return Ok(image);
+        }
+        if vpi_opts.report {
+            println!(
+                "CELOX_BUILD_CACHE test={} status=miss path={}",
+                design.top,
+                cache.path().display()
+            );
+        }
+    }
     let (image, warnings) = celox::vpi::driver::compile_native_image_with_state(
         &design.sources[0],
         &design.top,
         design.diagnostics.clone(),
         design.legacy_empty_reductions,
-        design.opt_level.unwrap_or(celox::OptLevel::O1),
+        opt_level,
         design.signal_access.clone(),
         &design.parameters,
         design.four_state.unwrap_or(false),
+        vpi_opts.target_cpu,
     )?;
     report_warnings(&warnings)?;
+    if let Some(cache) = &cache {
+        cache.store(&image);
+    }
     Ok(image)
 }
 

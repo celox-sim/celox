@@ -785,3 +785,712 @@ fn vcd_cache_separates_traced_layout_and_reuses_it_for_other_output_paths() {
     );
     cached(project.path(), &[], "hit", true);
 }
+
+#[allow(clippy::disallowed_methods)] // Isolate child-process environment in integration tests.
+fn run_celox(
+    working_dir: &Path,
+    args: &[&str],
+    env: &[(&str, &std::ffi::OsStr)],
+    success: bool,
+) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_celox"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("CELOX_") {
+            command.env_remove(name);
+        }
+    }
+    let output = command
+        .envs(env.iter().copied())
+        .current_dir(working_dir)
+        .args(args)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.success(), success, "{stdout}\n{stderr}");
+    format!("{stdout}\n{stderr}")
+}
+
+fn write_sv_ci_project(root: &Path) {
+    fs::create_dir_all(root.join("inc")).unwrap();
+    fs::create_dir_all(root.join("rtl")).unwrap();
+    fs::write(
+        root.join("inc/defs.svh"),
+        "// initial header comment\n`define MAGIC_OFFSET 8'h10\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("rtl/dut.sv"),
+        r#"`include "defs.svh"
+module dut #(parameter int SCALE = 1) (
+    input logic [7:0] a,
+    output logic [7:0] y
+);
+    assign y = a + `MAGIC_OFFSET + SCALE[7:0];
+endmodule
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("rtl/tb.sv"),
+        r#"// top testbench comment
+module tb #(parameter int SCALE = 1);
+    logic [7:0] mem [0:0];
+    logic [7:0] y;
+    int seed = 0;
+    dut #(.SCALE(SCALE)) u_dut (.a(mem[0]), .y(y));
+    initial begin
+        $readmemh("prog.hex", mem);
+        void'($value$plusargs("seed=%d", seed));
+        #1;
+        $display("SV_RUN seed=%0d mem=%02x y=%02x", seed, mem[0], y);
+        $finish;
+    end
+endmodule
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("files.f"), "-Iinc\nrtl/dut.sv\nrtl/tb.sv\n").unwrap();
+}
+
+#[test]
+fn sv_build_cache_reuses_across_plusargs_readmem_cwds_comments_and_checkouts() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout_a = temp.path().join("checkout_a");
+    let checkout_b = temp.path().join("checkout_b");
+    let run1 = temp.path().join("run1");
+    let run2 = temp.path().join("run2");
+    let cache = temp.path().join("cache");
+    write_sv_ci_project(&checkout_a);
+    write_sv_ci_project(&checkout_b);
+    fs::create_dir_all(&run1).unwrap();
+    fs::create_dir_all(&run2).unwrap();
+    fs::write(run1.join("prog.hex"), "20\n").unwrap();
+    fs::write(run2.join("prog.hex"), "40\n").unwrap();
+
+    let files_a = checkout_a.join("files.f");
+    let files_b = checkout_b.join("files.f");
+
+    // 1. Cold compile in run1 -> miss.
+    let out1 = run_celox(
+        &run1,
+        &[
+            "run",
+            "--report",
+            "--build-cache-dir",
+            cache.to_str().unwrap(),
+            "-f",
+            files_a.to_str().unwrap(),
+            "--top",
+            "tb",
+            "+seed=7",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        out1.contains("CELOX_BUILD_CACHE test=tb status=miss"),
+        "{out1}"
+    );
+    assert!(out1.contains("SV_RUN seed=7 mem=20 y=31"), "{out1}");
+
+    // 2. Different working directory, different $readmemh payload, different +plusarg -> hit!
+    let out2 = run_celox(
+        &run2,
+        &[
+            "run",
+            "--report",
+            "--build-cache-dir",
+            cache.to_str().unwrap(),
+            "-f",
+            files_a.to_str().unwrap(),
+            "--top",
+            "tb",
+            "+seed=42",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        out2.contains("CELOX_BUILD_CACHE test=tb status=hit"),
+        "{out2}"
+    );
+    assert!(out2.contains("SV_RUN seed=42 mem=40 y=51"), "{out2}");
+
+    // 3. Separate checkout directory path -> hit!
+    let out_b = run_celox(
+        &run2,
+        &[
+            "run",
+            "--report",
+            "--build-cache-dir",
+            cache.to_str().unwrap(),
+            "-f",
+            files_b.to_str().unwrap(),
+            "--top",
+            "tb",
+            "+seed=99",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        out_b.contains("CELOX_BUILD_CACHE test=tb status=hit"),
+        "{out_b}"
+    );
+    assert!(out_b.contains("SV_RUN seed=99 mem=40 y=51"), "{out_b}");
+
+    // 4. Same-line comment edit in header and source -> still hit!
+    fs::write(
+        checkout_a.join("inc/defs.svh"),
+        "// updated header comment text\n`define MAGIC_OFFSET 8'h10\n",
+    )
+    .unwrap();
+    let out_comment = run_celox(
+        &run1,
+        &[
+            "run",
+            "--report",
+            "--build-cache-dir",
+            cache.to_str().unwrap(),
+            "-f",
+            files_a.to_str().unwrap(),
+            "--top",
+            "tb",
+            "+seed=8",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        out_comment.contains("CELOX_BUILD_CACHE test=tb status=hit"),
+        "{out_comment}"
+    );
+    assert!(
+        out_comment.contains("SV_RUN seed=8 mem=20 y=31"),
+        "{out_comment}"
+    );
+
+    // 5. Real macro change in included header -> miss and updated result!
+    fs::write(
+        checkout_a.join("inc/defs.svh"),
+        "// updated header comment text\n`define MAGIC_OFFSET 8'h20\n",
+    )
+    .unwrap();
+    let out_hdr = run_celox(
+        &run1,
+        &[
+            "run",
+            "--report",
+            "--build-cache-dir",
+            cache.to_str().unwrap(),
+            "-f",
+            files_a.to_str().unwrap(),
+            "--top",
+            "tb",
+            "+seed=8",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        out_hdr.contains("CELOX_BUILD_CACHE test=tb status=miss"),
+        "{out_hdr}"
+    );
+    assert!(out_hdr.contains("SV_RUN seed=8 mem=20 y=41"), "{out_hdr}");
+
+    // 6. Parameter (-G), four-state, and VCD layout separation.
+    let out_param = run_celox(
+        &run1,
+        &[
+            "run",
+            "--report",
+            "--build-cache-dir",
+            cache.to_str().unwrap(),
+            "-f",
+            files_a.to_str().unwrap(),
+            "--top",
+            "tb",
+            "-G",
+            "SCALE=5",
+            "+seed=3",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        out_param.contains("CELOX_BUILD_CACHE test=tb status=miss"),
+        "{out_param}"
+    );
+    assert!(
+        out_param.contains("SV_RUN seed=3 mem=20 y=45"),
+        "{out_param}"
+    );
+
+    let out_4s = run_celox(
+        &run1,
+        &[
+            "run",
+            "--report",
+            "--four-state",
+            "--build-cache-dir",
+            cache.to_str().unwrap(),
+            "-f",
+            files_a.to_str().unwrap(),
+            "--top",
+            "tb",
+            "+seed=1",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        out_4s.contains("CELOX_BUILD_CACHE test=tb status=miss"),
+        "{out_4s}"
+    );
+
+    let vcd1 = run1.join("first.vcd");
+    let vcd2 = run1.join("second.vcd");
+    let out_vcd1 = run_celox(
+        &run1,
+        &[
+            "run",
+            "--report",
+            "--vcd",
+            vcd1.to_str().unwrap(),
+            "--build-cache-dir",
+            cache.to_str().unwrap(),
+            "-f",
+            files_a.to_str().unwrap(),
+            "--top",
+            "tb",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        out_vcd1.contains("CELOX_BUILD_CACHE test=tb status=miss"),
+        "{out_vcd1}"
+    );
+    let out_vcd2 = run_celox(
+        &run1,
+        &[
+            "run",
+            "--report",
+            "--vcd",
+            vcd2.to_str().unwrap(),
+            "--build-cache-dir",
+            cache.to_str().unwrap(),
+            "-f",
+            files_a.to_str().unwrap(),
+            "--top",
+            "tb",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        out_vcd2.contains("CELOX_BUILD_CACHE test=tb status=hit"),
+        "{out_vcd2}"
+    );
+    assert!(vcd2.is_file());
+}
+
+#[test]
+fn sv_native_image_compile_once_and_run_without_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let src_dir = temp.path().join("src_checkout");
+    let exec_dir = temp.path().join("exec_only");
+    let image_path = exec_dir.join("design.img");
+    write_sv_ci_project(&src_dir);
+    fs::create_dir_all(&exec_dir).unwrap();
+    fs::write(exec_dir.join("prog.hex"), "33\n").unwrap();
+
+    let compiled = run_celox(
+        &src_dir,
+        &[
+            "run",
+            "--report",
+            "--compile-only",
+            "--four-state",
+            "--target-cpu",
+            "portable",
+            "--native-image-output",
+            image_path.to_str().unwrap(),
+            "-f",
+            "files.f",
+            "--top",
+            "tb",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        compiled.contains("CELOX_NATIVE_IMAGE test=tb mode=generated"),
+        "{compiled}"
+    );
+    let image =
+        celox::NativeProgramImage::from_container_bytes(&fs::read(&image_path).unwrap()).unwrap();
+    assert_eq!(image.required_native_features(), 0);
+    assert!(image.four_state());
+
+    // Delete the entire RTL checkout and execute solely from the exported image
+    // without passing `--top` or any source files.
+    fs::remove_dir_all(&src_dir).unwrap();
+    let executed = run_celox(
+        &exec_dir,
+        &[
+            "run",
+            "--report",
+            "--native-image-input",
+            image_path.to_str().unwrap(),
+            "+seed=123",
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        executed.contains("CELOX_NATIVE_IMAGE test=tb mode=loaded"),
+        "{executed}"
+    );
+    assert!(
+        executed.contains("SV_RUN seed=123 mem=33 y=44"),
+        "{executed}"
+    );
+}
+
+#[test]
+fn env_build_cache_dir_no_build_cache_and_lru_eviction() {
+    let temp = tempfile::tempdir().unwrap();
+    let src_dir = temp.path().join("sv");
+    let cache_dir = temp.path().join("env_cache");
+    write_sv_ci_project(&src_dir);
+    fs::write(src_dir.join("prog.hex"), "10\n").unwrap();
+
+    // 1. CELOX_BUILD_CACHE_DIR enables caching automatically without --build-cache-dir.
+    let miss = run_celox(
+        &src_dir,
+        &["run", "--report", "-f", "files.f", "--top", "tb", "+seed=1"],
+        &[("CELOX_BUILD_CACHE_DIR", cache_dir.as_os_str())],
+        true,
+    );
+    assert!(
+        miss.contains("CELOX_BUILD_CACHE test=tb status=miss"),
+        "{miss}"
+    );
+
+    let hit = run_celox(
+        &src_dir,
+        &["run", "--report", "-f", "files.f", "--top", "tb", "+seed=2"],
+        &[("CELOX_BUILD_CACHE_DIR", cache_dir.as_os_str())],
+        true,
+    );
+    assert!(
+        hit.contains("CELOX_BUILD_CACHE test=tb status=hit"),
+        "{hit}"
+    );
+    assert!(hit.contains("SV_RUN seed=2 mem=10 y=21"), "{hit}");
+
+    // 2. --no-build-cache disables the env cache.
+    let disabled = run_celox(
+        &src_dir,
+        &[
+            "run",
+            "--report",
+            "--no-build-cache",
+            "-f",
+            "files.f",
+            "--top",
+            "tb",
+        ],
+        &[("CELOX_BUILD_CACHE_DIR", cache_dir.as_os_str())],
+        true,
+    );
+    assert!(!disabled.contains("CELOX_BUILD_CACHE"), "{disabled}");
+
+    // 3. Explicit non-native backend gracefully bypasses env CELOX_BUILD_CACHE_DIR.
+    let interp = run_celox(
+        &src_dir,
+        &[
+            "run",
+            "--report",
+            "--backend",
+            "interpreter",
+            "-f",
+            "files.f",
+            "--top",
+            "tb",
+            "+seed=3",
+        ],
+        &[("CELOX_BUILD_CACHE_DIR", cache_dir.as_os_str())],
+        true,
+    );
+    assert!(!interp.contains("CELOX_BUILD_CACHE"), "{interp}");
+    assert!(interp.contains("SV_RUN seed=3 mem=10 y=21"), "{interp}");
+
+    // 4. LRU eviction with --build-cache-max-size sized to hold only one entry.
+    let single_entry_bytes = fs::read_dir(&cache_dir)
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().extension().and_then(|s| s.to_str()) == Some("cache"))
+        .unwrap()
+        .metadata()
+        .unwrap()
+        .len();
+    let max_size = format!("{}", single_entry_bytes + 16);
+
+    // Build a second distinct entry (-O O0) under the tight cap -> evicts the older O2 entry.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let o0 = run_celox(
+        &src_dir,
+        &[
+            "run",
+            "--report",
+            "-O",
+            "O0",
+            "--build-cache-max-size",
+            &max_size,
+            "-f",
+            "files.f",
+            "--top",
+            "tb",
+        ],
+        &[("CELOX_BUILD_CACHE_DIR", cache_dir.as_os_str())],
+        true,
+    );
+    assert!(o0.contains("CELOX_BUILD_CACHE test=tb status=miss"), "{o0}");
+    let remaining: Vec<_> = fs::read_dir(&cache_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("cache"))
+        .collect();
+    assert_eq!(
+        remaining.len(),
+        1,
+        "LRU eviction must keep only newest entry"
+    );
+
+    // Re-running O0 hits; re-running O2 misses because O2 was evicted.
+    let o0_hit = run_celox(
+        &src_dir,
+        &[
+            "run", "--report", "-O", "O0", "-f", "files.f", "--top", "tb",
+        ],
+        &[("CELOX_BUILD_CACHE_DIR", cache_dir.as_os_str())],
+        true,
+    );
+    assert!(
+        o0_hit.contains("CELOX_BUILD_CACHE test=tb status=hit"),
+        "{o0_hit}"
+    );
+    let o2_evicted = run_celox(
+        &src_dir,
+        &[
+            "run", "--report", "-O", "O2", "-f", "files.f", "--top", "tb",
+        ],
+        &[("CELOX_BUILD_CACHE_DIR", cache_dir.as_os_str())],
+        true,
+    );
+    assert!(
+        o2_evicted.contains("CELOX_BUILD_CACHE test=tb status=miss"),
+        "{o2_evicted}"
+    );
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu",
+    not(target_feature = "crt-static")
+))]
+#[test]
+#[allow(clippy::disallowed_macros)] // Report a host-specific test exclusion.
+fn portable_and_v3_target_cpu_share_cache_across_os_fsgsbase_changes() {
+    if celox::native_backend::features::detected_image_feature_bits() & (1 << 3) == 0 {
+        eprintln!("skipping FSGSBASE portability test: host uses the baseline state base");
+        return;
+    }
+    let fixture = project(SOURCE);
+    let path = fixture.path();
+    let shim_source = path.join("mask_fsgsbase.c");
+    let shim = path.join("mask_fsgsbase.so");
+    fs::write(
+        &shim_source,
+        r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <sys/auxv.h>
+
+unsigned long getauxval(unsigned long type) {
+    unsigned long (*original)(unsigned long) = dlsym(RTLD_NEXT, "getauxval");
+    unsigned long value = original(type);
+    return type == AT_HWCAP2 ? value & ~2UL : value;
+}
+"#,
+    )
+    .unwrap();
+    let compiled = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(&shim)
+        .arg(&shim_source)
+        .arg("-ldl")
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+
+    // Portable mode shares the exact same cache key & executable image with or without FSGSBASE.
+    cached(path, &["--target-cpu", "portable"], "miss", true);
+    let hit = run_with_env(
+        path,
+        &["--build-cache-dir", "cache", "--target-cpu", "portable"],
+        true,
+        &[("LD_PRELOAD", shim.as_os_str())],
+    );
+    assert!(hit.contains("CELOX_BUILD_CACHE test=t status=hit"), "{hit}");
+    assert!(
+        hit.contains("CELOX_TEST_RESULT test=t status=pass"),
+        "{hit}"
+    );
+
+    // x86-64-v3 also omits FSGSBASE and shares the cache across FSGSBASE-enabled/disabled kernels.
+    let v3_bits =
+        celox::native_backend::target_image_feature_bits(celox::NativeTargetCpu::X86_64V3);
+    if celox::native_backend::features::detected_image_feature_bits() & v3_bits == v3_bits {
+        cached(path, &["--target-cpu", "x86-64-v3"], "miss", true);
+        let hit_v3 = run_with_env(
+            path,
+            &["--build-cache-dir", "cache"],
+            true,
+            &[
+                ("LD_PRELOAD", shim.as_os_str()),
+                ("CELOX_TARGET_CPU", std::ffi::OsStr::new("x86-64-v3")),
+            ],
+        );
+        assert!(
+            hit_v3.contains("CELOX_BUILD_CACHE test=t status=hit"),
+            "{hit_v3}"
+        );
+        assert!(
+            hit_v3.contains("CELOX_TEST_RESULT test=t status=pass"),
+            "{hit_v3}"
+        );
+    }
+}
+
+#[test]
+fn vpi_build_reuses_cache_for_sv_and_veryl() {
+    let temp = tempfile::tempdir().unwrap();
+    let sv_dir = temp.path().join("sv");
+    let cache_dir = temp.path().join("vpi_cache");
+    write_sv_ci_project(&sv_dir);
+    let sv_out1 = temp.path().join("sv_sim1");
+    let sv_out2 = temp.path().join("sv_sim2");
+
+    let miss = run_celox(
+        &sv_dir,
+        &[
+            "vpi",
+            "build",
+            "--report",
+            "--target-cpu",
+            "portable",
+            "--build-cache-dir",
+            cache_dir.to_str().unwrap(),
+            "-f",
+            "files.f",
+            "--top",
+            "dut",
+            "-o",
+            sv_out1.to_str().unwrap(),
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        miss.contains("CELOX_BUILD_CACHE test=dut status=miss"),
+        "{miss}"
+    );
+    assert!(sv_out1.is_file());
+
+    let hit = run_celox(
+        &sv_dir,
+        &[
+            "vpi",
+            "build",
+            "--report",
+            "--target-cpu",
+            "portable",
+            "--build-cache-dir",
+            cache_dir.to_str().unwrap(),
+            "-f",
+            "files.f",
+            "--top",
+            "dut",
+            "-o",
+            sv_out2.to_str().unwrap(),
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        hit.contains("CELOX_BUILD_CACHE test=dut status=hit"),
+        "{hit}"
+    );
+    assert_eq!(fs::read(&sv_out1).unwrap(), fs::read(&sv_out2).unwrap());
+
+    // Veryl VPI build cache hit as well.
+    let veryl_proj = project(SOURCE);
+    let v_out1 = temp.path().join("veryl_sim1");
+    let v_out2 = temp.path().join("veryl_sim2");
+    let v_miss = run_celox(
+        veryl_proj.path(),
+        &[
+            "vpi",
+            "build",
+            "--report",
+            "--target-cpu",
+            "portable",
+            "--build-cache-dir",
+            cache_dir.to_str().unwrap(),
+            "src/test.veryl",
+            "--top",
+            "Counter",
+            "-o",
+            v_out1.to_str().unwrap(),
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        v_miss.contains("CELOX_BUILD_CACHE test=Counter status=miss"),
+        "{v_miss}"
+    );
+    let v_hit = run_celox(
+        veryl_proj.path(),
+        &[
+            "vpi",
+            "build",
+            "--report",
+            "--target-cpu",
+            "portable",
+            "--build-cache-dir",
+            cache_dir.to_str().unwrap(),
+            "src/test.veryl",
+            "--top",
+            "Counter",
+            "-o",
+            v_out2.to_str().unwrap(),
+        ],
+        &[],
+        true,
+    );
+    assert!(
+        v_hit.contains("CELOX_BUILD_CACHE test=Counter status=hit"),
+        "{v_hit}"
+    );
+    assert_eq!(fs::read(&v_out1).unwrap(), fs::read(&v_out2).unwrap());
+}

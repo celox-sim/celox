@@ -15,13 +15,7 @@ use celox::{
 use clap::{Args, ValueEnum};
 use veryl_metadata::Metadata;
 
-#[cfg(any(
-    target_arch = "x86_64",
-    feature = "arm64-codegen",
-    target_arch = "aarch64"
-))]
-#[path = "runner/build_cache.rs"]
-mod build_cache;
+use super::build_cache;
 
 // Structured records share the benchmark protocol; normal runs print only design output.
 macro_rules! report {
@@ -60,16 +54,29 @@ pub(super) struct ExecutionArgs {
     #[arg(long, value_enum, default_value = "auto")]
     jit: JitMode,
     #[arg(long)]
-    compile_only: bool,
+    pub(super) compile_only: bool,
     /// Write a pointer-free native image during compile-only mode.
     #[arg(long, value_name = "PATH")]
-    native_image_output: Option<PathBuf>,
+    pub(super) native_image_output: Option<PathBuf>,
     /// Load a pointer-free native image instead of generating machine code.
     #[arg(long, value_name = "PATH")]
     pub native_image_input: Option<PathBuf>,
-    /// Reuse native compilation artifacts from this trusted local directory.
+    /// Reuse native compilation artifacts from this trusted local directory
+    /// (defaults to `CELOX_BUILD_CACHE_DIR` when set).
     #[arg(long, value_name = "DIR")]
-    build_cache_dir: Option<PathBuf>,
+    pub(super) build_cache_dir: Option<PathBuf>,
+    /// Disable the build cache even when `CELOX_BUILD_CACHE_DIR` is set.
+    #[arg(long, conflicts_with = "build_cache_dir")]
+    pub(super) no_build_cache: bool,
+    /// Maximum total size of `*.cache` files retained in the build cache
+    /// directory (e.g. `512M`, `2G`, `0` for unlimited; defaults to
+    /// `CELOX_BUILD_CACHE_MAX_SIZE`).
+    #[arg(long, value_name = "SIZE", value_parser = parse_build_cache_max_size)]
+    pub(super) build_cache_max_size: Option<u64>,
+    /// Target CPU ISA profile for native codegen (`native`, `portable`, or
+    /// `x86-64-v3`; defaults to `CELOX_TARGET_CPU` or `native`).
+    #[arg(long, value_name = "CPU", value_parser = parse_target_cpu)]
+    pub(super) target_cpu: Option<celox::NativeTargetCpu>,
     #[arg(long)]
     dump_ir_dir: Option<PathBuf>,
     #[arg(long, conflicts_with = "compile_only")]
@@ -124,7 +131,7 @@ pub(super) struct ExecutionArgs {
     /// Partition every phase with independent work instead of only the
     /// phases with an estimated speedup.
     #[arg(long)]
-    always_partition: bool,
+    pub(super) always_partition: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -198,7 +205,49 @@ impl ExecutionArgs {
         );
     }
 
+    pub(super) fn effective_build_cache_dir(&self) -> (Option<PathBuf>, bool) {
+        build_cache::effective_build_cache_dir(self.build_cache_dir.as_deref(), self.no_build_cache)
+    }
+
+    pub(super) fn resolved_build_cache_max_size(&self) -> Result<Option<u64>, String> {
+        build_cache::effective_build_cache_max_size(self.build_cache_max_size)
+    }
+
+    pub(super) fn resolved_target_cpu(&self) -> Result<celox::NativeTargetCpu, String> {
+        build_cache::effective_target_cpu(self.target_cpu)
+    }
+
+    pub(super) fn resolved_native_memory_width(&self) -> usize {
+        self.native_memory_width.unwrap_or({
+            if cfg!(any(
+                feature = "x86_64-codegen",
+                all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+            )) {
+                128
+            } else {
+                64
+            }
+        })
+    }
+
+    pub(super) fn resolved_x86_slp(&self) -> bool {
+        self.x86_slp
+            .map(|value| matches!(value, OnOff::On))
+            .unwrap_or(cfg!(any(
+                feature = "x86_64-codegen",
+                all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+            )))
+    }
+
     pub(super) fn backend(&self) -> Backend {
+        let (cache_dir, explicit_cache) = self.effective_build_cache_dir();
+        let cache_selects_native = explicit_cache
+            || (cache_dir.is_some()
+                && self.jit == JitMode::Auto
+                && !self.require_compiled
+                && self.native_image_input.is_none()
+                && self.dump_ir_dir.is_none()
+                && self.dump_settle_plan.is_none());
         self.backend.unwrap_or(
             // A cross-codegen build only exports foreign native images.
             if cfg!(any(
@@ -207,7 +256,7 @@ impl ExecutionArgs {
             )) || self.compile_only
                 || self.native_image_output.is_some()
                 || self.native_image_input.is_some()
-                || self.build_cache_dir.is_some()
+                || cache_selects_native
                 || self.dump_ir_dir.is_some()
                 || self.dump_ir_and_run
             {
@@ -224,57 +273,95 @@ impl ExecutionArgs {
     }
 
     pub(super) fn validate_sv(&self) -> Result<(), String> {
-        if self.compile_only
-            || self.native_image_input.is_some()
-            || self.native_image_output.is_some()
-            || self.build_cache_dir.is_some()
-            || self.dump_ir_dir.is_some()
+        if self.dump_ir_dir.is_some()
             || self.dump_ir_and_run
             || !self.native_profile_blocks.is_empty()
-            || self.native_memory_width.is_some()
-            || self.x86_slp.is_some()
-            || self.always_partition
             || self.require_compiled
         {
             return Err(
-                "compilation artifacts and codegen tuning currently require a Veryl testbench"
+                "IR dumps, native block profiling, and --require-compiled currently require a Veryl testbench"
                     .into(),
             );
+        }
+        let backend = self.backend();
+        let (_, explicit_cache) = self.effective_build_cache_dir();
+        if explicit_cache
+            && (!matches!(backend, Backend::Native)
+                || self.native_image_input.is_some()
+                || self.dump_settle_plan.is_some())
+        {
+            return Err(
+                "--build-cache-dir requires --backend native and cannot be combined with --native-image-input or --dump-settle-plan"
+                    .into(),
+            );
+        }
+        if self.native_image_output.is_some() && !self.compile_only {
+            return Err("--native-image-output requires --compile-only".into());
+        }
+        if self.compile_only && matches!(backend, Backend::Interpreter | Backend::Tiered) {
+            return Err("--compile-only requires a compiled backend".into());
+        }
+        if self.native_image_input.is_some() && self.compile_only {
+            return Err("--native-image-input cannot be used with --compile-only".into());
+        }
+        if self.native_image_input.is_some() && self.native_image_output.is_some() {
+            return Err(
+                "--native-image-input and --native-image-output are mutually exclusive".into(),
+            );
+        }
+        if self.native_image_input.is_some() && self.dump_settle_plan.is_some() {
+            return Err("--native-image-input cannot be combined with --dump-settle-plan".into());
+        }
+        if (self.native_image_input.is_some() || self.native_image_output.is_some())
+            && !matches!(backend, Backend::Native)
+        {
+            return Err("native image options require --backend native".into());
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "arm64-codegen"))]
+        if matches!(backend, Backend::Native) && !self.compile_only {
+            return Err("AArch64 cross-codegen requires --compile-only on an x86-64 host".into());
+        }
+        #[cfg(all(target_arch = "aarch64", feature = "x86_64-codegen"))]
+        if matches!(backend, Backend::Native) && !self.compile_only {
+            return Err("x86-64 cross-codegen requires --compile-only on an AArch64 host".into());
         }
         Ok(())
     }
 }
 
-struct Options {
-    report: bool,
-    direct_jit: bool,
-    automatic_jit: bool,
-    require_compiled: bool,
-    design: super::project::Design,
-    project: PathBuf,
-    test: String,
-    opt_level: OptLevel,
-    backend: Backend,
-    four_state: bool,
-    dump_settle_plan: Option<PathBuf>,
-    settle_profile: Option<PathBuf>,
-    activation_profile: Option<PathBuf>,
-    vcd: Option<PathBuf>,
-    fst: Option<PathBuf>,
-    compile_only: bool,
-    native_image_output: Option<PathBuf>,
-    native_image_input: Option<PathBuf>,
-    build_cache_dir: Option<PathBuf>,
-    tick_limit: Option<u64>,
-    dump_ir_dir: Option<PathBuf>,
-    dump_ir_and_run: bool,
-    native_profile_blocks: Vec<celox::NativeProfileBlock>,
-    pass_overrides: Vec<(bool, SirPass)>,
-    native_memory_width: usize,
-    x86_slp: bool,
-    threads: u32,
-    compile_threads: Option<u32>,
-    always_partition: bool,
+pub(super) struct Options {
+    pub(super) report: bool,
+    pub(super) direct_jit: bool,
+    pub(super) automatic_jit: bool,
+    pub(super) require_compiled: bool,
+    pub(super) design: super::project::Design,
+    pub(super) project: PathBuf,
+    pub(super) test: String,
+    pub(super) opt_level: OptLevel,
+    pub(super) backend: Backend,
+    pub(super) four_state: bool,
+    pub(super) dump_settle_plan: Option<PathBuf>,
+    pub(super) settle_profile: Option<PathBuf>,
+    pub(super) activation_profile: Option<PathBuf>,
+    pub(super) vcd: Option<PathBuf>,
+    pub(super) fst: Option<PathBuf>,
+    pub(super) compile_only: bool,
+    pub(super) native_image_output: Option<PathBuf>,
+    pub(super) native_image_input: Option<PathBuf>,
+    pub(super) build_cache_dir: Option<PathBuf>,
+    pub(super) build_cache_explicit: bool,
+    pub(super) build_cache_max_size: Option<u64>,
+    pub(super) target_cpu: celox::NativeTargetCpu,
+    pub(super) tick_limit: Option<u64>,
+    pub(super) dump_ir_dir: Option<PathBuf>,
+    pub(super) dump_ir_and_run: bool,
+    pub(super) native_profile_blocks: Vec<celox::NativeProfileBlock>,
+    pub(super) pass_overrides: Vec<(bool, SirPass)>,
+    pub(super) native_memory_width: usize,
+    pub(super) x86_slp: bool,
+    pub(super) threads: u32,
+    pub(super) compile_threads: Option<u32>,
+    pub(super) always_partition: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -298,6 +385,8 @@ pub(super) enum RunError {
     NativeImage(#[from] celox::NativeImageContainerError),
     #[error("{message}")]
     InvalidConfiguration { message: &'static str },
+    #[error("{message}")]
+    InvalidConfigurationOwned { message: String },
     #[error("{artifact} trace was not captured")]
     MissingTrace { artifact: &'static str },
     #[error("selected module has no native testbench; select a #[test] module with --top")]
@@ -344,7 +433,7 @@ pub(super) fn run(
     runtime_args: Vec<String>,
 ) -> Result<(), RunError> {
     let mut opts = resolve_options(cli, design, max_steps)?;
-    validate_options(&opts)?;
+    validate_options(&mut opts)?;
     #[cfg(any(
         target_arch = "x86_64",
         feature = "arm64-codegen",
@@ -375,9 +464,12 @@ pub(super) fn run(
         load_sources(&opts.design)?
     };
     if opts.build_cache_dir.is_some() && metadata.is_none() {
-        return Err(RunError::InvalidConfiguration {
-            message: "--build-cache-dir requires a Veryl.toml project",
-        });
+        if opts.build_cache_explicit {
+            return Err(RunError::InvalidConfiguration {
+                message: "--build-cache-dir requires a Veryl.toml project",
+            });
+        }
+        opts.build_cache_dir = None;
     }
     let source_refs: Vec<(&str, &Path)> = sources
         .iter()
@@ -418,7 +510,13 @@ pub(super) fn run(
         target_arch = "aarch64"
     ))]
     let build_cache = opts.build_cache_dir.as_ref().and_then(|dir| {
-        match build_cache::BuildCache::new(dir, &opts, &sources, metadata.as_ref()?) {
+        match build_cache::BuildCache::for_veryl(
+            dir,
+            opts.build_cache_max_size,
+            &opts,
+            &sources,
+            metadata.as_ref()?,
+        ) {
             Ok(cache) => Some(cache),
             Err(error) => {
                 let _ = writeln!(std::io::stderr().lock(), "build cache disabled: {error}");
@@ -460,6 +558,7 @@ pub(super) fn run(
         .opt_level(opts.opt_level)
         .optimize_options(optimize_options)
         .x86_slp(opts.x86_slp)
+        .target_cpu(opts.target_cpu)
         .diagnostic_policy(opts.design.diagnostics.clone())
         .legacy_empty_reductions(opts.design.legacy_empty_reductions)
         .signal_access(opts.design.signal_access.clone())
@@ -613,6 +712,15 @@ fn resolve_options(
     max_steps: u64,
 ) -> Result<Options, RunError> {
     let backend = cli.backend();
+    let (build_cache_dir, build_cache_explicit) = cli.effective_build_cache_dir();
+    let build_cache_max_size = cli
+        .resolved_build_cache_max_size()
+        .map_err(|message| RunError::InvalidConfigurationOwned { message })?;
+    let target_cpu = cli
+        .resolved_target_cpu()
+        .map_err(|message| RunError::InvalidConfigurationOwned { message })?;
+    let native_memory_width = cli.resolved_native_memory_width();
+    let x86_slp = cli.resolved_x86_slp();
     let force_signals = !design.signal_access.force_signals.is_empty();
     let direct_jit = cli
         .use_hotspot(force_signals)
@@ -642,29 +750,17 @@ fn resolve_options(
         compile_only: cli.compile_only,
         native_image_output: cli.native_image_output,
         native_image_input: cli.native_image_input,
-        build_cache_dir: cli.build_cache_dir,
+        build_cache_dir,
+        build_cache_explicit,
+        build_cache_max_size,
+        target_cpu,
         tick_limit: (!cli.unlimited).then_some(max_steps),
         dump_ir_dir: cli.dump_ir_dir,
         dump_ir_and_run: cli.dump_ir_and_run,
         native_profile_blocks: cli.native_profile_blocks,
         pass_overrides: cli.pass_overrides,
-        native_memory_width: cli.native_memory_width.unwrap_or({
-            if cfg!(any(
-                feature = "x86_64-codegen",
-                all(target_arch = "x86_64", not(feature = "arm64-codegen"))
-            )) {
-                128
-            } else {
-                64
-            }
-        }),
-        x86_slp: cli
-            .x86_slp
-            .map(|value| matches!(value, OnOff::On))
-            .unwrap_or(cfg!(any(
-                feature = "x86_64-codegen",
-                all(target_arch = "x86_64", not(feature = "arm64-codegen"))
-            ))),
+        native_memory_width,
+        x86_slp,
         threads: cli.threads,
         compile_threads: cli.compile_threads,
         always_partition: cli.always_partition,
@@ -673,7 +769,7 @@ fn resolve_options(
 }
 
 /// Reject the combinations of options that cannot run.
-fn validate_options(opts: &Options) -> Result<(), RunError> {
+fn validate_options(opts: &mut Options) -> Result<(), RunError> {
     if opts.require_compiled && opts.backend != Backend::Tiered {
         return Err(RunError::InvalidConfiguration {
             message: "--require-compiled requires --backend tiered",
@@ -684,9 +780,12 @@ fn validate_options(opts: &Options) -> Result<(), RunError> {
             || opts.native_image_input.is_some()
             || opts.dump_ir_dir.is_some())
     {
-        return Err(RunError::InvalidConfiguration {
-            message: "--build-cache-dir requires --backend native and cannot be combined with --native-image-input or --dump-ir-dir",
-        });
+        if opts.build_cache_explicit {
+            return Err(RunError::InvalidConfiguration {
+                message: "--build-cache-dir requires --backend native and cannot be combined with --native-image-input or --dump-ir-dir",
+            });
+        }
+        opts.build_cache_dir = None;
     }
     if opts.native_image_output.is_some() && !opts.compile_only {
         return Err(RunError::InvalidConfiguration {
@@ -796,6 +895,11 @@ fn load_native_image(opts: &mut Options) -> Result<Option<celox::NativeProgramIm
                 Ok::<_, std::io::Error>(build_cache::bind_path(path, &root))
             })?;
             opts.four_state = image.four_state();
+            if opts.test.trim().is_empty()
+                && let Some(top) = image.top_name()
+            {
+                opts.test = top.to_owned();
+            }
             Some(image)
         }
         None => None,
@@ -1240,6 +1344,15 @@ fn parse_native_profile_block(value: &str) -> Result<celox::NativeProfileBlock, 
         block,
         samples,
     })
+}
+
+pub(super) fn parse_target_cpu(value: &str) -> Result<celox::NativeTargetCpu, String> {
+    celox::NativeTargetCpu::parse(value)
+        .ok_or_else(|| "expected native, portable, or x86-64-v3".to_string())
+}
+
+pub(super) fn parse_build_cache_max_size(value: &str) -> Result<u64, String> {
+    build_cache::parse_byte_size(value)
 }
 
 fn parse_pass_override(value: &str) -> Result<(bool, SirPass), CliValueError> {
