@@ -25,6 +25,7 @@ pub(super) fn instrument_occurrences(
         instance_modules,
         modules,
         clock_domains,
+        sensed_signals,
         unpacked_element_widths,
         ..
     } = design;
@@ -50,6 +51,12 @@ pub(super) fn instrument_occurrences(
             .groups(UpdateEntry::Transition)
             .map(|(event, _)| event)
             .copied()
+            .chain(
+                sensed_signals
+                    .iter()
+                    .filter(|(handle, _)| updates.at(handle, UpdateEntry::Transition).is_some())
+                    .map(|(_, signal)| *signal),
+            )
             .chain(
                 clock_domains
                     .iter()

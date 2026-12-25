@@ -56,6 +56,7 @@ struct Design {
     global_boundaries: HashMap<AbsoluteAddr, BTreeSet<usize>>,
     unpacked_element_widths: HashMap<AbsoluteAddr, usize>,
     clock_domains: HashMap<AbsoluteAddr, AbsoluteAddr>,
+    sensed_signals: HashMap<AbsoluteAddr, AbsoluteAddr>,
     /// The readiness bit gated `always_comb` units read, if any is gated.
     startup_ready: Option<AbsoluteAddr>,
     /// See [`SymbolicRtl::site_homes`].
@@ -328,6 +329,7 @@ pub fn schedule_with_hierarchy(
             &logic.comb_blocks,
             &logic.global_arena,
             &design.clock_domains,
+            &design.sensed_signals,
             &design.expanded,
             &design.instance_modules,
             &design.modules,
@@ -338,10 +340,11 @@ pub fn schedule_with_hierarchy(
 
     // The event signals and their aliases: a partitioned settle keeps their
     // paths apart from the rest.
-    let clock_nets = event_nets(
+    let mut clock_nets = event_nets(
         &clocks.topological_clocks.iter().copied().collect(),
         &design.clock_domains,
     );
+    clock_nets.extend(design.sensed_signals.values().copied());
     // Stores to event signals update shared trigger bytes; their writers stay
     // in one lane of a partitioned schedule.
     let lane0_objects = parallel.enabled().then(|| clock_nets.clone());

@@ -1126,47 +1126,6 @@ fn gate_four_state_symbolic_star(
     Ok((initialized, gate_path))
 }
 
-/// The continuous assignments `copy = signal` of the hidden event copies of
-/// [`FfEventVars`]: a whole-variable copy, which clock-domain unification
-/// keeps in the signal's domain unless the copy is sensed at the other edge.
-pub(super) fn push_event_copies(
-    copies: &[(SourceVarId, SourceVarId)],
-    comb_blocks: &mut Vec<LogicPath<SourceVarId>>,
-    arena: &mut SLTNodeArena<SourceVarId>,
-) -> Result<(), ParserError> {
-    for &(copy, signal) in copies {
-        let access = BitAccess::new(0, 0);
-        let expr = arena
-            .alloc(SLTNode::Input {
-                variable: signal,
-                signed: false,
-                index: Vec::new(),
-                access,
-            })
-            .map_err(|error| {
-                ParserError::illegal_context(
-                    "systemverilog always_ff event copy",
-                    error.to_string(),
-                    None,
-                )
-            })?;
-        comb_blocks.push(LogicPath {
-            transparent_copy: false,
-            target: LogicPathTarget::Var(VarAtomBase::new(copy, 0, 0)),
-            sources: std::iter::once(VarAtomBase::new(signal, 0, 0)).collect(),
-            previous_sources: HashSet::default(),
-            address_sources: HashSet::default(),
-            local_inputs: Vec::new(),
-            order_before: HashSet::default(),
-            comb_capture_enable_sites: Vec::new(),
-            comb_capture_enable_always: false,
-            pre_lower_nodes: Vec::new(),
-            expr,
-        });
-    }
-    Ok(())
-}
-
 /// The bit boundaries at which combinational processes write or statically
 /// read each variable. Flattening splits paths at these boundaries (and at
 /// those propagated through ports), so bit-disjoint dependencies on one

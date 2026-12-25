@@ -199,6 +199,9 @@ pub struct SimModule {
     pub comb_boundaries: HashMap<SourceVarId, BTreeSet<usize>>,
     pub arena: SLTNodeArena<SourceVarId>,
     pub reset_clock_map: HashMap<SourceVarId, SourceVarId>,
+    /// Virtual event domain handles `(handle, signal)` that sense `signal` at
+    /// another edge or role without a combinational copy assignment.
+    pub event_sensed_signals: Vec<(SourceVarId, SourceVarId)>,
     /// Resumable processes in declaration order.
     pub processes: Vec<SymbolicProcess>,
     /// Subroutines the frontend lowered out of line, which the module's

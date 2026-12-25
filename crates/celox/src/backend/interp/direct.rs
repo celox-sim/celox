@@ -263,6 +263,8 @@ impl LayoutSource<AbsoluteAddr> for Storage<'_> {
                 access_rank.insert(address, u32::try_from(rank).unwrap_or(u32::MAX));
             }
         }
+        let mut requirements = celox_state_layout::LayoutRequirements::default();
+        *requirements.sensed_signals_mut() = self.0.design.events.sensed_signals.clone();
         LayoutInput {
             state_objects: self
                 .0
@@ -289,7 +291,7 @@ impl LayoutSource<AbsoluteAddr> for Storage<'_> {
             } else {
                 Default::default()
             },
-            requirements: Default::default(),
+            requirements,
             ff_referenced_addresses: Default::default(),
             lane_writers: Default::default(),
             access_rank,
@@ -920,6 +922,11 @@ impl InterpBackend {
                 schema.halt_domains.push(addr(i));
             }
             Arc::get_mut(&mut domains[id].body).unwrap().extend(body);
+        }
+        for &(handle, signal) in &plan.sensed_signals {
+            if watched[handle] {
+                watched[signal] = true;
+            }
         }
         // Do not resize two large state maps partway through adding
         // process and scheduler slots. Each process gets resume, status

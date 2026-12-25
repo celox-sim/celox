@@ -258,7 +258,6 @@ impl Plan<'_> {
             // The exit slot holds why (Finish or DelayOverflow from an outlined
             // kernel during the process phase).
             g.b.switch_to_block(leave);
-            g.sync_event_copies_for_process_exit();
             g.b.seal_block(SIRTerminator::Return);
         }
     }
@@ -677,7 +676,6 @@ impl Plan<'_> {
                 let settled = g.b.new_block();
                 g.settle_then("process output: before event checks", settled);
                 g.b.switch_to_block(settled);
-                g.mark_event_copies_synced(false);
                 g.check_slot_waits(cx.checks, true);
                 if !cx.samples.is_empty() {
                     let ready = g.constant(1, 1);

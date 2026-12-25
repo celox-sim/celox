@@ -98,56 +98,14 @@ impl<'a> PlanBuilder<'a, '_> {
         // and a cone settle runs only after precise writes of its sources.
         // Opaque readers only keep settles from waiting for their readers
         // (`deferred_settles`).
-        let ignored_copy_stores = &self.found.ignored_copy_stores;
         let settle_reads: Option<HashSet<AbsoluteAddr>> = skippable.then(|| {
-            if ignored_copy_stores.is_empty() {
-                return sir
-                    .updates
-                    .observe
-                    .iter()
-                    .flat_map(instructions)
-                    .flat_map(read_storage)
-                    .map(|source| storage(source.absolute_addr()))
-                    .collect();
-            }
-            let mut reads = HashSet::default();
-            for (u_idx, unit) in sir.updates.observe.iter().enumerate() {
-                let mut copy_used_regs: HashSet<RegisterId> = HashSet::default();
-                let mut other_used_regs: HashSet<RegisterId> = HashSet::default();
-                for block in unit.blocks.values() {
-                    for (inst_idx, inst) in block.instructions.iter().enumerate() {
-                        let target_set =
-                            if ignored_copy_stores.contains(&(u_idx, block.id, inst_idx)) {
-                                &mut copy_used_regs
-                            } else {
-                                &mut other_used_regs
-                            };
-                        inst.for_each_use(|reg| {
-                            target_set.insert(reg);
-                        });
-                    }
-                    block.terminator.for_each_use(|reg| {
-                        other_used_regs.insert(reg);
-                    });
-                }
-                for block in unit.blocks.values() {
-                    for (inst_idx, inst) in block.instructions.iter().enumerate() {
-                        if ignored_copy_stores.contains(&(u_idx, block.id, inst_idx)) {
-                            continue;
-                        }
-                        if let SIRInstruction::Load(dst, ..) = inst
-                            && copy_used_regs.contains(dst)
-                            && !other_used_regs.contains(dst)
-                        {
-                            continue;
-                        }
-                        reads.extend(
-                            read_storage(inst).map(|source| storage(source.absolute_addr())),
-                        );
-                    }
-                }
-            }
-            reads
+            sir.updates
+                .observe
+                .iter()
+                .flat_map(instructions)
+                .flat_map(read_storage)
+                .map(|source| storage(source.absolute_addr()))
+                .collect()
         });
         self.found.finish_sites = finish_sites;
         self.found.effects = effects;
