@@ -1329,12 +1329,14 @@ pub(super) fn connect(
     // Declaration binding has already evaluated each default with the
     // child's parameter overrides. Undriven inputs without defaults see Z.
     for (index, port) in child.variables[..first_child].iter().enumerate() {
-        let formal_name = port_formal(&port.path)?;
         if !matches!(
             port.var_kind,
             VariableKind::Input | VariableKind::Ref | VariableKind::Inout
-        ) || ports.get(formal_name.as_ref())?.1 == Some(true)
-        {
+        ) {
+            continue;
+        }
+        let formal_name = port_formal(&port.path)?;
+        if ports.get(formal_name.as_ref())?.1 == Some(true) {
             continue;
         }
         if port.var_kind == VariableKind::Ref {

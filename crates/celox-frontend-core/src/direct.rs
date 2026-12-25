@@ -22,6 +22,28 @@ pub use instance::Instance;
 pub const URANDOM_MULTIPLIER: u32 = 1_664_525;
 pub const URANDOM_INCREMENT: u32 = 1_013_904_223;
 
+impl VariableInfo {
+    /// Place a direct-plan slot in an anonymous scope. An empty component
+    /// cannot be a source identifier. Preserve the storage path for state
+    /// files and scheduler transfers without publishing it as a signal.
+    pub fn hide_direct_path(&mut self) {
+        if self.path.first().is_some_and(|part| !part.is_empty()) {
+            self.path.insert(0, String::new());
+        }
+    }
+
+    /// Restore the storage path when projecting a direct plan. Return
+    /// whether this variable also belongs in the source lookup index.
+    pub fn take_direct_visibility(&mut self) -> bool {
+        if self.path.first().is_some_and(String::is_empty) {
+            self.path.remove(0);
+            false
+        } else {
+            !self.path.is_empty()
+        }
+    }
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct Plan {
     /// A synthetic parent for independent top modules has no user-visible name.
