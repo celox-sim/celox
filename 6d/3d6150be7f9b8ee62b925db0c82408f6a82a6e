@@ -1,0 +1,1 @@
+Preserve state-file identities for urandom and sensed event signals while omitting process scratch from both waveform selection paths. Address the three state round-trip regressions in Rust Tests.
