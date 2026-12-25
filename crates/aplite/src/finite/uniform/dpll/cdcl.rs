@@ -60,6 +60,11 @@ pub(super) enum DNodeKind {
     },
     Local(Box<super::local::Tree>),
     Separate(Box<super::separate::Tables>),
+    Sat2(Box<super::sat2::Sat2Plan>),
+    Monotone(Box<super::monotone::MonotonePlan>),
+    ClauseCut(Box<super::clause_cut::ClauseCutPlan>),
+    TwinCut(Box<super::twin_cut::TwinCutPlan>),
+    SmallCnf(Box<super::small_cnf::SmallCnfPlan>),
     Assign {
         forced: Box<[CLit]>,
         free: Box<[u32]>,
@@ -1376,7 +1381,25 @@ impl<'a> Solver<'a> {
         )? {
             return Ok(Some(cnt));
         }
-        let _ = all_bin;
+        // Fallback when all surviving clauses are dynamically binary: exact 2-SAT contraction!
+        if all_bin && k <= 127 && !local_clauses.is_empty() {
+            let mut clits = Vec::with_capacity(local_clauses.len());
+            for &(vm, nm) in &local_clauses {
+                if vm.count_ones() == 2 {
+                    let mut tmp = vm;
+                    let a = tmp.pop_lsb().unwrap();
+                    let d = tmp.pop_lsb().unwrap();
+                    clits.push(vec![mk_lit(a, !nm.test(a)), mk_lit(d, !nm.test(d))]);
+                } else {
+                    return Ok(None);
+                }
+            }
+            if let Some((plan, _)) = super::sat2::Sat2Plan::compile(k, &clits, self.b)?
+                && let Ok(c) = u128::try_from(&plan.total)
+            {
+                return Ok(Some(c));
+            }
+        }
         Ok(None)
     }
 
@@ -3198,7 +3221,12 @@ fn compact_nodes(nodes: Vec<DNode>, root: usize) -> (Vec<DNode>, usize, usize) {
             | DNodeKind::Recompute { .. }
             | DNodeKind::Parity { .. }
             | DNodeKind::Local(_)
-            | DNodeKind::Separate(_) => {}
+            | DNodeKind::Separate(_)
+            | DNodeKind::Sat2(_)
+            | DNodeKind::Monotone(_)
+            | DNodeKind::ClauseCut(_)
+            | DNodeKind::TwinCut(_)
+            | DNodeKind::SmallCnf(_) => {}
             DNodeKind::Assign { child, .. } => {
                 if !live[*child] {
                     live[*child] = true;
@@ -4008,6 +4036,41 @@ pub(super) fn compile_component(
         });
     }
 
+    // Fast-path: exact clause-cut component OR-convolution / antichain DP (Track 1 & Track 3).
+    if !raw_for_complement
+        && let Some((plan, _w)) =
+            super::clause_cut::ClauseCutPlan::compile(n, &is_projected, &clauses, b)?
+    {
+        let total = plan.total.clone();
+        let kind = if total == BigUint::ZERO {
+            DNodeKind::Zero
+        } else {
+            DNodeKind::ClauseCut(Box::new(plan))
+        };
+        let needs_completion = is_projected.iter().any(|&p| !p);
+        return Ok(CompPlan {
+            active_to_orig,
+            is_decision: is_projected,
+            clauses: if needs_completion {
+                clauses
+            } else {
+                Vec::new()
+            },
+            orig_bin: Vec::new(),
+            orig_long: Vec::new(),
+            td_rank: Vec::new(),
+            can_branch: Vec::new(),
+            nodes: vec![DNode {
+                count: total.clone(),
+                kind,
+            }],
+            root: 0,
+            complement: false,
+            scopes: Vec::new(),
+            total,
+        });
+    }
+
     // Stage 1 & 2: Compute tree decomposition and independent support.
     // For Track 1 (all projected) with tight treewidth (tw <= 24), keep all variables
     // in `is_decision` unless independent support shrinks variables by > 2x, so that
@@ -4174,6 +4237,88 @@ pub(super) fn compile_component(
                 });
             }
         }
+        // Fast-path: exact twin-clause quotient DP for pure-negative binary components + >16 positive cross-clauses.
+        if let Some((plan, _w)) = super::twin_cut::TwinCutPlan::compile(n, &clauses, b)? {
+            let total = plan.total.clone();
+            let kind = if total == BigUint::ZERO {
+                DNodeKind::Zero
+            } else {
+                DNodeKind::TwinCut(Box::new(plan))
+            };
+            return Ok(CompPlan {
+                active_to_orig,
+                is_decision: is_projected,
+                clauses: Vec::new(),
+                orig_bin: Vec::new(),
+                orig_long: Vec::new(),
+                td_rank: Vec::new(),
+                can_branch: Vec::new(),
+                nodes: vec![DNode {
+                    count: total.clone(),
+                    kind,
+                }],
+                root: 0,
+                complement: false,
+                scopes: Vec::new(),
+                total,
+            });
+        }
+        // Dedicated bitwise solver for unate/monotone 2/3-CNF components (`n <= 127`)!
+        if n <= 127 && clauses.iter().all(|c| c.len() == 2 || c.len() == 3) {
+            if let Some((plan, _w)) = super::monotone::MonotonePlan::compile(n, &clauses, b)? {
+                let total = plan.total.clone();
+                let kind = if total == BigUint::ZERO {
+                    DNodeKind::Zero
+                } else {
+                    DNodeKind::Monotone(Box::new(plan))
+                };
+                return Ok(CompPlan {
+                    active_to_orig,
+                    is_decision: is_projected,
+                    clauses: Vec::new(),
+                    orig_bin: Vec::new(),
+                    orig_long: Vec::new(),
+                    td_rank: Vec::new(),
+                    can_branch: Vec::new(),
+                    nodes: vec![DNode {
+                        count: total.clone(),
+                        kind,
+                    }],
+                    root: 0,
+                    complement: false,
+                    scopes: Vec::new(),
+                    total,
+                });
+            }
+        }
+        // Dedicated weighted factor-contraction + TW-DP solver for pure 2-SAT (`n <= 127`)!
+        if n <= 127 && clauses.iter().all(|c| c.len() == 2) {
+            if let Some((plan, _w)) = super::sat2::Sat2Plan::compile(n, &clauses, b)? {
+                let total = plan.total.clone();
+                let kind = if total == BigUint::ZERO {
+                    DNodeKind::Zero
+                } else {
+                    DNodeKind::Sat2(Box::new(plan))
+                };
+                return Ok(CompPlan {
+                    active_to_orig,
+                    is_decision: is_projected,
+                    clauses: Vec::new(),
+                    orig_bin: Vec::new(),
+                    orig_long: Vec::new(),
+                    td_rank: Vec::new(),
+                    can_branch: Vec::new(),
+                    nodes: vec![DNode {
+                        count: total.clone(),
+                        kind,
+                    }],
+                    root: 0,
+                    complement: false,
+                    scopes: Vec::new(),
+                    total,
+                });
+            }
+        }
         let low_tw = td_full.as_ref().is_some_and(|t| t.width <= 20);
         let dense_no_bin = td_full.as_ref().is_some_and(|t| t.width > 60)
             && clauses.len() >= 3 * n
@@ -4199,6 +4344,52 @@ pub(super) fn compile_component(
         let td = TreeDecomp::compute(n, &minimized, &clauses, b)?;
         (minimized, td)
     };
+
+    // Fast `u128`-bitset exact counter for high-treewidth under-constrained small CNFs
+    // and compact sparse projected CNFs (`n <= 64, m <= 96, tw >= 25`).
+    let td_w = td.as_ref().map_or(usize::MAX, |t| t.width);
+    if !raw_for_complement
+        && n <= 127
+        && clauses.len() <= 512
+        && ((td_w > 34 && clauses.len() * 10 <= n * 35)
+            || (td_w >= 25 && n <= 64 && clauses.len() <= 96))
+        && let Some((plan, _w)) = super::small_cnf::SmallCnfPlan::compile(
+            n,
+            &is_decision,
+            &clauses,
+            td.as_ref().map(|t| t.dist.as_slice()),
+            b,
+        )?
+    {
+        let total = plan.total.clone();
+        let kind = if total == BigUint::ZERO {
+            DNodeKind::Zero
+        } else {
+            DNodeKind::SmallCnf(Box::new(plan))
+        };
+        let needs_completion = is_decision.iter().any(|&d| !d);
+        return Ok(CompPlan {
+            active_to_orig,
+            is_decision,
+            clauses: if needs_completion {
+                clauses
+            } else {
+                Vec::new()
+            },
+            orig_bin: Vec::new(),
+            orig_long: Vec::new(),
+            td_rank: Vec::new(),
+            can_branch: Vec::new(),
+            nodes: vec![DNode {
+                count: total.clone(),
+                kind,
+            }],
+            root: 0,
+            complement: false,
+            scopes: Vec::new(),
+            total,
+        });
+    }
 
     // Stage 3: CDCL + Component-Caching Decision-DNNF compiler.
     // On projected components, discover hidden gates deterministically defined by
@@ -4379,8 +4570,15 @@ pub(super) fn compute_scopes(nodes: &[DNode], is_decision: &[bool]) -> Vec<Box<[
             }
             let mut vars = Vec::<u32>::new();
             match &nodes[id].kind {
-                DNodeKind::Zero | DNodeKind::One | DNodeKind::Local(_) | DNodeKind::Separate(_) => {
-                }
+                DNodeKind::Zero
+                | DNodeKind::One
+                | DNodeKind::Local(_)
+                | DNodeKind::Separate(_)
+                | DNodeKind::Sat2(_)
+                | DNodeKind::Monotone(_)
+                | DNodeKind::ClauseCut(_)
+                | DNodeKind::TwinCut(_)
+                | DNodeKind::SmallCnf(_) => {}
                 DNodeKind::Words { vars: vs, .. } => vars.extend_from_slice(vs),
                 DNodeKind::Recompute { vars: vs, .. } => {
                     for &v in vs {
@@ -5719,6 +5917,18 @@ impl CompPlan {
             work: 0,
             time_check_in: 0,
         };
+        if k <= 127
+            && local_is_dec.iter().all(|&d| d)
+            && local_clauses.iter().all(|c| c.len() == 2)
+            && let Ok(Some((plan, _))) = super::sat2::Sat2Plan::compile(k, &local_clauses, &mut b)
+        {
+            let mut local_bits = vec![false; k];
+            plan.unrank(&rank, &mut local_bits);
+            for (i, &v) in vars.iter().enumerate() {
+                bits[v as usize] = local_bits[i];
+            }
+            return;
+        }
         let td = if k > 12 {
             TreeDecomp::compute(k, &local_is_dec, &local_clauses, &mut b).unwrap()
         } else {
@@ -5761,6 +5971,11 @@ impl CompPlan {
                 }
                 DNodeKind::Local(tree) => tree.unrank(&r, bits),
                 DNodeKind::Separate(tables) => tables.unrank(&r, bits),
+                DNodeKind::Sat2(plan) => plan.unrank(&r, bits),
+                DNodeKind::Monotone(plan) => plan.unrank(&r, bits),
+                DNodeKind::ClauseCut(plan) => plan.unrank(&r, bits),
+                DNodeKind::TwinCut(plan) => plan.unrank(&r, bits),
+                DNodeKind::SmallCnf(plan) => plan.unrank(&r, bits),
                 DNodeKind::Assign {
                     forced,
                     free,
@@ -5936,7 +6151,14 @@ impl CompPlan {
             DNodeKind::Recompute { vars, clauses } => {
                 self.unrank_neg_recompute(vars, clauses, rank, bits);
             }
-            DNodeKind::Parity { .. } | DNodeKind::Local(_) | DNodeKind::Separate(_) => {
+            DNodeKind::Parity { .. }
+            | DNodeKind::Local(_)
+            | DNodeKind::Separate(_)
+            | DNodeKind::Sat2(_)
+            | DNodeKind::Monotone(_)
+            | DNodeKind::ClauseCut(_)
+            | DNodeKind::TwinCut(_)
+            | DNodeKind::SmallCnf(_) => {
                 unreachable!("complement never wraps specialized leaf plans")
             }
         }
@@ -6183,12 +6405,120 @@ fn complete_witness(n: usize, is_decision: &[bool], clauses: &[Vec<CLit>], bits:
 }
 
 impl CdclPlan {
+    fn try_up_clause_cut(
+        n: usize,
+        raw_clauses: &[Vec<CLit>],
+        projected: &[bool],
+        b: &mut Budget,
+    ) -> Res<Option<Self>> {
+        // Fast structural pre-filter: only worth checking when projected (or mixed)
+        // formulas have binary clauses plus a bounded number of long clauses.
+        let mut n_bin = 0usize;
+        let mut n_long = 0usize;
+        for c in raw_clauses {
+            if c.len() == 2 {
+                n_bin += 1;
+            } else if c.len() >= 3 {
+                n_long += 1;
+            }
+        }
+        if n_bin == 0 || n_long == 0 || n_long > 512 || projected.iter().all(|&p| p) {
+            return Ok(None);
+        }
+        let prep = super::preprocess::preprocess_up_only(n, raw_clauses, projected, b)?;
+        if prep.unsat {
+            return Ok(Some(Self {
+                num_orig: n,
+                free_projected: Vec::new(),
+                undo: Vec::new(),
+                components: Vec::new(),
+                total: BigUint::ZERO,
+                node_count: 1,
+                word_count: 1,
+            }));
+        }
+        let initial_comps = split_initial_components(prep.active_to_orig.len(), &prep.clauses, b)?;
+        let mut components = Vec::with_capacity(initial_comps.len());
+        let mut total = BigUint::from(1u8) << prep.free_projected.len();
+        let mut node_count = 1usize;
+        let mut word_count = prep.undo_words + total.bits().div_ceil(64) as usize;
+        for (local_vars, local_clauses) in initial_comps {
+            let comp_orig: Vec<usize> =
+                local_vars.iter().map(|&v| prep.active_to_orig[v]).collect();
+            let comp_proj: Vec<bool> = local_vars.iter().map(|&v| prep.is_projected[v]).collect();
+            let Some((plan, cw)) = super::clause_cut::ClauseCutPlan::compile(
+                comp_orig.len(),
+                &comp_proj,
+                &local_clauses,
+                b,
+            )?
+            else {
+                return Ok(None);
+            };
+            let comp_total = plan.total.clone();
+            if comp_total == BigUint::ZERO {
+                return Ok(Some(Self {
+                    num_orig: n,
+                    free_projected: Vec::new(),
+                    undo: Vec::new(),
+                    components: Vec::new(),
+                    total: BigUint::ZERO,
+                    node_count: 1,
+                    word_count: 1,
+                }));
+            }
+            let needs_completion = comp_proj.iter().any(|&p| !p);
+            let comp = CompPlan {
+                active_to_orig: comp_orig,
+                is_decision: comp_proj,
+                clauses: if needs_completion {
+                    local_clauses
+                } else {
+                    Vec::new()
+                },
+                orig_bin: Vec::new(),
+                orig_long: Vec::new(),
+                td_rank: Vec::new(),
+                can_branch: Vec::new(),
+                nodes: vec![DNode {
+                    count: comp_total.clone(),
+                    kind: DNodeKind::ClauseCut(Box::new(plan)),
+                }],
+                root: 0,
+                complement: false,
+                scopes: Vec::new(),
+                total: comp_total.clone(),
+            };
+            node_count += 1;
+            word_count += cw;
+            if word_count > b.limits.max_clauses {
+                return Ok(None);
+            }
+            total *= &comp_total;
+            components.push(comp);
+        }
+        Ok(Some(Self {
+            num_orig: n,
+            free_projected: prep.free_projected,
+            undo: prep.undo,
+            components,
+            total,
+            node_count,
+            word_count,
+        }))
+    }
+
     pub(super) fn compile(
         n: usize,
         raw_clauses: Vec<Vec<CLit>>,
         projected: &[bool],
         b: &mut Budget,
     ) -> Res<Self> {
+        // Check for clean clause-cut binary-component structure right after UP
+        // (before hidden-variable BVE can merge binary components or lengthen clauses).
+        if let Some(plan) = Self::try_up_clause_cut(n, &raw_clauses, projected, b)? {
+            return Ok(plan);
+        }
         // Check if eliminating only non-deterministic hidden variables (`!det`) reduces
         // the formula to an all-deterministic circuit over `det` (preserving low TW!).
         let prep = if let Some(det_prep) =

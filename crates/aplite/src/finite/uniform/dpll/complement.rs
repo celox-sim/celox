@@ -1363,7 +1363,12 @@ fn remap_node(kind: &mut DNodeKind, remap: &[u32]) {
         | DNodeKind::One
         | DNodeKind::Product(_)
         | DNodeKind::Local(_)
-        | DNodeKind::Separate(_) => {}
+        | DNodeKind::Separate(_)
+        | DNodeKind::Sat2(_)
+        | DNodeKind::Monotone(_)
+        | DNodeKind::ClauseCut(_)
+        | DNodeKind::TwinCut(_)
+        | DNodeKind::SmallCnf(_) => {}
         DNodeKind::Recompute { vars, .. } => {
             for v in vars.iter_mut() {
                 *v = remap[*v as usize];
