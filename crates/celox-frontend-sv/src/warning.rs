@@ -484,11 +484,35 @@ impl miette::Diagnostic for FrontendWarning {
     fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
         let location = self.location.as_ref()?;
         let label = match self.kind {
-            FrontendWarningKind::CovergroupBinValue { .. } => "written here",
+            FrontendWarningKind::DrivenInputPort { .. } => "input port driven here",
+            FrontendWarningKind::InferredLatch => "retained assignment in this process",
+            FrontendWarningKind::MixedTimescale { .. } => "missing timescale here",
+            FrontendWarningKind::UnusedLocatorResult => "result ignored here",
+            FrontendWarningKind::DuplicateModule { .. } => "duplicate module declaration",
+            FrontendWarningKind::InterfaceArrayQuery => "$size on interface array",
+            FrontendWarningKind::InterfaceArrayParameter { .. } => {
+                "unindexed interface array access"
+            }
+            FrontendWarningKind::MultipleAlwaysFfDrivers { .. } => "driven here",
+            FrontendWarningKind::UnpackedPortDefault { .. } => "unpacked port default",
+            FrontendWarningKind::ForcedSpecialization { .. }
+            | FrontendWarningKind::ForcedArray { .. } => "forced here",
+            FrontendWarningKind::ExitOutsideProgram => "$exit called here",
+            FrontendWarningKind::ConstantCallScanMiss { .. } => "analysis fallback occurred here",
+            FrontendWarningKind::SharedAlwaysTemporary { .. } => "shared across always @* blocks",
+            FrontendWarningKind::ImplicitStaticInitializer { .. } => {
+                "initializer without explicit `static`"
+            }
             FrontendWarningKind::PackedToUnpackedAssignment => "value assigned here",
             FrontendWarningKind::NonstandardForceTarget => "target selected here",
-            FrontendWarningKind::IncludeTrailingSemicolon => "ignored",
-            _ => "called here",
+            FrontendWarningKind::IsunboundedLiteral => "integer literal passed to $isunbounded",
+            FrontendWarningKind::StandaloneGenerateBlock => "standalone generate block",
+            FrontendWarningKind::VectorStrengthFormat => "vector formatted with %v/%V",
+            FrontendWarningKind::PsprintfAlias => "$psprintf called here",
+            FrontendWarningKind::InitialRandomSeedQuery => "$get_initial_random_seed called here",
+            FrontendWarningKind::NoCoverageDatabase { .. } => "has no effect",
+            FrontendWarningKind::CovergroupBinValue { .. } => "written here",
+            FrontendWarningKind::IncludeTrailingSemicolon => "ignored semicolon",
         };
         Some(Box::new(std::iter::once(
             miette::LabeledSpan::new_with_span(Some(label.to_string()), location.span),

@@ -285,7 +285,7 @@ fn unsupported_handle_forms_are_diagnosed() {
         else {
             panic!("expected `{want}`");
         };
-        let error = error.to_string();
+        let error = crate::unwrap_diagnostic_lines(&error.to_string());
         assert!(error.contains(want), "{error}");
     }
 }

@@ -89,7 +89,7 @@ fn opaque_assertion_queries_retain_the_explicit_rejection() {
     )
     .unwrap();
     assert!(
-        matches!(Source::from_syntax(&tree), Err(AnalyzerError::Unsupported(detail)) if detail == "concurrent assertion")
+        matches!(Source::from_syntax(&tree).as_ref().map_err(AnalyzerError::source_error), Err(AnalyzerError::Unsupported(detail)) if detail == "concurrent assertion")
     );
 }
 

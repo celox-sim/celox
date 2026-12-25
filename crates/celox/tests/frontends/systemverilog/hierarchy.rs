@@ -462,7 +462,7 @@ fn rejects_incompatible_port_pattern_subarray_items() {
                 Err(error) => error,
                 Ok(_) => panic!("incompatible subarray item must be rejected: {declaration}"),
             };
-        let error = error.to_string();
+        let error = crate::unwrap_diagnostic_lines(&error.to_string());
         assert!(
             error.contains("is not assignment compatible")
                 || (error.contains("scalar")
@@ -495,7 +495,7 @@ fn rejects_array_values_in_scalar_port_pattern_elements() {
             Err(error) => error,
             Ok(_) => panic!("array value must not be truncated to a scalar: {pattern}"),
         };
-        let error = error.to_string();
+        let error = crate::unwrap_diagnostic_lines(&error.to_string());
         assert!(
             error.contains("assignment pattern item for scalar"),
             "{pattern}: {error}"

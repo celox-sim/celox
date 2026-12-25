@@ -214,7 +214,8 @@ pub(super) fn lower_comb_processes(
                         guards
                             .as_deref_mut()
                             .map(|list| (process.process_id(), list)),
-                    )?,
+                    )
+                    .map_err(|error| error.with_location(process.site().cloned()))?,
             );
             sites = std::mem::take(&mut pm.runtime.event_sites);
             continue;
@@ -520,7 +521,7 @@ pub(super) fn lower_comb_processes(
                 sites = std::mem::take(&mut pm.runtime.event_sites);
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.with_location(process.site().cloned())),
         }
         if comb.events.observers.iter().any(|observer| {
             observer

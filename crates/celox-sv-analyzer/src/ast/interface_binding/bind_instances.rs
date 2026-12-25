@@ -383,6 +383,7 @@ impl ModuleBinding<'_> {
                         hierarchical: None,
                         shared_process_control: false,
                         force_control: None,
+                        site: port.site.clone(),
                     };
                     module.symbols.as_mut().unwrap().signals.push(signal);
                     let Some(connection) = connections
@@ -672,6 +673,10 @@ fn instance_body_reference(
         AnalyzerError::WithWarnings { error, warnings } => AnalyzerError::WithWarnings {
             error: Box::new(instance_body_reference(*error, handle, blocks, interface)),
             warnings,
+        },
+        AnalyzerError::WithLocation { error, location } => AnalyzerError::WithLocation {
+            error: Box::new(instance_body_reference(*error, handle, blocks, interface)),
+            location,
         },
         error => error,
     }

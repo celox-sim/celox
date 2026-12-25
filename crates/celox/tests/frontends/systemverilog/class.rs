@@ -1019,7 +1019,7 @@ fn constraints_on_handle_and_string_properties_are_rejected() {
         else {
             panic!("{body} {call} is unsupported");
         };
-        let error = error.to_string();
+        let error = crate::unwrap_diagnostic_lines(&error.to_string());
         assert!(error.contains(want), "{body} {call}: {error}");
     }
 }
@@ -3196,8 +3196,10 @@ fn uniqueness_error(members: &str, constraint: &str) -> String {
     match celox::Simulation::from_sv_sources(vec![(source.as_str(), Path::new("class.sv"))], "Top")
         .build()
     {
-        Err(error) => error.to_string(),
-        Ok(mut sim) => sim.run_until(1).expect_err(constraint).to_string(),
+        Err(error) => crate::unwrap_diagnostic_lines(&error.to_string()),
+        Ok(mut sim) => {
+            crate::unwrap_diagnostic_lines(&sim.run_until(1).expect_err(constraint).to_string())
+        }
     }
 }
 
@@ -6593,7 +6595,8 @@ fn fixed_size_array_properties_take_ordinary_array_checks() {
         )
         .build()
         .expect_err(property);
-        assert!(error.to_string().contains(message), "{property}: {error}");
+        let error = crate::unwrap_diagnostic_lines(&error.to_string());
+        assert!(error.contains(message), "{property}: {error}");
     }
 }
 

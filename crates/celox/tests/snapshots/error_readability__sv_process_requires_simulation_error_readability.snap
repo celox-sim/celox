@@ -1,0 +1,5 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+`initial` at tb.sv:4:5 in `Top` is a process, which Simulator does not run; build a Simulation instead

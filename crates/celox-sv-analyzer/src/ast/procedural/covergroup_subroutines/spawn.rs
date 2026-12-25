@@ -56,11 +56,13 @@ pub(super) fn body(
     builder.body = body;
     // What the analysis does not support of the event is rejected as a
     // covergroup construct, which the tracking issue of covergroups keys on.
-    let mut sampler = wait.map_err(|error| match error {
-        AnalyzerError::Unsupported(text) if !text.starts_with("covergroup ") => {
-            unsupported(format!("covergroup sampling event ({text})"))
-        }
-        error => error,
+    let mut sampler = wait.map_err(|error| {
+        error.map_source(|error| match error {
+            AnalyzerError::Unsupported(text) if !text.starts_with("covergroup ") => {
+                unsupported(format!("covergroup sampling event ({text})"))
+            }
+            error => error,
+        })
     })?;
     // An event on a value member of an object that a handle property
     // holds (`@(m_obj.m_v)`) reads two properties, which the event

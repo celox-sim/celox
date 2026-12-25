@@ -5,3 +5,11 @@ expression: err
 missing_external_module
 
   × External module `delay` was not supplied
+   ╭─[:8:18]
+ 7 │         ) {
+ 8 │             inst u0: $sv::delay (
+   ·                  ─┬
+   ·                   ╰── external module not supplied
+ 9 │                 i_clk,
+   ╰────
+  help: supply the SystemVerilog source defining `delay` alongside the Veryl sources

@@ -1065,7 +1065,7 @@ fn run_time_part_selects_of_members_of_elements_of_packed_array_members_are_reje
             .build_cranelift()
         {
             Ok(_) => panic!("the select is rejected"),
-            Err(error) => error.to_string(),
+            Err(error) => crate::unwrap_diagnostic_lines(&error.to_string()),
         };
     assert!(
         error.contains(

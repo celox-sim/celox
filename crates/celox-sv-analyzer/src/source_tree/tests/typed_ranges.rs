@@ -179,7 +179,7 @@ fn native_typed_indexed_width_errors_are_not_retried() {
     .unwrap();
     subtract(&mut tree);
     assert!(
-        matches!(Source::from_syntax(&tree),Err(AnalyzerError::Unsupported(message)) if message.contains("indexed part-select width 0"))
+        matches!(Source::from_syntax(&tree).as_ref().map_err(AnalyzerError::source_error), Err(AnalyzerError::Unsupported(message)) if message.contains("indexed part-select width 0"))
     );
 }
 #[test]

@@ -87,6 +87,28 @@ macro_rules! sv_backends {
     )*};
 }
 
+/// Unwrap `miette` graphical continuation lines (`  │ ...`) so substring
+/// assertions on diagnostic messages stay insensitive to the 120-column wrap
+/// boundary, including hyphenated words broken after `-`.
+pub(crate) fn unwrap_diagnostic_lines(rendered: &str) -> String {
+    let mut out = String::with_capacity(rendered.len());
+    for line in rendered.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("│ ") {
+            if !(out.ends_with('-') && !out.ends_with(" -")) {
+                out.push(' ');
+            }
+            out.push_str(rest);
+        } else {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+    }
+    out
+}
+
 #[path = "frontends/systemverilog/always_comb.rs"]
 mod always_comb;
 #[path = "frontends/systemverilog/array_locators.rs"]

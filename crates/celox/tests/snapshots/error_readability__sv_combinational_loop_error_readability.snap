@@ -1,0 +1,20 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+combinational_loop
+
+  × Combinational loop detected: y[0] -> z[0] -> x[0]
+   ╭─[loop.sv:5:5]
+ 4 │ );
+ 5 │     logic x;
+   ·     ────┬───
+   ·         ╰── involved in combinational loop
+ 6 │     logic y;
+   ·     ────┬───
+   ·         ╰── involved in combinational loop
+ 7 │     logic z;
+   ·     ────┬───
+   ·         ╰── involved in combinational loop
+ 8 │     assign x = y & a;
+   ╰────

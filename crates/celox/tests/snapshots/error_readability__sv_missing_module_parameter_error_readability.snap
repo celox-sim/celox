@@ -1,0 +1,13 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+sv_analysis_error
+
+  × module `Sub` requires an override for parameter `W` (IEEE 1800-2023 6.20.1)
+   ╭─[design.sv:1:14]
+ 1 │ module Sub #(parameter int W) (
+   ·              ───────┬───────
+   ·                     ╰── invalid here
+ 2 │     input  logic [W-1:0] a,
+   ╰────

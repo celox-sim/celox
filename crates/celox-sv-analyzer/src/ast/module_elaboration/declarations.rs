@@ -20,7 +20,8 @@ impl ScopeElaboration<'_> {
         if let Some(port) = self.ports.iter().find(|port| port.r#type.holds_chandle()) {
             return Err(AnalyzerError::IllegalChandleUse {
                 detail: format!("port `{}` of chandle type", port.name),
-            });
+            }
+            .with_location(port.site().cloned()));
         }
         self.ports.extend(self.imported.ports.iter().cloned());
         let mut port_names: HashSet<String> = HashSet::default();
@@ -32,7 +33,8 @@ impl ScopeElaboration<'_> {
             return Err(AnalyzerError::DuplicatePort {
                 module: self.name.clone(),
                 name: port.name().to_string(),
-            });
+            }
+            .with_location(port.site().cloned()));
         }
         // The static properties of each class specialization are variables
         // of the module (IEEE 1800-2023 8.9, 8.25). A class declaration

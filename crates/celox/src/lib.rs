@@ -86,16 +86,24 @@ pub fn preprocess_sv_sources(
     sources: &[(&str, &std::path::Path)],
     options: &SvPreprocessOptions,
 ) -> Result<PreprocessedSv, SimulatorError> {
-    celox_frontend_sv::preprocess_sv_sources(sources, options)
-        .map_err(|error| SimulatorError::from(parser::sv_analysis_error(error)))
+    celox_frontend_sv::preprocess_sv_sources(sources, options).map_err(|error| {
+        SimulatorError::from(parser::sv_analysis_error(
+            error,
+            parser::SvInput::Raw(sources),
+        ))
+    })
 }
 
 /// Report whether `code` contains any SystemVerilog preprocessor directive or
 /// macro invocation token outside comments, string literals, and escaped
 /// identifiers.
 pub fn sv_has_directives(code: &str, path: &std::path::Path) -> Result<bool, SimulatorError> {
-    celox_frontend_sv::sv_has_directives(code, path)
-        .map_err(|error| SimulatorError::from(parser::sv_analysis_error(error)))
+    celox_frontend_sv::sv_has_directives(code, path).map_err(|error| {
+        SimulatorError::from(parser::sv_analysis_error(
+            error,
+            parser::SvInput::Raw(&[(code, path)]),
+        ))
+    })
 }
 pub use celox_frontend_veryl::{FrontendDiagnostic, LoweringPhase, ParserError};
 /// The functional coverage of covergroups (IEEE 1800-2023 clause 19), as

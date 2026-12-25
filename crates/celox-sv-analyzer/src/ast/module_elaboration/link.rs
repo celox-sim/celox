@@ -1368,13 +1368,24 @@ pub(in crate::ast) fn difference(
             }
         }))
     };
+    let signals = |module: &crate::ir::Module| {
+        sorted(
+            module
+                .signals()
+                .iter()
+                .map(|signal| signal.clone().with_site(None)),
+        )
+    };
+    let ports = |module: &crate::ir::Module| {
+        module
+            .ports()
+            .iter()
+            .map(|port| port.clone().with_site(None))
+            .collect::<Vec<_>>()
+    };
     let checks = [
         ("locals", used_locals(linked), used_locals(analyzed)),
-        (
-            "signals",
-            sorted(linked.signals().iter()),
-            sorted(analyzed.signals().iter()),
-        ),
+        ("signals", signals(linked), signals(analyzed)),
         (
             "DPI imports",
             sorted(linked.dpi_imports().iter()),
@@ -1391,7 +1402,7 @@ pub(in crate::ast) fn difference(
             "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
             module.name(),
             module.parameters(),
-            module.ports(),
+            ports(module),
             module.instances(),
             module.assignments(),
             module.comb_processes(),

@@ -1,0 +1,16 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: render_diagnostic(warning)
+---
+unpacked_port_default
+
+  ⚠ default value on unpacked input port `Child.a` is a language extension
+   ╭─[ports.sv:2:5]
+ 1 │ module Child (
+ 2 │     input  logic [7:0] a[2] = '{8'ha5, 8'h5a},
+   ·     ────────────────────┬────────────────────
+   ·                         ╰── unpacked port default
+ 3 │     output logic [7:0] y
+   ╰────
+  help: IEEE 1800-2023 23.2.2.4 permits defaults on singular input ports; use unpacked_port_default=warn or allow to
+        enable aggregate defaults
