@@ -1941,11 +1941,442 @@ pub(super) fn lower_dynamic_array_element_index_slt(
     Some((element_index, sources))
 }
 
+fn same_pure_slt_node<A: std::hash::Hash + Eq + Clone>(
+    arena: &SLTNodeArena<A>,
+    a: NodeId,
+    b: NodeId,
+    depth: usize,
+) -> bool {
+    if a == b {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    match (arena.get(a), arena.get(b)) {
+        (
+            SLTNode::Input {
+                variable: va,
+                access: aa,
+                index: ia,
+                signed: sa,
+            },
+            SLTNode::Input {
+                variable: vb,
+                access: ab,
+                index: ib,
+                signed: sb,
+            },
+        ) => va == vb && aa == ab && sa == sb && ia.is_empty() && ib.is_empty(),
+        (SLTNode::Constant(va, ma, wa, sa), SLTNode::Constant(vb, mb, wb, sb)) => {
+            va == vb && ma == mb && wa == wb && sa == sb
+        }
+        (SLTNode::Unary(oa, xa), SLTNode::Unary(ob, xb)) => {
+            oa == ob && same_pure_slt_node(arena, *xa, *xb, depth - 1)
+        }
+        (
+            SLTNode::Slice {
+                expr: ea,
+                access: aa,
+            },
+            SLTNode::Slice {
+                expr: eb,
+                access: ab,
+            },
+        ) => aa == ab && same_pure_slt_node(arena, *ea, *eb, depth - 1),
+        (SLTNode::Binary(la, oa, ra), SLTNode::Binary(lb, ob, rb)) => {
+            oa == ob
+                && same_pure_slt_node(arena, *la, *lb, depth - 1)
+                && same_pure_slt_node(arena, *ra, *rb, depth - 1)
+        }
+        (SLTNode::Concat(pa), SLTNode::Concat(pb)) => {
+            pa.len() == pb.len()
+                && pa.iter().zip(pb).all(|(&(na, wa), &(nb, wb))| {
+                    wa == wb && same_pure_slt_node(arena, na, nb, depth - 1)
+                })
+        }
+        _ => false,
+    }
+}
+
+fn peel_zero_ext_slt<A: std::hash::Hash + Eq + Clone>(
+    arena: &SLTNodeArena<A>,
+    mut node: NodeId,
+) -> NodeId {
+    for _ in 0..8 {
+        match arena.get(node) {
+            SLTNode::Unary(UnaryOp::Ident, inner)
+                if arena.node_width(node) == arena.node_width(*inner) =>
+            {
+                node = *inner;
+            }
+            SLTNode::Concat(parts) if parts.len() >= 2 => {
+                let first_non_zero = parts.iter().position(|&(part, _)| {
+                    !matches!(
+                        arena.get(part),
+                        SLTNode::Constant(val, mask, ..) if val.bits() == 0 && mask.bits() == 0
+                    )
+                });
+                if let Some(idx) = first_non_zero
+                    && idx + 1 == parts.len()
+                {
+                    node = parts[idx].0;
+                    continue;
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    node
+}
+
+fn const_known_u64_slt<A: std::hash::Hash + Eq + Clone>(
+    arena: &SLTNodeArena<A>,
+    node: NodeId,
+) -> Option<u64> {
+    const_known_u64_slt_bounded(arena, node, 16)
+}
+
+fn const_known_u64_slt_bounded<A: std::hash::Hash + Eq + Clone>(
+    arena: &SLTNodeArena<A>,
+    node: NodeId,
+    depth: usize,
+) -> Option<u64> {
+    if depth == 0 {
+        return None;
+    }
+    let width = arena.node_width(node)?;
+    if width == 0 || width > 64 {
+        return None;
+    }
+    let keep = if width == 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    };
+    let val = match arena.get(node) {
+        SLTNode::Constant(val, mask, _, _) => {
+            if mask.bits() != 0 {
+                return None;
+            }
+            let digits = val.to_u64_digits();
+            match digits.as_slice() {
+                [] => 0,
+                [d] => *d,
+                _ => return None,
+            }
+        }
+        SLTNode::Unary(UnaryOp::Ident | UnaryOp::ToTwoState, inner) => {
+            const_known_u64_slt_bounded(arena, *inner, depth - 1)?
+        }
+        SLTNode::Slice { expr, access } => {
+            const_known_u64_slt_bounded(arena, *expr, depth - 1)?.checked_shr(access.lsb as u32)?
+        }
+        SLTNode::Concat(parts) => {
+            let mut acc = 0u64;
+            let mut shift = 0usize;
+            for &(part, pw) in parts.iter().rev() {
+                if pw > 64 || shift + pw > 64 {
+                    return None;
+                }
+                let pv = const_known_u64_slt_bounded(arena, part, depth - 1)?;
+                let pmask = if pw == 64 { u64::MAX } else { (1u64 << pw) - 1 };
+                acc |= (pv & pmask) << shift;
+                shift += pw;
+            }
+            acc
+        }
+        SLTNode::Binary(l, op, r) => {
+            let lv = const_known_u64_slt_bounded(arena, *l, depth - 1)?;
+            let rv = const_known_u64_slt_bounded(arena, *r, depth - 1)?;
+            match op {
+                BinaryOp::Add => lv.wrapping_add(rv),
+                BinaryOp::Sub => lv.wrapping_sub(rv),
+                BinaryOp::Mul => lv.wrapping_mul(rv),
+                BinaryOp::DivU if rv != 0 => lv / rv,
+                BinaryOp::RemU if rv != 0 => lv % rv,
+                BinaryOp::And => lv & rv,
+                BinaryOp::Or => lv | rv,
+                BinaryOp::Xor => lv ^ rv,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(val & keep)
+}
+
+fn peel_index_wrappers_slt<A: std::hash::Hash + Eq + Clone>(
+    arena: &SLTNodeArena<A>,
+    mut node: NodeId,
+) -> NodeId {
+    for _ in 0..12 {
+        match arena.get(node) {
+            SLTNode::Unary(UnaryOp::Ident, inner)
+                if arena.node_width(node) == arena.node_width(*inner) =>
+            {
+                node = *inner;
+            }
+            SLTNode::Concat(parts) if parts.len() >= 2 => {
+                let first_non_zero = parts.iter().position(|&(part, _)| {
+                    !matches!(
+                        arena.get(part),
+                        SLTNode::Constant(val, mask, ..) if val.bits() == 0 && mask.bits() == 0
+                    )
+                });
+                if let Some(idx) = first_non_zero
+                    && idx + 1 == parts.len()
+                {
+                    node = parts[idx].0;
+                    continue;
+                }
+                break;
+            }
+            SLTNode::Binary(l, BinaryOp::Add, r) => {
+                if const_known_u64_slt(arena, *l) == Some(0)
+                    && arena.node_width(*r) == arena.node_width(node)
+                {
+                    node = *r;
+                } else if const_known_u64_slt(arena, *r) == Some(0)
+                    && arena.node_width(*l) == arena.node_width(node)
+                {
+                    node = *l;
+                } else {
+                    break;
+                }
+            }
+            SLTNode::Binary(l, BinaryOp::Mul, r) => {
+                if const_known_u64_slt(arena, *l) == Some(1)
+                    && arena.node_width(*r) == arena.node_width(node)
+                {
+                    node = *r;
+                } else if const_known_u64_slt(arena, *r) == Some(1)
+                    && arena.node_width(*l) == arena.node_width(node)
+                {
+                    node = *l;
+                } else {
+                    break;
+                }
+            }
+            SLTNode::Binary(l, BinaryOp::DivU, r)
+                if const_known_u64_slt(arena, *r) == Some(1)
+                    && arena.node_width(*l) == arena.node_width(node) =>
+            {
+                node = *l;
+            }
+            _ => break,
+        }
+    }
+    node
+}
+
+/// Simplify a bounds-checked 1D unpacked array index produced by
+/// `flatten_variable_select` directly into a two-state address calculation
+/// guarded by the pre-extension index's knownness (`EqCase(inner, ToTwoState(inner))`).
+///
+/// Matches:
+/// `Mux((x >= lo) && (x <= hi), hi - x [or x - lo], invalid)` where `x` is an
+/// unsigned zero-extension of `inner` (`1 <= width(inner) <= 63`),
+/// `lo <= hi`, `hi - lo < element_count`, and `invalid >= element_count`.
+///
+/// Exact four-state equivalence:
+/// - If `inner` has any X/Z bit: original `x >= lo` and `x <= hi` are X,
+///   `cond` is X, `then_expr` has unknown bits (all-X for subtraction, or
+///   `inner`'s X/Z bits for identity), and `invalid` is a known constant, so
+///   the merged mux always contains unknown bits and the outer `known` check
+///   evaluates to 0 (`valid = 0, safe_index = 0`).
+/// - If `inner` is fully known: `inner === ToTwoState(inner)` and `x` is
+///   non-negative, so checking `lo <= x_64 <= hi` and computing the offset in
+///   two-state 64-bit arithmetic yields the exact same `(safe_index, valid)`.
+fn try_simplify_guarded_array_index_slt<A: std::hash::Hash + Eq + Clone>(
+    arena: &mut SLTNodeArena<A>,
+    index: NodeId,
+    element_count: usize,
+) -> Option<(NodeId, NodeId)> {
+    let element_count_u64 = u64::try_from(element_count).ok()?;
+    if element_count_u64 == 0 {
+        return None;
+    }
+    let root = peel_index_wrappers_slt(arena, index);
+    let SLTNode::Mux {
+        mut cond,
+        then_expr,
+        else_expr,
+    } = *arena.get(root)
+    else {
+        return None;
+    };
+    while let SLTNode::Unary(UnaryOp::Ident | UnaryOp::Or, inner) = *arena.get(cond) {
+        cond = inner;
+    }
+    let invalid = const_known_u64_slt(arena, else_expr)?;
+    if invalid < element_count_u64 {
+        return None;
+    }
+    let SLTNode::Binary(left_cmp, BinaryOp::LogicAnd, right_cmp) = *arena.get(cond) else {
+        return None;
+    };
+    let parse_bounds = |a: NodeId, b: NodeId| -> Option<(NodeId, usize, u64, u64)> {
+        let SLTNode::Binary(x1, op_lo @ (BinaryOp::GeU | BinaryOp::GeS), lo_node) = *arena.get(a)
+        else {
+            return None;
+        };
+        let SLTNode::Binary(x2, op_hi @ (BinaryOp::LeU | BinaryOp::LeS), hi_node) = *arena.get(b)
+        else {
+            return None;
+        };
+        let cmp_w = arena.node_width(x1)?;
+        if arena.node_width(x2) != Some(cmp_w) || cmp_w == 0 || cmp_w > 64 {
+            return None;
+        }
+        let inner = peel_zero_ext_slt(arena, x1);
+        if !same_pure_slt_node(arena, peel_zero_ext_slt(arena, x2), inner, 8) {
+            return None;
+        }
+        let inner_w = arena.node_width(inner)?;
+        if !(1..=63).contains(&inner_w) {
+            return None;
+        }
+        let lo = const_known_u64_slt(arena, lo_node)?;
+        let hi = const_known_u64_slt(arena, hi_node)?;
+        if lo > hi || hi - lo >= element_count_u64 {
+            return None;
+        }
+        if matches!(op_lo, BinaryOp::GeS) || matches!(op_hi, BinaryOp::LeS) {
+            // Signed comparisons require strictly zero-extended x and
+            // non-negative bounds within the comparison width.
+            if inner_w >= cmp_w || u128::from(hi) >= (1u128 << (cmp_w - 1)) {
+                return None;
+            }
+        }
+        Some((inner, inner_w, lo, hi))
+    };
+    let (inner, inner_w, lo, hi) =
+        parse_bounds(left_cmp, right_cmp).or_else(|| parse_bounds(right_cmp, left_cmp))?;
+
+    let then_w = arena.node_width(then_expr)?;
+    if then_w == 0 || then_w > 64 || u128::from(hi) >= (1u128 << then_w) {
+        return None;
+    }
+    let then_core = peel_index_wrappers_slt(arena, then_expr);
+    let descending = match *arena.get(then_core) {
+        SLTNode::Binary(base_node, BinaryOp::Sub, sub_rhs)
+            if const_known_u64_slt(arena, base_node) == Some(hi)
+                && arena.node_width(sub_rhs) == Some(then_w)
+                && same_pure_slt_node(arena, peel_zero_ext_slt(arena, sub_rhs), inner, 8) =>
+        {
+            true
+        }
+        SLTNode::Binary(sub_lhs, BinaryOp::Sub, base_node)
+            if const_known_u64_slt(arena, base_node) == Some(lo)
+                && arena.node_width(sub_lhs) == Some(then_w)
+                && same_pure_slt_node(arena, peel_zero_ext_slt(arena, sub_lhs), inner, 8) =>
+        {
+            false
+        }
+        _ if lo == 0
+            && same_pure_slt_node(arena, peel_zero_ext_slt(arena, then_core), inner, 8) =>
+        {
+            false
+        }
+        _ => return None,
+    };
+
+    let inner_2s = arena
+        .alloc(SLTNode::Unary(UnaryOp::ToTwoState, inner))
+        .ok()?;
+    let known = arena
+        .alloc(SLTNode::Binary(inner, BinaryOp::EqCase, inner_2s))
+        .ok()?;
+    let x_64 = coerce_node_width(arena, inner_2s, Some(64), false).ok()?;
+    let max_inner = (1u128 << inner_w) - 1;
+    let mut valid = known;
+    if lo > 0 {
+        let lo_64 = arena
+            .alloc(SLTNode::Constant(
+                BigUint::from(lo),
+                BigUint::default(),
+                64,
+                false,
+            ))
+            .ok()?;
+        let ge = arena
+            .alloc(SLTNode::Binary(x_64, BinaryOp::GeU, lo_64))
+            .ok()?;
+        valid = arena
+            .alloc(SLTNode::Binary(valid, BinaryOp::LogicAnd, ge))
+            .ok()?;
+    }
+    if u128::from(hi) < max_inner {
+        let hi_64 = arena
+            .alloc(SLTNode::Constant(
+                BigUint::from(hi),
+                BigUint::default(),
+                64,
+                false,
+            ))
+            .ok()?;
+        let le = arena
+            .alloc(SLTNode::Binary(x_64, BinaryOp::LeU, hi_64))
+            .ok()?;
+        valid = arena
+            .alloc(SLTNode::Binary(valid, BinaryOp::LogicAnd, le))
+            .ok()?;
+    }
+    let pos_64 = if descending {
+        let hi_64 = arena
+            .alloc(SLTNode::Constant(
+                BigUint::from(hi),
+                BigUint::default(),
+                64,
+                false,
+            ))
+            .ok()?;
+        arena
+            .alloc(SLTNode::Binary(hi_64, BinaryOp::Sub, x_64))
+            .ok()?
+    } else if lo == 0 {
+        x_64
+    } else {
+        let lo_64 = arena
+            .alloc(SLTNode::Constant(
+                BigUint::from(lo),
+                BigUint::default(),
+                64,
+                false,
+            ))
+            .ok()?;
+        arena
+            .alloc(SLTNode::Binary(x_64, BinaryOp::Sub, lo_64))
+            .ok()?
+    };
+    let zero = arena
+        .alloc(SLTNode::Constant(
+            BigUint::default(),
+            BigUint::default(),
+            64,
+            false,
+        ))
+        .ok()?;
+    let safe_index = arena
+        .alloc(SLTNode::Mux {
+            cond: valid,
+            then_expr: pos_64,
+            else_expr: zero,
+        })
+        .ok()?;
+    Some((safe_index, valid))
+}
+
 pub(super) fn dynamic_array_index_guard_slt<A: std::hash::Hash + Eq + Clone>(
     arena: &mut SLTNodeArena<A>,
     index: NodeId,
     element_count: usize,
 ) -> Option<(NodeId, NodeId)> {
+    if let Some(simplified) = try_simplify_guarded_array_index_slt(arena, index, element_count) {
+        return Some(simplified);
+    }
     let element_count = BigUint::from(element_count);
     let two_state_index = arena
         .alloc(SLTNode::Unary(UnaryOp::ToTwoState, index))
@@ -1961,8 +2392,11 @@ pub(super) fn dynamic_array_index_guard_slt<A: std::hash::Hash + Eq + Clone>(
             false,
         ))
         .ok()?;
+    // When `known` is 1, `two_state_index == index`; when `known` is 0,
+    // `known && in_range` is 0 regardless of `in_range`. Using the two-state
+    // projection keeps the range check, `valid`, and `safe_index` mask-free.
     let in_range = arena
-        .alloc(SLTNode::Binary(index, BinaryOp::LtU, bound))
+        .alloc(SLTNode::Binary(two_state_index, BinaryOp::LtU, bound))
         .ok()?;
     let valid = arena
         .alloc(SLTNode::Binary(known, BinaryOp::LogicAnd, in_range))
@@ -1978,7 +2412,7 @@ pub(super) fn dynamic_array_index_guard_slt<A: std::hash::Hash + Eq + Clone>(
     let safe_index = arena
         .alloc(SLTNode::Mux {
             cond: valid,
-            then_expr: index,
+            then_expr: two_state_index,
             else_expr: zero,
         })
         .ok()?;
