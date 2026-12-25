@@ -186,6 +186,11 @@ export function classifyFiles(files, { releasePlease = false } = {}) {
       continue;
     }
 
+    if (startsWithAny(path, ["examples/mixed-template/"])) {
+      affected.rust = true;
+      continue;
+    }
+
     if (
       startsWithAny(path, ["packages/", "examples/"]) ||
       [
