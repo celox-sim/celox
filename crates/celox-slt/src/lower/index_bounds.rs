@@ -3,9 +3,15 @@ use super::*;
 
 /// The frontend checks both planes and bounds before accessing an element.
 /// Return the known-index predicate when the range test is always true.
+///
+/// In four-state mode, `known && (index < limit)` equals `known` only when
+/// `index` is guaranteed to contain no unknown bits whenever `known`
+/// (`EqCase(source, ToTwoState(source))`) holds; otherwise an unknown bit in
+/// `index` outside `source` could still make `index < limit` evaluate to X.
 pub(super) fn in_bounds_knownness<A: Hash + Eq + Clone>(
     arena: &SLTNodeArena<A>,
     mut cond: NodeId,
+    four_state: bool,
 ) -> Option<NodeId> {
     while let SLTNode::Unary(UnaryOp::Or | UnaryOp::Ident | UnaryOp::ToTwoState, inner) =
         *arena.get(cond)
@@ -31,6 +37,12 @@ pub(super) fn in_bounds_knownness<A: Hash + Eq + Clone>(
         for (source, converted) in [(x, y), (y, x)] {
             if matches!(arena.get(converted), SLTNode::Unary(UnaryOp::ToTwoState, n) if *n == source)
             {
+                if four_state {
+                    let mut known_budget = 64;
+                    if !known_when_source_known(arena, index, source, &mut known_budget) {
+                        continue;
+                    }
+                }
                 // The knownness check is true for any two-state source, even
                 // when the address has since been simplified independently.
                 // Range analysis is optional and shared DAG nodes can recur
@@ -43,6 +55,67 @@ pub(super) fn in_bounds_knownness<A: Hash + Eq + Clone>(
         }
     }
     None
+}
+
+/// Whether `node` is guaranteed to have an all-zero unknown mask whenever
+/// `source` has an all-zero unknown mask.
+fn known_when_source_known<A: Hash + Eq + Clone>(
+    arena: &SLTNodeArena<A>,
+    node: NodeId,
+    source: NodeId,
+    budget: &mut usize,
+) -> bool {
+    if node == source {
+        return true;
+    }
+    let Some(next) = budget.checked_sub(1) else {
+        return false;
+    };
+    *budget = next;
+    match arena.get(node) {
+        SLTNode::Constant(_, unknown, ..) => unknown.is_zero(),
+        SLTNode::Unary(UnaryOp::ToTwoState, _) => true,
+        SLTNode::Unary(
+            UnaryOp::Ident
+            | UnaryOp::BitNot
+            | UnaryOp::LogicNot
+            | UnaryOp::Or
+            | UnaryOp::And
+            | UnaryOp::Xor
+            | UnaryOp::Minus,
+            inner,
+        ) => known_when_source_known(arena, *inner, source, budget),
+        SLTNode::Slice { expr, access } => {
+            arena.node_width(*expr).is_some_and(|w| access.msb < w)
+                && known_when_source_known(arena, *expr, source, budget)
+        }
+        SLTNode::Concat(parts) => parts
+            .iter()
+            .all(|&(part, _)| known_when_source_known(arena, part, source, budget)),
+        SLTNode::Binary(left, op, right) => {
+            if matches!(op, BinaryOp::EqCase | BinaryOp::NeCase) {
+                return true;
+            }
+            if matches!(
+                op,
+                BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
+            ) {
+                return false;
+            }
+            known_when_source_known(arena, *left, source, budget)
+                && known_when_source_known(arena, *right, source, budget)
+        }
+        SLTNode::Mux {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            known_when_source_known(arena, *cond, source, budget)
+                && known_when_source_known(arena, *then_expr, source, budget)
+                && known_when_source_known(arena, *else_expr, source, budget)
+        }
+        _ => false,
+    }
 }
 
 /// Closed unsigned intervals for the arithmetic used to flatten an index.

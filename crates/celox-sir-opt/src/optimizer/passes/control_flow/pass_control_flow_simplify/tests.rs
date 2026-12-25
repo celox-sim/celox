@@ -59,7 +59,9 @@ fn float_operations_do_not_inherit_integer_algebraic_identities() {
                 },
                 rhs,
             );
-            assert!(algebraic_replacement(&instruction, &analysis, &types, four_state).is_none());
+            assert!(
+                algebraic_replacement(&instruction, &analysis, &types, four_state, None).is_none()
+            );
         }
     }
 }
@@ -810,9 +812,8 @@ fn does_not_skip_an_effectful_decision_block() {
 }
 
 #[test]
-fn does_not_thread_a_case_spine_in_four_state_mode() {
+fn threads_positive_equality_case_spine_in_four_state_mode() {
     let mut ladder = case_ladder(&[0, 1, 2, 3], None);
-    let second_decision = ladder.decisions[1];
     let options = PassOptions {
         four_state: true,
         ..PassOptions::default()
@@ -823,6 +824,44 @@ fn does_not_thread_a_case_spine_in_four_state_mode() {
     ladder.eu.verify_result().unwrap();
     assert!(matches!(
         ladder.eu.blocks[&ladder.arms[0]].terminator,
+        SIRTerminator::Jump(target, _) if target == ladder.final_block
+    ));
+}
+
+#[test]
+fn does_not_thread_negative_inequality_in_four_state_mode() {
+    let mut ladder = case_ladder(&[0, 1, 2, 3], None);
+    let first_decision = ladder.decisions[0];
+    let second_decision = ladder.decisions[1];
+    let arm0 = ladder.arms[0];
+    // Flip decision 0 from `sel == 0 ? arm0 : d1` into `sel != 0 ? d1 : arm0`.
+    // In four-state mode, taking the false edge of `sel != 0` does NOT prove
+    // `sel === 0` (it can also be taken when `sel` has X/Z bits), so arm0 must
+    // still execute decision 1 rather than skipping to final_block.
+    let block = ladder.eu.blocks.get_mut(&first_decision).unwrap();
+    for inst in &mut block.instructions {
+        if let SIRInstruction::Binary(_, _, op @ BinaryOp::Eq, _) = inst {
+            *op = BinaryOp::Ne;
+        }
+    }
+    if let SIRTerminator::Branch {
+        true_block,
+        false_block,
+        ..
+    } = &mut block.terminator
+    {
+        std::mem::swap(true_block, false_block);
+    }
+    let options = PassOptions {
+        four_state: true,
+        ..PassOptions::default()
+    };
+
+    ControlFlowSimplifyPass.run(&mut ladder.eu, &options);
+
+    ladder.eu.verify_result().unwrap();
+    assert!(matches!(
+        ladder.eu.blocks[&arm0].terminator,
         SIRTerminator::Jump(target, _) if target == second_decision
     ));
 }
@@ -1054,10 +1093,10 @@ fn a_join_forms_its_correlated_facts_once_per_change() {
     ladder.eu.verify_result().unwrap();
     let cfg = SirCfg::analyze_forward_structure(&ladder.eu).unwrap();
     let definitions = instruction_definition_locations(&ladder.eu);
-    let repeated = repeated_branch_predicates(&ladder.eu, &definitions);
+    let repeated = repeated_branch_predicates(&ladder.eu, &definitions, false);
     let edges = correlated_edges(&ladder.eu, &cfg);
     INTERSECTIONS.with(|count| count.set(0));
-    let facts = analyze_correlated_facts(&ladder.eu, &cfg, &definitions, &repeated, &edges);
+    let facts = analyze_correlated_facts(&ladder.eu, &cfg, &definitions, &repeated, &edges, false);
     let intersections = INTERSECTIONS.with(|count| count.get());
     assert!(intersections <= 2 * arms, "{intersections} intersections");
     // The arms' facts know the selector; the final block's do not.

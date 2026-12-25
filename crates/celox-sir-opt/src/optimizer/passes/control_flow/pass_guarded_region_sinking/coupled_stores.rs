@@ -2,14 +2,35 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(super) fn form_coupled_store_regions(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) {
-    form_coupled_store_regions_verified_by(eu, verify_coupled_store_batch);
+    form_coupled_store_regions_with_filter(eu, None);
+}
+
+pub(super) fn form_coupled_store_regions_with_filter(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
+) {
+    form_coupled_store_regions_verified_by_with_filter(
+        eu,
+        allowed_conditions,
+        verify_coupled_store_batch,
+    );
 }
 
 /// [`form_coupled_store_regions`] with the batch check passed in, so tests
 /// can observe how often it runs.
+#[cfg(test)]
 pub(super) fn form_coupled_store_regions_verified_by(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    verify: impl FnOnce(&ExecutionUnit<RegionedAbsoluteAddr>),
+) {
+    form_coupled_store_regions_verified_by_with_filter(eu, None, verify);
+}
+
+fn form_coupled_store_regions_verified_by_with_filter(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
     verify: impl FnOnce(&ExecutionUnit<RegionedAbsoluteAddr>),
 ) {
     let uses = collect_uses(eu);
@@ -17,7 +38,7 @@ pub(super) fn form_coupled_store_regions_verified_by(
     block_ids.sort_unstable_by_key(|id| id.0);
     let plans = block_ids
         .into_iter()
-        .filter_map(|block| best_coupled_store_plan(eu, block, &uses))
+        .filter_map(|block| best_coupled_store_plan(eu, block, &uses, allowed_conditions))
         .collect::<Vec<_>>();
     if plans.is_empty() {
         return;
@@ -82,6 +103,7 @@ pub(super) fn best_coupled_store_plan(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     block_id: BlockId,
     uses: &HashMap<RegisterId, Vec<UseSite>>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<CoupledStorePlan> {
     let block = eu.blocks.get(&block_id)?;
     let local_defs = block
@@ -106,6 +128,7 @@ pub(super) fn best_coupled_store_plan(
         if result != *source
             || mux_index >= index
             || *width == 0
+            || allowed_conditions.is_some_and(|allowed| !allowed.contains(&condition))
             || eu.register_map.get(&condition).map(RegisterType::width) != Some(1)
             || eu
                 .register_map
@@ -137,9 +160,15 @@ pub(super) fn best_coupled_store_plan(
         if stores.len() < 2 {
             continue;
         }
-        let Some(candidate) =
-            plan_coupled_store_region(eu, block_id, condition, stores, &local_defs, uses)
-        else {
+        let Some(candidate) = plan_coupled_store_region(
+            eu,
+            block_id,
+            condition,
+            stores,
+            &local_defs,
+            uses,
+            allowed_conditions,
+        ) else {
             continue;
         };
         if best.as_ref().is_none_or(|current| {
@@ -160,6 +189,7 @@ pub(super) fn plan_coupled_store_region(
     mut stores: Vec<DistributedStore>,
     local_defs: &HashMap<RegisterId, usize>,
     uses: &HashMap<RegisterId, Vec<UseSite>>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<CoupledStorePlan> {
     let block = eu.blocks.get(&block_id)?;
     stores.sort_unstable_by_key(|store| store.index);
@@ -241,6 +271,7 @@ pub(super) fn plan_coupled_store_region(
                 break;
             };
             if dst != *root
+                || allowed_conditions.is_some_and(|allowed| !allowed.contains(&mux_condition))
                 || eu.register_map.get(&mux_condition).map(RegisterType::width) != Some(1)
                 || level_condition.is_some_and(|expected| expected != mux_condition)
             {
