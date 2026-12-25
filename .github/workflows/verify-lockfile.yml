@@ -5,6 +5,17 @@ on:
   merge_group:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      ref:
+        description: Git ref or SHA to verify
+        required: false
+        type: string
+        default: ""
+      force_verify:
+        description: Always run online lockfile verification regardless of changed paths
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,9 +26,39 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      ACTIONS_LOCK_VERSION: v0.4.0
+      ACTIONS_LOCK_SHA256: f9da98f2a6e9e0ae77deadf9a2319a8a86bb002b541cc3203b247cc59fb04842
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - run: gh extension install github/gh-actions-lock --pin v0.4.0
-      - run: gh actions-lock --verify
+
+      - name: Determine whether workflow lockfile verification is needed
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_VERIFY: ${{ inputs.force_verify || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: node scripts/check-workflow-lockfile-scope.mjs
+
+      # Download the pinned release binary directly instead of `gh extension
+      # install`, which queries api.github.com/releases/latest and trips the
+      # repository installation API rate limit under concurrent PR activity.
+      - name: Install pinned gh-actions-lock binary
+        if: steps.scope.outputs.verify == 'true'
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/gh-actions-lock"
+          curl --fail --show-error --location --retry 5 --retry-all-errors \
+            -o "$bin" \
+            "https://github.com/github/gh-actions-lock/releases/download/${ACTIONS_LOCK_VERSION}/linux-amd64"
+          printf '%s  %s\n' "$ACTIONS_LOCK_SHA256" "$bin" | sha256sum -c -
+          chmod +x "$bin"
+
+      - name: Verify workflow lockfile
+        if: steps.scope.outputs.verify == 'true'
+        run: |
+          "$RUNNER_TEMP/gh-actions-lock" --verify

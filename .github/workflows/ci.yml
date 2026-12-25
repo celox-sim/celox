@@ -34,7 +34,12 @@ permissions:
 
 jobs:
   workflow-lockfile:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full_validation == 'true' || (needs.changes.outputs.queue == 'true' && needs.changes.outputs.workflow_lockfile == 'true')) }}
     uses: ./.github/workflows/verify-lockfile.yml
+    with:
+      ref: ${{ inputs.validation_ref || github.sha }}
+      force_verify: true
 
   changes:
     name: Detect changes
@@ -63,6 +68,7 @@ jobs:
       rust_libraries: ${{ steps.classify.outputs.rust_libraries }}
       rust_library_features: ${{ steps.classify.outputs.rust_library_features }}
       scripts: ${{ steps.classify.outputs.scripts }}
+      workflow_lockfile: ${{ steps.classify.outputs.workflow_lockfile }}
     steps:
       - name: Validate qualification revision
         if: inputs.validation_ref != ''
@@ -1174,7 +1180,7 @@ jobs:
             const jobs = JSON.parse(process.env.NEEDS);
             const changed = jobs.changes.outputs;
             const required = {
-              "workflow-lockfile": true,
+              "workflow-lockfile": changed.full_validation === "true" || changed.workflow_lockfile === "true",
               docs: changed.docs === "true",
               lint: [changed.rust, changed.javascript, changed.scripts].includes("true"),
               rust: [changed.rust, changed.napi].includes("true"),
