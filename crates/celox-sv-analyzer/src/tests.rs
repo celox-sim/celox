@@ -7100,8 +7100,8 @@ fn scope_randomize_validates_variable_arguments() {
             "std::randomize(value) with {value == 1;}",
         ),
         (
-            "enum bit [1:0] {A, B} value;",
-            "std::randomize(value) with {value == A;}",
+            "enum logic [1:0] {A = 2'b0x, B = 2'b10} value;",
+            "std::randomize(value) with {value == B;}",
         ),
         (
             "logic [64:0] value;",
@@ -7605,16 +7605,6 @@ fn class_randomize_rejects_unsupported_semantics() {
             "rand int x; constraint c { super.x == 1; }",
             "c.randomize()",
             "`super` in a class without a base class",
-        ),
-        (
-            "rand int x; constraint c { x inside {[1:$]}; }",
-            "c.randomize()",
-            "constraint",
-        ),
-        (
-            "rand int x; constraint c { (x == 1) <-> (x < 3); }",
-            "c.randomize()",
-            "constraints",
         ),
         ("randc bit [16:0] x;", "c.randomize()", "randc"),
         ("rand int x;", "c.srandom()", "argument"),

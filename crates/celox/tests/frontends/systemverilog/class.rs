@@ -923,11 +923,6 @@ fn constraints_on_handle_and_string_properties_are_rejected() {
             "a handle, string, container or property wider than 64 bits in a constraint",
         ),
         (
-            "class C; rand bit [3:0] x; bit [127:0] w; constraint k { x < w; } endclass",
-            "c.randomize()",
-            "a handle, string, container or property wider than 64 bits in a constraint",
-        ),
-        (
             "class C; rand bit [3:0] x; rand string q[$]; constraint k { x < 5; } endclass",
             "c.randomize()",
             "rand dynamic arrays and queues currently require integral elements",
@@ -936,12 +931,6 @@ fn constraints_on_handle_and_string_properties_are_rejected() {
             "class C; rand bit [3:0] x; randc bit [3:0] d[]; constraint k { x < 5; } endclass",
             "c.randomize()",
             "a randc dynamic array or queue",
-        ),
-        // The position of an element is a state expression (18.5.13).
-        (
-            "class C; rand int x, j; int a[]; constraint k { x != a[j]; } endclass",
-            "c.randomize()",
-            "an array position that a random variable decides in a constraint",
         ),
         // A member of a loop element is subject to its visibility (8.18).
         (
@@ -2180,7 +2169,7 @@ sv_backends! {
                     function void post_randomize(); calls++; endfunction
                 endclass
                 class Derived extends Base;
-                    constraint c { (x == 1) <-> (x < 3); }
+                    extern constraint c;
                 endclass
                 Base b;
                 Derived d;
@@ -3177,9 +3166,9 @@ fn uniqueness_constraints_keep_their_members_apart() {
             "members of types that are not equivalent",
         ),
         (
-            "rand int a; rand int q[];",
+            "rand int a; rand bit [7:0] q[];",
             "unique {a, q};",
-            "an array in a uniqueness constraint",
+            "members of types that are not equivalent",
         ),
     ] {
         let error = uniqueness_error(members, constraint);
@@ -6909,16 +6898,20 @@ fn randc_enumerations_and_rand_handles_are_told_by_their_types() {
 }
 
 /// A stream fills no class handle (6.24.3), and a scope randomize with
-/// constraints takes integral variables only, as their types tell.
+/// constraints rejects non-integral variables and enumerations with X/Z values.
 #[test]
-fn streams_into_handles_and_constrained_scope_randomize_of_enums_are_unsupported() {
+fn streams_into_handles_and_unsupported_constrained_scope_randomize_are_rejected() {
     for (items, expected) in [
         (
             "class C; endclass C c; bit [63:0] b; initial {>>{c}} = b;",
             "class handle",
         ),
         (
-            "typedef enum {A, B} e_t; e_t e; initial void'(std::randomize(e) with { e == A; });",
+            "string s; initial void'(std::randomize(s) with { 1; });",
+            "scope randomize",
+        ),
+        (
+            "typedef enum logic [1:0] {A = 2'b0x, B = 2'b01} e_t; e_t e; initial void'(std::randomize(e) with { e == B; });",
             "scope randomize",
         ),
     ] {
@@ -7412,5 +7405,200 @@ sv_backends! {
         sim.run_until(0).unwrap();
         assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
         assert_eq!(sim.get(sim.signal("checks")), 15u32.into());
+    }
+}
+
+sv_backends! {
+    // IEEE 1800-2023 18.5.4: `unique` mixing unpacked arrays with scalars
+    // and unpacked array slices.
+    fn constrained_randomize_unique_slices_and_mixed_members(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class Routing;
+                    rand bit [2:0] dst[6];
+                    rand bit [2:0] extra;
+                    constraint c {
+                        unique {dst, extra};
+                        foreach (dst[i]) int'(dst[i]) != i;
+                    }
+                endclass
+                class Sliced;
+                    rand bit [3:0] arr[6];
+                    constraint c {
+                        unique {arr[1:4]};
+                    }
+                endclass
+                Routing r;
+                Sliced s;
+                initial begin
+                    ok = 1'b1;
+                    r = new;
+                    repeat (8) begin
+                        ok &= r.randomize() == 1;
+                        for (int i = 0; i < 6; i++) begin
+                            ok &= int'(r.dst[i]) != i;
+                            ok &= r.dst[i] != r.extra;
+                            for (int j = i + 1; j < 6; j++)
+                                ok &= r.dst[i] != r.dst[j];
+                        end
+                    end
+                    ok &= r.randomize() with { dst[0] == extra; } == 0;
+                    s = new;
+                    repeat (8) begin
+                        ok &= s.randomize() == 1;
+                        for (int i = 1; i <= 4; i++)
+                            for (int j = i + 1; j <= 4; j++)
+                                ok &= s.arr[i] != s.arr[j];
+                    end
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("unique-slices.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+}
+
+sv_backends! {
+    // IEEE 1800-2023 18.5.8.1 & 11.5.1: `foreach` over packed dimensions and
+    // dynamic indexed part-selects in constraints.
+    fn constrained_randomize_packed_foreach_and_dynamic_select(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class ByteSwap;
+                    rand bit [3:0][7:0] x, y;
+                    constraint route {
+                        foreach (x[i]) y[3 - i] == x[i];
+                    }
+                endclass
+                class MaskedReverse;
+                    rand bit [15:0] data, mask, result;
+                    constraint flip {
+                        foreach (result[i]) result[i] == (data[15 - i] & mask[i]);
+                    }
+                endclass
+                class DynSelect;
+                    rand bit [15:0] word;
+                    rand bit [3:0] nibble;
+                    rand bit [1:0] lane;
+                    constraint pick {
+                        nibble == word[lane * 4 +: 4];
+                    }
+                endclass
+                ByteSwap swap;
+                MaskedReverse rev;
+                DynSelect ds;
+                initial begin
+                    ok = 1'b1;
+                    swap = new;
+                    repeat (8) begin
+                        bit [3:0][7:0] sx, sy;
+                        ok &= swap.randomize() == 1;
+                        sx = swap.x;
+                        sy = swap.y;
+                        for (int i = 0; i < 4; i++)
+                            ok &= sy[3 - i] == sx[i];
+                    end
+                    ok &= swap.randomize() with { (^x) != (^y); } == 0;
+                    rev = new;
+                    repeat (8) begin
+                        ok &= rev.randomize() == 1;
+                        for (int i = 0; i < 16; i++)
+                            ok &= rev.result[i] == (rev.data[15 - i] & rev.mask[i]);
+                    end
+                    ds = new;
+                    repeat (8) begin
+                        ok &= ds.randomize() == 1
+                           && ds.nibble == ds.word[ds.lane * 4 +: 4];
+                    end
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("packed-foreach.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+}
+
+sv_backends! {
+    // IEEE 1800-2023 11.4.13 & 18.5: `$` range bounds in `inside` and random
+    // indices into non-random state arrays.
+    fn constrained_randomize_inside_dollar_bounds_and_state_array_index(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class BoundsAndLut;
+                    rand bit [3:0] a;
+                    rand bit signed [7:0] neg_v;
+                    rand bit [1:0] idx;
+                    int fixed_lut[4];
+                    rand int fixed_pick;
+                    function new();
+                        fixed_lut = '{10, 20, 30, 40};
+                    endfunction
+                    constraint c {
+                        a inside {[4'd4:$]};
+                        neg_v inside {[$:-8'sd100]};
+                        fixed_pick == fixed_lut[idx];
+                    }
+                endclass
+                BoundsAndLut b;
+                initial begin
+                    ok = 1'b1;
+                    b = new;
+                    repeat (16) begin
+                        ok &= b.randomize() == 1
+                           && b.a >= 4'd4
+                           && b.neg_v <= -8'sd100
+                           && b.fixed_pick == b.fixed_lut[b.idx];
+                    end
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("inside-dollar.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+}
+
+sv_backends! {
+    // 512-bit constrained properties and arrays (verald_wide_tied / verald_wide_mask).
+    fn constrained_randomize_512bit_properties_and_arrays(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class WideTied;
+                    rand bit [511:0] a, b, c;
+                    constraint tie {
+                        a < b;
+                        c == (a ^ b);
+                    }
+                endclass
+                class WideMask;
+                    rand bit [511:0] mask;
+                    rand bit [511:0] data[4];
+                    constraint c {
+                        mask != 0;
+                        foreach (data[i]) (data[i] & mask) == data[i];
+                    }
+                endclass
+                WideTied wt;
+                WideMask wm;
+                initial begin
+                    ok = 1'b1;
+                    wt = new;
+                    repeat (4) begin
+                        ok &= wt.randomize() == 1 && wt.a < wt.b && wt.c == (wt.a ^ wt.b);
+                    end
+                    wm = new;
+                    repeat (4) begin
+                        ok &= wm.randomize() == 1 && wm.mask != 512'd0;
+                        for (int i = 0; i < 4; i++)
+                            ok &= (wm.data[i] & wm.mask) == wm.data[i];
+                    end
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("wide-512.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
     }
 }

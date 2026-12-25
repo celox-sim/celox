@@ -192,3 +192,61 @@ module Top(output int checks);
   end
 endmodule"#)
  (top Top) (run_until 0) (assert_eq checks 31))
+
+(case constrained_randomize_wide_properties_and_arrays
+  (source "constrained_wide.sv" #"
+module Top(output bit ok);
+  class WideTied;
+    rand bit [95:0] a, b, c;
+    constraint tie {
+      a < b;
+      c == (a ^ b);
+    }
+  endclass
+  class WideMask;
+    rand bit [95:0] mask;
+    rand bit [95:0] data[2];
+    constraint c {
+      mask != 96'd0;
+      foreach (data[i]) (data[i] & mask) == data[i];
+    }
+  endclass
+  class WideArith;
+    rand bit [127:0] x, y, s;
+    rand bit [63:0] hi;
+    constraint c {
+      x != '0;
+      y == 128'h0000_0000_0000_0001_ffff_ffff_ffff_ffff;
+      s == x + y;
+      hi == s[127:64];
+      (^x) == 1'b1;
+    }
+  endclass
+  WideTied wt;
+  WideMask wm;
+  WideArith wa;
+  initial begin
+    ok = 1'b1;
+    wt = new;
+    repeat (4) begin
+      ok &= wt.randomize() == 1 && wt.a < wt.b && wt.c == (wt.a ^ wt.b);
+    end
+    wm = new;
+    repeat (4) begin
+      ok &= wm.randomize() == 1 && wm.mask != 96'd0;
+      for (int i = 0; i < 2; i++)
+        ok &= (wm.data[i] & wm.mask) == wm.data[i];
+    end
+    wa = new;
+    repeat (4) begin
+      ok &= wa.randomize() == 1
+         && wa.x != 128'd0
+         && wa.s == wa.x + wa.y
+         && wa.hi == wa.s[127:64]
+         && (^wa.x) == 1'b1;
+    end
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq ok 1))
