@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { changedFilesBetween } from "./ci-rust-scope.mjs";
 import {
   affectsHeliodorArm64,
+  affectsWorkflowLockfile,
   classifyFiles,
   cutsRelease,
   rustScopeOutputs,
@@ -153,6 +154,7 @@ test("full validation overrides even an empty valid diff", () => {
       fast_queue: false,
       rust_backend_filter: false,
       heliodor_arm64: true,
+      workflow_lockfile: true,
       // The whole Rust workspace, with no package scope or filter.
       rust_full: true,
       rust_packages: false,
@@ -226,11 +228,12 @@ test("unknown queue diffs select all paths without running release qualification
   assert.deepEqual(runClassifier("", "", MASTER_GROUP), {
     ...all,
     heliodor_arm64: true,
+    workflow_lockfile: true,
   });
   // Other events still run every path, but without the release gate.
   assert.deepEqual(
     runClassifier("", "", { GITHUB_EVENT_NAME: "pull_request" }),
-    { ...all, heliodor_arm64: true },
+    { ...all, heliodor_arm64: true, workflow_lockfile: true },
   );
 });
 
@@ -278,6 +281,7 @@ test("other merge groups are not releases", () => {
   assert.deepEqual(runClassifier(head, head, MASTER_GROUP), {
     ...none,
     heliodor_arm64: false,
+    workflow_lockfile: false,
   });
 });
 
@@ -460,6 +464,28 @@ test("generic Rust changes do not schedule ARM64 Heliodor on pull requests", () 
   );
 });
 
+test("workflow lockfile changes track workflows, actions, and scope scripts", () => {
+  for (const path of [
+    ".github/workflows/ci.yml",
+    ".github/workflows/actions.lock",
+    ".github/actions/setup-rust/action.yml",
+    "nested/action.yaml",
+    "scripts/ci-changes.mjs",
+    "scripts/check-workflow-lockfile-scope.mjs",
+  ]) {
+    assert.equal(affectsWorkflowLockfile([path]), true, path);
+  }
+  assert.equal(
+    affectsWorkflowLockfile([
+      "crates/aplite/src/lib.rs",
+      "docs/index.md",
+      "scripts/check-pr-title.mjs",
+      ".mergify.yml",
+    ]),
+    false,
+  );
+});
+
 test("queue drafts do not run release gates even with an unknown diff", () => {
   assert.deepEqual(
     runClassifier("", "", {
@@ -467,7 +493,7 @@ test("queue drafts do not run release gates even with an unknown diff", () => {
       MERGE_GROUP_BASE_REF: "refs/heads/master",
       QUEUE_VALIDATION: "true",
     }),
-    { ...all, heliodor_arm64: true },
+    { ...all, heliodor_arm64: true, workflow_lockfile: true },
   );
 });
 
@@ -513,7 +539,7 @@ test("PR branches behind their base ignore unmerged base changes", (t) => {
   assert.deepEqual(changedFilesBetween(base, head, repository), ["CONTRIBUTING.md"]);
   assert.deepEqual(
     runClassifier(base, head, { GITHUB_EVENT_NAME: "pull_request" }, repository),
-    { ...none, docs: true, heliodor_arm64: false },
+    { ...none, docs: true, heliodor_arm64: false, workflow_lockfile: false },
   );
 });
 
