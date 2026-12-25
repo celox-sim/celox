@@ -1,0 +1,6 @@
+Revision history for #6908:
+
+rev 2 (content) 2026-12-24 17:24 UTC — Fix build_force_bindings structured port alias check to compare target.state_address instead of aliased layout offset
+rev 1 (initial) 2026-12-24 17:24 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6908,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"2f627fb25795275c39c65df0f919cb9e06c9ffca","timestamp_iso":"2026-12-24T17:24:00Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"2f627fb25795275c39c65df0f919cb9e06c9ffca","new_sha":"24bd52e76b651f8c0e0e9d60fe931d5de356f062","timestamp_iso":"2026-12-24T17:24:00Z","reason":"Fix build_force_bindings structured port alias check to compare target.state_address instead of aliased layout offset","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/2f627fb25795275c39c65df0f919cb9e06c9ffca...24bd52e76b651f8c0e0e9d60fe931d5de356f062"}]} -->
