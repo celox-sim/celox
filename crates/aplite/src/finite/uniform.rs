@@ -6,6 +6,7 @@ use std::sync::Arc;
 mod affine;
 mod cache;
 pub use cache::UniformCache;
+mod cofactor;
 mod components;
 mod diagram;
 mod distinct;
@@ -44,6 +45,7 @@ enum Plan {
     Modular(modular::Product),
     Sum(sum::Sum),
     Quotas(Box<quotas::Quotas>),
+    Cases(Box<cofactor::Cases>),
     Product {
         plans: Vec<Plan>,
         total: BigUint,
@@ -207,7 +209,7 @@ impl UniformSampler {
             work: 0,
             time_check_in: 0,
         };
-        result.assignments = self.plan.unrank(rank);
+        result.assignments = self.plan.unrank(rank, &mut replay)?;
         for (name, rhs) in &self.derived {
             let value = evaluate(
                 rhs,
@@ -301,7 +303,7 @@ pub(super) fn probe_words(
     let Some(rank) = draw_rank(plan.count(), || splitmix64(&mut seed)) else {
         return Ok(WordProbe::Miss);
     };
-    Ok(WordProbe::Model(plan.unrank(&rank)))
+    Ok(WordProbe::Model(plan.unrank(&rank, b)?))
 }
 
 impl Plan {
@@ -344,9 +346,36 @@ impl Plan {
             Self::Modular(product) => &product.total,
             Self::Sum(sum) => &sum.total,
             Self::Quotas(table) => &table.total,
+            Self::Cases(cases) => &cases.total,
             Self::Dpll(tree) => tree.count(),
             Self::Buckets(tree) => tree.count(),
             Self::Product { total, .. } => total,
+        }
+    }
+
+    fn storage(&self) -> (usize, usize) {
+        match self {
+            Self::Bits { diagram, .. } => diagram.storage(),
+            Self::Affine(a) => a.storage(),
+            Self::Pairs(p) => p.storage(),
+            Self::Sum(sum) => sum.storage(),
+            Self::Quotas(table) => table.storage(),
+            Self::Matching(m) => m.storage(),
+            Self::Dpll(tree) => tree.storage(),
+            Self::Buckets(tree) => tree.storage(),
+            Self::Cases(cases) => cases.storage(),
+            Self::Distinct(_) | Self::Modular(_) | Self::Words(_) => {
+                (0, self.count().bits().div_ceil(64) as usize)
+            }
+            Self::Product { plans, total } => {
+                let (mut nodes, mut words) = (0usize, total.bits().div_ceil(64) as usize);
+                for part in plans {
+                    let (n, w) = part.storage();
+                    nodes += n;
+                    words += w;
+                }
+                (nodes, words)
+            }
         }
     }
 
@@ -356,6 +385,29 @@ impl Plan {
         projection: &Env,
         variables: HashMap<String, Sort>,
         split: bool,
+        derived: &mut Vec<(String, Term)>,
+        budget: &mut Budget,
+    ) -> Res<Self> {
+        Self::compile_with(
+            blast,
+            formula,
+            projection,
+            variables,
+            split,
+            cofactor::MAX_CASES,
+            derived,
+            budget,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_with(
+        blast: &mut Blast,
+        formula: &Term,
+        projection: &Env,
+        variables: HashMap<String, Sort>,
+        split: bool,
+        max_cases: usize,
         derived: &mut Vec<(String, Term)>,
         budget: &mut Budget,
     ) -> Res<Self> {
@@ -373,8 +425,9 @@ impl Plan {
             return Ok(Self::Dpll(tree));
         }
         if split
-            && let Some(plan) =
-                components::compile(blast, formula, &variables, selected, derived, budget)?
+            && let Some(plan) = components::compile(
+                blast, formula, &variables, selected, max_cases, derived, budget,
+            )?
         {
             return Ok(plan);
         }
@@ -391,6 +444,11 @@ impl Plan {
                 blast.vars += variables.len();
                 return Ok(Self::Dpll(tree));
             }
+        }
+        if let Some(plan) = cofactor::compile(
+            blast, formula, projection, &variables, selected, max_cases, budget,
+        )? {
+            return Ok(plan);
         }
         // Raw CNF plans already reconstruct every hidden input. Only
         // recover aliases for components that actually need bit blasting.
@@ -459,28 +517,29 @@ impl Plan {
         Ok(Self::Bits { diagram, inputs })
     }
 
-    fn unrank(&self, rank: &BigUint) -> BTreeMap<String, Scalar> {
+    fn unrank(&self, rank: &BigUint, b: &mut Budget) -> Res<BTreeMap<String, Scalar>> {
         let (diagram, inputs) = match self {
             Self::Product { plans, .. } => {
                 // The mixed-radix digits select one rank per component.
                 let mut rest = rank.clone();
                 let mut model = BTreeMap::new();
                 for part in plans {
-                    model.extend(part.unrank(&(&rest % part.count())));
+                    model.extend(part.unrank(&(&rest % part.count()), b)?);
                     rest /= part.count();
                 }
-                return model;
+                return Ok(model);
             }
-            Self::Words(words) => return words.unrank(rank),
-            Self::Affine(a) => return a.unrank(rank),
-            Self::Pairs(p) => return p.unrank(rank),
-            Self::Distinct(distinct) => return distinct.unrank(rank),
-            Self::Matching(m) => return m.unrank(rank),
-            Self::Modular(product) => return product.unrank(rank),
-            Self::Sum(sum) => return sum.unrank(rank),
-            Self::Quotas(table) => return table.unrank(rank),
-            Self::Dpll(tree) => return tree.unrank(rank),
-            Self::Buckets(tree) => return tree.unrank(rank),
+            Self::Words(words) => return Ok(words.unrank(rank)),
+            Self::Affine(a) => return Ok(a.unrank(rank)),
+            Self::Pairs(p) => return Ok(p.unrank(rank)),
+            Self::Distinct(distinct) => return Ok(distinct.unrank(rank)),
+            Self::Matching(m) => return Ok(m.unrank(rank)),
+            Self::Modular(product) => return Ok(product.unrank(rank)),
+            Self::Sum(sum) => return Ok(sum.unrank(rank)),
+            Self::Quotas(table) => return Ok(table.unrank(rank)),
+            Self::Cases(cases) => return cases.unrank(rank, b),
+            Self::Dpll(tree) => return Ok(tree.unrank(rank)),
+            Self::Buckets(tree) => return Ok(tree.unrank(rank)),
             Self::Bits { diagram, inputs } => (diagram, inputs),
         };
         let bits = diagram.unrank(rank.clone());
@@ -500,6 +559,6 @@ impl Plan {
             };
             assignments.insert(input.name.clone(), value);
         }
-        assignments
+        Ok(assignments)
     }
 }
