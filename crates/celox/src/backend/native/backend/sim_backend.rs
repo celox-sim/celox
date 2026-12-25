@@ -347,7 +347,7 @@ impl super::super::super::SimBackend for NativeBackend {
         }
     }
 
-    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalRef {
+    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalSlot {
         let layout = &self.compiled.layout;
         let offset = layout.offsets.get(addr).copied().unwrap_or(0);
         let width = layout.widths.get(addr).copied().unwrap_or(0);
@@ -361,7 +361,7 @@ impl super::super::super::SimBackend for NativeBackend {
                 element_stride: array.element_stride,
                 plane_size: array.plane_size,
             });
-        SignalRef {
+        SignalSlot {
             offset,
             width,
             is_4state,
@@ -389,13 +389,13 @@ impl super::super::super::SimBackend for NativeBackend {
         self.compiled.apply_event_map.get(addr).copied()
     }
 
-    fn set<T: Copy>(&mut self, signal: SignalRef, val: T) {
+    fn set<T: Copy>(&mut self, signal: SignalSlot, val: T) {
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         self.store_scalar(signal, val);
     }
 
     #[inline]
-    fn set_scheduler_slot<T: Copy>(&mut self, signal: SignalRef, val: T) {
+    fn set_scheduler_slot<T: Copy>(&mut self, signal: SignalSlot, val: T) {
         if Self::exact_scalar::<T>(signal)
             && !(self.compiled.options.four_state && signal.is_4state)
         {
@@ -412,7 +412,7 @@ impl super::super::super::SimBackend for NativeBackend {
         }
     }
 
-    fn set_wide(&mut self, signal: SignalRef, val: BigUint) {
+    fn set_wide(&mut self, signal: SignalSlot, val: BigUint) {
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         let clear_mask = self.compiled.options.four_state && signal.is_4state;
         self.write_signal_plane(signal, false, &val);
@@ -421,7 +421,7 @@ impl super::super::super::SimBackend for NativeBackend {
         }
     }
 
-    fn set_four_state(&mut self, signal: SignalRef, val: BigUint, mask: BigUint) {
+    fn set_four_state(&mut self, signal: SignalSlot, val: BigUint, mask: BigUint) {
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         let write_mask = self.compiled.options.four_state && signal.is_4state;
         self.write_signal_plane(signal, false, &val);
@@ -430,12 +430,12 @@ impl super::super::super::SimBackend for NativeBackend {
         }
     }
 
-    fn get(&self, signal: SignalRef) -> BigUint {
+    fn get(&self, signal: SignalSlot) -> BigUint {
         self.read_signal_plane(signal, false)
     }
 
     #[inline]
-    fn get_scheduler_slot<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_scheduler_slot<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         if Self::exact_scalar::<T>(signal) {
             // SAFETY: the slot is a scalar of exactly `T`'s bytes inside the
             // state image.
@@ -450,7 +450,7 @@ impl super::super::super::SimBackend for NativeBackend {
         }
     }
 
-    fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_as<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         let bs = get_byte_size(signal.width);
         let provided_size = std::mem::size_of::<T>();
         if signal.array_layout.is_some() {
@@ -477,7 +477,7 @@ impl super::super::super::SimBackend for NativeBackend {
         val
     }
 
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         let val = self.read_signal_plane(signal, false);
         let mask = if self.compiled.options.four_state && signal.is_4state {
             self.read_signal_plane(signal, true)

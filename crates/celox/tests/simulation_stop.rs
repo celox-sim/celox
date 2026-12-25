@@ -50,12 +50,13 @@ fn resumed_process_reads_settled_raw_host_writes() {
         sim.modify(|io| io.set(d, 0u32)).unwrap();
         assert_eq!(sim.step().unwrap(), Some(0));
         assert!(sim.is_stopped());
+        let d_offset = sim.signal_layout(d).offset;
         for (value, stopped) in [(41u32, true), (9, false)] {
             let (memory, size) = sim.memory_as_mut_ptr();
-            assert!(d.offset + 4 <= size);
+            assert!(d_offset + 4 <= size);
             // Safety: d is a live 32-bit input within this simulator's memory.
             unsafe {
-                std::ptr::copy_nonoverlapping(value.to_le_bytes().as_ptr(), memory.add(d.offset), 4)
+                std::ptr::copy_nonoverlapping(value.to_le_bytes().as_ptr(), memory.add(d_offset), 4)
             };
             sim.note_raw_writes();
             assert_eq!(sim.step().unwrap(), Some(0));
@@ -150,12 +151,14 @@ fn resumed_slot_settles_raw_derived_clocks_and_waits() {
         .unwrap();
         assert_eq!(sim.step().unwrap(), Some(0));
         assert!(sim.is_stopped());
+        let d_offset = sim.signal_layout(d).offset;
+        let clk_offset = sim.signal_layout(clk).offset;
         let (memory, size) = sim.memory_as_mut_ptr();
-        assert!(d.offset + 4 <= size && clk.offset < size);
+        assert!(d_offset + 4 <= size && clk_offset < size);
         // Safety: these are live inputs within the simulator's allocation.
         unsafe {
-            std::ptr::copy_nonoverlapping(41u32.to_le_bytes().as_ptr(), memory.add(d.offset), 4);
-            memory.add(clk.offset).write(1);
+            std::ptr::copy_nonoverlapping(41u32.to_le_bytes().as_ptr(), memory.add(d_offset), 4);
+            memory.add(clk_offset).write(1);
         }
         sim.note_raw_writes();
         assert_eq!(sim.step().unwrap(), Some(0));
@@ -241,10 +244,11 @@ fn resumed_slot_merges_host_derived_edges_with_pending_edges() {
         assert_eq!(sim.get(source_edges), 1u32.into());
         assert_eq!(sim.get(pending_edges), 0u32.into());
         assert_eq!(sim.get(gated_edges), 0u32.into());
+        let enable_offset = sim.signal_layout(enable).offset;
         let (memory, size) = sim.memory_as_mut_ptr();
-        assert!(enable.offset < size);
+        assert!(enable_offset < size);
         // Safety: enable is a live input within the simulator's allocation.
-        unsafe { memory.add(enable.offset).write(1) };
+        unsafe { memory.add(enable_offset).write(1) };
         sim.note_raw_writes();
         assert_eq!(sim.step().unwrap(), Some(5));
         assert!(!sim.is_stopped());
@@ -293,10 +297,11 @@ fn resumed_slot_keeps_opposite_edges_after_host_settle() {
             assert!(sim.is_stopped());
             assert_eq!(sim.get(gated), 0u8.into());
             let initial_falls = sim.get(falls);
+            let enable_offset = sim.signal_layout(enable).offset;
             let (memory, size) = sim.memory_as_mut_ptr();
-            assert!(enable.offset < size);
+            assert!(enable_offset < size);
             // Safety: enable is a live input within the simulator's allocation.
-            unsafe { memory.add(enable.offset).write(1) };
+            unsafe { memory.add(enable_offset).write(1) };
             sim.note_raw_writes();
             assert_eq!(sim.step().unwrap(), Some(5));
             assert!(!sim.is_stopped());
@@ -343,10 +348,11 @@ fn host_reversal_uses_the_level_at_the_stop() {
         sim.run_until(5).unwrap();
         assert!(sim.is_stopped());
         assert_eq!(sim.get(gated), 1u8.into());
+        let enable_offset = sim.signal_layout(enable).offset;
         let (memory, size) = sim.memory_as_mut_ptr();
-        assert!(enable.offset < size);
+        assert!(enable_offset < size);
         // Safety: enable is a live input within the simulator's allocation.
-        unsafe { memory.add(enable.offset).write(0) };
+        unsafe { memory.add(enable_offset).write(0) };
         sim.note_raw_writes();
         assert_eq!(sim.step().unwrap(), Some(5));
         assert_eq!(sim.get(gated), 0u8.into());
@@ -455,12 +461,14 @@ fn stopped_process_resumes_before_host_woken_waiters() {
         assert_eq!(sim.get(first_seen), 42u32.into());
         assert_eq!(sim.get(waiter_runs), 0u32.into());
         assert_eq!(sim.get(shared), 0u32.into());
+        let d_offset = sim.signal_layout(d).offset;
+        let raw_wake_offset = sim.signal_layout(raw_wake).offset;
         let (memory, size) = sim.memory_as_mut_ptr();
-        assert!(d.offset + 4 <= size && raw_wake.offset < size);
+        assert!(d_offset + 4 <= size && raw_wake_offset < size);
         // Safety: both live inputs lie within the simulator's allocation.
         unsafe {
-            std::ptr::copy_nonoverlapping(9u32.to_le_bytes().as_ptr(), memory.add(d.offset), 4);
-            memory.add(raw_wake.offset).write(1);
+            std::ptr::copy_nonoverlapping(9u32.to_le_bytes().as_ptr(), memory.add(d_offset), 4);
+            memory.add(raw_wake_offset).write(1);
         }
         sim.note_raw_writes();
         assert_eq!(sim.step().unwrap(), Some(0));

@@ -30,7 +30,7 @@ impl StrobeCall {
 impl<B: SimBackend> Simulator<B> {
     pub(super) fn postponed_call(
         &self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
     ) -> Result<StrobeCall, Halt> {
         let descriptor = if (site.operation == 18 || site.operation == 16 && !site.args.is_empty())
             && let Some(arg) = site.args.first()
@@ -72,7 +72,7 @@ impl<B: SimBackend> Simulator<B> {
         })
     }
 
-    pub(crate) fn queue_strobe(&mut self, site: &HostRequestSite<SignalRef>) -> Result<(), Halt> {
+    pub(crate) fn queue_strobe(&mut self, site: &HostRequestSite<SignalSlot>) -> Result<(), Halt> {
         let call = self.postponed_call(site)?;
         self.pending_host_events.lock().unwrap().strobes.push(call);
         Ok(())

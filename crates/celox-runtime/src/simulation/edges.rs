@@ -5,7 +5,7 @@ use celox_design::edges::{LEVEL_UNKNOWN, scheduled_edge, settled_edge};
 
 use super::round::Round;
 use super::{SimulationState, edge_level};
-use crate::{SignalRef, backend::SimBackend};
+use crate::{SignalSlot, backend::SimBackend};
 
 impl<B: SimBackend> SimulationState<B> {
     /// Take the levels of the event signals as the baseline that edge
@@ -57,7 +57,7 @@ impl<B: SimBackend> SimulationState<B> {
 
     /// The current edge level of an event signal (see [`edge_level`]).
     #[inline]
-    pub(super) fn level(&self, backend: &B, signal: SignalRef) -> u8 {
+    pub(super) fn level(&self, backend: &B, signal: SignalSlot) -> u8 {
         if self.four_state {
             self.level_four_state(backend, signal)
         } else {
@@ -66,7 +66,7 @@ impl<B: SimBackend> SimulationState<B> {
     }
 
     #[inline(never)]
-    fn level_four_state(&self, backend: &B, signal: SignalRef) -> u8 {
+    fn level_four_state(&self, backend: &B, signal: SignalSlot) -> u8 {
         edge_level::<true, _>(backend, signal)
     }
 

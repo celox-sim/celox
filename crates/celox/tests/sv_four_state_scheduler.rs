@@ -834,6 +834,54 @@ macro_rules! four_state_scheduler {
                 run(&mut sim, 31);
                 assert_eq!(value(&mut sim, "elem_out"), (0x30 ^ 0x5a, 0));
             }
+
+            #[test]
+            fn mixed_two_state_and_four_state_objects_pack_single_plane_without_corruption() {
+                let mut sim = simulation(
+                    r#";
+  bit clk = 0;
+  bit [63:0] b0 = 64'h0123_4567_89ab_cdef;
+  logic [63:0] l0 = 64'hxxxx_ffff_0000_zzzz;
+  bit [31:0] b_arr [0:7];
+  logic [31:0] l_arr [0:7];
+  bit [2:0] idx = 0;
+  bit [63:0] b_out;
+  logic [63:0] l_out;
+  bit [31:0] b_arr_out;
+  logic [31:0] l_arr_out;
+
+  always #5 clk = ~clk;
+  always_ff @(posedge clk) begin
+    b0 <= b0 + 64'h1111_2222_3333_4444;
+    l0 <= {l0[31:0], b0[31:0]};
+    b_arr[idx] <= b0[31:0];
+    l_arr[idx] <= l0[31:0];
+    idx <= idx + 3'd1;
+  end
+  assign b_out = b0 ^ {32'h0, b_arr[idx - 3'd1]};
+  assign l_out = l0 ^ {32'h0, l_arr[idx - 3'd1]};
+  assign b_arr_out = b_arr[3'd2];
+  assign l_arr_out = l_arr[3'd2];
+"#,
+                );
+                // Verify 2-state objects truly use a single plane in 4-state mode.
+                let b0_slot = sim.signal_layout(sim.signal("b0"));
+                let l0_slot = sim.signal_layout(sim.signal("l0"));
+                assert!(!b0_slot.is_4state);
+                assert!(l0_slot.is_4state);
+
+                run(&mut sim, 65);
+                // After 6 posedges (5, 15, 25, 35, 45, 55):
+                // b0 is pure 2-state and must never acquire a mask from adjacent l0.
+                assert_eq!(value(&mut sim, "b0").1, 0);
+                assert_eq!(value(&mut sim, "b_out").1, 0);
+                assert_eq!(value(&mut sim, "b_arr_out").1, 0);
+                // l_arr[2] received l0[31:0] at edge 3 (t=25) when l0 had known lower 32 bits
+                // (shifted in from b0 on edge 1).
+                assert_eq!(value(&mut sim, "l_arr_out").1, 0);
+                // l0 itself is completely known after 2 shifts of b0[31:0].
+                assert_eq!(value(&mut sim, "l0").1, 0);
+            }
         }
     };
 }

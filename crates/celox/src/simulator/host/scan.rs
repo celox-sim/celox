@@ -33,7 +33,7 @@ fn trim_packed_padding(bytes: &[u8]) -> &[u8] {
 impl<B: SimBackend> Simulator<B> {
     pub(crate) fn run_scan_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
         _timestamp: u64,
     ) -> Result<(), Halt> {
         let error = |message| {

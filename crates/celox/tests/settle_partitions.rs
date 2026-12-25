@@ -292,9 +292,10 @@ module Top (
     assert_eq!(sim.get(b2), BigUint::from(3u8));
 
     // A retained raw view still requires full evaluation on every settle.
+    let a_offset = sim.signal_layout(a).offset;
     let (memory, _) = sim.memory_as_mut_ptr();
     // SAFETY: a names an eight-bit input in this allocation.
-    unsafe { *memory.add(a.offset) = 11 };
+    unsafe { *memory.add(a_offset) = 11 };
     sim.eval_comb().unwrap();
     assert_eq!(sim.get(a2), BigUint::from(14u8));
     assert_eq!(unsafe { *memory.add(untracked) }, 1);
@@ -689,7 +690,7 @@ endmodule
     macro_rules! padded_trace {
         ($sim:expr) => {{
             let mut sim = $sim;
-            let strided = sim.signal("m").array_layout.is_some();
+            let strided = sim.signal_layout(sim.signal("m")).array_layout.is_some();
             let (clk, we, idx, d, ri) = (
                 sim.event("clk"),
                 sim.signal("we"),

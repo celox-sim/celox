@@ -5,7 +5,7 @@ use super::*;
 
 pub(in crate::backend::interp::direct::jit) fn compile(
     k: &Kernel,
-    signals: &[SignalRef],
+    signals: &[SignalSlot],
     observer: &Observer,
     size: usize,
 ) -> Option<HotspotCode> {

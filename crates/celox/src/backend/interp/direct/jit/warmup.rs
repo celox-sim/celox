@@ -144,7 +144,7 @@ impl Transitions {
 pub(super) struct Inputs {
     pub(super) entries: Entries,
     drivers: Option<comb_cache::DriverBatch>,
-    signals: Arc<Vec<SignalRef>>,
+    signals: Arc<Vec<SignalSlot>>,
     masks: Vec<Vec<usize>>,
     size: usize,
 }

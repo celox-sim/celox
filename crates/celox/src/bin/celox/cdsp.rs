@@ -153,6 +153,7 @@ fn format_time(time: u128) -> String {
 
 struct Item {
     signal: SignalRef,
+    width: usize,
     bytes: Range<usize>,
     input: bool,
     output: bool,
@@ -173,17 +174,24 @@ struct Sample {
 }
 
 impl Waveforms {
-    fn add_instance(&mut self, scope: &str, instance: InstanceHierarchy) {
+    fn add_instance<B: SimBackend>(
+        &mut self,
+        simulation: &Simulation<B>,
+        scope: &str,
+        instance: InstanceHierarchy,
+    ) {
         self.scopes.insert(scope.into(), instance.module_name);
         for named in instance.signals {
-            if named.info.value_kind.is_handle() || named.signal.width == 0 {
+            let width = simulation.signal_layout(named.signal).width;
+            if named.info.value_kind.is_handle() || width == 0 {
                 continue;
             }
-            let end = self.sample_bytes + named.signal.width.div_ceil(32) * 4;
+            let end = self.sample_bytes + width.div_ceil(32) * 4;
             self.items.insert(
                 child_path(scope, &named.name),
                 Item {
                     signal: named.signal,
+                    width,
                     bytes: self.sample_bytes..end,
                     input: matches!(
                         named.info.var_kind,
@@ -204,7 +212,7 @@ impl Waveforms {
                 } else {
                     name.clone()
                 };
-                self.add_instance(&child_path(scope, &name), child);
+                self.add_instance(simulation, &child_path(scope, &name), child);
             }
         }
     }
@@ -526,7 +534,7 @@ impl Session {
                         (
                             name.clone(),
                             json!({
-                                "type": "node", "width": item.signal.width, "lsb_at": 0,
+                                "type": "node", "width": item.width, "lsb_at": 0,
                                 "input": item.input, "output": item.output, "settable": false,
                                 "src": null, "attributes": {},
                             }),
@@ -756,7 +764,7 @@ pub(super) fn serve<B: SimBackend>(
 ) -> Result<(), String> {
     let exponent = simulation.program().design.time_precision.exponent();
     let mut waves = Waveforms::default();
-    waves.add_instance("", simulation.named_hierarchy());
+    waves.add_instance(simulation, "", simulation.named_hierarchy());
     let mut session = Session {
         waves,
         references: BTreeMap::new(),

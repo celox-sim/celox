@@ -3,7 +3,7 @@
 use fxhash::{FxHashMap, FxHashSet};
 
 use crate::{
-    SignalRef, SimulatorErrorCode,
+    SignalSlot, SimulatorErrorCode,
     backend::SimBackend,
     timing::{CountedRefs, GatedWriteRefs, Halt, Value, read, write_gated},
 };
@@ -93,7 +93,7 @@ pub trait UnitExecutor {
     fn put_compiled_host_inputs(
         &mut self,
         pending: bool,
-        writes: Vec<(SignalRef, Value)>,
+        writes: Vec<(SignalSlot, Value)>,
     ) -> Result<(), SimulatorErrorCode> {
         if !pending && writes.is_empty() {
             Ok(())
@@ -153,7 +153,7 @@ pub trait UnitExecutor {
     /// current scheduler time in the design's precision units.
     fn host_request(
         &mut self,
-        request: &celox_design::HostRequestSite<SignalRef>,
+        request: &celox_design::HostRequestSite<SignalSlot>,
         _timestamp: u64,
     ) -> Result<(), Halt> {
         Err(SimulatorErrorCode::Runtime {
@@ -172,7 +172,7 @@ pub trait UnitExecutor {
 pub trait HostBoundary: UnitExecutor {
     /// Values the host wrote to signals that a wait watches since the last
     /// call, in write order (see [`crate::HostWatch`]).
-    fn take_host_writes(&mut self) -> Vec<(SignalRef, Value)> {
+    fn take_host_writes(&mut self) -> Vec<(SignalSlot, Value)> {
         Vec::new()
     }
 
@@ -276,12 +276,12 @@ pub trait HostBoundary: UnitExecutor {
     /// Include this slot in [`Self::retain_process_values`]. Hosts that can
     /// rule out a root by address may skip materializing the saved value.
     /// Existing hosts receive all the live slots in frame order.
-    fn needs_process_value(&self, _signal: crate::SignalRef) -> bool {
+    fn needs_process_value(&self, _signal: crate::SignalSlot) -> bool {
         true
     }
 
     /// Live values kept in dynamic process frames, outside backend state memory.
-    fn retain_process_values(&mut self, _values: &[(crate::SignalRef, crate::timing::Value)]) {}
+    fn retain_process_values(&mut self, _values: &[(crate::SignalSlot, crate::timing::Value)]) {}
 
     /// Visit the live values in frame order at one safepoint. Hosts that
     /// only need heap handles can consume them as the frames are decoded.
@@ -289,7 +289,7 @@ pub trait HostBoundary: UnitExecutor {
     #[doc(hidden)]
     fn retain_live_process_values(
         &mut self,
-        visit: impl FnOnce(&Self, &mut dyn FnMut(SignalRef, std::borrow::Cow<'_, Value>)),
+        visit: impl FnOnce(&Self, &mut dyn FnMut(SignalSlot, std::borrow::Cow<'_, Value>)),
     ) where
         Self: Sized,
     {
@@ -379,7 +379,7 @@ pub struct HostWatch {
     /// Gated wait terms by the offset of their signal, whose counters a
     /// write bumps with the gate as the write leaves it.
     gated: FxHashMap<usize, Vec<GatedWriteRefs>>,
-    log: Vec<(SignalRef, Value)>,
+    log: Vec<(SignalSlot, Value)>,
 }
 
 impl HostWatch {
@@ -409,7 +409,7 @@ impl HostWatch {
     pub fn write<B: SimBackend>(
         &mut self,
         backend: &mut B,
-        signal: SignalRef,
+        signal: SignalSlot,
         write: impl FnOnce(&mut B),
     ) {
         let counted = self.counted.get(&signal.offset).copied();
@@ -439,17 +439,17 @@ impl HostWatch {
     }
 
     /// The logged values of waited signals, in write order.
-    pub fn log(&self) -> &[(SignalRef, Value)] {
+    pub fn log(&self) -> &[(SignalSlot, Value)] {
         &self.log
     }
 
     /// Replace the log, as when returning to a saved state.
-    pub fn set_log(&mut self, log: Vec<(SignalRef, Value)>) {
+    pub fn set_log(&mut self, log: Vec<(SignalSlot, Value)>) {
         self.log = log;
     }
 
     /// Take the logged values of waited signals, in write order.
-    pub fn take_log(&mut self) -> Vec<(SignalRef, Value)> {
+    pub fn take_log(&mut self) -> Vec<(SignalSlot, Value)> {
         std::mem::take(&mut self.log)
     }
 

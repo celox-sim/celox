@@ -1,6 +1,6 @@
 //! Host-side execution of IEEE 1800-2023 21.7.1 VCD tasks.
 pub(crate) mod ports;
-use crate::ir::SignalRef;
+use crate::ir::SignalSlot;
 use crate::{Simulator, backend::SimBackend};
 use celox_design::HostRequestSite;
 use celox_runtime::Halt;
@@ -9,7 +9,7 @@ use num_traits::{ToPrimitive, Zero};
 impl<B: SimBackend> Simulator<B> {
     pub(crate) fn run_vcd_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
         timestamp: u64,
     ) -> Result<(), Halt> {
         // VcdTask discriminants are stable within one compiled artifact.
@@ -51,7 +51,7 @@ impl<B: SimBackend> Simulator<B> {
 
     pub(super) fn request_filename(
         &self,
-        arg: &celox_design::HostRequestValue<SignalRef>,
+        arg: &celox_design::HostRequestValue<SignalSlot>,
         value: &num_bigint::BigUint,
     ) -> Result<String, String> {
         let bytes = if arg.value_kind == celox_design::ValueKind::StrRef {
@@ -74,7 +74,7 @@ impl<B: SimBackend> Simulator<B> {
 
     fn vcd_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
         timestamp: u64,
     ) -> Result<(), String> {
         let mut args = Vec::new();

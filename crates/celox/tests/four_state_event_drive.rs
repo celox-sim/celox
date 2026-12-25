@@ -3,7 +3,7 @@ use std::path::Path;
 use celox::{BigUint, LogicLevel, SimBackend, Simulator};
 
 fn assert_four_state<B: SimBackend>(sim: &Simulator<B>, name: &str, expected: LogicLevel) {
-    let sig = sim.signal(name);
+    let sig = sim.signal_layout(sim.signal(name));
     let (val, mask) = sim.backend_ref().get_four_state(sig);
     let (exp_val, exp_mask) = match expected {
         LogicLevel::Zero => (0u8, 0u8),

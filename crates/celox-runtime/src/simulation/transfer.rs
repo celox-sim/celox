@@ -8,12 +8,12 @@ use super::{
     process::deadline_time,
 };
 use crate::timing::Value;
-use crate::{SignalRef, backend::SimBackend, timing::ProcessState};
+use crate::{SignalSlot, backend::SimBackend, timing::ProcessState};
 use celox_design::{ProcessKind, ProcessStatus};
 use fxhash::FxHashMap;
 use std::sync::Arc;
 
-fn positions(slots: &[SignalRef]) -> FxHashMap<SignalRef, usize> {
+fn positions(slots: &[SignalSlot]) -> FxHashMap<SignalSlot, usize> {
     slots
         .iter()
         .copied()
@@ -25,7 +25,7 @@ fn positions(slots: &[SignalRef]) -> FxHashMap<SignalRef, usize> {
 /// Values visible to one invocation, before exposing its caller's bindings.
 #[doc(hidden)]
 pub struct CallBindings<'a> {
-    positions: &'a FxHashMap<SignalRef, usize>,
+    positions: &'a FxHashMap<SignalSlot, usize>,
     locals: &'a [Option<usize>],
     cells: &'a [Value],
     private: &'a FrameImage,
@@ -34,14 +34,14 @@ pub struct CallBindings<'a> {
 impl CallBindings<'_> {
     /// A fork shares this particular cell with its parent and siblings.
     /// An automatic declaration that has not run yet has no live cell.
-    pub fn cell(&self, slot: SignalRef) -> Option<(usize, &Value)> {
+    pub fn cell(&self, slot: SignalSlot) -> Option<(usize, &Value)> {
         let i = self.positions.get(&slot)?;
         let id = self.locals[*i]?;
         Some((id, &self.cells[id]))
     }
 
     /// Return None for a module variable, which the backend owns.
-    pub fn value(&self, slot: SignalRef) -> Option<std::borrow::Cow<'_, Value>> {
+    pub fn value(&self, slot: SignalSlot) -> Option<std::borrow::Cow<'_, Value>> {
         use std::borrow::Cow;
         if let Some(&i) = self.positions.get(&slot) {
             return Some(match self.locals[i] {
@@ -108,7 +108,7 @@ impl<B: SimBackend> SimulationState<B> {
     pub fn activation_value(
         &self,
         index: usize,
-        signal: SignalRef,
+        signal: SignalSlot,
     ) -> Option<std::borrow::Cow<'_, crate::timing::Value>> {
         super::activation::activation_value(
             None,
@@ -293,7 +293,7 @@ impl<B: SimBackend> SimulationState<B> {
         backend: &mut B,
         entries: &[ProcessEntry],
         previous: &Self,
-        variables: &[(SignalRef, SignalRef)],
+        variables: &[(SignalSlot, SignalSlot)],
     ) -> bool {
         self.resume_processes_with_calls(backend, entries, previous, variables, Default::default())
     }
@@ -306,7 +306,7 @@ impl<B: SimBackend> SimulationState<B> {
         backend: &mut B,
         entries: &[ProcessEntry],
         previous: &Self,
-        variables: &[(SignalRef, SignalRef)],
+        variables: &[(SignalSlot, SignalSlot)],
         mut calls: std::collections::BTreeMap<usize, super::SavedCalls>,
     ) -> bool {
         if entries.len() < self.kernel_count
@@ -642,7 +642,7 @@ fn relocate_objects(
     state: &mut ProcessState,
     entries: &[ProcessEntry],
     count: usize,
-    mapping: &fxhash::FxHashMap<SignalRef, SignalRef>,
+    mapping: &fxhash::FxHashMap<SignalSlot, SignalSlot>,
 ) -> Option<Vec<Option<usize>>> {
     let mut relocated = vec![None; count];
     for (index, entry) in entries.iter().enumerate() {
@@ -763,13 +763,13 @@ mod tests {
 
     #[test]
     fn delayed_stores_keep_both_planes_and_their_publication_region() {
-        let source = SignalRef {
+        let source = SignalSlot {
             offset: 64,
             width: 32,
             is_4state: true,
             array_layout: None,
         };
-        let target = SignalRef {
+        let target = SignalSlot {
             offset: 256,
             ..source
         };

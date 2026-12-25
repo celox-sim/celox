@@ -34,7 +34,7 @@ pub use wait::{Baseline, Waiter, Waiters};
 
 use self::round::Round;
 use crate::{
-    SignalRef, SimulatorErrorCode,
+    SignalSlot, SimulatorErrorCode,
     backend::SimBackend,
     schedule::ResolvedSchedule,
     scheduler::{Scheduler, SimEvent},
@@ -792,7 +792,7 @@ impl<B: SimBackend> SimulationState<B> {
     /// When data without an event bit is observed, slots that can resume
     /// waiters a domain wakes also use the reference loop, preserving the
     /// boundary between a domain's change and the processes it wakes.
-    pub fn set_observed_signals(&mut self, signals: impl IntoIterator<Item = SignalRef>) {
+    pub fn set_observed_signals(&mut self, signals: impl IntoIterator<Item = SignalSlot>) {
         // Residency is judged once per run loop, from the observed events.
         debug_assert!(self.native.is_none());
         let Some(scheduler) = &self.model.scheduler else {

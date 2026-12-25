@@ -187,11 +187,11 @@ mod tests {
             &mut Vec::new(),
             false,
             crate::runner::Backend::Tiered,
-            |sim, slots, handles| {
+            |sim, slots| {
                 if sim.time() < 5 {
                     return Ok(1);
                 }
-                sim.native_run_budget(slots, handles)
+                sim.native_run_budget(slots)
             },
         )
         .unwrap();
@@ -253,7 +253,7 @@ mod tests {
             original.run_until(4).unwrap();
             if layout == Layout::Native {
                 original.prepare_native_run().unwrap();
-                original.native_run_budget(2, &mut []).unwrap();
+                original.native_run_budget(2).unwrap();
             }
             assert!(identify(&original) == layout);
             let saves = crate::StateSaves {
@@ -273,7 +273,7 @@ mod tests {
             assert_eq!(restored.next_event_time(), original.next_event_time());
             if layout == Layout::Direct {
                 restored.prepare_native_run().unwrap();
-                restored.native_run_budget(2, &mut []).unwrap();
+                restored.native_run_budget(2).unwrap();
             }
             assert!(identify(&restored) == Layout::Native);
             for time in [5, 6, 8, 10, 16] {

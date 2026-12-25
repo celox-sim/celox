@@ -70,10 +70,11 @@ fn state_file_time_is_published_before_combinational_settling() {
         assert_eq!(sim.get(y), 12u32.into());
         sim.load_state(&saved).unwrap();
         assert_eq!(sim.time(), 5_000);
+        let y_offset = sim.signal_layout(y).offset;
         let (memory, size) = sim.memory_as_ptr();
-        assert!(y.offset + 8 <= size);
+        assert!(y_offset + 8 <= size);
         // Safety: y is a live 64-bit output within the allocation.
-        let raw = unsafe { std::slice::from_raw_parts(memory.add(y.offset), 8) };
+        let raw = unsafe { std::slice::from_raw_parts(memory.add(y_offset), 8) };
         assert_eq!(u64::from_le_bytes(raw.try_into().unwrap()), 16);
         assert_eq!(sim.get(y), 16u32.into());
     }

@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ir::{
     AbsoluteAddr, BlockId, ExecutionUnit, LaidOutProgram, RegionedAbsoluteAddr, RegisterId,
-    SIRInstruction, SIROffset, SIRTerminator, SignalArrayLayout, SignalRef,
+    SIRInstruction, SIROffset, SIRTerminator, SignalArrayLayout, SignalSlot,
 };
 use crate::{CodegenError, HashMap, HashSet, SimulatorError, SimulatorOptions};
 
@@ -857,13 +857,13 @@ pub struct NativeBackend {
 impl NativeBackend {
     /// Whether `signal` is a scalar of exactly `T`'s bytes.
     #[inline]
-    fn exact_scalar<T>(signal: SignalRef) -> bool {
+    fn exact_scalar<T>(signal: SignalSlot) -> bool {
         signal.width == std::mem::size_of::<T>() * 8 && signal.array_layout.is_none()
     }
 
     /// Write `val` to the scalar or array `signal` without marking it for
     /// waveforms or settle partitions.
-    fn store_scalar<T: Copy>(&mut self, signal: SignalRef, val: T) {
+    fn store_scalar<T: Copy>(&mut self, signal: SignalSlot, val: T) {
         let allocated_size = get_byte_size(signal.width);
         let provided_size = std::mem::size_of::<T>();
         let clear_mask = self.compiled.options.four_state && signal.is_4state;
@@ -1356,7 +1356,7 @@ impl NativeBackend {
         }
     }
 
-    fn apply_initial_memory_writes(&mut self, signal: SignalRef, runs: &[InitialStateWriteRun]) {
+    fn apply_initial_memory_writes(&mut self, signal: SignalSlot, runs: &[InitialStateWriteRun]) {
         let value_byte_size = signal.width.div_ceil(8);
         let write_mask = self.compiled.options.four_state && signal.is_4state;
         let mem = self.mem_bytes_mut();
@@ -1546,7 +1546,7 @@ impl NativeBackend {
         unsafe { std::slice::from_raw_parts_mut(ptr, len) }
     }
 
-    fn read_signal_plane(&self, signal: SignalRef, mask_plane: bool) -> BigUint {
+    fn read_signal_plane(&self, signal: SignalSlot, mask_plane: bool) -> BigUint {
         let bytes = self.mem_bytes();
         let Some(array) = signal.array_layout else {
             let byte_size = get_byte_size(signal.width);
@@ -1562,7 +1562,7 @@ impl NativeBackend {
         array.gather(&bytes[plane_offset..plane_offset + array.element_extent()])
     }
 
-    fn write_signal_plane(&mut self, signal: SignalRef, mask_plane: bool, value: &BigUint) {
+    fn write_signal_plane(&mut self, signal: SignalSlot, mask_plane: bool, value: &BigUint) {
         let Some(array) = signal.array_layout else {
             let byte_size = get_byte_size(signal.width);
             let plane_offset = signal.offset + usize::from(mask_plane) * byte_size;

@@ -56,7 +56,7 @@ struct CoreState {
     little_endian: bool,
     simulator: PersistedCheckpoint,
     schedule: PersistedSimulationSnapshot,
-    host_writes: Vec<(crate::ir::SignalRef, celox_runtime::timing::Value)>,
+    host_writes: Vec<(crate::ir::SignalSlot, celox_runtime::timing::Value)>,
 }
 
 fn checksum(bytes: &[u8]) -> u64 {

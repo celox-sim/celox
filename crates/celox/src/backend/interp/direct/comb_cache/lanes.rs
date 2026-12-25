@@ -251,13 +251,13 @@ mod tests {
 
     fn counters(width: usize) -> celox_runtime::timing::CountedRefs {
         celox_runtime::timing::CountedRefs {
-            signal: SignalRef {
+            signal: SignalSlot {
                 offset: 10,
                 width,
                 is_4state: true,
                 array_layout: None,
             },
-            changes: Some(SignalRef {
+            changes: Some(SignalSlot {
                 offset: 22,
                 width: 32,
                 is_4state: false,
@@ -275,7 +275,7 @@ mod tests {
         let c = counters(5);
         let signals = [
             c.signal,
-            SignalRef {
+            SignalSlot {
                 offset: 0,
                 ..c.signal
             },

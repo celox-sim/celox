@@ -1848,7 +1848,7 @@ impl RuntimeProgram {
                     name: name.clone(),
                     parent: scope_ids[&parent_name],
                     state_address: *state_address,
-                    signal: SignalRef {
+                    signal: SignalSlot {
                         offset: layout.offsets[state_address],
                         width: layout.widths[state_address],
                         is_4state: layout.is_4states[state_address],
@@ -2421,7 +2421,7 @@ pub use celox_frontend_core::TraceSimModule as SimModule;
     )
 ))]
 pub(crate) use celox_runtime::SignalArrayLayout;
-pub use celox_runtime::SignalRef;
+pub use celox_runtime::{SignalRef, SignalSlot};
 
 /// The objects that `units` access in the working region, through the
 /// functions they call too.

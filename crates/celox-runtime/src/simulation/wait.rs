@@ -5,7 +5,7 @@ use celox_design::CounterKind;
 use super::{SimulationState, ready::Queues};
 mod compact;
 use crate::{
-    SignalRef, SimulatorErrorCode, TermRefs,
+    SignalSlot, SimulatorErrorCode, TermRefs,
     backend::SimBackend,
     timing::{
         GateCounterRefs, GateRefs, GatedWriteRefs, Halt, ProcessRefs, ProcessState, StateView,
@@ -224,7 +224,7 @@ impl<B: SimBackend> SimulationState<B> {
     pub(super) fn write_signal(
         &mut self,
         backend: &mut B,
-        signal: SignalRef,
+        signal: SignalSlot,
         write: impl FnOnce(&mut B),
     ) -> Result<(), Halt> {
         if self.model.counted.is_empty()
@@ -262,7 +262,7 @@ impl<B: SimBackend> SimulationState<B> {
             }
             // One counter can observe several ranges of the signal; a write
             // is one occurrence.
-            let mut bumped: Vec<SignalRef> = Vec::new();
+            let mut bumped: Vec<SignalSlot> = Vec::new();
             for probe in probes.into_iter().flatten() {
                 if !bumped.contains(&probe.counter) && probe.changed(&old, &new) {
                     probe.bump(backend);
@@ -278,7 +278,11 @@ impl<B: SimBackend> SimulationState<B> {
 
     /// Observe writes before or after combinational settling. Ungated
     /// designs monomorphize away every gate lookup.
-    pub(super) fn observe(&mut self, backend: &mut B, only: Option<SignalRef>) -> Result<(), Halt> {
+    pub(super) fn observe(
+        &mut self,
+        backend: &mut B,
+        only: Option<SignalSlot>,
+    ) -> Result<(), Halt> {
         self.observe_waits(backend, only, false, false, None)
     }
     pub(super) fn observe_settled(&mut self, backend: &mut B) -> Result<(), Halt> {
@@ -307,7 +311,7 @@ impl<B: SimBackend> SimulationState<B> {
     fn observe_waits(
         &mut self,
         backend: &mut B,
-        only: Option<SignalRef>,
+        only: Option<SignalSlot>,
         driven_only: bool,
         settled: bool,
         writer: Option<usize>,
@@ -464,7 +468,7 @@ impl<B: SimBackend> SimulationState<B> {
     fn check_waits<const GATED: bool>(
         &mut self,
         backend: &mut B,
-        only: Option<SignalRef>,
+        only: Option<SignalSlot>,
         driven_only: bool,
         settled: bool,
         named: Option<u32>,
@@ -652,7 +656,7 @@ impl<B: SimBackend> SimulationState<B> {
         state: &StateView<'_>,
         backend: &B,
         term: &TermRefs,
-        gate: SignalRef,
+        gate: SignalSlot,
         counters: GateCounterRefs,
         baseline: &mut Baseline,
     ) -> bool {
@@ -736,7 +740,7 @@ impl<B: SimBackend> SimulationState<B> {
     }
 
     /// Whether the least significant bit of `gate` is a known 1.
-    fn gate_holds(state: &StateView<'_>, backend: &B, gate: SignalRef) -> bool {
+    fn gate_holds(state: &StateView<'_>, backend: &B, gate: SignalSlot) -> bool {
         state.gate_holds(gate).unwrap_or_else(|| {
             let (value, unknown) = read(backend, gate);
             value.bit(0) && !unknown.bit(0)
@@ -809,7 +813,7 @@ impl<B: SimBackend> SimulationState<B> {
     }
 
     /// Show the waits one value the host wrote to `signal`.
-    pub(super) fn observe_host_write(&mut self, signal: SignalRef, value: &Value) {
+    pub(super) fn observe_host_write(&mut self, signal: SignalSlot, value: &Value) {
         // A host can supply intermediate values without a scan. They
         // advance the saved baseline outside of the compact walker.
         if let Some(listeners) = self
@@ -933,7 +937,7 @@ impl Baseline {
     pub(super) fn normalize_gate<B: SimBackend>(
         &mut self,
         backend: &B,
-        signal: SignalRef,
+        signal: SignalSlot,
         counters: GateCounterRefs,
     ) {
         if matches!(self, Self::Gated { .. }) {
