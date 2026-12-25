@@ -313,6 +313,61 @@ endmodule"#;
 
         verify_differential(source, four_state, &[17, 83, 500, 2500]);
     }
+
+    // Same-domain clock-gate enable (`en` updated on `posedge clk` alongside
+    // `n`/`x`): `CombGrouping::EventDomains` must still keep `gclk = clk & en`
+    // in a separate observe EU from `y`, so `EventSchedule` does not re-run
+    // `y` on inactive `negedge clk` toggles.
+    let same_domain_source = r#"`timescale 1ns/1ns
+module top(output logic [31:0] y_out, output logic gclk_out);
+  bit clk = 0, en = 0;
+  int unsigned n = 0, x = 0, g = 0;
+  always #5 clk = ~clk;
+  wire gclk = clk & en;
+  assign gclk_out = gclk;
+  wire [31:0] y = {x[24:0], x[31:25]} + (n ^ x);
+  assign y_out = y;
+  always_ff @(posedge clk) begin
+    n <= n + 1;
+    x <= y;
+    en <= n[2];
+  end
+  always_ff @(posedge gclk) g <= g + 1;
+  initial begin
+    #2000;
+    $finish;
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        let plan = plan_for_sv(same_domain_source, four_state);
+        assert!(!plan.derived.is_empty(), "four_state={four_state}");
+        assert!(plan.lazy.is_none(), "four_state={four_state}");
+        assert!(plan.incremental, "four_state={four_state}");
+
+        let (profile, _) = run_profiled(same_domain_source, four_state, 2500);
+        let group_counters: Vec<_> = profile
+            .counters
+            .iter()
+            .filter(|c| c.site.kind == ActivationKind::SettleGroup && c.site.measure == "runs")
+            .collect();
+        let y_only = group_counters
+            .iter()
+            .find(|c| {
+                (c.site.subject.contains("writes y") || c.site.subject.contains("y_out"))
+                    && !c.site.subject.contains("gclk")
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "same-domain enable, four_state={four_state}: expected separate datapath group for `y`, got {group_counters:?}"
+                )
+            });
+        assert!(
+            (195..=210).contains(&y_only.count),
+            "same-domain enable, four_state={four_state}: expected ~200 runs of datapath group `y`, got {} ({profile:?})",
+            y_only.count
+        );
+        verify_differential(same_domain_source, four_state, &[17, 83, 500, 2500]);
+    }
 }
 
 /// Blocking assignments in an edge-triggered block that feed ordinary
