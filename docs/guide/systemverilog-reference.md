@@ -225,11 +225,16 @@ As an extension, Celox accepts unpacked structures that it can store as queue el
 
 ### Randomization, constraints, and `randsequence` {#randomization}
 
+| Operation | Supported | Not supported |
+| --- | --- | --- |
+| Scope `randomize()` / `std::randomize()` (18.12) | `std::randomize(op) with { op != IDLE; }` chooses a named value of an enum. The same rule applies to the unqualified call | `with` constraints on real variables or variables wider than 64 bits. Enums whose named values Celox cannot resolve to known bits. Unpacked array arguments |
+| Class properties (18.3–18.4) | Integral properties and arrays, including constrained fields wider than 64 bits. Fixed arrays of class handles | Unpacked structure properties, static `randc` properties, `randc` arrays and arrays of real numbers. Enums whose named values Celox cannot resolve to known bits. `randc` domains over 16 bits or 65,536 enum members |
+| Constraint expressions (18.5) | Division and remainder, reductions, XNOR, concatenation, replication, fill literals, `?:`, `->`, `<->` and open-ended `inside` ranges such as `[4:$]` | On values wider than 64 bits, multiplication, division, remainder and variable shifts. Constrained values over 65,536 bits |
+| Array constraints (18.5.4, 18.5.7) | `unique` on arrays or slices, packed `foreach`, bit-selects and indexed part-selects such as `word[i +: 4]` even on vectors wider than 64 bits, and array reductions with a `with` clause | `unique` on associative arrays or an array member of another object reached through a handle. A solver-chosen index into an array of more than 1,024 elements. Dynamic packed selects whose index expression is wider than 64 bits |
+
 | Feature | Not supported |
 | --- | --- |
-| **Scope `randomize()` / `std::randomize()` (18.12)** | `with` constraints on non-integral or > 64-bit variables (such as enums); enums with unresolved/X/Z values; unpacked arrays, nets, constants, selects, and concatenation arguments |
-| **Class `randomize()` and `randc` (18.3–18.4, 18.8, 18.11)** | Aggregate properties (static or non-static); `randc` static properties or `randc` arrays; random arrays of non-integral values other than fixed arrays of class handles, general arithmetic on wide array elements, random `string` properties, `randc` domains > 16 bits or > 65,536 enum members; enums with unresolved/X/Z values |
-| **Constraint blocks and expressions (18.5)** | Constrained enums or `randc`; 4-state static properties read as state or 4-state members of other objects; constraints naming static properties in a `rand`-handle-reached object; `sum() with`, random array indices, `%`, divisors other than positive constant powers of two, `dist` with `default :/`, solver-dependent weights or `:=` range bounds; `unique` on other variables, arrays, or slices; `$countbits` control bits that are not constants or that count `'x` without `'z` (or `'z` without `'x`); class function calls in loops, inline constraints or other calls, and multi-statement constraint functions on child objects; typed parameters in constraints; associative arrays, arrays of the caller, nested arrays, X/Z wildcard items, or `$` bounds in `inside` sets |
+| **Other constraint expressions (18.5)** | Four-state static properties read as state and four-state members of other objects. Static properties of an object reached through a `rand` handle. `dist` with `default :/`, solver-dependent weights or `:=` range bounds. `$countbits` with nonconstant control bits. Class function calls in loops, inline constraints or other calls. Multi-statement constraint functions on child objects. Typed parameters in constraints. Associative arrays, caller arrays and nested arrays in `inside` sets |
 | **Inline `randomize() with { .. }` (18.7)** | Aggregate caller-scope inputs; typed parameter inputs; `local::` naming a property of the caller's class; caller expressions computed from a random variable (`memory[h.addr]` with `rand addr`); unqualified receiver `static` properties (rejected rather than falling back to a caller variable of the same name) |
 | **`randsequence` (18.17)** | Recursive productions; non-`input` formals; formals or values of unpacked, dynamically sized, or `event` types |
 
@@ -614,8 +619,11 @@ Clause 4.7 permits either order in the cases below; Celox is deterministic:
   and such a guard is evaluated before solving (18.5.13). Where the truth
   also depends on random variables, the solution found decides whether
   they reach it.
-- `solve before` (18.5.9) leaves the solutions as they are, and the search
-  does not order its choices by it; a circular order is not diagnosed.
+- `solve before` (18.5.9) preserves the set of legal solutions. For example,
+  with `solve a before b;` and no other random variables, Celox first samples uniformly from the values
+  of `a` that allow a solution, then fixes `a` and samples `b` from the
+  remaining choices. Celox reports an ordering cycle at run time if it
+  remains after removing variables fixed by the constraints.
 - A function a constraint calls (18.5.11) runs as any call of it does,
   the override of the object's class included, after the random variables
   in its arguments are solved by the constraints that name only them; its
