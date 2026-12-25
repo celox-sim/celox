@@ -122,6 +122,7 @@ pub(crate) fn hotspot_scheduler<'a>(
         roles: Vec::new(),
         inline_budget,
         budgeted: false,
+        speculative_outline: false,
         cancel: cancel.cloned(),
         cancelled: false,
     };
@@ -249,6 +250,11 @@ struct Outlines {
     roles: Vec<String>,
     inline_budget: Option<usize>,
     budgeted: bool,
+    /// Outline pure 4-state RTL units into `ExternFunctionTable` slots so
+    /// speculative Tier 2 can hot-swap them without recompiling the scheduler.
+    /// Enabled only for `NativeBackend`'s compiled scheduler, not the
+    /// interpreter's hotspot tier.
+    speculative_outline: bool,
     /// Generation stops inlining bodies once this is cancelled, and its
     /// unit is discarded.
     cancel: Option<crate::backend::compile_cancel::CompileCancel>,
@@ -747,6 +753,7 @@ fn generate_unit(
         roles: Vec::new(),
         inline_budget: Some(0),
         budgeted: false,
+        speculative_outline: true,
         cancel: None,
         cancelled: false,
     };

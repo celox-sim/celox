@@ -32,7 +32,10 @@ pub use edge::{
     at_level, build_event_edges, move_signal, run_edge, run_edge_level, run_edges,
     run_edges_levels, run_tick, set_edge_level, set_level,
 };
-pub use error::{SimulatorErrorCode, comb_fatal_code, comb_fatal_site};
+pub use error::{
+    NATIVE_DEOPT_STATUS_TAG, SimulatorErrorCode, comb_fatal_code, comb_fatal_site,
+    decode_deopt_site, encode_deopt_status,
+};
 pub use event_buffer::RuntimeEventBuffer;
 pub use fst::FstWriter;
 pub use reflection::{

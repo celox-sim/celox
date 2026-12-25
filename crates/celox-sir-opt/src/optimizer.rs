@@ -22,6 +22,7 @@ pub use api::{
     retain_final_identity_aliases,
 };
 pub use native::optimize_merged_chain;
+pub use passes::analysis::sir_analysis::known_two_state_registers_with_objects;
 pub use passes::{commit_ops, cost_model, pass_eliminate_working_round_trip};
 
 pub(crate) use pipeline::run;
