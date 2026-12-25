@@ -552,7 +552,7 @@ impl DesignArgs {
                 "provide sources, -f FILE, or a celox.toml project with sources".to_string(),
             );
         }
-        if design.top.trim().is_empty() {
+        if design.top.trim().is_empty() && !image_input {
             return Err("provide --top MODULE or set top in celox.toml".to_string());
         }
         if !design.is_sv() && design.single_unit.is_some() {
@@ -567,7 +567,7 @@ impl DesignArgs {
         if !design.is_sv() && !design.sv_parameters.is_empty() {
             return Err("SV parameter literals require .sv/.v sources".to_string());
         }
-        if !design.is_sv() && !design.dpi_libraries.is_empty() {
+        if !design.is_sv() && !image_input && !design.dpi_libraries.is_empty() {
             return Err("DPI-C libraries require SystemVerilog sources".into());
         }
         if !design.is_sv() && (!design.include_dirs.is_empty() || !design.defines.is_empty()) {
@@ -821,6 +821,25 @@ impl Design {
         }
         active.pop();
         Ok(())
+    }
+
+    pub fn sv_parameters(&self) -> &BTreeMap<String, String> {
+        &self.sv_parameters
+    }
+
+    pub fn report_preprocessed_warnings(
+        &self,
+        warnings: &[celox::SvFrontendWarning],
+    ) -> Result<(), String> {
+        let mut warnings: Vec<_> = warnings
+            .iter()
+            .cloned()
+            .map(celox::CompilationWarning::SystemVerilog)
+            .collect();
+        self.diagnostics
+            .apply(&mut warnings)
+            .map_err(|error| format!("preprocessing failed:\n{error}"))?;
+        super::report_warnings(&warnings)
     }
 
     /// Report what the preprocessor accepted as compilation diagnostics,
