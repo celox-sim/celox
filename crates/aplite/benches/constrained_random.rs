@@ -433,6 +433,9 @@ fn main() {
         } else if arg == "--sv-transactions" {
             suite = survey::Corpus::Transactions;
             survey = true;
+        } else if arg == "--sv-verald" {
+            suite = survey::Corpus::Verald;
+            survey = true;
         } else if arg == "--ranges" {
             suite = survey::Corpus::Ranges;
             survey = true;
