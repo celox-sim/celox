@@ -3780,7 +3780,7 @@ pub(super) fn element_member(
         if indices != 0
             && matches!(native.expression(base).kind, ExprKind::Member { .. })
             && let Some((array, value)) = element_member(base, native, tree, session, dims)?
-            && array.unpacked_struct().is_some()
+            && !array.members.is_empty()
             && indices == array.unpacked_ranges().len()
         {
             let mut ty = &array;

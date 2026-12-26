@@ -2261,3 +2261,55 @@ endmodule
     endmodule
   "#)
   (top Top) (run_until 0) (assert_eq good 1))
+
+(case packed_array_fields
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef enum int { IDLE = 0, READY = 2, DONE = 3 } kind_t;
+      typedef struct packed { bit [2:0] tag; bit [8:0] n; } word_t;
+      typedef union packed { bit [7:0] bits; byte unsigned number; } value_t;
+      typedef struct { word_t words[5:4]; kind_t state[2]; value_t bytes[2]; int tail; } data_t;
+      data_t original, rows[], q[$];
+      initial begin
+        original.words[4].n = 41;
+        original.words[5].tag = 7;
+        original.state[1] = READY;
+        original.bytes[1].number = 99;
+        original.tail = 11;
+        rows = new[1];
+        rows[0] = original;
+        q.push_back(rows[0]);
+        q[0].words[4].n += 1;
+        q[0].state[1] = DONE;
+        q[0].bytes[1].bits[3:0] = 4'ha;
+        good = q[0].words[4].n == 42 && q[0].words[5].tag == 7 &&
+               q[0].state[1] == DONE && rows[0].state[1] == READY &&
+               q[0].bytes[1].number == 106 && q[0].tail == 11 &&
+               original.bytes[1].bits == 99 && rows[0].words[4].n == 41;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case packed_array_fields_four_state
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef struct packed { logic [36:0] bits; logic mark; } word_t;
+      typedef struct { word_t words[2]; int tail; } data_t;
+      data_t a[], b;
+      initial begin
+        a = new[1];
+        a[0].words[0].bits = 'z;
+        a[0].words[1].mark = 1'bx;
+        a[0].words[1].bits = {5'bx1z01, 32'd13};
+        a[0].tail = 42;
+        b = a[0];
+        a[0].words[0].bits[3:0] = 4'b1x0z;
+        good = a[0].words[0].bits === {33'bz, 4'b1x0z} &&
+               a[0].words[1].bits === {5'bx1z01, 32'd13} &&
+               a[0].words[1].mark === 1'bx && b.words[0].bits === 'z &&
+               b.tail == 42 && a[0].tail == 42;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq good 1))
