@@ -4,3 +4,5 @@ rev 2 (content) 2026-12-26 05:05 UTC — Record the new recursive virtual interf
 rev 1 (initial) 2026-12-26 05:05 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":7042,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"ce52cb42ef4f6247b61708480d4507026fca605b","timestamp_iso":"2026-12-26T05:05:01Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"ce52cb42ef4f6247b61708480d4507026fca605b","new_sha":"2d981d0f8b6df7341e8e971643332e1cd920b1aa","timestamp_iso":"2026-12-26T05:05:01Z","reason":"Record the new recursive virtual interface regression in the function-unit corpus after CI identified the missing entry.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/ce52cb42ef4f6247b61708480d4507026fca605b...2d981d0f8b6df7341e8e971643332e1cd920b1aa"}]} -->
+
+Resynchronize the remaining changes with master after #7041 merged.
