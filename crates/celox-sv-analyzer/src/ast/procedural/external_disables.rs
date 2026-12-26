@@ -377,7 +377,11 @@ impl BodyBuilder<'_, '_, '_> {
     }
 
     /// `disable label` of a block outside the statement.
-    pub(super) fn external_disable(&mut self, label: String) -> Result<Vec<Stmt>, AnalyzerError> {
+    pub(super) fn external_disable(
+        &mut self,
+        label: String,
+        site: usize,
+    ) -> Result<Vec<Stmt>, AnalyzerError> {
         // An external disable needs a process (9.6.2). A function or
         // task runs in the caller's process, including an exported
         // subroutine invoked from a DPI context import (35.9).
@@ -392,7 +396,7 @@ impl BodyBuilder<'_, '_, '_> {
             ));
         }
         if self.module_task(&label, false)? {
-            let id = self.block_id(0);
+            let id = self.block_id(site);
             self.state.disables.task_stops.insert(id, label);
             return Ok(vec![Stmt::Block {
                 id,
@@ -430,9 +434,20 @@ impl BodyBuilder<'_, '_, '_> {
         let within = |range: celox_sv_syntax::TokenRange| {
             unit.body.start <= range.start && range.end <= unit.body.end
         };
+        // A module subroutine can stop a task called from an initial
+        // process. Class and generated methods can have another receiver.
+        let indirect = self.owner.as_ref().is_some_and(|caller| {
+            !unit.items.iter().any(|item| {
+                let BodyItemKind::Subroutine(id) = native.body_item(*item).kind else {
+                    return false;
+                };
+                let sub = native.subroutine(id);
+                sub.scope.is_empty() && !sub.prototype && sub.name.value() == caller
+            })
+        });
         if !is_owner
-            && (self.owner.is_some()
-                || self.dims.scope_name.is_some()
+            && (indirect
+                || self.owner.is_none() && self.dims.scope_name.is_some()
                 || self.names.binds(label)
                 || self.dims.get(label).is_some())
             || native
@@ -650,7 +665,9 @@ fn check_forks<'a>(
 /// distinct branches. A `disable` stops *all* of them (9.6.2).
 pub(in crate::ast) fn task_calls<'a>(
     disables: &mut ExternalDisables,
-    subroutines: impl Iterator<Item = &'a Subroutine>,
+    local: &mut [Subroutine],
+    imported: &[std::sync::Arc<Subroutine>],
+    dpi_imports: impl Iterator<Item = &'a str>,
     other_bodies: impl Iterator<Item = &'a [Stmt]>,
     processes: &mut [InitialProcess],
     counter: &mut usize,
@@ -659,19 +676,28 @@ pub(in crate::ast) fn task_calls<'a>(
     if !track_calls && disables.lexical_tasks.is_empty() {
         return Ok(());
     }
-    let known: HashMap<_, _> = subroutines.map(|s| (s.name.as_str(), s)).collect();
+    let known: HashMap<_, _> = local
+        .iter()
+        .chain(imported.iter().map(|s| &**s))
+        .map(|s| (s.name.as_str(), s))
+        .collect();
     check_forks(disables.lexical_tasks.iter().map(String::as_str), &known)?;
     if !track_calls {
         return Ok(());
     }
+    let dpi_imports: HashSet<_> = dpi_imports.collect();
     let mut found = HashSet::default();
     let mut sites: HashMap<String, Vec<String>> = disables
         .block_tasks
         .iter()
         .map(|name| (name.clone(), Vec::new()))
         .collect();
-    for process in processes.iter() {
-        for stmt in &process.body {
+    for body in processes
+        .iter()
+        .map(|p| &p.body)
+        .chain(local.iter().map(|s| &s.body))
+    {
+        for stmt in body {
             stmt.walk(&mut |stmt| {
                 if let Stmt::Block { id, .. } = stmt
                     && let Some(name) = disables.task_stops.get(id)
@@ -720,11 +746,15 @@ pub(in crate::ast) fn task_calls<'a>(
         let mut seen = HashSet::default();
         while let Some(name) = calls.pop() {
             if seen.insert(name) {
-                let subroutine = known.get(name).ok_or_else(unsupported_call)?;
-                // Unexpanded default arguments are outside the process scan.
-                if subroutine.params.iter().any(|p| p.default.is_some()) {
+                let Some(subroutine) = known.get(name) else {
+                    // A direct import runs to completion in C. Context
+                    // imports and tasks have a wrapper whose SV callees
+                    // are included in the ordinary walk (35.9).
+                    if dpi_imports.contains(name) {
+                        continue;
+                    }
                     return Err(unsupported_call());
-                }
+                };
                 module_elaboration::subroutine_calls(subroutine, &mut calls);
             }
         }
@@ -786,8 +816,12 @@ pub(in crate::ast) fn task_calls<'a>(
     }) {
         return Err(unsupported_call());
     }
-    for process in processes {
-        for stmt in &mut process.body {
+    for body in processes
+        .iter_mut()
+        .map(|p| &mut p.body)
+        .chain(local.iter_mut().map(|s| &mut s.body))
+    {
+        for stmt in body {
             stmt.walk_mut(&mut |stmt| {
                 let Stmt::Block { id, body } = stmt else {
                     return;
@@ -795,7 +829,29 @@ pub(in crate::ast) fn task_calls<'a>(
                 if let Some(branch) = branches.remove(id) {
                     *stmt = branch;
                 } else if let Some(name) = disables.task_stops.get(id) {
-                    body.extend(sites[name].iter().map(|label| stop(label)));
+                    // A disable issued by an SV subroutine can be
+                    // executing in a branch it must stop or a descendant.
+                    // Kill all other active callers before that branch:
+                    // terminating the current process also ends this walk.
+                    let labels = &sites[name];
+                    if labels.len() > 1 {
+                        for label in labels {
+                            let (handle, _) = variables(label);
+                            body.push(Stmt::If {
+                                condition: Expr::Binary {
+                                    left: Box::new(Expr::Ident(handle.clone())),
+                                    op: BinaryOp::Ne,
+                                    right: Box::new(events::call(
+                                        celox_design::ProcessOp::SelfHandleInternal,
+                                        vec![Expr::Ident(handle)],
+                                    )),
+                                },
+                                then_body: vec![stop(label)],
+                                else_body: Vec::new(),
+                            });
+                        }
+                    }
+                    body.extend(labels.iter().map(|label| stop(label)));
                 }
             });
         }
@@ -1128,6 +1184,12 @@ pub(in crate::ast) fn subroutine_process_effects<'a>(
         let mut spawns = false;
         let mut randomizes = false;
         let mut callees = Vec::new();
+        // A call may leave a default actual for later expansion. Check
+        // it before moving the call into a branch of its own (13.5.3).
+        for default in subroutine.params.iter().filter_map(|p| p.default.as_ref()) {
+            expr_effects(default, &mut needs, &mut callees);
+            randomizes |= expr_randomizes(default);
+        }
         for stmt in subroutine.body.iter().chain(&subroutine.sensitivity_body) {
             let mut target_asks = false;
             let mut target_calls = Vec::new();
@@ -1602,6 +1664,38 @@ mod tests {
             );
             let error = analyze(&source).unwrap_err();
             assert!(error.to_string().contains("disable"), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn disabling_a_task_preserves_context_sensitive_default_arguments() {
+        for default in ["$urandom()", "process::self() != null"] {
+            let source = format!(
+                "module Top; task worker(input int x = {default}); #5; endtask
+                 initial worker(); initial #1 disable worker; endmodule"
+            );
+            let error = analyze(&source).unwrap_err();
+            assert!(error.to_string().contains("disable"), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn disabling_a_task_checks_defaults_on_direct_imports() {
+        let source = |default: &str| {
+            format!(
+                r#"module Top;
+                   import "DPI-C" function int f(input int x = {default});
+                   int value;
+                   task worker; value = f(); #5; endtask
+                   initial worker();
+                   initial #1 disable worker;
+                 endmodule"#
+            )
+        };
+        analyze(&source("42")).unwrap();
+        for default in ["$urandom()", "process::self() != null"] {
+            let error = analyze(&source(default)).unwrap_err();
+            assert!(error.to_string().contains("disable"), "{default}: {error}");
         }
     }
 
