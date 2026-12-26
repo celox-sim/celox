@@ -12,7 +12,7 @@ use system_functions::HandleProperty;
 const PREFIX: &str = "$builtin::mailbox#(";
 
 /// A mailbox with the default type parameter checks each message at run time.
-const UNTYPED: &str = "$builtin::mailbox#()";
+pub(super) const UNTYPED: &str = "$builtin::mailbox#()";
 
 /// Whether class `name` is a mailbox.
 pub(super) fn is_class(name: &str) -> bool {
