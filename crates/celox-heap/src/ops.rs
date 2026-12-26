@@ -226,6 +226,11 @@ pub const DPI_COPY_BACK: u64 = 187;
 /// byte offset, C byte offset and its dpi_element format.
 pub const DPI_STRUCT: u64 = 1 << 37;
 
+/// An element of a fixed array within a record. Its field descriptor has
+/// one additional word with the bit offset within the field (low 32)
+/// and the byte size of the whole field's value plane (high 32).
+pub const DPI_FIELD_SLICE: u64 = 1 << 38;
+
 /// C representation of a dynamic array element. Width zero inherits the
 /// actual packed width. The four-state flag selects aval/bval encoding.
 pub const fn dpi_element(

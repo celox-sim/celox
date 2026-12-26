@@ -1265,9 +1265,8 @@ sharing a C name must agree on types, directions and array bounds.
 
 Open arrays are permitted on imports. One-dimensional dynamic arrays and
 queues can be passed to `input` and `inout` open arrays, including sequences
-of unpacked structs with integral, string, `real` or `shortreal` fields.
-Nested dynamic containers and sequences of structs with array members are
-unsupported.
+of unpacked structs with integral, string, `real`, `shortreal` or fixed-size
+integral array fields. Nested dynamic containers are unsupported.
 
 Call exports after registration, for example from an `initial` block.
 `svSetScope` selects the instance for the next callback. For example, a
