@@ -239,9 +239,11 @@ pub(super) fn literal(table: &mut semantic_types::TyTable, text: &str) -> Option
     if let Some((width, signed)) = typecheck::integral_literal_type_metadata(text) {
         return integral(table, width as u128, signed, true);
     }
-    // 5.7.2: real literal constants have type real. Reject other primaries
-    // (including time literals) until they have semantic types.
-    if text.contains(['.', 'e', 'E']) && text.replace('_', "").parse::<f64>().is_ok() {
+    // A time literal is a realtime (5.8), equivalent to real (6.12).
+    // Its scope fixes the scale of the value, independently of its type.
+    if timescales::time_literal_parts(text).is_some()
+        || (text.contains(['.', 'e', 'E']) && text.replace('_', "").parse::<f64>().is_ok())
+    {
         return Some(table.intern(TyData::Real));
     }
     None

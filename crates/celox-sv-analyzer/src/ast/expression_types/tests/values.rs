@@ -32,7 +32,18 @@ fn literals_use_the_existing_width_and_sign_rules_without_expanding_sized_values
     ] {
         packed("", expression, width, signed, true);
     }
-    for expression in ["1.25", "2e3", "1_000.5"] {
+    for expression in [
+        "1.25",
+        "2e3",
+        "1_000.5",
+        "2s",
+        "0.5ms",
+        "1us",
+        "1_000ns",
+        "1.25ps",
+        "1fs",
+        "1ns + 250ps",
+    ] {
         let (session, ty) = query("", expression);
         assert_eq!(session.types.data(ty), &TyData::Real);
     }

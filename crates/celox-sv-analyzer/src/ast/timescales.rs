@@ -1484,7 +1484,7 @@ pub(super) fn real_literal(
 }
 
 /// The number and the power of ten of the unit of time literal `text`.
-fn time_literal_parts(text: &str) -> Option<(&str, i32)> {
+pub(super) fn time_literal_parts(text: &str) -> Option<(&str, i32)> {
     [
         ("fs", -15),
         ("ps", -12),
