@@ -188,7 +188,7 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | Aspect | Not supported |
 | --- | --- |
 | **Qualifiers (13.5.2)** | `ref static` |
-| **Actual arguments** | Elements of dynamic arrays, queues, or associative arrays; elements of class properties |
+| **Actual arguments** | Elements of nested containers or fixed-size array class properties, and elements stored as unpacked aggregates or wide records |
 | **Operations on `ref` formals** | Partial (bit/part-select) writes to a formal bound to a class property or its member; selects on a formal bound to an array element at a run-time-only position |
 
 ### Deferred assertions, assertion controls, and sampled values {#sampled-values}

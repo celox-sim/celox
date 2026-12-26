@@ -125,8 +125,12 @@ impl Eval<'_> {
                 .heap
                 .call(encode(heap::REF_ATTACH, layout), source, key, id);
             if updated != source {
-                // Attaching a cell preserves the observable value.
-                self.write_reference(receiver.clone(), SIRValue::new(updated), false);
+                // An associative array can gain a new element during binding.
+                self.write_reference(
+                    receiver.clone(),
+                    SIRValue::new(updated),
+                    heap::associative(layout),
+                );
             }
         }
         Ok(id as u32)
@@ -139,6 +143,18 @@ impl Eval<'_> {
         }
         let current = self.read_reference(&cell.receiver, 32);
         let source = u64::from(objects::known(&current));
+        if heap::associative(cell.layout) {
+            let updated = self.backend.heap.call(
+                encode(heap::REF_COMMIT, cell.layout),
+                source,
+                u64::from(cell.id),
+                0,
+            );
+            if updated != source {
+                self.write_reference(cell.receiver.clone(), SIRValue::new(updated), notify);
+            }
+            return;
+        }
         let index = self.backend.heap.call(
             encode(heap::REF_INDEX, cell.layout),
             source,

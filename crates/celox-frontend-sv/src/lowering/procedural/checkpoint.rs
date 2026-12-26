@@ -59,6 +59,7 @@ impl ProcModule<'_> {
                 },
             four_state: _,
             no_covergroups: _,
+            no_element_references: _,
             program: _,
             forceable: _,
             procedurally_forced: _,

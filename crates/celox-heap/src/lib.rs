@@ -104,7 +104,7 @@ pub struct Heap {
     #[serde(default)]
     events: bool,
     containers: HashMap<Handle, Arc<containers::Container>>,
-    /// Whether value copies may encounter an attached queue element reference.
+    /// Whether value copies may encounter an attached container element reference.
     #[serde(default)]
     has_queue_references: bool,
     /// The containers that a store changed in place since, by handle (see

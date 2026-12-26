@@ -141,7 +141,7 @@ pub const SIZED: u64 = 140;
 pub const BIT_SIZE: u64 = 177;
 /// Capture the element at index b in a live reference cell, returning its handle.
 pub const REF_CELL: u64 = 180;
-/// Attach reference cell c to index b of sequence a.
+/// Attach reference cell c to index b of container a.
 pub const REF_ATTACH: u64 = 181;
 /// The position of cell b in sequence a, or all ones for a detached reference.
 pub const REF_INDEX: u64 = 182;
@@ -151,6 +151,8 @@ pub const REF_REFRESH: u64 = 183;
 pub const REF_VALUE: u64 = 184;
 /// Exchange the elements at index b and b + 1, carrying references in queues.
 pub const SWAP_NEXT: u64 = 185;
+/// Write through cell b if its element is still in associative array a.
+pub const REF_COMMIT: u64 = 188;
 pub const STRING_BITS: u64 = u64::MAX;
 
 /// The [`EQUAL`] argument of containers whose elements, or those of their
@@ -214,6 +216,11 @@ pub const fn parameter(
 
 /// Flag for a two-state value in [`parameter`].
 pub const TWO_STATE: u64 = 1 << 7;
+
+/// Whether an encoded container parameter describes an associative array.
+pub fn associative(parameter: u64) -> bool {
+    Layout(parameter).kind() == 2
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Layout(pub(crate) u64);
@@ -442,9 +449,10 @@ pub(crate) struct Container {
     #[serde(default)]
     default: Option<Element>,
     pub(crate) contents: Contents,
-    /// Allocated only for queues and dynamic arrays with element references.
+    /// Live elements indexed by their sequence position or the raw associative
+    /// key. Interned key handles are kept live along with the attached cells.
     #[serde(default)]
-    references: Option<Arc<std::collections::BTreeMap<usize, Handle>>>,
+    references: Option<Arc<std::collections::BTreeMap<u64, Handle>>>,
 }
 /// The contents of a container that a store changed in place (see
 /// [`Heap::store_in_place`]): those of container `newer`, the store's
@@ -554,7 +562,7 @@ fn sequence_change(index: usize, before: Element, after: Element) -> u64 {
 }
 
 fn swap_references(
-    references: &mut Option<Arc<std::collections::BTreeMap<usize, Handle>>>,
+    references: &mut Option<Arc<std::collections::BTreeMap<u64, Handle>>>,
     i: usize,
     j: usize,
 ) {
@@ -562,6 +570,7 @@ fn swap_references(
         && let Some(refs) = references
     {
         let refs = Arc::make_mut(refs);
+        let (i, j) = (i as u64, j as u64);
         let left = refs.remove(&i);
         if let Some(right) = refs.remove(&j) {
             refs.insert(i, right);
@@ -573,13 +582,13 @@ fn swap_references(
 }
 
 fn remap_references(
-    references: &mut Option<Arc<std::collections::BTreeMap<usize, Handle>>>,
+    references: &mut Option<Arc<std::collections::BTreeMap<u64, Handle>>>,
     mut destination: impl FnMut(usize) -> Option<usize>,
 ) {
     if let Some(previous) = references.take() {
         let mapped: std::collections::BTreeMap<_, _> = previous
             .iter()
-            .filter_map(|(&i, &cell)| destination(i).map(|i| (i, cell)))
+            .filter_map(|(&i, &cell)| destination(i as usize).map(|i| (i as u64, cell)))
             .collect();
         if !mapped.is_empty() {
             *references = Some(Arc::new(mapped));
@@ -621,7 +630,7 @@ impl Container {
     pub(crate) fn size(&self) -> usize {
         (self.len() + usize::from(self.default.is_some())) * std::mem::size_of::<Element>()
             + self.references.as_ref().map_or(0, |cells| {
-                cells.len() * std::mem::size_of::<(usize, Handle)>()
+                cells.len() * std::mem::size_of::<(u64, Handle)>()
             })
             + match &self.contents {
                 Contents::Associative(v) => v
@@ -1041,6 +1050,13 @@ impl Heap {
             .iter()
             .flat_map(|refs| refs.values().copied().map(Root::object))
             .collect();
+        // Associative entries store string bytes, but a reference also
+        // needs the interned key when it writes back through the cell.
+        if container.layout & (1 << 45) != 0
+            && let Some(cells) = &container.references
+        {
+            roots.extend(cells.keys().map(|key| Root::string(*key as Handle)));
+        }
         // Object keys of an associative array keep their objects alive.
         if container.layout & (1 << 46) != 0
             && let Contents::Associative(v) = &container.contents
@@ -1433,6 +1449,38 @@ impl Heap {
         self.write(cell, 0, &planes[..2 * bytes]);
     }
 
+    /// Update the element still attached to the cell. All 64-bit keys
+    /// (including all ones) are valid, so REF_INDEX's sentinel cannot
+    /// distinguish a detached cell here. String and wide keys are already
+    /// encoded, and the object field contains the converted element.
+    fn commit_associative_cell(&mut self, source: Handle, cell: Handle) -> Handle {
+        let Some(entry) = self.containers.get(&source) else {
+            return source;
+        };
+        let layout = Layout(entry.layout);
+        if layout.kind() != 2 || !(1..=64).contains(&layout.width()) {
+            return source;
+        }
+        let Some((&key, _)) = entry
+            .references
+            .as_ref()
+            .and_then(|cells| cells.iter().find(|(_, handle)| **handle == cell))
+        else {
+            return source;
+        };
+        let bytes = layout.width().div_ceil(8) as usize;
+        let element = layout.cell_planes(Element {
+            value: self.load(cell, 0, bytes),
+            mask: if layout.two_state() {
+                0
+            } else {
+                self.load(cell, bytes, bytes)
+            },
+        });
+        let value = self.container_call(SET, layout.0, source.into(), key, element.value);
+        self.container_call(SET_MASK, layout.0, value, key, element.mask) as Handle
+    }
+
     /// Execute a container helper. Indices have already undergone language
     /// conversion; invalid four-state indices use an out-of-range sentinel.
     pub(crate) fn container_call(
@@ -1452,6 +1500,11 @@ impl Heap {
             } else {
                 a
             };
+        }
+        // Ordinary stores do not need to materialize the container or
+        // decode a string key again when no cell has been attached.
+        if op == REF_REFRESH && !self.has_queue_references {
+            return a;
         }
         // The operations below read the containers they are given as they
         // are stored. Only arguments that are containers are rebuilt: a key,
@@ -1516,6 +1569,11 @@ impl Heap {
             }
             return a;
         }
+        if op == REF_COMMIT {
+            return self
+                .commit_associative_cell(a as Handle, b as Handle)
+                .into();
+        }
         let layout = Layout(parameter);
         let key = layout.key(self, b);
         if op == SET {
@@ -1527,6 +1585,12 @@ impl Heap {
                 return handle as u64;
             }
         }
+        // Both handle zero and the interned empty string denote the empty key.
+        let raw_key = if matches!(&key, Key::String(bytes) if bytes.is_empty()) {
+            0
+        } else {
+            b
+        };
         let existing = self.containers.get(&(a as Handle));
         let default = existing
             .and_then(|entry| entry.default)
@@ -1545,7 +1609,7 @@ impl Heap {
                 if c == 0
                     && let Some(cell) = existing
                         .and_then(|q| q.references.as_ref())
-                        .and_then(|refs| refs.get(&(b as usize)))
+                        .and_then(|refs| refs.get(&raw_key))
                 {
                     return u64::from(*cell);
                 }
@@ -1562,35 +1626,43 @@ impl Heap {
                 return self.new_box(&planes[..2 * bytes], kind).into();
             }
             REF_ATTACH => {
-                let Some(queue) = existing.filter(|q| b < q.len() as u64) else {
-                    return a;
-                };
-                if queue
-                    .references
-                    .as_ref()
-                    .is_some_and(|refs| refs.contains_key(&(b as usize)))
+                if existing
+                    .and_then(|q| q.references.as_ref())
+                    .is_some_and(|refs| refs.contains_key(&raw_key))
                 {
                     return a;
                 }
-                let mut queue = (**queue).clone();
+                let mut container = existing
+                    .map(|entry| (**entry).clone())
+                    .unwrap_or_else(|| Container::empty(layout));
+                let mut digest = self.container_digest(a as Handle);
+                match &mut container.contents {
+                    Contents::Sequence(sequence) if b >= sequence.len() as u64 => return a,
+                    Contents::Associative(entries) if !entries.contains_key(&key) => {
+                        // Binding a valid absent associative element by
+                        // reference allocates it immediately (7.8.7).
+                        digest = digest.wrapping_add(entry_hash(&key, default));
+                        entries.insert(key, default);
+                    }
+                    _ => {}
+                }
                 self.has_queue_references = true;
-                Arc::make_mut(queue.references.get_or_insert_with(Default::default))
-                    .insert(b as usize, c as Handle);
-                let digest = self.container_digest(a as Handle);
+                Arc::make_mut(container.references.get_or_insert_with(Default::default))
+                    .insert(raw_key, c as Handle);
                 return self
-                    .publish_container_with_digest(queue, true, Some(digest))
+                    .publish_container_with_digest(container, true, Some(digest))
                     .into();
             }
             REF_INDEX => {
                 return existing
                     .and_then(|q| q.references.as_ref())
                     .and_then(|refs| refs.iter().find(|(_, cell)| u64::from(**cell) == b))
-                    .map_or(u64::MAX, |(index, _)| *index as u64);
+                    .map_or(u64::MAX, |(index, _)| *index);
             }
             REF_REFRESH => {
                 if let Some(cell) = existing
                     .and_then(|q| q.references.as_ref())
-                    .and_then(|refs| refs.get(&(b as usize)))
+                    .and_then(|refs| refs.get(&raw_key))
                     .copied()
                 {
                     self.refresh_reference(layout, cell, get());
@@ -2044,8 +2116,8 @@ impl Heap {
                     } else {
                         0..v.len()
                     };
-                    for (&i, &cell) in cells.range(changed) {
-                        self.refresh_reference(layout, cell, v[i]);
+                    for (&i, &cell) in cells.range(changed.start as u64..changed.end as u64) {
+                        self.refresh_reference(layout, cell, v[i as usize]);
                     }
                     result.references = Some(cells);
                 }
@@ -2062,6 +2134,12 @@ impl Heap {
                     let Some(removed) = v.remove(&key) else {
                         return a;
                     };
+                    if let Some(cells) = &mut result.references {
+                        Arc::make_mut(cells).remove(&raw_key);
+                        if cells.is_empty() {
+                            result.references = None;
+                        }
+                    }
                     let removed = entry_hash(&key, removed);
                     update(&|d| Some(d.wrapping_sub(removed)));
                 }
@@ -2084,6 +2162,53 @@ mod tests {
     fn call(heap: &mut Heap, op: u64, p: u64, a: u64, b: u64, c: u64) -> u64 {
         heap.call(encode(op, p), a, b, c)
     }
+
+    #[test]
+    fn associative_references_allocate_and_detach_even_at_an_all_ones_key() {
+        let mut heap = Heap::new();
+        let p = parameter(8, false, 0, 2, 0, false, false, false);
+        let key = u64::MAX;
+        let initial = call(&mut heap, WITH_DEFAULT, p, 0, 0x11, 0x80);
+        let cell = call(&mut heap, REF_CELL, p, initial, key, 0);
+        let array = call(&mut heap, REF_ATTACH, p, initial, key, cell);
+        assert_eq!(call(&mut heap, LEN, p, array, 0, 0), 1);
+        assert_eq!(call(&mut heap, GET, p, array, key, 0), 0x11);
+        assert_eq!(call(&mut heap, GET_MASK, p, array, key, 0), 0x80);
+        assert_eq!(call(&mut heap, REF_CELL, p, array, key, 0), cell);
+        let copy = call(&mut heap, REF_VALUE, 0, array, 0, 0);
+        assert_eq!(call(&mut heap, REF_COMMIT, p, copy, cell, 0), copy);
+        heap.store(cell as Handle, 0, 2, 0xeecb);
+        let written = call(&mut heap, REF_COMMIT, p, array, cell, 0);
+        assert_eq!(call(&mut heap, GET, p, written, key, 0), 0x34);
+        assert_eq!(call(&mut heap, GET_MASK, p, written, key, 0), 0x11);
+        let removed = call(&mut heap, DELETE, p, written, key, 0);
+        let added = call(&mut heap, SET, p, removed, key, 12);
+        let added = call(&mut heap, SET_MASK, p, added, key, 0);
+        assert_eq!(call(&mut heap, REF_COMMIT, p, added, cell, 0), added);
+        assert_eq!(call(&mut heap, GET, p, added, key, 0), 12);
+    }
+
+    #[test]
+    fn associative_reference_keeps_its_string_key_and_cell_across_collection() {
+        let mut heap = Heap::new();
+        let p = parameter(32, true, 0, 2, 0, false, true, false);
+        let key = u64::from(heap.intern(b"key"));
+        let cell = call(&mut heap, REF_CELL, p, 0, key, 0);
+        let array = call(&mut heap, REF_ATTACH, p, 0, key, cell);
+        heap.collect([Root::object(array as Handle)]);
+        assert_eq!(heap.string(key as Handle), b"key");
+        heap.store(cell as Handle, 0, 4, 42);
+        let written = call(&mut heap, REF_COMMIT, p, array, cell, 0);
+        assert_eq!(call(&mut heap, GET, p, written, key, 0), 42);
+        assert_eq!(call(&mut heap, LEN, p, written, 0, 0), 1);
+        let empty = u64::from(heap.intern(b""));
+        let cell = call(&mut heap, REF_CELL, p, written, empty, 0);
+        let array = call(&mut heap, REF_ATTACH, p, written, empty, cell);
+        assert_eq!(call(&mut heap, REF_CELL, p, array, 0, 0), cell);
+        let removed = call(&mut heap, DELETE, p, array, 0, 0);
+        assert_eq!(call(&mut heap, REF_COMMIT, p, removed, cell, 0), removed);
+    }
+
     #[test]
     fn dynamic_array_reordering_refreshes_both_planes_at_the_captured_index() {
         let mut heap = Heap::new();

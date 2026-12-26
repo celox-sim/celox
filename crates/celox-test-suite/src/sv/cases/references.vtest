@@ -427,6 +427,83 @@ endmodule"#)
  (run_until 10)
  (assert_eq q 13570))
 
+(case ref_associative_entry
+  ; A missing key is allocated before the function sees its argument (7.8.7).
+  (source "map.sv" #"
+module Top(output int before_write, after_write, count);
+    int a[string] = '{default: 17};
+    function automatic int add(ref int x);
+        count = a.num();
+        add = x;
+        x += 8;
+    endfunction
+    initial begin
+        before_write = add(a["abc"]);
+        after_write = a["abc"];
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq before_write 17) (assert_eq after_write 25) (assert_eq count 1))
+
+(case ref_associative_delete
+  ; Deletion detaches the old reference. A new entry at the same key is
+  ; independent, even when the key has every bit set (13.5.2).
+  (source "removed.sv" #"
+module Top(output int old, changed, current);
+    int a[longint unsigned];
+    longint unsigned key = '1;
+    task automatic work(ref int x);
+        #2 old = x;
+        x = 42;
+        changed = x;
+    endtask
+    initial begin
+        a[key] = 3;
+        work(a[key]);
+        current = a[key];
+    end
+    initial begin
+        #1 a[key] = 5;
+        a.delete(key);
+        a[key] = 9;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq old 5) (assert_eq changed 42) (assert_eq current 9))
+
+(case ref_associative_forwarded
+  (source "alias.sv" #"
+module Top(output int first, second, calls);
+    int a[int];
+    int key = -3;
+    function automatic int position();
+        calls++;
+        return key;
+    endfunction
+    task automatic store(ref int dest);
+        #2 dest += 7;
+    endtask
+    task automatic forward(ref int arg);
+        store(arg);
+    endtask
+    initial begin
+        a[-3] = 2;
+        forward(a[position()]);
+        first = a[-3];
+        second = a[3];
+    end
+    initial begin
+        #1 key = 3;
+        a[-3] = 12;
+        a[3] = 8;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first 19) (assert_eq second 8) (assert_eq calls 1))
+
 (case ref_dynamic_array_property_element
  (source "ref_dynamic_array_property_element.sv" #"module Top(output int errors, output bit done);
     class Item;
