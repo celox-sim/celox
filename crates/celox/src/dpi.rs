@@ -84,6 +84,12 @@ pub enum DpiError {
 
 impl DpiSymbols {
     pub(crate) fn has_imports(&self) -> bool {
+        // A prepared model can provide every import itself. Its aggregate
+        // adapters still require the scheduled path, even without -sv_lib.
+        #[cfg(feature = "host-runtime")]
+        if self.has_prepared_instance() {
+            return true;
+        }
         !self.functions.is_empty() || !self.libraries.is_empty() || self.allow_unlinked
     }
 
@@ -142,6 +148,10 @@ impl DpiSymbols {
             functions
                 .iter()
                 .map(|function| {
+                    #[cfg(feature = "host-runtime")]
+                    if let Some(instance) = &self.instance {
+                        instance.check_layout(function)?;
+                    }
                     #[cfg(feature = "host-runtime")]
                     if function.name == crate::simulator::native_io::SYMBOL
                         && function.signature != crate::simulator::native_io::signature()
