@@ -90,6 +90,7 @@ impl Ff<'_, '_> {
         {
             place = value;
         }
+        let frozen = slots.is_some();
         if let Some((actual, read)) =
             self.capture_place_actual(place, &tagged_actual_guards(expr), by_ref, slots)?
         {
@@ -102,8 +103,14 @@ impl Ff<'_, '_> {
         let signed = self.expr_signed(expr);
         let mut captured = Vec::new();
         for part in parts {
-            let part = self.hoist_lvalue(&part)?;
-            captured.push(self.freeze_lvalue(part)?);
+            // A staged mailbox has already captured each position at
+            // the same source expression as the direct process.
+            if frozen {
+                captured.push(part);
+            } else {
+                let part = self.hoist_lvalue(&part)?;
+                captured.push(self.freeze_lvalue(part)?);
+            }
         }
         let reads = captured
             .iter()
