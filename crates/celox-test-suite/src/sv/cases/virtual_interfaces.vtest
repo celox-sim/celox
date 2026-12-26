@@ -1359,6 +1359,180 @@ endmodule
   (top Top) (run_until 10)
   (expect_output "pulse 1\niff 2\nreal 3\nout 5 aa\n"))
 
+(case pulse_unselected_is_ignored
+  ; The value selected by v remains low throughout this sequence.
+  (source "unselected.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit woke);
+    bus a(), b();
+    virtual bus v;
+    initial begin
+        v = a;
+        @(posedge v.pulse);
+        woke = 1;
+    end
+    initial begin
+        #1 b.pulse = 1;
+        b.pulse = 0;
+        v = b;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq woke 0))
+
+(case pulse_before_handle_change
+  ; A pulse belongs to the selected member at the write, even if another
+  ; instance is selected before the process yields (9.4.2, 25.9).
+  (source "retarget.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit seen, spurious);
+    bus a(), b();
+    virtual bus va, vb;
+    initial begin
+        va = a;
+        @(posedge va.pulse);
+        seen = 1;
+    end
+    initial begin
+        vb = b;
+        @(posedge vb.pulse);
+        spurious = 1;
+    end
+    initial begin
+        #1 a.pulse = 1;
+        a.pulse = 0;
+        va = b;
+        vb = a;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq seen 1) (assert_eq spurious 0))
+
+(case pulse_between_handle_changes
+  (source "between.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit seen);
+    bus a(), b(), c();
+    virtual bus v;
+    initial begin
+        v = a;
+        @(negedge v.pulse);
+        seen = 1;
+    end
+    initial begin
+        #1 v = b;
+        b.pulse = 1;
+        b.pulse = 0;
+        v = c;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq seen 1))
+
+(case pulse_iff_on_array_member
+  ; Both the selected instance and the iff condition must hold at the
+  ; write. Neither a new index nor a new enable admits an older pulse.
+  (source "gated.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit seen, spurious, first);
+    bus a(), b();
+    virtual bus views[2];
+    bit index, enable;
+    initial begin
+        views[0] = a;
+        views[1] = b;
+        @(posedge views[index].pulse iff enable);
+        seen = 1;
+        @(posedge views[index].pulse iff enable);
+        spurious = 1;
+    end
+    initial begin
+        #1 enable = 1;
+        a.pulse = 1;
+        a.pulse = 0;
+        enable = 0;
+        #1 first = seen;
+        a.pulse = 1;
+        a.pulse = 0;
+        enable = 1;
+        b.pulse = 1;
+        b.pulse = 0;
+        index = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first 1) (assert_eq seen 1) (assert_eq spurious 0))
+
+(case pulse_through_class_property
+  ; Retargeting a monitor after a pulse of the new instance must leave
+  ; the wait armed for the next real edge.
+  (source "monitor.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit early, seen);
+    bus a(), b();
+    class Monitor;
+        virtual bus v;
+        task sample();
+            @(posedge v.pulse);
+        endtask
+    endclass
+    Monitor m = new;
+    initial begin
+        m.v = a;
+        m.sample();
+        seen = 1;
+    end
+    initial begin
+        #1 b.pulse = 1;
+        b.pulse = 0;
+        m.v = b;
+        #1 early = seen;
+        b.pulse = 1;
+        b.pulse = 0;
+        m.v = a;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq early 0) (assert_eq seen 1))
+
+(case pulse_by_retargeting_handle
+  ; Two handle writes can also make a pulse without a member write.
+  (source "selection.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit seen);
+    bus a(), b();
+    virtual bus v;
+    initial begin
+        v = a;
+        b.pulse = 1;
+        @(posedge v.pulse);
+        seen = 1;
+    end
+    initial begin
+        #1 v = b;
+        v = a;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq seen 1))
+
 (case member_pulses_within_one_activation
   ; A pulse that one activation writes to the member a virtual interface
   ; selects is an event, and one written to another instance is none
