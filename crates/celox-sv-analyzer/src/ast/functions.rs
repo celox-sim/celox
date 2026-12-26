@@ -242,7 +242,7 @@ fn native_signature(
         None => None,
     };
     let ty = ty
-        .map(|ty| unpacked_structs::string_array_storage(ty, tree, &session.types, context))
+        .map(|ty| unpacked_structs::record_array_storage(ty, tree, &session.types, context))
         .transpose()?;
     let result = ty
         .as_ref()

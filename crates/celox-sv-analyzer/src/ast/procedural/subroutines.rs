@@ -196,7 +196,7 @@ fn declared_return(
         None => None,
     };
     let return_type = return_type
-        .map(|ty| unpacked_structs::string_array_storage(ty, tree, &session.types, &context))
+        .map(|ty| unpacked_structs::record_array_storage(ty, tree, &session.types, &context))
         .transpose()
         .ok()?;
     let arguments = params
@@ -952,7 +952,7 @@ pub(in crate::ast) fn lower_subroutine(
     let return_type = return_type
         .map(|ty| {
             let context = PackedDimensions::new(HashMap::default(), declaration_env, type_aliases);
-            unpacked_structs::string_array_storage(ty, tree, &session.types, &context)
+            unpacked_structs::record_array_storage(ty, tree, &session.types, &context)
         })
         .transpose()?;
     if return_type

@@ -101,10 +101,10 @@ A bind directive binds once however many instances of the module holding it the 
 | Aspect | Not supported |
 | --- | --- |
 | **Storage and contexts** | Nets, parameters, and `static`, `rand`, or `const` class properties |
-| **Scalar and nested members** | Whole-struct equality on structs containing `real` or `shortreal` members. Fixed-size arrays of such structs. Equality comparisons between dynamic containers of such structs. |
+| **Scalar and nested members** | Whole-struct equality on structs containing `real` or `shortreal` members. Equality comparisons between dynamic containers of such structs. |
 | **Fixed-size array members** | Arrays of enums, packed aggregates, strings or handles. For arrays of unpacked structs, elements with non-integral fields, mixed two-state and four-state fields or member initializers. Initial values on array members. Structs with array members used as ports, class properties, reference arguments or subroutine results. |
 | **Dynamic container members (7.2.1)** | Declared initial values on container members; fixed-size arrays of dynamic containers (`int a[2][$]`); `%p` of a struct with a container member; fixed-size arrays of such structs; mutating a container member of a struct stored inside another container (`q[i].m.push_back(x)`, `q[i].m[j] = x`, `q[i].m = x` — read-only there) |
-| **Fixed-size arrays of structs** | Module ports, member initializers, and multidimensional arrays of structs with strings. Arrays of structs with only handles, dynamic containers, or mixed-state integral leaves |
+| **Fixed-size arrays of structs** | Module ports, member initializers and arrays of structs with dynamic containers or class handles |
 | **Member initial values (7.2.2)** | Typedef member initializers that depend on a real parameter. Initializers on enum, array, container or other nonnumeric members. Whole nested-struct member initializers. Defaulted struct types in module ports, subroutine arguments/results or dynamic containers. |
 
 ### Procedural `force`/`release` and `assign`/`deassign` {#procedural-force-and-assign}
@@ -1307,7 +1307,9 @@ host C compiler (`cl` on MSVC, otherwise `cc`) during simulator construction.
 On Linux, precompiled libraries referencing the array API also need `cc`.
 
 Fixed-size unpacked arrays use C layout, with the lowest index first along
-each dimension. A dynamic array or queue can be passed to a fixed-size
+each dimension. An array element can be an unpacked struct that combines
+two-state and four-state fields, floating-point values or `chandle` fields.
+A dynamic array or queue can be passed to a fixed-size
 formal with an equivalent element type. The length must match on entry
 for `input` and `inout`. An `output` replaces the contents on return.
 If a bounded queue is too small, it keeps the first elements and Celox
