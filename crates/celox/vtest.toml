@@ -749,6 +749,12 @@ reason = "the wasm backend's process function exceeds wasmtime's 50,000 locals (
 [sv.cases."class::inactive_property_writes_wake_level_waits"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."clocking::mailbox_serial_frames"]
+add = ["interpreter", "tiered", "native-image"]
+
+[sv.cases."clocking::mailbox_serial_modports"]
+add = ["interpreter", "tiered", "native-image"]
+
 [sv.cases."clocking::synchronous_drives_of_recursive_functions"]
 add = ["interpreter", "tiered"]
 
