@@ -12,6 +12,7 @@ mod options;
 mod simulation;
 #[cfg(test)]
 mod tests;
+mod word_pack;
 pub use native_compilation::*;
 pub use options::*;
 
@@ -980,9 +981,16 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         self
     }
 
+    /// Combine repeated Boolean functions in two-state native images.
+    fn native_word_pack(mut self, enabled: bool) -> Self {
+        self.options.native_word_pack = enabled;
+        self
+    }
+
     /// Import legacy `CELOX_*` diagnostics switches once at the API boundary.
     pub fn diagnostics_from_env(self) -> Self {
         self.diagnostics(crate::DiagnosticsOptions::from_env())
+            .native_word_pack(crate::DiagnosticsOptions::native_word_pack_from_env())
     }
 
     pub fn trace_sim_modules(mut self) -> Self {
