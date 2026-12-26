@@ -477,6 +477,126 @@ endmodule"#)
 endmodule"#)
  (top Top) (run_until 0) (assert_eq value 42) (assert_eq ok 7))
 
+(case wide_element_missing_key
+  ; A 65-bit payload is a value. Retrieval does not require a pre-existing
+  ; object at the selected key (7.8.7, 15.4.5).
+  (source "absent.sv" #"
+module Top(output int result, count, output bit equal);
+    typedef logic [64:0] Word;
+    Word map[string], value;
+    mailbox m = new;
+    initial begin
+        value = 65'h1_0000_ffff_abcd_1234;
+        m.put(value);
+        result = m.try_get(map["new"]);
+        count = map.num();
+        equal = map["new"] === value;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq result 1) (assert_eq count 1) (assert_eq equal 1))
+
+(case wide_element_copy
+  ; Writing an element cannot modify the value held by a prior array copy.
+  (source "copy.sv" #"
+module Top(output bit updated, preserved, output int count);
+    typedef logic [128:0] Word;
+    Word a[], saved[], value;
+    mailbox #(Word) m = new;
+    initial begin
+        a = new[1];
+        a[0] = 9;
+        saved = a;
+        value = {1'b1, 64'h0000_xz01_9876_5432, 64'h1234_5678_9abc_def0};
+        m.put(value);
+        m.peek(a[0]);
+        updated = a[0] === value;
+        preserved = saved[0] === 129'd9;
+        count = m.num();
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 1)
+  (assert_eq updated 1) (assert_eq preserved 1) (assert_eq count 1))
+
+(case wide_element_member
+  ; A receive changes one member of a value. The other fields and
+  ; the record held by an earlier array copy keep their values.
+  (source "member.sv" #"
+module Top(output bit updated, preserved, output int tag);
+    typedef bit [95:0] Word;
+    typedef struct { Word payload; int tag; } Packet;
+    Packet a[], saved[];
+    Word value = 96'habcd_1234_5678_90ab_cdef_0123;
+    mailbox m = new;
+    initial begin
+        a = new[1];
+        a[0].payload = 9;
+        a[0].tag = 7;
+        saved = a;
+        m.put(value);
+        m.get(a[0].payload);
+        updated = a[0].payload == value;
+        preserved = saved[0].payload == 9;
+        tag = a[0].tag;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq updated 1) (assert_eq preserved 1) (assert_eq tag 7))
+
+(case wide_element_member_blocking
+  ; Bind the queue element before the wait. Merge with its current
+  ; members only when the message arrives.
+  (source "member_wait.sv" #"
+module Top(output bit updated, output int tag, count);
+    typedef bit [95:0] Word;
+    typedef struct { int tag; Word payload; } Packet;
+    Packet q[$], item;
+    mailbox #(Word) m = new;
+    Word value = 96'habcd_1234_5678_90ab_cdef_0123;
+    initial begin
+        item.tag = 3;
+        q.push_back(item);
+        q.push_back(item);
+        m.peek(q[1].payload);
+        updated = q[0].payload == value;
+        tag = q[0].tag;
+        count = m.num();
+    end
+    initial begin
+        #1 void'(q.pop_front());
+        q[0].tag = 8;
+        #1 m.put(value);
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq updated 1) (assert_eq tag 8) (assert_eq count 1))
+
+(case wide_element_queue_shift
+  (source "shift.sv" #"
+module Top(output bit updated, preserved);
+    typedef bit [95:0] Word;
+    Word q[$], saved[$], value;
+    mailbox m = new;
+    initial begin
+        q = '{1, 2};
+        saved = q;
+        m.get(q[1]);
+        updated = q[0] == value;
+        preserved = saved[1] == 2;
+    end
+    initial begin
+        #1 void'(q.pop_front());
+        value = 96'habcd_1234_5678_90ab_cdef_0123;
+        #1 m.put(value);
+    end
+endmodule
+"#)
+  (top Top) (run_until 3) (assert_eq updated 1) (assert_eq preserved 1))
+
 (case wide_typed_four_state
  (source "wide.sv" #"module Top(output bit [3:0] ok);
     mailbox #(logic [129:0]) m = new(1);
