@@ -1,0 +1,9 @@
+Revision history for #7186:
+
+rev 3 (rebase) 2026-12-27 01:31 UTC
+rev 2 (rebase) 2026-12-27 01:12 UTC — Replay on the reviewed fix in c9b541140d.  Replay on the reviewed fix in 9115c7d67d.
+rev 1 (initial) 2026-12-27 01:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7186,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c548b05ae52b2a769b74ccd165cf6a0877a8bd01","timestamp_iso":"2026-12-27T01:12:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"c548b05ae52b2a769b74ccd165cf6a0877a8bd01","new_sha":"43d58cd3c449d60ce4a0950dd38ecb0158055782","timestamp_iso":"2026-12-27T01:12:12Z","reason":"Replay on the reviewed fix in c9b541140d.\n\nReplay on the reviewed fix in 9115c7d67d.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c548b05ae52b2a769b74ccd165cf6a0877a8bd01...43d58cd3c449d60ce4a0950dd38ecb0158055782"},{"number":3,"change_type":"rebase","old_sha":"43d58cd3c449d60ce4a0950dd38ecb0158055782","new_sha":"631d095b1eb4cc83f20688cad37eee1284348c03","timestamp_iso":"2026-12-27T01:31:32Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/43d58cd3c449d60ce4a0950dd38ecb0158055782...631d095b1eb4cc83f20688cad37eee1284348c03"}]} -->
+
+Evaluate output member indices before reading the destination record to preserve writes to sibling fields.
