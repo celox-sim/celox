@@ -861,6 +861,17 @@
     },
     {
       "category": "Types",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:15:28: error: expected Semicolon, found Identifier 'x'\n    15 |         u = tagged Payload x;\n       |                            ^\n<case>/source_0.sv:16:28: error: expected Semicolon, found Identifier 'y'\n    16 |         v = tagged Payload y;\n       |                            ^\nParsed 3 file(s): 3 descriptions, 2 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::record_array_leaf_in_tagged_payload",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::reference_formal_handles_survive_heap_collections at 1317:3: expect_output: expected [91, 50, 57, 57, 57, 93, 32, 91, 50, 57, 57, 57, 33, 93, 32, 91, 104, 50, 57, 57, 57, 93, 32, 91, 104, 50, 57, 57, 57, 33, 93, 32, 51, 48, 48, 48, 10], got [91, 50, 57, 57, 57, 93, 32, 91, 50, 57, 57, 57, 33, 93, 32, 91, 104, 50, 57, 57, 57, 93, 32, 91, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 104, 50, 57, 57, 57, 33, 93, 32, 51, 48, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "unpacked_structs::reference_formal_handles_survive_heap_collections",

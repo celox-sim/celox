@@ -119,6 +119,16 @@ pub(in crate::ast) fn element_member(
         name = path.remove(0);
         prefix = path;
     }
+    // A fixed array inside an unpacked structure is a leaf variable,
+    // such as `batch.items` in `batch.items[i].value`. Only the rest
+    // of the path selects members of a packed value.
+    if !prefix.is_empty() {
+        let mut path = vec![name];
+        path.append(&mut prefix);
+        unpacked_structs::collapse(&mut path, &session.types, dimensions);
+        name = path.remove(0);
+        prefix = path;
+    }
     let view;
     let dimensions = if prefix.is_empty() {
         dimensions

@@ -914,6 +914,18 @@ omit = ["native-image"]
 [sv.cases."timing::static_function_storage_is_shared_between_processes"]
 omit = ["native-image"]
 
+[sv.cases."unpacked_structs::record_array_leaf_initializer"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::record_array_leaf_in_tagged_payload"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::arrays_of_records_as_members"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::arrays_of_records_as_members_four_state"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."unpacked_structs::fixed_array_members_in_containers"]
 add = ["interpreter", "tiered"]
 
