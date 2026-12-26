@@ -327,10 +327,16 @@ fn direct_projection_moves_the_declared_shapes_and_keeps_ambiguous_paths() {
     let signal = info(17, "data");
     let dims = signal.packed_dims.as_ptr();
     let metadata = signal.metadata.array_dims.as_ptr();
+    // The state file still needs the private name. Even an escaped
+    // declaration with that spelling must remain unambiguous.
+    let mut private = info(6, "$repeat[4]");
+    private.hide_direct_path();
     let ordered = vec![
         (addr(0), info(0, "temp")),
         (addr(2), signal),
         (addr(3), info(5, "temp")),
+        (addr(4), private),
+        (addr(5), info(7, "$repeat[4]")),
     ];
     // A filtered stream may have many imported placeholders. Reserve
     // the space requested for owned variables and later process slots.
@@ -342,10 +348,15 @@ fn direct_projection_moves_the_declared_shapes_and_keeps_ambiguous_paths() {
     assert!(design.state_objects.capacity() >= capacity);
     let child = &design.instances[&owner];
     assert_eq!(child.display_path, ["lane[7]"]);
-    assert_eq!(child.state_addresses(), [addr(0), addr(2), addr(3)]);
+    assert_eq!(
+        child.state_addresses(),
+        [addr(0), addr(2), addr(3), addr(4), addr(5)]
+    );
     assert!(child.resolves_path_to(&["data".into()], addr(2)));
     assert_eq!(child.path_index.get(&vec!["temp".into()]), Some(&None));
     assert_eq!(child.source_variables[&SourceVarId(17)], addr(2));
+    assert_eq!(design.get_path(&addr(4)), "lane[7].$repeat[4]");
+    assert!(child.resolves_path_to(&["$repeat[4]".into()], addr(5)));
     let data = design.variable(&addr(2)).unwrap();
     assert_eq!(data.packed_dims.as_ptr(), dims);
     assert_eq!(design.state_objects[&addr(2)].array_dims.as_ptr(), metadata);

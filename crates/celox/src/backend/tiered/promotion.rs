@@ -1206,11 +1206,12 @@ mod tests {
     #[test]
     fn switching_keeps_the_open_waveform_and_its_selection() {
         for four in [false, true] {
-            for mode in ["host", "source", "paused", "pending"] {
+            for mode in ["host", "all", "source", "paused", "pending"] {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("wave.vcd");
                 let effects = match mode {
                     "host" => "",
+                    "all" => "$dumpvars(0, Top);",
                     "paused" => "$dumpvars(0, Top.value); #1; $dumpoff; #4; $dumpon;",
                     "pending" => "#5; $dumpvars(0, Top.value);",
                     _ => "$dumpvars(0, Top.value);",
@@ -1228,6 +1229,7 @@ mod tests {
                     module Top(output int value, output bit other);
                         timeunit 1ns; timeprecision 1ns;
                         {configure}
+                        initial repeat (3) @(negedge other);
                         always #1 begin value++; other = ~other; end
                     endmodule"#
                 );
@@ -1249,7 +1251,11 @@ mod tests {
                 drop(baseline);
                 let reference = std::fs::read_to_string(&path).unwrap();
                 assert!(reference.contains("#8\n"), "{reference}");
-                assert_eq!(reference.contains(" other $end"), mode == "host");
+                assert!(!reference.contains("$repeat["), "{reference}");
+                assert_eq!(
+                    reference.contains(" other $end"),
+                    matches!(mode, "host" | "all")
+                );
                 std::fs::remove_file(&path).unwrap();
                 let mut sim = make();
                 sim.run_until(3).unwrap();
