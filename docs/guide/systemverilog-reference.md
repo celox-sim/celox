@@ -376,9 +376,8 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
   reports a compilation warning (`exit_outside_program` in
   [`[diagnostics]`](./celox-toml.md#diagnostics)), including for calls in
   unused function declarations.
-- **UVM DPI functions are built in.** Imports with the C names of UVM's
-  `src/dpi` functions bind to Celox's implementations instead of a user C
-  function; see [DPI-C imports](#dpi-c-imports).
+- **UVM DPI functions are built in.** Celox recognizes imports by their
+  C name and UVM prototype. See [DPI-C imports](#dpi-c-imports).
 - **Opt-in compatibility modes.** Options in
   [`[compatibility]`](./celox-toml.md#compatibility) (such as
   `legacy_empty_reductions` and `shared_always_temporary`) preserve standard
@@ -1378,8 +1377,11 @@ that calls an import runs when what it reads changes (9.4.2.2) and no more
 often: a C function whose result changes without a change of its
 SystemVerilog arguments is not called again until one changes.
 
-UVM's C library functions are provided by Celox and shadow any user
-implementation of the same name. The `uvm_re_*` functions use the Rust
+Celox provides the UVM C library functions for matching import declarations
+in any scope. A matching declaration takes precedence over a user C
+implementation. Other context imports and exports, including those in
+`uvm_pkg`, can use native code in the same simulation.
+The `uvm_re_*` functions use the Rust
 `regex` crate, whose syntax differs from POSIX extended regular expressions
 in rare constructs; `uvm_dpi_get_next_arg_c` returns `celox` followed by
 the plusargs and `uvm_dpi_get_tool_name_c` returns `Celox`. `uvm_hdl_read` reads an integral signal by hierarchical name, including packed
