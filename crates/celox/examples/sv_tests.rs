@@ -2158,6 +2158,52 @@ int edit(svLogicVecVal *value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callback_prototypes_distinguish_bare_names_and_visible_types() {
+        let sv = r#"package types;
+    typedef shortint count_t;
+endpackage
+module top;
+    import types::*;
+    import "DPI-C" context function int combine(input int a[2], b, count_t, c);
+    import "DPI-C" task update(output int x, y, input flag);
+    int words[2];
+    initial begin
+        int x, y;
+        update(.flag(1'b1), .x(x), .y(y));
+        words[1] = x;
+        if (combine(words, y, 256, -215) != 741) $fatal(1, "implicit formals");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int combine(const int *a, int b, short n, short c) { return a[1] + b + n + c; }
+int update(int *x, int *y, svLogic flag) {
+    *x = 300;
+    *y = flag == sv_1 ? 400 : 0;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_context_arguments_inherit_the_same_anonymous_type() {
+        let sv = r#"module top;
+    import "DPI-C" context function int total(input struct { int n; byte bias; } item, other);
+    initial begin
+        if (total('{41, 0}, '{2, 1}) != 42) $fatal(1, "shared type");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int total(const celox_dpi_total_0_t *item, const celox_dpi_total_0_t *other) {
+    return item->n + other->bias;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callbacks_keep_scalar_bit_values_canonical() {
         let sv = r#"module top;
     import "DPI-C" context function int check(input bit first, input bit signed second);
