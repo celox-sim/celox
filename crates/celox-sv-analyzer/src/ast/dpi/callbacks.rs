@@ -154,6 +154,28 @@ impl CallbackScopes {
         self.trees[file].declarations()
     }
 
+    /// An interface's executable members are bound in the module or program
+    /// that instantiates it, including through a chain of local interfaces.
+    pub fn module_owners<'a>(&'a self, file: usize, unit: &'a Unit) -> Vec<(usize, &'a Unit)> {
+        let mut owners = Vec::new();
+        let mut seen = HashSet::default();
+        let mut pending = vec![(file, unit)];
+        while let Some((file, unit)) = pending.pop() {
+            if unit.kind.is_module_like() {
+                owners.push((file, unit));
+            } else if unit.kind == UnitKind::Interface
+                && let Some(parents) = self.hierarchy.parents.get(unit.name.value())
+            {
+                for &(file, handle) in parents {
+                    if seen.insert((file, handle)) {
+                        pending.push((file, handle.unit(self.declarations(file)).unwrap()));
+                    }
+                }
+            }
+        }
+        owners
+    }
+
     /// Bind declarations outside design units in the file's own `$unit`.
     pub fn compilation_scope(&self, file: usize) -> Converted<CallbackScope> {
         Ok(CallbackScope {
