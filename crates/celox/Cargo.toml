@@ -19,6 +19,7 @@ host-runtime = [
     "dep:libloading",
     "dep:tempfile",
     "dep:celox-sv-syntax",
+    "dep:celox-sv-analyzer",
     "rand/thread_rng",
     "celox-sir-opt/timing",
 ]
@@ -26,7 +27,6 @@ host-runtime = [
 cli = [
     "host-runtime",
     "dep:blake3",
-    "dep:celox-sv-analyzer",
     "dep:data-encoding",
     "dep:mimalloc",
     "dep:libmimalloc-sys",

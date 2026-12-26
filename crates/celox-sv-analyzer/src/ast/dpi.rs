@@ -10,6 +10,7 @@
 //! a [`DpiBuiltin`], so UVM runs without `UVM_NO_DPI` or a C library.
 
 use super::*;
+pub(super) mod callbacks;
 use crate::ir::{
     DpiArgument, DpiBuiltin, DpiDirection, DpiField, DpiImport, DpiStructure, DpiType,
 };
@@ -255,6 +256,12 @@ pub(super) fn imports(
         if let celox_sv_syntax::BodyItemKind::Dpi(id) = syntax.body_item(item.id).kind {
             let declaration = syntax.dpi_declaration(id);
             if declaration.import {
+                // Keep the task declaration visible to explicit and qualified
+                // package imports. Its function adapter is generated only after
+                // declaration-only analysis has supplied the callback types.
+                if session.declarations_only && declaration.kind == celox_sv_syntax::DpiKind::Task {
+                    continue;
+                }
                 // Types are bound in the scope of the declaration.
                 let aliases = item.type_aliases(type_aliases);
                 let context = PackedDimensions::new(HashMap::default(), &item.env, &*aliases);
@@ -340,7 +347,7 @@ fn export(
         if port.direction == Some(Direction::Ref) {
             return Err(invalid("a `ref` formal cannot be exported".to_owned()));
         }
-        let ty = port.declared_type.unwrap_or(port.data_type);
+        let ty = port.data_type;
         if port
             .dimensions
             .iter()
@@ -951,6 +958,9 @@ fn structure_layout(
             return None;
         }
         let (field, start) = if let Some(nested) = ty.unpacked_struct() {
+            if !ty.unpacked_ranges().is_empty() {
+                return None;
+            }
             let (inner, children) = structure_layout(nested, tree, context)?;
             let start = fields.len();
             fields.extend(children);

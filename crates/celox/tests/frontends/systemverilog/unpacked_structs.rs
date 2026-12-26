@@ -826,7 +826,7 @@ fn integral_array_member_boundaries_are_explicit() {
             "array members on a port",
         ),
         (
-            "module Top; function void f(t value); endfunction endmodule",
+            "module Top; function automatic void f(ref t value); endfunction endmodule",
             "array members in subroutine interfaces",
         ),
         (

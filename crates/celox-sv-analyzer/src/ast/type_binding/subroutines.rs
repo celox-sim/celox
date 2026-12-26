@@ -122,7 +122,11 @@ pub(in crate::ast) fn port_formals<'a>(
             &mut ty,
             &context.const_env,
         );
-        let ty = unpacked_structs::string_array_storage(ty, tree, &session.types, context)?;
+        // A fixed array formal uses the same element storage as the
+        // variable copied into and out of it, including DPI wrappers.
+        if ty.unpacked_struct().is_some() && !ty.unpacked_ranges.is_empty() {
+            ty = unpacked_structs::array_storage(ty, tree, &session.types, context)?;
+        }
         result.push((name, direction, ty, port.default));
     }
     Ok(result)

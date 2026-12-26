@@ -302,17 +302,21 @@ static void set_array(long long handle, int index, svOpenArrayHandle data) {
 }
 // Copy the pointed-to strings as well. The next call to an SV helper
 // releases the strings backing the pointers in the original array.
-static void copy_strings(long long handle, int index, int count, int open) {
+static void copy_strings(long long handle, int index, int count, int open,
+                         size_t stride, size_t offset, size_t length) {
     dpi_invocation *call = dpi_lookup(handle);
     dpi_value *a = dpi_argument(call, index);
     if (!a || !a->pointer) return;
-    const char **strings = a->pointer;
+    char *data = a->pointer;
     if (open) {
-        count = svSizeOfArray(a->pointer) / sizeof(*strings);
-        strings = svGetArrayPtr(a->pointer);
+        count = svSizeOfArray(a->pointer) / stride;
+        data = svGetArrayPtr(a->pointer);
     }
-    for (int i = 0; i < count; ++i)
-        strings[i] = dpi_copy_string(call, strings[i]);
+    for (int i = 0; i < count; ++i) {
+        const char **strings = (const char **)(data + i * stride + offset);
+        for (size_t j = 0; j < length; ++j)
+            strings[j] = dpi_copy_string(call, strings[j]);
+    }
 }
 static void get_array(long long handle, int index, svOpenArrayHandle data) {
     dpi_invocation *call = dpi_lookup(handle);

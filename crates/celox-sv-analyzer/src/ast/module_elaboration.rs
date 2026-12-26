@@ -93,6 +93,91 @@ struct ScopeElaboration<'a> {
     assertion_callees: Vec<String>,
 }
 
+impl<'a> ScopeElaboration<'a> {
+    fn new(
+        tree: &'a AnalysisContext<'_>,
+        name: String,
+        override_module_name: &'a str,
+        parameter_overrides: &'a HashMap<String, ConstExpr>,
+        interfaces: &'a InterfaceLookup<'a>,
+        exports: Exports,
+        header_ports: Option<&'a port_owners::Selection<'a>>,
+    ) -> Self {
+        let unit = tree.scope_handle().unit(tree.declarations());
+        Self {
+            name,
+            program: unit.is_some_and(|u| u.kind == celox_sv_syntax::UnitKind::Program),
+            is_package: unit.is_none_or(|u| u.kind == celox_sv_syntax::UnitKind::Package),
+            exports,
+            override_module_name,
+            parameter_overrides,
+            applicable_parameter_overrides: &tree.parameter_overrides,
+            interfaces,
+            imported: &tree.imported,
+            header_ports,
+            type_aliases: SharedAliases::default(),
+            parameters: Vec::new(),
+            const_env: SharedEnv::default(),
+            enum_constants: EnumMemberConstants::default(),
+            enum_literals: Default::default(),
+            declaration_subroutines: Vec::new(),
+            array_parameters: Vec::new(),
+            generated_parameters: Default::default(),
+            ports: Vec::new(),
+            signals: Vec::new(),
+            packed_dimensions: PackedDimensions::default(),
+            subroutine_params: HashMap::default(),
+            subroutine_shapes: HashMap::default(),
+            subroutine_directions: Arc::default(),
+            signature_directions: Arc::default(),
+            dpi_items: Arc::default(),
+            dpi_imports: Vec::new(),
+            instances: Vec::new(),
+            parameter_values: HashMap::default(),
+            functions: HashMap::default(),
+            locals: Vec::new(),
+            imported_locals: Vec::new(),
+            imported_subroutines: Vec::new(),
+            subroutines: Vec::new(),
+            comb_processes: Vec::new(),
+            ff_processes: Vec::new(),
+            initial_processes: Vec::new(),
+            assertion_callees: Vec::new(),
+        }
+    }
+}
+
+/// The declaration environment used to prepare DPI callbacks. Stop before
+/// collecting ports or subroutines: the native adapters do not exist yet.
+/// In particular, array element constants must be published in the same
+/// order as during ordinary instance elaboration.
+pub(super) fn callback_declarations(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    overrides: &HashMap<String, ConstExpr>,
+) -> Converted<(const_functions::ConstantFunctions, PackedDimensions)> {
+    let modules = ModuleInterfaces::default();
+    let interfaces = InterfaceLookup {
+        configured: None,
+        local: &modules,
+        extra: &modules,
+    };
+    let name = tree.root_unit()?.name.value();
+    let tree = tree.child(tree.syntax_tree, overrides);
+    let mut scope = ScopeElaboration::new(
+        &tree,
+        name.into(),
+        name,
+        overrides,
+        &interfaces,
+        Exports::None,
+        None,
+    );
+    let parameterized = scope.constants(&tree, session)?;
+    scope.declared_shapes(&parameterized, session);
+    Ok((parameterized.functions, scope.packed_dimensions))
+}
+
 impl Module {
     /// Analyze a module or a package. The scope starts from the `imported`
     /// symbols of the packages it uses.
@@ -282,7 +367,6 @@ impl Module {
         } else {
             Exports::None
         };
-        let program = unit.is_some_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Program);
         let name = unit.map_or_else(
             || packages::UNIT.to_string(),
             |unit| instances::normalize_identifier(&unit.name.spelling),
@@ -302,46 +386,15 @@ impl Module {
         let previous = generate::memoize(syntax_tree, session);
         let covergroup_scope = session.covergroup_scope.clone();
         let module = (|session: &mut Session| -> Result<Self, AnalyzerError> {
-            let mut scope = ScopeElaboration {
+            let mut scope = ScopeElaboration::new(
+                syntax_tree,
                 name,
-                program,
-                is_package,
-                exports,
                 override_module_name,
                 parameter_overrides,
-                applicable_parameter_overrides,
                 interfaces,
-                imported: &imported,
+                exports,
                 header_ports,
-                type_aliases: SharedAliases::default(),
-                parameters: Vec::new(),
-                const_env: SharedEnv::default(),
-                enum_constants: EnumMemberConstants::default(),
-                enum_literals: Default::default(),
-                declaration_subroutines: Vec::new(),
-                array_parameters: Vec::new(),
-                generated_parameters: Default::default(),
-                ports: Vec::new(),
-                signals: Vec::new(),
-                packed_dimensions: PackedDimensions::default(),
-                subroutine_params: HashMap::default(),
-                subroutine_shapes: HashMap::default(),
-                subroutine_directions: Arc::default(),
-                signature_directions: Arc::default(),
-                dpi_items: Arc::default(),
-                dpi_imports: Vec::new(),
-                instances: Vec::new(),
-                parameter_values: HashMap::default(),
-                functions: HashMap::default(),
-                locals: Vec::new(),
-                imported_locals: Vec::new(),
-                imported_subroutines: Vec::new(),
-                subroutines: Vec::new(),
-                comb_processes: Vec::new(),
-                ff_processes: Vec::new(),
-                initial_processes: Vec::new(),
-                assertion_callees: Vec::new(),
-            };
+            );
             let parameterized = scope.constants(syntax_tree, session)?;
             let syntax_tree = &parameterized;
             scope.reject_ignored_constructs(syntax_tree, session)?;
