@@ -2588,6 +2588,41 @@ int check(svBit first, svBit second) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_caller_info_survives_a_line_mapping_inside_an_exported_record() {
+        let sv = r#"module top;
+    import "DPI-C" context function int launch();
+    import "DPI-C" context function int check_call(input int n);
+    export "DPI-C" function drive;
+    function automatic int drive(input struct {
+        int n;
+`line 87 "new.svh" 1
+        byte bias;
+    } item);
+        return item.n + item.bias + check_call(89);
+    endfunction
+    initial begin
+        if (launch() != 42) $fatal(1, "location");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int launch(void) {
+    celox_dpi_drive_0_t d = {40, 2};
+    return drive(&d);
+}
+int check_call(int n) {
+    const char *file = 0;
+    int line = 0;
+    if (!svGetCallerInfo(&file, &line) || !file) return 1;
+    return strcmp(file, "new.svh") || line != n;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callbacks_share_anonymous_record_formals() {
         let sv = r#"module top;
     import "DPI-C" context function int start(input struct { int x; byte tag; } data);

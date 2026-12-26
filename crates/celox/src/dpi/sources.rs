@@ -1609,18 +1609,14 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
             );
             edits.push((file, offset..offset, registration));
         }
-        let mut inline = Vec::new();
         for ((file, start), record) in bindings.anonymous {
             let original = &sources[file].0[start..record.end];
             let declaration = format!("typedef {original} {};\n", record.sv);
             edits.push((file, record.site..record.site, declaration));
             if record.exported {
-                // Imports have already been replaced as a whole. A `line
-                // directive cannot appear inside an export's port list.
-                let mut alias = record.sv;
-                alias.push(' ');
-                alias.extend(original.matches('\n'));
-                inline.push((file, start..record.end, alias));
+                // The removed type may itself contain a line mapping. Restore
+                // the logical location at the next token, as for other edits.
+                edits.push((file, start..record.end, record.sv));
             }
         }
         if let Some(scopes) = &scopes {
@@ -1635,7 +1631,6 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
                 writeln!(replacement, "\n`line {line} {:?} 0", path.to_string_lossy()).unwrap();
             }
         }
-        edits.extend(inline);
         edits.sort_by_key(|(file, range, _)| (*file, range.start, range.end));
         for (file, range, replacement) in edits.into_iter().rev() {
             sources[file].0.replace_range(range, &replacement);
