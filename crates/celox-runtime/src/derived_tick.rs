@@ -22,11 +22,12 @@
 //! `Simulator::tick` takes the active edge and then the inactive one.
 //!
 //! What an event can reach is computed when the simulator is built
-//! ([`celox_design::EventTopology::derived_events`] and
-//! [`celox_design::EventTopology::combinational_derived`]), so an event with
-//! no derived domains keeps the plain tick path. Gates are evaluated from a
-//! small program over state variables where possible, so judging a gated
-//! clock does not settle the design.
+//! ([`celox_design::EventTopology::derived_events`],
+//! [`celox_design::EventTopology::combinational_derived`], and
+//! [`celox_design::EventTopology::same_signal_siblings`]), so an event with
+//! no derived or sibling domains keeps the plain tick path. Gates are
+//! evaluated from a small program over state variables where possible, so
+//! judging a gated clock does not settle the design.
 
 use celox_design::{
     DomainKind, GateOp,
