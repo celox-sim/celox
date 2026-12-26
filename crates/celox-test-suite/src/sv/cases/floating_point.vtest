@@ -710,3 +710,284 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 1))
+
+(case floating_array_output_arguments
+  (source "row_outputs.sv" #"
+module Top(output bit good);
+    real data[2][3];
+    shortreal values[2][1];
+    task automatic fill(output real row[3], inout shortreal single[1]);
+        row[0] = 1.5;
+        row[1] = -2.5;
+        row[2] = 0.25;
+        single[0] += 1.5;
+    endtask
+    initial begin
+        data[0][0] = 3.75;
+        values[1][0] = -1.25;
+        fill(data[1], values[1]);
+        good = data[1][0] == 1.5 && data[1][1] == -2.5 && data[1][2] == 0.25 &&
+               data[0][0] == 3.75 && values[0][0] == 0.0 && values[1][0] == 0.25;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))
+
+(case floating_array_row_references
+  (source "row_references.sv" #"
+module Top(output bit good);
+    real data[2][2], saved[2][2];
+    int index;
+    task automatic change(ref real row[2], const ref real view[2],
+                          ref real snapshot[2], ref int pos);
+        pos = 0;
+        #1;
+        snapshot = view;
+        row[1] += view[0];
+        row[0] = view[1] + 0.25;
+    endtask
+    initial begin
+        data[0][1] = -3.5;
+        data[1][0] = 2.75;
+        data[1][1] = -0.5;
+        index = 1;
+        change(data[index], data[index], saved[index], index);
+        good = index == 0 && data[1][0] == 2.5 && data[1][1] == 2.25 &&
+               data[0][1] == -3.5 && saved[0][0] == 0.0 &&
+               saved[1][0] == 2.75 && saved[1][1] == -0.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq good 1))
+
+(case floating_array_forwarded_references
+  (source "forwarded_rows.sv" #"
+module Top(output bit good);
+    real data[2][2][2], snapshot[2];
+    int plane, index;
+    task automatic inner(ref real row[2], const ref real view[2],
+                         ref int p, ref int i, ref real saved[2]);
+        p = 0;
+        i = 0;
+        #1;
+        saved = view;
+        row[1] += view[0];
+        row[0] = view[1] + 0.25;
+    endtask
+    task automatic outer(ref real matrix[2][2],
+                         ref int p, ref int i, ref real saved[2]);
+        inner(matrix[i], matrix[i], p, i, saved);
+    endtask
+    initial begin
+        data[0][1][0] = 9.0;
+        data[1][0][1] = -3.0;
+        data[1][1][0] = 2.75;
+        data[1][1][1] = -0.5;
+        plane = 1;
+        index = 1;
+        outer(data[plane], plane, index, snapshot);
+        good = plane == 0 && index == 0 &&
+               data[1][1][0] == 2.5 && data[1][1][1] == 2.25 &&
+               data[0][1][0] == 9.0 && data[1][0][1] == -3.0 &&
+               snapshot[0] == 2.75 && snapshot[1] == -0.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq good 1))
+
+(case floating_array_reference_bounds
+  (source "reference_bounds.sv" #"
+module Top(output bit good);
+    real data[2][3][2], snapshot[2], copy[2];
+    int index;
+    task automatic inner(ref real row[2], ref real saved[2]);
+        #1;
+        saved = row;
+        row[1] = 45.5;
+    endtask
+    task automatic outer(ref real matrix[3][2], input int i,
+                         ref real first[2], ref real saved[2]);
+        first = matrix[i];
+        inner(matrix[i], saved);
+    endtask
+    initial begin
+        data[0][0][0] = -1.5;
+        data[1][0][0] = 7.25;
+        data[1][0][1] = -3.75;
+        copy[0] = 1.0;
+        snapshot[1] = 2.0;
+        index = 3;
+        outer(data[0], index, copy, snapshot);
+        good = copy[0] == 0.0 && copy[1] == 0.0 &&
+               snapshot[0] == 0.0 && snapshot[1] == 0.0 &&
+               data[0][0][0] == -1.5 &&
+               data[1][0][0] == 7.25 && data[1][0][1] == -3.75;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq good 1))
+
+(case floating_array_queue_actuals
+  (source "queue_actuals.sv" #"
+module Top(output bit good);
+    typedef struct { int id; real gain[2]; shortreal bias[2]; int tag; } entry_t;
+    entry_t q[$], original;
+    int j, calls;
+    function automatic int pick();
+        calls++;
+        return 0;
+    endfunction
+    task automatic fill(output real value, output shortreal offset);
+        value = 1.25;
+        offset = -0.75;
+    endtask
+    task automatic adjust(inout real value, inout shortreal offset);
+        #1;
+        value += 0.5;
+        offset -= 0.125;
+    endtask
+    initial begin
+        original.id = 31;
+        original.tag = 42;
+        original.gain[0] = -3.5;
+        original.gain[1] = 6.25;
+        original.bias[0] = 1.25;
+        original.bias[1] = 2.25;
+        q.push_back(original);
+        q.push_back(original);
+        j = 1;
+        calls = 0;
+        fill(q[pick()].gain[1], q[0].bias[0]);
+        adjust(q[0].gain[j], q[0].bias[1 - j]);
+        good = calls == 1 && q[0].gain[0] == -3.5 && q[0].gain[1] == 1.75 &&
+               q[0].bias[0] == -0.875 && q[0].bias[1] == 2.25 &&
+               q[0].id == 31 && q[0].tag == 42 &&
+               q[1].gain[1] == 6.25 && original.bias[0] == 1.25;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq good 1))
+
+(case floating_array_property_references
+  (source "property_references.sv" #"
+module Top(output bit good);
+    typedef struct { real gain[2]; shortreal bias[2]; int tag; } entry_t;
+    class Holder;
+        entry_t entry;
+    endclass
+    Holder h;
+    real before_gain, saved[2];
+    shortreal before_bias;
+    task automatic read(const ref real row[2], const ref shortreal shifts[2],
+                        output real first, output shortreal last);
+        first = row[0];
+        last = shifts[1];
+    endtask
+    task automatic update(ref real row[2], ref shortreal shifts[2],
+                          output real snapshot[2]);
+        #1;
+        row[0] += 0.5;
+        row[1] = shifts[0] + 0.125;
+        shifts[1] -= 0.25;
+        snapshot = row;
+    endtask
+    initial begin
+        h = new;
+        h.entry.tag = 42;
+        h.entry.gain[0] = 1.25;
+        h.entry.gain[1] = -3.5;
+        h.entry.bias[0] = 0.25;
+        h.entry.bias[1] = -0.5;
+        read(h.entry.gain, h.entry.bias, before_gain, before_bias);
+        update(h.entry.gain, h.entry.bias, saved);
+        good = before_gain == 1.25 && before_bias == -0.5 &&
+               h.entry.gain[0] == 1.75 && h.entry.gain[1] == 0.375 &&
+               h.entry.bias[0] == 0.25 && h.entry.bias[1] == -0.75 &&
+               saved[0] == 1.75 && saved[1] == 0.375 && h.entry.tag == 42;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq good 1))
+
+(case floating_array_property_rows
+  (source "floating_array_property_rows.sv" #"
+module Top(output bit good);
+    typedef struct { int id; real gain[2][2]; shortreal bias[2][1]; int tag; } entry_t;
+    class Holder;
+        entry_t entry;
+    endclass
+    Holder h;
+    int i;
+    task automatic fill(output real row[2], output shortreal shift[1]);
+        row[0] = -1.25;
+        row[1] = 4.5;
+        shift[0] = -0.75;
+    endtask
+    task automatic adjust(inout real row[2], inout shortreal shift[1]);
+        #1;
+        row[0] += 0.5;
+        row[1] -= 1.0;
+        shift[0] -= 0.25;
+    endtask
+    initial begin
+        h = new;
+        h.entry.id = 31;
+        h.entry.tag = 42;
+        h.entry.gain[1][0] = 1.25;
+        h.entry.gain[1][1] = 2.5;
+        h.entry.bias[1][0] = 3.25;
+        i = 0;
+        fill(h.entry.gain[0], h.entry.bias[0]);
+        adjust(h.entry.gain[i], h.entry.bias[i]);
+        good = h.entry.gain[0][0] == -0.75 && h.entry.gain[0][1] == 3.5 &&
+               h.entry.bias[0][0] == -1.0 && h.entry.bias[1][0] == 3.25 &&
+               h.entry.gain[1][0] == 1.25 && h.entry.gain[1][1] == 2.5 &&
+               h.entry.id == 31 && h.entry.tag == 42;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq good 1))
+
+(case floating_array_queue_rows
+  (source "floating_array_queue_rows.sv" #"
+module Top(output bit good);
+    typedef struct { int id; real gain[2][2]; shortreal bias[2][1]; int tag; } entry_t;
+    entry_t q[$], original;
+    int i;
+    task automatic fill(output real row[2], output shortreal shift[1]);
+        row[0] = -1.25;
+        row[1] = 4.5;
+        shift[0] = -0.75;
+    endtask
+    task automatic adjust(inout real row[2], inout shortreal shift[1]);
+        #1;
+        row[0] += 0.5;
+        row[1] -= 1.0;
+        shift[0] -= 0.25;
+    endtask
+    initial begin
+        q.push_back(original);
+        q[0].id = 31;
+        q[0].tag = 42;
+        q[0].gain[1][0] = 1.25;
+        q[0].gain[1][1] = 2.5;
+        q[0].bias[1][0] = 3.25;
+        i = 0;
+        fill(q[0].gain[0], q[0].bias[0]);
+        adjust(q[0].gain[i], q[0].bias[i]);
+        good = q[0].gain[0][0] == -0.75 && q[0].gain[0][1] == 3.5 &&
+               q[0].bias[0][0] == -1.0 && q[0].bias[1][0] == 3.25 &&
+               q[0].gain[1][0] == 1.25 && q[0].gain[1][1] == 2.5 &&
+               q[0].id == 31 && q[0].tag == 42;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq good 1))

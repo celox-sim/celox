@@ -2313,3 +2313,115 @@ endmodule
     endmodule
   "#)
   (four_state) (top Top) (run_until 0) (assert_eq good 1))
+
+(case real_array_property_actuals
+  (source "property_actuals.sv" #"
+module Top(output bit good);
+    typedef struct { real gain[-1:1]; shortreal bias[2]; int tag; } entry_t;
+    class Holder;
+        entry_t entry;
+    endclass
+    Holder h;
+    int i;
+    task automatic fill(output real value, output shortreal offset);
+        value = 1.25;
+        offset = -0.75;
+    endtask
+    task automatic adjust(inout real value, inout shortreal offset);
+        #1;
+        value += 0.5;
+        offset -= 0.125;
+    endtask
+    initial begin
+        h = new;
+        i = 1;
+        h.entry.tag = 42;
+        h.entry.gain[-1] = -3.5;
+        h.entry.gain[0] = 6.25;
+        h.entry.bias[1] = 2.25;
+        fill(h.entry.gain[1], h.entry.bias[0]);
+        adjust(h.entry.gain[i], h.entry.bias[1 - i]);
+        good = h.entry.gain[-1] == -3.5 && h.entry.gain[0] == 6.25 &&
+               h.entry.gain[1] == 1.75 &&
+               h.entry.bias[0] == -0.875 && h.entry.bias[1] == 2.25 &&
+               h.entry.tag == 42;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq good 1))
+
+(case real_array_class_property
+  (source "real_array_class_property.sv" #"
+module Top(output bit good);
+    typedef struct { real gain[2]; shortreal bias[2]; int tag; } entry_t;
+    class Holder;
+        entry_t entry;
+        int neighbor;
+    endclass
+    Holder h;
+    entry_t src, dst;
+    initial begin
+        h = new;
+        h.neighbor = 42;
+        src.gain[0] = 1.25;
+        src.gain[1] = -2.75;
+        src.bias[0] = -0.5;
+        src.bias[1] = 3.25;
+        src.tag = 17;
+        h.entry = src;
+        src.gain[0] = 0.0;
+        dst = h.entry;
+        good = dst.gain[0] == 1.25 && dst.gain[1] == -2.75 &&
+               dst.bias[0] == -0.5 && dst.bias[1] == 3.25 &&
+               dst.tag == 17 && h.neighbor == 42;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))
+
+(case real_array_fields
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef struct { real gain[5:4]; shortreal bias[2]; int tail; } data_t;
+      data_t a, rows[], q[$];
+      initial begin
+        a.gain[4] = 1.25;
+        a.gain[5] = -3.75;
+        a.bias[0] = -1.5;
+        a.bias[1] = 2.5;
+        a.tail = 17;
+        rows = new[2];
+        rows[1] = a;
+        q.push_back(rows[1]);
+        q[0].gain[4] *= 2.0;
+        q[0].bias[1] = -1.25;
+        good = q[0].gain[4] == 2.5 && q[0].gain[5] == -3.75 &&
+               q[0].bias[0] == -1.5 && q[0].bias[1] == -1.25 &&
+               q[0].tail == 17 && rows[0].gain[4] == 0.0 &&
+               rows[1].gain[4] == 1.25 && a.bias[1] == 2.5;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case real_array_field_rows
+  (source "field_rows.sv" #"
+    module Top(output bit good);
+      typedef struct { real gain[2][2]; shortreal bias[2][1]; } item_t;
+      item_t item, q[$];
+      real row[2];
+      shortreal single[1];
+      initial begin
+        item.gain[0][0] = 1.5;
+        item.gain[0][1] = -2.25;
+        item.bias[1][0] = -0.5;
+        q.push_back(item);
+        row = q[0].gain[0];
+        single = q[0].bias[1];
+        good = row[0] == 1.5 && row[1] == -2.25 && single[0] == -0.5;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))

@@ -57,6 +57,26 @@ struct Equality<'a> {
 }
 
 impl Equality<'_> {
+    // Keep the expression shallow for large fixed arrays. The leaf type
+    // determines how to compare an element, including signed zeros and NaNs.
+    fn elements(
+        &self,
+        element: &Type,
+        offset: usize,
+        width: usize,
+        stride: usize,
+    ) -> Converted<Expr> {
+        if width == stride {
+            return self.payload(element, offset, width);
+        }
+        let split = (width / stride / 2) * stride;
+        Ok(binary(
+            self.elements(element, offset, split, stride)?,
+            BinaryOp::LogicAnd,
+            self.elements(element, offset + split, width - split, stride)?,
+        ))
+    }
+
     fn payload(&self, ty: &Type, offset: usize, width: usize) -> Converted<Expr> {
         let (left, right) = (
             slice(self.left, offset, width),
@@ -74,31 +94,29 @@ impl Equality<'_> {
             }
             return Ok(containers::call(op, container.layout.clone(), args));
         }
+        if !ty.unpacked_ranges().is_empty() {
+            let stride = match ty.kind() {
+                TypeKind::Real => 64,
+                TypeKind::Shortreal => 32,
+                _ if let Some(storage) = ty.unpacked_struct()
+                    && expression_binding::holds_tagged(ty) =>
+                {
+                    storage.width()
+                }
+                _ => return Ok(binary(left, self.op, right)),
+            };
+            if width == 0 || stride == 0 || !width.is_multiple_of(stride) {
+                return Err(unsupported("tagged comparison array width"));
+            }
+            let mut element = ty.clone();
+            element.unpacked_ranges_mut().clear();
+            return self.elements(&element, offset, width, stride);
+        }
         if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
             let real = |bits| unpacked_structs::real_from_bits(Some(ty.kind()), bits);
             return Ok(binary(real(left), BinaryOp::Eq, real(right)));
         }
         if let Some(storage) = ty.unpacked_struct() {
-            if !ty.unpacked_ranges().is_empty() {
-                // A fixed array occupies one leaf. Compare all its bits
-                // for plain integral records, but skip inactive payloads
-                // within each element containing a tagged union.
-                if !expression_binding::holds_tagged(ty) {
-                    return Ok(binary(left, self.op, right));
-                }
-                let mut element = ty.clone();
-                element.unpacked_ranges_mut().clear();
-                let stride = storage.width();
-                let mut equal = Expr::Literal("1'b1".into());
-                for start in (offset..offset + width).step_by(stride) {
-                    equal = binary(
-                        equal,
-                        BinaryOp::LogicAnd,
-                        self.payload(&element, start, stride)?,
-                    );
-                }
-                return Ok(equal);
-            }
             let mut end = offset + width;
             if !storage.variants.is_empty() {
                 let tag_width = storage.members()[0].width;

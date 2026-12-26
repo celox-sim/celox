@@ -247,6 +247,7 @@ impl Ff<'_, '_> {
                     handle,
                     field,
                     queue: None,
+                    ..
                 } => Place::Property {
                     // Places of properties that no wait watches share a
                     // function whichever property they are.
