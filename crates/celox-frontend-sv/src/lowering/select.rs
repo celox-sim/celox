@@ -329,9 +329,9 @@ pub(super) fn unpacked_element_width(variable: &SvVariable) -> Option<usize> {
     (element_count != 0).then(|| variable.width.checked_div(element_count))?
 }
 
-/// The bit position used to compute the run-time index includes all
-/// complete elements, including a constant column within a selected row.
-/// Only the remainder within that element belongs to the packed access.
+/// A single column folds into the element index. A slice spanning
+/// several columns instead uses the stride of its enclosing row, with
+/// the selected columns in the access range.
 fn dynamic_array_selection(
     variable: &SvVariable,
     msb: &sv::ir::ConstExpr,
@@ -349,25 +349,27 @@ fn dynamic_array_selection(
     let low = usize::try_from(low).ok()?;
     let access = BitAccess::new(low.min(high), low.max(high));
     let width = access.msb.checked_sub(access.lsb)?.checked_add(1)?;
-    let element_width = packed_element_width.max(width);
-    if !element_width.is_multiple_of(packed_element_width)
-        || !variable.width.is_multiple_of(element_width)
-        || access.msb / element_width != access.lsb / element_width
-    {
+    let slice = width > packed_element_width;
+    if slice {
+        if !width.is_multiple_of(packed_element_width)
+            || !access.lsb.is_multiple_of(packed_element_width)
+        {
+            return None;
+        }
+    } else if access.msb / packed_element_width != access.lsb / packed_element_width {
         return None;
     }
-    let mut stride = element_width;
-    if access.msb >= element_width {
+    let mut stride = packed_element_width;
+    if access.msb >= stride {
         // Only a larger unpacked subarray can contain the column.
         // A packed select past one element must not reach its neighbor.
-        stride = packed_element_width;
         for &dimension in variable.array_dims.iter().skip(1).rev() {
             stride = stride.checked_mul(dimension)?;
             if access.msb < stride {
                 break;
             }
         }
-        if access.msb >= stride || !stride.is_multiple_of(element_width) {
+        if access.msb >= stride {
             return None;
         }
     }
@@ -381,9 +383,15 @@ fn dynamic_array_selection(
     {
         return None;
     }
+    if slice {
+        return Some((stride, access));
+    }
     Some((
-        element_width,
-        BitAccess::new(access.lsb % element_width, access.msb % element_width),
+        packed_element_width,
+        BitAccess::new(
+            access.lsb % packed_element_width,
+            access.msb % packed_element_width,
+        ),
     ))
 }
 
@@ -419,9 +427,6 @@ pub(super) fn lower_dynamic_array_selection_slt<A: std::hash::Hash + Eq + Clone>
             variable_info.width,
         );
     }
-    if access.lsb != 0 || access.msb.checked_add(1)? != element_width {
-        return None;
-    }
     let inner_count = element_width.checked_div(packed_element_width)?;
     let inner_count_literal = arena
         .alloc(SLTNode::Constant(
@@ -434,8 +439,10 @@ pub(super) fn lower_dynamic_array_selection_slt<A: std::hash::Hash + Eq + Clone>
     let scaled_index = arena
         .alloc(SLTNode::Binary(index, BinaryOp::Mul, inner_count_literal))
         .ok()?;
-    let mut nodes = Vec::with_capacity(inner_count);
-    for inner_index in (0..inner_count).rev() {
+    let first = access.lsb / packed_element_width;
+    let last = access.msb / packed_element_width;
+    let mut nodes = Vec::with_capacity(last - first + 1);
+    for inner_index in (first..=last).rev() {
         let node = if inner_index == 0 {
             scaled_index
         } else {
@@ -974,6 +981,14 @@ pub(super) fn runtime_select_width(
         return usize::try_from(distance.unsigned_abs())
             .ok()?
             .checked_add(1);
+    }
+    // A slice of a selected row can have a nonzero offset at both
+    // ends. Its common base may include calls that cannot be sampled.
+    if let Some((base, high)) = split_dynamic_array_offset(msb, constants, parameter_types)
+        && let Some((other, low)) = split_dynamic_array_offset(lsb, constants, parameter_types)
+        && base == other
+    {
+        return usize::try_from(high.abs_diff(low)).ok()?.checked_add(1);
     }
     // The width is the same for every value of the runtime operands: sample
     // them at zero, also the elements and bits selected from variables,
@@ -2975,6 +2990,11 @@ mod tests {
         };
         // data[i][4][5:2]
         assert_eq!(select(40, 34, 37), Some((8, BitAccess::new(2, 5))));
+        // A three-column slice of a five-column row.
+        assert_eq!(select(40, 8, 31), Some((40, BitAccess::new(8, 31))));
+        assert_eq!(select(40, 9, 32), None);
+        assert_eq!(select(40, 8, 30), None);
+        assert_eq!(select(8, 8, 31), None);
         // A packed select crossing an element or escaping the entire row
         // must still go through the normal out-of-range handling.
         assert_eq!(select(40, 30, 33), None);

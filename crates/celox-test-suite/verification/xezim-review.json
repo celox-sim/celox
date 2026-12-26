@@ -1730,6 +1730,10 @@
     "sv_records_real_function_result": {
       "title": "A function returning a fixed array of unpacked structures with real fields returns zeros",
       "standard": "IEEE 1800-2023 7.6, 13.4.1, 13.5.1"
+    },
+    "sv_invalid_row_slice_read": {
+      "title": "An invalid row index leaves the previous slice value intact on read",
+      "standard": "IEEE 1800-2023 7.4.5, 7.4.6"
     }
   },
   "cases": [
@@ -8059,6 +8063,14 @@
       "classification": "xezim_bug",
       "bug": "sv_records_real_function_result",
       "note": "The input retains scale 1.25 and n = 41. In xezim 0.11.7 the returned array has 0.0 and 0 for the two updated fields, where the function body computes 2.5 and 42."
+    },
+    {
+      "suite": "sv",
+      "name": "types::selected_row_slices_four_state",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_invalid_row_slice_read",
+      "note": "Reading a[row(2)][6:4] from a two-row array should yield three unknown four-state elements. In xezim 0.11.7 items still contains 1xz0, z010 and 0101 from the previous valid read. The writes through invalid row indices leave row 0 unchanged."
     }
   ]
 }
