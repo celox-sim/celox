@@ -1359,6 +1359,183 @@ endmodule
   (top Top) (run_until 10)
   (expect_output "pulse 1\niff 2\nreal 3\nout 5 aa\n"))
 
+(case function_select_writes
+  ; The function providing the destination also produces an event.
+  ; A flattened target mentions it in both bounds and in range checks.
+  (source "destination.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit seen, output int calls, result);
+    bus a(), b();
+    virtual bus v;
+    int mem[4];
+    function automatic int pos();
+        calls++;
+        a.pulse = 1;
+        a.pulse = 0;
+        v = b;
+        return 2;
+    endfunction
+    initial begin
+        v = a;
+        @(posedge v.pulse);
+        seen = 1;
+    end
+    initial begin
+        #1 mem[pos()] = 42;
+        result = mem[2];
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq calls 1) (assert_eq result 42) (assert_eq seen 1))
+
+(case function_select_conditional
+  ; Keep the two calls separate. Only the selected one executes.
+  (source "condition.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit seen, output int calls, result);
+    bus a(), b();
+    virtual bus v;
+    bit [15:0] bits = 16'h4321;
+    bit choose;
+    function automatic int pos();
+        calls++;
+        a.pulse = 1;
+        a.pulse = 0;
+        v = b;
+        return 4;
+    endfunction
+    initial begin
+        v = a;
+        @(posedge v.pulse);
+        seen = 1;
+    end
+    initial begin
+        #1 result = bits[choose ? pos() : 0 +: 4];
+        choose = 1;
+        result += bits[choose ? pos() : 8 +: 4];
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq result 3) (assert_eq calls 1) (assert_eq seen 1))
+
+(case function_select_reference
+  ; A reference actual keeps the selected place throughout a call.
+  (source "reference.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit seen, output int calls, result);
+    bus a(), b();
+    virtual bus v;
+    int mem[4];
+    function automatic int pos();
+        calls++;
+        a.pulse = 1;
+        a.pulse = 0;
+        v = b;
+        return 2;
+    endfunction
+    task automatic put(ref int word);
+        word = 41;
+        word++;
+    endtask
+    initial begin
+        v = a;
+        @(posedge v.pulse);
+        seen = 1;
+    end
+    initial begin
+        #1 put(mem[pos()]);
+        result = mem[2];
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq calls 1) (assert_eq result 42) (assert_eq seen 1))
+
+(case function_select_multidimensional
+  ; Both dimensions need range guards, even though their two calls
+  ; may return the same position.
+  (source "dimensions.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit seen, output int calls, result);
+    bus a(), b();
+    virtual bus v;
+    int mem[4][4];
+    function automatic int pos();
+        calls++;
+        a.pulse = 1;
+        a.pulse = 0;
+        v = b;
+        return 2;
+    endfunction
+    initial begin
+        v = a;
+        @(posedge v.pulse);
+        seen = 1;
+    end
+    initial begin
+        #1 mem[pos()][pos()] = 37;
+        result = mem[pos()][pos()];
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq calls 4) (assert_eq result 37) (assert_eq seen 1))
+
+(case function_select_before_suspension
+  ; Both the mailbox destination and the delayed assignment source
+  ; publish events when selected. Only the transfer and update wait.
+  (source "capture.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output int calls, seen, result);
+    bus a(), b();
+    virtual bus v;
+    int dyn[], mem[4];
+    mailbox #(int) m = new;
+    function automatic int pos();
+        calls++;
+        a.pulse = 1;
+        a.pulse = 0;
+        v = b;
+        return 2;
+    endfunction
+    initial begin
+        v = a;
+        repeat (2) begin
+            @(posedge v.pulse);
+            seen++;
+        end
+    end
+    initial begin
+        dyn = new[4];
+        #1 m.peek(dyn[pos()]);
+        mem[2] = dyn[2];
+        v = a;
+        result <= #2 mem[pos()];
+        mem[2] = 0;
+    end
+    initial #3 m.put(52);
+endmodule
+"#)
+  (top Top)
+  (run_until 2)
+  (assert_eq calls 1) (assert_eq seen 1)
+  (run_until 4)
+  (assert_eq calls 2) (assert_eq seen 2) (assert_eq result 0)
+  (run_until 6)
+  (assert_eq calls 2) (assert_eq result 52))
+
 (case function_pulse_before_retarget
   ; A function called in an expression can update the observed member
   ; and the selector before it returns (9.4.2, 25.9).

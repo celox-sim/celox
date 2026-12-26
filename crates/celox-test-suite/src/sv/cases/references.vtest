@@ -4,6 +4,27 @@
 ; copy. Writes through it are seen at once, other names of the actual alias it,
 ; and a task keeps the reference while it is suspended.
 
+(case function_select_plain_reference
+  (source "reference.sv" #"
+module Top(output int calls, result);
+    int mem[4];
+    function automatic int pos();
+        calls++;
+        return 2;
+    endfunction
+    task automatic put(ref int word);
+        word = 41;
+        #1 word++;
+    endtask
+    initial begin
+        #1 put(mem[pos()]);
+        result = mem[2];
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq calls 1) (assert_eq result 42))
+
 (case ref_writes_are_seen_before_the_return
  (source "ref_writes_are_seen_before_the_return.sv" #"module Top(output int q, output int seen);
  int g;

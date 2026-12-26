@@ -169,6 +169,23 @@ pub(super) fn destination(
     } else {
         target
     };
+    // An index function can itself issue a request. Capture its
+    // result without replacing a writable container with a copy.
+    let mut staged;
+    let target = if matches!(
+        target,
+        SourceExpr::Call {
+            callee: Callee::Object(_),
+            ..
+        }
+    ) && requests::host_expression(context, target)
+    {
+        staged = target.clone();
+        requests::capture_receiver(plan, context, process, &mut staged)?;
+        &staged
+    } else {
+        target
+    };
     let mut property = None;
     let mut reference = None;
     let mut element = None;
@@ -232,7 +249,7 @@ pub(super) fn destination(
         let [lhs] = parts.as_mut_slice() else {
             return None;
         };
-        context.capture_index(plan, process, lhs)?;
+        positions::write(plan, context, process, lhs)?;
         let width = context.target_width(lhs)?;
         variable = Some(lhs.clone());
         width
