@@ -2158,6 +2158,43 @@ int edit(svLogicVecVal *value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_wrappers_terminate_escaped_identifiers_before_punctuation() {
+        let sv = r#"package \with ;
+    import "DPI-C" context function int \begin (input int \handle , \v.2 );
+    export "DPI-C" sum = function \end ;
+    function automatic int \end (input int \int );
+        return \int + 1;
+    endfunction
+endpackage
+module top;
+    initial begin
+        if (\with ::\begin (40, 1) != 42) $fatal(1, "escaped identifiers");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int begin(int a, int b) { return sum(a + b); }"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_wrappers_name_escaped_record_types_once() {
+        let sv = r#"module top;
+    typedef struct { int n; } \strange::type ;
+    import "DPI-C" context function int total(input \strange::type left, right);
+    initial begin
+        if (total('{41}, '{1}) != 42) $fatal(1, "record name");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int total(const celox_dpi_total_0_t *left, const celox_dpi_total_0_t *right) {
+    return left->n + right->n;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callback_prototypes_distinguish_bare_names_and_visible_types() {
         let sv = r#"package types;
     typedef shortint count_t;
