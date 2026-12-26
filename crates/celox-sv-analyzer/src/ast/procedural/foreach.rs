@@ -25,25 +25,6 @@ impl BodyBuilder<'_, '_, '_> {
         let native = self.syntax().declarations();
         let container =
             containers::native_type(header.array, native, &self.tree, self.session, &self.dims)?;
-        let mut array = header.array;
-        let mut unit_member = None;
-        let array = loop {
-            match &native.expression(array).kind {
-                ExprKind::Name(name) if name.spelling == "$unit" => {
-                    break unit_member.ok_or_else(|| unsupported("foreach array"))?;
-                }
-                ExprKind::Name(name) => break instances::normalize_identifier(&name.spelling),
-                ExprKind::Member {
-                    expression, name, ..
-                } => {
-                    unit_member = Some(instances::normalize_identifier(&name.spelling));
-                    array = *expression;
-                }
-                ExprKind::Select { expression, .. } => array = *expression,
-                _ => return Err(unsupported("foreach array")),
-            }
-        };
-        // Fixed-size properties iterate the dimensions of the declared type.
         let variables: Vec<_> = header
             .variables
             .iter()
@@ -171,8 +152,23 @@ impl BodyBuilder<'_, '_, '_> {
         )? {
             dimensions_from_type(&property.r#type)
         } else {
+            // Keep the package qualifier when looking up the declared bounds
+            // (12.7.3, 26.3). Inside the package its own name is implicit.
+            let mut id = header.array;
+            let array = loop {
+                if let Some(name) = containers::array_variable_name(id, &self.tree) {
+                    break name;
+                }
+                match &native.expression(id).kind {
+                    ExprKind::Member { expression, .. } | ExprKind::Select { expression, .. } => {
+                        id = *expression;
+                    }
+                    _ => return Err(unsupported("foreach array")),
+                }
+            };
+            let array = array.strip_prefix("$unit::").unwrap_or(&array);
             self.dims
-                .get(&array)
+                .get(array)
                 .cloned()
                 .ok_or_else(|| unsupported(format!("foreach over `{array}`")))?
         };
