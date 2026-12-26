@@ -340,6 +340,15 @@ fn bit_select_width_does_not_evaluate_a_runtime_zero_sample() {
         runtime_select_width(&high, &index, &names, &constants, &types),
         Some(8)
     );
+    let column = |n: usize| sv::ir::ConstExpr::Binary {
+        left: Box::new(bound.clone()),
+        op: sv::ir::BinaryOp::Add,
+        right: Box::new(sv::ir::ConstExpr::Literal(n.to_string())),
+    };
+    assert_eq!(
+        runtime_select_width(&column(31), &column(8), &names, &constants, &types),
+        Some(24)
+    );
     let constant = sv::ir::ConstExpr::Literal("3".into());
     assert_eq!(
         runtime_select_width(&constant, &constant, &names, &constants, &types),

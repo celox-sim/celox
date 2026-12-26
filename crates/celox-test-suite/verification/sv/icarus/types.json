@@ -215,6 +215,28 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:16: error: the type of the variable 'a[row()]['sd5:'sd3]' doesn't match the context type.\n<case>/source_0.sv:16:      : variable type=netvector_t:bool unsigned[8:0]\n<case>/source_0.sv:16:      : context type=11netuarray_t\n<case>/source_0.sv:17: error: Array cannot be indexed by a range.\n<case>/source_0.sv:17: error: Array items needs an array index here.\n3 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "types::selected_row_slices",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:12: error: the type of the variable 'a[row('sd1)]['sd6:'sd4]' doesn't match the context type.\n<case>/source_0.sv:12:      : variable type=netvector_t:logic unsigned[3:0]\n<case>/source_0.sv:12:      : context type=11netuarray_t\n<case>/source_0.sv:13: error: Array cannot be indexed by a range.\n<case>/source_0.sv:13: error: Array items needs an array index here.\n<case>/source_0.sv:14: error: Array cannot be indexed by a range.\n<case>/source_0.sv:14: error: Packed array assignment pattern expects 4 element(s) in this context.\n<case>/source_0.sv:14:      : Found 3 element(s).\n<case>/source_0.sv:15: error: Array cannot be indexed by a range.\n<case>/source_0.sv:15: error: Packed array assignment pattern expects 4 element(s) in this context.\n<case>/source_0.sv:15:      : Found 3 element(s).\n<case>/source_0.sv:16: error: the type of the variable 'a[row('sd2)]['sd6:'sd4]' doesn't match the context type.\n<case>/source_0.sv:16:      : variable type=netvector_t:logic unsigned[3:0]\n<case>/source_0.sv:16:      : context type=11netuarray_t\n8 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "types::selected_row_slices_four_state",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "types::simulates_systemverilog_bit_ports_as_two_state",

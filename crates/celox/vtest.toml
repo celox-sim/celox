@@ -914,6 +914,12 @@ omit = ["native-image"]
 [sv.cases."timing::static_function_storage_is_shared_between_processes"]
 omit = ["native-image"]
 
+[sv.cases."types::selected_row_slices"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."types::selected_row_slices_four_state"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."unpacked_structs::record_array_leaf_initializer"]
 add = ["interpreter", "tiered"]
 
