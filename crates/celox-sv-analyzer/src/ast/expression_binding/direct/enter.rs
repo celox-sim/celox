@@ -632,12 +632,10 @@ fn enter_kind(
             return Ok(());
         }
         ExprKind::Member { .. }
-            if virtual_interfaces::native_member(tree, session, id, native, dimensions)
-                .is_some() =>
+            if let Some(member) =
+                virtual_interfaces::native_member(tree, session, id, native, dimensions) =>
         {
-            let (handle, ty, member) =
-                virtual_interfaces::native_member(tree, session, id, native, dimensions)
-                    .expect("checked by the guard");
+            let (handle, ty, member) = member?;
             (
                 Finish::VirtualMember(Box::new((ty.as_ref().clone(), member))),
                 vec![(handle, None)],
@@ -694,7 +692,8 @@ fn enter_kind(
         ExprKind::Select { .. }
             if let Some((handle, ty, member)) = virtual_interfaces::native_selected_member(
                 tree, session, id, native, dimensions,
-            ) =>
+            )
+            .transpose()? =>
         {
             let selected = selected_value(id, native, tree, session, dimensions)?;
             let handle = bind_value(handle, native, tree, session, dimensions, None)?;

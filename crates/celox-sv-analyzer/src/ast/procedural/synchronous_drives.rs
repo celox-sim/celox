@@ -29,6 +29,7 @@ impl BodyBuilder<'_, '_, '_> {
         let (block, var, members) = if let Some(var) =
             clocking::virtual_clockvar(root, native, &self.tree, self.session, &self.dims)
         {
+            let var = var?;
             virtual_target = Some((var.interface, var.output));
             (var.block, var.var, Vec::new())
         } else if let Some(path) =

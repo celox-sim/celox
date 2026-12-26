@@ -1077,7 +1077,9 @@ impl BodyBuilder<'_, '_, '_> {
             left,
             native,
             &self.dims,
-        ) {
+        )
+        .transpose()?
+        {
             Some((handle, ty, member)) => (handle, ty, member, None),
             None => match virtual_interfaces::native_selected_member(
                 &self.tree,
@@ -1085,7 +1087,9 @@ impl BodyBuilder<'_, '_, '_> {
                 left,
                 native,
                 &self.dims,
-            ) {
+            )
+            .transpose()?
+            {
                 // The select is bound against the member's template.
                 Some((handle, ty, member)) => {
                     let lowered = expression_binding::variable_lvalue(

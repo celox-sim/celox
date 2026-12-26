@@ -5073,9 +5073,24 @@ fn resolves_declaration_dependencies_scopes_and_implicit_connections() {
             "access of `p.x`, which the modport of port `p` does not list".to_string()
         ))
     );
+    assert_eq!(
+        elaborate(
+            "interface I(input bit clk);
+                clocking cb @(posedge clk); endclocking
+                modport m(clocking cb, clocking cb);
+             endinterface module Top; I h(); endmodule"
+        ),
+        Err(AnalyzerError::DuplicateModportItem {
+            interface: "I".to_string(),
+            modport: "m".to_string(),
+            name: "cb".to_string()
+        })
+    );
     for (modport, name, expected) in [
         ("modport m(input y);", "y", "a member"),
         ("modport m(input x, import typo);", "typo", "a function"),
+        ("modport m(clocking x);", "x", "a clocking block"),
+        ("modport m(clocking cb);", "cb", "a clocking block"),
     ] {
         assert_eq!(
             elaborate(&format!(
