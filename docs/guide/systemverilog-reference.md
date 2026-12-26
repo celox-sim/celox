@@ -1262,8 +1262,9 @@ fractional result in that unit, use `sv_scaled_real_time` and read `t.real`.
 
 Callbacks support local and package typedefs, enums, packed structs and
 unions, and fixed-size arrays. For unpacked structs, the generated C
-header uses the SV typedef name when available. An anonymous unpacked
-struct declared on the first argument of a callback with the C name
+header uses an unescaped SV typedef name when it is a C identifier.
+For an escaped name or an anonymous type, Celox generates a name.
+For example, an unpacked struct on the first argument of a callback with the C name
 `total` gets the C type `celox_dpi_total_0_t`. The suffix uses the zero-based
 position where the type was first declared.
 The generated `sv_dpi.h` declares the C layout, including nested structs,
