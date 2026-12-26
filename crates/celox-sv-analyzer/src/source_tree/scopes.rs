@@ -73,6 +73,22 @@ pub(super) fn handles(native: &Declarations) -> Converted<Vec<ScopeHandle>> {
     }
     Ok(result)
 }
+/// Direct members of a unit, in source order. Explicit generate
+/// regions are transparent and cannot nest (27.3). Generate blocks
+/// have their own scope (27.5).
+pub(crate) fn unit_items<'a>(
+    unit: &'a Unit,
+    native: &'a Declarations,
+) -> impl Iterator<Item = BodyItemId> + 'a {
+    unit.items
+        .iter()
+        .flat_map(|id| match &native.body_item(*id).kind {
+            BodyItemKind::Region(children) => children.as_slice(),
+            _ => std::slice::from_ref(id),
+        })
+        .copied()
+}
+
 fn authored(handle: ScopeHandle, native: &Declarations) -> Converted<Vec<BodyItemId>> {
     let unit = handle.unit(native);
     let mut ids = match unit {
@@ -86,12 +102,29 @@ fn authored(handle: ScopeHandle, native: &Declarations) -> Converted<Vec<BodyIte
             })
             .collect(),
     };
+    check_members(&ids, unit, native)?;
+    // A signature selects declarations individually, even when a
+    // generate region also contains processes or instances. Keep the
+    // region's children in the same interface scope for that selection.
+    if let Some(unit) = unit
+        && unit.kind == UnitKind::Interface
+        && ids
+            .iter()
+            .any(|&id| matches!(native.body_item(id).kind, BodyItemKind::Region(_)))
+    {
+        ids = unit_items(unit, native).collect();
+        check_members(&ids, Some(unit), native)?;
+    }
+    ids.retain(|id| !ignored(native, *id));
+    Ok(ids)
+}
+fn check_members(ids: &[BodyItemId], unit: Option<&Unit>, native: &Declarations) -> Converted<()> {
     // A repeated id would also repeat its token position. Check the
     // usual case in the bounds walk, before filtering out directives.
     // Synthesized items may share a position or appear out of order.
     let mut previous = None;
     let mut ordered = true;
-    for &id in &ids {
+    for &id in ids {
         let tokens = native.body_item(id).tokens;
         if let Some(unit) = unit
             && (tokens.start < unit.body.start || tokens.end > unit.body.end)
@@ -107,8 +140,7 @@ fn authored(handle: ScopeHandle, native: &Declarations) -> Converted<Vec<BodyIte
             return Err(mismatch());
         }
     }
-    ids.retain(|id| !ignored(native, *id));
-    Ok(ids)
+    Ok(())
 }
 impl View {
     pub(super) fn ids(&self, native: &Declarations) -> Converted<Vec<BodyItemId>> {

@@ -1,5 +1,204 @@
 (group clocking (category sequential))
 
+(case net_drive_resolution
+  ; Each clockvar targeting a net has an independent strong driver,
+  ; initially high impedance (14.16 and 14.16.2).
+  (source "resolve.sv" #"
+module Top(output bit [3:0] ok);
+    bit clk;
+    wire [3:0] q;
+    always #5 clk = ~clk;
+    clocking first @(posedge clk);
+        output q;
+    endclocking
+    clocking second @(posedge clk);
+        output q;
+    endclocking
+    initial begin
+        #1 ok[0] = q === 4'bzzzz;
+        first.q <= 4'b1010;
+        #5 ok[1] = q === 4'b1010;
+        second.q <= 4'b1000;
+        #10 ok[2] = q === 4'b10x0;
+        first.q <= 'z;
+        #10 ok[3] = q === 4'b1000;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 27)
+  (assert_eq ok 15))
+
+(case net_drive_parts
+  (source "parts.sv" #"
+module Top(output bit [3:0] ok);
+    bit clk;
+    wire [3:0] q;
+    assign (weak1, weak0) q = 4'b0101;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output tx = q;
+    endclocking
+    initial begin
+        #1 ok[0] = q === 4'b0101;
+        cb.tx[1:0] <= 2'b10;
+        #5 ok[1] = q === 4'b0110;
+        cb.tx[3:2] <= 2'b10;
+        #10 ok[2] = q === 4'b1010;
+        cb.tx <= 'z;
+        #10 ok[3] = q === 4'b0101;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 27)
+  (assert_eq ok 15))
+
+(case net_drive_port
+  ; Implicitly typed output ports inherit net kind, even with a packed
+  ; range (23.2.2.3). The inout clockvar samples the resolved net.
+  (source "net_port.sv" #"
+module Top(output bit [4:0] ok, output [3:0] a, b);
+    bit clk;
+    always #5 clk = ~clk;
+    assign a = b;
+    assign (weak0, weak1) b = 4'h5;
+    clocking cb @(posedge clk);
+        inout data = b;
+    endclocking
+    initial begin
+        #1 ok[0] = a === 4'h5;
+        cb.data <= 4'hc;
+        #5 ok[1] = cb.data === 4'h5;
+        ok[2] = a === 4'hc;
+        cb.data <= 'z;
+        #10 ok[3] = cb.data === 4'hc;
+        ok[4] = a === 4'h5;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17)
+  (assert_eq ok 31))
+
+(case net_drive_region_declarations
+  ; An explicit generate region belongs to the enclosing scope (27.3).
+  ; Check both a clocking declaration and a net declared in the region.
+  (source "region.sv" #"
+module Top(output bit [2:0] ok);
+    bit clk;
+    wire a;
+    generate
+        wire b;
+        clocking ca @(posedge clk);
+            output a;
+        endclocking
+    endgenerate
+    clocking cb @(posedge clk);
+        output b;
+    endclocking
+    assign (weak0, weak1) a = 1'b1;
+    assign (weak0, weak1) b = 1'b0;
+    always #5 clk = ~clk;
+    initial begin
+        #1 ok[0] = {a, b} === 2'b10;
+        ca.a <= 1'b0;
+        cb.b <= 1'b1;
+        #5 ok[1] = {a, b} === 2'b01;
+        ca.a <= 'z;
+        cb.b <= 'z;
+        #10 ok[2] = {a, b} === 2'b10;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17) (assert_eq ok 7))
+
+(case net_drive_region_modport
+  (source "region_if.sv" #"
+interface Bus(input bit clk);
+    generate
+        wire [3:0] data;
+        clocking cb @(posedge clk);
+            output data;
+        endclocking
+    endgenerate
+    modport driver(clocking cb);
+endinterface
+module Driver(Bus.driver b);
+    initial #1 b.cb.data <= 4'h5;
+endmodule
+module Top(output bit [2:0] ok);
+    bit clk;
+    Bus b(clk);
+    Driver d(b);
+    virtual Bus.driver v;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 ok[0] = b.data === 4'hz;
+        #5 ok[1] = b.data === 4'h5;
+        v.cb.data <= 'z;
+        #10 ok[2] = b.data === 4'hz;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17) (assert_eq ok 7))
+
+(case net_drive_region_default
+  (source "default.sv" #"
+module Top(output bit [2:0] ok);
+    bit clk;
+    wire pin;
+    generate
+        default clocking cb @(posedge clk);
+            output pin;
+        endclocking
+    endgenerate
+    always #5 clk = ~clk;
+    initial begin
+        #1 ok[0] = pin === 1'bz;
+        ##1 cb.pin <= 1;
+        ##1 cb.pin <= 'z;
+    end
+    initial begin
+        #6 ok[1] = pin === 1'b1;
+        #10 ok[2] = pin === 1'bz;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17) (assert_eq ok 7))
+
+(case net_drive_modport
+  (source "wire.sv" #"
+interface Bus(input bit clk);
+    wire [7:0] data;
+    clocking cb @(posedge clk);
+        output data;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Producer(Bus.driver b);
+    initial begin
+        #1 b.cb.data <= 8'ha5;
+        #5 b.cb.data <= 'z;
+    end
+endmodule
+module Top(output bit [3:0] ok);
+    bit clk;
+    Bus a(clk);
+    Producer send(a);
+    virtual Bus.driver v;
+    always #5 clk = ~clk;
+    initial begin
+        v = a;
+        #1 ok[0] = a.data === 8'hzz;
+        #5 ok[1] = a.data === 8'ha5;
+        #10 ok[2] = a.data === 8'hzz;
+        v.cb.data <= 8'h3c;
+        #10 ok[3] = a.data === 8'h3c;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 27)
+  (assert_eq ok 15))
+
 (case edge_input_preceding_edge
   ; An input skew denotes a time before the clocking event (14.3).
   (source "previous.sv" #"

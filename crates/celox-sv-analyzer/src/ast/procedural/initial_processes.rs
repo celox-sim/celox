@@ -389,6 +389,15 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 rhs: events::new_event(),
                 nonblocking: false,
             }];
+            // A clockvar driving a net contributes Z until the first
+            // synchronous drive (IEEE 1800-2023 14.16).
+            for driver in block.vars.iter().filter_map(|var| var.driver.as_ref()) {
+                init.push(Stmt::Assign {
+                    lhs: LValue::Ident(driver.clone()),
+                    rhs: Expr::Literal("'z".into()),
+                    nonblocking: false,
+                });
+            }
             for stmt in bodies
                 .iter_mut()
                 .flat_map(|(_, body)| body.iter_mut())

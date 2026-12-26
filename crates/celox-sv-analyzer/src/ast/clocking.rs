@@ -12,6 +12,8 @@
 //!   indicating the time slot in which to capture its value.
 //! - [`edge_sample`] for each input with an edge skew, holding
 //!   the value at the last such edge for the next clocking event.
+//! - A private variable for each output of a net, driving it
+//!   continuously and initially contributing high impedance (14.16);
 //! - [`sampled`] for each input or inout clockvar: the value the block
 //!   sampled at its latest clocking event (14.13);
 //! - [`skewed`] for each input of a delay skew: the signal delayed by the
@@ -92,9 +94,54 @@ pub(super) struct Clockvar {
     /// The signal connected to this clockvar, which can have a different
     /// name in the block (IEEE 1800-2023 14.5).
     pub(super) signal: String,
+    /// The independent variable that drives an output net (14.16).
+    pub(super) driver: Option<String>,
     pub(super) expression: Option<celox_sv_syntax::ExprId>,
     pub(super) input: Option<InputSkew>,
     pub(super) output: Option<OutputSkew>,
+}
+
+impl Clockvar {
+    pub(super) fn driven_signal(&self) -> &str {
+        self.driver.as_deref().unwrap_or(&self.signal)
+    }
+}
+
+/// Find the nets of the scope before binding the clocking declaration.
+/// Both the module and its interface signature need the driver's name.
+fn output_nets(native: &celox_sv_syntax::Declarations, id: ClockingId) -> HashSet<String> {
+    use celox_sv_syntax::{BodyItemKind, PortKind};
+    let mut nets = HashSet::default();
+    let Some(unit) = native.all_units().find(|unit| {
+        crate::source_tree::unit_items(unit, native).any(|item| {
+            matches!(native.body_item(item).kind, BodyItemKind::Clocking(block) if block == id)
+        })
+    }) else {
+        return nets;
+    };
+    let mut direction = PortDirection::Unspecified;
+    let mut variable = false;
+    for port in &unit.ports {
+        if let Some(dir) = port.direction {
+            direction = type_binding::port_direction(dir);
+        }
+        variable = declarations::port_variable(native, port, direction, variable);
+        if !variable && let PortKind::Named(name) = &port.kind {
+            nets.insert(instances::normalize_identifier(&name.spelling));
+        }
+    }
+    for item in crate::source_tree::unit_items(unit, native) {
+        if let BodyItemKind::Net(net) = native.body_item(item).kind {
+            nets.extend(
+                native
+                    .net_declaration(net)
+                    .variables
+                    .iter()
+                    .map(|var| instances::normalize_identifier(&var.name.spelling)),
+            );
+        }
+    }
+    nets
 }
 
 /// A clocking block, as far as Celox supports one.
@@ -225,7 +272,7 @@ fn block_name(declaration: &ClockingDeclaration) -> Option<String> {
 /// the same event (14.12).
 pub(super) fn default_event(tree: &AnalysisContext<'_>) -> Converted<String> {
     let native = tree.declarations();
-    for &item in &tree.root_unit()?.items {
+    for item in crate::source_tree::unit_items(tree.root_unit()?, native) {
         if let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind {
             let declaration = native.clocking(id);
             if matches!(
@@ -291,6 +338,11 @@ pub(super) fn block(
         }
     }
     let mut vars: Vec<Clockvar> = Vec::new();
+    let mut nets = None;
+    let mut is_net = |name: &str| {
+        nets.get_or_insert_with(|| output_nets(native, id))
+            .contains(name)
+    };
     for item in &declaration.items {
         let (direction, signals) = match item {
             ClockingItem::DefaultSkew { .. } => continue,
@@ -345,7 +397,10 @@ pub(super) fn block(
                     "clockvar `{var}` declared twice in clocking block `{name}`"
                 )));
             }
+            let driver = (output.is_some() && is_net(&target))
+                .then(|| format!("%netdrive${}${}", component(&name), component(&var)));
             vars.push(Clockvar {
+                driver,
                 name: var,
                 signal: target,
                 expression,
@@ -388,7 +443,7 @@ pub(super) fn is_global_event(
     {
         return Ok(false);
     }
-    Ok(unit.items.iter().any(|&item| {
+    Ok(crate::source_tree::unit_items(unit, native).any(|item| {
         let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind else {
             return false;
         };
@@ -695,6 +750,11 @@ pub(super) fn signals(
     push(drives_issued(&block.name), count.clone());
     push(drives_matured(&block.name), count);
     for var in &block.vars {
+        if let Some(driver) = &var.driver {
+            let ty = signal_type(&var.signal, ports, declared)
+                .ok_or_else(|| unsupported("clocking output net declaration"))?;
+            push(driver.clone(), sample_type(ty));
+        }
         if var.input.is_none() {
             continue;
         }
@@ -915,7 +975,7 @@ impl ClockvarPath {
                             .into_iter()
                             .find(|var| var.name == self.var && var.output.is_some())
                     })
-                    .map(|var| var.signal),
+                    .map(|var| var.driven_signal().to_owned()),
             }
             .ok_or_else(|| no_output(&self.block, &self.var))?
         } else {
@@ -1179,7 +1239,7 @@ pub(super) fn interface_outputs(
     let mut outputs = InterfaceOutputs::default();
     let native = tree.declarations();
     let mut dimensions = None;
-    for &item in &tree.root_unit()?.items {
+    for item in crate::source_tree::unit_items(tree.root_unit()?, native) {
         let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind else {
             continue;
         };
@@ -1195,10 +1255,11 @@ pub(super) fn interface_outputs(
         let vars = outputs.entry(block.name).or_default();
         for var in block.vars {
             if let Some(output) = var.output {
+                let signal = var.driven_signal().to_owned();
                 vars.insert(
                     var.name,
                     InterfaceOutput {
-                        signal: var.signal,
+                        signal,
                         timing: output_timing(output, tree, session, dims)?,
                     },
                 );
@@ -1336,6 +1397,9 @@ pub(super) fn variables(block: &Block<'_>) -> Vec<String> {
     for var in &block.vars {
         if var.expression.is_some() {
             names.push(var.signal.clone());
+        }
+        if let Some(driver) = &var.driver {
+            names.push(driver.clone());
         }
         if var.input.is_some() {
             names.push(sampled(&block.name, &var.name));
