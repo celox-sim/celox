@@ -472,6 +472,53 @@ fn actuals_survive_a_later_formatting_request() {
 }
 
 #[test]
+fn earlier_dpi_actual_survives_a_virtual_member_write() {
+    let source = r#"
+        `timescale 1ns/1ns
+        interface bus;
+            bit pulse;
+        endinterface
+        module Top(output int result, output bit seen);
+            import "DPI-C" function int digits(input int first, input int second);
+            bus a(), b();
+            virtual bus v;
+            int arg = 7;
+            function automatic int change();
+                a.pulse = 1;
+                a.pulse = 0;
+                v = b;
+                return 3;
+            endfunction
+            initial begin
+                v = a;
+                @(posedge v.pulse);
+                seen = 1;
+            end
+            initial #1 result = digits(arg, change());
+        endmodule
+    "#;
+    let builder = || unsafe {
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("dpi.sv"))], "Top")
+            .dpi_function("digits", dpi_digits as *const ())
+    };
+    macro_rules! check {
+        ($build:ident) => {{
+            let mut sim = builder().$build().unwrap();
+            sim.run_until(2).unwrap();
+            for (name, expected) in [("result", 73u32), ("seen", 1)] {
+                let signal = sim.signal(name);
+                assert_eq!(sim.get(signal), BigUint::from(expected), stringify!($build));
+            }
+        }};
+    }
+    check!(build_cranelift);
+    check!(build_interpreter);
+    check!(build_wasm);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    check!(build_native);
+}
+
+#[test]
 fn logic_arguments_keep_unknown_bits_in_four_state_simulation() {
     let source = r#"
         module Top(input logic clk, input logic a, output logic y);

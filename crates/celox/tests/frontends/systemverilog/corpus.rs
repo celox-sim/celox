@@ -104,6 +104,7 @@ const RECURSIVE_CASES: &[&str] = &[
     "event_nba::recursive_task_ref_signal_writes",
     "event_nba::recursive_task_signal_writes",
     "timing::delayed_nonblocking_assignments_of_recursive_functions",
+    "virtual_interfaces::function_pulse_recursive",
 ];
 
 /// With the default call policy, only the recursive cases in this corpus
