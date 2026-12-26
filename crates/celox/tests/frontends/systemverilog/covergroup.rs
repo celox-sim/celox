@@ -8582,10 +8582,11 @@ endmodule
         );
     }
 
-    /// A coverpoint reading a clockvar through a virtual interface observes
+    /// A coverpoint reading a clockvar through an interface instance or a
+    /// virtual interface observes
     /// the input sample from before the edge, even if the NBA at the edge
     /// has already updated the signal (14.13, 19.5, 25.9.1).
-    fn virtual_clockvar_coverpoint_uses_the_sampled_input(sim) {
+    fn interface_clockvar_coverpoint_uses_the_sampled_input(sim) {
         @setup {
             let source = r#"`timescale 1ns/1ns
 interface ifc(input bit clk, input logic [3:0] d);
@@ -8599,7 +8600,11 @@ module Top;
     covergroup cg @(v.cb);
         S: coverpoint v.cb.d { bins b[] = {[0:15]}; }
     endgroup
+    covergroup direct @(a.cb);
+        S: coverpoint a.cb.d { bins b[] = {[0:15]}; }
+    endgroup
     cg c = new;
+    direct d = new;
     initial begin #5 clk = 1; #1 clk = 0; #1 clk = 1; end
     always @(posedge clk) q <= q + 1;
 endmodule
@@ -8607,8 +8612,10 @@ endmodule
         }
         @build simulation(source).four_state(false);
         sim.run_until(8).unwrap();
-        let sampled = hit(bins(&sim.coverage(), "Top.cg", 0, "S"));
-        assert_eq!(sampled, hits(&[("b[3]", 1), ("b[4]", 1)]));
+        for group in ["Top.cg", "Top.direct"] {
+            let sampled = hit(bins(&sim.coverage(), group, 0, "S"));
+            assert_eq!(sampled, hits(&[("b[3]", 1), ("b[4]", 1)]), "{group}");
+        }
     }
 
     /// 19.3, 14.10, 25.9: a covergroup of an interface whose clocking event
@@ -8756,44 +8763,24 @@ module Top; logic clk; logic [3:0] p; dut u1(.clk(clk), .x(p)); endmodule",
 }
 
 #[test]
-fn covergroup_uses_of_clocking_blocks_of_other_scopes_are_rejected() {
-    // A clockvar of a clocking block of an interface read through an
-    // instance, and a clocking block of an interface
-    // whose covergroup a function a module calls through a port constructs,
-    // are rejected in a covergroup as they are elsewhere (14.13, 25.9).
-    let interface = "interface ifc(input bit clk, input logic [3:0] d);
+fn clocked_covergroup_created_through_an_interface_port_is_rejected() {
+    let source = "interface ifc(input bit clk, input logic [3:0] d);
     clocking cb @(posedge clk); input d; endclocking
-";
-    let foreign = "of a clocking block reached through an interface instance";
-    for (rest, rejection) in [
-        (
-            "endinterface
-module Top; bit clk; logic [3:0] q; ifc a(clk, q);
-    covergroup cg @(a.cb); coverpoint a.cb.d; endgroup cg c = new; endmodule",
-            foreign,
-        ),
-        (
-            "    covergroup cg @(cb); coverpoint cb.d; endgroup
+    covergroup cg @(cb); coverpoint cb.d; endgroup
     cg c;
     function automatic void make(); c = new; endfunction
 endinterface
 module user(ifc p); initial p.make(); endmodule
-module Top; bit clk; logic [3:0] q; ifc a(clk, q); user u(a); endmodule",
-            "clocking block `cb` of interface `ifc` used by a task or function called through an interface port",
-        ),
-    ] {
-        let source = format!("{interface}{rest}");
-        let error = match simulation(&source).build() {
-            Ok(_) => panic!("{rest}: accepted"),
-            Err(error) => error.to_string(),
-        };
-        let error = error
-            .replace('│', " ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(error.contains(rejection), "{rest}: {error}");
-    }
+module Top; bit clk; logic [3:0] q; ifc a(clk, q); user u(a); endmodule";
+    let Err(error) = simulation(source).build() else {
+        panic!("accepted covergroup construction through a port");
+    };
+    let error = error.to_string().replace('│', " ");
+    let error = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        error.contains("clocking block `cb` of interface `ifc` used by a task or function called through an interface port"),
+        "{error}"
+    );
 }
 
 #[test]

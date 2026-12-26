@@ -375,7 +375,7 @@ pub enum AnalyzerError {
         actual: String,
         target: String,
     },
-    /// An assignment to a member that the modport of a virtual interface
+    /// An assignment to a member that the modport of an interface
     /// lists as an input (IEEE 1800-2023 25.5, 23.3.3.4).
     #[error("assignment to `{member}`, an input of `{target}`")]
     InputModportAssignment { member: String, target: String },
