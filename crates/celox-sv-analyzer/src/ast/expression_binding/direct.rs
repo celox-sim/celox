@@ -1294,7 +1294,7 @@ pub(in crate::ast) fn target_type(
 }
 
 /// Whether a value of type `ty` holds a tagged union, at any depth.
-fn holds_tagged(ty: &Type) -> bool {
+pub(in crate::ast) fn holds_tagged(ty: &Type) -> bool {
     ty.members
         .iter()
         .any(|member| member.is_tagged() || holds_tagged(member.r#type()))
