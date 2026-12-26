@@ -744,7 +744,7 @@ fn two_state_members_of_packed_structure_properties_drop_unknown_bits() {
 /// it is rejected instead of never waking. A store of the same property of
 /// another object or of its own value checks the condition again, so a
 /// condition that reads a property must be a value of what it reads: one
-/// with an effect or reading a mailbox or the time is rejected.
+/// with an effect or reading the time is rejected.
 #[test]
 fn waits_on_class_properties_wake_on_stores() {
     let source = |wait: &str| {
@@ -767,7 +767,7 @@ fn waits_on_class_properties_wake_on_stores() {
                     c.other = c;
                     fork
                         begin c.wait_for(2); t = $time; end
-                        begin #1 c.m_state = 1; #1 c.m_state = 2; c.q.push_back(1); end
+                        begin #1 c.m_state = 1; #1 c.m_state = 2; c.q.push_back(1); c.mb.put(1); end
                     join
                 end
             endmodule"
@@ -778,6 +778,7 @@ fn waits_on_class_properties_wake_on_stores() {
         "wait (other.m_state >= s);",
         "wait (q.size() != 0);",
         "wait (reached(s));",
+        "wait (mb.num() > 0);",
     ];
     for wait in waits {
         let source = source(wait);
@@ -812,8 +813,8 @@ fn waits_on_class_properties_wake_on_stores() {
             "property write in a wait condition that reads a class property",
         ),
         (
-            "wait (mb.num() > 0);",
-            "in a wait condition that reads a class property",
+            "wait (mb.try_put(1) > 0);",
+            "mailbox.try_put in a wait condition that reads a class property",
         ),
         (
             "wait (m_state >= s && $time > 0);",

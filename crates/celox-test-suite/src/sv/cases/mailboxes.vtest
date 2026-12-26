@@ -2,6 +2,59 @@
 
 ; IEEE 1800-2023 15.4: messages of a parameterized mailbox come out in the
 ; order they were put, num counts them, and peek copies the first one.
+(case wait_for_member_mailbox_method
+  (source "method.sv" #"
+module Top(output int got);
+    class Receiver;
+        mailbox messages;
+        function new();
+            messages = new;
+        endfunction
+        function bit ready();
+            return messages.num() != 0;
+        endfunction
+    endclass
+    Receiver r;
+    initial begin
+        r = new;
+        wait (r.ready());
+        r.messages.get(got);
+    end
+    initial #3 r.messages.put(int'(22));
+endmodule
+"#)
+  (top Top)
+  (run_until 2) (assert_eq got 0)
+  (run_until 4) (assert_eq got 22))
+
+(case wait_for_member_mailbox_rebinding
+  (source "rebind.sv" #"
+module Top(output int got);
+    class Receiver;
+        mailbox #(int) messages;
+        task receive(output int result);
+            wait (messages.num() > 0);
+            messages.get(result);
+        endtask
+    endclass
+    Receiver r;
+    mailbox #(int) first = new, second = new;
+    initial begin
+        r = new;
+        r.messages = first;
+        r.receive(got);
+    end
+    initial begin
+        #1 r.messages = second;
+        #1 first.put(12);
+        #1 second.put(33);
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 2) (assert_eq got 0)
+  (run_until 4) (assert_eq got 33))
+
 (case messages_come_out_in_put_order
  (source "order.sv" #"module Top(output int sum, output int first, output int count);
  mailbox #(int) m;
