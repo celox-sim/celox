@@ -1,0 +1,17 @@
+all_scopes: false
+checking_base_sha: 5be77df4bcc2f106868c8f3ee85e1c78a5c0b665
+previous_check_retries: []
+previous_failed_batches:
+  - batch_pr_head_sha: 6531f8cea0f7cc336e3d94eff56bfadf3d2eaf4c
+    batch_pr_number: 7129
+    checked_pull_requests:
+      - 7097
+      - 7098
+      - 7063
+pull_requests:
+  - number: 7098
+    scopes:
+      - core
+queue_base_sha: 49ae0cb5e7dac39aecf0bd9751b0a48a0f813540
+scopes:
+  - core
