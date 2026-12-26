@@ -2403,6 +2403,33 @@ endmodule
   (assert_eq high (fourstate 3 3))
   (assert_eq low 3))
 
+(case runtime_part_selects_keep_z_and_pad_only_missing_bits
+  (four_state)
+  (source "select_z.sv" #"
+    module Top(input logic signed [8:0] offset, output logic [3:0] part,
+               output logic single_bit);
+      logic [7:0] data;
+      assign data = 8'bz1x00xz1;
+      assign part = data[offset +: 4];
+      assign single_bit = data[offset];
+    endmodule
+  "#)
+  (top Top)
+  (modify (set offset 0))
+  (assert_eq part (fourstate 5 6))
+  (modify (set offset 1))
+  (assert_eq single_bit (fourstate 0 1))
+  (modify (set offset 6))
+  (assert_eq part (fourstate 13 14))
+  (modify (set offset 0x1ff))
+  (assert_eq part (fourstate 11 13))
+  (modify (set offset 255))
+  (assert_eq part (fourstate 15 15))
+  (modify (set offset 256))
+  (assert_eq part (fourstate 15 15))
+  (modify (set offset (fourstate 0 1)))
+  (assert_eq part (fourstate 15 15)))
+
 (case runtime_indices_select_packed_words_from_memory_rows
   (four_state)
   (source "memory_words.sv" #"
