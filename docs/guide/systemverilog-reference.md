@@ -139,7 +139,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 
 | Aspect | Not supported |
 | --- | --- |
-| **Declarations (14.3, 14.4)** | `##` cycle delays and the default clocking they use (14.11, 14.12); `$global_clock` (14.14); edge skews; clockvars of unpacked structures, unpacked arrays and containers; clockvars of hierarchical expressions (14.5); property, sequence and `let` declarations in a clocking block; clocking blocks in generate blocks |
+| **Declarations (14.3, 14.4)** | `$global_clock` (14.14); edge skews; clockvars of unpacked structures, unpacked arrays and containers; clockvars of hierarchical expressions (14.5); property, sequence and `let` declarations in a clocking block; clocking blocks in generate blocks |
 | **Synchronous drives (14.16)** | Drives of selects with run-time indices; `##` in a drive; drives of nets; drives in a procedure whose own variable hides the clockvar's signal, or whose own declaration hides a name of the output skew |
 
 ### Named events and mailboxes {#named-events}

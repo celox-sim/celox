@@ -119,6 +119,103 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(value)
     }
 
+    /// Check the count for either form of cycle delay (14.11, 14.16).
+    /// Constant counts need no run-time test for zero.
+    pub(super) fn cycle_count(
+        &mut self,
+        count: ExprId,
+        output: &mut Vec<Stmt>,
+    ) -> Converted<(Expr, Option<i128>)> {
+        let native = self.syntax().declarations();
+        let ty = expression_types::type_of(&self.tree, self.session, count, native, &self.dims)?;
+        const INVALID: &str =
+            "a cycle delay requires a non-negative integer count (IEEE 1800-2023 14.11)";
+        if !matches!(
+            self.session.types.data(ty),
+            semantic_types::TyData::Packed(_)
+        ) {
+            return Err(AnalyzerError::InvalidClocking(INVALID.into()));
+        }
+        output.extend(self.effects(&[count])?);
+        let value = self.native_value(count)?;
+        output.append(&mut self.pattern_prelude);
+        if !inlining::calls_subroutine(&value)
+            && let Some(constant) = expr_to_const(self.session, value.clone())
+            && let Some(cycles) =
+                eval_ast_const_expr(&self.tree.functions, &constant, &self.dims.const_env)
+        {
+            if cycles < 0 {
+                return Err(AnalyzerError::InvalidClocking(INVALID.into()));
+            }
+            return Ok((value, Some(cycles)));
+        }
+
+        // Save the count once, including any side effects. An unknown
+        // value also fails the non-negative test in four-state mode.
+        let (_, name) = self.hidden_of(count)?;
+        output.push(Stmt::Local {
+            name: name.clone(),
+            init: Some(value),
+        });
+        let value = Expr::Ident(name);
+        output.push(Stmt::If {
+            condition: Expr::Binary {
+                left: Box::new(value.clone()),
+                op: BinaryOp::Ge,
+                right: Box::new(Expr::Literal("0".into())),
+            },
+            then_body: Vec::new(),
+            else_body: vec![Stmt::SystemTask {
+                task: system_functions::SystemTask::Fatal,
+                args: vec![
+                    SystemTaskArg::Expr(Expr::Literal("1".into())),
+                    SystemTaskArg::Str(INVALID.into()),
+                ],
+                site: None,
+                assertion: None,
+                home: None,
+            }],
+        });
+        Ok((value, None))
+    }
+
+    /// A positive count waits for that many future clocking block
+    /// events. Zero accepts an event already observed in this time slot,
+    /// just as a wait on the event's triggered property does (14.11).
+    fn cycle_delay(&mut self, count: ExprId) -> Converted<Vec<Stmt>> {
+        use celox_design::ProcessOp;
+        self.allow_timing("cycle delay")?;
+        let event = clocking::default_event(&self.tree)?;
+        let mut output = Vec::new();
+        let (value, cycles) = self.cycle_count(count, &mut output)?;
+        let wait = |op| Stmt::Eval(events::call(op, vec![Expr::Ident(event.clone())]));
+        let repeat = |value| Stmt::Loop {
+            kind: LoopKind::Repeat(value),
+            init: Vec::new(),
+            condition: None,
+            step: Vec::new(),
+            body: vec![wait(ProcessOp::WaitEvent)],
+        };
+        if let Some(cycles) = cycles {
+            output.push(match cycles {
+                0 => wait(ProcessOp::WaitTriggered),
+                1 => wait(ProcessOp::WaitEvent),
+                _ => repeat(value),
+            });
+        } else {
+            output.push(Stmt::If {
+                condition: Expr::Binary {
+                    left: Box::new(value.clone()),
+                    op: BinaryOp::Eq,
+                    right: Box::new(Expr::Literal("1'b0".into())),
+                },
+                then_body: vec![wait(ProcessOp::WaitTriggered)],
+                else_body: vec![repeat(value)],
+            });
+        }
+        Ok(output)
+    }
+
     /// Capture the repeat count in the issuing activation. Independent
     /// controls keep their own count across later executions of this site.
     pub(super) fn repeated_control(
@@ -319,6 +416,10 @@ impl BodyBuilder<'_, '_, '_> {
         &mut self,
         id: TimingControlId,
     ) -> Result<Vec<Stmt>, AnalyzerError> {
+        let native = self.syntax().declarations();
+        if let Some(count) = native.timing_control(id).cycle_delay(native) {
+            return self.cycle_delay(count);
+        }
         if let Some(wait) = self.sequence_event(id)? {
             return Ok(vec![wait]);
         }

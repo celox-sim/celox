@@ -943,7 +943,9 @@ pub(super) fn constant_call_names<'a>(
         // The delay of a timing control (9.4.1), such as that of a
         // nonblocking assignment.
         for control in &native.timing_controls {
-            if let celox_sv_syntax::TimingControlKind::Delay { value, .. } = control.kind {
+            if let celox_sv_syntax::TimingControlKind::Delay { value, .. } = control.kind
+                && control.cycle_delay(native).is_none()
+            {
                 region(native.expression(value).tokens, Region::Constant);
             }
         }
