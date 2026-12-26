@@ -1310,7 +1310,11 @@ directives. A nested call has its own location. If the location is
 unavailable, the function returns 0 and leaves both outputs unchanged.
 
 Run and drop a simulation on the same host thread while a C task is suspended.
-Checkpoints cannot capture a suspended C stack.
+While an import waits for an exported task, saving or restoring a checkpoint
+or state file fails with `CheckpointError::ExternalSystemTasks`. After the
+import returns, an in-memory checkpoint can capture SV state. It excludes
+C globals. State files also cannot store live class handles, including
+the objects that dispatch DPI callbacks.
 With a prepared native DPI-C instance, `Differential` and `DifferentialRuns`
 run only the primary simulation. The shadow cannot restore C globals or
 suspended callbacks. See `scheduler_stats().unchecked` for the reason.

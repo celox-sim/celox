@@ -1655,6 +1655,10 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
         // SAFETY: runtime.c defines this function with this signature.
         let cleanup = *unsafe { library.get::<unsafe extern "C" fn()>(b"celox_dpi_cleanup") }
             .map_err(|e| super::DpiError::Sources(e.to_string()))?;
+        // SAFETY: runtime.c defines the no-argument int query.
+        let has_calls =
+            *unsafe { library.get::<unsafe extern "C" fn() -> i32>(b"celox_dpi_has_calls") }
+                .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         // SAFETY: the private runtime takes a size_t process ID.
         let set_process =
             *unsafe { library.get::<unsafe extern "C" fn(usize)>(b"celox_dpi_set_process") }
@@ -1672,6 +1676,7 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
         }
         .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         Ok(Some(Instance {
+            has_calls,
             set_process,
             current_call,
             disable_process,
@@ -1724,6 +1729,7 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
 
 #[derive(Debug)]
 pub(crate) struct Instance {
+    has_calls: unsafe extern "C" fn() -> i32,
     set_process: unsafe extern "C" fn(usize),
     current_call: unsafe extern "C" fn(usize) -> u64,
     disable_process: unsafe extern "C" fn(usize, u64, u64) -> i32,
@@ -1734,6 +1740,11 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
+    pub(crate) fn has_calls(&self) -> bool {
+        // SAFETY: the scheduler queries the instance on its owning thread.
+        unsafe { (self.has_calls)() != 0 }
+    }
+
     pub(crate) fn set_process(&self, process: Option<usize>) {
         // SAFETY: the hook belongs to this live runtime. SIZE_MAX marks
         // execution outside a process kernel.

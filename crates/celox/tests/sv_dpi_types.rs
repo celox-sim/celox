@@ -367,6 +367,84 @@ fn prepared_dpi_state_is_not_shared_with_differential_shadows() {
 
 #[cfg(unix)]
 #[test]
+fn suspended_dpi_imports_prevent_saving_or_replacing_the_running_stack() {
+    let dir = tempfile::tempdir().unwrap();
+    let native = dir.path().join("model.c");
+    std::fs::write(
+        &native,
+        r#"#include "sv_dpi.h"
+int drive(void) { return delayed(); }"#,
+    )
+    .unwrap();
+    let mut sources = vec![(
+        String::from(
+            r#"`timescale 1ns/1ns
+            module Top(output int value);
+                import "DPI-C" context task drive();
+                export "DPI-C" task delayed;
+                task automatic delayed();
+                    #4;
+                    value += 40;
+                endtask
+                initial begin
+                    #2;
+                    drive();
+                    value += 2;
+                end
+            endmodule"#,
+        ),
+        "model.sv".into(),
+    )];
+    let model = celox::DpiSources::prepare(&mut sources, &[native], &[], &[]).unwrap();
+    let (sv, path) = &sources[0];
+    let build = || {
+        let builder = Simulation::from_sv_sources(vec![(sv, path)], "Top");
+        // SAFETY: model.c implements drive and calls only the declared delayed.
+        unsafe { builder.dpi_sources(&model) }
+            .unwrap()
+            .build_interpreter()
+            .unwrap()
+    };
+    let mut sim = build();
+    let mut idle = build();
+    sim.run_until(1).unwrap();
+    let checkpoint = sim.checkpoint().unwrap();
+    sim.run_until(3).unwrap();
+    // Another instance on the same thread owns a different worker list.
+    idle.run_until(1).unwrap();
+    let idle_state = idle.checkpoint().unwrap();
+    idle.restore(&idle_state).unwrap();
+    assert!(matches!(
+        sim.checkpoint(),
+        Err(celox::CheckpointError::ExternalSystemTasks)
+    ));
+    assert!(matches!(
+        sim.save_state(),
+        Err(celox::StateError::Checkpoint(
+            celox::CheckpointError::ExternalSystemTasks
+        ))
+    ));
+    assert!(matches!(
+        sim.restore(&checkpoint),
+        Err(celox::CheckpointError::ExternalSystemTasks)
+    ));
+    // Even checking a replacement image must wait for the native worker.
+    assert!(matches!(
+        sim.load_state(&celox::StateFile::default()),
+        Err(celox::StateError::Checkpoint(
+            celox::CheckpointError::ExternalSystemTasks
+        ))
+    ));
+    sim.run_until(6).unwrap();
+    assert_eq!(sim.get(sim.signal("value")), BigUint::from(42u32));
+    sim.checkpoint().unwrap();
+    sim.restore(&checkpoint).unwrap();
+    sim.run_until(6).unwrap();
+    assert_eq!(sim.get(sim.signal("value")), BigUint::from(42u32));
+}
+
+#[cfg(unix)]
+#[test]
 fn prepared_c_sources_give_each_simulation_its_own_callbacks() {
     let dir = tempfile::tempdir().unwrap();
     let native = dir.path().join("model.c");

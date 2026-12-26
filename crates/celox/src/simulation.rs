@@ -1028,6 +1028,7 @@ impl<B: SimBackend> Simulation<B> {
     /// clocks and pending events. See [`Simulator::load_state`] for how
     /// objects are matched.
     pub fn load_state(&mut self, file: &celox_runtime::StateFile) -> Result<(), StateError> {
+        self.simulator.check_dpi_stack()?;
         self.simulator.prepare_state_tables();
         let record = file.schedule.as_ref().ok_or(StateError::MissingSchedule)?;
         self.simulator.check_vcd_rewind(record.time)?;
