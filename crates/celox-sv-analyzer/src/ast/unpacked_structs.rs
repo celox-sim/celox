@@ -1432,6 +1432,9 @@ pub(in crate::ast) fn record(
             // its state planes, and the first declared index starts at bit 0.
             let mut element = leaf.r#type.clone();
             element.unpacked_ranges_mut().clear();
+            // The layout stores the flat bits of each element, including
+            // any integral record that passed flat_array_elements.
+            element.forget_structure();
             let mut field = classes::field(functions, &element, env, size)?;
             field.width = u32::try_from(leaf.width)
                 .map_err(|_| unsupported("array member too large for a record"))?;
@@ -1460,6 +1463,9 @@ pub(in crate::ast) fn member_leaves(
         let member = current.member(name)?;
         ty = Some(&member.r#type);
         if index + 1 < path.len() {
+            if !member.r#type.unpacked_ranges.is_empty() {
+                return None;
+            }
             current = member.r#type.unpacked_struct()?;
         }
     }
@@ -1519,6 +1525,29 @@ pub(super) fn declaration_of<'a>(
 #[cfg(test)]
 mod shape_struct_tests {
     use super::*;
+
+    #[test]
+    fn a_record_array_member_must_be_indexed_before_a_field_select() {
+        for statement in [
+            "q[0].items.tag = 5;",
+            "result = q[0].items.tag;",
+            "q[0].items[0].rows.tag = 5;",
+            "result = q[0].items[0].rows.tag;",
+        ] {
+            let source = format!(
+                "module Top; typedef struct {{ byte tag; int n; }} row_t;
+                 typedef struct {{ byte tag; row_t rows[2]; }} item_t;
+                 typedef struct {{ item_t items[2]; }} batch_t;
+                 batch_t q[$]; int result; initial {statement} endmodule"
+            );
+            let error =
+                crate::analyze_source(&source, std::path::Path::new("records.sv")).unwrap_err();
+            assert!(
+                matches!(error.source_error(), AnalyzerError::Unsupported(reason) if reason.contains("array")),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn real_structure_diagnostics_preserve_numeric_semantics() {

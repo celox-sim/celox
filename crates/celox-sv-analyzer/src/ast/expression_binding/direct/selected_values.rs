@@ -19,7 +19,7 @@ pub(super) fn index_value(
 /// The value of select operand `id` that is evaluated at run time, an index
 /// or the start of an indexed select (11.5.1): a call of a function that
 /// runs a system task runs it, and is not folded to its value.
-pub(super) fn runtime_index_value(
+pub(in crate::ast::expression_binding) fn runtime_index_value(
     id: ExprId,
     native: &Declarations,
     tree: &AnalysisContext<'_>,

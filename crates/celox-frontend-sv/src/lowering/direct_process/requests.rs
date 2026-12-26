@@ -459,6 +459,15 @@ pub(super) fn stage_in_scope(
     scope: Option<&mut Scope>,
 ) -> Option<()> {
     use sv::ir::BinaryOp as Binary;
+    if matches!(
+        expr,
+        SourceExpr::Call {
+            callee: Callee::Checked { .. },
+            ..
+        }
+    ) {
+        positions::checked_read(plan, context, process, expr)?;
+    }
     match expr {
         SourceExpr::Call {
             callee: Callee::System(SystemFunction::Sampled),

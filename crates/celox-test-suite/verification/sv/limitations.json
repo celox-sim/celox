@@ -5306,6 +5306,7 @@
     ],
     "cases": {
       "verilator": [
+        "unpacked_structs::record_array_checked_indices",
         "unpacked_structs::record_array_leaf_in_tagged_payload"
       ]
     }
