@@ -126,6 +126,9 @@ impl BodyBuilder<'_, '_, '_> {
         self.prepare_pattern_values(left)?;
         self.prepare_pattern_values(right)?;
         output.append(&mut self.pattern_prelude);
+        // A synchronous drive remembers the selected bits across the
+        // wait for the clocking event and any cycle delay (14.16).
+        self.capture_pending_indices(left, &mut output)?;
         // The target names the clocking signal.
         self.session.clockvar_drive = Some(root);
         let assignment = self.assignment_value("=", true, (left, right));
@@ -183,17 +186,6 @@ impl BodyBuilder<'_, '_, '_> {
                 "synchronous drive of an aggregate clocking signal",
             ));
         };
-        // A drive that matures later writes the place it names now; only
-        // constant selects are known to name the same place then.
-        if let LValue::Select { msb, lsb, .. } = &lhs
-            && [msb, lsb].iter().any(|bound| {
-                eval_ast_const_expr(&self.tree.functions, bound, &self.dims.const_env).is_none()
-            })
-        {
-            return Err(unsupported(
-                "synchronous drive of a select with a run-time index (IEEE 1800-2023 14.16)",
-            ));
-        }
         // In a package, the signal of the instance has no local shape.
         // Its declaration supplies the full width, a select its own width.
         let ty = match (target, &lhs) {
