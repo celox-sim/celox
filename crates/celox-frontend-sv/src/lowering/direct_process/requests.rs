@@ -5,7 +5,7 @@ use ff::locators::{Queries, Traversal};
 use sv::ir::{Callee, Expr as SourceExpr, StringOp, SystemFunction};
 use synchronization::{format_call, request};
 
-fn host(callee: &Callee) -> bool {
+pub(super) fn host(callee: &Callee) -> bool {
     if matches!(callee,Callee::Object(op) if matches!(op.as_ref(),sv::ir::ObjectOp::RecordArrayBits(_)|sv::ir::ObjectOp::Pattern(_)|sv::ir::ObjectOp::TaggedEquality{..}))
     {
         return true;
@@ -28,41 +28,6 @@ fn host(callee: &Callee) -> bool {
                 | SystemFunction::ScopedScan { .. }
         ) | Callee::String(StringOp::Format { .. })
     )
-}
-
-// Inspect the expression forms that can stage a request without cloning
-// argument trees. Reads inside selects and lvalues are bound separately.
-pub(super) fn any_call<'a>(
-    expr: &'a SourceExpr,
-    test: &mut impl FnMut(&'a Callee) -> bool,
-) -> bool {
-    match expr {
-        SourceExpr::Call { callee, args, .. } => {
-            test(callee) || args.iter().flatten().any(|arg| any_call(arg, test))
-        }
-        SourceExpr::Unary { expr, .. }
-        | SourceExpr::Resize { expr, .. }
-        | SourceExpr::Select { expr, .. } => any_call(expr, test),
-        SourceExpr::Binary { left, right, .. } => any_call(left, test) || any_call(right, test),
-        SourceExpr::Inside { expr, items } => {
-            any_call(expr, test)
-                || items.iter().any(|item| match item {
-                    sv::ir::InsideItem::Value(v) => any_call(v, test),
-                    sv::ir::InsideItem::Range { low, high } => {
-                        any_call(low, test) || any_call(high, test)
-                    }
-                })
-        }
-        SourceExpr::Mux {
-            condition,
-            then_expr,
-            else_expr,
-        } => any_call(condition, test) || any_call(then_expr, test) || any_call(else_expr, test),
-        SourceExpr::Concat(parts) | SourceExpr::RepeatConcat { parts, .. } => {
-            parts.iter().any(|e| any_call(e, test))
-        }
-        _ => false,
-    }
 }
 
 /// Functions containing a scheduler request must execute in their caller's
@@ -94,14 +59,15 @@ pub(super) fn classify(context: &mut Context<'_>) {
         let mut suspends = false;
         let mut forks = false;
         let mut inspect = |expr| {
-            any_call(expr, &mut |callee| {
+            procedural::expr_calls_in(expr, &mut |callee, position| {
                 if let Callee::Subroutine(name) = callee
                     && let Some((id, _)) = context.declaration(name)
                 {
                     callees.push(id);
                 }
-                uses_host |=
-                    host(callee) || builtin(context, callee) == Some(sv::ir::DpiBuiltin::HdlRead);
+                uses_host |= (position && positions::needed(callee))
+                    || host(callee)
+                    || builtin(context, callee) == Some(sv::ir::DpiBuiltin::HdlRead);
                 if let Callee::System(SystemFunction::Process(op)) = callee {
                     blocking |= celox_frontend_core::direct::SuspensionKind::blocking(*op);
                 }
@@ -122,12 +88,28 @@ pub(super) fn classify(context: &mut Context<'_>) {
             None
         };
         let mut statements = Vec::new();
+        let mut selected = false;
+        let mut statements_in_positions = Vec::new();
         for stmt in body.as_deref().unwrap_or(&sub.body) {
-            stmt.visit(&mut inspect, &mut |_| {}, &mut |name| {
-                if let Some((id, _)) = context.declaration(name) {
-                    statements.push(id);
-                }
-            });
+            stmt.visit(
+                &mut inspect,
+                &mut |lhs| {
+                    procedural::lvalue_calls(lhs, &mut |callee| {
+                        if let Callee::Subroutine(name) = callee
+                            && let Some((id, _)) = context.declaration(name)
+                        {
+                            statements_in_positions.push(id);
+                        }
+                        selected |= positions::needed(callee);
+                        false
+                    });
+                },
+                &mut |name| {
+                    if let Some((id, _)) = context.declaration(name) {
+                        statements.push(id);
+                    }
+                },
+            );
             stmt.walk(&mut |s| {
                 if matches!(s, Stmt::Fork { .. }) {
                     forks = true;
@@ -172,6 +154,8 @@ pub(super) fn classify(context: &mut Context<'_>) {
                 }
             });
         }
+        uses_host |= selected;
+        callees.extend(statements_in_positions);
         callees.extend(statements);
         // A callee can pass a reference on to a fork. Its children
         // write the caller's cell even when the caller itself has no fork.
@@ -235,8 +219,9 @@ fn builtin(context: &Context<'_>, callee: &Callee) -> Option<sv::ir::DpiBuiltin>
 }
 
 pub(super) fn host_expression(context: &Context<'_>, expr: &SourceExpr) -> bool {
-    any_call(expr, &mut |callee| {
-        host(callee)
+    procedural::expr_calls_in(expr, &mut |callee, position| {
+        (position && positions::needed(callee))
+            || host(callee)
             || matches!(
                 builtin(context, callee),
                 Some(
@@ -312,6 +297,9 @@ fn capture_key(
     layout: &sv::ir::ContainerLayout,
     op: sv::ir::ContainerOp,
 ) -> Option<()> {
+    if host_expression(context, key) {
+        stage(plan, context, process, key)?;
+    }
     if !context.is_string(key) {
         let (width, signed) = ff::containers::key_context(layout.kind, op)?;
         *key = SourceExpr::Resize {
@@ -341,6 +329,7 @@ pub(super) fn capture_receiver(
         } => match operation.as_ref() {
             ObjectOp::Load(_) => {
                 let owner = args.first_mut()?.as_mut()?;
+                stage(plan, context, process, owner)?;
                 let value = context.expr(owner, Some(32))?;
                 let (slot, read) =
                     control::operand(plan, context, process, &value, ValueKind::ObjRef)?;
@@ -408,7 +397,7 @@ fn distribution(
     let [lhs] = dest.as_mut_slice() else {
         return None;
     };
-    context.capture_index(plan, process, lhs)?;
+    positions::write(plan, context, process, lhs)?;
     let mut inputs = Vec::with_capacity(args.len());
     let mut seed = None;
     for (i, arg) in args.iter().enumerate() {
@@ -580,21 +569,7 @@ pub(super) fn stage_in_scope(
                 let [target] = lhs.as_mut_slice() else {
                     return None;
                 };
-                if let sv::ir::LValue::Select { msb, lsb, .. } = target {
-                    let mut saved = None;
-                    let mut capture = |e: &sv::ir::ConstExpr| {
-                        if let Some((original, copy)) = &saved {
-                            return (original == e).then(|| sv::ir::ConstExpr::clone(copy));
-                        }
-                        let mut call = expr_from_const_expr_with_calls(e, true)?;
-                        stage(plan, context, process, &mut call)?;
-                        let value = call.to_const()?;
-                        saved = Some((e.clone(), value.clone()));
-                        Some(value)
-                    };
-                    direct::access::capture_bound(lsb, &mut capture)?;
-                    direct::access::capture_bound(msb, &mut capture)?;
-                }
+                positions::write(plan, context, process, target)?;
                 let write = context.write(target, slot, Driver::Comb)?;
                 process.actions.push(Action::Execute(write));
                 *expr = context.temporary(plan, read, None)?;
@@ -629,7 +604,7 @@ pub(super) fn stage_in_scope(
                         let [target] = lhs.as_mut_slice() else {
                             return None;
                         };
-                        context.capture_index(plan, process, target)?;
+                        positions::write(plan, context, process, target)?;
                         dest = Some(lhs);
                     }
                 }
@@ -684,7 +659,27 @@ pub(super) fn stage_in_scope(
             if !arg_order.is_sorted() {
                 return None;
             }
+            // Host outputs are places. Their address is captured at
+            // binding, including any copy of a tagged member's index
+            // in its guard. Staging them as input values would lose the
+            // destination or issue the index call twice.
+            use celox_design::ProcessOp::*;
+            let inputs = match callee {
+                Callee::System(
+                    SystemFunction::Process(
+                        MailboxGet | MailboxTryGet | MailboxPeek | MailboxTryPeek,
+                    )
+                    | SystemFunction::ValuePlusargs,
+                ) => 1,
+                Callee::System(
+                    SystemFunction::Sscanf
+                    | SystemFunction::Fscanf
+                    | SystemFunction::ScopedScan { .. },
+                ) => 2,
+                _ => args.len(),
+            };
             if let Some(last) = args
+                .get(..inputs)?
                 .iter()
                 .rposition(|arg| arg.as_ref().is_some_and(|e| host_expression(context, e)))
             {
@@ -829,9 +824,10 @@ pub(super) fn stage_in_scope(
             };
             *expr = context.temporary(plan, value, None)?;
         }
-        SourceExpr::Unary { expr, .. }
-        | SourceExpr::Resize { expr, .. }
-        | SourceExpr::Select { expr, .. } => stage(plan, context, process, expr)?,
+        SourceExpr::Unary { expr, .. } | SourceExpr::Resize { expr, .. } => {
+            stage(plan, context, process, expr)?
+        }
+        SourceExpr::Select { .. } => positions::read(plan, context, process, expr)?,
         SourceExpr::Binary { left, op, right } => {
             stage(plan, context, process, left)?;
             if !host_expression(context, right) {
@@ -896,7 +892,7 @@ pub(super) fn stage_in_scope(
     Some(())
 }
 
-fn truth(
+pub(super) fn truth(
     plan: &mut Plan,
     context: &mut Context<'_>,
     process: &mut Process,
@@ -926,6 +922,17 @@ fn guarded(
     if !host_expression(context, expr) {
         return Some(());
     }
+    with_guard(process, test, skip, |process| {
+        stage(plan, context, process, expr)
+    })
+}
+
+pub(super) fn with_guard(
+    process: &mut Process,
+    test: &Expr,
+    skip: bool,
+    run: impl FnOnce(&mut Process) -> Option<()>,
+) -> Option<()> {
     let enabled = Expr {
         width: 1,
         signed: false,
@@ -937,7 +944,7 @@ fn guarded(
     };
     let pc = process.actions.len();
     process.actions.push(Action::Jump(0));
-    stage(plan, context, process, expr)?;
+    run(process)?;
     process.actions[pc] = Action::IfFalse(enabled, process.actions.len());
     Some(())
 }

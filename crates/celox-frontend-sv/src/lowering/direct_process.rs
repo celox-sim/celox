@@ -6,6 +6,7 @@ mod detached;
 mod file_io;
 mod host;
 mod mailbox;
+mod positions;
 mod requests;
 mod scan;
 mod synchronization;
@@ -25,7 +26,7 @@ pub(super) fn forwards_armed_input(body: &[sv::ir::Stmt], armed: &HashSet<String
     else {
         return false;
     };
-    armed.contains(output) && !requests::any_call(rhs, &mut |_| true)
+    armed.contains(output) && !procedural::expr_calls(rhs, &mut |_| true)
 }
 
 /// Only the static part of a reference selects a body. The actual
@@ -461,6 +462,14 @@ fn block(
     for statement in body {
         context.locations.select(statement);
         scope.check_disabled(&mut process.actions);
+        let mut staged;
+        let statement = if positions::assignment(context, statement) {
+            staged = statement.clone();
+            positions::prepare(plan, context, process, &mut staged)?;
+            &staged
+        } else {
+            statement
+        };
         match statement {
             Stmt::Assign {
                 nonblocking: true, ..
@@ -468,21 +477,6 @@ fn block(
             | Stmt::AssignConcat {
                 nonblocking: true, ..
             } => {
-                let mut staged;
-                let statement = if let Stmt::Assign { rhs, .. } | Stmt::AssignConcat { rhs, .. } =
-                    statement
-                    && requests::host_expression(context, rhs)
-                {
-                    staged = statement.clone();
-                    let (Stmt::Assign { rhs, .. } | Stmt::AssignConcat { rhs, .. }) = &mut staged
-                    else {
-                        unreachable!()
-                    };
-                    requests::stage(plan, context, process, rhs)?;
-                    &staged
-                } else {
-                    statement
-                };
                 control::issue(context, statement, Sample::Fixed(0), None, process)?;
             }
             Stmt::DelayedNonblocking {

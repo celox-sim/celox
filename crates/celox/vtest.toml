@@ -863,6 +863,9 @@ add = ["native-image"]
 [sv.cases."string_format::sformatf_runtime_formats"]
 add = ["native-image"]
 
+[sv.cases."references::function_select_plain_reference"]
+add = ["interpreter"]
+
 [sv.cases."timing::coincident_direct_and_derived_resets"]
 add = ["interpreter", "tiered"]
 
@@ -907,3 +910,18 @@ omit = ["native-image"]
 
 [sv.cases."virtual_interfaces::class_property_member_pulse_within_one_step_is_an_occurrence"]
 add = ["tiered"]
+
+[sv.cases."virtual_interfaces::function_select_before_suspension"]
+add = ["interpreter"]
+
+[sv.cases."virtual_interfaces::function_select_conditional"]
+add = ["interpreter"]
+
+[sv.cases."virtual_interfaces::function_select_multidimensional"]
+add = ["interpreter"]
+
+[sv.cases."virtual_interfaces::function_select_reference"]
+add = ["interpreter"]
+
+[sv.cases."virtual_interfaces::function_select_writes"]
+add = ["interpreter"]
