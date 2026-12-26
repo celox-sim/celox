@@ -1,7 +1,6 @@
 //! Late x86 predicate optimizations. Work on the allocated instruction
 //! stream so physical aliases, edge copies and real flag clobbers are known.
 use super::*;
-use iced_x86::{Instruction, Mnemonic as M, OpKind as K, Register};
 
 /// What the uses of a comparison require. A byte store and a byte test
 /// can observe only the SETcc result. Other uses require all 64 bits.
@@ -14,8 +13,6 @@ enum Predicate {
 #[derive(Default)]
 pub(super) struct Predicates {
     pub(super) byte_only: HashSet<VReg>,
-    // Last SETcc result and the assembler position immediately after it.
-    last: Option<(VReg, CmpKind, usize)>,
 }
 
 impl Predicates {
@@ -53,26 +50,6 @@ impl Predicates {
     }
 }
 
-fn writes(i: &Instruction, reg: PhysReg) -> bool {
-    if i.op0_kind() != K::Register {
-        return false;
-    }
-    let dst = i.op0_register();
-    dst == Register::from(preg_to_reg64(reg))
-        || dst == Register::from(preg_to_reg32(reg))
-        || dst == Register::from(preg_to_reg16(reg))
-        || dst == Register::from(preg_to_reg8(reg))
-}
-
-// Only skip instructions with explicit destinations and no flag effects.
-// In particular do not look through calls, edge branches or unknown opcodes.
-fn transparent(i: &Instruction) -> bool {
-    matches!(
-        i.mnemonic(),
-        M::Mov | M::Movzx | M::Movsx | M::Movsxd | M::Movq | M::Lea
-    )
-}
-
 impl EmitAssembler {
     pub(super) fn predicate_value(
         &mut self,
@@ -86,7 +63,7 @@ impl EmitAssembler {
         if let Predicate::Full(reg) = self.predicates.operand(dst, reg) {
             self.movzx(preg_to_reg32(reg), byte)?;
         }
-        self.predicates.last = Some((dst, kind, self.instructions().len()));
+        self.machine_facts().record_comparison(dst, reg, kind);
         Ok(())
     }
 
@@ -96,15 +73,7 @@ impl EmitAssembler {
         cond: VReg,
     ) -> Result<CmpKind, IcedError> {
         let reg = resolve(assignment, cond);
-        if let Some((x, kind, end)) = self.predicates.last
-            && x == cond
-            && end > self.label_start
-            && self.instructions().len().saturating_sub(end) <= 12
-            && end <= self.instructions().len()
-            && self.instructions()[end..]
-                .iter()
-                .all(|i| transparent(i) && !writes(i, reg))
-        {
+        if let Some(kind) = self.machine_facts().comparison(cond, reg) {
             return Ok(kind);
         }
         self.test_predicate(cond, reg)?;
