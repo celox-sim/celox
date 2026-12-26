@@ -1200,7 +1200,7 @@ pub(super) fn wait_request(
     scope: &mut Scope,
     source: &sv::ir::Expr,
 ) -> Option<()> {
-    use celox_design::{HostRequestKind, ProcessOp};
+    use celox_design::ProcessOp;
     let inputs = context.wait_dependencies(source)?;
     let site = process.waits.len();
     process.waits.push(
@@ -1212,14 +1212,9 @@ pub(super) fn wait_request(
     let flush = context.flush_site;
     let mut predicate = |process: &mut Process| {
         let mut test = source.clone();
-        let start = process.frame.as_ref()?.requests.len();
         synchronization::request(plan, context, process, ProcessOp::Observe, &[])?;
+        process.frame.as_mut()?.requests.last_mut()?.operation |= 0x100;
         requests::stage(plan, context, process, &mut test)?;
-        for request in &mut process.frame.as_mut()?.requests[start..] {
-            if request.kind == HostRequestKind::Process {
-                request.operation |= 0x100;
-            }
-        }
         context.condition(&test)
     };
     let first = predicate(process)?;
@@ -1243,5 +1238,7 @@ pub(super) fn wait_request(
         process.actions.push(Action::Emit(flush, Vec::new()));
     }
     process.actions[branch + 1] = Action::Jump(process.actions.len());
+    // The successful initial and retry paths leave the predicate together.
+    synchronization::request(plan, context, process, ProcessOp::Observe, &[])?;
     Some(())
 }

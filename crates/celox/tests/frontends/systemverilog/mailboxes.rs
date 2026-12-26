@@ -7,6 +7,35 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
 }
 
 sv_backends! {
+    fn mailbox_predicate_survives_checkpoint(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int first, second);
+    mailbox a = new, b = new;
+    initial begin
+        wait (a.num() || b.num());
+        b.get(first);
+        wait (a.try_get(second) > 0);
+    end
+    initial begin
+        #3 b.put(int'(17));
+        #2 a.put(int'(25));
+    end
+endmodule"#;
+        }
+        @build simulation(source);
+        sim.run_until(1).unwrap();
+        let saved = sim.checkpoint().unwrap();
+        for _ in 0..2 {
+            sim.restore(&saved).unwrap();
+            sim.run_until(4).unwrap();
+            assert_eq!(sim.get(sim.signal("first")), BigUint::from(17u8));
+            assert_eq!(sim.get(sim.signal("second")), BigUint::from(0u8));
+            sim.run_until(6).unwrap();
+            assert_eq!(sim.get(sim.signal("second")), BigUint::from(25u8));
+        }
+    }
+
     /// A FIFO parameterized in another package copies both class handles (15.4.9).
     fn generic_mailboxes_copy_structures_and_share_member_handles(sim) {
         @setup {
