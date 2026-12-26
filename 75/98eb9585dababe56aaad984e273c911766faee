@@ -1,0 +1,1 @@
+Address review 5058808674. Record level-wait observations on the calling activation so recursive and out-of-line functions work on compiled backends and the interpreter. Test both an immediately true predicate and a later wake.
