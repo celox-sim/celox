@@ -1,14 +1,7 @@
 Revision history for #7080:
 
+rev 3 (content) 2026-12-26 13:38 UTC
 rev 2 (content) 2026-12-26 07:34 UTC — Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.
 rev 1 (initial) 2026-12-26 07:34 UTC
 
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":7080,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"2cec464aaa94f4daa06006eaeeda03198ecab609","timestamp_iso":"2026-12-26T07:34:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"2cec464aaa94f4daa06006eaeeda03198ecab609","new_sha":"92a7a799ecd8e51f9ce0455aac7bdb18ee0f591e","timestamp_iso":"2026-12-26T07:34:30Z","reason":"Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/2cec464aaa94f4daa06006eaeeda03198ecab609...92a7a799ecd8e51f9ce0455aac7bdb18ee0f591e"}]} -->
-
-Rebase on master at #7059 to integrate event cancellation when disabling a suspended DPI call.
-
-Preserve diagnostic locations of existing cases and retain only the reviewed failures introduced by the DPI regressions for the external comparison gate.
-
-Sync the remaining stack after #7067–#7069 landed on master.
-
-Replay review fixes after #7070 and #7071 reached master.
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7080,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"2cec464aaa94f4daa06006eaeeda03198ecab609","timestamp_iso":"2026-12-26T07:34:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"2cec464aaa94f4daa06006eaeeda03198ecab609","new_sha":"92a7a799ecd8e51f9ce0455aac7bdb18ee0f591e","timestamp_iso":"2026-12-26T07:34:30Z","reason":"Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/2cec464aaa94f4daa06006eaeeda03198ecab609...92a7a799ecd8e51f9ce0455aac7bdb18ee0f591e"},{"number":3,"change_type":"content","old_sha":"92a7a799ecd8e51f9ce0455aac7bdb18ee0f591e","new_sha":"e7f4b3f211e5ff46993b7666f7d47743aff783fa","timestamp_iso":"2026-12-26T13:38:28Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/92a7a799ecd8e51f9ce0455aac7bdb18ee0f591e...e7f4b3f211e5ff46993b7666f7d47743aff783fa"}]} -->
