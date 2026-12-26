@@ -4,6 +4,7 @@ mod extern_calls;
 mod features;
 mod function_calls;
 mod memory;
+mod predicates;
 mod registers;
 mod shifts;
 mod sparse;
