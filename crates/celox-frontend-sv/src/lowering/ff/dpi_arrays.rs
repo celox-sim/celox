@@ -180,6 +180,40 @@ impl Ff<'_, '_> {
         Ok(name)
     }
 
+    /// Give a computed array its formal's shape, before the ordinary
+    /// array adapter reorders its elements for C (7.7, H.7.6).
+    pub(super) fn sized_dpi_array_value(
+        &mut self,
+        formal: &DpiArgument,
+        read: &Expr,
+    ) -> Result<Expr, sv::AnalyzerError> {
+        let ty = formal.r#type();
+        let mut bounds = Vec::new();
+        let mut width = ty.width();
+        for &(left, right) in formal.dimensions().iter().flatten() {
+            bounds.push((i128::from(left), i128::from(right)));
+            width = width
+                .checked_mul(left.abs_diff(right) as usize + 1)
+                .ok_or_else(|| unsupported("DPI-C array size"))?;
+        }
+        let (id, name) = self.m.temp(
+            "dpi_actual",
+            width,
+            false,
+            ty.is_4state() && self.m.four_state,
+        );
+        let var = self.m.variables.get_mut(&id).unwrap();
+        var.unpacked_ranges = bounds;
+        if ty == DpiType::String {
+            var.value_kind = celox_design::ValueKind::StrRef;
+        }
+        if formal.is_input() {
+            let value = self.eval(read, Some((width, false)))?;
+            self.store(id, SIROffset::Static(0), width, value);
+        }
+        Ok(Expr::Ident(name))
+    }
+
     pub(super) fn capture_dpi_array<'a>(
         &mut self,
         formal: &'a DpiArgument,
