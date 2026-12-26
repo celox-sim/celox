@@ -77,9 +77,18 @@ impl Ff<'_, '_> {
                         actual.clone()
                     };
                     value = if argument.is_open()
-                        || (argument.is_output() && self.dpi_array_source(actual)?.1.is_some())
+                        || (argument.is_output()
+                            && self
+                                .dpi_array_source(actual)?
+                                .1
+                                .is_some_and(|ty| ty.sequence_dimension().is_some()))
                     {
-                        self.selected_dpi_array_value(argument.dimensions().len(), actual, &read)?
+                        self.selected_dpi_array_value(
+                            argument.dimensions().len(),
+                            actual,
+                            &read,
+                            None,
+                        )?
                     } else {
                         self.sized_dpi_array_value(argument, &read)?
                     };

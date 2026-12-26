@@ -13,6 +13,28 @@
     },
     {
       "category": "Operators",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:5: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:5: error: Function celox_suite_tb.dut.adjust port factors is not an input port.\n<case>/source_0.sv:5:      : Function arguments must be input ports.\n<case>/source_0.sv:5: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:14: error: Array input_values needs an array index here.\n<case>/source_0.sv:14: error: Array scales needs an array index here.\n5 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_arguments",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:5: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:5: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:12: error: Array samples['sd0] needs 2 indices, but got only 1.\n<case>/source_0.sv:12: error: Array scales['sd1] needs 2 indices, but got only 1.\n4 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_row_arguments",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:6: error: the type of the variable 'one' doesn't match the context type.\n<case>/source_0.sv:6:      : variable type=real\n<case>/source_0.sv:6:      : context type=11netuarray_t\n<case>/source_0.sv:9: error: the type of the variable 'many' doesn't match the context type.\n<case>/source_0.sv:9:      : variable type=real\n<case>/source_0.sv:9:      : context type=11netuarray_t\n<case>/source_0.sv:10: error: the type of the variable 'many' doesn't match the context type.\n<case>/source_0.sv:10:      : variable type=real\n<case>/source_0.sv:10:      : context type=11netuarray_t\n<case>/source_0.sv:16: error: the type of the variable 'many' doesn't match the context type.\n<case>/source_0.sv:16:      : variable type=real\n<case>/source_0.sv:16:      : context type=11netuarray_t\n4 error(s) during elaboration.\n",
       "expectation": "Simulation",
       "name": "floating_point::whole_real_arrays_preserve_their_payloads",
