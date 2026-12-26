@@ -24,7 +24,7 @@ const RUNTIME: &str = include_str!("sources/runtime.c");
 const SV_HELPERS: &str = r#"
 import "DPI-C" function int celox_dpi_register(int declaration, string path, int units, int prec, int global_prec);
 import "DPI-C" function longint celox_dpi_begin(int entry, int inst);
-import "DPI-C" function int celox_dpi_step(longint handle, longint now, int units);
+import "DPI-C" function int celox_dpi_step(longint handle, longint ticks);
 import "DPI-C" function int celox_dpi_scope(longint handle);
 import "DPI-C" function longint celox_dpi_get(longint handle, int index);
 import "DPI-C" function void celox_dpi_set(longint handle, int index, longint value);
@@ -908,9 +908,7 @@ impl Bindings {
                 p.ty.set(&mut sv, &handle, i, &p.name, &key);
             }
         }
-        let step = format!(
-            "{request} = celox$dpi::celox_dpi_step({handle}, $realtobits($realtime), $timeunit());"
-        );
+        let step = format!("{request} = celox$dpi::celox_dpi_step({handle}, $celox_dpi_ticks);");
         writeln!(sv, "{step}").unwrap();
         if monitor {
             writeln!(sv, "if ({request} > 0) begin\n{watch} = new(process::self(), {handle});\ncelox$dpi::active.put({watch});\nend").unwrap();

@@ -1091,9 +1091,14 @@ context import、export では、そのコンパイル単位の型と定数を�
 program、interface、generate ブロックを検索できます。
 複数のファイルでコンパイル単位のスコープを登録した場合、入力ファイルの
 0 始まりの番号 `i` を使って `$unit[i]` で検索します。
-`svGetTime` で時刻を取得し、`svPutUserData` と `svGetUserData` で
+`svPutUserData` と `svGetUserData` で
 スコープごとにデータを保存できます。`disable fork` で呼び出し元プロセスが
 終了した場合、待機中の C タスクには無効化が通知されます。
+
+正確な 64 ビットのティック数を取得するには、`t.type = sv_sim_time` に設定し、
+`svGetTime(NULL, &t)` を呼び出して `t.high` と `t.low` を符号なしで連結します。
+スコープを指定した場合はその時間単位に丸めた値が返ります。小数部を含む時刻は
+`sv_scaled_real_time` を指定して `t.real` から取得できます。
 
 コールバックではローカルやパッケージの typedef、列挙型、packed 構造体・共用体、
 固定長配列を使えます。unpacked 構造体には名前付きの typedef を使ってください。

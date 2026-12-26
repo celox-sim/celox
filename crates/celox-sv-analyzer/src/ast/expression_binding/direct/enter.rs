@@ -229,6 +229,12 @@ pub(super) fn enter(
         return Ok(());
     }
     let time_call = match &native.expression(id).kind {
+        // The generated DPI-C wrapper needs the full 64-bit tick counter
+        // before svGetTime scales it to the requested scope (H.13).
+        ExprKind::Name(name) if name.spelling == "$celox_dpi_ticks" => {
+            values.push(clocking::now());
+            return Ok(());
+        }
         ExprKind::Name(name)
             if matches!(name.spelling.as_str(), "$time" | "$stime" | "$realtime") =>
         {
