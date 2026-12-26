@@ -617,13 +617,14 @@ fn enter_subroutine_call(
                     open.check(shape, *id, native, tree, session, dimensions)?;
                     continue;
                 }
-                // Only a sequence variable is forwarded to the sized DPI
-                // adapter. Expressions such as assignment patterns still
-                // need the fixed formal as their destination (10.9).
+                // Keep the heap storage of a sequence variable or a
+                // writable property/row through a sized DPI adapter.
+                // An input pattern still needs the formal's context (10.9).
                 if shape.dpi_sized
-                    && let Some(actual) =
-                        call_name(tree, *id, native).and_then(|name| dimensions.get(&name))
-                    && containers::holds_container(actual, tree, session, dimensions)
+                    && (!copied_in(dimensions, &name, position)
+                        || call_name(tree, *id, native).is_some())
+                    && let Some(from) =
+                        containers::held_array(*id, native, tree, session, dimensions)
                 {
                     let mismatch = || {
                         unsupported(format!(
@@ -631,9 +632,6 @@ fn enter_subroutine_call(
                             position + 1
                         ))
                     };
-                    let from = actual
-                        .type_id(&mut session.types, &tree.functions, &dimensions.const_env)
-                        .ok_or_else(mismatch)?;
                     let to = shape
                         .type_id(&mut session.types, &tree.functions, &dimensions.const_env)
                         .ok_or_else(mismatch)?;
@@ -1171,8 +1169,9 @@ pub(super) fn finish_subroutine_call(
                 .subroutine_param_shapes
                 .get(&name)
                 .and_then(|formals| formals.get(position))
-                .and_then(|shape| shape.dpi_open)
-                .is_some_and(|open| open.rank > 0)
+                .is_some_and(|shape| {
+                    shape.dpi_sized || shape.dpi_open.is_some_and(|open| open.rank > 0)
+                })
             && let ExprKind::Select { dimension, .. } = &native.expression(ungroup(id, native)).kind
             && matches!(
                 dimension.kind,
