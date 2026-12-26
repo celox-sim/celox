@@ -1,0 +1,8 @@
+Revision history for #7027:
+
+rev 2 (content) 2026-12-26 02:10 UTC — Retain standalone plans for typed interface children of generic parents that have no binding. Reproduce the regression with ParsedSource::analyze_module.
+rev 1 (initial) 2026-12-26 02:10 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7027,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"9d01bc188b155d4500635563dbd7536d6e769e6f","timestamp_iso":"2026-12-26T02:10:48Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"9d01bc188b155d4500635563dbd7536d6e769e6f","new_sha":"96838e0a9ea16bf33e935c45b81a76c081ca061a","timestamp_iso":"2026-12-26T02:10:48Z","reason":"Retain standalone plans for typed interface children of generic parents that have no binding. Reproduce the regression with ParsedSource::analyze_module.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/9d01bc188b155d4500635563dbd7536d6e769e6f...96838e0a9ea16bf33e935c45b81a76c081ca061a"}]} -->
+
+Resynchronize the clocking stack after #7009 and #7017 merged into master.
