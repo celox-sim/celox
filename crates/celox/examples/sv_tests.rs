@@ -2794,6 +2794,92 @@ int edit(int *values, svOpenArrayHandle seq) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callbacks_select_each_instances_arrays() {
+        let sv = r#"module Leaf #(parameter int WIDTH = 8);
+    bit [WIDTH - 1:0] history[$];
+    int arrivals[];
+    export "DPI-C" task record_value;
+    export "DPI-C" function read_value;
+    task automatic record_value(input int value);
+        #1;
+        history.push_back(value);
+        arrivals = new[history.size()](arrivals);
+        arrivals[history.size() - 1] = $time;
+    endtask
+    function automatic int read_value(input int index);
+        return history[index] + 100 * arrivals[index];
+    endfunction
+endmodule
+module top;
+    import "DPI-C" context task exercise();
+    Leaf #(4) a();
+    Leaf #(8) b();
+    Leaf #(8) c();
+    initial begin
+        exercise();
+        if ($time != 4 || a.history.size() != 2 || b.history.size() != 1 ||
+            c.history.size() != 1) $fatal(1, "scope");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int exercise(void) {
+    svScope a = svGetScopeFromName("top.a");
+    svScope b = svGetScopeFromName("top.b");
+    svScope c = svGetScopeFromName("top.c");
+    if (!a || !b || !c) return 1;
+    svScope saved = svSetScope(a);
+    if (record_value(23) || read_value(0) != 107) return 1;
+    svSetScope(b);
+    if (record_value(23) || read_value(0) != 223) return 1;
+    svSetScope(c);
+    if (record_value(42) || read_value(0) != 342) return 1;
+    svSetScope(a);
+    if (record_value(17) || read_value(1) != 401 || read_value(0) != 107) return 1;
+    svSetScope(saved);
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callbacks_access_string_indexed_tables_and_record_queues() {
+        let sv = r#"module top;
+    typedef struct { string label; int value; } item_t;
+    item_t history[$];
+    int positions[string];
+    import "DPI-C" context task exercise();
+    export "DPI-C" task record_value;
+    export "DPI-C" function read_value;
+    task automatic record_value(input string label, input int value);
+        item_t item;
+        item.label = label;
+        item.value = value;
+        positions[label] = history.size();
+        history.push_back(item);
+    endtask
+    function automatic int read_value(input string key);
+        return history[positions[key]].value;
+    endfunction
+    initial begin
+        exercise();
+        if (history.size() != 2 || positions.num() != 2 || history[0].label != "sample") $fatal(1, "history");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int exercise(void) {
+    return record_value("sample", 42) || record_value("next", 99) ||
+        read_value("next") != 99 || read_value("sample") != 42;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callbacks_follow_scope_changes_across_module_instances() {
         let sv = r#"module Leaf #(parameter int ID = 0);
     import "DPI-C" context function void switch_and_call();
