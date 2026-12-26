@@ -941,6 +941,12 @@ add = ["interpreter", "tiered"]
 [sv.cases."unpacked_structs::record_array_members_in_containers_four_state"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."unpacked_structs::packed_array_fields"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::packed_array_fields_four_state"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."unpacked_structs::fixed_array_members_in_containers"]
 add = ["interpreter", "tiered"]
 

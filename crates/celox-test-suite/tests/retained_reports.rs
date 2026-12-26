@@ -1306,6 +1306,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "unpacked_structs::real_member_class_property"
                             | "unpacked_structs::real_fields_in_fixed_record_arrays"
                             | "unpacked_structs::mixed_state_fixed_record_arrays"
+                            | "unpacked_structs::packed_array_fields_four_state"
+                            | "unpacked_structs::packed_array_fields"
                             | "unpacked_structs::record_array_members_in_containers_four_state"
                             | "unpacked_structs::record_array_members_in_containers"
                             | "unpacked_structs::record_array_leaf_initializer"
