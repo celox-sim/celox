@@ -8,3 +8,5 @@ rev 1 (initial) 2026-12-26 07:34 UTC
 Rebase on master at #7059 to integrate event cancellation when disabling a suspended DPI call.
 
 Preserve diagnostic locations of existing cases and retain only the reviewed failures introduced by the DPI regressions for the external comparison gate.
+
+Sync the remaining stack after #7067–#7069 landed on master.
