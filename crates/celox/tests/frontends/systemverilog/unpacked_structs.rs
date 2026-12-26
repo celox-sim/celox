@@ -591,6 +591,14 @@ fn unsupported_and_illegal_uses_are_rejected() {
             "comparison of dynamic containers of unpacked structures with real or shortreal members",
         ),
         (
+            "typedef struct { real gain[2]; } f_t; f_t a[], b[]; bit same; initial same = a == b;",
+            "comparison of dynamic containers of unpacked structures with real or shortreal members",
+        ),
+        (
+            "typedef struct { shortreal bias[2]; } f_t; typedef struct { f_t item; } s_t; s_t q[$], r[$]; bit same; initial same = q !== r;",
+            "comparison of dynamic containers of unpacked structures with real or shortreal members",
+        ),
+        (
             "typedef struct { int a; int w[$]; } c_t; c_t q[$], r[$]; bit x; initial x = q === r;",
             "comparison of dynamic containers of unpacked structures with dynamic container members",
         ),

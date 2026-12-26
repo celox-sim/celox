@@ -818,6 +818,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         (
                             "icarus",
                             "tagged_unions::casts_ports_and_registers"
+                            | "tagged_unions::fixed_real_array_equality"
+                            | "tagged_unions::fixed_real_array_payload"
                             | "tagged_unions::conditional_struct_payload"
                             | "tagged_unions::constructors_and_checked_members"
                             | "tagged_unions::writable_system_arguments"
@@ -1096,6 +1098,40 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "icarus",
                             "types::selected_row_slices" | "types::selected_row_slices_four_state",
                         ) => ("compile_error", "compile", "doesn't match the context type"),
+                        (
+                            "icarus",
+                            "floating_point::floating_array_forwarded_references"
+                            | "floating_point::floating_array_row_references",
+                        ) => ("compile_error", "compile", "source_0.sv:5: syntax error"),
+                        (
+                            "xezim",
+                            "floating_point::floating_array_forwarded_references"
+                            | "floating_point::floating_array_property_references"
+                            | "floating_point::floating_array_property_rows"
+                            | "floating_point::floating_array_queue_actuals"
+                            | "floating_point::floating_array_reference_bounds"
+                            | "pattern_matching::floating_array_struct_pattern"
+                            | "floating_point::floating_array_row_references",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x1, got 0x0",
+                        ),
+                        (
+                            "xezim",
+                            "pattern_matching::fixed_real_array_pattern"
+                            | "tagged_unions::fixed_real_array_equality"
+                            | "tagged_unions::fixed_real_array_payload",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "expected Semicolon, found Identifier 'samples'",
+                        ),
+                        ("icarus", "floating_point::floating_array_reference_bounds") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: sorry: Reference ports not supported yet.",
+                        ),
                         ("icarus", "floating_point::whole_real_arrays_preserve_their_payloads") => {
                             (
                                 "compile_error",
@@ -1308,8 +1344,17 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         (
                             "icarus",
                             "unpacked_structs::real_member_class_property"
+                            | "floating_point::floating_array_property_references"
+                            | "floating_point::floating_array_property_rows"
+                            | "floating_point::floating_array_queue_actuals"
+                            | "floating_point::floating_array_queue_rows"
+                            | "scan::sscanf_real_array_members"
+                            | "unpacked_structs::real_array_property_actuals"
+                            | "unpacked_structs::real_array_class_property"
                             | "unpacked_structs::real_fields_in_fixed_record_arrays"
                             | "unpacked_structs::mixed_state_fixed_record_arrays"
+                            | "unpacked_structs::real_array_fields"
+                            | "unpacked_structs::real_array_field_rows"
                             | "unpacked_structs::packed_array_fields_four_state"
                             | "unpacked_structs::packed_array_fields"
                             | "unpacked_structs::record_array_members_in_containers_four_state"
@@ -1718,6 +1763,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         (
                             "icarus",
                             "floating_point::floating_array_arguments"
+                            | "floating_point::floating_array_output_arguments"
                             | "floating_point::floating_array_row_arguments"
                             | "types::unpacked_array_assignments_through_selects_and_calls",
                         ) => (

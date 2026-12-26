@@ -82,7 +82,7 @@ pub(in crate::ast) fn construct(
                     .take()
                     .ok_or_else(|| unsupported("missing tagged member value"))?;
                 let shape = procedural::dimensions_from_type(&field.r#type);
-                if shape.real {
+                if shape.real && shape.unpacked.is_empty() {
                     unpacked_structs::real_bits(shape.shortreal, value)
                 } else {
                     let signed = dimensions::expression_signedness(&value, dims, &dims.const_env)
@@ -112,7 +112,7 @@ pub(in crate::ast) fn construct(
         )));
     }
     match (plan.shape, value) {
-        (Some(shape), Some(value)) if shape.real => {
+        (Some(shape), Some(value)) if shape.real && shape.unpacked.is_empty() => {
             parts.push(unpacked_structs::real_bits(shape.shortreal, value));
         }
         (Some(shape), Some(value)) => {
@@ -210,6 +210,23 @@ pub(in crate::ast) fn element_guards(
         members = &member.r#type.members;
     }
     Ok(result.map(|ty| (guards, ty)))
+}
+
+/// A whole array or a partial selection carries the stored bits. Only a
+/// scalar leaf or a fully indexed element needs numeric conversion.
+pub(in crate::ast) fn real_leaf<'a>(
+    target: &LValue,
+    dims: &'a PackedDimensions,
+) -> Option<&'a VariableDimensions> {
+    let shape = dims.get(target.name()).filter(|shape| shape.real)?;
+    match target {
+        LValue::Ident(_) if shape.unpacked.is_empty() => Some(shape),
+        LValue::Select {
+            array_slice_width: None,
+            ..
+        } if !shape.unpacked.is_empty() => Some(shape),
+        _ => None,
+    }
 }
 
 /// A separately stored real leaf must retain its precision across the

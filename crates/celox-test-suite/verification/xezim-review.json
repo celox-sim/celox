@@ -1738,6 +1738,22 @@
     "sv_array_argument_order": {
       "title": "Unpacked array arguments with opposite ranges copy by numeric index",
       "standard": "IEEE 1800-2023 7.6, 13.5.1"
+    },
+    "sv_queue_member_output_index": {
+      "title": "A single output argument evaluates the index selecting a queue record multiple times",
+      "standard": "IEEE 1800-2023 13.5, 10.4"
+    },
+    "sv_property_array_ref_assignment": {
+      "title": "A whole-array assignment from a reference to a class property loses the elements of a real array",
+      "standard": "IEEE 1800-2023 7.6, 13.5.2"
+    },
+    "sv_pattern_array_bindings": {
+      "title": "Structure pattern variables lose the elements of fixed real and shortreal array members",
+      "standard": "IEEE 1800-2023 12.6"
+    },
+    "sv_property_array_row_copy_out": {
+      "title": "A row of a class property remains unchanged after an output or inout call",
+      "standard": "IEEE 1800-2023 7.6, 13.5"
     }
   },
   "cases": [
@@ -8083,6 +8099,86 @@
       "classification": "xezim_bug",
       "bug": "sv_array_argument_order",
       "note": "In xezim 0.11.7 the function sees values[4] = -2.5 and factors[1] = -1.25. The leftmost actual elements are 1.25 and 1.5, respectively. The inout write doubles scales[0] to 3.0 while scales[1] stays -1.25. With declaration-order correspondence, scales[1] becomes -2.5."
+    },
+    {
+      "suite": "sv",
+      "name": "tagged_unions::fixed_real_array_payload",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "Xezim 0.11.7 rejects the identifier payload in the constructor tagged Samples samples with \"expected Semicolon, found Identifier 'samples'\" before it can check the two real elements."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_row_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_copy_semantics",
+      "note": "In xezim 0.11.7, snapshot receives the original row, but the writes through row leave data[1] at {2.75, -0.5}. Both row and view alias data[1] across the delay, so view[1] must see 2.25 and row[0] must become 2.5. Verilator 5.054 produces those results."
+    },
+    {
+      "suite": "sv",
+      "name": "tagged_unions::fixed_real_array_equality",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "Xezim 0.11.7 rejects tagged Samples samples with \"expected Semicolon, found Identifier 'samples'\" before it can compare the two real elements, signed zeros or NaNs."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_forwarded_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_copy_semantics",
+      "note": "Xezim 0.11.7 changes both indices to zero but leaves data[1][1] at {2.75, -0.5} and snapshot at {0.0, 0.0}. The inner call binds the same row twice through a matrix ref before either index changes. Its writes must reach the saved row and snapshot across the delay. Verilator 5.054 produces {2.5, 2.25} and {2.75, -0.5}."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_reference_bounds",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_copy_semantics",
+      "note": "Xezim 0.11.7 leaves copy[0] at 1.0 and snapshot[1] at 2.0 after outer and inner assign to the ref formals. The invalid row at index 3 of a three-row matrix reads as two 0.0 values and ignores writes (IEEE 1800-2023 7.4.5, Table 7-1). Verilator 5.054 instead copies the first row into copy. Celox overwrites both destinations with zeros and preserves the neighboring matrix."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_queue_actuals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_queue_member_output_index",
+      "note": "The output actual q[pick()].gain[1] selects a single destination at return. xezim 0.11.7 calls pick four times. Both updated array elements and the untouched fields have the expected values."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_property_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_property_array_ref_assignment",
+      "note": "After writing through the reference to h.entry.gain, xezim 0.11.7 reads 1.75 and 0.375 from row inside the task. Immediately after snapshot = row both snapshot elements are zero, and the caller receives those zeros."
+    },
+    {
+      "suite": "sv",
+      "name": "pattern_matching::fixed_real_array_pattern",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "xezim 0.11.7 rejects the payload identifier in tagged Samples samples before evaluating the pattern."
+    },
+    {
+      "suite": "sv",
+      "name": "pattern_matching::floating_array_struct_pattern",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_pattern_array_bindings",
+      "note": "The condition matches both integer fields. xezim 0.11.7 reads -1.25 and 0.5 from bias and -3.5 and 2.25 from gain before the match, then reads zero from all four elements of the bound arrays."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_property_rows",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_property_array_row_copy_out",
+      "note": "xezim 0.11.7 reads zeros from both rows selected for output immediately after fill. The following inout call also leaves them at zero. The unselected rows and the integer properties retain their original values."
     }
   ]
 }

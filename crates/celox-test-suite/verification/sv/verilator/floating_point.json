@@ -21,6 +21,29 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Verilator 5.054 copies the first row's -1.5 into copy[0] when a ref formal selects matrix[3] from a three-row real matrix. IEEE 1800-2023 7.4.5 and Table 7-1 require 0.0 for both elements and no effect from the write through the forwarded row. Xezim 0.11.7 leaves copy[0] at its initial 1.0. Celox reads zeros and leaves the neighboring matrix unchanged.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "id": "sv_verilator_real_array_reference_bounds",
+        "category": "simulator_disagreement",
+        "phase": "execute",
+        "observed_version": "Verilator 5.054 2026-11-01 rev v5.054",
+        "reason": "Verilator 5.054 copies the first row's -1.5 into copy[0] when a ref formal selects matrix[3] from a three-row real matrix. IEEE 1800-2023 7.4.5 and Table 7-1 require 0.0 for both elements and no effect from the write through the forwarded row. Xezim 0.11.7 leaves copy[0] at its initial 1.0. Celox reads zeros and leaves the neighboring matrix unchanged.",
+        "upstream": [],
+        "evidence": [
+          "verification/sv/limitations/real-array-reference-verilator.json",
+          "src/sv/cases/floating_point.vtest"
+        ]
+      },
+      "name": "floating_point::floating_array_reference_bounds",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

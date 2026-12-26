@@ -95,7 +95,7 @@ pub(super) struct PatternBinding {
 impl PatternBinding {
     fn typed_value(&self) -> Expr {
         unpacked_structs::real_from_bits(
-            Some(self.ty.kind()),
+            self.ty.unpacked_ranges.is_empty().then_some(self.ty.kind()),
             Expr::Resize {
                 expr: Box::new(self.value.clone()),
                 width: self.width,
@@ -237,6 +237,23 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
             });
         }
         if let Some(aggregate) = ty.unpacked_struct_in(&self.session.types) {
+            // Match the entire payload of a fixed array as one binding.
+            // Its member width includes every dimension, while its declared
+            // type determines the precision of each later element select.
+            let member_layout = |member: &unpacked_structs::Member| {
+                let ty = &member.r#type;
+                if !ty.unpacked_ranges.is_empty()
+                    && matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)
+                {
+                    Ok(MatchLayout::Bits {
+                        ty: ty.clone(),
+                        width: member.width,
+                        signed: false,
+                    })
+                } else {
+                    self.pattern_layout(ty)
+                }
+            };
             if !aggregate.variants.is_empty() {
                 let mut members = Vec::new();
                 let tag_width = aggregate.members()[0].width;
@@ -245,7 +262,7 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                 for (index, name) in aggregate.variants.iter().enumerate() {
                     let layout = if let Some(field) = aggregate.member(name) {
                         offset -= field.width;
-                        Some(self.pattern_layout(&field.r#type)?)
+                        Some(member_layout(field)?)
                     } else {
                         None
                     };
@@ -263,23 +280,16 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                     members,
                 });
             }
-            let widths = aggregate
-                .members()
-                .iter()
-                .map(|member| Ok(self.pattern_layout(&member.r#type)?.width()))
-                .collect::<Converted<Vec<_>>>()?;
-            let total: usize = widths.iter().sum();
-            let mut next = total;
+            let mut next = aggregate.width();
             let fields = aggregate
                 .members()
                 .iter()
-                .zip(&widths)
-                .map(|(member, width)| {
-                    next -= width;
+                .map(|member| {
+                    next -= member.width;
                     Ok(MatchField {
                         name: member.name.clone(),
                         offset: next,
-                        layout: self.pattern_layout(&member.r#type)?,
+                        layout: member_layout(member)?,
                     })
                 })
                 .collect::<Converted<Vec<_>>>()?;
@@ -347,6 +357,11 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
             }),
             Pattern::Constant(id) => {
                 if matches!(layout.ty().kind(), TypeKind::Real | TypeKind::Shortreal) {
+                    // A constant expression pattern must be integral (12.6)
+                    // and cannot bind a whole unpacked array.
+                    if !layout.ty().unpacked_ranges.is_empty() {
+                        return Err(unsupported("constant pattern for a floating-point array"));
+                    }
                     return Ok(CompiledPattern {
                         condition: Some(Expr::Binary {
                             left: Box::new(unpacked_structs::real_from_bits(
@@ -1037,7 +1052,7 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
         // A clause that reads a variable an earlier clause binds tests
         // the binding's value, so every re-evaluation of the wait
         // condition recomputes it from the scrutinees (9.4.3).
-        let mut substitutions: Vec<(String, Expr)> = Vec::new();
+        let mut substitutions = HashMap::default();
         let mut seen = HashSet::default();
         for clause in clauses {
             match clause {
@@ -1081,7 +1096,9 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                         }
                         let unique = self.declare(&binding.name, binding.ty.clone());
                         let value = binding.typed_value();
-                        substitutions.push((unique.clone(), value.clone()));
+                        let element =
+                            (!binding.ty.unpacked_ranges.is_empty()).then_some(binding.ty.kind());
+                        substitutions.insert(unique.clone(), (value.clone(), element));
                         bindings.push(Stmt::Assign {
                             lhs: LValue::Ident(unique),
                             rhs: value,
@@ -1146,9 +1163,22 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
 
 /// Replace each pattern variable in `expr` by the value its binding
 /// assigns, so a wait condition recomputes it from the scrutinees.
-fn substitute_pattern_bindings(expr: &mut Expr, substitutions: &[(String, Expr)]) {
+fn substitute_pattern_bindings(
+    expr: &mut Expr,
+    substitutions: &HashMap<String, (Expr, Option<TypeKind>)>,
+) {
+    // Substituting the flat payload also removes the declared array type
+    // from a scalar selection. Reapply its element conversion here.
+    if let Expr::Select { expr: base, .. } = expr
+        && let Expr::Ident(name) = base.as_ref()
+        && let Some((value, Some(kind))) = substitutions.get(name)
+    {
+        **base = value.clone();
+        *expr = unpacked_structs::real_from_bits(Some(*kind), expr.clone());
+        return;
+    }
     if let Expr::Ident(name) = expr
-        && let Some((_, value)) = substitutions.iter().find(|(bound, _)| bound == name)
+        && let Some((value, _)) = substitutions.get(name)
     {
         *expr = value.clone();
         return;

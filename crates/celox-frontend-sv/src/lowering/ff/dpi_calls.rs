@@ -70,7 +70,7 @@ impl Ff<'_, '_> {
                 let actual = if !matches!(actual, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
                 {
                     let read = if argument.is_output() {
-                        let (target, read, guards) = self.capture_system_actual(actual)?;
+                        let (target, read, guards) = self.capture_dpi_array_actual(actual)?;
                         targets[position] = Some((target, guards));
                         read
                     } else {
