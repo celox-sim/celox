@@ -165,17 +165,18 @@ impl Ff<'_, '_> {
         let mismatch = || unsupported(format!("DPI-C array shape mismatch for `{name}`"));
         if var.unpacked_ranges.is_empty()
             && var.value_kind == celox_design::ValueKind::ObjRef
-            && formal.dimensions().first() == Some(&None)
+            && formal.is_open()
+            && !formal.dimensions().is_empty()
         {
             let element = formal.r#type();
             // An unallocated array has a null heap handle. The declaration
             // supplies the packed width even when there is no container.
             let mut actual_type = self.m.dpi_sequence_layouts.get(&id).copied();
             let mut descriptor = Vec::new();
-            if formal.dimensions().len() > 1 {
+            if formal.dimensions() != [None] {
                 let mut ty = actual_type.ok_or_else(mismatch)?;
                 descriptor.push(formal.dimensions().len() as u64);
-                for (depth, &range) in formal.dimensions().iter().enumerate() {
+                for &range in formal.dimensions() {
                     let (fixed, next) = ty.sequence_dimension().ok_or_else(mismatch)?;
                     if let Some((left, right)) = fixed {
                         let left = i32::try_from(left).map_err(|_| mismatch())?;
@@ -185,10 +186,12 @@ impl Ff<'_, '_> {
                             return Err(mismatch());
                         }
                         descriptor.extend([l as u64, r as u64]);
-                    } else if depth == 0 && range.is_none() {
-                        descriptor.extend([ops::DPI_DYNAMIC_LEFT, 0]);
+                    } else if let Some((left, right)) = range {
+                        // The runtime checks each row's actual length
+                        // against a sized formal dimension (7.7).
+                        descriptor.extend([left as u64, right as u64]);
                     } else {
-                        return Err(mismatch());
+                        descriptor.extend([ops::DPI_DYNAMIC_LEFT, 0]);
                     }
                     actual_type = Some(ty);
                     ty = next;
@@ -345,7 +348,17 @@ impl Ff<'_, '_> {
             }
             let slot = self.constant64(offset as u64);
             let handle = self.handle(sequence)?;
-            self.heap_call(ops::encode(ops::DPI_SEQUENCE, *format), &[slot, handle]);
+            let status = self.heap_call(ops::encode(ops::DPI_SEQUENCE, *format), &[slot, handle]);
+            if format & ops::DPI_SHAPED != 0 {
+                // A heap fault is ordinarily reported after the current
+                // process yields. Do not expose an invalid array to C.
+                let failed = self.b.alloc_bit(1, false);
+                self.b.emit(SIRInstruction::Slice(failed, status, 0, 1));
+                self.fail_if(
+                    failed,
+                    "DPI-C array size mismatch or allocation limit exceeded".into(),
+                );
+            }
             return Ok(());
         }
         if array.open {
