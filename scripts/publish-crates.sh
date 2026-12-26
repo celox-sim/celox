@@ -121,7 +121,7 @@ check_archive() (
   local -a proofs=() archive_features=()
   case "$crate" in
     celox-sir-opt) proofs=(sir.rs smt.rs) ;;
-    celox-backend-x86) proofs=(x86.rs mir.rs smt.rs) ;;
+    celox-backend-x86) proofs=(x86.rs x86_predicates.rs mir.rs smt.rs) ;;
     celox-backend-arm64) proofs=(arm64.rs mir.rs smt.rs) ;;
   esac
   if (( ${#proofs[@]} )); then

@@ -168,7 +168,7 @@ test("Celox archive checks enable cross-backend and SV integration features", as
 
 for (const [crate, proofs] of [
   ["celox-sir-opt", "sir.rs smt.rs"],
-  ["celox-backend-x86", "x86.rs mir.rs smt.rs"],
+  ["celox-backend-x86", "x86.rs x86_predicates.rs mir.rs smt.rs"],
   ["celox-backend-arm64", "arm64.rs mir.rs smt.rs"],
 ]) {
   test(`${crate} checks the normalized archive with its workspace-only test modules`, async (t) => {

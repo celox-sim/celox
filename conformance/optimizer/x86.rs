@@ -3,7 +3,7 @@ use super::optimize;
 use mir::{Path, offset, word};
 use smt::{Bv, Query};
 mod mir;
-mod smt;
+use crate::native::smt;
 
 // The optimizer sees the raw machine shift and an explicit overshift guard.
 const LEGALIZED_SHIFTS: bool = true;
