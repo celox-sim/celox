@@ -94,6 +94,8 @@ pub struct ProcessControl {
     pub named_match: bool,
     /// Declaration IDs of named blocks enclosing each pending control.
     /// Zero separates nested calls. Task block IDs have the high bit set.
+    /// An initial zero marks a group inherited from the spawning process.
+    /// A disable of such a block ends the branch itself (9.6.2).
     /// These travel with the activation, including parked calls.
     #[serde(default)]
     pub watching_blocks: Vec<u64>,
@@ -103,6 +105,31 @@ pub struct ProcessControl {
 }
 
 impl ProcessControl {
+    /// A branch inherits the declarations of enclosing blocks, without
+    /// their return points or the parent's pending waits.
+    fn branch(&self) -> Self {
+        let mut watching_blocks = Vec::new();
+        if !self.watching_blocks.is_empty() {
+            watching_blocks.push(0);
+            watching_blocks.extend(self.watching_blocks.iter().copied().filter(|&id| id != 0));
+        }
+        Self {
+            watching_blocks,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn spawned_in(&self, id: u64) -> bool {
+        self.watching_blocks
+            .strip_prefix(&[0])
+            .is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .take_while(|&&block| block != 0)
+                    .any(|&block| block == id)
+            })
+    }
+
     /// Drop the controls through the one containing the disabled block,
     /// or just the innermost control on ordinary completion. A caller can
     /// still be interrupted after a nested task has returned (9.6.2).
@@ -687,7 +714,11 @@ impl<B: SimBackend> SimulationState<B> {
             // A branch starts inside the same suspended invocations. Keep
             // their return IDs even for a detached child. Completion drops
             // the chain, while a tier transfer needs it for the branch PC.
-            child.control = ProcessControl::default();
+            child.control = if unseeded {
+                ProcessControl::default()
+            } else {
+                child.control.branch()
+            };
             child.live = true;
             // Linked below, by `set_parent`.
             child.parent = None;
@@ -814,6 +845,13 @@ impl<B: SimBackend> SimulationState<B> {
                 }
             }
         }
+        self.cancel_activations(&cancelled)
+    }
+
+    /// Retire a set of branches together and release their waits before
+    /// any of the activation slots can be reused. A task disable can
+    /// leave a parent waiting for children from an earlier fork.
+    pub(super) fn cancel_activations(&mut self, cancelled: &[bool]) -> Vec<usize> {
         let live_cancelled: Vec<usize> = cancelled
             .iter()
             .enumerate()
@@ -838,6 +876,19 @@ impl<B: SimBackend> SimulationState<B> {
                 self.queues.observed.remove(&id);
                 state.inactive.remove(&id);
                 state.re_inactive.remove(&id);
+            } else if activation.live
+                && let Some((join, children)) = &mut activation.join
+            {
+                let before = children.len();
+                children.retain(|&child| !cancelled[child]);
+                if before != children.len() && (*join == ForkJoin::Any || children.is_empty()) {
+                    activation.join = None;
+                    if let Some(held) = &mut activation.control.suspended {
+                        held.runnable = true;
+                    } else {
+                        wake_in_region(&self.model.processes, &mut self.queues, id);
+                    }
+                }
             }
         }
         self.process_wakeups

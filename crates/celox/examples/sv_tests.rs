@@ -4847,6 +4847,202 @@ int status(void) { return seen; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_disable_tracks_each_activation_of_one_import_call_site() {
+        let sv = r#"module top;
+    import "DPI-C" context task work(input int id);
+    import "DPI-C" function int status();
+    export "DPI-C" task pause_here;
+    process caller[2];
+    task automatic pause_here(input int id);
+        if (caller[id] != process::self()) $fatal(1, "different caller");
+        #50;
+        $fatal(1, "cancelled callback resumed");
+    endtask
+    task automatic child(input int id);
+        caller[id] = process::self();
+        work(id);
+        if ($time != 1) $fatal(1, "child resumed too late");
+    endtask
+    initial #1 disable work;
+    initial begin
+        fork child(0); child(1); join
+        if ($time != 1 || status() != 3)
+            $fatal(1, "time %t status %d", $time, status());
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int work(int id) {
+    int rc = pause_here(id);
+    if (rc && svIsDisabledState()) seen |= 1 << id;
+    return rc;
+}
+int status(void) { return seen; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disable_unwinds_reentrant_calls_to_the_outermost_target() {
+        let sv = r#"module top;
+    import "DPI-C" context task work(input int id);
+    import "DPI-C" function int status();
+    export "DPI-C" task pause_here;
+    task automatic pause_here(input int id);
+        if (id < 2) work(id + 1);
+        else begin
+            #1;
+            disable TARGET;
+        end
+        $fatal(1, "resumed disabled activation %d", id);
+    endtask
+    initial begin
+        work(0);
+        if ($time != 1 || status() != 321)
+            $fatal(1, "time %t, status %d", $time, status());
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int order;
+int work(int id) {
+    int rc = pause_here(id);
+    if (rc == (id != 0 || STOP_IMPORT) && svIsDisabledState() == rc)
+        order = order * 10 + id + 1;
+    return rc;
+}
+int status(void) { return order; }"#;
+        // All three calls of pause_here end in either case. The outer
+        // C caller survives a disable of the export itself (35.9).
+        for four_state in [false, true] {
+            for (target, stop) in [("pause_here", "0"), ("work", "1")] {
+                run_dpi(
+                    &sv.replace("TARGET", target),
+                    &c.replace("STOP_IMPORT", stop),
+                    four_state,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disable_unwinds_helpers_and_their_forked_children() {
+        let sv = r#"module top;
+    import "DPI-C" context task launch();
+    import "DPI-C" function int status();
+    export "DPI-C" task worker;
+    int late;
+    task automatic action();
+        ACTION
+        #10;
+        $fatal(1, "disabled helper resumed");
+    endtask
+    task automatic helper();
+        action();
+        $fatal(1, "disabled caller resumed");
+    endtask
+    task automatic worker();
+        helper();
+        $fatal(1, "disabled export resumed");
+    endtask
+    initial begin
+        launch();
+        if ($time != 1 || status() != 1)
+            $fatal(1, "time %t status %d", $time, status());
+        #20;
+        if (late != 0) $fatal(1, "child survived disable");
+    end
+    CONTROLLER
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int ok;
+int launch(void) {
+    int rc = worker();
+    ok = rc == 0 && !svIsDisabledState();
+    return rc;
+}
+int status(void) { return ok; }"#;
+        for (action, controller) in [
+            ("#1; disable worker;", ""),
+            (
+                "fork #8 late++; join_none",
+                "initial #1 disable top.worker;",
+            ),
+        ] {
+            let source = sv
+                .replace("ACTION", action)
+                .replace("CONTROLLER", controller);
+            for four_state in [false, true] {
+                run_dpi(&source, c, four_state).unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disable_cancels_descendants_and_keeps_earlier_siblings() {
+        let sv = r#"module top;
+    import "DPI-C" context task work();
+    import "DPI-C" function int status();
+    export "DPI-C" task pause_here;
+    int value;
+    event release_waiters;
+    task automatic pause_here();
+        fork
+            begin
+                fork
+                    begin @release_waiters; value += 10; end
+                join_none
+                #7;
+                value += 100;
+            end
+            begin
+                #1;
+                disable TARGET;
+                value += 1000;
+            end
+        join
+        $fatal(1, "disabled task resumed");
+    endtask
+    initial begin
+        fork
+            begin #6; value++; end
+        join_none
+        #0;
+        work();
+        if ($time != 1 || status() != 1)
+            $fatal(1, "time %t status %d", $time, status());
+        #1;
+        ->release_waiters;
+        #10;
+        if (value != 1) $fatal(1, "children %d", value);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int ok;
+int work(void) {
+    int rc = pause_here();
+    ok = rc == STOP_IMPORT && svIsDisabledState() == rc;
+    return rc;
+}
+int status(void) { return ok; }"#;
+        for four_state in [false, true] {
+            for (target, stop) in [("pause_here", "0"), ("work", "1")] {
+                run_dpi(
+                    &sv.replace("TARGET", target),
+                    &c.replace("STOP_IMPORT", stop),
+                    four_state,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_exported_task_disables_its_callers_named_block() {
         let sv = r#"module top;
     import "DPI-C" context task launch();

@@ -75,7 +75,8 @@
 //! Version 13 adds the active call frames after an activation's join.
 //! Each frame lists its u32 continuation and the local bindings it shadows.
 //! Version 14 follows the calls with a count and u64 IDs of watched blocks.
-//! An ID of zero separates nested groups. Then come the watched calls, with
+//! Zero separates groups and marks an inherited group at the start.
+//! Then come the watched calls, with
 //! their outer watch length, resume point, call depth and stack byte count.
 //! A nonempty stack names a unit resume slot and its continuation.
 //! Files without watches or suspended activation calls keep their earlier

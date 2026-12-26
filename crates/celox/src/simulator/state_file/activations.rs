@@ -874,12 +874,17 @@ impl<B: SimBackend> Simulator<B> {
                 }
                 _ => Default::default(),
             };
-            if !a.watching_blocks.is_empty()
-                && (a
-                    .watching_blocks
-                    .split(|&id| id == 0)
-                    .any(|group| group.is_empty())
-                    || a.watching_blocks.iter().any(|&id| id != 0 && id >> 63 == 0))
+            let groups = if let Some(inherited) = a.watching_blocks.strip_prefix(&[0]) {
+                if a.parent.is_none() || inherited.is_empty() {
+                    return Err(bad("invalid inherited blocks"));
+                }
+                inherited
+            } else {
+                &a.watching_blocks[..]
+            };
+            if !groups.is_empty()
+                && (groups.split(|&id| id == 0).any(|group| group.is_empty())
+                    || groups.iter().any(|&id| id != 0 && id >> 63 == 0))
             {
                 return Err(bad("invalid watched blocks"));
             }

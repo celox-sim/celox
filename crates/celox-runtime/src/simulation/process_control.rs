@@ -90,16 +90,42 @@ impl<B: SimBackend> SimulationState<B> {
         current: usize,
         id: u64,
     ) -> Result<(), Halt> {
-        let peers: Vec<_> = self
+        let (branches, peers): (Vec<_>, Vec<_>) = self
             .process_state
             .activations
             .iter()
             .enumerate()
             .filter(|(process, a)| {
-                *process != current && a.live && a.control.watching_blocks.contains(&id)
+                (*process != current || a.control.spawned_in(id))
+                    && a.live
+                    && a.control.watching_blocks.contains(&id)
             })
             .map(|(process, _)| process)
-            .collect();
+            .partition(|&process| {
+                self.process_state.activations[process]
+                    .control
+                    .spawned_in(id)
+            });
+        // End exactly the branches started in this block. Siblings
+        // spawned earlier by the same caller have independent lifetimes.
+        // Descendants inherit the enclosing IDs, even after join_none.
+        if !branches.is_empty() {
+            if branches.contains(&current) {
+                self.save_activation(executor.backend(), current);
+            }
+            let mut cancelled = vec![false; self.process_state.activations.len()];
+            for child in branches {
+                cancelled[child] = true;
+            }
+            let mut program_ended = false;
+            for child in self.cancel_activations(&cancelled) {
+                program_ended |= self.model.processes[child].program.is_some();
+                executor.disable_process(child, now)?;
+            }
+            if program_ended && self.finalizing.is_none() {
+                self.program_kernel_ended(executor.backend())?;
+            }
+        }
         if peers.is_empty() {
             return Ok(());
         }
