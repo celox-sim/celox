@@ -1526,6 +1526,19 @@ fn path_context(
     if let Some(name) = qualified {
         parts[0] = name;
     }
+    // The template is itself the interface member. A selection such
+    // as v.items[i] can still be a whole tagged union (7.3.2).
+    if let [name] = parts.as_slice()
+        && matches!(
+            virtual_interfaces::VirtualInterfaceSignal::of(name),
+            Some(virtual_interfaces::VirtualInterfaceSignal::Template { .. })
+        )
+        && let Some(ty) = dims.get(name).and_then(type_names::declared_type)
+        && ty.has_packed_members()
+    {
+        let ty = selected_type(authored, root, ty.clone(), native, tree, session, dims)?;
+        return Ok(Some((Vec::new(), ty)));
+    }
     let Some((guards, member)) = packed_structs::member_access(parts, dims, tree)? else {
         return Ok(None);
     };
