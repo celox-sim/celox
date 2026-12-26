@@ -1,6 +1,1 @@
-Revision history for #7032:
-
-rev 2 (content) 2026-12-26 02:36 UTC — Address review 5058381157. Check direct operands, conditional arms, casts and selected assignment destinations before lowering modports and virtual interfaces to integer identities. Supply virtual interface declarations to standalone analysis.
-rev 1 (initial) 2026-12-26 02:36 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":7032,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"91392f6374fbc44eadf85ee46cb20f39d2d7bbe2","timestamp_iso":"2026-12-26T02:36:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"91392f6374fbc44eadf85ee46cb20f39d2d7bbe2","new_sha":"bc08dee117cc04cb938a01151da29726146d62a4","timestamp_iso":"2026-12-26T02:36:33Z","reason":"Address review 5058381157. Check direct operands, conditional arms, casts and selected assignment destinations before lowering modports and virtual interfaces to integer identities. Supply virtual interface declarations to standalone analysis.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/91392f6374fbc44eadf85ee46cb20f39d2d7bbe2...bc08dee117cc04cb938a01151da29726146d62a4"}]} -->
+Address review 5058418827. Check virtual interface set comparisons and range bounds before reducing selected modports to instance numbers, including case inside and other numeric contexts.
