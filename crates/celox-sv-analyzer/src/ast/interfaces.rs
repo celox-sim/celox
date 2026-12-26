@@ -1258,6 +1258,40 @@ struct InterfacePort {
     dimensions: Vec<Span>,
 }
 
+/// An interface type or a modport supplied by a connection. Different
+/// views of a formal can expose different members and directions (25.5).
+#[derive(Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+struct PortBinding {
+    formal: String,
+    interface: String,
+    modport: Option<String>,
+}
+
+impl InterfacePort {
+    fn binding(&self, formal: &str, interface: &str, actual: &Actual) -> Option<PortBinding> {
+        let modport = actual.modport.as_ref().filter(|_| self.modport.is_none());
+        (self.interface.is_none() || modport.is_some()).then(|| PortBinding {
+            formal: formal.to_owned(),
+            interface: interface.to_owned(),
+            modport: modport.cloned(),
+        })
+    }
+
+    fn selected_modport<'a>(
+        &'a self,
+        formal: &str,
+        bindings: &'a [PortBinding],
+    ) -> Option<&'a String> {
+        self.modport.as_ref().or_else(|| {
+            bindings
+                .iter()
+                .find(|b| b.formal == formal)?
+                .modport
+                .as_ref()
+        })
+    }
+}
+
 struct PortDecl {
     name: String,
     interface: Option<InterfacePort>,
@@ -1276,6 +1310,14 @@ struct ModuleDecl {
 impl ModuleDecl {
     fn port(&self, name: &str) -> Option<&PortDecl> {
         self.ports.iter().find(|port| port.name == name)
+    }
+
+    fn has_generic_port(&self) -> bool {
+        self.ports.iter().any(|port| {
+            port.interface
+                .as_ref()
+                .is_some_and(|port| port.interface.is_none())
+        })
     }
 
     fn has_interface_ports(&self) -> bool {
@@ -1391,13 +1433,13 @@ struct ChildBinding {
     formal: String,
     handle: String,
     context: Context,
-    /// The interfaces bound to the child's generic ports, sorted.
-    bindings: Vec<(String, String)>,
+    /// Generic interfaces and modports supplied by the connections, sorted.
+    bindings: Vec<PortBinding>,
 }
 
 /// A module, its port, the interface bound to it and the bindings of the
-/// module's other generic ports.
-type ExpansionKey = (String, String, String, Vec<(String, String)>);
+/// module's ports, including this port's selected modport.
+type ExpansionKey = (String, String, String, Vec<PortBinding>);
 
 struct Design<'a> {
     files: &'a [File<'a>],
@@ -1608,6 +1650,39 @@ impl<'a> Design<'a> {
             .ok_or_else(|| unsupported(format!("unknown interface `{name}`")))
     }
 
+    /// Module instances reachable from roots with known interface
+    /// types. An unbound generic parent does not suppress the standalone
+    /// plan of a typed child.
+    fn instantiated_modules<'n>(
+        &self,
+        roots: impl Iterator<Item = &'n str>,
+    ) -> Converted<HashSet<&str>> {
+        let mut pending = roots
+            .filter_map(|name| self.modules.get(name))
+            .collect::<Vec<_>>();
+        let mut visited = HashSet::default();
+        let mut instantiated = HashSet::default();
+        while let Some(module) = pending.pop() {
+            if !visited.insert(module.name.as_str()) {
+                continue;
+            }
+            let native = self.files[module.file].syntax_tree.declarations();
+            for id in body_items(self.module_unit(module)?, native)? {
+                if let native::BodyItemKind::Instance(instance) = native.body_item(id).kind
+                    && let Some(child) = self
+                        .modules
+                        .get(&native_name(&native.instantiation(instance).name))
+                    && child.has_interface_ports()
+                    && instantiated.insert(child.name.as_str())
+                    && child.has_generic_port()
+                {
+                    pending.push(child);
+                }
+            }
+        }
+        Ok(instantiated)
+    }
+
     fn module_unit(&self, module: &ModuleDecl) -> Converted<&'a native::Unit> {
         module
             .scope
@@ -1621,7 +1696,7 @@ impl<'a> Design<'a> {
         module: &str,
         port: &str,
         interface: &str,
-        bindings: &[(String, String)],
+        bindings: &[PortBinding],
     ) -> Result<Expansion, AnalyzerError> {
         let key = (
             module.to_string(),
@@ -1650,7 +1725,7 @@ impl<'a> Design<'a> {
         module_name: &str,
         port_name: &str,
         interface_name: &str,
-        bindings: &[(String, String)],
+        bindings: &[PortBinding],
     ) -> Result<Expansion, AnalyzerError> {
         let module = &self.modules[module_name];
         let port = module
@@ -1675,7 +1750,8 @@ impl<'a> Design<'a> {
         // a direct write that depends on them needs a modport. A write
         // through a called interface function counts wherever the call is,
         // as it already does under a run-time condition.
-        let through = match &port.modport {
+        let modport = port.selected_modport(port_name, bindings);
+        let through = match modport {
             Some(modport) => format!(" through its port `{port_name}` of modport `{modport}`"),
             None => format!(", whose port `{port_name}` has no modport"),
         };
@@ -1702,7 +1778,7 @@ impl<'a> Design<'a> {
             .filter(|(handle, _, _)| handle == port_name)
             .map(|(_, member, _)| member.clone())
             .collect();
-        if let Some(modport) = &port.modport {
+        if let Some(modport) = modport {
             let items = interface.modports.get(modport).ok_or_else(|| {
                 unsupported(format!(
                     "interface `{interface_name}` has no modport `{modport}`"
@@ -1939,7 +2015,7 @@ impl<'a> Design<'a> {
         &self,
         module_name: &str,
         bound: (&str, &str),
-        bindings: &[(String, String)],
+        bindings: &[PortBinding],
     ) -> Converted<ModuleUses> {
         let module = &self.modules[module_name];
         let file = &self.files[module.file];
@@ -1955,8 +2031,8 @@ impl<'a> Design<'a> {
                     None if port.name == bound.0 => Some(bound.1.to_string()),
                     None => bindings
                         .iter()
-                        .find(|(name, _)| *name == port.name)
-                        .map(|(_, interface)| interface.clone()),
+                        .find(|binding| binding.formal == port.name)
+                        .map(|binding| binding.interface.clone()),
                     interface => interface.clone(),
                 };
                 handle_interfaces.insert(port.name.clone(), interface);
@@ -2105,15 +2181,12 @@ impl<'a> Design<'a> {
                 let actuals = connections(instance, child, file, child.has_interface_ports())?;
                 let mut bindings = Vec::new();
                 for (formal, actual) in &actuals {
-                    if let Some(port) = child.port(formal)
-                        && port
-                            .interface
-                            .as_ref()
-                            .is_some_and(|port| port.interface.is_none())
+                    if let Some(port) = child.port(formal).and_then(|p| p.interface.as_ref())
                         && let Some((actual, span)) = actual.interface_actual(formal, file)?
                         && let Some(interface) = interface_at(&actual.handle, span)
+                        && let Some(binding) = port.binding(formal, &interface, &actual)
                     {
-                        bindings.push((formal.clone(), interface));
+                        bindings.push(binding);
                     }
                 }
                 bindings.sort();
@@ -2431,11 +2504,26 @@ impl ProceduralScopes {
     }
 }
 
-fn clone_module_name(module: &str, bindings: &[(String, String)]) -> String {
+fn clone_module_name(module: &str, bindings: &[PortBinding]) -> String {
     let mut name = module.to_string();
-    for (_, interface) in bindings {
-        name.push_str(SEPARATOR);
-        name.push_str(interface);
+    if bindings.iter().any(|binding| binding.modport.is_some()) {
+        // Only some actuals may select a view. Include the formal too,
+        // and delimit each identifier even when it contains a '$'.
+        name.push_str("$%view");
+        for binding in bindings {
+            for component in [
+                binding.formal.as_str(),
+                &binding.interface,
+                binding.modport.as_deref().unwrap_or_default(),
+            ] {
+                name.push_str(&format!("${}${component}", component.len()));
+            }
+        }
+    } else {
+        for binding in bindings {
+            name.push_str(SEPARATOR);
+            name.push_str(&binding.interface);
+        }
     }
     name
 }
@@ -3969,7 +4057,7 @@ pub struct NativePortPlan {
     pub all_members: Vec<String>,
     pub name: String,
     pub interface: String,
-    /// The modport the port is declared with.
+    /// The modport selected in the declaration or at the connection.
     pub modport: Option<String>,
     pub members: Vec<(String, PortDirection)>,
     pub parameters: Vec<String>,
@@ -4268,18 +4356,32 @@ pub(crate) fn plan_interfaces_from_trees(
     if design.interfaces.is_empty() {
         return Ok((result, reflected_paths));
     }
+    // Every typed module can be a root. A generic module gets its
+    // interface type from an actual or an explicit binding (25.3.3).
     let mut queue = design
         .modules
-        .iter()
-        .filter(|(_, module)| {
-            !module.ports.iter().any(|port| {
+        .values()
+        .filter(|module| !module.has_generic_port())
+        .map(|module| (module.name.clone(), Vec::<PortBinding>::new()))
+        .collect::<Vec<_>>();
+    // A port can get its modport from the connection (25.5). Let its
+    // parent enqueue it with that view: speculatively expanding an
+    // unrestricted view could reject a write in a task or generate block.
+    // Only a parent that can itself be planned can supply a view.
+    let instantiated = design.instantiated_modules(
+        queue
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .chain(bindings.iter().map(|(_, name, _)| name.as_str())),
+    )?;
+    queue.retain(|(name, _)| {
+        !instantiated.contains(name.as_str())
+            || !design.modules[name].ports.iter().any(|port| {
                 port.interface
                     .as_ref()
-                    .is_some_and(|interface| interface.interface.is_none())
+                    .is_some_and(|port| port.modport.is_none())
             })
-        })
-        .map(|(name, _)| (name.clone(), Vec::<(String, String)>::new()))
-        .collect::<Vec<_>>();
+    });
     for (alias, name, supplied) in bindings {
         let Some(module) = design.modules.get(name) else {
             continue;
@@ -4299,7 +4401,11 @@ pub(crate) fn plan_interfaces_from_trees(
                     )));
                 }
             } else {
-                generic.push((port.clone(), interface.clone()));
+                generic.push(PortBinding {
+                    formal: port.clone(),
+                    interface: interface.clone(),
+                    modport: None,
+                });
             }
         }
         generic.sort();
@@ -4337,8 +4443,8 @@ pub(crate) fn plan_interfaces_from_trees(
                 .or_else(|| {
                     bindings
                         .iter()
-                        .find(|(name, _)| name == &port.name)
-                        .map(|(_, interface)| interface)
+                        .find(|binding| binding.formal == port.name)
+                        .map(|binding| &binding.interface)
                 })
                 .ok_or_else(|| {
                     unsupported(format!(
@@ -4395,7 +4501,7 @@ pub(crate) fn plan_interfaces_from_trees(
                     .collect(),
                 name: port.name.clone(),
                 interface: interface.clone(),
-                modport: declared.modport.clone(),
+                modport: declared.selected_modport(&port.name, &bindings).cloned(),
                 members: expansion
                     .members
                     .iter()
@@ -4514,7 +4620,8 @@ pub(crate) fn plan_interfaces_from_trees(
                 continue;
             }
             for (index, instance) in instantiation.instances.iter().enumerate() {
-                let mut generic = Vec::new();
+                let mut child_bindings = Vec::new();
+                let mut connected = Vec::new();
                 for (formal, actual) in connections(instance, child, file, true)? {
                     let Some(port) = child.port(&formal).and_then(|port| port.interface.as_ref())
                     else {
@@ -4540,34 +4647,29 @@ pub(crate) fn plan_interfaces_from_trees(
                             actual.handle
                         )));
                     }
-                    if let Some(expected) = &port.interface {
-                        if expected != &handle.interface {
-                            return Err(unsupported(format!(
-                                "interface type mismatch at `{child_name}.{formal}`"
-                            )));
-                        }
-                    } else {
-                        generic.push((formal.clone(), handle.interface.clone()));
+                    if let Some(expected) = &port.interface
+                        && expected != &handle.interface
+                    {
+                        return Err(unsupported(format!(
+                            "interface type mismatch at `{child_name}.{formal}`"
+                        )));
                     }
-                    let child_bindings = child
-                        .ports
-                        .iter()
-                        .filter_map(|formal| {
-                            let declared = formal.interface.as_ref()?;
-                            if declared.interface.is_some() {
-                                return None;
-                            }
-                            let actual = connections(instance, child, file, true)
-                                .ok()?
-                                .into_iter()
-                                .find(|(name, _)| name == &formal.name)?
-                                .1;
-                            let (actual, span) =
-                                actual.interface_actual(&formal.name, file).ok()??;
-                            let handle = handles.at(&actual.handle, span)?;
-                            Some((formal.name.clone(), handle.interface.clone()))
-                        })
-                        .collect::<Vec<_>>();
+                    if let (Some(selected), Some(declared)) = (&actual.modport, &port.modport)
+                        && selected != declared
+                    {
+                        return Err(unsupported(format!(
+                            "modport mismatch at `{child_name}.{formal}`"
+                        )));
+                    }
+                    if let Some(binding) = port.binding(&formal, &handle.interface, &actual) {
+                        child_bindings.push(binding);
+                    }
+                    connected.push((formal, actual, handle));
+                }
+                // Compute every expansion with the same complete set of
+                // bindings, including those of later sibling ports.
+                child_bindings.sort();
+                for (formal, actual, handle) in connected {
                     let child_expansion = design.expansion(
                         expansions,
                         &child_name,
@@ -4594,20 +4696,10 @@ pub(crate) fn plan_interfaces_from_trees(
                             }
                         }
                     }
-                    if actual.modport.is_some() && actual.modport != port.modport {
-                        return Err(unsupported(format!(
-                            "modport mismatch at `{child_name}.{formal}`"
-                        )));
-                    }
                 }
-                generic.sort();
-                let child_alias = if generic.is_empty() {
-                    child_name.clone()
-                } else {
-                    clone_module_name(&child_name, &generic)
-                };
+                let child_alias = clone_module_name(&child_name, &child_bindings);
                 children.insert((*id, index), child_alias);
-                queue.push((child_name.clone(), generic));
+                queue.push((child_name.clone(), child_bindings));
             }
         }
         let mut member_paths = HashMap::default();

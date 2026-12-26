@@ -1,5 +1,91 @@
 (group interfaces (category hierarchy))
 
+(case connection_modport_clocking
+  ; A port without a modport acquires the view selected at this
+  ; connection, including the clocking block (25.5, 25.5.5).
+  (source "selected.sv" #"
+interface bus;
+    bit clk;
+    bit [7:0] d, q;
+    clocking cb @(posedge clk);
+        input d;
+        output #1 q;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module client(bus p, output bit [7:0] sample);
+    task automatic drive();
+        @(p.cb);
+        sample = p.cb.d;
+        p.cb.q <= sample + 1;
+    endtask
+    initial drive();
+endmodule
+module Top(output bit [7:0] seen, driven);
+    bus link();
+    client c(.p(link.driver), .sample(seen));
+    initial begin
+        link.d = 41;
+        #5 link.clk = 1;
+        #2 driven = link.q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 8)
+  (assert_eq seen 41) (assert_eq driven 42))
+
+(case connection_modport_per_instance
+  ; Each connection can select a different view of the same interface
+  ; for one formal. Its other port stays unrestricted.
+  (source "views.sv" #"
+interface bus;
+    bit [7:0] d, extra;
+    modport a(input d);
+    modport b(input d, extra);
+endinterface
+module observe(bus p, bus other, output bit [7:0] v);
+    initial #1 v = p.d + other.extra;
+endmodule
+module Top(output bit [7:0] x, y, z);
+    bus left(), right();
+    observe first(left.a, right, x);
+    observe second(right.b, left, y);
+    observe third(right, left, z);
+    initial begin
+        left.d = 10;
+        left.extra = 1;
+        right.d = 20;
+        right.extra = 2;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq x 12) (assert_eq y 21) (assert_eq z 21))
+
+(case connection_modport_generic
+  ; Both the interface and the modport come from the connection (25.3.3, 25.5).
+  (source "generic.sv" #"
+interface bus;
+    bit [7:0] data, q;
+    modport writer(input data, output q);
+endinterface
+module client(interface p);
+    if (1) begin : gen
+        initial #1 p.q = p.data + 1;
+    end
+endmodule
+module Top(output bit [7:0] observed);
+    bus b();
+    client c(b.writer);
+    initial begin
+        b.data = 41;
+        #2 observed = b.q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq observed 42))
+
 (case infers_directions_of_ports_without_modport
   (source "interface_port_directions.sv" #"
         interface Pair;
