@@ -16,8 +16,8 @@ use celox_sv_analyzer::{
     ir::DpiType,
 };
 use celox_sv_syntax::{
-    BodyItemKind, DataTypeKind, Declarations, Dimension, Direction, DpiKind, DpiProperty,
-    TokenRange, TypeId, UnitKind,
+    BodyItemId, BodyItemKind, DataTypeKind, Declarations, Dimension, Direction, DpiKind,
+    DpiProperty, TokenRange, TypeId, UnitKind,
 };
 
 const RUNTIME: &str = include_str!("sources/runtime.c");
@@ -104,6 +104,7 @@ struct Subroutine {
     sv: String,
     c: String,
     scope: usize,
+    generated: bool,
     context: bool,
     task: bool,
     result: Option<DataType>,
@@ -113,6 +114,8 @@ struct Subroutine {
 struct Scope {
     name: String,
     package: bool,
+    local_dispatch: bool,
+    implicit: bool,
     site: (usize, usize),
 }
 
@@ -129,6 +132,7 @@ struct Bindings {
     // Insert the dispatcher in the same time scope as the first bound unit.
     dispatcher_site: Option<(usize, usize, String)>,
     monitor_sites: Vec<(usize, usize)>,
+    unbound_sites: Vec<(usize, usize)>,
 }
 
 fn c_identifier(name: &str) -> Result<&str, String> {
@@ -437,6 +441,15 @@ impl Subroutine {
             .filter(|(_, p)| p.ty.by_pointer)
         {
             let ty = &p.ty;
+            // A loop can instantiate this helper with a different packed
+            // width on each iteration. Use a single open packed prototype
+            // and pass just its vector payload to the callback.
+            let packed = match ty.c.as_str() {
+                "svBitVecVal" => Some("bit []"),
+                "svLogicVecVal" => Some("logic []"),
+                _ => None,
+            }
+            .filter(|_| self.generated && !ty.open && ty.rank == 0);
             // An open array with a dynamic actual must retain its size
             // during copy-back (IEEE 1800-2023 7.7).
             let get_dir = if ty.open { "inout" } else { "output" };
@@ -451,7 +464,7 @@ impl Subroutine {
                         shape.abi.aggregate_layout(&shape.unpacked, Some(record)),
                     );
                 }
-                writeln!(sv, "import \"DPI-C\" function void {name}(input longint h, input int count, {dir} {} data{});", ty.sv,ty.dimensions).unwrap();
+                writeln!(sv, "import \"DPI-C\" function void {name}(input longint h, input int count, {dir} {} data{});", packed.unwrap_or(&ty.sv),ty.dimensions).unwrap();
                 let qualifier = if ty.c.ends_with('*') { "" } else { qualifier };
                 let mut copy_strings = String::new();
                 if op == "set" {
@@ -488,7 +501,9 @@ impl Subroutine {
                         }
                     }
                 }
-                if ty.open {
+                if packed.is_some() {
+                    writeln!(c, "void {name}(long long h, int count, svOpenArrayHandle data) {{ (void)count; {op}_vector(h, {i}, svGetArrayPtr(data), svSizeOfArray(data)); }}").unwrap();
+                } else if ty.open {
                     writeln!(c, "void {name}(long long h, int count, svOpenArrayHandle data) {{ (void)count; {op}_array(h, {i}, data);{copy_strings} }}").unwrap();
                 } else {
                     writeln!(c, "void {name}(long long h, int count, {qualifier}{} *data) {{ {op}_vector(h, {i}, data, count*sizeof(*data));{copy_strings} }}", ty.c).unwrap();
@@ -497,6 +512,49 @@ impl Subroutine {
         }
         (sv, c)
     }
+}
+
+// A generate region is transparent. Each block inside it owns its own
+// declarations, including any exports that share a name with a sibling.
+#[derive(Default)]
+struct DeclarationGroup {
+    items: Vec<BodyItemId>,
+    implicit: bool,
+}
+
+fn declaration_groups(syntax: &Declarations, items: &[BodyItemId]) -> Vec<DeclarationGroup> {
+    let mut groups = vec![DeclarationGroup::default()];
+    let mut queue: Vec<_> = items.iter().rev().map(|id| (0, *id, false)).collect();
+    while let Some((group, id, body)) = queue.pop() {
+        match &syntax.body_item(id).kind {
+            BodyItemKind::Block { items, .. } => {
+                let next = groups.len();
+                groups.push(DeclarationGroup::default());
+                queue.extend(items.iter().rev().map(|id| (next, *id, false)));
+            }
+            BodyItemKind::Region(items) => {
+                queue.extend(items.iter().rev().map(|id| (group, *id, false)))
+            }
+            BodyItemKind::Conditional {
+                then_body,
+                otherwise,
+                ..
+            } => {
+                queue.extend(otherwise.iter().map(|id| (group, *id, true)));
+                queue.push((group, *then_body, true));
+            }
+            BodyItemKind::Case { arms, .. } => {
+                queue.extend(arms.iter().rev().map(|arm| (group, arm.body, true)))
+            }
+            BodyItemKind::Loop { body, .. } => queue.push((group, *body, true)),
+            _ if body => groups.push(DeclarationGroup {
+                items: vec![id],
+                implicit: true,
+            }),
+            _ => groups[group].items.push(id),
+        }
+    }
+    groups
 }
 
 impl Bindings {
@@ -520,176 +578,203 @@ impl Bindings {
                 syntax,
                 text: source,
             };
-            let scope = self.scopes.len();
-            let mut types = None;
-            for item in &unit.items {
-                let BodyItemKind::Dpi(id) = syntax.body_item(*item).kind else {
-                    continue;
-                };
-                let decl = syntax.dpi_declaration(id);
-                let task = decl.kind == DpiKind::Task;
-                let context = decl.property == Some(DpiProperty::Context);
-                let name = &decl.name.spelling;
-                if decl.specifier != "\"DPI-C\"" || (!task && unit.name.spelling == "uvm_pkg") {
-                    continue;
-                }
-                let direct = !task && decl.import && !context;
-                if types.is_none() && !direct {
-                    types = scopes.scope(file, unit).map_err(|e| e.to_string())?;
-                    if types.is_none() {
-                        break;
-                    }
-                }
-                let c = c_identifier(decl.c_name.as_ref().map_or(name.as_str(), |n| n.value()))?
-                    .to_owned();
-                let linkage = (decl.import, decl.kind, decl.property);
-                if self
-                    .linkage
-                    .insert(c.clone(), linkage)
-                    .is_some_and(|old| old != linkage)
-                {
-                    return Err(format!("incompatible DPI-C signatures for {c}"));
-                }
-                // Plain functions use the core's direct C ABI.
-                if direct {
-                    continue;
-                }
-                if unit.overridable_parameters().next().is_some() {
-                    self.specialized.insert(c.clone());
-                }
-                let range = src.range(decl.tokens);
-                if scope == self.scopes.len() {
-                    self.scopes.push(Scope {
-                        name: unit.name.spelling.clone(),
-                        package: unit.kind == UnitKind::Package,
-                        site: (file, range.start),
-                    });
-                }
-                self.dispatcher_site.get_or_insert_with(|| {
-                    let start = syntax.tokens[unit.tokens.start].origin.spelling.start;
-                    let timing = unit
-                        .time_declarations
-                        .iter()
-                        .map(|&id| &source[src.range(syntax.time_declaration(id).tokens)])
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    (file, start, timing)
-                });
-                let mut ports = Vec::new();
-                let mut direction = Direction::Input;
-                let mut previous = None;
-                let types = types.as_mut().unwrap();
-                let mut add_port = |name: Option<&celox_sv_syntax::Name>,
-                                    ty: TypeId,
-                                    declared: Option<Direction>,
-                                    dimensions: &[Dimension],
-                                    constant: bool,
-                                    default: Option<celox_sv_syntax::ExprId>|
-                 -> Result<(), String> {
-                    let data = syntax.data_type(ty);
-                    let omitted = matches!(data.kind, DataTypeKind::Implicit)
-                        && data.signed.is_none()
-                        && data.packed_dimensions.is_empty();
-                    let ty = if declared.is_none() && omitted {
-                        previous.unwrap_or(ty)
-                    } else {
-                        ty
+            for (group_index, group) in declaration_groups(syntax, &unit.items)
+                .into_iter()
+                .enumerate()
+            {
+                let DeclarationGroup {
+                    items: group,
+                    implicit,
+                } = group;
+                let scope = self.scopes.len();
+                let mut types = None;
+                for item in &group {
+                    let BodyItemKind::Dpi(id) = syntax.body_item(*item).kind else {
+                        continue;
                     };
-                    direction = declared.unwrap_or(direction);
-                    previous = Some(ty);
-                    let name = name.map_or_else(
-                        || format!("celox$arg{}", ports.len()),
-                        |n| n.spelling.clone(),
-                    );
-                    if constant || direction == Direction::Ref {
-                        return Err(format!("unsupported DPI-C callback formal {name}"));
+                    let decl = syntax.dpi_declaration(id);
+                    let task = decl.kind == DpiKind::Task;
+                    let context = decl.property == Some(DpiProperty::Context);
+                    let name = &decl.name.spelling;
+                    if decl.specifier != "\"DPI-C\"" || (!task && unit.name.spelling == "uvm_pkg") {
+                        continue;
                     }
-                    let ty = src.data_type(types, ty, dimensions, false)?;
-                    if ty.open && !decl.import {
-                        return Err(format!("unsupported DPI-C callback array {name}"));
+                    // Check generate membership before recording any linkage or
+                    // inserting a registration for this group.
+                    let direct = !task && decl.import && !context;
+                    if types.is_none() && (group_index != 0 || !direct) {
+                        types = scopes
+                            .scope(file, unit, (group_index != 0).then_some(*item))
+                            .map_err(|e| e.to_string())?;
+                        if types.is_none() {
+                            break;
+                        }
                     }
-                    ports.push(Port {
-                        name,
-                        ty,
-                        dir: direction,
-                        default: default.map_or_else(String::new, |id| {
-                            let value = &source[src.range(syntax.expression(id).tokens)];
-                            format!(" = {value}")
-                        }),
-                    });
-                    Ok(())
-                };
-                let result = if decl.import {
-                    if decl.property == Some(DpiProperty::Pure) {
-                        return Err(format!("pure DPI-C task {name}"));
-                    }
-                    for p in &decl.ports {
-                        add_port(
-                            p.name.as_ref(),
-                            p.data_type,
-                            p.direction,
-                            &p.dimensions,
-                            p.constant,
-                            p.default,
-                        )?;
-                    }
-                    decl.return_type
-                } else {
-                    let sub = unit
-                        .subroutines
-                        .iter()
-                        .map(|id| syntax.subroutine(*id))
-                        .find(|sub| {
-                            sub.name.spelling == *name && sub.scope.is_empty() && !sub.prototype
-                        })
-                        .ok_or_else(|| format!("unknown DPI-C export {name}"))?;
-                    for p in sub
-                        .ports
-                        .iter()
-                        .flatten()
-                        .chain(sub.port_declarations.iter().flat_map(|group| &group.ports))
+                    let c =
+                        c_identifier(decl.c_name.as_ref().map_or(name.as_str(), |n| n.value()))?
+                            .to_owned();
+                    let linkage = (decl.import, decl.kind, decl.property);
+                    if self
+                        .linkage
+                        .insert(c.clone(), linkage)
+                        .is_some_and(|old| old != linkage)
                     {
-                        add_port(
-                            p.name.as_ref(),
-                            p.data_type,
-                            p.direction,
-                            &p.dimensions,
-                            p.constant,
-                            None,
-                        )?;
+                        return Err(format!("incompatible DPI-C signatures for {c}"));
                     }
-                    sub.return_type
-                };
-                let result = match result {
-                    Some(id) if matches!(&syntax.data_type(id).kind, DataTypeKind::Builtin(name) if name == "void") => {
-                        None
+                    // Plain functions use the core's direct C ABI.
+                    if direct {
+                        continue;
                     }
-                    Some(id) => Some(src.data_type(types, id, &[], true)?),
-                    None if task => None,
-                    None => Some(DataType {
-                        sv: "logic".into(),
-                        c: "svLogic".into(),
-                        ..Default::default()
-                    }),
-                };
-                if result.as_ref().is_some_and(|ty| ty.by_pointer) {
-                    return Err(format!("DPI-C packed array result for {name}"));
+                    if unit.overridable_parameters().next().is_some() {
+                        self.specialized.insert(c.clone());
+                    }
+                    let range = src.range(decl.tokens);
+                    if scope == self.scopes.len() {
+                        self.scopes.push(Scope {
+                            name: unit.name.spelling.clone(),
+                            package: unit.kind == UnitKind::Package,
+                            implicit,
+                            local_dispatch: group_index != 0 || unit.kind == UnitKind::Interface,
+                            site: (file, range.start),
+                        });
+                    }
+                    self.dispatcher_site.get_or_insert_with(|| {
+                        let start = syntax.tokens[unit.tokens.start].origin.spelling.start;
+                        let timing = unit
+                            .time_declarations
+                            .iter()
+                            .map(|&id| &source[src.range(syntax.time_declaration(id).tokens)])
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        (file, start, timing)
+                    });
+                    let mut ports = Vec::new();
+                    let mut direction = Direction::Input;
+                    let mut previous = None;
+                    let types = types.as_mut().unwrap();
+                    let mut add_port = |name: Option<&celox_sv_syntax::Name>,
+                                        ty: TypeId,
+                                        declared: Option<Direction>,
+                                        dimensions: &[Dimension],
+                                        constant: bool,
+                                        default: Option<celox_sv_syntax::ExprId>|
+                     -> Result<(), String> {
+                        let data = syntax.data_type(ty);
+                        let omitted = matches!(data.kind, DataTypeKind::Implicit)
+                            && data.signed.is_none()
+                            && data.packed_dimensions.is_empty();
+                        let ty = if declared.is_none() && omitted {
+                            previous.unwrap_or(ty)
+                        } else {
+                            ty
+                        };
+                        direction = declared.unwrap_or(direction);
+                        previous = Some(ty);
+                        let name = name.map_or_else(
+                            || format!("celox$arg{}", ports.len()),
+                            |n| n.spelling.clone(),
+                        );
+                        if constant || direction == Direction::Ref {
+                            return Err(format!("unsupported DPI-C callback formal {name}"));
+                        }
+                        let ty = src.data_type(types, ty, dimensions, false)?;
+                        if ty.open && !decl.import {
+                            return Err(format!("unsupported DPI-C callback array {name}"));
+                        }
+                        ports.push(Port {
+                            name,
+                            ty,
+                            dir: direction,
+                            default: default.map_or_else(String::new, |id| {
+                                let value = &source[src.range(syntax.expression(id).tokens)];
+                                format!(" = {value}")
+                            }),
+                        });
+                        Ok(())
+                    };
+                    let result = if decl.import {
+                        if decl.property == Some(DpiProperty::Pure) {
+                            return Err(format!("pure DPI-C task {name}"));
+                        }
+                        for p in &decl.ports {
+                            add_port(
+                                p.name.as_ref(),
+                                p.data_type,
+                                p.direction,
+                                &p.dimensions,
+                                p.constant,
+                                p.default,
+                            )?;
+                        }
+                        decl.return_type
+                    } else {
+                        let sub = group
+                            .iter()
+                            .filter_map(|id| match syntax.body_item(*id).kind {
+                                BodyItemKind::Subroutine(id) => Some(syntax.subroutine(id)),
+                                _ => None,
+                            })
+                            .find(|sub| {
+                                sub.name.spelling == *name && sub.scope.is_empty() && !sub.prototype
+                            })
+                            .ok_or_else(|| format!("unknown DPI-C export {name}"))?;
+                        for p in sub
+                            .ports
+                            .iter()
+                            .flatten()
+                            .chain(sub.port_declarations.iter().flat_map(|group| &group.ports))
+                        {
+                            add_port(
+                                p.name.as_ref(),
+                                p.data_type,
+                                p.direction,
+                                &p.dimensions,
+                                p.constant,
+                                None,
+                            )?;
+                        }
+                        sub.return_type
+                    };
+                    let result = match result {
+                        Some(id) if matches!(&syntax.data_type(id).kind, DataTypeKind::Builtin(name) if name == "void") => {
+                            None
+                        }
+                        Some(id) => Some(src.data_type(types, id, &[], true)?),
+                        None if task => None,
+                        None => Some(DataType {
+                            sv: "logic".into(),
+                            c: "svLogic".into(),
+                            ..Default::default()
+                        }),
+                    };
+                    if result.as_ref().is_some_and(|ty| ty.by_pointer) {
+                        return Err(format!("DPI-C packed array result for {name}"));
+                    }
+                    let binding = Subroutine {
+                        sv: name.clone(),
+                        c,
+                        scope,
+                        generated: group_index != 0,
+                        context,
+                        ports,
+                        task,
+                        result,
+                    };
+                    if decl.import {
+                        self.sites.push((file, range));
+                        self.imports.push(binding);
+                    } else {
+                        self.export_sites.push((file, range.end));
+                        self.exports.push(binding);
+                    }
                 }
-                let binding = Subroutine {
-                    sv: name.clone(),
-                    c,
-                    scope,
-                    context,
-                    ports,
-                    task,
-                    result,
-                };
-                if decl.import {
-                    self.sites.push((file, range));
-                    self.imports.push(binding);
-                } else {
-                    self.export_sites.push((file, range.end));
-                    self.exports.push(binding);
+                if group_index == 0
+                    && scope == self.scopes.len()
+                    && !unit.external
+                    && unit.kind != UnitKind::Package
+                {
+                    self.unbound_sites
+                        .push((file, syntax.tokens[unit.body.end].origin.spelling.start));
                 }
             }
         }
@@ -818,6 +903,12 @@ impl Bindings {
                 if export.task && !sub.task {
                     continue;
                 }
+                if self.scopes[export.scope].local_dispatch {
+                    if sub.scope == export.scope {
+                        writeln!(sv, "{id}: if (celox$dpi::celox_dpi_scope({handle}) == celox$scope) celox$invoke{id}({handle}); else $fatal(1, \"invalid DPI-C callback scope\");").unwrap();
+                    }
+                    continue;
+                }
                 let dispatcher = if export.task {
                     "dispatch_task"
                 } else {
@@ -863,7 +954,11 @@ impl Bindings {
             sv.push_str(SV_MONITOR);
         }
         for task in [false, true] {
-            if !self.exports.iter().any(|e| e.task == task) {
+            if !self
+                .exports
+                .iter()
+                .any(|e| e.task == task && !self.scopes[e.scope].local_dispatch)
+            {
                 continue;
             }
             let (kind, ret) = if task {
@@ -902,7 +997,18 @@ end{kind}"#
         } else {
             ("function", "void ")
         };
-        writeln!(sv, "class celox$callback{id} extends celox$dpi::callback_{kind};\nfunction new(); celox$dpi::targets_{kind}[{{celox$scope, 32'd{id}}}] = this; endfunction\nvirtual {kind} {ret}celox$invoke(longint handle);").unwrap();
+        // Interface and generate declarations have a lexical receiver.
+        // Keep the call in that scope so genvars and interface members bind
+        // to the instance making the context import.
+        if scope.local_dispatch {
+            writeln!(
+                sv,
+                "{kind} automatic {ret}celox$invoke{id}(input longint handle);"
+            )
+            .unwrap();
+        } else {
+            writeln!(sv, "class celox$callback{id} extends celox$dpi::callback_{kind};\nfunction new(); celox$dpi::targets_{kind}[{{celox$scope, 32'd{id}}}] = this; endfunction\nvirtual {kind} {ret}celox$invoke(longint handle);").unwrap();
+        }
         if let Some(ty) = &sub.result {
             writeln!(sv, "{} result;", ty.sv).unwrap();
         }
@@ -940,7 +1046,9 @@ end{kind}"#
             ty.set(&mut sv, "handle", sub.ports.len(), "result", &key);
         }
         writeln!(sv, "end{kind}").unwrap();
-        writeln!(sv, "endclass\ncelox$callback{id} celox$object{id} = new;").unwrap();
+        if !scope.local_dispatch {
+            writeln!(sv, "endclass\ncelox$callback{id} celox$object{id} = new;").unwrap();
+        }
         sv
     }
 
@@ -1259,11 +1367,23 @@ impl DpiSources {
             }
         }
         for (id, (file, range)) in bindings.sites.iter().enumerate() {
-            let wrapper = bindings.wrapper(id);
+            let mut wrapper = bindings.wrapper(id);
+            if bindings.scopes[bindings.imports[id].scope].implicit {
+                wrapper.push_str("\nend\n");
+            }
             edits.push((*file, range.clone(), wrapper));
         }
         for (id, &(file, offset)) in bindings.export_sites.iter().enumerate() {
             edits.push((file, offset..offset, bindings.export_adapter(id)));
+        }
+        // svGetScopeFromName can also select instances with no import
+        // or export. They have no C entry or export dispatch number.
+        if bindings.imports.iter().any(|s| s.context) {
+            for &(file, offset) in &bindings.unbound_sites {
+                edits.push((file,offset..offset, r#"
+int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeunit(), $timeprecision(), $timeprecision($root));
+"#.to_owned()));
+            }
         }
         for (index, scope) in bindings.scopes.iter().enumerate() {
             let (file, offset) = scope.site;
@@ -1272,8 +1392,11 @@ impl DpiSources {
             } else {
                 r#"$sformatf("%m")"#.to_owned()
             };
+            // A single-item generate body must enclose the registration,
+            // helper declarations and replacement wrapper together.
+            let begin = if scope.implicit { "begin\n" } else { "" };
             let registration = format!(
-                "int celox$scope = celox$dpi::celox_dpi_register({index}, {name}, $timeunit(), $timeprecision(), $timeprecision($root));\n"
+                "{begin}int celox$scope = celox$dpi::celox_dpi_register({index}, {name}, $timeunit(), $timeprecision(), $timeprecision($root));\n"
             );
             edits.push((file, offset..offset, registration));
         }

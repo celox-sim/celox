@@ -105,7 +105,19 @@ impl ScopeElaboration<'_> {
             subroutine_directions: self.signature_directions.clone(),
             subroutines: self.exported_subroutines(),
             locals: self.exported_locals(),
-            dpi_imports: self.dpi_imports.clone(),
+            // The host of an interface instance executes its initializers
+            // and methods, including calls to package DPI functions.
+            dpi_imports: self
+                .dpi_imports
+                .iter()
+                .chain(
+                    self.imported
+                        .dpi_imports
+                        .iter()
+                        .filter(|_| !self.is_package),
+                )
+                .cloned()
+                .collect(),
             // A package's signals are its array parameters and constant
             // variables, initialized by its initial processes.
             signals: self.signals.clone(),
