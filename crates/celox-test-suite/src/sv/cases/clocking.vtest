@@ -139,6 +139,64 @@ endmodule
   (top Top) (run_until 7)
   (assert_eq ordinary 9) (assert_eq driven 9))
 
+(case output_connection_negative_bounds
+  ; Preserve both bounds of a packed dimension when a clocking
+  ; declaration gets its type from a member (7.4.1, 14.5).
+  (source "negative_bounds.sv" #"
+interface Bus(input bit clk);
+    struct packed {
+        logic [3:0] head;
+        logic [1:0][-3:0] lane;
+        logic [3:0] tail;
+    } data = 16'ha005;
+    clocking cb @(posedge clk);
+        output tx = data.lane;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [15:0] first, second);
+    bit clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    int i = 1;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 b.cb.tx[i][-3:0] <= 4'hc;
+        i = 0;
+        #5 first = b.data;
+        v.cb.tx[i][-2:-1] <= 2'b11;
+        i = 1;
+        #10 second = b.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq first 44037) (assert_eq second 44133))
+
+(case input_connection_negative_bounds
+  (source "input.sv" #"
+module Top(output bit [7:0] result);
+    bit clk;
+    struct packed {
+        logic [1:0][-4:-7] bytes;
+    } data = 8'hd3;
+    clocking cb @(posedge clk);
+        input rx = data.bytes;
+    endclocking
+    int i = 0;
+    initial begin
+        #2 clk = 1;
+        #1 data = '0;
+        result[3:0] = cb.rx[i][-4:-7];
+        i = 1;
+        result[7:4] = cb.rx[i][-4:-7];
+    end
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq result 211))
+
 (case output_connection_element_window
   ; Only bits within the selected lane may change (11.5.1).
   ; The clockvar itself connects to the middle of a packed object.

@@ -41,8 +41,8 @@ impl Type {
             .iter()
             .map(|range| {
                 PackedRange::new(
-                    ConstExpr::Literal(range.left.to_string()),
-                    ConstExpr::Literal(range.right.to_string()),
+                    types::bound_literal(range.left),
+                    types::bound_literal(range.right),
                 )
             })
             .collect();
