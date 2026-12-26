@@ -264,6 +264,16 @@ impl<B: SimBackend> SimulationState<B> {
             return Err(SimulatorErrorCode::InternalError.into());
         }
         if op == ProcessOp::Observe {
+            // A tagged Observe starts a predicate. Keep the observation
+            // scope on the activation across calls, including recursive
+            // units shared with code outside a wait. An untagged Observe
+            // ends the scope once the condition holds.
+            let predicates = &mut self.process_state.waiters.level_predicates;
+            if request.operation & 0x100 != 0 {
+                predicates.entry(current).or_default().clear();
+            } else {
+                predicates.remove(&current);
+            }
             let control = &mut self.process_state.activations[current].control;
             control.observes.clear();
             control.observed_events.clear();
@@ -318,7 +328,11 @@ impl<B: SimBackend> SimulationState<B> {
                 } else {
                     2
                 };
-                if request.operation & 0x100 != 0
+                if self
+                    .process_state
+                    .waiters
+                    .level_predicates
+                    .contains_key(&current)
                     && !self.process_state.activations[current]
                         .control
                         .observes
@@ -622,7 +636,11 @@ impl<B: SimBackend> SimulationState<B> {
                 value = u32::from(triggered(&self.process_state, handles[0]));
                 // A level-wait predicate checks it again at the next trigger.
                 let control = &mut self.process_state.activations[current].control;
-                if request.operation & 0x100 != 0
+                if self
+                    .process_state
+                    .waiters
+                    .level_predicates
+                    .contains_key(&current)
                     && handles[0] != 0
                     && !control.observed_events.contains(&handles[0])
                 {
@@ -1011,6 +1029,7 @@ impl<B: SimBackend> SimulationState<B> {
     /// Stop process `process`, which ended while it waited for a mailbox,
     /// from waiting: its turn passes to the next process.
     pub(super) fn cancel_mailbox_wait(&mut self, process: usize) {
+        self.process_state.waiters.level_predicates.remove(&process);
         let Some(handle) = self.process_state.activations[process]
             .control
             .mailbox
@@ -1154,6 +1173,7 @@ impl<B: SimBackend> SimulationState<B> {
         queues.drop_ended(self.process_state.mailboxes.get_mut(&handle).unwrap());
         let mut status = 0u32;
         let mut received = (BigUint::default(), BigUint::default());
+        let mut changed = false;
         let mut blocked = false;
         let mailbox = self.process_state.mailboxes.get_mut(&handle).unwrap();
         match op {
@@ -1165,6 +1185,7 @@ impl<B: SimBackend> SimulationState<B> {
                     status = 1;
                 } else if bound == 0 || queues.len(MailboxQueue::Messages) < u64::from(bound) {
                     let message = queues.pack(request, sent.unwrap());
+                    changed = true;
                     queues.push(MailboxQueue::Messages, message);
                     status = 1;
                     self.serve_mailbox(&mut queues);
@@ -1195,6 +1216,7 @@ impl<B: SimBackend> SimulationState<B> {
                             mailbox.handed.remove(index);
                             queues.remove(queue, index as u64);
                         } else if get {
+                            changed = true;
                             queues.remove(queue, index);
                             self.serve_mailbox(&mut queues);
                         }
@@ -1211,6 +1233,35 @@ impl<B: SimBackend> SimulationState<B> {
                     }
                     blocked = true;
                 }
+            }
+        }
+        if let Some(handles) = self
+            .process_state
+            .waiters
+            .level_predicates
+            .get_mut(&current)
+            && !handles.contains(&handle)
+        {
+            handles.push(handle);
+        }
+        // An empty slot can be filled by a blocked sender immediately.
+        // The count may be unchanged but a different message is now at
+        // the front. A failed try or a peek leaves the queue unchanged.
+        if changed && !self.process_state.waiters.level_predicates.is_empty() {
+            let state = &self.process_state;
+            let wake: Vec<_> = state
+                .waiters
+                .level_predicates
+                .iter()
+                .filter_map(|(&id, handles)| {
+                    (id != current
+                        && state.activations[id].control.level_wait
+                        && handles.contains(&handle))
+                    .then_some(id)
+                })
+                .collect();
+            for id in wake {
+                self.wake_controlled(id);
             }
         }
         // A process waits for one mailbox at a time, and until it collects
