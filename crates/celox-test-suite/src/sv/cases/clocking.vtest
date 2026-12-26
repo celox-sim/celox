@@ -1563,6 +1563,112 @@ endmodule
   (top Top) (run_until 6)
   (assert_eq width 7) (assert_eq bits 7) (assert_eq result 6))
 
+(case clockvar_packed_fields
+  ; Read fields of the sampled word, including with a select and a
+  ; signed field. The source has already changed at the time of the read.
+  (source "fields.sv" #"
+interface Reader(input bit clk);
+    typedef struct packed {
+        bit signed [2:0] code;
+        bit [4:0] payload;
+    } packet_t;
+    packet_t packet = packet_t'(8'hab);
+    clocking cb @(posedge clk);
+        input #0 word = packet;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int code, bits_read, width);
+    bit clk;
+    Reader bus(clk);
+    virtual Reader.monitor v;
+    initial begin
+        v = bus;
+        @(v.cb);
+        #2;
+        code = v.cb.word.code;
+        bits_read = v.cb.word.payload[3:1];
+        width = $bits(v.cb.word.payload);
+    end
+    initial begin
+        #2 clk = 1;
+        #1 bus.packet = '0;
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq code 4294967293) (assert_eq bits_read 5) (assert_eq width 5))
+
+(case clockvar_packed_index
+  ; A dynamic index selects a packed element before the field.
+  (source "index.sv" #"
+package Types;
+    typedef struct packed { bit [1:0] tag_bits; bit [5:0] data; } word_t;
+endpackage
+interface Bus(input bit clk);
+    Types::word_t [1:0] words = 16'h923f;
+    clocking cb @(posedge clk);
+        input words;
+    endclocking
+    modport observer(clocking cb);
+endinterface
+module Top(output int first, second);
+    bit clk;
+    Bus bus(clk);
+    virtual Bus.observer reader;
+    int i;
+    initial begin
+        reader = bus;
+        @(reader.cb);
+        first = reader.cb.words[i].data;
+        i = 1;
+        second = reader.cb.words[i].tag_bits;
+    end
+    initial #1 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq first 63) (assert_eq second 2))
+
+(case clockvar_packed_mailbox
+  ; A typeless mailbox must see the signed type of the field. A
+  ; non-equivalent variable cannot remove the message (6.22.2, 15.4).
+  (source "messages.sv" #"
+interface Link(input bit clk);
+    typedef struct packed {
+        bit [3:0] address;
+        bit signed [3:0] delta;
+    } word_t;
+    word_t word = word_t'(8'h49);
+    clocking cb @(posedge clk);
+        input word;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int mismatch, remaining, value, count);
+    bit clk;
+    Link bus(clk);
+    virtual Link.monitor v;
+    mailbox box = new;
+    bit [3:0] unsigned_value;
+    bit signed [3:0] signed_value;
+    initial begin
+        v = bus;
+        @(v.cb);
+        box.put(v.cb.word.delta);
+        mismatch = box.try_get(unsigned_value) < 0;
+        remaining = box.num();
+        box.get(signed_value);
+        value = signed_value + 10;
+        count = box.num();
+    end
+    initial #1 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq mismatch 1) (assert_eq remaining 1)
+  (assert_eq value 3) (assert_eq count 0))
+
 (case real_constant_skews
   ; 14.4: the input sample precedes the change at 9, and the drive follows time 12.
   (source "skews.sv" #"

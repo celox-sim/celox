@@ -530,16 +530,18 @@ pub(crate) fn resolved_type(r#type: &crate::ir::Type, constants: &ConstEnv) -> O
                 .or_else(|| Some((eval(range.left())?, eval(range.right())?)))
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(MemberType::Value(
-        Type::resolved(
-            kind,
-            r#type.is_signed(),
-            r#type.signed_element_depth(),
-            &packed,
-            &unpacked,
-        )
-        .with_chandle(r#type.is_chandle()),
-    ))
+    let mut ty = Type::resolved(
+        kind,
+        r#type.is_signed(),
+        r#type.signed_element_depth(),
+        &packed,
+        &unpacked,
+    )
+    .with_chandle(r#type.is_chandle());
+    if let Some(structure) = r#type.packed_structure() {
+        ty = ty.with_members_of(structure);
+    }
+    Some(MemberType::Value(ty))
 }
 
 /// The definition whose instances a placeholder selects among: an interface,
@@ -1207,24 +1209,48 @@ pub(super) fn template(interface: &str, member: &str) -> String {
 
 type NativeMember = (celox_sv_syntax::ExprId, Arc<VirtualInterface>, String);
 
-/// The member access `h.m` that native expression `id` selects into, as
-/// `h.m[i]` or `h.m[i][j:k]`, with the access's handle, type and member.
+/// The interface member an expression selects into, as `h.m[i]`,
+/// `h.m.f` or `h.cb.words[i].data`.
 pub(super) fn native_selected_member(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     id: celox_sv_syntax::ExprId,
     native: &celox_sv_syntax::Declarations,
     dimensions: &PackedDimensions,
-) -> Option<Converted<NativeMember>> {
-    let mut base = expression_binding::ungroup(id, native);
-    let mut selected = false;
-    while let celox_sv_syntax::ExprKind::Select { expression, .. } = &native.expression(base).kind {
-        selected = true;
-        base = expression_binding::ungroup(*expression, native);
+) -> Converted<Option<NativeMember>> {
+    use celox_sv_syntax::ExprKind;
+    if declarations(session).is_none() {
+        return Ok(None);
     }
-    selected
-        .then(|| native_member(tree, session, base, native, dimensions))
-        .flatten()
+    let mut base = expression_binding::ungroup(id, native);
+    let mut field = false;
+    loop {
+        let inner = match &native.expression(base).kind {
+            ExprKind::Select { expression, .. } => *expression,
+            ExprKind::Member {
+                expression,
+                separator,
+                ..
+            } if separator == "." => {
+                field = true;
+                *expression
+            }
+            _ => return Ok(None),
+        };
+        base = expression_binding::ungroup(inner, native);
+        if let Some(access) = native_member(tree, session, base, native, dimensions) {
+            let access = access?;
+            if field {
+                // A class handle, for instance, does not select a field
+                // of the member. Its properties are bound as usual.
+                let found = member(session, &access.1, &access.2)?.0;
+                if !matches!(&found.r#type, MemberType::Value(ty) if ty.has_packed_members()) {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(access));
+        }
+    }
 }
 
 /// `selected`, a select bound against the [`template`] of member `member`,
