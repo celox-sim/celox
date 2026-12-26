@@ -121,10 +121,7 @@ pub(in crate::ast) fn check_actual(
             };
             if array.unpacked.is_empty()
                 && let Some(container) = array.container()
-                && (matches!(
-                    container.layout.kind,
-                    system_functions::ContainerKind::Queue { .. } | system_functions::ContainerKind::Dynamic if container.fixed.is_none()
-                ) || container.fixed.is_some() && container.element.queue_layout().is_some())
+                && (container.fixed.is_none() || container.element.queue_layout().is_some())
                 && indices == 1
                 && !container.element.is_unpacked_struct_in(&session.types)
                 && container.layout.fixed_elements.is_none()

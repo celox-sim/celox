@@ -1654,6 +1654,18 @@ fn schedule_sources_collecting(
         &analyzed[&top].packages,
         &design,
     );
+    // Aliases can cross module and package boundaries. Only the
+    // complete design can rule out updates through a reference cell.
+    let no_element_references = !discovery_analyses
+        .values()
+        .chain(analyses.values())
+        .flat_map(|ir| ir.modules())
+        .chain(
+            analyzed[&top]
+                .packages
+                .specialized_state_modules_unordered(&design),
+        )
+        .any(ff::containers::binds_element);
     // The demoted level lists by specialization key, which a retry keeps:
     // an interconnect specialization's clone, made anew in every attempt,
     // keeps its key (see `level_list_demotions`).
@@ -1768,6 +1780,7 @@ fn schedule_sources_collecting(
                                 .get(&module_id)
                                 .unwrap_or(&no_foreign_references),
                             no_covergroups,
+                            no_element_references,
                             event_inputs: event_inputs.module(module_id),
                         },
                         same_instance_aliased: same_instance_aliased

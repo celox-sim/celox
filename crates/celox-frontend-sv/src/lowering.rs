@@ -589,6 +589,9 @@ struct SharedAlways<'a> {
     /// (IEEE 1800-2023 19.11). False when the lowering does not know the
     /// whole design, which then asks the heap.
     no_covergroups: bool,
+    /// No subroutine or mailbox receive in the design can bind a live
+    /// element cell. Keep refreshes when lowering a partial design.
+    no_element_references: bool,
 }
 
 impl Default for SharedAlways<'_> {
@@ -601,6 +604,7 @@ impl Default for SharedAlways<'_> {
             foreign_references: &EMPTY,
             event_inputs: event_inputs::Shared::Local,
             no_covergroups: false,
+            no_element_references: false,
         }
     }
 }
