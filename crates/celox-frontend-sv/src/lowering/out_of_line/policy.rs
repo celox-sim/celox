@@ -650,13 +650,12 @@ impl ProcModule<'_> {
                     collect_calls(default, &mut calls);
                 }
             }
-            // Between blocking task statements the process must let independent
-            // event controls count each write, including inside a recursive call.
-            // Yield resumes the writer immediately, so this is not a timing control.
-            state.suspends = subroutine.is_task
-                && self
-                    .written_names
-                    .directly_writes_any(name, &self.armed_inputs);
+            // Independent event controls observe writes inside tasks and
+            // functions, including recursive calls. Publication resumes the
+            // writer immediately and does not advance simulation time.
+            state.suspends = self
+                .written_names
+                .directly_writes_any(name, &self.armed_inputs);
             state.scope = body_names_scope(subroutine);
             for stmt in &subroutine.body {
                 stmt.walk(&mut |stmt| {

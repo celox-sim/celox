@@ -866,6 +866,71 @@ endmodule
   (top Top) (run_until 10)
   (expect_output "pulse 1\niff 2\nreal 3\nout 5 aa\n"))
 
+(case function_pulse_before_retarget
+  ; A function called in an expression can update the observed member
+  ; and the selector before it returns (9.4.2, 25.9).
+  (source "function.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit seen, spurious, output int result);
+    bus a(), b();
+    virtual bus va, vb;
+    function automatic int pulse();
+        a.pulse = 1;
+        a.pulse = 0;
+        va = b;
+        vb = a;
+        return 40;
+    endfunction
+    initial begin
+        va = a;
+        @(posedge va.pulse);
+        seen = 1;
+    end
+    initial begin
+        vb = b;
+        @(posedge vb.pulse);
+        spurious = 1;
+    end
+    // The second argument can suspend to publish a write. Preserve
+    // the first argument through that publication.
+    function automatic int add(int x, int y);
+        return x + y;
+    endfunction
+    initial #1 result = add(2, pulse());
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq spurious 0) (assert_eq seen 1) (assert_eq result 42))
+
+(case function_pulse_recursive
+  (source "recursive.sv" #"
+interface bus;
+    bit pulse;
+endinterface
+module Top(output bit seen, output int result);
+    bus a(), b();
+    virtual bus v;
+    function automatic int send(int n);
+        if (n > 0) return send(n - 1) + 1;
+        v = b;
+        b.pulse = 1;
+        b.pulse = 0;
+        v = a;
+        return 40;
+    endfunction
+    initial begin
+        v = a;
+        @(posedge v.pulse);
+        seen = 1;
+    end
+    initial #1 result = send(2);
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq seen 1) (assert_eq result 42))
+
 (case pulse_unselected_is_ignored
   ; The value selected by v remains low throughout this sequence.
   (source "unselected.sv" #"

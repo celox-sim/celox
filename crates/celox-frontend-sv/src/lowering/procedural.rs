@@ -203,9 +203,9 @@ pub(super) struct ProcModule<'a> {
     /// Where the calls that the lowering inlines are recorded, for the
     /// recursion report (see [`super::recursion`]).
     pub calls: Option<&'a mut super::recursion::CallGraph>,
-    /// Whether a call of each subroutine asked about can make a host
-    /// request, by name.
-    requesting_subroutines: HashMap<String, bool>,
+    /// Whether a call as an argument can suspend for a host request
+    /// or to publish a write, by subroutine name.
+    suspending_subroutines: HashMap<String, bool>,
     /// Rebindings in the current call chain, innermost last. Restore
     /// the original declaration before lowering a new unit. An inlined
     /// automatic owns a copy. A reference borrows another declaration's
@@ -793,7 +793,7 @@ impl<'a> ProcModule<'a> {
             dpi_sequence_layouts,
             warnings,
             calls: None,
-            requesting_subroutines: Default::default(),
+            suspending_subroutines: Default::default(),
             activation_bindings: Vec::new(),
         }
     }

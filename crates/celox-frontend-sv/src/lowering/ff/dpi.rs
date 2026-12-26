@@ -42,13 +42,12 @@ impl Ff<'_, '_> {
         } else {
             arg_order.to_vec()
         };
-        // A register would not survive a host request in a later actual:
-        // each actual before the last one that can make a request is kept, as
-        // its C type, in a temporary until the call.
-        let last_request = positions.iter().rposition(|&position| {
+        // Save earlier actuals in temporaries of their C types when a
+        // later argument could suspend and discard the caller's registers.
+        let last_suspension = positions.iter().rposition(|&position| {
             args.get(position)
                 .and_then(Option::as_ref)
-                .is_some_and(|arg| self.m.makes_host_request(arg))
+                .is_some_and(|arg| self.m.argument_may_suspend(arg))
         });
         let mut kept = Vec::new();
         // Evaluate actuals in source order, then pass registers in C formal order.
@@ -70,7 +69,7 @@ impl Ff<'_, '_> {
             };
             let value = self.eval(&arg, Some((r#type.width(), r#type.is_signed())))?;
             let register = self.dpi_register(value, r#type);
-            if last_request.is_some_and(|last| index < last) {
+            if last_suspension.is_some_and(|last| index < last) {
                 let four_state = matches!(self.b.register(&register), RegisterType::Logic { .. });
                 let (temp, name) =
                     self.m
