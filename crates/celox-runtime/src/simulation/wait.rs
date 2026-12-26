@@ -978,6 +978,12 @@ pub struct Waiters {
     /// aliases. Preserve the trigger until the frame tests its gates.
     #[serde(default)]
     named_triggers: fxhash::FxHashMap<usize, u32>,
+    /// Each activation evaluating or blocked on a level wait has an entry,
+    /// including while running a callee. Its value lists the mailboxes
+    /// actually observed by this evaluation. Check them in process order on
+    /// a queue change (IEEE 1800-2023 9.4.3, 15.4).
+    #[serde(default)]
+    pub(super) level_predicates: std::collections::BTreeMap<usize, Vec<u32>>,
     /// Waiting processes whose inputs require a settle between NBA
     /// writes. Local to this layout and rebuilt from the armed sites.
     #[serde(skip)]

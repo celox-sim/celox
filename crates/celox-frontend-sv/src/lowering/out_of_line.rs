@@ -188,11 +188,6 @@ pub(super) struct ProcessState {
     /// kernel that calls it lists after its own (see
     /// `FunctionSites::wait`).
     pub waits: bool,
-    /// Whether it reads `e.triggered` (IEEE 1800-2023 15.5.3) or a process's
-    /// `status()` (9.7), which a level wait's predicate reads as an
-    /// observation of the event or process, so that a predicate's call of
-    /// it stays inlined.
-    pub observes_events: bool,
     /// Whether it issues the action of a deferred assertion, which waits in
     /// the queue of the process the unit runs in (IEEE 1800-2023 16.4.1):
     /// only a process of its own, a kernel's, runs such a unit (see
@@ -217,7 +212,6 @@ impl ProcessState {
             forks: self.forks || other.forks,
             nbas: self.nbas || other.nbas,
             waits: self.waits || other.waits,
-            observes_events: self.observes_events || other.observes_events,
             deferred: self.deferred || other.deferred,
             scope: self.scope || other.scope,
         }

@@ -49,6 +49,12 @@ impl Ff<'_, '_> {
             self.wake_at(point, holds)?;
             self.b.seal_block(SIRTerminator::Jump(join, Vec::new()));
             self.b.switch_to_block(join);
+            // Leave the observation scope on success. A suspended wait
+            // retains its dependencies until it retries or is cancelled.
+            if observe {
+                self.process_predicate = false;
+                self.process_call(celox_design::ProcessOp::Observe, &[])?;
+            }
             Ok(())
         })();
         self.direct = direct;

@@ -691,6 +691,13 @@ fn relocate_objects(
             *id = new;
         }
     }
+    state.waiters.level_predicates.clear();
+    for (&id, handles) in &old.waiters.level_predicates {
+        state
+            .waiters
+            .level_predicates
+            .insert(locate(id)?, handles.clone());
+    }
     state.mailbox_limit = old.mailbox_limit;
     state.mailboxes.clone_from(&old.mailboxes);
     for mailbox in state.mailboxes.values_mut() {
@@ -746,6 +753,7 @@ mod tests {
         old.events.entry(3).or_default().waiters = vec![2, 0];
         old.nba_observers = vec![2, 1];
         old.semaphores.entry(4).or_default().queue = [(1, 5), (0, 3)].into();
+        old.waiters.level_predicates.insert(2, vec![5, 9]);
         let mailbox = old.mailboxes.entry(5).or_default();
         mailbox.putters = [1, ENDED, 0].into();
         mailbox.handed = vec![ENDED, 2];
@@ -758,6 +766,7 @@ mod tests {
         assert_eq!(state.semaphores[&4].queue, [(2, 5), (1, 3)]);
         assert_eq!(state.mailboxes[&5].putters, [2, ENDED, 1]);
         assert_eq!(state.mailboxes[&5].handed, [ENDED, 0]);
+        assert_eq!(state.waiters.level_predicates[&0], [5, 9]);
         assert_eq!(old.process_handles[&128], 1);
     }
 

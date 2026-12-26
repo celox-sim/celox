@@ -825,19 +825,10 @@ impl ProcModule<'_> {
                                 | celox_design::ProcessOp::MailboxNum
                                 | celox_design::ProcessOp::MailboxTryPut
                                 | celox_design::ProcessOp::MailboxTryGet
-                                | celox_design::ProcessOp::MailboxTryPeek,
-                            ) => state.suspends = true,
-                            // A level wait whose predicate reads them is
-                            // waiting on the event or process too, which
-                            // only the predicate's own code can tell the
-                            // host; a unit's code serves every caller.
-                            SystemFunction::Process(
-                                celox_design::ProcessOp::Triggered
+                                | celox_design::ProcessOp::MailboxTryPeek
+                                | celox_design::ProcessOp::Triggered
                                 | celox_design::ProcessOp::Status,
-                            ) => {
-                                state.suspends = true;
-                                state.observes_events = true;
-                            }
+                            ) => state.suspends = true,
                             SystemFunction::Process(_) => note(Reason::HostRequest),
                             _ if function.is_host_request() => state.suspends = true,
                             SystemFunction::Urandom

@@ -359,6 +359,135 @@ endmodule"#)
 
 ; 15.4.9, 25.9. A virtual interface value includes its specialization
 ; and modport. A failed try_get leaves the mailbox and receiver intact.
+(case wait_for_mailbox_count
+  (source "count.sv" #"
+module Top(output int seen);
+    mailbox #(int) m = new(2);
+    mailbox #(int) alias_m;
+    initial begin
+        alias_m = m;
+        wait (alias_m.num() == 2);
+        seen = alias_m.num();
+    end
+    initial begin
+        #2 m.put(42);
+        #2 m.put(43);
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 3) (assert_eq seen 0)
+  (run_until 5) (assert_eq seen 2))
+
+(case wait_for_mailbox_room
+  (source "room.sv" #"
+module Top(output int first, second, output bit sent);
+    mailbox #(int) m = new(1);
+    initial begin
+        m.put(16);
+        wait (m.try_put(42) > 0);
+        sent = 1;
+    end
+    initial begin
+        #2 m.get(first);
+        #2 m.get(second);
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 1) (assert_eq sent 0)
+  (run_until 3) (assert_eq sent 1) (assert_eq first 16)
+  (run_until 5) (assert_eq second 42))
+
+(case wait_for_mailbox_function
+  (source "function.sv" #"
+module Top(output int result, remaining);
+    mailbox #(int) m = new;
+    function automatic bit ready();
+        return m.num() != 0;
+    endfunction
+    initial begin
+        wait (ready());
+        m.peek(result);
+        remaining = m.num();
+    end
+    initial #3 m.put(57);
+endmodule
+"#)
+  (top Top)
+  (run_until 4) (assert_eq result 57) (assert_eq remaining 1))
+
+(case wait_for_mailbox_typed_head
+  ; The first message has the wrong type. The predicate is evaluated
+  ; again when another process consumes it and makes room for an int.
+  (source "typed_head.sv" #"
+module Top(output int got, remaining, output bit removed);
+    mailbox m = new(1);
+    string text;
+    initial begin
+        text = "first";
+        m.put(text);
+        text = "";
+        wait (m.try_get(got) > 0);
+        remaining = m.num();
+    end
+    initial #1 m.put(int'(43));
+    initial begin
+        #3 m.get(text);
+        removed = text == "first";
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 2) (assert_eq got 0)
+  (run_until 4) (assert_eq removed 1) (assert_eq got 43) (assert_eq remaining 0))
+
+(case wait_for_mailbox_recursive
+  ; A recursive function can be called both normally and as part of
+  ; a wait, including when the first evaluation already succeeds.
+  (source "recursive.sv" #"
+module Top(output int before_wait, first, second);
+    mailbox #(int) m = new;
+    function automatic int count(input int depth);
+        if (depth == 0) return m.num();
+        return count(depth - 1);
+    endfunction
+    initial begin
+        m.put(11);
+        before_wait = count(2);
+        wait (count(3) > 0);
+        m.get(first);
+        wait (count(3) > 0);
+        m.get(second);
+    end
+    initial #3 m.put(22);
+endmodule
+"#)
+  (top Top)
+  (run_until 2) (assert_eq before_wait 1) (assert_eq first 11) (assert_eq second 0)
+  (run_until 4) (assert_eq second 22))
+
+(case wait_for_mailbox_rebinding
+  (source "rebind.sv" #"
+module Top(output int got, count);
+    mailbox a = new, b = new;
+    mailbox selected;
+    initial begin
+        selected = a;
+        wait (selected.try_peek(got) > 0);
+        count = selected.num();
+    end
+    initial begin
+        #1 selected = b;
+        #1 a.put(int'(40));
+        #2 b.put(int'(77));
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 3) (assert_eq got 0)
+  (run_until 5) (assert_eq got 77) (assert_eq count 1))
+
 (case virtual_handle_untyped
  (source "virtual.sv" #"interface bus #(parameter int W = 8);
     bit [W-1:0] data;

@@ -192,6 +192,49 @@ fn timed_tiered_promotion_preserves_suspended_processes_and_nba() {
 }
 
 #[test]
+fn timed_mailbox_predicate_survives_tiered_promotion() {
+    let source = r#"`timescale 1ns/1ns
+        module Top(output int got);
+            mailbox messages = new;
+            initial begin
+                wait (messages.num() != 0);
+                messages.get(got);
+            end
+            initial #3 messages.put(int'(42));
+        endmodule"#;
+    for four_state in [false, true] {
+        let mut sim =
+            Simulation::from_sv_sources(vec![(source, std::path::Path::new("mailbox.sv"))], "Top")
+                .four_state(four_state)
+                .tier_promotion(crate::TierPromotion::AfterSteps(64))
+                .build_tiered()
+                .unwrap();
+        sim.run_until(1).unwrap();
+        assert!(!sim.simulator.is_compiled());
+        // Change backends with the reader asleep. The pending put must
+        // find the original observation under the reader's new activation.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !sim.simulator.is_compiled() {
+            sim.eval_comb().unwrap();
+            assert!(
+                sim.simulator.promotion_error().is_none(),
+                "{:?}",
+                sim.simulator.promotion_error()
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tiered compilation timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(sim.time(), 1);
+        assert_eq!(sim.get(sim.signal("got")), 0u8.into());
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.get(sim.signal("got")), 42u8.into());
+    }
+}
+
+#[test]
 fn processes_run_on_every_backend() {
     check_all_backends(false, 37);
 }
