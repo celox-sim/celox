@@ -150,6 +150,42 @@ fn prototypes(
     prototypes_from_files(&files, &paths, selected, options, analyze_packages)
 }
 
+/// The definitions an interface signature needs to resolve its clocking
+/// inputs (14.5, 25.9). Follow inner instances across source files so
+/// that imports and compilation-unit declarations are available where
+/// each interface is declared, including for a specialization.
+fn signature_definitions(
+    files: &[File<'_>],
+    nested: &HashSet<String>,
+) -> Converted<HashMap<String, (usize, ScopeHandle)>> {
+    let mut definitions = HashMap::default();
+    if nested.is_empty() {
+        return Ok(definitions);
+    }
+    let mut interfaces = HashMap::default();
+    for (index, file) in files.iter().enumerate() {
+        for (scope, unit) in roots(&file.syntax_tree)? {
+            if unit.kind == native::UnitKind::Interface {
+                interfaces.insert(native_name(&unit.name), (index, scope, unit));
+            }
+        }
+    }
+    let mut pending = nested.iter().cloned().collect::<Vec<_>>();
+    while let Some(name) = pending.pop() {
+        let Some((index, scope, unit)) = interfaces.remove(&name) else {
+            continue;
+        };
+        let native = files[index].syntax_tree.declarations();
+        for item in body_items(unit, native)? {
+            if let native::BodyItemKind::Instance(id) = native.body_item(item).kind {
+                pending.push(native_name(&native.instantiation(id).name));
+            }
+        }
+        definitions.insert(name, (index, scope));
+    }
+    Ok(definitions)
+}
+
 fn prototypes_from_files(
     files: &[File<'_>],
     paths: &[&Path],
@@ -196,7 +232,18 @@ fn prototypes_from_files(
         .zip(paths)
         .map(|(file, path)| (&file.syntax_tree, *path))
         .collect::<Vec<_>>();
-    let packages = if analyze_packages != Packages::None {
+    let mut nested = HashSet::default();
+    for decl in &declarations {
+        if !decl.clockings.is_empty()
+            && interface_binding::reads_inner_interface(
+                &files[decl.file].syntax_tree.scoped(decl.scope)?,
+            )?
+        {
+            nested.insert(decl.name.clone());
+        }
+    }
+    let definitions = signature_definitions(files, &nested)?;
+    let mut packages = if analyze_packages != Packages::None {
         // Only the packages the interfaces name, and those they depend on:
         // the classes of others may use the virtual interface types these
         // prototypes declare.
@@ -205,11 +252,15 @@ fn prototypes_from_files(
         // analyzed.
         let mut needed = HashSet::default();
         let mut units = HashSet::default();
-        for interface in &declarations {
-            let tree = &files[interface.file].syntax_tree;
-            let scoped = tree.scoped(interface.scope)?;
+        for (index, scope) in declarations
+            .iter()
+            .map(|decl| (decl.file, decl.scope))
+            .chain(definitions.values().copied())
+        {
+            let tree = &files[index].syntax_tree;
+            let scoped = tree.scoped(scope)?;
             needed.extend(super::imports::ScopeImports::from_scope(&scoped)?.packages);
-            if units.insert(paths[interface.file].to_path_buf()) {
+            if units.insert(paths[index].to_path_buf()) {
                 let unit = tree.compilation_scope();
                 needed.extend(super::imports::ScopeImports::from_scope(&unit)?.packages);
             }
@@ -231,6 +282,16 @@ fn prototypes_from_files(
         }
         packages
     };
+    let mut sources = HashMap::default();
+    for (name, (index, _)) in definitions {
+        let tree = sources
+            .entry(index)
+            .or_insert_with(|| Arc::new(files[index].syntax_tree.clone()));
+        packages
+            .interface_sources
+            .insert(name, (tree.clone(), paths[index].to_owned()));
+    }
+    let packages = Arc::new(packages);
     let package_warnings = packages.warnings().to_vec();
     let mut package_design = packages.design();
     let mut used_names = design
@@ -278,7 +339,10 @@ fn prototypes_from_files(
                 );
                 let (module, properties, source) = {
                     let file = &files[interface.file];
-                    let scoped = file.syntax_tree.scoped(interface.scope)?;
+                    let scoped = interface_binding::signature_view(
+                        &file.syntax_tree.scoped(interface.scope)?,
+                        nested.contains(&interface.name),
+                    )?;
                     let members = interface
                         .members
                         .iter()
