@@ -467,6 +467,10 @@ Clause 4.7 permits either order in the cases below; Celox is deterministic:
   writes to make the pulse visible to an expression wait. Compound waits
   on fork-shared automatic locals instead observe each supported blocking
   assignment and statement-call copy-out.
+- A wait such as `@(posedge vif.pulse)` observes the member of the
+  interface selected at each blocking assignment (9.4.2, 25.9). A pulse
+  on another instance does not count if the handle selects that instance
+  after the pulse. Changing the handle can itself produce an edge.
 - A waiter sees every value one evaluation of `always_comb`, `always @*`,
   or an edge-triggered process writes, including one a later write
   overwrites (4.3, 9.4.2). Through a child instance's output port — a

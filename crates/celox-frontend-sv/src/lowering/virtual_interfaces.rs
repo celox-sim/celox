@@ -20,6 +20,14 @@ use num_bigint::BigUint;
 use super::hierarchy::{ElaboratedModule, HierarchicalReference, OutwardObject};
 use super::{LoweredSvInstance, LoweredSvModule, LoweredSvModuleKey};
 
+/// The per-instance event terms of a wait on a virtual interface member
+/// (9.4.2, 25.9). The analyzer gates each term on the selected instance.
+pub(super) fn member_gate(item: &sv::ir::EventItem) -> bool {
+    item.iff.is_some()
+        && matches!(&item.expr, sv::ir::Expr::Ident(name)
+            if matches!(sv::VirtualInterfaceSignal::of(name), Some(sv::VirtualInterfaceSignal::Member { .. })))
+}
+
 /// An interface instance of the elaborated design.
 struct Instance {
     /// The instance of the module that holds it.
