@@ -94,16 +94,63 @@ pub(super) struct Clockvar {
     /// The signal connected to this clockvar, which can have a different
     /// name in the block (IEEE 1800-2023 14.5).
     pub(super) signal: String,
-    /// The independent variable that drives an output net (14.16).
-    pub(super) driver: Option<String>,
+    /// Output operands in order from the least significant end (14.5).
+    leaves: Vec<OutputLeaf>,
     pub(super) expression: Option<celox_sv_syntax::ExprId>,
     pub(super) input: Option<InputSkew>,
     pub(super) output: Option<OutputSkew>,
 }
 
+/// A net receives a continuous assignment from a private variable (14.16).
+/// Its type and range match the net, so the same selects apply to both.
+#[derive(Clone, Debug)]
+pub(super) struct OutputLeaf {
+    expression: Option<celox_sv_syntax::ExprId>,
+    signal: String,
+    driver: Option<String>,
+}
+
+impl OutputLeaf {
+    pub(super) fn target(&self) -> &str {
+        self.driver.as_deref().unwrap_or(&self.signal)
+    }
+
+    /// Restrict the continuous driver to the connected bits too. Bits
+    /// outside a slice must have no driver, even on an unresolved net.
+    pub(super) fn net_assignment(
+        &self,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        dims: &PackedDimensions,
+    ) -> Converted<Assignment> {
+        let lhs = match self.expression {
+            Some(id) => {
+                expression_binding::net_lvalue(id, tree.declarations(), tree, session, dims)?
+            }
+            None => LValue::Ident(self.signal.clone()),
+        };
+        let driver = Expr::Ident(self.target().to_owned());
+        let rhs = statements::expr_from_selection(tree, &session.types, driver, &lhs, dims);
+        Ok(Assignment::new(lhs, rhs))
+    }
+}
+
 impl Clockvar {
     pub(super) fn driven_signal(&self) -> &str {
-        self.driver.as_deref().unwrap_or(&self.signal)
+        match self.leaves.as_slice() {
+            [leaf] if self.expression.is_none() => leaf.target(),
+            // A select or concatenation has its own type. Distribute
+            // the drive to the actual targets only after sizing it.
+            _ => &self.signal,
+        }
+    }
+
+    pub(super) fn drivers(&self) -> impl Iterator<Item = &OutputLeaf> {
+        self.leaves.iter().filter(|leaf| leaf.driver.is_some())
+    }
+
+    pub(super) fn output_members(&self) -> impl Iterator<Item = String> {
+        self.leaves.iter().map(|leaf| leaf.target().to_owned())
     }
 }
 
@@ -393,26 +440,29 @@ pub(super) fn block(
                     "clockvar `{var}` declared twice in clocking block `{name}`"
                 )));
             }
-            let driver = (output.is_some() && is_net(&target))
-                .then(|| format!("%netdrive${}${}", component(&name), component(&var)));
+            let mut leaves = Vec::new();
+            if output.is_some() {
+                leaves = output_leaves(&var, &target, expression, native)?;
+                for (index, leaf) in leaves.iter_mut().enumerate() {
+                    if is_net(&leaf.signal) {
+                        // Keep even repeated occurrences of the same net
+                        // independent, including overlapping slices.
+                        leaf.driver = Some(format!(
+                            "%netdrive${}${}${index}",
+                            component(&name),
+                            component(&var)
+                        ));
+                    }
+                }
+            }
             let clockvar = Clockvar {
-                driver,
+                leaves,
                 name: var,
                 signal: target,
                 expression,
                 input,
                 output,
             };
-            if clockvar.output.is_some()
-                && clockvar.expression.is_some()
-                && output_members(&clockvar, native)?
-                    .iter()
-                    .any(|name| is_net(name))
-            {
-                return Err(unsupported(
-                    "clocking output connection containing a net select",
-                ));
-            }
             vars.push(clockvar);
         }
     }
@@ -757,10 +807,10 @@ pub(super) fn signals(
     push(drives_issued(&block.name), count.clone());
     push(drives_matured(&block.name), count);
     for var in &block.vars {
-        if let Some(driver) = &var.driver {
-            let ty = signal_type(&var.signal, ports, declared)
+        for leaf in var.drivers() {
+            let ty = signal_type(&leaf.signal, ports, declared)
                 .ok_or_else(|| unsupported("clocking output net declaration"))?;
-            push(driver.clone(), sample_type(ty));
+            push(leaf.target().to_owned(), sample_type(ty));
         }
         if var.expression.is_some() {
             // The declarations-only pass discovers the child instances
@@ -1419,9 +1469,7 @@ pub(super) fn variables(block: &Block<'_>) -> Vec<String> {
         if var.expression.is_some() {
             names.push(var.signal.clone());
         }
-        if let Some(driver) = &var.driver {
-            names.push(driver.clone());
-        }
+        names.extend(var.drivers().map(|leaf| leaf.target().to_owned()));
         if var.input.is_some() {
             names.push(sampled(&block.name, &var.name));
         }
@@ -1551,19 +1599,11 @@ pub(super) fn output_parts(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Converted<Vec<OutputPart>> {
-    let Some(id) = var.expression.filter(|_| var.output.is_some()) else {
-        return Ok(Vec::new());
-    };
     let native = tree.declarations();
-    let mut pending = vec![id];
     let mut parts = Vec::new();
     let mut offset = 0i128;
-    while let Some(id) = pending.pop() {
-        let id = expression_binding::ungroup(id, native);
-        if let celox_sv_syntax::ExprKind::Concatenation(children) = &native.expression(id).kind {
-            pending.extend(children.iter().copied());
-            continue;
-        }
+    for leaf in &var.leaves {
+        let Some(id) = leaf.expression else { continue };
         let lhs = expression_binding::variable_lvalue(id, native, tree, session, dims, false)?;
         let unsupported_part =
             || unsupported("nonconstant or unpacked clocking output connection (14.5)");
@@ -1632,7 +1672,7 @@ pub(super) fn output_parts(
         }
         .ok_or_else(unsupported_part)?;
         parts.push(OutputPart {
-            name,
+            name: leaf.driver.clone().unwrap_or(name),
             right,
             ascending,
             offset: offset + skip,
@@ -1644,40 +1684,55 @@ pub(super) fn output_parts(
     Ok(parts)
 }
 
-/// The members to expose for a synchronous drive. The expression
-/// itself supplies the type of the clockvar. Only the leaves are driven.
-pub(super) fn output_members(
-    var: &Clockvar,
+/// Find each connection's base signal before the interface signature
+/// is built. Retain the original select for binding in the declaring scope.
+fn output_leaves(
+    var: &str,
+    signal: &str,
+    expression: Option<celox_sv_syntax::ExprId>,
     native: &celox_sv_syntax::Declarations,
-) -> Converted<Vec<String>> {
+) -> Converted<Vec<OutputLeaf>> {
     use celox_sv_syntax::ExprKind;
-    let Some(expr) = var.expression else {
-        return Ok(vec![var.driven_signal().to_owned()]);
+    let Some(expr) = expression else {
+        return Ok(vec![OutputLeaf {
+            expression: None,
+            signal: signal.to_owned(),
+            driver: None,
+        }]);
     };
-    let mut names = Vec::new();
+    let mut leaves = Vec::new();
     let mut pending = vec![expr];
     while let Some(id) = pending.pop() {
-        match &native
-            .expression(expression_binding::ungroup(id, native))
-            .kind
-        {
-            ExprKind::Concatenation(parts) => pending.extend(parts.iter().copied()),
-            ExprKind::Select { expression, .. } => pending.push(*expression),
-            ExprKind::Member {
-                expression,
-                separator,
-                ..
-            } if separator == "." => pending.push(*expression),
-            ExprKind::Name(name) => {
-                names.push(instances::normalize_identifier(&name.spelling));
-            }
-            _ => {
-                return Err(invalid(format!(
-                    "clocking output `{}` requires a writable signal, select or concatenation (IEEE 1800-2023 14.5)",
-                    var.name
-                )));
-            }
+        let id = expression_binding::ungroup(id, native);
+        if let ExprKind::Concatenation(parts) = &native.expression(id).kind {
+            pending.extend(parts.iter().copied());
+            continue;
         }
+        let mut base = id;
+        let signal = loop {
+            match &native
+                .expression(expression_binding::ungroup(base, native))
+                .kind
+            {
+                ExprKind::Select { expression, .. } => base = *expression,
+                ExprKind::Member {
+                    expression,
+                    separator,
+                    ..
+                } if separator == "." => base = *expression,
+                ExprKind::Name(name) => break instances::normalize_identifier(&name.spelling),
+                _ => {
+                    return Err(invalid(format!(
+                        "clocking output `{var}` requires a writable signal, select or concatenation (IEEE 1800-2023 14.5)"
+                    )));
+                }
+            }
+        };
+        leaves.push(OutputLeaf {
+            expression: Some(id),
+            signal,
+            driver: None,
+        });
     }
-    Ok(names)
+    Ok(leaves)
 }

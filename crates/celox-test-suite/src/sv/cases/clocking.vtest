@@ -299,6 +299,87 @@ endmodule
   (four_state) (top Top) (run_until 27)
   (assert_eq ok 15))
 
+(case net_drive_slice
+  ; The inout clockvar samples the resolved net. Releasing part of
+  ; one drive leaves the other clockvar's contribution intact (14.16).
+  (source "slice.sv" #"
+module Top(output bit [5:0] ok, output [7:0] data);
+    bit clk;
+    always #5 clk = ~clk;
+    assign (weak0, weak1) data = 8'h81;
+    clocking cb @(posedge clk);
+        inout tx = data[5:2];
+        output other = data[4:3];
+    endclocking
+    initial begin
+        #1 ok[0] = data === 8'h81;
+        cb.tx <= 4'b1010;
+        #5 ok[1] = cb.tx === 4'b0000 && data === 8'ha9;
+        cb.other <= 2'b10;
+        #10 ok[2] = cb.tx === 4'b1010 && data === 8'b101xx001;
+        cb.tx[2:1] <= 'z;
+        #10 ok[3] = cb.tx === 4'b1xx0 && data === 8'hb1;
+        cb.other <= 'z;
+        #10 ok[4] = data === 8'ha1;
+        cb.tx <= 'z;
+        #10 ok[5] = data === 8'h81;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 47)
+  (assert_eq ok 63))
+
+(case net_drive_concat_modport
+  ; Both modports reach the same implicit driver. A part-select of
+  ; the clockvar spans a variable and two slices of an ascending net.
+  (source "concat.sv" #"
+interface Bus(input bit clk);
+    wire [0:7] data;
+    logic [3:0] tag = 4'b0010;
+    clocking cb @(posedge clk);
+        output tx = {data[0:1], tag[3:2], data[6:7]};
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Producer(Bus.driver b);
+    initial #1 b.cb.tx <= 6'b10_11_01;
+endmodule
+module Top(output bit [2:0] ok);
+    bit clk;
+    Bus a(clk);
+    Producer send(a);
+    virtual Bus.driver v;
+    always #5 clk = ~clk;
+    initial begin
+        v = a;
+        #1 ok[0] = a.data === 'z;
+        #5 ok[1] = a.data === 8'b10zzzz01 && a.tag == 4'he;
+        v.cb.tx[4:1] <= 4'b1011;
+        #10 ok[2] = a.data === 8'b11zzzz11 && a.tag == 4'h6;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17)
+  (assert_eq ok 7))
+
+(case net_drive_permute
+  (source "permute.sv" #"
+module Top(output bit [5:0] result);
+    bit clk;
+    wire [7:2] bus;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output tx = {bus[3:2], bus[7:4]};
+    endclocking
+    initial begin
+        #1 cb.tx <= 6'b11_0101;
+        #5 result = bus;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq result 23))
+
 (case net_drive_port
   ; Implicitly typed output ports inherit net kind, even with a packed
   ; range (23.2.2.3). The inout clockvar samples the resolved net.
