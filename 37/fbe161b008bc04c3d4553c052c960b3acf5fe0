@@ -8,3 +8,5 @@ rev 1 (initial) 2026-12-26 07:34 UTC
 Rebase on master at #7059 to integrate event cancellation when disabling a suspended DPI call.
 
 Address review of floating and string array row copies, comparison and ordinary task arguments, retain reviewed simulator differences and replay dependent changes.
+
+Apply the subroutine conversion fix before introducing real array row markers so that input, output and inout arguments keep their payload throughout the stack.
