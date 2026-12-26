@@ -998,6 +998,13 @@ fn mailbox_receives_require_a_writable_virtual_member() {
     for (binding, target, message) in [
         ("virtual Bus.reader v = bus;", "v.value", "an input of"),
         ("virtual Bus v = bus;", "v.line", "net `line`"),
+        ("virtual Bus.reader v = bus;", "v.words[1]", "an input of"),
+        ("virtual Bus v = bus;", "v.lines[0]", "net `lines`"),
+        (
+            "virtual Bus v = bus;",
+            "v.words[0][1]",
+            "unpacked array element",
+        ),
         (
             "virtual Bus.monitor v = bus;",
             "v.cb.value",
@@ -1012,9 +1019,11 @@ fn mailbox_receives_require_a_writable_virtual_member() {
                 "interface Bus(input bit clk);
                     int value;
                     wire line;
+                    int words[2];
+                    wire lines[2];
                     clocking cb @(posedge clk); input value; endclocking
                     modport monitor(clocking cb);
-                    modport reader(input value);
+                    modport reader(input value, words);
                 endinterface
                 module Top;
                     bit clk;
