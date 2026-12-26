@@ -28,6 +28,7 @@ pub(super) struct Array<'a> {
     count: usize,
     inputs: Vec<Expr>,
     sequence: Option<(Expr, u64)>,
+    descriptor: Vec<u64>,
 }
 
 impl Array<'_> {
@@ -50,7 +51,7 @@ impl Array<'_> {
 
     pub(super) fn words(&self) -> usize {
         if self.dynamic() {
-            return 1;
+            return 1 + self.descriptor.len();
         }
         self.header() + (self.count * self.stride()).div_ceil(8)
     }
@@ -162,18 +163,16 @@ impl Ff<'_, '_> {
             && formal.dimensions() == [None]
         {
             let element = formal.r#type();
-            if formal.structure().is_some() {
-                return Err(mismatch());
-            }
             // An unallocated array has a null heap handle. The declaration
             // supplies the packed width even when there is no container.
-            let declared = self.m.dpi_sequence_layouts.get(&id).copied();
+            let actual_type = self.m.dpi_sequence_layouts.get(&id).copied();
+            let declared = actual_type.and_then(|ty| ty.sequence_element_layout());
             let width = if formal.open_packed() {
                 declared.map_or(0, |(width, _)| width)
             } else {
                 element.width()
             };
-            let format = ops::dpi_element(
+            let mut format = ops::dpi_element(
                 width,
                 element.is_vector(),
                 element.is_4state(),
@@ -181,6 +180,40 @@ impl Ff<'_, '_> {
                 declared.map_or(element.is_4state(), |(_, logic)| logic),
                 self.m.four_state,
             );
+            let mut descriptor = Vec::new();
+            if let Some(layout) = formal.structure() {
+                let record = actual_type.ok_or_else(mismatch)?.sequence_record();
+                if record.is_some_and(|r| r.fields.len() != layout.fields.len())
+                    || (record.is_none() && width > 64)
+                {
+                    return Err(mismatch());
+                }
+                format |= ops::DPI_STRUCT;
+                descriptor.extend([
+                    layout.bytes as u64,
+                    record.map_or(0, |r| r.size as u64),
+                    layout.fields.len() as u64,
+                ]);
+                for (i, field) in layout.fields.iter().enumerate() {
+                    if !field.bounds.is_empty() {
+                        return Err(mismatch());
+                    }
+                    let offset = record.map_or(field.bit_offset, |r| r.fields[i].offset as usize);
+                    let ty = field.ty;
+                    descriptor.extend([
+                        offset as u64,
+                        field.byte_offset as u64,
+                        ops::dpi_element(
+                            ty.width(),
+                            ty.is_vector(),
+                            ty.is_4state(),
+                            ty == DpiType::String,
+                            ty.is_4state(),
+                            self.m.four_state,
+                        ),
+                    ]);
+                }
+            }
             let snapshot =
                 self.heap_operand(actual, None, Some(celox_design::ValueKind::ObjRef))?;
             return Ok(Array {
@@ -192,6 +225,7 @@ impl Ff<'_, '_> {
                 count: 0,
                 inputs: Vec::new(),
                 sequence: Some((snapshot, format)),
+                descriptor,
             });
         }
         if var.value_kind == celox_design::ValueKind::ObjRef
@@ -255,6 +289,7 @@ impl Ff<'_, '_> {
             count,
             inputs,
             sequence: None,
+            descriptor: Vec::new(),
         })
     }
 
@@ -264,6 +299,11 @@ impl Ff<'_, '_> {
         array: &Array<'_>,
     ) -> Result<(), sv::AnalyzerError> {
         if let Some((sequence, format)) = &array.sequence {
+            for (i, &value) in array.descriptor.iter().enumerate() {
+                let index = self.constant64((offset + 1 + i) as u64);
+                let word = self.constant64(value);
+                self.heap_call(ops::DPI_STORE, &[index, word]);
+            }
             let slot = self.constant64(offset as u64);
             let handle = self.handle(sequence)?;
             self.heap_call(ops::encode(ops::DPI_SEQUENCE, *format), &[slot, handle]);
