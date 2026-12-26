@@ -10,6 +10,17 @@ pub struct CallbackField {
     pub ty: CallbackType,
 }
 
+/// The declaration and C storage of a callback port. Separate the
+/// strides from the source type so callers that only need the prototype
+/// can continue to use [`CallbackScope::resolve`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallbackLayout {
+    pub ty: CallbackType,
+    /// Enclosing arrays per leaf, innermost first, as for
+    /// [`DpiArgument::record_arrays`].
+    pub record_arrays: Vec<Vec<DpiRecordArray>>,
+}
+
 /// The array bounds are part of linkage compatibility even when the
 /// corresponding C prototypes both use the same pointer type (35.5.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -456,6 +467,16 @@ impl CallbackScope {
         dimensions: &[Dimension],
         result: bool,
     ) -> Converted<CallbackType> {
+        Ok(self.resolve_layout(id, dimensions, result)?.ty)
+    }
+
+    /// Resolve a port for code generation, including padded record strides.
+    pub fn resolve_layout(
+        &mut self,
+        id: TypeId,
+        dimensions: &[Dimension],
+        result: bool,
+    ) -> Converted<CallbackLayout> {
         self.bind(
             |tree, session, dims| {
                 let native = native_dpi_type(
@@ -472,9 +493,14 @@ impl CallbackScope {
                 ty.structure = native.structure;
                 ty.unpacked = bounds;
                 ty.open_packed = native.open_packed;
-                Ok(ty)
+                Ok(CallbackLayout {
+                    ty,
+                    record_arrays: native.record_arrays,
+                })
             },
-            CallbackType::same_layout,
+            |left, right| {
+                left.ty.same_layout(&right.ty) && left.record_arrays == right.record_arrays
+            },
         )
     }
 }
@@ -572,7 +598,7 @@ impl InstanceScope {
 mod tests {
     use super::*;
 
-    fn argument(code: &str) -> Converted<CallbackType> {
+    fn layout(code: &str) -> Converted<CallbackLayout> {
         let scopes = CallbackScopes::parse(&[(code.into(), "callback.sv".into())])?;
         let syntax = scopes.declarations(0);
         let unit = syntax
@@ -584,7 +610,46 @@ mod tests {
         scopes
             .scope(0, unit, None)?
             .unwrap()
-            .resolve(arg.data_type, &arg.dimensions, false)
+            .resolve_layout(arg.data_type, &arg.dimensions, false)
+    }
+
+    fn argument(code: &str) -> Converted<CallbackType> {
+        Ok(layout(code)?.ty)
+    }
+
+    #[test]
+    fn callback_layout_retains_each_enclosing_record_stride() {
+        let layout = layout(
+            r#"module Child;
+            typedef struct { string words[3:2]; byte tag; } item_t;
+            typedef struct { item_t items[4:5][-1:-2]; int n; } row_t;
+            typedef struct { row_t rows[8:7]; } packet_t;
+            import "DPI-C" context function void edit(inout packet_t data);
+        endmodule"#,
+        )
+        .unwrap();
+        let record = layout.ty.structure.as_ref().unwrap();
+        assert_eq!(record.fields[0].ty, DpiType::String);
+        assert_eq!(record.fields[0].bounds, [(8, 7), (4, 5), (-1, -2), (3, 2)]);
+        let strides = &layout.record_arrays[0];
+        assert_eq!(
+            strides
+                .iter()
+                .map(|s| (s.rank, s.bytes))
+                .collect::<Vec<_>>(),
+            [(2, 24), (1, 104)]
+        );
+        assert_ne!(
+            layout
+                .ty
+                .abi
+                .aggregate_layout(&layout.ty.unpacked, Some(record)),
+            layout.ty.abi.aggregate_layout_with_records(
+                &layout.ty.unpacked,
+                Some(record),
+                &layout.record_arrays
+            )
+        );
     }
 
     #[test]

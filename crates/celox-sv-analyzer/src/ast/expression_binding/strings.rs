@@ -524,6 +524,20 @@ pub(in crate::ast) fn fixed_array_element(
             _ => break,
         }
     }
+    // A scalar string inside an indexed record is a slice of the
+    // record's bits, just like an element of a fixed string array.
+    // Trailing indices apply only to the final member.
+    if let ExprKind::Member { expression, .. } = native.expression(id).kind {
+        let mut base = ungroup(expression, native);
+        while let ExprKind::Member { expression, .. } = native.expression(base).kind {
+            base = ungroup(expression, native);
+        }
+        if matches!(native.expression(base).kind, ExprKind::Select { .. })
+            && let Ok(Some((_, ty))) = direct::member_context(id, native, tree, session, dimensions)
+        {
+            return ty.kind() == TypeKind::String && ty.unpacked_ranges().len() == indices;
+        }
+    }
     if indices == 0 {
         return false;
     }

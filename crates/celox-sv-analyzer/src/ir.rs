@@ -3887,6 +3887,20 @@ impl DpiType {
         fxhash::hash64(&(self, dimensions, structure))
     }
 
+    /// A flat list of field offsets alone cannot distinguish an array
+    /// of records from a record with array fields of the same total size.
+    pub fn aggregate_layout_with_records(
+        self,
+        dimensions: &[Option<(i32, i32)>],
+        structure: Option<&DpiStructure>,
+        arrays: &[Vec<DpiRecordArray>],
+    ) -> u64 {
+        if arrays.iter().all(Vec::is_empty) {
+            return self.aggregate_layout(dimensions, structure);
+        }
+        fxhash::hash64(&(self, dimensions, structure, arrays))
+    }
+
     /// Bytes occupied by one value in a C array or structure, including
     /// all the words of a canonical packed vector (IEEE 1800-2023 H.7).
     pub fn c_bytes(self) -> usize {
@@ -4006,7 +4020,7 @@ pub struct DpiField {
 
 /// An enclosing array of unpacked records. SV concatenates the bits of
 /// each record and C repeats the full structure including tail padding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DpiRecordArray {
     /// How many dimensions of the member path select a record here.
     pub rank: usize,
@@ -4079,6 +4093,15 @@ impl DpiArgument {
     /// listed from the innermost record out.
     pub fn record_arrays(&self, field: usize) -> &[DpiRecordArray] {
         self.record_arrays.get(field).map_or(&[], Vec::as_slice)
+    }
+
+    /// The representation the callback adapter must use for this port.
+    pub fn aggregate_layout(&self) -> u64 {
+        self.r#type.aggregate_layout_with_records(
+            self.dimensions(),
+            self.structure(),
+            &self.record_arrays,
+        )
     }
 
     pub fn structure(&self) -> Option<&DpiStructure> {

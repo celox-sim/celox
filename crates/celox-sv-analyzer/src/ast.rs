@@ -70,7 +70,9 @@ mod constants;
 mod declarations;
 mod dimensions;
 mod dpi;
-pub use dpi::callbacks::{CallbackField, CallbackScope, CallbackScopes, CallbackType};
+pub use dpi::callbacks::{
+    CallbackField, CallbackLayout, CallbackScope, CallbackScopes, CallbackType,
+};
 mod enums;
 mod expression_binding;
 mod expression_types;

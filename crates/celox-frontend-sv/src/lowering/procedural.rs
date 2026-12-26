@@ -1056,9 +1056,7 @@ pub(super) fn dpi_function(import: &sv::ir::DpiImport) -> ExternFunction {
                                 argument.r#type().width()
                             },
                             structure: argument.structure().is_some(),
-                            layout: argument
-                                .r#type()
-                                .aggregate_layout(argument.dimensions(), argument.structure()),
+                            layout: argument.aggregate_layout(),
                         }
                     } else {
                         extern_type(argument.r#type())

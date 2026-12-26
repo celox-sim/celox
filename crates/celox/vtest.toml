@@ -1058,6 +1058,12 @@ add = ["interpreter", "tiered"]
 [sv.cases."types::selected_row_slices_four_state"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."unpacked_structs::string_array_member_slices"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::string_fields_in_record_arrays"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."unpacked_structs::mixed_record_array_member"]
 add = ["interpreter", "tiered"]
 

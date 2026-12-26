@@ -1867,13 +1867,13 @@ int inspect(const svOpenArrayHandle names, const svOpenArrayHandle code, svBit s
         q.push_back(empty);
         q[1].id = 31;
         q[1].names[7] = "highest";
-        q[1].names[6] = "middle";
+        q[1].names[6] = $sformatf("mid%0d", q[1].id);
         q[1].names[5] = "lowest";
         q[1].count = 17;
         saved = q;
         rename_items(q);
         if ($time != 1 || q.size() != 2 || q[0].names[6] != "highest" ||
-            q[1].names[7] != "middle" || q[1].names[6] != "after" ||
+            q[1].names[7] != "mid31" || q[1].names[6] != "after" ||
             q[1].names[5] != "lowest" || q[1].count != 18 ||
             q[1].id != 31 || saved[1].names[7] != "highest")
             $fatal(1, "string member copy");
@@ -1885,12 +1885,60 @@ int rename_items(const svOpenArrayHandle values) {
     packet_t *a = svGetArrElemPtr1(values, 0);
     packet_t *b = svGetArrElemPtr1(values, 1);
     if (!a || !b || replace_input()) return 1;
-    if (strcmp(b->names[0], "lowest") || strcmp(b->names[1], "middle") ||
+    if (strcmp(b->names[0], "lowest") || strcmp(b->names[1], "mid31") ||
         strcmp(b->names[2], "highest")) return 1;
     a->names[1] = b->names[2];
     b->names[2] = b->names[1];
     b->names[1] = "after";
     ++b->count;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_ragged_rows_retain_strings_inside_records() {
+        let sv = r#"module top;
+    typedef struct { int n; string label; byte k; } cell_t;
+    typedef struct { byte first; cell_t cells[5:4]; string tail; } packet_t;
+    packet_t data[][];
+    import "DPI-C" context task edit(inout packet_t p[][]);
+    export "DPI-C" task pause_here;
+    task automatic pause_here();
+        #1;
+    endtask
+    initial begin
+        data = new[3];
+        data[0] = new[1];
+        data[2] = new[2];
+        data[2][1].cells[5].n = 41;
+        data[2][1].cells[5].label = "late";
+        data[0][0].cells[4].label = "early";
+        data[0][0].tail = "tail";
+        edit(data);
+        if ($time != 1 || data[2][1].cells[5].n != 42 ||
+            data[0][0].cells[4].label != "late" ||
+            data[2][1].cells[5].label != "early" ||
+            data[2][1].cells[4].label != "tail" ||
+            data[1].size() != 0 || data[2].size() != 2)
+            $fatal(1, "ragged records");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int edit(const svOpenArrayHandle p) {
+    packet_t *a = svGetArrElemPtr2(p, 0, 0);
+    packet_t *b = svGetArrElemPtr2(p, 2, 1);
+    if (!a || !b || svGetArrElemPtr2(p, 1, 0) || pause_here()) return 1;
+    if (strcmp(a->cells[0].label, "early") || strcmp(b->cells[1].label, "late")) return 1;
+    b->cells[0].label = a->tail;
+    const char *first = a->cells[0].label;
+    a->cells[0].label = b->cells[1].label;
+    b->cells[1].label = first;
+    ++b->cells[1].n;
     return 0;
 }"#;
         for four_state in [false, true] {
@@ -3522,6 +3570,42 @@ void edit(batch_t *b) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_copies_strings_with_each_enclosing_record_stride() {
+        let sv = r#"module top;
+    typedef struct { byte n; string s; byte k; } cell_t;
+    typedef struct { string who; cell_t col[-1:0]; } row_t;
+    typedef struct { real gain; row_t rows[5:4]; int id; } data_t;
+    data_t val;
+    import "DPI-C" context function void modify(inout data_t p);
+    initial begin
+        val.gain = 1.25;
+        val.rows[5].col[-1].s = "first";
+        val.rows[4].col[0].s = "second";
+        val.rows[4].who = "who";
+        val.rows[5].col[0].n = 11;
+        val.rows[4].col[-1].k = 17;
+        modify(val);
+        if (val.gain != 1.25 || val.rows[5].col[0].n != 11 ||
+            val.rows[4].col[-1].k != 17 || val.id != 42 ||
+            val.rows[5].col[0].s != "who" || val.rows[4].col[0].s != "done")
+            $fatal(1,"nested strings");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+void modify(data_t *v) {
+    if (!strcmp(v->rows[1].col[0].s, "first") &&
+        !strcmp(v->rows[0].col[1].s, "second")) v->id = 42;
+    v->rows[1].col[1].s = v->rows[0].who;
+    v->rows[0].col[1].s = "done";
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_nested_arrays_use_each_record_and_field_stride() {
         let sv = r#"module top;
     typedef struct { byte mark; int lanes[5:4]; byte flags[2]; } item_t;
@@ -3599,6 +3683,58 @@ void adjust(const svOpenArrayHandle h) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callbacks_preserve_strings_in_repeated_records() {
+        let sv = r#"module top;
+    typedef struct { int num; string name; string words[5:4]; byte code; } row_t;
+    typedef struct { byte tag; row_t rows[9:8]; int count; } packet_t;
+    packet_t q[$], before_copy[$], blank;
+    import "DPI-C" context task update(inout packet_t data[], input string end_word);
+    export "DPI-C" task pause_here;
+    task automatic pause_here();
+        q.delete();
+        #2;
+    endtask
+    initial begin
+        q.push_back(blank);
+        q.push_back(blank);
+        q[1].count = 3;
+        q[1].rows[9].num = 41;
+        q[1].rows[9].name = "right";
+        q[1].rows[9].words[4] = "low";
+        q[1].rows[8].words[5] = "high";
+        q[1].rows[8].code = 19;
+        before_copy = q;
+        update(q, "edited");
+        if ($time != 2 || q.size() != 2 || q[1].count != 4 ||
+            q[0].rows[8].words[4] != "right" || q[1].rows[9].num != 42 ||
+            q[1].rows[8].code != 19 || q[1].rows[8].words[5] != "edited" ||
+            q[1].rows[9].name != "low" || before_copy[1].rows[9].name != "right")
+            $fatal(1, "wrong row or field after callback");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int update(const svOpenArrayHandle data, const char *end_word) {
+    packet_t *a = svGetArrElemPtr1(data, 0);
+    packet_t *b = svGetArrElemPtr1(data, 1);
+    if (!a || !b || pause_here()) return 1;
+    if (b->rows[1].num != 41 || b->rows[0].code != 19 ||
+        strcmp(b->rows[1].name, "right") || strcmp(b->rows[1].words[0], "low") ||
+        strcmp(b->rows[0].words[1], "high")) return 1;
+    a->rows[0].words[0] = b->rows[1].name;
+    b->rows[1].name = b->rows[1].words[0];
+    b->rows[0].words[1] = end_word;
+    b->rows[1].num++;
+    b->count++;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_timed_callback_updates_typed_fields_in_repeated_records() {
         let sv = r#"module top;
     typedef struct { int n; real x; logic v; shortreal y; } item_t;
@@ -3636,6 +3772,44 @@ int start(batch_t *b) {
     if (adjust(b)) return 1;
     if (b->items[1].n == 42 && b->items[0].v == sv_1) b->tail = 6;
     b->items[0].x += 0.125;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_exported_tasks_keep_string_members_through_return() {
+        let sv = r#"module top;
+    typedef struct { byte length; string name; string words[2:1]; } item_t;
+    typedef struct { shortint id; item_t items[2:1]; byte tail; } packet_t;
+    import "DPI-C" context task run(output int result);
+    export "DPI-C" task change;
+    task automatic change(inout packet_t p);
+        #2;
+        p.items[2].words[1] = {p.items[1].name, "!"};
+        p.items[1].name = p.items[2].words[2];
+        p.items[2].length = p.items[2].words[1].len();
+        p.tail++;
+    endtask
+    initial begin
+        int result;
+        run(result);
+        if ($time != 2 || result != 42) $fatal(1, "exported record result %d", result);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int run(int *result) {
+    packet_t p = {0};
+    p.items[0].name = "saved";
+    p.items[1].words[1] = "new";
+    p.tail = 35;
+    if (change(&p)) return 1;
+    *result = strcmp(p.items[1].words[0], "saved!") || strcmp(p.items[0].name, "new")
+        ? 0 : p.items[1].length + p.tail;
     return 0;
 }"#;
         for four_state in [false, true] {
