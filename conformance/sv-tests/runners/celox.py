@@ -13,6 +13,9 @@ from pathlib import Path
 from BaseRunner import BaseRunner
 
 
+DPI_EXTENSIONS = (".c", ".cc", ".cpp", ".cxx", ".C")
+
+
 # The upstream generators name individual built-in tools for these targets.
 CORE_ELABORATION_CASES = {
     "generated/fusesoc/ibex-sim.sv",
@@ -96,7 +99,7 @@ class celox(BaseRunner):
             executable=os.environ["CELOX_SV_TESTS_DRIVER"],
             supported_features={"preprocessing", "parsing", "elaboration", "simulation"},
         )
-        self.allowed_extensions.append(".c")
+        self.allowed_extensions.extend(DPI_EXTENSIONS)
         self.url = "https://github.com/celox-sim/celox"
 
     def get_mode(self, params):
@@ -136,7 +139,7 @@ class celox(BaseRunner):
             path = Path(source).resolve()
             if not path.is_file():
                 raise FileNotFoundError(f"source file is unavailable: {path}")
-            if path.suffix == ".c":
+            if path.suffix in DPI_EXTENSIONS:
                 if params["mode"] == "simulation":
                     self.cmd += ["--dpi-source", str(path)]
             else:
