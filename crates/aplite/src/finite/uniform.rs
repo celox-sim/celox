@@ -315,7 +315,8 @@ impl Plan {
         selected: Option<&HashSet<&str>>,
         b: &mut Budget,
     ) -> Res<Option<(Self, usize)>> {
-        if formula.0.op != "and" || vars.is_empty() || vars.len() > 256 {
+        let root = components::predicate(formula);
+        if root.0.op != "and" || vars.is_empty() || vars.len() > 256 {
             return Ok(None);
         }
         let mut n = 0usize;
@@ -328,10 +329,10 @@ impl Plan {
         if n >= b.limits.max_variables {
             return Ok(None);
         }
-        if let Some(plan) = affine::Affine::new(formula, vars, selected, n, b)? {
+        if let Some(plan) = affine::Affine::new(root, vars, selected, n, b)? {
             return Ok(Some((Self::Affine(Box::new(plan)), n)));
         }
-        if let Some(plan) = pairs::Pairs::new(formula, vars, selected, b)? {
+        if let Some(plan) = pairs::Pairs::new(root, vars, selected, b)? {
             return Ok(Some((Self::Pairs(Box::new(plan)), n)));
         }
         Ok(None)

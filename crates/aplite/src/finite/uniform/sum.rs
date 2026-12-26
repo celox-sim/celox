@@ -50,7 +50,8 @@ impl Sum {
         selected: &HashSet<&str>,
         b: &mut Budget,
     ) -> Res<Option<Self>> {
-        if formula.0.op != "and" || !(2..=256).contains(&inputs.len()) {
+        let root = components::predicate(formula);
+        if root.0.op != "and" || !(2..=256).contains(&inputs.len()) {
             return Ok(None);
         }
         let Sort::Bv(width) = inputs[0].sort else {
@@ -61,18 +62,21 @@ impl Sum {
         }
         let mut bounds = HashMap::new();
 
-        let mut pending = vec![formula];
+        let mut pending = vec![root];
         let mut seen = HashSet::new();
         while let Some(t) = pending.pop() {
             b.tick(1)?;
-            if !seen.insert(t) || t.0.op == "true" {
-                continue;
-            }
-            if t.0.op == "and" {
-                pending.extend(&t.0.args);
+            if !seen.insert(t) {
                 continue;
             }
             let pred = functional::predicate(t, b)?;
+            if pred.0.op == "true" {
+                continue;
+            }
+            if pred.0.op == "and" {
+                pending.extend(&pred.0.args);
+                continue;
+            }
             let [x, y] = pred.0.args.as_slice() else {
                 return Ok(None);
             };
