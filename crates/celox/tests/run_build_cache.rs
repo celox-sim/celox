@@ -811,6 +811,24 @@ fn run_celox(
     format!("{stdout}\n{stderr}")
 }
 
+#[test]
+fn native_word_pack_separates_cached_images() {
+    let project = project(SOURCE);
+    cached(project.path(), &[], "miss", true);
+    for (flag, status) in [("0", "hit"), ("1", "miss"), ("1", "hit")] {
+        let output = run_with_env(
+            project.path(),
+            &["--build-cache-dir", "cache"],
+            true,
+            &[("CELOX_NATIVE_WORD_PACK", flag.as_ref())],
+        );
+        assert!(
+            output.contains(&format!("CELOX_BUILD_CACHE test=t status={status}")),
+            "{output}"
+        );
+    }
+}
+
 fn write_sv_ci_project(root: &Path) {
     fs::create_dir_all(root.join("inc")).unwrap();
     fs::create_dir_all(root.join("rtl")).unwrap();

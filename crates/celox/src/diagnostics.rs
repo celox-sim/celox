@@ -5,8 +5,6 @@ pub struct RuntimeDiagnostics {
     pub optimizer_timing: bool,
     pub tick_timing_every: Option<u64>,
     pub testbench_progress_every: Option<u64>,
-    /// Combine repeated Boolean functions in two-state native images (CELOX_NATIVE_WORD_PACK).
-    pub native_word_pack: bool,
     pub address_map_filter: Option<String>,
     /// A file to which the SystemVerilog frontend appends the recursive call
     /// cycles of each module it lowers (`CELOX_SV_RECURSION_REPORT`).
@@ -108,6 +106,13 @@ mod host {
     }
 
     impl DiagnosticsOptions {
+        /// The builder and the CLI image cache must agree on this experimental switch.
+        #[doc(hidden)]
+        #[allow(clippy::disallowed_methods)]
+        pub fn native_word_pack_from_env() -> bool {
+            std::env::var_os("CELOX_NATIVE_WORD_PACK").is_some_and(|value| value != "0")
+        }
+
         /// Read legacy `CELOX_*` switches once at the application boundary.
         ///
         /// Prefer constructing this type explicitly in reusable library code. This
@@ -155,7 +160,6 @@ mod host {
                 optimizer_timing: enabled("CELOX_OPT_TIMING"),
                 tick_timing_every: unsigned("CELOX_TICK_TIMING"),
                 testbench_progress_every: unsigned("CELOX_TESTBENCH_PROGRESS"),
-                native_word_pack: enabled("CELOX_NATIVE_WORD_PACK"),
                 address_map_filter: enabled("CELOX_ADDR_MAP_DUMP")
                     .then(|| string("CELOX_ADDR_MAP_FILTER").unwrap_or_default()),
                 sv_recursion_report: variables
