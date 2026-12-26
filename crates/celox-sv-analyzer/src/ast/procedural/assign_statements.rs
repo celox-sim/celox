@@ -845,6 +845,16 @@ impl BodyBuilder<'_, '_, '_> {
                 "operator `{op}` on a string character"
             )));
         }
+        for (id, op) in [(index, "index"), (right, "character assignment")] {
+            virtual_interfaces::check_operator(
+                &self.tree,
+                self.session,
+                id,
+                native,
+                &self.dims,
+                op,
+            )?;
+        }
         let index = expression_binding::value(index, native, &self.tree, self.session, &self.dims)?;
         let character =
             expression_binding::value(right, native, &self.tree, self.session, &self.dims)?;

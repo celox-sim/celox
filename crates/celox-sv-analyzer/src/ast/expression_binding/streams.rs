@@ -432,7 +432,10 @@ fn dynamic_range(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Converted<(Expr, Expr, StreamRange)> {
-    let mut value = |id| bind_value(id, native, tree, session, dims, None);
+    let mut value = |id| {
+        virtual_interfaces::check_operator(tree, session, id, native, dims, "with range")?;
+        bind_value(id, native, tree, session, dims, None)
+    };
     Ok(match range.kind {
         DimensionKind::Index(id) => (value(id)?, Expr::Literal("32'sd1".into()), StreamRange::Up),
         DimensionKind::Range { left, right } => (value(left)?, value(right)?, StreamRange::Bounds),

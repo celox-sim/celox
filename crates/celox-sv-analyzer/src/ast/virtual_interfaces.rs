@@ -2871,6 +2871,16 @@ mod holds_virtual_interface_tests {
             ("n = $countones(v);", "operator `$countones`"),
             ("n += v;", "operator `+=`"),
             ("if (v) n = 1;", "operator `condition`"),
+            ("n = n[b.r +: 1];", "operator `index`"),
+            ("n[v -: 2] = 1;", "operator `index`"),
+            ("n = str[v];", "operator `index`"),
+            ("str[n] = v;", "operator `character assignment`"),
+            ("n = str.getc(v);", "operator `string method`"),
+            ("str.putc(n, b.r);", "operator `string method`"),
+            ("str = str.substr(v, n);", "operator `string method`"),
+            ("q.delete(v);", "operator `index`"),
+            ("n = words.exists(b.r);", "operator `index`"),
+            ("n = words.first(v);", "operator `associative traversal`"),
             ("n = data[v];", "operator `index`"),
             ("n = v ? 1 : 0;", "operator `?:`"),
             ("n = (b.w == v);", "equality"),
@@ -2882,7 +2892,8 @@ mod holds_virtual_interface_tests {
                      bit clk;
                      bus b(clk);
                      virtual bus.r v, views[2];
-                     int n, data[4];
+                     int n, data[4], q[$], words[int];
+                     string str;
                      initial begin v = b; {statement} end
                  endmodule"
             );
