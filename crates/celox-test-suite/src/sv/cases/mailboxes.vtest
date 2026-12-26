@@ -1113,3 +1113,67 @@ module Top(output int result);
 endmodule
 "#)
   (top Top) (run_until 1) (assert_eq result 61))
+
+(case virtual_element_capture
+  ; The original interface and array element are both bound before
+  ; the mailbox blocks (13.5.2, 15.4.5, 25.9).
+  (source "capture.sv" #"
+interface Bus;
+    int words[5:2];
+    modport writer(output words);
+endinterface
+module Top(output int selected, adjacent, other, remaining);
+    Bus a(), b();
+    virtual Bus.writer v;
+    mailbox m = new;
+    int i = 4;
+    initial begin
+        v = a;
+        m.get(v.words[i]);
+        selected = a.words[4];
+        adjacent = a.words[3];
+        other = b.words[3];
+        remaining = m.num();
+    end
+    initial begin
+        #1 v = b;
+        i = 3;
+        #1 m.put(int'(37));
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq selected 37) (assert_eq adjacent 0)
+  (assert_eq other 0) (assert_eq remaining 0))
+
+(case virtual_element_peek
+  ; A failed try_peek leaves the destination untouched. A successful
+  ; one replaces just the selected element and leaves the message queued.
+  (source "peek.sv" #"
+interface Bus;
+    bit [95:0] data[2][3];
+endinterface
+module Top(output int empty, ok, saved, remaining, lo, hi, neighbor);
+    Bus a(), b();
+    virtual Bus v;
+    mailbox #(bit [95:0]) m = new;
+    int i = 1, j = 2;
+    initial begin
+        v = b;
+        b.data[1][2] = 7;
+        empty = m.try_peek(v.data[i][j]);
+        saved = b.data[1][2];
+        m.put(96'h01234567_ffeeddcc_76543210);
+        ok = m.try_peek(v.data[i][j]);
+        lo = b.data[1][2][31:0];
+        hi = b.data[1][2][95:64];
+        neighbor = b.data[1][1];
+        remaining = m.num();
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq empty 0) (assert_eq saved 7)
+  (assert_eq ok 1) (assert_eq remaining 1)
+  (assert_eq lo 1985229328) (assert_eq hi 19088743)
+  (assert_eq neighbor 0))

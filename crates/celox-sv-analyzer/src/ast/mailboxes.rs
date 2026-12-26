@@ -475,6 +475,7 @@ struct Destination {
     handle: Expr,
     interface: std::sync::Arc<virtual_interfaces::VirtualInterface>,
     member: String,
+    template: Expr,
 }
 
 pub(super) struct Call {
@@ -504,7 +505,11 @@ impl Call {
             &destination.member,
             |_, signal| {
                 let mut args = self.args.clone();
-                args[1] = Expr::Ident(signal);
+                args[1] = virtual_interfaces::replace(
+                    args[1].clone(),
+                    &destination.template,
+                    &Expr::Ident(signal),
+                );
                 Ok(vec![Stmt::Eval(events::call(self.op, args))])
             },
         )
@@ -530,7 +535,8 @@ impl Call {
             dimensions,
             |signal| {
                 let mut args = self.args.clone();
-                args[1] = signal;
+                args[1] =
+                    virtual_interfaces::replace(args[1].clone(), &destination.template, &signal);
                 Ok(events::call(self.op, args))
             },
         )
@@ -811,27 +817,62 @@ pub(super) fn call(
     if let Some(tag) = tag {
         args.push(Expr::Literal(format!("\"{tag}\"")));
     }
+    // A ref argument can select an element of an unpacked array
+    // (13.5.2). Bind it in the member template, keeping the indices
+    // on the destination until the selected instance makes the call.
+    let mut base = expression_binding::ungroup(argument, native);
+    let mut indices = 0;
+    while !put
+        && let ExprKind::Select {
+            expression,
+            dimension,
+        } = &native.expression(base).kind
+        && matches!(dimension.kind, celox_sv_syntax::DimensionKind::Index(_))
+    {
+        base = expression_binding::ungroup(*expression, native);
+        indices += 1;
+    }
     let destination = if !put
         && let Some((receiver, interface, member)) =
-            virtual_interfaces::native_member(tree, session, argument, native, dimensions)
+            virtual_interfaces::native_member(tree, session, base, native, dimensions)
                 .transpose()?
     {
         clocking::reject_write(argument, native, tree, session, dimensions)?;
         virtual_interfaces::check_write(session, &interface, &member)?;
-        if virtual_interfaces::member(session, &interface, &member)?
-            .0
-            .is_net
-        {
+        let (found, _) = virtual_interfaces::member(session, &interface, &member)?;
+        if found.is_net {
             return Err(AnalyzerError::InvalidCallArguments {
                 subroutine: format!("mailbox.{method}"),
                 detail: format!("net `{member}` is not a variable (IEEE 1800-2023 13.5.2)"),
             });
         }
+        let template = Expr::Ident(virtual_interfaces::template(&interface.key(), &member));
+        args[1] = if indices == 0 {
+            template.clone()
+        } else {
+            let ty = found.clone().type_in(&mut session.types);
+            if indices != ty.unpacked_ranges().len() {
+                return Err(AnalyzerError::InvalidCallArguments {
+                    subroutine: format!("mailbox.{method}"),
+                    detail: "expected an unpacked array element (IEEE 1800-2023 13.5.2)".into(),
+                });
+            }
+            let target = expression_binding::variable_lvalue(
+                argument,
+                native,
+                tree,
+                session,
+                dimensions,
+                ty.is_chandle(),
+            )?;
+            statements::expr_from_lvalue(tree, &session.types, &target, dimensions)
+        };
         let handle = expression_binding::value(receiver, native, tree, session, dimensions)?;
         Some(Box::new(Destination {
             handle,
             interface,
             member,
+            template,
         }))
     } else {
         None
