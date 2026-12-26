@@ -119,6 +119,7 @@ impl ProcModule<'_> {
     /// Discard a lowering-only variable and its binding without disturbing
     /// a newer binding of the same name. Its ID remains allocated.
     pub(in crate::lowering) fn discard_variable(&mut self, id: SourceVarId) {
+        self.dpi_sequence_layouts.remove(&id);
         if let Some(variable) = self.variables.remove(&id)
             && let Some(name) = variable.path.first()
             && self.name_to_id.get(name) == Some(&id)
