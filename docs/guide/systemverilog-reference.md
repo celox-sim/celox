@@ -101,7 +101,7 @@ A bind directive binds once however many instances of the module holding it the 
 | Aspect | Not supported |
 | --- | --- |
 | **Storage and contexts** | Nets, parameters, and `static`, `rand`, or `const` class properties |
-| **Scalar and nested members** | Whole-struct equality on structs containing `real` or `shortreal` members. Fixed-size arrays or dynamic containers of such structs. |
+| **Scalar and nested members** | Whole-struct equality on structs containing `real` or `shortreal` members. Fixed-size arrays of such structs. Equality comparisons between dynamic containers of such structs. |
 | **Fixed-size array members** | Fixed-size array members of enum, packed aggregate, `string`, handle, or unpacked struct type; declared initial values on fixed-size array members; structs with fixed-size array members as ports, class properties, reference arguments, subroutine results, or dynamic container elements |
 | **Dynamic container members (7.2.1)** | Declared initial values on container members; fixed-size arrays of dynamic containers (`int a[2][$]`); `%p` of a struct with a container member; fixed-size arrays of such structs; mutating a container member of a struct stored inside another container (`q[i].m.push_back(x)`, `q[i].m[j] = x`, `q[i].m = x` — read-only there) |
 | **Fixed-size arrays of structs** | Module ports, member initializers, and multidimensional arrays of structs with strings. Arrays of structs with only handles, dynamic containers, or mixed-state integral leaves |
@@ -1252,8 +1252,9 @@ sharing a C name must agree on types, directions and array bounds.
 
 Open arrays are permitted on imports. One-dimensional dynamic arrays and
 queues can be passed to `input` and `inout` open arrays, including sequences
-of unpacked structs with integral or string fields. Nested dynamic containers
-and sequences of structs with array or floating-point members are unsupported.
+of unpacked structs with integral, string, `real` or `shortreal` fields.
+Nested dynamic containers and sequences of structs with array members are
+unsupported.
 
 Call exports after registration, for example from an `initial` block.
 After `svSetScope` selects a module instance, reads and writes of hierarchical
