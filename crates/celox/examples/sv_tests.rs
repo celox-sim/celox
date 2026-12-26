@@ -2798,6 +2798,64 @@ int check_call(int n) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_outputs_preserve_the_condition_that_selected_the_call() {
+        let sv = r#"module top;
+    import "DPI-C" context function int change(output int target, input int value, input int result);
+    int flag, value;
+    bit [1:0] bits = 2'b10;
+    initial begin
+        flag = 2;
+        value = flag && change(flag, 0, 1);
+        if (value != 1 || flag != 0) $fatal(1, "and");
+        value = flag || change(flag, 1, 0);
+        if (value != 0 || flag != 1) $fatal(1, "or");
+        value = flag ? change(flag, 0, 27) : 45;
+        if (value != 27 || flag != 0) $fatal(1, "conditional");
+        value = bits[flag ? 0 : change(flag, 1, 1)];
+        if (value != 1 || flag != 1) $fatal(1, "conditional index");
+        value = bits[flag && change(flag, 0, 1)];
+        if (value != 1 || flag != 0) $fatal(1, "logical index");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int change(int *target, int value, int result) {
+    *target = value;
+    return result;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_outputs_preserve_an_unknown_condition() {
+        let sv = r#"module top;
+    import "DPI-C" context function int choose(output logic target, input int value);
+    logic flag;
+    logic [3:0] value;
+    initial begin
+        flag = 1'bx;
+        value = flag ? choose(flag, 12) : choose(flag, 15);
+        if (value !== 4'b11xx || flag !== 1'b1) $fatal(1, "conditional");
+        flag = 1'bx;
+        value = flag && choose(flag, 1);
+        if (value !== 4'b000x || flag !== 1'b1) $fatal(1, "and");
+        flag = 1'bz;
+        value = flag || choose(flag, 0);
+        if (value !== 4'b000x || flag !== 1'b1) $fatal(1, "or");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int choose(svLogic *target, int value) {
+    *target = sv_1;
+    return value;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_uvm_builtins_and_native_callbacks_share_a_scope() {
         let sv = r#"module top;
     import "DPI-C" context function int uvm_hdl_read(input string path, output logic [63:0] value);

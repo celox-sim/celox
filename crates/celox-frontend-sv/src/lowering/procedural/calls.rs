@@ -110,6 +110,26 @@ impl ProcModule<'_> {
     }
 }
 
+/// A read of the time or a string operation needs hoisting but cannot
+/// change the inputs of a preceding condition. Do not give such reads
+/// extra persistent temporaries: the direct interpreter evaluates them
+/// in place, and state files match temporaries by name across backends.
+/// Still inspect every argument for nested calls that can write.
+fn may_change_inputs(callee: &sv::ir::Callee) -> bool {
+    match callee {
+        sv::ir::Callee::String(op) => matches!(op, sv::ir::StringOp::Format { .. }),
+        _ => callee.is_effectful(),
+    }
+}
+
+pub(in crate::lowering) fn may_write(expr: &sv::ir::Expr) -> bool {
+    expr_calls(expr, &mut may_change_inputs)
+}
+
+pub(in crate::lowering) fn const_may_write(expr: &sv::ir::ConstExpr) -> bool {
+    const_calls(expr, &mut may_change_inputs)
+}
+
 /// Whether a constant-expression operand, such as a run-time select index,
 /// calls a subroutine.
 pub(in crate::lowering) fn const_calls(

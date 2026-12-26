@@ -174,6 +174,30 @@ impl Ff<'_, '_> {
         self.lower_slt(&arena, node)
     }
 
+    /// Save the condition before evaluating another operand that can
+    /// change its inputs. Use the same value for control flow and for
+    /// the final expression, even across a suspending host request.
+    /// A reduction preserves an ambiguous truth value (11.4.7, 11.4.11).
+    pub(super) fn save_truth(&mut self, expr: &sv::ir::Expr) -> Result<String, sv::AnalyzerError> {
+        let mut arena = SLTNodeArena::new();
+        let node = self.expr_slt(
+            &floating::condition(expr, self.m.variables, self.m.name_to_id),
+            None,
+            &mut arena,
+        )?;
+        let truth = arena
+            .alloc(SLTNode::Unary(UnaryOp::Or, node))
+            .map_err(slt_error)?;
+        let value = self.lower_slt(&arena, truth)?;
+        let four_state = matches!(
+            self.b.register(&value),
+            celox_sir::RegisterType::Logic { .. }
+        );
+        let (id, name) = self.m.temp("condition", 1, false, four_state);
+        self.store(id, SIROffset::Static(0), 1, value);
+        Ok(name)
+    }
+
     /// The truth of a procedural condition as a one-bit register.
     pub(super) fn eval_truth(
         &mut self,
