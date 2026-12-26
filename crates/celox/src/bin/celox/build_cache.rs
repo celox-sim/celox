@@ -198,6 +198,11 @@ fn file_hash(path: &Path) -> io::Result<String> {
     Ok(hash.finalize().to_hex().to_string())
 }
 
+fn hash_native_bit_pack(hash: &mut blake3::Hasher) {
+    let enabled = celox::DiagnosticsOptions::native_bit_pack_from_env();
+    field(hash, &[u8::from(enabled)]);
+}
+
 fn dependency_hash(path: &Path) -> io::Result<Option<String>> {
     match file_hash(path) {
         Ok(hash) => Ok(Some(hash)),
@@ -666,6 +671,7 @@ impl BuildCache {
             &mut hash,
             format!("{:?}", celox::DiagnosticsOptions::from_env()).as_bytes(),
         );
+        hash_native_bit_pack(&mut hash);
         // Value uses ordered object keys, including metadata's HashMaps.
         // Lockfile's active lock_table is skipped by serde; projects() reads
         // that table in stable order, including refreshed dependency properties.
@@ -784,6 +790,7 @@ impl BuildCache {
             &mut hash,
             format!("{:?}", celox::DiagnosticsOptions::from_env()).as_bytes(),
         );
+        hash_native_bit_pack(&mut hash);
         match key.sources {
             SvCacheSources::Raw(sources) => {
                 field(&mut hash, b"raw");
@@ -859,6 +866,7 @@ impl BuildCache {
             &mut hash,
             format!("{:?}", celox::DiagnosticsOptions::from_env()).as_bytes(),
         );
+        hash_native_bit_pack(&mut hash);
         let root = if let Ok(metadata_path) = veryl_metadata::Metadata::search_from(source) {
             let mut metadata = veryl_metadata::Metadata::load(&metadata_path)
                 .map_err(|error| format!("failed to load {}: {error}", metadata_path.display()))?;

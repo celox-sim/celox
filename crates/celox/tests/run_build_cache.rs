@@ -1160,6 +1160,24 @@ fn sv_native_image_compile_once_and_run_without_sources() {
 }
 
 #[test]
+fn native_bit_pack_separates_cached_images() {
+    let project = project(SOURCE);
+    cached(project.path(), &[], "miss", true);
+    for (flag, status) in [("0", "hit"), ("1", "miss"), ("1", "hit")] {
+        let output = run_with_env(
+            project.path(),
+            &["--build-cache-dir", "cache"],
+            true,
+            &[("CELOX_NATIVE_BIT_PACK", flag.as_ref())],
+        );
+        assert!(
+            output.contains(&format!("CELOX_BUILD_CACHE test=t status={status}")),
+            "{output}"
+        );
+    }
+}
+
+#[test]
 fn env_build_cache_dir_no_build_cache_and_lru_eviction() {
     let temp = tempfile::tempdir().unwrap();
     let src_dir = temp.path().join("sv");
