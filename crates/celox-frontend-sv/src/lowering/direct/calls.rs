@@ -1,7 +1,9 @@
 //! Functions and class methods run within one process activation.
 //! Bind the body once per instance and evaluate actual arguments at the call.
 use super::*;
-use celox_frontend_core::direct::{Function, FunctionStep as Step, Input, Invocation, LoopTest};
+use celox_frontend_core::direct::{
+    ContainerMethod, Function, FunctionStep as Step, Input, Invocation, LoopTest,
+};
 use sv::ir::{ParamDirection, Subroutine};
 
 struct Effects {
@@ -621,15 +623,15 @@ impl<'a> Context<'a> {
                 self.process_random?;
                 let width = b.width;
                 let part = ff::element_place(part);
-                let place = self.place_operand(part)?;
-                let mut target = &place;
-                while let Op::Checked(_, _, inner) = &target.op {
-                    target = inner;
-                }
+                let mut place = self.place_operand(part)?;
                 if place.width != width {
                     return None;
                 }
-                match &target.op {
+                let mut target = &mut place;
+                while let Op::Checked(_, _, ref mut inner) = target.op {
+                    target = inner;
+                }
+                match &mut target.op {
                     Op::Object(method, _)
                         if matches!(
                             **method,
@@ -637,10 +639,18 @@ impl<'a> Context<'a> {
                         ) => {}
                     Op::Slice(base, _) | Op::Select(base, _) if matches!(base.op, Op::Read(_)) => {}
                     Op::Container(
-                        celox_frontend_core::direct::ContainerMethod::Element { .. }
-                        | celox_frontend_core::direct::ContainerMethod::Reference,
-                        ..,
+                        method @ (ContainerMethod::Element { .. } | ContainerMethod::Reference),
+                        _,
+                        args,
                     ) => {
+                        if matches!(method, ContainerMethod::Element { fixed_row: false })
+                            && let Some(counter) = self.cell_counter()
+                        {
+                            // A reference binds a cell in place of reading
+                            // the element or evaluating its default row.
+                            args.truncate(2);
+                            args.push(counter.clone());
+                        }
                         self.container_receiver(&place, part)?;
                     }
                     _ => return None,

@@ -6,6 +6,22 @@ use celox_heap::{
     ops::{self, encode},
 };
 
+/// Watched element writes carry a final change counter after the heap
+/// arguments. Pop methods can instead have a lazy third (default row) operand.
+pub(super) fn update_args(method: ContainerMethod, args: &[Expr]) -> (&[Expr], Option<&Expr>) {
+    let ContainerMethod::Update { opcode, .. } = method else {
+        return (args, None);
+    };
+    match (opcode, args) {
+        (heap::SET, [_, _, _, counter]) => (&args[..3], Some(counter)),
+        (
+            heap::REVERSE | heap::SORT | heap::RSORT | heap::SHUFFLE | heap::SWAP_NEXT,
+            [_, _, counter],
+        ) => (&args[..2], Some(counter)),
+        _ => (args, None),
+    }
+}
+
 /// The object and index are evaluated once. The heap tracks a queue
 /// element across moves, and a dynamic array position across reordering.
 /// Replacing the sequence detaches the cell without destroying its value.
@@ -40,10 +56,10 @@ impl Eval<'_> {
         width: usize,
         layout: u64,
         fixed_row: bool,
-        receiver: &Expr,
-        index: &Expr,
+        args: &[Expr],
     ) -> Exec<Reference> {
-        let receiver = self.capture_reference(receiver)?;
+        let receiver = self.capture_reference(&args[0])?;
+        let index = &args[1];
         if fixed_row {
             let position = self
                 .expr(index)?
@@ -57,7 +73,7 @@ impl Eval<'_> {
             })));
         }
         let id = self.attach_cell(&receiver, layout, index)?;
-        Ok(Self::element_reference(receiver, layout, width, id, None))
+        Ok(Self::element_reference(receiver, layout, width, id, args))
     }
 
     pub(super) fn bound_cell(
@@ -68,13 +84,7 @@ impl Eval<'_> {
     ) -> Exec<Reference> {
         let receiver = self.capture_reference(&args[0])?;
         let id = objects::known(&self.expr(&args[1])?);
-        let counter = args.get(2).and_then(|arg| match arg.op {
-            Op::Read(slot) => Some(slot),
-            _ => None,
-        });
-        Ok(Self::element_reference(
-            receiver, layout, width, id, counter,
-        ))
+        Ok(Self::element_reference(receiver, layout, width, id, args))
     }
 
     fn element_reference(
@@ -82,8 +92,12 @@ impl Eval<'_> {
         layout: u64,
         width: usize,
         id: u32,
-        counter: Option<usize>,
+        args: &[Expr],
     ) -> Reference {
+        let counter = args.get(2).and_then(|arg| match arg.op {
+            Op::Read(slot) => Some(slot),
+            _ => None,
+        });
         Reference::Cell(std::rc::Rc::new(Cell {
             receiver,
             layout,
@@ -426,6 +440,7 @@ impl Eval<'_> {
                 | ContainerMethod::Element { .. }
                 | ContainerMethod::Call(heap::EXISTS)
         );
+        let (args, counter) = update_args(method, args);
         let (args, default_row) = match (method, args) {
             (
                 ContainerMethod::Element { .. } | ContainerMethod::Update { pop: true, .. },
@@ -684,6 +699,9 @@ impl Eval<'_> {
                     destination.ok_or(SimulatorErrorCode::InternalError)?,
                     handle,
                 );
+                if let Some(counter) = counter {
+                    self.property_changed(counter);
+                }
                 if let Some(value) = popped {
                     if value.payload.is_zero()
                         && let Some(row) = default_row

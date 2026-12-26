@@ -460,3 +460,84 @@ endmodule"#)
 endmodule
 "#)
  (top Top) (run_until 0) (assert_eq done 1) (assert_eq errors 0))
+
+(case wait_element_queue_move
+  ; The reference follows the element past pop_front (7.10.3). A later
+  ; assignment to that element must wake the level wait in the task.
+  (source "queue.sv" #"
+module Top(output int observed, updated);
+    int q[$];
+    task automatic watch(ref int x, output int value);
+        wait (x == 5);
+        value = x;
+        x += 7;
+    endtask
+    initial begin
+        q = '{1, 2};
+        watch(q[1], observed);
+        updated = q[0];
+    end
+    initial begin
+        #1 void'(q.pop_front());
+        #1 q[0] = 5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq observed 0)
+  (run_until 3) (assert_eq observed 5) (assert_eq updated 12))
+
+(case wait_element_array_reverse
+  (source "array.sv" #"
+module Top(output int observed, updated);
+    int a[];
+    task automatic watch(ref int x, output int value);
+        wait (x > 3);
+        value = x;
+        x = 8;
+    endtask
+    initial begin
+        a = '{2, 5};
+        watch(a[0], observed);
+        updated = a[0];
+    end
+    initial #1 a.reverse();
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq observed 5) (assert_eq updated 8))
+
+(case wait_element_scan
+  (source "scan.sv" #"
+module Top(output int observed, count);
+    int q[$];
+    task automatic watch(ref int x, output int value);
+        wait (x == 42);
+        value = x;
+    endtask
+    initial begin
+        q.push_back(0);
+        watch(q[0], observed);
+    end
+    initial #1 count = $sscanf("42", "%d", q[0]);
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq observed 42) (assert_eq count 1))
+
+(case wait_element_function
+  (source "function.sv" #"
+module Top(output int observed);
+    int a[];
+    task automatic watch(ref int x, output int value);
+        wait (x == 5);
+        value = x;
+    endtask
+    function automatic void assign_f(ref int x);
+        x = 5;
+    endfunction
+    initial begin
+        a = '{2};
+        watch(a[0], observed);
+    end
+    initial #1 assign_f(a[0]);
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq observed 5))

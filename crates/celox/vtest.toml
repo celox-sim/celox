@@ -839,6 +839,18 @@ add = ["tiered"]
 [sv.cases."references::ref_elements_of_concurrent_task_activations"]
 add = ["tiered"]
 
+[sv.cases."references::wait_element_array_reverse"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."references::wait_element_function"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."references::wait_element_queue_move"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."references::wait_element_scan"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."scan::sscanf_string_format_expression"]
 add = ["native-image"]
 
