@@ -1,0 +1,1 @@
+Address #7060 review findings about class property storage and context-dependent array arguments. Preserve elements across flat and heap-backed representations and bind patterns in the declared message type.
