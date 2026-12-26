@@ -2982,6 +2982,139 @@ int edit(svOpenArrayHandle values) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_array_expressions_preserve_class_and_row_bounds() {
+        let sv = r#"module top;
+    typedef int row_t[5:3];
+    typedef int seq_t[];
+    class packet;
+        row_t words;
+    endclass
+    function automatic seq_t make_values();
+        seq_t data;
+        data = new[2];
+        data[1] = 41;
+        return data;
+    endfunction
+    import "DPI-C" context function int read_seq(input int data[]);
+    import "DPI-C" context function int edit(inout int data[]);
+    int rows[][5:3];
+    int calls;
+    function automatic int index();
+        calls++;
+        return 1;
+    endfunction
+    initial begin
+        packet p;
+        p = new();
+        p.words[4] = 41;
+        rows = new[2];
+        rows[1][4] = 41;
+        if (edit(p.words) != 42 || p.words[4] != 42) $fatal(1, "property");
+        if (edit(rows[index()]) != 42 || calls != 1 || rows[1][4] != 42)
+            $fatal(1, "selected row");
+        if (read_seq(make_values()) != 41) $fatal(1, "function result");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_seq(const svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 1);
+    return p && svLeft(h, 1) == 0 && svRight(h, 1) == 1 ? *p : -1;
+}
+int edit(svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 4);
+    return p && svLeft(h, 1) == 5 && svRight(h, 1) == 3 ? ++*p : -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_arrays_distinguish_slices_and_part_selects() {
+        let sv = r#"module top;
+    import "DPI-C" context function int edit(inout bit [] bits);
+    import "DPI-C" context function int read_row(input int data[]);
+    import "DPI-C" function int bump(inout int data[]);
+    bit [79:0] x;
+    int bank[2][5:3];
+    initial begin
+        x = '1;
+        bank[1][4] = 41;
+        bank[1][3] = 99;
+        if (!edit(x[59:20]) || x != {20'hfffff, 40'd17, 20'hfffff})
+            $fatal(1, "part-select");
+        if (!read_row(bank[1][5:3])) $fatal(1, "full slice");
+        if (!bump(bank[1][5:4]) || bank[1][4] != 42 || bank[1][3] != 99)
+            $fatal(1, "slice");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(svOpenArrayHandle h) {
+    svBitVecVal *p = svGetArrayPtr(h);
+    if (!p || svDimensions(h) || svLeft(h, 0) != 39 || svRight(h, 0) != 0 ||
+        p[0] != ~0U || (p[1] & 255) != 255) return 0;
+    p[0] = 17;
+    p[1] = 0;
+    return 1;
+}
+int bump(svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 1);
+    if (!p || svLeft(h, 1) != 0 || svRight(h, 1) != 1) return 0;
+    ++*p;
+    return 1;
+}
+int read_row(const svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 1);
+    return p && *p == 41 && svLeft(h, 1) == 0 && svRight(h, 1) == 2;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_array_task_captures_selected_logic_row_before_callback() {
+        let sv = r#"module top;
+    logic [36:0] rows[2][5:3];
+    int sel, calls;
+    function automatic int index();
+        ++calls;
+        return sel;
+    endfunction
+    import "DPI-C" context task edit(inout logic [] v[]);
+    export "DPI-C" task later;
+    task automatic later();
+        #2;
+        sel = 0;
+        rows[0][4] = 77;
+        rows[1][4] = 88;
+    endtask
+    initial begin
+        sel = 1;
+        rows[1][4] = {5'b1x10z, 32'd41};
+        edit(rows[index()]);
+        if ($time != 2 || sel != 0 || calls != 1 || rows[0][4] !== 77 ||
+            rows[1][4] !== {5'bx0z11, 32'd42} || rows[1][5] !== 'x)
+            $fatal(1, "late select");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(svOpenArrayHandle h) {
+    svLogicVecVal *p = svGetArrElemPtr1(h, 4);
+    if (!p || svLeft(h, 1) != 5 || svRight(h, 1) != 3 || svSize(h, 0) != 37 ||
+        p[0].aval != 41 || (p[1].bval & 31) != 9) return 0;
+    if (later()) return 1;
+    ++p[0].aval;
+    p[1] = (svLogicVecVal){19, 20};
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_array_wrappers_check_rank_and_element_type() {
         let c = r#"#include "sv_dpi.h"
 void inspect(svOpenArrayHandle values) { (void)values; }"#;
