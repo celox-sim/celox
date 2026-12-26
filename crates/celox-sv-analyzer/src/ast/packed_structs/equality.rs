@@ -79,6 +79,26 @@ impl Equality<'_> {
             return Ok(binary(real(left), BinaryOp::Eq, real(right)));
         }
         if let Some(storage) = ty.unpacked_struct() {
+            if !ty.unpacked_ranges().is_empty() {
+                // A fixed array occupies one leaf. Compare all its bits
+                // for plain integral records, but skip inactive payloads
+                // within each element containing a tagged union.
+                if !expression_binding::holds_tagged(ty) {
+                    return Ok(binary(left, self.op, right));
+                }
+                let mut element = ty.clone();
+                element.unpacked_ranges_mut().clear();
+                let stride = storage.width();
+                let mut equal = Expr::Literal("1'b1".into());
+                for start in (offset..offset + width).step_by(stride) {
+                    equal = binary(
+                        equal,
+                        BinaryOp::LogicAnd,
+                        self.payload(&element, start, stride)?,
+                    );
+                }
+                return Ok(equal);
+            }
             let mut end = offset + width;
             if !storage.variants.is_empty() {
                 let tag_width = storage.members()[0].width;

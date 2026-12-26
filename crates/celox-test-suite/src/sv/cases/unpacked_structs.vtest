@@ -1586,6 +1586,101 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq defaults 1) (assert_eq positional 1) (assert_eq named 1) (assert_eq copied 1))
 
+(case record_array_leaf_initializer
+  (source "record_array_leaf_initializer.sv" #"
+    module Top(output int first, second, third, fourth, tail);
+      typedef struct { int a; int b; } item_t;
+      typedef struct { item_t items[2]; int tail; } batch_t;
+      initial begin
+        static batch_t data = '{'{'{1, 2}, '{3, 4}}, 5};
+        first = data.items[0].a;
+        second = data.items[0].b;
+        third = data.items[1].a;
+        fourth = data.items[1].b;
+        tail = data.tail;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 1) (assert_eq second 2)
+  (assert_eq third 3) (assert_eq fourth 4) (assert_eq tail 5))
+
+(case record_array_leaf_in_tagged_payload
+  (source "record_array_leaf_in_tagged_payload.sv" #"
+    module Top(output bit different, same, copied, output int updated);
+      typedef struct { int value; } item_t;
+      typedef struct { item_t items[2]; } data_t;
+      typedef union tagged { void Empty; data_t Payload; int Other[]; } variant_t;
+      variant_t u, v;
+      data_t x, y;
+      int i;
+      initial begin
+        i = 0;
+        x.items[0].value = 31;
+        x.items[1].value = 41;
+        y = x;
+        y.items[0].value = 32;
+        u = tagged Payload x;
+        v = tagged Payload y;
+        different = u != v && !(u == v);
+        u.Payload.items[i].value++;
+        updated = u.Payload.items[i].value;
+        same = u == v;
+        copied = x.items[0].value == 31;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq different 1) (assert_eq same 1)
+  (assert_eq copied 1) (assert_eq updated 32))
+
+(case arrays_of_records_as_members
+  (source "batches.sv" #"
+    module Top(output int first, output int second, output bit [7:0] tag,
+               output int original);
+      typedef struct { byte code; int value; } item_t;
+      typedef struct { item_t items[3:2]; byte tail; } batch_t;
+      batch_t data, saved;
+      initial begin
+        int index;
+        data.items[3].value = 17;
+        data.items[2].value = 41;
+        data.items[2].code = 7;
+        data.tail = 11;
+        saved = data;
+        index = 2;
+        data.items[index].value += 1;
+        first = data.items[3].value;
+        second = data.items[2].value;
+        tag = data.items[2].code + data.tail;
+        original = saved.items[2].value;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 17) (assert_eq second 42)
+  (assert_eq tag 18) (assert_eq original 41))
+
+(case arrays_of_records_as_members_four_state
+  (source "batches.sv" #"
+    module Top(output bit same);
+      typedef struct { logic [36:0] n; logic tag; } item_t;
+      typedef struct { item_t items[2]; logic tail; } batch_t;
+      batch_t b;
+      initial begin
+        b.items[1].n = 'z;
+        b.items[0].n = {5'bx101z, 32'hdeadbeef};
+        b.items[0].tag = 1'bx;
+        b.tail = 1'b1;
+        b.items[1].tag = 1'b0;
+        same = b.items[0].n === {5'bx101z, 32'hdeadbeef} &&
+               b.items[1].n === 'z && b.items[0].tag === 1'bx &&
+               b.items[1].tag === 1'b0 && b.tail === 1'b1;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq same 1))
+
 (case fixed_array_members_in_containers
   (source "array_records.sv" #"
     module Top(output bit [6:0] original, output bit [6:0] copied,
