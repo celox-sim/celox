@@ -1,1 +1,6 @@
-Fix the new Active-region settle for unobserved associative arrays in #7104, reproduced by the default-feature check on #7105. Replay dependent mailbox changes on that correction.
+Revision history for #7104:
+
+rev 2 (content) 2026-12-26 11:42 UTC — Fix the new Active-region settle for unobserved associative arrays in #7104, reproduced by the default-feature check on #7105. Replay dependent mailbox changes on that correction.
+rev 1 (initial) 2026-12-26 11:42 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7104,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"cea97084afdc20fb3f80948a7cfb5bf3d48a1f66","timestamp_iso":"2026-12-26T11:42:54Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"cea97084afdc20fb3f80948a7cfb5bf3d48a1f66","new_sha":"c0712c14919fbb63204bb6235c4fc0e05562415d","timestamp_iso":"2026-12-26T11:42:54Z","reason":"Fix the new Active-region settle for unobserved associative arrays in #7104, reproduced by the default-feature check on #7105. Replay dependent mailbox changes on that correction.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/cea97084afdc20fb3f80948a7cfb5bf3d48a1f66...c0712c14919fbb63204bb6235c4fc0e05562415d"}]} -->
