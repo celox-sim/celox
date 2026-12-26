@@ -1008,6 +1008,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn anonymous_dpi_argument_types_belong_to_each_generate_iteration() {
+        // IEEE 1800-2023 27.4 and 6.22.1 c. A shared packed representation
+        // does not make two anonymous declarations the same SV type.
+        let code = r#"module Top;
+            typedef struct packed {logic [7:0] a;} shared_t;
+            for (genvar i=0; i<2; ++i) begin : g
+                import "DPI-C" function int f(input struct packed {logic [7:0] a;} x,
+                                               input shared_t y);
+            end
+        endmodule"#;
+        let source = crate::analyze_source(code, Path::new("generated_dpi.sv")).unwrap();
+        let [first, second] = source.modules()[0].dpi_imports() else {
+            panic!("expected both generated imports");
+        };
+        let mut session = Session::default();
+        let mut element = |argument: &DpiArgument| {
+            let ty = formal_type(&mut session, argument).unwrap();
+            semantic_types::of_type(
+                &mut session.types,
+                &Default::default(),
+                &ty,
+                &ConstEnv::default(),
+            )
+            .unwrap()
+        };
+        let x = [first, second].map(|f| element(&f.arguments()[0]));
+        let y = [first, second].map(|f| element(&f.arguments()[1]));
+        assert!(!session.types.matches(x[0], x[1]));
+        assert!(session.types.equivalent(x[0], x[1]));
+        assert!(session.types.matches(y[0], y[1]));
+    }
+
+    #[test]
     fn uvm_prototypes_bind_to_builtins_by_c_name() {
         let code = "module M;
             import \"DPI-C\" function chandle uvm_re_comp(string re, bit deglob);
