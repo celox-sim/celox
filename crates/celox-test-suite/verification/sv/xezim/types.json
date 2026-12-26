@@ -453,6 +453,17 @@
     },
     {
       "category": "Types",
+      "detail": "types::selected_row_slices_four_state at 1215:40: assert_eq good: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "types::selected_row_slices_four_state",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "types::simulates_systemverilog_bit_ports_as_two_state",
