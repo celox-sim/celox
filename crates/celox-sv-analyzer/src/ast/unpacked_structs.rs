@@ -358,8 +358,7 @@ fn storage_type(
                 };
                 (ty, width)
             } else {
-                if !ty.members.is_empty()
-                    || ty.enumeration().is_some()
+                if expression_binding::holds_tagged(&ty)
                     || !matches!(
                         ty.kind,
                         TypeKind::Bit
@@ -1557,6 +1556,26 @@ mod shape_struct_tests {
                 matches!(error.source_error(), AnalyzerError::Unsupported(reason) if reason.contains("array")),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn array_member_elements_retain_their_assignment_rules() {
+        for (target, reason) in [
+            ("items[0].state[1] = 3;", "enum Top::kind_t"),
+            ("items[0].ptr[1] = 42;", "chandle"),
+            ("items[0].words.tag = 5;", "unindexed array"),
+        ] {
+            let source = format!(
+                "module Top;
+                 typedef enum int {{ IDLE, ACTIVE }} kind_t;
+                 typedef struct packed {{ bit [2:0] tag; }} word_t;
+                 typedef struct {{ kind_t state[2]; chandle ptr[2]; word_t words[2]; }} item_t;
+                 item_t items[]; initial {target} endmodule"
+            );
+            let error =
+                crate::analyze_source(&source, std::path::Path::new("fields.sv")).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
         }
     }
 
