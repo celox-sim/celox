@@ -584,12 +584,65 @@ pub(super) fn signals_from_body_item(
         } else {
             &declared[..]
         };
+        let mut expressions = HashMap::default();
+        if inputs().any(|var| var.expression.is_some()) {
+            let mut scope = declared_scope(tree, session, env, aliases, declared);
+            // Hierarchical names and interface members bind to signals
+            // imported by the scope (14.5, 23.6).
+            let imported = scope::imported(tree);
+            for (name, ty) in ports
+                .iter()
+                .chain(&imported.ports)
+                .map(|p| (p.name(), p.r#type()))
+                .chain(
+                    imported
+                        .state_signals
+                        .iter()
+                        .chain(&imported.signals)
+                        .map(|s| (s.name(), s.r#type())),
+                )
+            {
+                if scope.get(name).is_none() {
+                    let dimensions = procedural::bound_dimensions_from_type(
+                        ty,
+                        &tree.functions,
+                        &mut session.types,
+                        env,
+                    );
+                    scope.insert(name.to_owned(), dimensions);
+                }
+            }
+            for var in inputs() {
+                if let Some(id) = var.expression {
+                    // Declarations precede function bodies. Discover return
+                    // types and member shapes as for a data type query.
+                    let context = dimensions::query_context_for_operand(id, tree, session, &scope)?;
+                    let Some(ty) = clocking::expression_type(id, tree, session, &context) else {
+                        // Let elaboration resolve an as yet unbound path
+                        // in the enclosing design.
+                        if let Err(error) = expression_binding::bind(id, tree, session, &context) {
+                            if imported.declarations_only
+                                && interface_ast::hierarchical_reference(&error)
+                            {
+                                continue;
+                            }
+                            return Err(error);
+                        }
+                        return Err(unsupported(format!(
+                            "type of input expression for clockvar `{}.{}`",
+                            block.name, var.name
+                        )));
+                    };
+                    expressions.insert(var.signal.clone(), ty);
+                }
+            }
+        }
         let declared = clocking::signals(
-            native,
-            clocking,
+            &block,
             selected_name,
             &ports,
             declared,
+            &expressions,
             &mut session.types,
         )?;
         signals.extend(declared);
