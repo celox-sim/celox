@@ -824,12 +824,10 @@ impl Ff<'_, '_> {
         let valid = self.lower_slt(arena, valid)?;
         let value = self.lower_slt(arena, node)?;
         if element_width != packed_element_width {
-            // A whole multi-dimensional element: one store per inner element.
-            if access.lsb != 0 || target_width != element_width {
-                return Err(unsupported(
-                    "partial write of a multi-dimensional array element",
-                ));
-            }
+            // Index by full rows, but consume only the selected columns
+            // from the source, beginning at its least significant bit.
+            let first = access.lsb / packed_element_width;
+            let last = access.msb / packed_element_width;
             let inner_count = element_width / packed_element_width;
             let inner = self.b.alloc_bit(64, false);
             self.b.emit(SIRInstruction::Imm(
@@ -839,7 +837,7 @@ impl Ff<'_, '_> {
             let scaled = self.b.alloc_bit(64, false);
             self.b
                 .emit(SIRInstruction::Binary(scaled, index, BinaryOp::Mul, inner));
-            for inner_index in 0..inner_count {
+            for (slot, inner_index) in (first..=last).enumerate() {
                 let element_index = if inner_index == 0 {
                     scaled
                 } else {
@@ -866,7 +864,7 @@ impl Ff<'_, '_> {
                     self.b.emit(SIRInstruction::Slice(
                         part,
                         value,
-                        inner_index * packed_element_width,
+                        slot * packed_element_width,
                         packed_element_width,
                     ));
                     self.when(valid, |this| {
@@ -887,7 +885,7 @@ impl Ff<'_, '_> {
                 self.b.emit(SIRInstruction::Slice(
                     part,
                     value,
-                    inner_index * packed_element_width,
+                    slot * packed_element_width,
                     packed_element_width,
                 ));
                 let stored = self.b.alloc_logic(packed_element_width);

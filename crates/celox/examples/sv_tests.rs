@@ -3087,8 +3087,14 @@ int edit(svOpenArrayHandle h) {
     import "DPI-C" context function int edit(inout bit [] bits);
     import "DPI-C" context function int read_row(input int data[]);
     import "DPI-C" function int bump(inout int data[]);
+    import "DPI-C" context function void bump_fixed(inout int data[1:0]);
     bit [79:0] x;
     int bank[2][5:3];
+    int calls;
+    function automatic int row();
+        calls++;
+        return 1;
+    endfunction
     initial begin
         x = '1;
         bank[1][4] = 41;
@@ -3098,6 +3104,11 @@ int edit(svOpenArrayHandle h) {
         if (!read_row(bank[1][5:3])) $fatal(1, "full slice");
         if (!bump(bank[1][5:4]) || bank[1][4] != 42 || bank[1][3] != 99)
             $fatal(1, "slice");
+        if (!bump(bank[row()][5:4]) || bank[1][4] != 43 || calls != 1)
+            $fatal(1, "selected slice");
+        bump_fixed(bank[row()][4:3]);
+        if (calls != 2 || bank[1][4] != 44 || bank[1][3] != 100 || bank[1][5] != 0)
+            $fatal(1, "selected slice with fixed bounds");
     end
 endmodule"#;
         let c = r#"#include "sv_dpi.h"
@@ -3114,6 +3125,10 @@ int bump(svOpenArrayHandle h) {
     if (!p || svLeft(h, 1) != 0 || svRight(h, 1) != 1) return 0;
     ++*p;
     return 1;
+}
+void bump_fixed(int *data) {
+    ++data[0];
+    ++data[1];
 }
 int read_row(const svOpenArrayHandle h) {
     int *p = svGetArrElemPtr1(h, 1);

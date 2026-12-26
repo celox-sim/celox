@@ -1092,6 +1092,10 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "unpacked_structs::record_array_checked_indices") => {
                             ("compile_error", "compile", "source_0.sv:3: syntax error")
                         }
+                        (
+                            "icarus",
+                            "types::selected_row_slices" | "types::selected_row_slices_four_state",
+                        ) => ("compile_error", "compile", "doesn't match the context type"),
                         ("icarus", "floating_point::whole_real_arrays_preserve_their_payloads") => {
                             (
                                 "compile_error",

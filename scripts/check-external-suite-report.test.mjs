@@ -722,6 +722,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "types::fixed_chandle_arrays",
                 "types::local_typedefs",
                 "types::ranged_enum_large_suffix",
+                "types::selected_row_slices",
+                "types::selected_row_slices_four_state",
                 "types::type_operator",
                 "types::unpacked_array_assignments_through_selects_and_calls",
                 "unions::packed_mixed_state",
