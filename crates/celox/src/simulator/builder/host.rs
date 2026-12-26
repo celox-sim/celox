@@ -6,6 +6,7 @@ use crate::ir::LaidOutProgram;
 
 pub use celox_design::DeadStorePolicy;
 
+mod bit_pack;
 mod build;
 mod native_compilation;
 mod options;
@@ -981,7 +982,8 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     }
 
     /// Import legacy `CELOX_*` diagnostics switches once at the API boundary.
-    pub fn diagnostics_from_env(self) -> Self {
+    pub fn diagnostics_from_env(mut self) -> Self {
+        self.options.native_bit_pack = crate::DiagnosticsOptions::native_bit_pack_from_env();
         self.diagnostics(crate::DiagnosticsOptions::from_env())
     }
 

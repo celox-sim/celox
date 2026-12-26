@@ -116,6 +116,13 @@ mod host {
             Self::from_env_iter(std::env::vars_os())
         }
 
+        /// The builder and the CLI image cache must agree on this experimental switch.
+        #[doc(hidden)]
+        #[allow(clippy::disallowed_methods)]
+        pub fn native_bit_pack_from_env() -> bool {
+            std::env::var_os("CELOX_NATIVE_BIT_PACK").is_some_and(|value| value != "0")
+        }
+
         /// Parse diagnostics from an environment-like iterator without mutating
         /// process-global state.
         pub fn from_env_iter<K, V>(variables: impl IntoIterator<Item = (K, V)>) -> Self

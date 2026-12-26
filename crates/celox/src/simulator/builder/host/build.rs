@@ -773,6 +773,13 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
                 .host_request_sites
                 .iter()
                 .any(|site| site.kind == celox_design::HostRequestKind::Vcd);
+        if self.options.native_bit_pack
+            && self
+                .options
+                .allows_native_packing(native_image, vcd_recording)
+        {
+            super::bit_pack::run(&mut program);
+        }
         let layout_mode = if vcd_recording {
             crate::backend::memory_layout::MemoryLayoutMode::Packed
         } else {
