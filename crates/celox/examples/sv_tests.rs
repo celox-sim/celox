@@ -1052,6 +1052,83 @@ void edit(const svOpenArrayHandle data) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_arrays_map_fixed_members_in_flat_and_wide_records() {
+        let sv = r#"module top;
+    typedef struct { bit [2:0] n[2:1][0:1]; bit valid; } small_t;
+    typedef struct { int lanes[2]; byte tag; } large_t;
+    small_t a[];
+    large_t b[];
+    import "DPI-C" context function void edit(inout small_t x[], inout large_t y[]);
+    initial begin
+        a = new[1];
+        b = new[2];
+        a[0].n[1][0] = 3;
+        a[0].n[2][1] = 4;
+        b[0].lanes[0] = 7;
+        b[1].lanes[1] = -4;
+        b[1].tag = 1;
+        edit(a, b);
+        if (a[0].n[1][0] != 3 || a[0].n[2][0] != 5 || a[0].n[2][1] != 4 ||
+            !a[0].valid) $fatal(1, "flat record");
+        if (b[0].lanes[0] != 8 || b[1].lanes[1] != -6 || b[1].tag != 3)
+            $fatal(1, "wide record");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle x, const svOpenArrayHandle y) {
+    small_t *a = svGetArrElemPtr1(x, 0);
+    large_t *b = svGetArrayPtr(y);
+    if (a && b && svSize(y, 1) == 2 && a->n[0][0][0] == 3 && a->n[1][1][0] == 4) {
+        a->n[1][0][0] = 5;
+        a->valid = 1;
+        b[0].lanes[0]++;
+        b[1].lanes[1] -= 2;
+        b[1].tag += 2;
+    }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_arrays_preserve_neighboring_bits_and_masks_of_queue_members() {
+        let sv = r#"module top;
+    typedef struct { byte tag; logic [8:0] words[2:1]; bit [2:0] data[3]; } item_t;
+    item_t q[$];
+    item_t v;
+    import "DPI-C" context function void edit(inout item_t items[]);
+    initial begin
+        v.words[2] = 9'h1aa;
+        v.words[1] = 9'b1_xz01_0z1x;
+        v.tag = 42;
+        v.data[0] = 3;
+        v.data[1] = 4;
+        v.data[2] = 1;
+        q.push_back(v);
+        edit(q);
+        if (q[0].words[2] !== 9'h1aa || q[0].words[1] !== 9'bz_1010_0x01 ||
+            q[0].data[2] != 5 || q[0].data[1] != 4 || q[0].data[0] != 3 ||
+            q[0].tag != 43 || v.words[1] !== 9'b1_xz01_0z1x) $fatal(1, "queue");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle h) {
+    item_t *v = svGetArrElemPtr1(h, 0);
+    if (v && v->words[0][0].aval == 0x193 && v->words[0][0].bval == 0xc5 &&
+        v->words[1][0].aval == 0x1aa && !v->words[1][0].bval && v->data[2][0] == 1) {
+        v->words[0][0].aval = 0xa5;
+        v->words[0][0].bval = 0x104;
+        v->tag++;
+        v->data[2][0] = 5;
+    }
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_arrays_copy_floating_record_fields_at_their_declared_precision() {
         let sv = r#"module top;
     typedef struct { real x; shortreal y; int n; } item_t;

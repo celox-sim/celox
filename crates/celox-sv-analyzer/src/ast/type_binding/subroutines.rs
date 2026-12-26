@@ -127,6 +127,17 @@ pub(in crate::ast) fn port_formals<'a>(
         if ty.unpacked_struct().is_some() && !ty.unpacked_ranges.is_empty() {
             ty = unpacked_structs::array_storage(ty, tree, &session.types, context)?;
         }
+        // This restriction applies to SV references. A forwarded open
+        // array above aliases the entire actual only for DPI copy-in/out.
+        if direction.is_reference()
+            && ty
+                .unpacked_struct_in(&session.types)
+                .is_some_and(|aggregate| aggregate.has_array_members())
+        {
+            return Err(unsupported(
+                "unpacked structure array members in subroutine interfaces",
+            ));
+        }
         result.push((name, direction, ty, port.default));
     }
     Ok(result)
