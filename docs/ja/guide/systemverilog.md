@@ -100,7 +100,7 @@ SystemVerilog から C 関数を呼び出せます。
 関数や共有ライブラリは `dpi_function` / `dpi_library` で登録します。
 C と SV の型を一致させる必要があるため、どちらも `unsafe` API です。
 `celox run` コマンドは `--dpi-lib PATH` で共有ライブラリをリンクします。
-POSIX 環境では `--dpi-source FILE.c` で C ソースをコンパイルできます。
+POSIX 環境では `--dpi-source FILE` で C と C++ のソースをコンパイルできます。
 対応する型や呼び出し位置、C から SV へのコールバックは [DPI-C imports](./systemverilog-reference#dpi-c-imports)を参照してください。
 
 ## covergroup のカバレッジを読む

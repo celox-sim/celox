@@ -1385,6 +1385,20 @@ endfunction
     }
 }
 
+fn run_compiler(command: &mut Command) -> Result<(), String> {
+    let output = command.output().map_err(|err| {
+        format!(
+            "cannot run {}: {err}",
+            command.get_program().to_string_lossy()
+        )
+    })?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
+}
+
 /// Prepared DPI-C sources and callbacks for a SystemVerilog design.
 /// Use [`crate::SimulatorBuilder::dpi_sources`] to link each simulation.
 #[derive(Debug, Default)]
@@ -1396,7 +1410,8 @@ pub struct DpiSources {
 
 impl DpiSources {
     /// Generate wrappers in the supplied preprocessed SV sources and compile
-    /// trusted C sources with the host C compiler. Pass the rewritten SV to
+    /// trusted C and C++ sources with the host compilers. C++ implementations
+    /// must use C linkage for the DPI entry points. Pass the rewritten SV to
     /// [`crate::Simulation::from_sv_sources`]. Compilation needs POSIX threads.
     /// On Linux, precompiled shared libraries can also call exported SV code.
     pub fn prepare(
@@ -1454,27 +1469,66 @@ impl DpiSources {
         write("svdpi.c", include_str!("sources/svdpi.c").to_owned())?;
         write("sv_dpi.h", header)?;
         write("celox_dpi.c", c)?;
-        let mut cc = Command::new("cc");
-        cc.args(["-std=gnu11", "-shared", "-fPIC", "-pthread", "-I"])
-            .arg(dir.path());
+        let inputs = [dir.path().join("celox_dpi.c"), dir.path().join("svdpi.c")]
+            .into_iter()
+            .map(Ok)
+            .chain(native.iter().map(std::fs::canonicalize))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?;
+        let cxx = inputs.iter().any(|path| {
+            matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("cc" | "cpp" | "cxx" | "C")
+            )
+        });
+        let compiler = |driver| {
+            let mut command = Command::new(driver);
+            command.args(["-fPIC", "-pthread", "-I"]).arg(dir.path());
+            for inc in includes {
+                command.arg("-I").arg(inc);
+            }
+            command
+        };
+        // The C++ driver supplies the appropriate standard library. It
+        // can also treat .c inputs as C++, so compile the C glue and any
+        // user C files separately in a mixed-language build.
+        let mut cc = compiler(if cxx { "c++" } else { "cc" });
+        if !cxx {
+            cc.arg("-std=gnu11");
+        }
+        cc.arg("-shared");
         // The process can already export an unrelated function with the
         // same C name (for example glibc's step). Calls from the model to
         // functions defined in this shared object must stay in this instance.
         if cfg!(target_os = "linux") {
             cc.arg("-Wl,-Bsymbolic-functions");
+            // GCC can give template statics and inline locals GNU unique
+            // linkage, which joins their storage across RTLD_LOCAL copies
+            // of the model. Clang does not need or accept this option.
+            if cxx
+                && compiler("c++")
+                    .args(["-fno-gnu-unique", "-x", "c++", "-fsyntax-only", "-"])
+                    .output()
+                    .is_ok_and(|probe| probe.status.success())
+            {
+                cc.arg("-fno-gnu-unique");
+            }
         }
-        for inc in includes {
-            cc.arg("-I").arg(inc);
+        for (index, path) in inputs.into_iter().enumerate() {
+            if cxx && path.extension().is_some_and(|ext| ext == "c") {
+                let object = dir.path().join(format!("source_{index}.o"));
+                run_compiler(
+                    compiler("cc")
+                        .args(["-std=gnu11", "-c"])
+                        .arg(path)
+                        .arg("-o")
+                        .arg(&object),
+                )?;
+                cc.arg(object);
+            } else {
+                cc.arg(path);
+            }
         }
-        cc.arg(dir.path().join("celox_dpi.c"))
-            .arg(dir.path().join("svdpi.c"))
-            .args(
-                native
-                    .iter()
-                    .map(std::fs::canonicalize)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|err| err.to_string())?,
-            );
         // On ELF systems the model and generated exports must be in a
         // common loader group. Keep even weakly referenced task imports.
         if cfg!(target_os = "linux") && !libraries.is_empty() {
@@ -1489,14 +1543,7 @@ impl DpiSources {
                 cc.arg(path);
             }
         }
-        let output = cc
-            .arg("-o")
-            .arg(dir.path().join("dpi.so"))
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-        }
+        run_compiler(cc.arg("-o").arg(dir.path().join("dpi.so")))?;
         let mut edits = Vec::new();
         for (id, (file, range)) in bindings.sites.iter().enumerate() {
             let mut wrapper = bindings.wrapper(id);

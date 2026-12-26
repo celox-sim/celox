@@ -1216,9 +1216,14 @@ such an import is a run-time error that names the import and says it was
 elaborated without its C body. It is off unless requested; simulation and
 every other build keep the error.
 
-On POSIX hosts, pass each C source file to `celox run --dpi-source FILE.c`.
+On POSIX hosts, repeat `--dpi-source FILE` for each source file. For
+example, `celox run top.sv --dpi-source model.c --dpi-source driver.cpp`
+compiles the C code with `cc` and uses `c++` for the C++ code and final link.
+C++ sources can use the extensions `.cc`, `.cpp`, `.cxx` and `.C`.
 Celox provides `svdpi.h` for the standard types and APIs and `sv_dpi.h` for
-design-specific callback prototypes. It compiles the sources with `cc`.
+design-specific callback prototypes. Use `extern "C"` for DPI entry points
+defined in C++ when the generated header does not declare them.
+
 On Linux, libraries passed to `celox run --dpi-lib` can also call back into SV.
 On Linux with glibc, each simulation loads its precompiled callback libraries
 and their dependencies in a separate loader namespace. On other Linux systems,
