@@ -398,7 +398,7 @@ impl RuntimeDesign {
         let mut variables = HashMap::default();
         variables.reserve(capacity);
         semantic.state_objects.reserve(capacity);
-        for (address, info) in ordered {
+        for (address, mut info) in ordered {
             let instance = instances.get_mut(&address.instance_id).ok_or_else(|| {
                 DesignProjectionError::InvalidRuntimeDesign {
                     reason: format!("state address {address} has no instance"),
@@ -406,7 +406,9 @@ impl RuntimeDesign {
             })?;
             instance.state_addresses.push(address);
             instance.source_variables.insert(info.id, address);
-            if !semantic.events.sensed_signals.contains_key(&address) {
+            if info.take_direct_visibility()
+                && !semantic.events.sensed_signals.contains_key(&address)
+            {
                 instance
                     .path_index
                     .entry(info.path.clone())
