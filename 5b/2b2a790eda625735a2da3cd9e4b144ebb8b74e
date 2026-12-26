@@ -1,0 +1,6 @@
+Revision history for #7041:
+
+rev 2 (content) 2026-12-26 03:47 UTC — Keep the event cases beside the other pulse tests to avoid the pending generated-interface regressions in #7028. Isolate the original spurious wake and check the first qualified edge separately.
+rev 1 (initial) 2026-12-26 03:47 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7041,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"7e320801ab537e16935647be31dea8e043ce2bbe","timestamp_iso":"2026-12-26T03:47:11Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"7e320801ab537e16935647be31dea8e043ce2bbe","new_sha":"6b1f35161a9fbf3882af930611f062d847a5be4c","timestamp_iso":"2026-12-26T03:47:11Z","reason":"Keep the event cases beside the other pulse tests to avoid the pending generated-interface regressions in #7028. Isolate the original spurious wake and check the first qualified edge separately.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/7e320801ab537e16935647be31dea8e043ce2bbe...6b1f35161a9fbf3882af930611f062d847a5be4c"}]} -->
