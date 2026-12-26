@@ -255,7 +255,6 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
   - Module instance arrays require one dimension and nonnegative bounds.
   - Package nets ([#1146](https://github.com/celox-sim/celox/issues/1146)); a package variable cannot be a clock or reset.
   - Wildcard imports (26.3): a module, interface, program, or package scope, a generate block, and a procedural block each bind a name once for their whole body (`export p::x;` binds it in the package), not per reference. References covered by one binding that denote different declarations at their positions are rejected ([#4646](https://github.com/celox-sim/celox/issues/4646)); a name that an earlier reference imported through a wildcard import stays bound to that declaration after a later wildcard import that also declares it, as the standard specifies. A block-local initializer reading a package variable through the block's own wildcard import is also rejected ([#4350](https://github.com/celox-sim/celox/issues/4350)).
-  - Only one source file may declare `$unit` variables.
 - **Types and expressions:**
   - Constant out-of-range part-selects of structure members, and continuous assignments to out-of-range part-selects of array elements or inner packed dimensions ([#88](https://github.com/celox-sim/celox/issues/88)).
   - Run-time part-selects and element selects of a member of an element of a packed array of structures that is itself a member of a packed structure, such as `s.regs[i].q[j +: 4]`.
@@ -1118,7 +1117,10 @@ which designs need the timed `Simulation` API and what the host can observe.
   `M$I`. Instance array elements are addressed by their declared index
   (`dut.u[3]`, `child_signal(&[("u", 3)], "y")`). A package variable is
   named `p::v` and a compilation-unit variable `$unit::v` in
-  `sim.signal(…)`. Hierarchical names can address signals, including
+  `sim.signal(…)`. When several compilation units own variables, use
+  `$unit[i]::v` in the host API, where `i` is the zero-based index of
+  the source file. In SV each file still uses `$unit::v` for its own
+  variable. Hierarchical names can address signals, including
   `string` variables, in both SystemVerilog code and the host API.
 - **Heap and checkpoints.** Strings, class objects, containers, and the
   objects `process::self()` returns live in a heap collected between time
