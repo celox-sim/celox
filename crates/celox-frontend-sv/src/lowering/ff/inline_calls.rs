@@ -160,17 +160,21 @@ impl Ff<'_, '_> {
                 "function call `{name}` with too many arguments"
             )));
         }
-        // A fixed formal normally receives an SV value, including a
-        // pattern or a selected row. A sequence passed to a DPI adapter
-        // needs the original heap layout until its helper import runs.
+        // A sequence needs the original heap layout until the helper
+        // import runs. A writable selection also needs one frozen place
+        // shared by copy-in and copy-out. An input pattern still takes
+        // its value in the context of the fixed formal.
         for (param, actual) in subroutine.params.iter_mut().zip(args) {
             if param.r#type.is_dpi_sized_formal()
-                && let Some(sv::ir::Expr::Ident(name)) = actual
-                && let Some(id) = self.m.id(name)
-                && self
-                    .m
-                    .dpi_sequence_layouts
-                    .contains_key(&self.m.declared(id))
+                && let Some(expr) = actual
+                && match expr {
+                    sv::ir::Expr::Ident(name) => self.m.id(name).is_some_and(|id| {
+                        self.m
+                            .dpi_sequence_layouts
+                            .contains_key(&self.m.declared(id))
+                    }),
+                    _ => param.direction.is_written(),
+                }
             {
                 param.direction = if param.direction.is_written() {
                     sv::ir::ParamDirection::Ref
@@ -240,8 +244,12 @@ impl Ff<'_, '_> {
                 .actual(position, args, receiver_kept)
                 .map_err(unsupported)?;
             if param.leaves.is_empty() {
-                if let Some(rank) = param.r#type.dpi_open_rank()
-                    && let Some(expr) = &actual
+                if let Some(rank) = param.r#type.dpi_open_rank().or_else(|| {
+                    param
+                        .r#type
+                        .is_dpi_sized_formal()
+                        .then(|| param.r#type.unpacked_ranges().len())
+                }) && let Some(expr) = &actual
                     && !matches!(expr, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
                 {
                     let (read, target) = if param.direction.is_written() {
@@ -250,7 +258,7 @@ impl Ff<'_, '_> {
                     } else {
                         (expr.clone(), None)
                     };
-                    let value = self.open_dpi_array_value(rank, expr, &read)?;
+                    let value = self.selected_dpi_array_value(rank, expr, &read)?;
                     let sv::ir::Expr::Ident(temp) = &value else {
                         unreachable!()
                     };

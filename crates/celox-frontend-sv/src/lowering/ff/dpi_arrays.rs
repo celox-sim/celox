@@ -207,7 +207,7 @@ impl<'m> Ff<'_, 'm> {
     /// Follow the original declaration before capture replaces an array
     /// or the object holding it by a temporary. Each container get steps
     /// into a separate heap sequence, unlike indexing a flat SV array.
-    fn dpi_array_source(
+    pub(super) fn dpi_array_source(
         &self,
         mut source: &Expr,
     ) -> Result<(Option<SourceVarId>, Option<&'m sv::ast::Type>), sv::AnalyzerError> {
@@ -266,9 +266,10 @@ impl<'m> Ff<'_, 'm> {
     }
 
     /// Keep the unpacked dimensions of a row or function result while
-    /// evaluating the expression exactly once. An open formal has no
-    /// destination bounds to supply them (IEEE 1800-2023 35.5.6.1).
-    pub(super) fn open_dpi_array_value(
+    /// evaluating the expression exactly once. Open formals use the
+    /// actual bounds and sized formals map the positions to their own
+    /// bounds (IEEE 1800-2023 7.7, 35.5.6.1).
+    pub(super) fn selected_dpi_array_value(
         &mut self,
         rank: usize,
         actual: &Expr,
