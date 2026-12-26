@@ -79,30 +79,15 @@ impl BodyBuilder<'_, '_, '_> {
                 .find(|clockvar| clockvar.name == var)
                 .and_then(|clockvar| clockvar.output)
                 .ok_or_else(no_output)?;
-            // The drive's target is the signal the clocking block names, which
-            // the names of the procedure's own scopes would take for theirs.
-            if self.names.lookup(&var).is_some() {
-                return Err(unsupported(format!(
-                    "synchronous drive of `{block}.{var}` in a scope whose variable `{var}` hides the clocking signal"
-                )));
+            // The skew is evaluated in the clocking block's scope,
+            // independently of the caller's imports, formals and locals.
+            if matches!(output, clocking::OutputSkew::Delay(_)) {
+                self.in_declaration_scope(|this| {
+                    clocking::skew_ticks(output, &this.tree, this.session, &this.dims)
+                })?
+            } else {
+                clocking::skew_ticks(output, &self.tree, self.session, &self.dims)?
             }
-            // The skew is a constant of the clocking block's scope, which the
-            // procedure's own declarations would rebind for it here.
-            if let clocking::OutputSkew::Delay(value) = output {
-                let tokens = native.expression(value).tokens;
-                if let Some(name) = native
-                    .token_slice()
-                    .range(tokens.range())
-                    .filter(|token| token.kind == celox_sv_syntax::TokenKind::Identifier)
-                    .map(|token| crate::normalize_identifier(token.text))
-                    .find(|name| self.names.binds(name))
-                {
-                    return Err(unsupported(format!(
-                        "synchronous drive of `{block}.{var}` in a scope whose declaration `{name}` hides a name of its output skew"
-                    )));
-                }
-            }
-            clocking::skew_ticks(output, &self.tree, self.session, &self.dims)?
         };
         // Count cycles of the target block, independently of the
         // default clocking (14.16). Capture the count before dispatch.
@@ -188,10 +173,20 @@ impl BodyBuilder<'_, '_, '_> {
         };
         // In a package, the signal of the instance has no local shape.
         // Its declaration supplies the full width, a select its own width.
+        // A qualified module signal is already renamed to its
+        // output storage here. Recover the declaration's shape for the
+        // saved payload, while retaining the select's own width.
+        let qualified = format!("{}{}", scope::QUALIFIED_MODULE_SIGNAL, lhs.name());
+        let shadowed = target.is_none() && self.dims.get(&qualified).is_some();
         let ty = match (target, &lhs) {
             (Some(ty), LValue::Ident(_)) => {
                 casts::expr_type_from_type(&self.tree.functions, ty, &self.dims.const_env)
             }
+            (None, LValue::Ident(_)) if shadowed => lvalue_expr_type(
+                &self.tree.functions,
+                &LValue::Ident(qualified.clone()),
+                &self.dims,
+            ),
             _ => lvalue_expr_type(&self.tree.functions, &lhs, &self.dims),
         }
         .ok_or_else(|| unsupported("synchronous drive width"))?;
@@ -199,7 +194,7 @@ impl BodyBuilder<'_, '_, '_> {
             Some(ty) => dimensions_from_type(ty).is_2state,
             None => self
                 .dims
-                .get(lhs.name())
+                .get(if shadowed { &qualified } else { lhs.name() })
                 .is_some_and(|shape| shape.is_2state),
         };
         let mut storage = Type::new(if two_state {
