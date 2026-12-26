@@ -14,3 +14,5 @@ Apply the subroutine conversion fix before introducing real array row markers so
 Preserve diagnostic locations of existing cases and retain only the reviewed failures introduced by the DPI regressions for the external comparison gate.
 
 Sync the remaining stack after #7067–#7069 landed on master.
+
+Replay review fixes after #7070 and #7071 reached master.
