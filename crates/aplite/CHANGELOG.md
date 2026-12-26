@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.3.0](https://github.com/celox-sim/celox/compare/aplite-v0.2.2...aplite-v0.3.0) (2026-12-26)
+
+
+### Features
+
+* **aplite:** add bit-vector division/remainder and align SV uniform fast paths ([5c68293](https://github.com/celox-sim/celox/commit/5c68293933edd557207ab7f52dcc52444f9b0c1b))
+* **aplite:** add bit-vector division/remainder and align SV uniform fast paths ([#6997](https://github.com/celox-sim/celox/issues/6997)) ([d58bd8a](https://github.com/celox-sim/celox/commit/d58bd8afed542c9c3a128980cf99699a5d16d32b))
+
+
+### Bug Fixes
+
+* **aplite:** preserve derived definitions across UniformCache hits ([8a5cdd9](https://github.com/celox-sim/celox/commit/8a5cdd90c10b63bdf5b37e757d2d394a0b3150af))
+* **aplite:** preserve derived definitions across UniformCache hits ([#6973](https://github.com/celox-sim/celox/issues/6973)) ([46ae764](https://github.com/celox-sim/celox/commit/46ae7644fe47e60682c6e82af72546ce7af105da))
+
+
+### Performance Improvements
+
+* **aplite:** add exact preprocessing, treewidth decomposition, CDCL Decision-DNNF compiler, and complement engine ([bdaaf67](https://github.com/celox-sim/celox/commit/bdaaf67477ae20c6a7a9eda5750a89465f38c72b))
+* **aplite:** add exact preprocessing, treewidth decomposition, CDCL Decision-DNNF compiler, and complement engine ([#6957](https://github.com/celox-sim/celox/issues/6957)) ([8a03f1a](https://github.com/celox-sim/celox/commit/8a03f1add34aeec905865114daecaffcf4388cc5))
+* **aplite:** add high-treewidth small all-decision bitset DPLL and TW-DP engine ([23c0fd0](https://github.com/celox-sim/celox/commit/23c0fd03340d3199b0757ac8880d83ab58b0b43a))
+* **aplite:** add high-treewidth small all-decision bitset DPLL and TW-DP engine ([#6959](https://github.com/celox-sim/celox/issues/6959)) ([ac53ae3](https://github.com/celox-sim/celox/commit/ac53ae32e50d7a89e5bba97db5549501e574671a))
+* **aplite:** add order-ideal exact sampler for partial-order constraints ([271ea60](https://github.com/celox-sim/celox/commit/271ea6056ef257af97f55095c9ce5b7f45323067))
+* **aplite:** add order-ideal exact sampler for partial-order constraints ([#6981](https://github.com/celox-sim/celox/issues/6981)) ([4a6151c](https://github.com/celox-sim/celox/commit/4a6151c7f37bc5c805fac94fe55bbf527341822e))
+* **aplite:** add specialized exact engines for 2-SAT, monotone, clause-cut, twin-cut, and small CNFs ([716e220](https://github.com/celox-sim/celox/commit/716e220795dd9b1d608eee4396fdd7548121f980))
+* **aplite:** add specialized exact engines for 2-SAT, monotone, clause-cut, twin-cut, and small CNFs ([#6958](https://github.com/celox-sim/celox/issues/6958)) ([1681053](https://github.com/celox-sim/celox/commit/1681053079ea0ed51cd62c6908a64cbb46a3dd6a))
+* **aplite:** cluster coupled bit-vector inputs by word-level atoms ([780a5c0](https://github.com/celox-sim/celox/commit/780a5c0217b9690091849c12fcdce4e50b1b5796))
+* **aplite:** cluster coupled bit-vector inputs by word-level atoms ([#6983](https://github.com/celox-sim/celox/issues/6983)) ([34f8af6](https://github.com/celox-sim/celox/commit/34f8af63e4bc14105ca855d2012630ee7e1ea516))
+* **aplite:** improve bucket propagation and dynamic diagram sifting ([aa6b61a](https://github.com/celox-sim/celox/commit/aa6b61aa2d98a0fa045eba83986f8064b3de2867))
+* **aplite:** improve bucket propagation and dynamic diagram sifting ([#6956](https://github.com/celox-sim/celox/issues/6956)) ([24c7096](https://github.com/celox-sim/celox/commit/24c7096c71251b6ab58507fac0b08107bf9be58b))
+* **aplite:** propagate unsigned bit-vector intervals before diagram construction ([d01da1e](https://github.com/celox-sim/celox/commit/d01da1e1a28040b0aa62a73f1f58a0a483ceaadb))
+* **aplite:** propagate unsigned bit-vector intervals before diagram construction ([#6982](https://github.com/celox-sim/celox/issues/6982)) ([e712978](https://github.com/celox-sim/celox/commit/e7129780e51e5f82e2b129a662f2af7b8c4fb1fb))
+* **aplite:** split small-domain projected bit-vector factors in UniformSampler ([4f1a6e3](https://github.com/celox-sim/celox/commit/4f1a6e3a6d3f74a0292215fe1b63fe5d2e7ac351))
+* **aplite:** split small-domain projected bit-vector factors in UniformSampler ([#6980](https://github.com/celox-sim/celox/issues/6980)) ([e140005](https://github.com/celox-sim/celox/commit/e1400050ff9992d5eab0fe8a011d4b51294b8835))
+
 ## [0.2.2](https://github.com/celox-sim/celox/compare/aplite-v0.2.1...aplite-v0.2.2) (2026-12-20)
 
 
