@@ -507,3 +507,24 @@ module Top(output bit matched, copied);
 endmodule
 "#)
   (top Top) (run_until 1) (assert_eq matched 1) (assert_eq copied 1))
+
+(case fixed_real_array_payload
+  (source "fixed_real_array_payload.sv" #"
+module Top(output bit good);
+    typedef union tagged { int Words[]; real Samples[2]; } packet_t;
+    packet_t packet;
+    real samples[2], saved[2];
+    initial begin
+        samples[0] = -1.25;
+        samples[1] = 3.5;
+        packet = tagged Samples samples;
+        samples[0] = 0.0;
+        saved = packet.Samples;
+        packet.Samples[1] += 0.25;
+        good = packet.Samples[0] == -1.25 && packet.Samples[1] == 3.75 &&
+               saved[0] == -1.25 && saved[1] == 3.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))

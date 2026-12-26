@@ -253,7 +253,7 @@ impl Ff<'_, '_> {
                     && !matches!(expr, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
                 {
                     let (read, target) = if param.direction.is_written() {
-                        let (target, read, guards) = self.capture_system_actual(expr)?;
+                        let (target, read, guards) = self.capture_dpi_array_actual(expr)?;
                         (read, Some((target, guards)))
                     } else {
                         (expr.clone(), None)
@@ -508,7 +508,7 @@ impl Ff<'_, '_> {
                 } else if let Some(stores) = forwarded_members(reference, &formal) {
                     property_outputs.extend(stores);
                 } else {
-                    let lvalues = lvalue_from_expr(reference).ok_or_else(|| {
+                    let lvalues = self.argument_lvalues(reference).ok_or_else(|| {
                         unsupported(format!(
                             "output argument `{}` of `{name}`",
                             param.source_name
@@ -862,6 +862,12 @@ impl Ff<'_, '_> {
         }
     }
 
+    fn argument_lvalues(&self, actual: &sv::ir::Expr) -> Option<Vec<sv::ir::LValue>> {
+        floating::array_target(actual, self.m.variables, self.m.name_to_id)
+            .map(|target| vec![target])
+            .or_else(|| lvalue_from_expr(actual))
+    }
+
     /// What reference formal `param` of `name` refers to for a call with
     /// `actual`. The object of a property is evaluated here, at the call.
     pub(super) fn reference(
@@ -1019,7 +1025,7 @@ impl Ff<'_, '_> {
             // has checked: its index is evaluated at the call.
             Some(actual @ sv::ir::Expr::Select { .. }) => {
                 let signed = self.expr_signed(&actual);
-                let element = match lvalue_from_expr(&actual).as_deref() {
+                let element = match self.argument_lvalues(&actual).as_deref() {
                     Some([element @ sv::ir::LValue::Select { .. }]) => element.clone(),
                     _ => {
                         return Err(unsupported(format!(
@@ -1047,7 +1053,7 @@ impl Ff<'_, '_> {
                     let (slot, position) = self.m.temp("ref_position", bits, false, true);
                     self.store(slot, SIROffset::Static(0), bits, value);
                     self.sites.locations.reference(formal, slot);
-                    references::frozen_element(name.clone(), position, width)
+                    references::frozen_element(name.clone(), position, self.m.var(formal))
                 } else {
                     self.activation.frame_positions = true;
                     let frozen = self.freeze_lvalue(element);

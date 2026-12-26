@@ -26,7 +26,12 @@ pub(in crate::lowering) fn element_index(
     })
 }
 
-pub(in crate::lowering) fn frozen_element(name: String, position: String, width: usize) -> LValue {
+pub(in crate::lowering) fn frozen_element(
+    name: String,
+    position: String,
+    formal: &SvVariable,
+) -> LValue {
+    let width = formal.width;
     let index = ConstExpr::Ident(position);
     let lsb = if width == 1 {
         index
@@ -46,7 +51,7 @@ pub(in crate::lowering) fn frozen_element(name: String, position: String, width:
         name,
         msb,
         lsb,
-        array_slice_width: None,
+        array_slice_width: floating::array_element_width(formal),
         array_slice_reversed: false,
         window: None,
     }
@@ -134,11 +139,25 @@ impl Alias {
             Target::Element {
                 element, signed, ..
             } => {
-                let LValue::Select { name, msb, lsb, .. } = &**element else {
+                let LValue::Select {
+                    name,
+                    msb,
+                    lsb,
+                    array_slice_width,
+                    ..
+                } = &**element
+                else {
                     unreachable!("an element is a select")
                 };
+                // A reference to a row still reads the whole array payload.
+                // Selects within the row use the scalar storage directly.
+                let base = Expr::Ident(name.clone());
                 Expr::Select {
-                    expr: Box::new(Expr::Ident(name.clone())),
+                    expr: Box::new(if array_slice_width.is_some() {
+                        Expr::Concat(vec![base])
+                    } else {
+                        base
+                    }),
                     msb: msb.clone(),
                     lsb: lsb.clone(),
                     signed: *signed,

@@ -106,7 +106,8 @@ impl ObjectPlace {
                 r#type,
                 ..
             } => unpacked_structs::real_from_bits(
-                r#type.container().is_none().then_some(r#type.kind()),
+                (r#type.container().is_none() && r#type.unpacked_ranges().is_empty())
+                    .then_some(r#type.kind()),
                 Expr::Select {
                     expr: Box::new(outer.load()),
                     msb: ConstExpr::Literal((offset + width - 1).to_string()),
@@ -127,10 +128,12 @@ impl ObjectPlace {
             r#type,
         } = self
         {
-            // The other members travel as raw bits. Encode real and
-            // shortreal at the precision of the destination before splicing.
+            // Only a scalar needs encoding here. An array of reals already
+            // contains the bits of each element at its declared precision.
             let value = match r#type.kind() {
-                kind @ (TypeKind::Real | TypeKind::Shortreal) if r#type.container().is_none() => {
+                kind @ (TypeKind::Real | TypeKind::Shortreal)
+                    if r#type.container().is_none() && r#type.unpacked_ranges().is_empty() =>
+                {
                     unpacked_structs::real_bits(kind == TypeKind::Shortreal, value)
                 }
                 _ => value,

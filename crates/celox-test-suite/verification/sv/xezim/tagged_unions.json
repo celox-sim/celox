@@ -57,6 +57,17 @@
     },
     {
       "category": "Types",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:9:33: error: expected Semicolon, found Identifier 'samples'\n    9 |         packet = tagged Samples samples;\n      |                                 ^~~~~~~\nParsed 3 file(s): 3 descriptions, 1 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "tagged_unions::fixed_real_array_payload",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:8:43: error: expected RParen, found Identifier 'data'\n    8 |         item = tagged Nested (tagged Full data);\n      |                                           ^~~~\n<case>/source_0.sv:8:43: error: expected Semicolon, found Identifier 'data'\n    8 |         item = tagged Nested (tagged Full data);\n      |                                           ^~~~\n<case>/source_0.sv:8:47: error: expected Semicolon, found RParen ')'\n    8 |         item = tagged Nested (tagged Full data);\n      |                                               ^\n<case>/source_0.sv:8:47: error: expected expression, found RParen ')'\n    8 |         item = tagged Nested (tagged Full data);\n      |                                               ^\n<case>/source_0.sv:10:28: error: expected Semicolon, found IntegerLiteral '16'hffff'\n    10 |         item = tagged Word 16'hffff;\n       |                            ^~~~~~~~\n<case>/source_0.sv:14:47: error: expected RParen, found Identifier 'data'\n    14 |             item = tagged Nested (tagged Full data);\n       |                                               ^~~~\n<case>/source_0.sv:14:47: error: expected Semicolon, found Identifier 'data'\n    14 |             item = tagged Nested (tagged Full data);\n       |                                               ^~~~\n<case>/source_0.sv:14:51: error: expected Semicolon, found RParen ')'\n    14 |             item = tagged Nested (tagged Full data);\n       |                                                   ^\n<case>/source_0.sv:14:51: error: expected expression, found RParen ')'\n    14 |             item = tagged Nested (tagged Full data);\n       |                                                   ^\nParsed 2 file(s): 2 descriptions, 11 errors, 0 warnings\n",
       "expectation": "Simulation",
       "name": "tagged_unions::nested_and_void_constructors",

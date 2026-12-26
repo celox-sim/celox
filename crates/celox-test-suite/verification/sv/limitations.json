@@ -5310,5 +5310,21 @@
         "unpacked_structs::record_array_leaf_in_tagged_payload"
       ]
     }
+  },
+  {
+    "id": "sv_verilator_tagged_real_array_constructor",
+    "category": "simulator_compile_limitation",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 reports “Unsupported: tagged union” at the constructor tagged Samples samples. IEEE 1800-2023 7.3.2 and 11.9 permit the fixed array payload and the dynamic array alternative.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/tagged_unions.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "tagged_unions::fixed_real_array_payload"
+      ]
+    }
   }
 ]

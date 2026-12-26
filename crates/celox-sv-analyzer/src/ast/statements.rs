@@ -290,6 +290,17 @@ pub(in crate::ast) fn expr_from_selection(
     {
         return value;
     }
+    // A fixed array loaded from a record is a raw bit payload. Decode
+    // just the selected element for both a value and a compound assignment.
+    let real = packed_dimensions.get(lhs.name()).filter(|shape| shape.real);
+    let stored_bits = matches!(
+        variable,
+        Expr::Select { .. }
+            | Expr::Call {
+                callee: Callee::Object(_),
+                ..
+            }
+    );
     // An unpacked slice is an array, even when it contains one real element
     // (7.4.6, 7.6). Select its stored payload, so its flattened bit bounds
     // cannot be mistaken for a scalar real element read.
@@ -299,9 +310,7 @@ pub(in crate::ast) fn expr_from_selection(
             array_slice_width: Some(_),
             ..
         }
-    ) && packed_dimensions
-        .get(lhs.name())
-        .is_some_and(|shape| shape.real)
+    ) && real.is_some()
     {
         Expr::Concat(vec![variable])
     } else {
@@ -396,6 +405,17 @@ pub(in crate::ast) fn expr_from_selection(
     } else {
         base
     };
+    if stored_bits
+        && array_slice_width.is_none()
+        && let Some(shape) = real.filter(|shape| !shape.unpacked.is_empty())
+    {
+        let kind = if shape.shortreal {
+            TypeKind::Shortreal
+        } else {
+            TypeKind::Real
+        };
+        return unpacked_structs::real_from_bits(Some(kind), base);
+    }
     if !array_slice_reversed {
         return base;
     }

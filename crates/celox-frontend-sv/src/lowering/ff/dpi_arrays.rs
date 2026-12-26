@@ -130,6 +130,14 @@ fn set_array_bounds(
     Ok(())
 }
 
+/// A slice carries a singleton concatenation around the selected payload.
+fn array_payload(actual: &Expr) -> (&Expr, bool) {
+    match actual {
+        Expr::Concat(parts) if parts.len() == 1 => (&parts[0], true),
+        _ => (actual, false),
+    }
+}
+
 impl<'m> Ff<'_, 'm> {
     /// The DPI adapter forwards the element type by reference to preserve
     /// the actual bounds. Ordinary refs require equivalent types and cannot
@@ -219,6 +227,35 @@ impl<'m> Ff<'_, 'm> {
         Ok(name)
     }
 
+    /// Capture an array selection before a later argument or an exported
+    /// callback can change its index (13.5).
+    pub(super) fn capture_dpi_array_actual(
+        &mut self,
+        actual: &Expr,
+    ) -> Result<(SystemActual, Expr, Vec<Expr>), sv::AnalyzerError> {
+        let (source, _) = array_payload(actual);
+        let Expr::Select { expr, signed, .. } = source else {
+            return self.capture_system_actual(actual);
+        };
+        // Ordinary output arguments use the same array target. A DPI
+        // call additionally captures its position before entering C.
+        if let Some(target) = floating::array_target(source, self.m.variables, self.m.name_to_id) {
+            let target = self.hoist_lvalue(&target)?;
+            let target = self.freeze_lvalue(target)?;
+            let LValue::Select { msb, lsb, .. } = &target else {
+                unreachable!()
+            };
+            let read = Expr::Select {
+                expr: expr.clone(),
+                msb: msb.clone(),
+                lsb: lsb.clone(),
+                signed: *signed,
+            };
+            return Ok((SystemActual::variables(vec![target]), read, Vec::new()));
+        }
+        self.capture_system_actual(actual)
+    }
+
     /// Follow the original declaration before capture replaces an array
     /// or the object holding it by a temporary. Each container get steps
     /// into a separate heap sequence, unlike indexing a flat SV array.
@@ -232,6 +269,7 @@ impl<'m> Ff<'_, 'm> {
             match source {
                 Expr::Ident(name) => break (self.m.id(name), None),
                 Expr::Select { expr, .. } | Expr::Resize { expr, .. } => source = expr,
+                Expr::Concat(parts) if parts.len() == 1 => source = &parts[0],
                 Expr::Mux { then_expr, .. } => source = then_expr,
                 Expr::Call {
                     callee: Callee::Subroutine(name),
@@ -296,10 +334,7 @@ impl<'m> Ff<'_, 'm> {
             // The C range of an unsized packed expression uses its own width.
             return self.heap_operand(read, None, None);
         }
-        let (source, slice) = match actual {
-            Expr::Concat(parts) if parts.len() == 1 => (&parts[0], true),
-            _ => (actual, false),
-        };
+        let (source, slice) = array_payload(actual);
         let (id, layout) = self.dpi_array_source(source)?;
         // A container get can end at a flat record. Its selected field is
         // an SV value, even though the enclosing queue has a heap handle.

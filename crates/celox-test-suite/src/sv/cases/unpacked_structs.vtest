@@ -2313,3 +2313,48 @@ endmodule
     endmodule
   "#)
   (four_state) (top Top) (run_until 0) (assert_eq good 1))
+
+(case real_array_fields
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef struct { real gain[5:4]; shortreal bias[2]; int tail; } data_t;
+      data_t a, rows[], q[$];
+      initial begin
+        a.gain[4] = 1.25;
+        a.gain[5] = -3.75;
+        a.bias[0] = -1.5;
+        a.bias[1] = 2.5;
+        a.tail = 17;
+        rows = new[2];
+        rows[1] = a;
+        q.push_back(rows[1]);
+        q[0].gain[4] *= 2.0;
+        q[0].bias[1] = -1.25;
+        good = q[0].gain[4] == 2.5 && q[0].gain[5] == -3.75 &&
+               q[0].bias[0] == -1.5 && q[0].bias[1] == -1.25 &&
+               q[0].tail == 17 && rows[0].gain[4] == 0.0 &&
+               rows[1].gain[4] == 1.25 && a.bias[1] == 2.5;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case real_array_field_rows
+  (source "field_rows.sv" #"
+    module Top(output bit good);
+      typedef struct { real gain[2][2]; shortreal bias[2][1]; } item_t;
+      item_t item, q[$];
+      real row[2];
+      shortreal single[1];
+      initial begin
+        item.gain[0][0] = 1.5;
+        item.gain[0][1] = -2.25;
+        item.bias[1][0] = -0.5;
+        q.push_back(item);
+        row = q[0].gain[0];
+        single = q[0].bias[1];
+        good = row[0] == 1.5 && row[1] == -2.25 && single[0] == -0.5;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))

@@ -125,6 +125,44 @@ pub(super) fn precision_with(
     }
 }
 
+/// Preserve the array marker when a row is captured for a later write.
+pub(super) fn array_element_width(var: &SvVariable) -> Option<Box<sv::ir::ConstExpr>> {
+    if var.array_dims.is_empty() {
+        return None;
+    }
+    Some(Box::new(sv::ir::ConstExpr::Literal(
+        var.float?.width().to_string(),
+    )))
+}
+
+/// Recover the array storage wrapped by `expr_from_selection`. A one-element
+/// row and a scalar have the same width but only the scalar converts on write.
+pub(super) fn array_target(
+    actual: &sv::ir::Expr,
+    variables: &HashMap<SourceVarId, SvVariable>,
+    names: &VariableNames,
+) -> Option<sv::ir::LValue> {
+    use sv::ir::{Expr, LValue};
+    let Expr::Select { expr, msb, lsb, .. } = actual else {
+        return None;
+    };
+    let Expr::Concat(storage) = &**expr else {
+        return None;
+    };
+    let [Expr::Ident(name)] = storage.as_slice() else {
+        return None;
+    };
+    let var = variables.get(names.get(name)?)?;
+    Some(LValue::Select {
+        name: name.clone(),
+        msb: msb.clone(),
+        lsb: lsb.clone(),
+        array_slice_width: Some(array_element_width(var)?),
+        array_slice_reversed: false,
+        window: None,
+    })
+}
+
 /// The storage of a whole unpacked array contains the payloads of all
 /// its elements. Only a scalar real target needs a numeric conversion.
 pub(super) fn target_precision(

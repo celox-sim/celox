@@ -1120,7 +1120,7 @@ open array は import で使えます。`input` と `inout` には動的配列�
 `int data[][5:3]` のように各行の長さが固定の多次元配列にも対応します。
 整数、文字列、`real`、`shortreal` をメンバに持つ unpacked 構造体も要素にできます。
 固定長配列メンバの要素には、整数、列挙型、packed 構造体、タグなしの packed 共用体、
-`chandle` を使えます。全メンバが 2 状態の整数または全メンバが 4 状態の整数である
+`real`、`shortreal`、`chandle` を使えます。全メンバが 2 状態の整数または全メンバが 4 状態の整数である
 構造体も使用できます。内側の次元の長さも動的に変更できます。
 行ごとに長さが異なる場合、`svGetArrayPtr` は null、`svSizeOfArray` は 0 を返します。
 `svGetArrElemPtr2` などに添字を渡して各要素にアクセスしてください。

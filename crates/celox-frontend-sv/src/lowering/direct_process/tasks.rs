@@ -713,7 +713,11 @@ fn capture_alias(
             let value = context.expr(&expr_from_const_expr_with_calls(&index, true)?, None)?;
             let position = capture(process, plan, context, value, false)?;
             Target::Element {
-                element: Box::new(ff::references::frozen_element(name, position, width)),
+                element: Box::new(ff::references::frozen_element(
+                    name,
+                    position,
+                    context.variables.get(&declaration)?,
+                )),
                 signed,
                 width,
                 total,
