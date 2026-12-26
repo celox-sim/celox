@@ -3,6 +3,25 @@ use super::*;
 use celox_sv_syntax::{ExprId, TimingControlId};
 
 impl BodyBuilder<'_, '_, '_> {
+    /// Each execution needs fresh lexical cells for the indices of a
+    /// pending write. Reusing the locals would retarget earlier writes
+    /// in a loop (10.4.2, 14.16).
+    pub(super) fn capture_pending_indices(
+        &mut self,
+        target: ExprId,
+        output: &mut Vec<Stmt>,
+    ) -> Converted<()> {
+        let (_, indices, _) = self.destination_operands(target, true, false);
+        for index in indices.into_iter().rev() {
+            let (name, value) = self.saved_operand(index)?;
+            output.push(Stmt::Local {
+                name,
+                init: Some(value),
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn intra_assignment(
         &mut self,
         operator: &str,
@@ -141,14 +160,7 @@ impl BodyBuilder<'_, '_, '_> {
                     targets.extend(parts.iter().rev());
                     continue;
                 }
-                let (_, indices, _) = self.destination_operands(target, true, false);
-                for index in indices.into_iter().rev() {
-                    let (name, value) = self.saved_operand(index)?;
-                    output.push(Stmt::Local {
-                        name,
-                        init: Some(value),
-                    });
-                }
+                self.capture_pending_indices(target, &mut output)?;
             }
         }
         let mut destination_checks = Vec::new();
