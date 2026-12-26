@@ -62,6 +62,7 @@ pub struct SimulatorOptions {
     /// Emit the additional combinational entries needed to reapply foreign
     /// force overrides between procedural store boundaries.
     pub native_force_support: bool,
+    pub(crate) native_bit_pack: bool,
     /// Generate the compiled scheduler with a host observation point at
     /// every update (see [`SimulatorBuilder::observable_updates`]).
     pub observable_updates: bool,
@@ -136,6 +137,7 @@ impl Default for SimulatorOptions {
             settle_check: false,
             activation_profile: false,
             native_force_support: false,
+            native_bit_pack: false,
             observable_updates: false,
             signal_access: crate::SignalAccessOptions::default(),
             dead_store_policy: DeadStorePolicy::Off,
