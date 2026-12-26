@@ -1341,6 +1341,12 @@ impl DpiSources {
         let mut cc = Command::new("cc");
         cc.args(["-std=gnu11", "-shared", "-fPIC", "-pthread", "-I"])
             .arg(dir.path());
+        // The process can already export an unrelated function with the
+        // same C name (for example glibc's step). Calls from the model to
+        // functions defined in this shared object must stay in this instance.
+        if cfg!(target_os = "linux") {
+            cc.arg("-Wl,-Bsymbolic-functions");
+        }
         for inc in includes {
             cc.arg("-I").arg(inc);
         }
