@@ -522,7 +522,7 @@ pub(crate) fn watched_properties(
 
 /// Captured queue elements share a wakeup key. Each cell's own edge count
 /// distinguishes changes to that element, as for class properties sharing a key.
-pub(super) const QUEUE_CELL_CHANGES: u32 = u32::from_be_bytes(*b"qref");
+pub(in crate::lowering) const QUEUE_CELL_CHANGES: u32 = u32::from_be_bytes(*b"qref");
 
 /// The name of the variable that counts the stores of the class property
 /// with key `key`, which the level waits that read the property watch: a

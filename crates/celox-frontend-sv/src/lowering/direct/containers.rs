@@ -64,6 +64,13 @@ impl Context<'_> {
             }
     }
 
+    /// A wait through a reference observes the element cell, not a particular
+    /// container slot. Ordinary element stores must notify the same counter
+    /// as stores through the reference itself.
+    pub(in crate::lowering) fn cell_counter(&self) -> Option<&Expr> {
+        self.property_changes.get(&ff::QUEUE_CELL_CHANGES)
+    }
+
     pub(super) fn container(
         &mut self,
         object: &ObjectOp,
@@ -79,9 +86,7 @@ impl Context<'_> {
                 return None;
             };
             let mut operands = vec![self.expr(queue, Some(32))?, self.expr(cell, Some(32))?];
-            if let sv::ir::ChangeKey::Property(key) = containers::cell_field(layout).key
-                && let Some(counter) = self.property_changes.get(&key)
-            {
+            if let Some(counter) = self.cell_counter() {
                 operands.push(counter.clone());
             }
             let place = Expr {
@@ -379,6 +384,15 @@ impl Context<'_> {
                     op: Op::Const(u8::from(signed).into(), BigUint::default()),
                 },
             );
+        }
+        // A queue reorders the elements with their references. A dynamic
+        // array reorders values at the referenced positions.
+        if (op == Set
+            || layout.kind == ContainerKind::Dynamic
+                && matches!(op, Sort | Rsort | Reverse | Shuffle | SwapNext))
+            && let Some(counter) = self.cell_counter()
+        {
+            values.push(counter.clone());
         }
         // Element reads and pops evaluate the optional third operand
         // lazily, only for a missing fixed-size row.
