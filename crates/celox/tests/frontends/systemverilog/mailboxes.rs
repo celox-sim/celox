@@ -993,6 +993,71 @@ fn structure_mailboxes_reject_const_ref_destinations() {
     }
 }
 
+#[test]
+fn mailbox_receives_require_a_writable_virtual_member() {
+    for (binding, target, message) in [
+        ("virtual Bus.reader v = bus;", "v.value", "an input of"),
+        ("virtual Bus v = bus;", "v.line", "net `line`"),
+        (
+            "virtual Bus.monitor v = bus;",
+            "v.cb.value",
+            "other than by a synchronous drive",
+        ),
+    ] {
+        for call in [
+            format!("m.get({target});"),
+            format!("rc = m.try_peek({target});"),
+        ] {
+            let source = format!(
+                "interface Bus(input bit clk);
+                    int value;
+                    wire line;
+                    clocking cb @(posedge clk); input value; endclocking
+                    modport monitor(clocking cb);
+                    modport reader(input value);
+                endinterface
+                module Top;
+                    bit clk;
+                    Bus bus(clk);
+                    {binding}
+                    mailbox m = new;
+                    int rc;
+                    initial {call}
+                endmodule"
+            );
+            let Err(error) = simulation(&source).build_interpreter() else {
+                panic!("accepted {call}");
+            };
+            let error = error.to_string().replace('│', " ");
+            let error = error.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(error.contains(message), "{call}: {error}");
+        }
+    }
+}
+
+#[test]
+fn mailbox_receives_check_null_before_blocking() {
+    for call in ["m.get(v.data);", "rc = m.try_peek(v.data);"] {
+        let source = format!(
+            "`timescale 1ns/1ns
+            interface Bus; int data; endinterface
+            module Top;
+                Bus bus();
+                virtual Bus v;
+                mailbox m = new;
+                int rc;
+                initial #1 {call}
+            endmodule"
+        );
+        let mut sim = simulation(&source).build().unwrap();
+        let error = sim.run_until(2).expect_err(call).to_string();
+        assert!(
+            error.contains("null virtual interface accessed"),
+            "{call}: {error}"
+        );
+    }
+}
+
 /// A blocking operation must report a mismatched type whether the box
 /// already held the message or a writer supplied it later (15.4.5, 15.4.7).
 #[test]

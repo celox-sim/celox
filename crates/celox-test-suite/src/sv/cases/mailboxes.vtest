@@ -922,3 +922,122 @@ module Top;
     end
 endmodule"#)
  (top Top) (expect reject))
+
+(case virtual_destination_binding
+  ; A blocked receive holds a reference to the original variable
+  ; across a change to the virtual interface (13.5.2, 15.4.5).
+  (source "binding.sv" #"
+interface Bus;
+    int data;
+    modport writer(output data);
+endinterface
+module Top(output int first, second, count);
+    Bus a(), b();
+    virtual Bus.writer v;
+    mailbox m = new;
+    initial begin
+        v = a;
+        m.get(v.data);
+        first = a.data;
+        second = b.data;
+        count = m.num();
+    end
+    initial begin
+        #1 v = b;
+        #1 m.put(int'(37));
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first 37) (assert_eq second 0) (assert_eq count 0))
+
+(case virtual_destination_try
+  ; Only the selected instance can receive a message. A type mismatch
+  ; leaves both the variable and the head of the mailbox unchanged.
+  (source "try.sv" #"
+interface Channel;
+    int data = 7;
+    bit [7:0] narrow = 8'h24;
+endinterface
+module Top(output int first, second, mismatch, narrow, status, count);
+    Channel a(), b();
+    virtual Channel v;
+    mailbox m = new;
+    initial begin
+        m.put(int'(31));
+        m.put(int'(42));
+        v = b;
+        mismatch = m.try_get(v.narrow) < 0;
+        narrow = b.narrow;
+        status = m.try_peek(v.data);
+        second = b.data;
+        v = a;
+        status += m.try_get(v.data);
+        first = a.data;
+        count = m.num();
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq mismatch 1) (assert_eq narrow 36)
+  (assert_eq first 31) (assert_eq second 31)
+  (assert_eq status 2) (assert_eq count 1))
+
+(case virtual_destination_peek
+  (source "wide.sv" #"
+interface Data;
+    bit [95:0] word;
+endinterface
+class Reader;
+    virtual Data link;
+    task run(mailbox #(bit [95:0]) m);
+        m.peek(link.word);
+    endtask
+endclass
+module Top(output bit correct, untouched, output int count);
+    Data a(), b();
+    Reader r;
+    bit [95:0] message = 96'h98765432_abcdef01_00000101;
+    mailbox #(bit [95:0]) m = new;
+    initial begin
+        r = new;
+        r.link = b;
+        r.run(m);
+        correct = b.word == 96'h98765432_abcdef01_00000101;
+        untouched = a.word == 0;
+        count = m.num();
+    end
+    initial begin
+        #1 r.link = a;
+        #1 m.put(message);
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq correct 1) (assert_eq untouched 1) (assert_eq count 1))
+
+(case virtual_destination_string
+  ; The member retains its string type both as the receiving variable
+  ; and as the receiver of string methods.
+  (source "strings.sv" #"
+interface Text;
+    string line = "old";
+endinterface
+module Top(output int chars, status, output bit received, untouched);
+    Text a(), b();
+    virtual Text v;
+    mailbox m = new;
+    string message = "Ready";
+    initial begin
+        v = b;
+        m.put(message);
+        status = m.try_get(v.line);
+        chars = v.line.len();
+        received = v.line[1] == 8'h65 && v.line.toupper() == "READY";
+        untouched = a.line == "old";
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq status 1) (assert_eq chars 5)
+  (assert_eq received 1) (assert_eq untouched 1))
