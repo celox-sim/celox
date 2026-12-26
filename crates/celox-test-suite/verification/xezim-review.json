@@ -1722,6 +1722,10 @@
     "sv_conditional_known_one": {
       "title": "A multi-bit condition with a known one and an X merges the arms of an integral conditional",
       "standard": "IEEE 1800-2023 11.4.7, 11.4.11"
+    },
+    "sv_record_array_index_x": {
+      "title": "Unknown index of a record array in a queue writes element zero",
+      "standard": "IEEE 1800-2023 7.4.5"
     }
   },
   "cases": [
@@ -8027,6 +8031,22 @@
       "classification": "xezim_bug",
       "bug": "sv_new-X9",
       "note": "xezim 0.11.7 parses tagged Payload as a complete expression and rejects the following identifier x. The Payload member has a data_t payload."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::record_array_checked_indices",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "xezim 0.11.7 expects a semicolon before the literal 31 in tagged Full 31, so the tag and index checks never run."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::record_array_members_in_containers_four_state",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_array_index_x",
+      "note": "The first item retains its mixed X/Z value through the write to item 1. After q[0].items[i].n = '0 with i = 'x, xezim 0.11.7 reports all zeros for item 0. The write through an invalid index should leave it unchanged."
     }
   ]
 }
