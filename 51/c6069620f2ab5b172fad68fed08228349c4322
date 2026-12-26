@@ -4,3 +4,5 @@ rev 2 (rebase) 2026-12-26 05:05 UTC — Keep this commit on the corrected recurs
 rev 1 (initial) 2026-12-26 05:05 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":7043,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"78dc05835e797646f270075d31da529546364308","timestamp_iso":"2026-12-26T05:05:01Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"78dc05835e797646f270075d31da529546364308","new_sha":"51c6069620f2ab5b172fad68fed08228349c4322","timestamp_iso":"2026-12-26T05:05:01Z","reason":"Keep this commit on the corrected recursive-function corpus for #7042.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/78dc05835e797646f270075d31da529546364308...51c6069620f2ab5b172fad68fed08228349c4322"}]} -->
+
+Resynchronize the remaining changes with master after #7041 merged.
