@@ -608,7 +608,7 @@ fn group_staged_roots<B: Copy + Eq + Hash>(
                 first.entry(cond).or_insert(i.index);
             }
         }
-        run.sort_by_cached_key(|i| selector(i).map_or_else(|| i.index, |cond| first[&cond]));
+        run.sort_by_cached_key(|i| selector(i).map_or(i.index, |cond| first[&cond]));
     }
 }
 
