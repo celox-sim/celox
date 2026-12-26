@@ -1228,7 +1228,7 @@ run simulations that use the same callback library in separate processes.
 | --- | --- |
 | Declarations and call sites | Function imports in a module, package or `$unit`. Calls in procedural statements, continuous assignments, `always_comb` and subroutines. Positional, named and default arguments |
 | Function types | `bit`, `logic`, integer types, `real`, `shortreal`, `chandle`, `string`, packed arrays, typedefs, enums, packed structs and unions, and fixed-layout unpacked structs. Results are small types or `void` under 35.5.5 |
-| Array arguments | Fixed-size unpacked arrays and open arrays (35.5.6.1). Fixed-size inputs can also take array expressions. One-dimensional dynamic arrays and queues can hold wide packed vectors |
+| Array arguments | Fixed-size unpacked arrays and open arrays (35.5.6.1). Inputs can take array expressions, including selected rows and function results. Dynamic arrays and queues can hold wide packed vectors |
 | Callbacks | A `context` import can call an exported function or task. Functions can call only functions. Tasks can wait for simulation time to advance in SV before returning to C |
 
 For tasks and callbacks from Rust, pass preprocessed SV sources to
@@ -1321,6 +1321,11 @@ the packed part and dimension 1 selects the outermost unpacked dimension.
 For example, passing `int a[3:1]` to `input int a[]` gives `svLeft(a, 1)`
 equal to 3 and `svRight(a, 1)` equal to 1. The first element in memory is
 at `svGetArrElemPtr1(a, 1)`.
+
+Passing `bank[i]` from `int bank[2][5:3]` preserves the row's bounds
+`[5:3]`. Passing a slice such as `bank[i][5:4]` gives a new range
+`[0:1]`. For a writable selection, Celox evaluates the index once
+and writes the result back to that selection when the call returns.
 
 A scalar `output` or `inout` argument is a pointer to its C type (a pointer
 to `const char *` for `string`). A string or packed array passed to the

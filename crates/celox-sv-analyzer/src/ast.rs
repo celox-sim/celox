@@ -368,6 +368,7 @@ pub struct Module {
     /// `ScopeElaboration::lower_imported`): those before are its own.
     imported_from: (usize, usize),
     dpi_imports: Vec<crate::ir::DpiImport>,
+    pub(crate) dpi_properties: crate::ir::DpiProperties,
     /// The functions its constant expressions may call.
     constant_functions: const_functions::ConstantFunctions,
     /// Expression bodies used to publish symbolic declaration contracts.

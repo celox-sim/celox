@@ -324,6 +324,30 @@ dpi_backends! {
         assert_eq!(sim.get(sim.signal("result")), BigUint::from(205u32 + 0xabc));
     }
 
+    fn open_array_selected_rows_keep_their_bounds_and_capture_indices_once(sim) {
+        // SAFETY: edit_rows accepts one open-array handle and returns an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int edit_rows(inout int data[][]);
+                    int bank[2][2][5:3], calls;
+                    function automatic int index();
+                        calls++;
+                        return 1;
+                    endfunction
+                    always_ff @(posedge clk) begin
+                        bank[1][0][5] = 15;
+                        bank[1][1][3] = 41;
+                        result = edit_rows(bank[index()]);
+                        result += bank[1][1][3] + 100 * bank[1][0][5] + 10000 * calls;
+                    end
+                endmodule
+            "#).dpi_library(array_library())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(11643u32));
+    }
+
     fn dynamic_array_access(sim) {
         @build open_arrays(true);
         sim.tick(sim.event("clk")).unwrap();

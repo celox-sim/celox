@@ -464,6 +464,17 @@ pub(in crate::lowering) struct SystemActual {
     pub(super) two_state: bool,
 }
 
+impl SystemActual {
+    /// Ordinary variable targets need no store through a property or element.
+    pub(super) fn variables(parts: Vec<sv::ir::LValue>) -> Self {
+        Self {
+            parts,
+            place: None,
+            two_state: false,
+        }
+    }
+}
+
 /// Whether output actual `expr` is read through a conversion to two states,
 /// as a two-state member of a four-state structure is.
 fn two_state_member(expr: &sv::ir::Expr) -> bool {

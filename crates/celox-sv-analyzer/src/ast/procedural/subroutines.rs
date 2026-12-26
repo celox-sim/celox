@@ -1211,18 +1211,22 @@ pub(in crate::ast) fn lower_subroutine(
             aggregate_formals.push((lowered_params.len(), r#type.clone()));
         }
         formal_types.insert(name.clone(), scoped_type(r#type.clone(), declaration_env));
-        let dpi_sized = builder
+        let dpi_shape = builder
             .dims
             .subroutine_param_shapes
             .get(&qualified_name)
-            .and_then(|params| params.get(lowered_params.len()))
-            .is_some_and(|shape| shape.dpi_sized);
+            .and_then(|params| params.get(lowered_params.len()));
         lowered_params.push(SubroutineParam {
             name,
             source_name: source,
             direction,
             r#type: interface_type(builder.session, tree, r#type, declaration_env, item)
-                .with_dpi_sized_formal(dpi_sized),
+                .with_dpi_formal(
+                    dpi_shape.is_some_and(|shape| shape.dpi_sized),
+                    dpi_shape
+                        .and_then(|shape| shape.dpi_open)
+                        .map(|open| open.rank),
+                ),
             default,
             leaves: Vec::new(),
         });
