@@ -1,16 +1,20 @@
-//! The built-in parameterized mailbox class (IEEE 1800-2023 15.4). A mailbox
+//! The built-in mailbox class (IEEE 1800-2023 15.4). A mailbox
 //! is a heap object holding a queue of its messages, which the scheduler
 //! operates on.
 use super::*;
 use celox_design::ProcessOp;
 use celox_sv_syntax::{Argument, Declarations, ExprId, ExprKind, TypeSegment};
 use expression_binding::objects;
+use semantic_types::{Decl, TyData, TyId};
 use system_functions::HandleProperty;
 
 /// The start of the class name of each `mailbox #(T)`.
 const PREFIX: &str = "$builtin::mailbox#(";
 
-/// Whether class `name` is a `mailbox #(T)`.
+/// A mailbox with the default type parameter checks each message at run time.
+const UNTYPED: &str = "$builtin::mailbox#()";
+
+/// Whether class `name` is a mailbox.
 pub(super) fn is_class(name: &str) -> bool {
     name.starts_with(PREFIX)
 }
@@ -82,6 +86,86 @@ impl Message {
             class: ty.class_in(table).map(|class| class.to_string()),
             structure: structure.map(|aggregate| aggregate.identity().into()),
         })
+    }
+
+    /// Infer a typeless mailbox operation's payload from the argument at
+    /// this call site (15.4.9). Its tag describes the equivalence class
+    /// (6.22.2), independent of the backend and of the simulation mode.
+    fn dynamic(
+        tree: &AnalysisContext<'_>,
+        types: &semantic_types::TyTable,
+        id: TyId,
+        dimensions: &PackedDimensions,
+    ) -> Converted<(Self, String)> {
+        let mut message = Self {
+            width: classes::HANDLE_WIDTH as u32,
+            signed: false,
+            two_state: true,
+            handle: None,
+            class: None,
+            structure: None,
+        };
+        let tag = match types.data(id) {
+            TyData::Packed(packed) => {
+                message.width = u32::try_from(packed.bits())
+                    .ok()
+                    .filter(|&width| width != 0)
+                    .ok_or_else(|| unsupported("mailbox message width"))?;
+                message.signed = packed.signed;
+                message.two_state = !packed.four_state;
+                // An enum is nominal. Other integral types, including
+                // packed structures, need only width, states and signing.
+                if types.is_enum(id) {
+                    types.canonical_text(id)
+                } else {
+                    let base = if packed.four_state { "logic" } else { "bit" };
+                    let signing = if packed.signed { " signed" } else { "" };
+                    format!("{base}{signing} [{}:0]", message.width - 1)
+                }
+            }
+            TyData::Class(Decl::Class(decl)) => {
+                let name = types.decl(*decl).name.as_ref();
+                message.class = Some(name.to_owned());
+                if name != events::CLASS {
+                    message.handle = Some(HandleProperty::Object);
+                }
+                format!("class {name}")
+            }
+            TyData::String => {
+                message.handle = Some(HandleProperty::String);
+                "string".to_owned()
+            }
+            TyData::Real | TyData::Shortreal | TyData::Chandle => {
+                message.width = if matches!(types.data(id), TyData::Shortreal) {
+                    32
+                } else {
+                    64
+                };
+                types.canonical_text(id)
+            }
+            TyData::VirtualInterface { .. } => {
+                message.width = virtual_interfaces::WIDTH as u32;
+                types.canonical_text(id)
+            }
+            TyData::UnpackedStruct(_) => {
+                let aggregate = types
+                    .unpacked_struct(id)
+                    .ok_or_else(|| unsupported("mailbox structure declaration"))?;
+                message.structure = Some(aggregate.identity().to_owned());
+                if unpacked_structs::record(&tree.functions, aggregate, &dimensions.const_env)?
+                    .is_some()
+                {
+                    message.handle = Some(HandleProperty::Object);
+                } else {
+                    message.width = aggregate.width() as u32;
+                    message.two_state = false;
+                }
+                types.canonical_text(id)
+            }
+            TyData::Null => "null".to_owned(),
+            _ => return Err(unsupported("typeless mailbox message type")),
+        };
+        Ok((message, tag))
     }
 
     /// The class name of `mailbox #(ty)`: the spelling of the type, then the
@@ -158,8 +242,8 @@ impl Message {
     }
 }
 
-/// The handle type of `mailbox #(T)` or `std::mailbox #(T)`, unless a class
-/// of the design is named `mailbox`.
+/// A built-in `mailbox` or `std::mailbox`, with an optional type
+/// parameter. A user-declared class shadows the unqualified name.
 pub(super) fn named_type(
     path: &[TypeSegment],
     tree: &AnalysisContext<'_>,
@@ -180,7 +264,7 @@ pub(super) fn named_type(
     };
     let argument = match segment.arguments.as_deref() {
         // A typeless mailbox checks message types at run time (15.4.9).
-        None | Some([]) => return Err(unsupported("mailbox without a message type")),
+        None | Some([]) => return Ok(Some(Box::new(classes::handle(&mut session.types, UNTYPED)))),
         Some([argument]) if argument.name.is_none() => argument.value,
         Some(_) => return Err(unsupported("mailbox parameters")),
     };
@@ -214,7 +298,23 @@ pub(super) fn new(
     dimensions: &PackedDimensions,
     class: &str,
 ) -> Converted<Expr> {
-    let message = Message::parse(class).ok_or_else(|| unsupported("mailbox class"))?;
+    // A typeless queue holds a GC-traced box for each value and its tag.
+    let layout = if class == UNTYPED {
+        celox_heap::containers::parameter(
+            classes::HANDLE_WIDTH as u32,
+            true,
+            2,
+            1,
+            0,
+            false,
+            false,
+            false,
+        )
+    } else {
+        Message::parse(class)
+            .ok_or_else(|| unsupported("mailbox class"))?
+            .layout()
+    };
     // `new()` lists one empty argument.
     let arguments = match arguments {
         [argument] if argument.name.is_none() && argument.value.is_none() => &[],
@@ -237,7 +337,7 @@ pub(super) fn new(
     };
     Ok(events::call(
         ProcessOp::MailboxNew,
-        vec![bound, Expr::Literal(format!("64'd{}", message.layout()))],
+        vec![bound, Expr::Literal(format!("64'd{layout}"))],
     ))
 }
 
@@ -276,7 +376,6 @@ pub(super) fn value(
     else {
         return Ok(None);
     };
-    let message = Message::parse(&class).ok_or_else(|| unsupported("mailbox class"))?;
     let method = instances::normalize_identifier(&name.spelling);
     let op = match method.as_str() {
         "num" => ProcessOp::MailboxNum,
@@ -321,13 +420,28 @@ pub(super) fn value(
     }) else {
         return Err(unsupported(format!("arguments of mailbox {method}")));
     };
-    // A message has the type of the mailbox (15.4.9).
+    let dynamic = (class == UNTYPED)
+        .then(|| expression_types::type_of(tree, session, argument, native, dimensions))
+        .transpose()?;
+    let (message, tag) = if let Some(id) = dynamic {
+        let (message, tag) = Message::dynamic(tree, &session.types, id, dimensions)?;
+        (message, Some(tag))
+    } else {
+        (
+            Message::parse(&class).ok_or_else(|| unsupported("mailbox class"))?,
+            None,
+        )
+    };
     let class_matches = |session: &mut Session, id| {
         expression_binding::object_native_class(tree, session, id, native, dimensions)
             == message.class
     };
     let string = expression_binding::native_string(tree, session, argument, native, dimensions);
-    let message_value = if let Some(identity) = &message.structure {
+    let message_value = if dynamic
+        .is_some_and(|id| matches!(session.types.data(id), TyData::Chandle))
+    {
+        expression_binding::bind_chandle_value(argument, native, tree, session, dimensions, None)?
+    } else if let Some(identity) = &message.structure {
         let aggregate =
             unpacked_structs::native_struct(argument, native, tree, session, dimensions)?
                 .filter(|aggregate| aggregate.identity() == identity)
@@ -425,17 +539,39 @@ pub(super) fn value(
         }
         expression_binding::value(argument, native, tree, session, dimensions)?
     };
-    // The lowering takes the message shape from the layout, which it does
-    // not pass on to the scheduler, and copies a message out as a value of
-    // its signedness.
-    let layout = Expr::Literal(format!("64'd{}", message.layout()));
+    // Transfer floating-point messages bit for bit, without the implicit
+    // conversion to an integer that a packed host slot would perform.
+    let message_value = if matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut)
+        && let Some(ty @ (TyData::Real | TyData::Shortreal)) =
+            dynamic.map(|id| session.types.data(id))
+    {
+        unpacked_structs::real_bits(matches!(ty, TyData::Shortreal), message_value)
+    } else {
+        message_value
+    };
+    // The host slots describe the payload, which may be wider than a
+    // queue element. Only a typeless mailbox needs the type at run time.
+    let width = Expr::Literal(format!("32'd{}", message.width));
     let signed = Expr::Literal(format!("1'd{}", u8::from(message.signed)));
     // A structure property expands to a concatenation of leaf reads.
-    // Preserve the distinction from an explicit list of destinations,
-    // including for structures with an entirely integral layout.
+    // Keep it distinct from an explicit list of destinations.
     let structure = Expr::Literal(format!("1'd{}", u8::from(message.structure.is_some())));
-    Ok(Some(events::call(
-        op,
-        vec![mailbox, message_value, layout, signed, structure],
-    )))
+    let kind = match message.handle {
+        Some(HandleProperty::String) => "2'd2",
+        Some(HandleProperty::Object) => "2'd3",
+        None if message.two_state => "2'd1",
+        None => "2'd0",
+    };
+    let mut args = vec![
+        mailbox,
+        message_value,
+        width,
+        signed,
+        structure,
+        Expr::Literal(kind.into()),
+    ];
+    if let Some(tag) = tag {
+        args.push(Expr::Literal(format!("\"{tag}\"")));
+    }
+    Ok(Some(events::call(op, args)))
 }

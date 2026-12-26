@@ -1,7 +1,8 @@
 //! Fine-grain process control over dynamic activations (IEEE 1800-2023 9.7).
 use super::{SimulationExecutor, SimulationState, SuspendedProcess, wait::wake_in_region};
 use crate::{SignalSlot, SimulatorErrorCode, backend::SimBackend, timing::Halt};
-use celox_design::{HostRequestSite, PROCESS_LEVEL_WAIT, ProcessOp};
+use celox_design::{HostRequestSite, PROCESS_LEVEL_WAIT, ProcessOp, ValueKind};
+use num_bigint::BigUint;
 // The class of the heap objects the scheduler owns, semaphores and mailboxes.
 use celox_heap::SCHEDULER_CLASS;
 
@@ -1143,14 +1144,8 @@ impl<B: SimBackend> SimulationState<B> {
             }));
         };
         let (bound, layout) = (mailbox.bound, mailbox.layout);
-        let message = if matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut) {
-            let (value, mask) = executor.backend().get_four_state(request.args[1].id);
-            let word =
-                |value: num_bigint::BigUint| value.to_u64_digits().first().copied().unwrap_or(0);
-            Some((word(value), word(mask)))
-        } else {
-            None
-        };
+        let sent = matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut)
+            .then(|| executor.backend().get_four_state(request.args[1].id));
         let mut queues = MailboxQueues {
             heap: executor.backend_mut().heap_mut(),
             handle,
@@ -1158,7 +1153,7 @@ impl<B: SimBackend> SimulationState<B> {
         };
         queues.drop_ended(self.process_state.mailboxes.get_mut(&handle).unwrap());
         let mut status = 0u32;
-        let mut received = (0u64, 0u64);
+        let mut received = (BigUint::default(), BigUint::default());
         let mut blocked = false;
         let mailbox = self.process_state.mailboxes.get_mut(&handle).unwrap();
         match op {
@@ -1169,30 +1164,43 @@ impl<B: SimBackend> SimulationState<B> {
                     mailbox.delivered.swap_remove(index);
                     status = 1;
                 } else if bound == 0 || queues.len(MailboxQueue::Messages) < u64::from(bound) {
-                    queues.push(MailboxQueue::Messages, message.unwrap());
+                    let message = queues.pack(request, sent.unwrap());
+                    queues.push(MailboxQueue::Messages, message);
                     status = 1;
                     self.serve_mailbox(&mut queues);
                 } else if op == ProcessOp::MailboxPut {
                     mailbox.forget(current);
                     mailbox.putters.push_back(current);
-                    queues.push(MailboxQueue::Held, message.unwrap());
+                    let message = queues.pack(request, sent.unwrap());
+                    queues.push(MailboxQueue::Held, message);
                     blocked = true;
                 }
             }
             _ => {
                 let get = matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxTryGet);
-                if let Some(index) = mailbox.handed.iter().position(|&p| p == current) {
-                    // A `put` handed the message over.
-                    mailbox.handed.remove(index);
-                    received = queues.take(MailboxQueue::Handed, index as u64);
-                    status = 1;
-                } else if queues.len(MailboxQueue::Messages) > 0 {
-                    status = 1;
-                    if get {
-                        received = queues.take(MailboxQueue::Messages, 0);
-                        self.serve_mailbox(&mut queues);
+                let handed = mailbox.handed.iter().position(|&p| p == current);
+                if handed.is_some() || queues.len(MailboxQueue::Messages) > 0 {
+                    // Check the first message before removing it or making
+                    // room for a waiting writer (15.4.5-8). The same check
+                    // applies when a put supplied a blocked get or peek.
+                    let (queue, index) = match handed {
+                        Some(index) => (MailboxQueue::Handed, index as u64),
+                        None => (MailboxQueue::Messages, 0),
+                    };
+                    let message = queues.read(queue, index);
+                    if let Some(value) = queues.unpack(request, op, message)? {
+                        received = value;
+                        status = 1;
+                        if let Some(index) = handed {
+                            mailbox.handed.remove(index);
+                            queues.remove(queue, index as u64);
+                        } else if get {
+                            queues.remove(queue, index);
+                            self.serve_mailbox(&mut queues);
+                        }
                     } else {
-                        received = queues.read(MailboxQueue::Messages, 0);
+                        // Try functions return a negative int on mismatch.
+                        status = u32::MAX;
                     }
                 } else if matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxPeek) {
                     mailbox.forget(current);
@@ -1211,7 +1219,7 @@ impl<B: SimBackend> SimulationState<B> {
         let backend = executor.backend_mut();
         backend.set(request.results[0].id, status);
         if let Some(result) = request.results.get(1) {
-            backend.set_four_state(result.id, received.0.into(), received.1.into());
+            backend.set_four_state(result.id, received.0, received.1);
         }
         Ok(!blocked
             && self.process_state.activations[current].live
@@ -1325,6 +1333,74 @@ struct MailboxQueues<'a> {
 }
 
 impl MailboxQueues<'_> {
+    /// A typed queue holds words directly. A typeless queue holds a
+    /// reference to a box containing both planes of the expression's value
+    /// and its type (15.4.9). Keep a handle at offset zero so the collector
+    /// traces it, including while a message is held or handed to a waiter.
+    fn pack(
+        &mut self,
+        request: &HostRequestSite<SignalSlot>,
+        (value, mask): (BigUint, BigUint),
+    ) -> (u64, u64) {
+        let Some(tag) = request.strings.first() else {
+            let word = |value: BigUint| value.iter_u64_digits().next().unwrap_or(0);
+            return (word(value), word(mask));
+        };
+        let arg = &request.args[1];
+        let kind = match arg.value_kind {
+            ValueKind::StrRef => Some(celox_heap::HandleKind::String),
+            ValueKind::ObjRef => Some(celox_heap::HandleKind::Object),
+            ValueKind::Bits => None,
+        };
+        let len = arg.width.div_ceil(8);
+        let mut bytes = value.to_bytes_le();
+        bytes.resize(len, 0);
+        bytes.extend(mask.to_bytes_le());
+        bytes.resize(2 * len, 0);
+        bytes.extend_from_slice(tag.as_bytes());
+        bytes.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+        (self.heap.new_box(&bytes, kind).into(), 0)
+    }
+
+    /// A type mismatch is a run-time error for get and peek, and a
+    /// failed operation (None) for try_get and try_peek (15.4.5–8).
+    fn unpack(
+        &self,
+        request: &HostRequestSite<SignalSlot>,
+        op: ProcessOp,
+        (value, mask): (u64, u64),
+    ) -> Result<Option<(BigUint, BigUint)>, Halt> {
+        let Some(tag) = request.strings.first() else {
+            return Ok(Some((value.into(), mask.into())));
+        };
+        let invalid = || SimulatorErrorCode::InternalError;
+        let (bytes, _) = self.heap.box_contents(value as u32).ok_or_else(invalid)?;
+        let (bytes, len) = bytes.split_last_chunk::<4>().ok_or_else(invalid)?;
+        let start = bytes
+            .len()
+            .checked_sub(u32::from_le_bytes(*len) as usize)
+            .ok_or_else(invalid)?;
+        let (planes, actual) = bytes.split_at(start);
+        if actual != tag.as_bytes() {
+            if matches!(op, ProcessOp::MailboxTryGet | ProcessOp::MailboxTryPeek) {
+                return Ok(None);
+            }
+            return Err(error(format!(
+                "mailbox message type mismatch, cannot receive `{}` into `{tag}`",
+                String::from_utf8_lossy(actual)
+            )));
+        }
+        let width = request.results[1].width.div_ceil(8);
+        if planes.len() != 2 * width {
+            return Err(invalid().into());
+        }
+        let (value, mask) = planes.split_at(width);
+        Ok(Some((
+            BigUint::from_bytes_le(value),
+            BigUint::from_bytes_le(mask),
+        )))
+    }
+
     fn call(&mut self, op: u64, queue: u64, index: u64) -> u64 {
         self.heap
             .call(celox_heap::ops::encode(op, self.layout), queue, index, 0)
@@ -1375,6 +1451,11 @@ impl MailboxQueues<'_> {
 
     fn take(&mut self, queue: MailboxQueue, index: u64) -> (u64, u64) {
         let message = self.read(queue, index);
+        self.remove(queue, index);
+        message
+    }
+
+    fn remove(&mut self, queue: MailboxQueue, index: u64) {
         let handle = self.queue(queue);
         let handle = self.call(celox_heap::containers::DELETE, handle, index);
         self.heap.store(
@@ -1383,7 +1464,6 @@ impl MailboxQueues<'_> {
             celox_heap::HANDLE_BYTES,
             handle,
         );
-        message
     }
 
     /// Drop the entries of `mailbox` and their messages for processes that
