@@ -2602,3 +2602,39 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq first 42) (assert_eq middle 0xfffffff7)
   (assert_eq last 14) (assert_eq untouched 18))
+
+(case record_array_checked_receivers
+  (source "record_array_checked_receivers.sv" #"
+    module Top(output int calls, rows, fixed_value, field_value, first, second, invalid, remaining);
+      typedef union tagged packed { void Empty; logic [7:0] Full; } variant_t;
+      typedef struct { variant_t u; byte neighbor; } mixed_t;
+      typedef struct { variant_t u; logic [78:0] neighbor; } item_t;
+      typedef struct { item_t items[2]; } packet_t;
+      mixed_t data[2];
+      packet_t q[$], blank;
+      function automatic int index_of();
+        calls++;
+        return 1;
+      endfunction
+      function automatic int row();
+        return rows++;
+      endfunction
+      initial begin
+        data[1].u = tagged Full 21;
+        data[1].u.Full = 23;
+        fixed_value = data[index_of()].u.Full;
+        repeat (3) q.push_back(blank);
+        q[0].items[1].u = tagged Full 31;
+        q[1].items[1].u = tagged Full 47;
+        field_value = q[row()].items[index_of()].u.Full;
+        first = q.pop_front().items[index_of()].u.Full;
+        second = q.pop_front().items[1].u.Full;
+        invalid = q.pop_front().items[2].neighbor === 79'bx;
+        remaining = q.size();
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq fixed_value 23) (assert_eq field_value 31)
+  (assert_eq first 31) (assert_eq second 47) (assert_eq invalid 1) (assert_eq remaining 0)
+  (assert_eq calls 3) (assert_eq rows 1))

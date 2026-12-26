@@ -39,6 +39,8 @@ pub use crate::ast::warnings::AnalyzerWarning;
 pub const PLACE_VALUE: &str = "$object_value";
 /// Bound operands of the predicate in a tagged union comparison.
 pub const TAGGED_OPERANDS: [&str; 2] = ["%tagged_left", "%tagged_right"];
+/// A value sampled once before testing its tag and reading its payload.
+pub const TAGGED_VALUE: &str = "%tagged_value";
 pub use crate::procedural::{
     CaseKind, CaseLabel, EventEdge, LoopKind, ParamDirection, ProcessSite, SourceSpan, StmtBase,
     SystemTaskArg,
@@ -2942,6 +2944,22 @@ impl InsideItem {
     }
 }
 
+impl Callee {
+    /// Names bound within argument `index` by this operation. A selected
+    /// member may itself supply an index (11.5.2). Keep the nested check
+    /// intact until its own receiver is available.
+    pub fn tagged_bindings(&self, index: usize) -> &'static [&'static str] {
+        let Self::Object(op) = self else {
+            return &[];
+        };
+        match (index, op.as_ref()) {
+            (1, ObjectOp::TaggedAccess { .. }) => &[TAGGED_VALUE],
+            (2, ObjectOp::TaggedEquality { .. }) => &TAGGED_OPERANDS,
+            _ => &[],
+        }
+    }
+}
+
 impl Expr {
     /// The value of a container handle, discarding captured queue locations.
     pub fn container_value(self) -> Self {
@@ -3046,7 +3064,11 @@ impl Expr {
                 callee: callee.clone(),
                 args: args
                     .iter()
-                    .map(|arg| match arg {
+                    .enumerate()
+                    .map(|(index, arg)| match arg {
+                        Some(arg) if callee.tagged_bindings(index).contains(&name) => {
+                            Some(Some(arg.clone()))
+                        }
                         Some(arg) => arg.substitute(name, value).map(Some),
                         None => Some(None),
                     })
@@ -3380,7 +3402,17 @@ impl ConstExpr {
             },
             ConstExpr::Function { callee, args, site } => ConstExpr::Function {
                 callee: callee.clone(),
-                args: args.iter().map(|arg| arg.substitute(name, value)).collect(),
+                args: args
+                    .iter()
+                    .enumerate()
+                    .map(|(index, arg)| {
+                        if callee.tagged_bindings(index).contains(&name) {
+                            arg.clone()
+                        } else {
+                            arg.substitute(name, value)
+                        }
+                    })
+                    .collect(),
                 site: *site,
             },
             ConstExpr::Unary { op, expr } => ConstExpr::Unary {

@@ -3883,11 +3883,19 @@ pub(super) fn element_member(
 
 fn packed_member_path(
     mut member_type: Type,
-    mut value: Expr,
+    value: Expr,
     packed: Vec<String>,
     tree: &AnalysisContext<'_>,
     dims: &PackedDimensions,
 ) -> Converted<Option<(Type, Expr)>> {
+    if packed.is_empty() {
+        return Ok(Some((member_type, value)));
+    }
+    let (mut value, source) = packed_structs::checked_source(value, &member_type);
+    let guards =
+        packed_structs::element_guards(&member_type.members, &packed, || Ok(value.clone()))?
+            .ok_or_else(|| unsupported("structure member"))?
+            .0;
     for name in packed {
         let Some(member) = member_type
             .members
@@ -3897,9 +3905,6 @@ fn packed_member_path(
         else {
             return Err(unsupported(format!("structure member `{name}`")));
         };
-        if member.is_tagged() {
-            return Err(unsupported("tagged union member of a container element"));
-        }
         let width = casts::expr_type_from_type(&tree.functions, member.r#type(), &dims.const_env)
             .ok_or_else(|| unsupported("structure member width"))?
             .width;
@@ -3911,5 +3916,6 @@ fn packed_member_path(
         };
         member_type = member.r#type().clone();
     }
+    let value = packed_structs::sampled_member(source, guards, value, tree, dims)?;
     Ok(Some((member_type, value)))
 }
