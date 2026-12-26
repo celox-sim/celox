@@ -698,6 +698,7 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         timed("simulator_setup", start);
         sim.components.set_injected(injected_components);
         sim.diagnostics = options.diagnostics.clone();
+        sim.dpi = options.dpi.instance.clone();
         sim.set_plusargs(options.plusargs.clone());
         sim.use_file_system(&options.file_system);
         if let Some((path, format)) = vcd_path {
