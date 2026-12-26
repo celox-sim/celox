@@ -213,6 +213,43 @@ impl Ff<'_, '_> {
         self.b.switch_to_block(join);
     }
 
+    /// Match the cell of a direct mailbox operand. The two lowerers
+    /// represent the final bit offset differently, so carry its source
+    /// operands across a switch of execution tier.
+    fn mailbox_position(
+        &mut self,
+        index: &sv::ir::ConstExpr,
+        address: &mut Vec<SourceVarId>,
+    ) -> Result<sv::ir::ConstExpr, sv::AnalyzerError> {
+        if sv::typecheck::eval_const_expr_with_types(
+            index,
+            self.m.constants,
+            self.m.parameter_types,
+        )
+        .is_some()
+        {
+            return Ok(index.clone());
+        }
+        let expr = expr_from_const_expr_with_calls(index, true)
+            .ok_or_else(|| unsupported("mailbox select position"))?;
+        let expr = self.hoist(&expr)?;
+        let signed = self.expr_signed(&expr);
+        let bits = sv_expr_natural_width(
+            &self.m.typed_calls(&expr),
+            self.m.variables,
+            self.m.name_to_id,
+            self.m.constants,
+            self.m.parameter_types,
+        )
+        .ok_or_else(|| unsupported("mailbox select position of unknown width"))?;
+        // Opening a frame slot starts a new block. Read the operand in it.
+        let (slot, name) = self.position_temp(bits, signed, self.m.four_state)?;
+        let value = self.eval(&expr, Some((bits, signed)))?;
+        self.store(slot, SIROffset::Static(0), bits, value);
+        address.push(slot);
+        Ok(sv::ir::ConstExpr::Ident(name))
+    }
+
     /// A mailbox method (IEEE 1800-2023 15.4). A blocking method that
     /// cannot complete parks the process and is called again when it wakes.
     pub(super) fn mailbox_call(
@@ -334,7 +371,10 @@ impl Ff<'_, '_> {
                         } else {
                             let saved =
                                 std::mem::replace(&mut self.activation.frame_positions, true);
-                            let target = mailbox_indices(message, |index| {
+                            let target = mailbox_indices(message, staged, |index| {
+                                if staged {
+                                    return self.mailbox_position(index, &mut address);
+                                }
                                 let index = self.hoist_const(index, &mut Vec::new())?;
                                 self.freeze_const(&index, &mut HashMap::default())
                             })
@@ -648,15 +688,16 @@ pub(in crate::lowering) fn mailbox_target(
     (target, Some(record))
 }
 
-/// A checked member repeats the element index in its tag test and its
-/// payload. Bind the index once per destination, leaving the tag and
-/// payload themselves live across a blocking transfer.
+/// Bind indices once per destination. A checked member repeats them in
+/// its tag test and its payload. With staged execution the two lowerers
+/// must also agree on which values to carry across a blocked request.
 pub(in crate::lowering) fn mailbox_indices<E>(
     target: &sv::ir::Expr,
+    staged: bool,
     mut capture: impl FnMut(&sv::ir::ConstExpr) -> Result<sv::ir::ConstExpr, E>,
 ) -> Result<std::borrow::Cow<'_, sv::ir::Expr>, E> {
     use sv::ir::{Callee, Expr};
-    if tagged_actual_guards(target).is_empty() {
+    if !staged && tagged_actual_guards(target).is_empty() {
         return Ok(std::borrow::Cow::Borrowed(target));
     }
     let mut bound = target.clone();
@@ -683,7 +724,10 @@ pub(in crate::lowering) fn mailbox_indices<E>(
                 pending.push((left, true));
             }
             Expr::Select { expr, lsb, msb, .. } => {
-                if checked {
+                if !checked {
+                    copies.clear();
+                }
+                if checked || staged {
                     bind_position(lsb, &mut copies, &mut capture)?;
                     bind_position(msb, &mut copies, &mut capture)?;
                 }
@@ -704,11 +748,46 @@ fn bind_position<E>(
 ) -> Result<(), E> {
     use sv::ir::ConstExpr::*;
     let mut result = Ok(());
+    let mut shared = Vec::new();
     position.rewrite(&mut |node| {
-        if !matches!(
-            node,
-            Ident(_) | Function { .. } | Select { .. } | SelectRange { .. }
-        ) {
+        // Bounds checks repeat the source index in their condition
+        // and the offset. This includes indices of later dimensions,
+        // under another &&. Preserve the stride of the offset and bind
+        // the shared operands, never the enclosing check.
+        if let Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } = node
+        {
+            let mut common = Vec::new();
+            for arm in [then_expr, else_expr] {
+                procedural::shared_calls(condition, arm, &mut |_| true, &mut common);
+            }
+            shared.extend(common.into_iter().cloned());
+        }
+        // An authored conditional must keep its short-circuit behavior.
+        let conditional = |arm: &sv::ir::ConstExpr| {
+            procedural::const_calls(arm, &mut |_| true)
+                && !shared
+                    .iter()
+                    .any(|part| procedural::const_contains(arm, part))
+        };
+        let needed = match node {
+            Ident(_) | Function { .. } | Select { .. } | SelectRange { .. } => true,
+            Mux {
+                then_expr,
+                else_expr,
+                ..
+            } => conditional(then_expr) || conditional(else_expr),
+            Binary {
+                op: sv::ir::BinaryOp::LogicAnd | sv::ir::BinaryOp::LogicOr,
+                right,
+                ..
+            } => conditional(right),
+            _ => false,
+        };
+        if !needed {
             return false;
         }
         if let Some(copy) = copies.get(node) {

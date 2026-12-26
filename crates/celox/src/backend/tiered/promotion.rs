@@ -1712,6 +1712,44 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_selects_keep_the_call_time_index_across_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int first, second, calls);
+                mailbox #(int) m = new;
+                int i = 1;
+                int array[2];
+                int words[2][3];
+                function automatic int idx();
+                    calls++;
+                    return i;
+                endfunction
+                initial begin
+                    m.peek(array[idx()]);
+                    first = array[1];
+                end
+                initial begin
+                    m.peek(words[i][idx() + 1]);
+                    second = words[1][2];
+                end
+                initial begin
+                    #1 i = 0;
+                    #2 m.put(int'(42));
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            for (name, expected) in [("first", 42u8), ("second", 42), ("calls", 2)] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn mailbox_destinations_keep_owners_and_keys_across_promotion() {
         let source = r#"
             `timescale 1fs/1fs
