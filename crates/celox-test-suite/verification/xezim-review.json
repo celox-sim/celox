@@ -1742,6 +1742,10 @@
     "sv_queue_string_array_comparison": {
       "title": "Equality of an unpacked string array in a queue element gives inconsistent results",
       "standard": "IEEE 1800-2023 7.4.6, 11.2.2, 11.4.5"
+    },
+    "sv_row_selector_per_element": {
+      "title": "A read of an unpacked row evaluates the row selector once per element",
+      "standard": "IEEE 1800-2023 7.4.6, 7.6, 13.4.1"
     }
   },
   "cases": [
@@ -8119,6 +8123,30 @@
       "classification": "xezim_bug",
       "bug": "sv_queue_string_array_comparison",
       "note": "In xezim 0.11.7 the queue contains red and blue. expected === q[0].names returns 0 with the same two strings. After changing expected[1] to green, q[0].names != expected also returns 0. The equivalent dynamic array comparison passes."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::selected_array_member_rows_four_state",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_row_selector_per_element",
+      "note": "Reading one row of three four-state elements calls the selector three times in xezim 0.11.7. The write calls it once, leaving calls = 4 instead of 2."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::selected_array_member_rows_real",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_row_selector_per_element",
+      "note": "The single select_row() on the read side runs three times in xezim 0.11.7. The write adds one more call, so the final count is 4."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::selected_array_member_rows",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_row_selector_per_element",
+      "note": "The selector function in the string row read increments calls three times in xezim 0.11.7, once per element. The write increments it once more. There is one index expression on each side of the copy."
     }
   ]
 }

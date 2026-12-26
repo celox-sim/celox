@@ -2424,3 +2424,85 @@ endmodule
     endmodule
   "#)
   (top Top) (run_until 0) (assert_eq good 1))
+
+(case selected_array_member_rows_real
+  (source "real_member_rows.sv" #"
+    module Top(output int calls, output bit copied, output bit preserved);
+      typedef struct { real samples[7:6][5:3]; int tag; } record_t;
+      record_t data[2];
+      real row[2:4], one[2][1], saved[1];
+      function automatic int select_row();
+        calls++;
+        return 6;
+      endfunction
+      initial begin
+        data[1].tag = 9;
+        data[1].samples[7][5] = 3.75;
+        data[1].samples[6][5] = 1.5;
+        data[1].samples[6][3] = -0.25;
+        row = data[1].samples[select_row()];
+        one[1][0] = 1.25;
+        saved = one[1];
+        copied = row[2] == 1.5 && row[4] == -0.25 && saved[0] == 1.25;
+        row[2] = -2.5;
+        data[1].samples[select_row()] = row;
+        preserved = data[1].tag == 9 && data[1].samples[7][5] == 3.75
+            && data[1].samples[6][5] == -2.5 && data[1].samples[6][3] == -0.25;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq calls 2)
+  (assert_eq copied 1) (assert_eq preserved 1))
+
+(case selected_array_member_rows
+  (source "member_rows.sv" #"
+    module Top(output int calls, output bit copied, output bit preserved);
+      typedef struct { int tag; string data[7:6][5:3]; } packet_t;
+      packet_t packets[];
+      string row[2:4];
+      function automatic int select_row();
+        calls++;
+        return 6;
+      endfunction
+      initial begin
+        packets = new[2];
+        packets[1].tag = 17;
+        packets[1].data[7][5] = "other";
+        packets[1].data[6][5] = "first";
+        packets[1].data[6][3] = "last";
+        row = packets[1].data[select_row()];
+        copied = row[2] == "first" && row[4] == "last";
+        row[2] = "new";
+        packets[1].data[select_row()] = row;
+        preserved = packets[1].tag == 17 && packets[1].data[7][5] == "other"
+            && packets[1].data[6][5] == "new" && packets[1].data[6][3] == "last";
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq calls 2)
+  (assert_eq copied 1) (assert_eq preserved 1))
+
+(case selected_array_member_rows_four_state
+  (source "logic_member_rows.sv" #"
+    module Top(output int calls, output bit preserved);
+      typedef struct { int tag; logic [36:0] words[7:6][5:3]; } entry_t;
+      entry_t entries[$], item;
+      logic [36:0] row[2:4];
+      function automatic int select_row();
+        calls++;
+        return 6;
+      endfunction
+      initial begin
+        item.tag = 19;
+        item.words[6][5] = {1'bz, 4'b0x00, 32'd7};
+        entries.push_back(item);
+        row = entries[0].words[select_row()];
+        row[4] = {1'bx, 4'bz001, 32'd8};
+        entries[0].words[select_row()] = row;
+        preserved = entries[0].words[6][5] === {1'bz, 4'b0x00, 32'd7}
+            && entries[0].words[6][3] === {1'bx, 4'bz001, 32'd8}
+            && entries[0].words[7][3] === 'x && entries[0].tag == 19;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq calls 2) (assert_eq preserved 1))
