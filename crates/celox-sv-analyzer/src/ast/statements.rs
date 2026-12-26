@@ -143,6 +143,13 @@ fn offset_from_base<'e>(
             op: BinaryOp::Add,
             right,
         } if let Some(offset) = constant(right) => Some((Some(left), offset)),
+        // The lower endpoint of a descending indexed part-select
+        // is its run-time base minus the constant width less one.
+        ConstExpr::Binary {
+            left,
+            op: BinaryOp::Sub,
+            right,
+        } if let Some(offset) = constant(right) => Some((Some(left), offset.checked_neg()?)),
         _ => Some((Some(bound), 0)),
     }
 }
