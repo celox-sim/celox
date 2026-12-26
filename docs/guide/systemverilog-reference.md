@@ -1263,10 +1263,11 @@ The generated `sv_dpi.h` declares the C layout, including nested structs,
 strings, packed vectors and fixed-size integral array members. Declarations
 sharing a C name must agree on types, directions and array bounds.
 
-Open arrays are permitted on imports. One-dimensional dynamic arrays and
-queues can be passed to `input` and `inout` open arrays, including sequences
-of unpacked structs with integral, string, `real`, `shortreal` or fixed-size
-integral array fields. Nested dynamic containers are unsupported.
+Open arrays are permitted on imports. Dynamic arrays and queues can be
+passed to `input` and `inout` open arrays, including arrays of fixed-size
+rows such as `int data[][5:3]`. Elements can be unpacked structs with
+integral, string, `real`, `shortreal` or fixed-size integral array fields.
+Only the outermost dimension can have a variable size.
 
 Call exports after registration, for example from an `initial` block.
 `svSetScope` selects the instance for the next callback. For example, a

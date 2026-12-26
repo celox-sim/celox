@@ -231,6 +231,15 @@ pub const DPI_STRUCT: u64 = 1 << 37;
 /// and the byte size of the whole field's value plane (high 32).
 pub const DPI_FIELD_SLICE: u64 = 1 << 38;
 
+/// A sequence with multiple unpacked dimensions. Rank and pairs of bounds
+/// follow the pointer slot and precede any structure layout.
+pub const DPI_SHAPED: u64 = 1 << 39;
+
+/// Fixed bounds are sign-extended signed 32-bit indices. The unused high
+/// word distinguishes the zero left bound of a dynamic dimension from
+/// the left bound of a fixed singleton in the C query API.
+pub const DPI_DYNAMIC_LEFT: u64 = 1 << 32;
+
 /// C representation of a dynamic array element. Width zero inherits the
 /// actual packed width. The four-state flag selects aval/bval encoding.
 pub const fn dpi_element(
