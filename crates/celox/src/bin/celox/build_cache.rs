@@ -184,6 +184,11 @@ fn field(hash: &mut blake3::Hasher, bytes: &[u8]) {
     hash.update(bytes);
 }
 
+fn hash_native_word_pack(hash: &mut blake3::Hasher) {
+    let enabled = celox::DiagnosticsOptions::native_word_pack_from_env();
+    field(hash, &[u8::from(enabled)]);
+}
+
 fn file_hash(path: &Path) -> io::Result<String> {
     let mut hash = blake3::Hasher::new();
     let mut file = fs::File::open(path)?;
@@ -662,6 +667,7 @@ impl BuildCache {
             )
             .as_bytes(),
         );
+        hash_native_word_pack(&mut hash);
         field(
             &mut hash,
             format!("{:?}", celox::DiagnosticsOptions::from_env()).as_bytes(),
@@ -780,6 +786,7 @@ impl BuildCache {
             )
             .as_bytes(),
         );
+        hash_native_word_pack(&mut hash);
         field(
             &mut hash,
             format!("{:?}", celox::DiagnosticsOptions::from_env()).as_bytes(),
@@ -855,6 +862,7 @@ impl BuildCache {
             )
             .as_bytes(),
         );
+        hash_native_word_pack(&mut hash);
         field(
             &mut hash,
             format!("{:?}", celox::DiagnosticsOptions::from_env()).as_bytes(),
