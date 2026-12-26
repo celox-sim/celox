@@ -1261,7 +1261,11 @@ Passing a scope rounds the count to that scope's time unit. For a
 fractional result in that unit, use `sv_scaled_real_time` and read `t.real`.
 
 Callbacks support local and package typedefs, enums, packed structs and
-unions, and fixed-size arrays. For unpacked structs, use a named typedef.
+unions, and fixed-size arrays. For unpacked structs, the generated C
+header uses the SV typedef name when available. An anonymous unpacked
+struct declared on the first argument of a callback with the C name
+`total` gets the C type `celox_dpi_total_0_t`. The suffix uses the zero-based
+position where the type was first declared.
 The generated `sv_dpi.h` declares the C layout, including nested structs,
 strings, packed vectors and fixed-size integral array members. Declarations
 sharing a C name must agree on types, directions and array bounds.
