@@ -1143,6 +1143,36 @@ void edit(svOpenArrayHandle h) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_compares_floating_values_in_sequences_of_records() {
+        let sv = r#"module top;
+    typedef struct { real values[2]; shortreal f; int id; } item_t;
+    item_t a[],b[];
+    import "DPI-C" context function void update(inout item_t x[], input int mode);
+    initial begin
+        a = new[2]; b = new[2];
+        update(a, 0);
+        if ((a == b) !== 1 || a !== b) $fatal(1,"zero");
+        update(a, 1);
+        if ((a != b) !== 1 || a === b) $fatal(1,"one");
+        update(a, 2); b = a;
+        if (a == b || a === b) $fatal(1,"nan");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <math.h>
+void update(const svOpenArrayHandle x, int mode) {
+    item_t *value = (item_t*)svGetArrElemPtr1(x, 1);
+    if (mode == 0) value->values[1] = -0.0;
+    if (mode == 1) value->values[0] = -1.25;
+    if (mode == 2) value->f = NAN;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_record_comparisons_use_floating_values_after_a_callback() {
         let sv = r#"module top;
     typedef struct { int id; real channel[2]; } sample_t;

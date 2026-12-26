@@ -301,14 +301,8 @@ impl Context<'_> {
                 continue;
             }
             let value = match containers::operand(op, i, args.len()) {
-                Operand::Receiver | Operand::Container => self.expr(
-                    arg,
-                    Some(if i == 2 && matches!(op, Equal | CaseEqual) {
-                        64
-                    } else {
-                        32
-                    }),
-                )?,
+                Operand::Receiver | Operand::Container => self.expr(arg, Some(32))?,
+                Operand::Comparison => self.expr(arg, Some(64))?,
                 Operand::Element if layout.handle == Some(HandleProperty::String) => {
                     self.string_value(arg)?
                 }

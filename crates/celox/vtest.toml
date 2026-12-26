@@ -800,6 +800,9 @@ add = ["interpreter", "tiered"]
 [sv.cases."floating_point::floating_array_arguments"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."floating_point::record_array_value_comparison"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."floating_point::record_real_value_comparison"]
 add = ["interpreter", "tiered"]
 
@@ -1044,6 +1047,9 @@ omit = ["native-image"]
 add = ["interpreter", "tiered"]
 
 [sv.cases."types::selected_row_slices_four_state"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::record_comparison_unknown_and_unequal_fields"]
 add = ["interpreter", "tiered"]
 
 [sv.cases."unpacked_structs::record_array_leaf_initializer"]

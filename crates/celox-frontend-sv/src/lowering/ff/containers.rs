@@ -396,6 +396,7 @@ impl Ff<'_, '_> {
                     Operand::Container => {
                         (Some((32, false)), Some(celox_design::ValueKind::ObjRef))
                     }
+                    Operand::Comparison => (Some((64, false)), None),
                     Operand::Size => (Some((64, true)), None),
                     Operand::Bound => (None, None),
                     Operand::Key => (
@@ -516,17 +517,14 @@ impl Ff<'_, '_> {
             Equal | CaseEqual => {
                 let left = self.handle(&args[0])?;
                 let right = self.handle(&args[1])?;
-                // Records of 4-state elements compare by their values; in
-                // two-state simulation they hold no X or Z bits, so equal
-                // ones share a handle.
+                // Floating fields require numeric equality in both modes.
+                // A two-state simulation can compare logic fields exactly.
                 let records = match args.get(2) {
-                    Some(records) if self.m.four_state => {
-                        self.integer_of_width(records, 64, false)?
-                    }
-                    _ => zero,
+                    Some(records) => self.integer_of_width(records, 64, false)?,
+                    None => zero,
                 };
                 let raw = self.heap_call(
-                    code(if op == Equal {
+                    code(if op == Equal && self.m.four_state {
                         heap::EQUAL
                     } else {
                         heap::CASE_EQUAL
@@ -1500,6 +1498,8 @@ pub(in crate::lowering) enum Operand {
     Receiver,
     /// A container value.
     Container,
+    /// The 64-bit record layout argument of an equality operation.
+    Comparison,
     /// An element value.
     Element,
     /// A key or a position.
@@ -1514,6 +1514,7 @@ pub(in crate::lowering) fn operand(op: ContainerOp, index: usize, count: usize) 
     use ContainerOp::*;
     match op {
         RefValue | RefStore => unreachable!("handled before operand conversion"),
+        Equal | CaseEqual if index == 2 => Operand::Comparison,
         Literal | WithDefault => Operand::Element,
         // A keyed pattern's default comes first, then its keys and their
         // values in turn.

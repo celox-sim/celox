@@ -70,11 +70,11 @@ pub const ITER_VALID: u64 = 94;
 /// `equal(a, b, c)`: the logical equality of containers `a` and `b`, 1 if
 /// they are equal, 0 if they differ and 3 if X or Z bits leave it unknown
 /// (IEEE 1800-2023 11.4.5). Elements that are records compare by their
-/// handles, which equal records share, unless `c` is a
-/// [`four_state_records`] argument.
+/// handles unless `c` identifies [`four_state_records`] or a list of
+/// [`ComparisonField`]s for numeric or four-state comparisons.
 pub const EQUAL: u64 = 95;
-/// `case_equal(a, b)`: the case equality of containers `a` and `b`, as
-/// [`EQUAL`] gives it with X and Z bits compared as values (11.4.6).
+/// `case_equal(a, b, c)` compares X and Z bits as values (11.4.5).
+/// The same field list as [`EQUAL`] enables numeric comparison of reals.
 pub const CASE_EQUAL: u64 = 96;
 /// Reverse sequence a, preserving element values and X/Z masks.
 pub const REVERSE: u64 = 97;
@@ -163,22 +163,87 @@ pub const fn four_state_records(width: u32, depth: u32) -> u64 {
     width as u64 | (depth as u64) << 32
 }
 
-/// A decoded [`four_state_records`] argument.
+/// The value representation used to compare a field of a stored record.
 #[derive(Clone, Copy)]
-struct Records {
-    width: u32,
+pub enum ComparisonKind {
+    Bits,
+    Logic,
+    Real,
+    Shortreal,
+}
+
+/// The byte offset includes alignment. Arrays of reals occupy a single
+/// field, with each element compared at the declared precision.
+#[derive(Clone, Copy)]
+pub struct ComparisonField {
+    pub offset: u32,
+    pub width: u32,
+    pub kind: ComparisonKind,
+}
+
+impl ComparisonField {
+    const FIELD_LIST: u32 = 1 << 31;
+    // One tag followed by the hexadecimal byte offset and bit width.
+    const ENCODED_LEN: usize = 1 + 8 + 8;
+
+    /// The low word is a frozen string handle. The high word distinguishes
+    /// the field list from a single wide logic value and gives its depth.
+    pub const fn header(depth: u32) -> u32 {
+        Self::FIELD_LIST | depth
+    }
+
+    /// Encode fixed-size fields without NUL bytes for the string literal
+    /// pool. Both lowerings can use an ordinary string handle.
+    pub fn encode(fields: impl Iterator<Item = Self>) -> String {
+        use std::fmt::Write;
+        let mut data = String::new();
+        for field in fields {
+            let tag = match field.kind {
+                ComparisonKind::Bits => 'b',
+                ComparisonKind::Logic => 'l',
+                ComparisonKind::Real => 'd',
+                ComparisonKind::Shortreal => 'f',
+            };
+            write!(data, "{tag}{:08x}{:08x}", field.offset, field.width).unwrap();
+        }
+        data
+    }
+
+    fn decode(data: &[u8]) -> Option<Vec<Self>> {
+        let word = |bytes: &[u8]| u32::from_str_radix(std::str::from_utf8(bytes).ok()?, 16).ok();
+        let (fields, rest) = data.as_chunks::<{ Self::ENCODED_LEN }>();
+        if fields.is_empty() || !rest.is_empty() {
+            return None;
+        }
+        fields
+            .iter()
+            .map(|chunk| {
+                let offset = word(&chunk[1..9])?;
+                let width = word(&chunk[9..])?;
+                let kind = match chunk[0] {
+                    b'b' => ComparisonKind::Bits,
+                    b'l' => ComparisonKind::Logic,
+                    b'd' if width.is_multiple_of(64) => ComparisonKind::Real,
+                    b'f' if width.is_multiple_of(32) => ComparisonKind::Shortreal,
+                    _ => return None,
+                };
+                Some(Self {
+                    offset,
+                    width,
+                    kind,
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Records<'a> {
+    fields: &'a [ComparisonField],
     depth: u32,
 }
 
-impl Records {
-    fn of(argument: u64) -> Option<Self> {
-        (argument != 0).then_some(Self {
-            width: argument as u32,
-            depth: (argument >> 32) as u32,
-        })
-    }
-
-    /// The argument of the inner containers.
+impl Records<'_> {
     fn inner(self) -> Self {
         Self {
             depth: self.depth - 1,
@@ -1140,8 +1205,8 @@ impl Heap {
 
     /// The equality of elements `x` and `y` of `layout`: 0 if they differ,
     /// 1 if they are equal and 2 if X or Z bits leave it unknown; with
-    /// `case`, X and Z bits compare as values (IEEE 1800-2023 11.4.5,
-    /// 11.4.6). Elements that are containers compare by their elements
+    /// `case`, X and Z bits compare as values (IEEE 1800-2023 11.4.5).
+    /// Elements that are containers compare by their elements
     /// (7.6), not by their handles; a null handle is an empty container.
     /// Elements that are the `records` compare by their values.
     fn element_equality(
@@ -1150,12 +1215,17 @@ impl Heap {
         y: Element,
         case: bool,
         layout: Layout,
-        records: Option<Records>,
+        records: Option<Records<'_>>,
     ) -> u8 {
         if let Some(records) = records
             && records.depth == 0
         {
-            return self.record_equality(x.value as Handle, y.value as Handle, records.width);
+            return self.record_equality(
+                x.value as Handle,
+                y.value as Handle,
+                records.fields,
+                case,
+            );
         }
         // Also one handle on both sides, whose elements may be unknown.
         let nested = layout.object_elements() && x.mask == 0 && y.mask == 0;
@@ -1186,32 +1256,69 @@ impl Heap {
         }
     }
 
-    /// The logical equality of the records `x` and `y` of one 4-state
-    /// field of `width` bits, as [`Self::element_equality`] gives it: each
-    /// plane is stored complemented, the value's bytes and then the mask's,
-    /// so that `null` reads as all X.
-    fn record_equality(&self, x: Handle, y: Handle, width: u32) -> u8 {
-        let bytes = width.div_ceil(8) as usize;
-        let planes = |record| {
-            self.object_bytes(record)
-                .filter(|planes| planes.len() >= 2 * bytes)
-        };
-        let (Some(x), Some(y)) = (planes(x), planes(y)) else {
-            return 2;
-        };
+    /// Fields of a null record have zero stored bytes. The complemented
+    /// planes of a logic field therefore read as X (Table 7-1). An unequal
+    /// field determines the result even when others contain unknown bits.
+    fn record_equality(&self, x: Handle, y: Handle, fields: &[ComparisonField], case: bool) -> u8 {
+        let x = self.object_bytes(x).unwrap_or_default();
+        let y = self.object_bytes(y).unwrap_or_default();
         let mut unknown = false;
-        for index in 0..bytes {
-            let bits = if index + 1 == bytes && !width.is_multiple_of(8) {
-                (1u8 << (width % 8)) - 1
-            } else {
-                u8::MAX
-            };
-            // The complemented mask has a bit set where the value is known.
-            let known = x[bytes + index] & y[bytes + index] & bits;
-            if (x[index] ^ y[index]) & known != 0 {
-                return 0;
+        for field in fields {
+            let bytes = field.width.div_ceil(8) as usize;
+            let offset = field.offset as usize;
+            let byte = |data: &[u8], i: usize| data.get(offset + i).copied().unwrap_or(0);
+            match field.kind {
+                ComparisonKind::Real | ComparisonKind::Shortreal => {
+                    let stride = if matches!(field.kind, ComparisonKind::Real) {
+                        8
+                    } else {
+                        4
+                    };
+                    for i in (0..bytes).step_by(stride) {
+                        let value = |data: &[u8]| {
+                            if stride == 8 {
+                                f64::from_le_bytes(std::array::from_fn(|j| byte(data, i + j)))
+                            } else {
+                                f64::from(f32::from_le_bytes(std::array::from_fn(|j| {
+                                    byte(data, i + j)
+                                })))
+                            }
+                        };
+                        if value(x) != value(y) {
+                            return 0;
+                        }
+                    }
+                }
+                ComparisonKind::Logic | ComparisonKind::Bits => {
+                    for i in 0..bytes {
+                        let bits = if i + 1 == bytes && !field.width.is_multiple_of(8) {
+                            (1u8 << (field.width % 8)) - 1
+                        } else {
+                            u8::MAX
+                        };
+                        let diff = (byte(x, i) ^ byte(y, i)) & bits;
+                        if matches!(field.kind, ComparisonKind::Bits) {
+                            if diff != 0 {
+                                return 0;
+                            }
+                            continue;
+                        }
+                        let (a, b) = (byte(x, bytes + i), byte(y, bytes + i));
+                        if case {
+                            if diff != 0 || (a ^ b) & bits != 0 {
+                                return 0;
+                            }
+                        } else {
+                            // A set bit in the stored mask denotes a known bit.
+                            let known = a & b & bits;
+                            if diff & known != 0 {
+                                return 0;
+                            }
+                            unknown |= known != bits;
+                        }
+                    }
+                }
             }
-            unknown |= known != bits;
         }
         if unknown { 2 } else { 1 }
     }
@@ -1225,7 +1332,7 @@ impl Heap {
         b: Handle,
         case: bool,
         layout: Layout,
-        records: Option<Records>,
+        records: Option<Records<'_>>,
     ) -> u8 {
         let empty = Container::empty(layout);
         let (left, right) = (self.container(a), self.container(b));
@@ -1670,12 +1777,39 @@ impl Heap {
                 return a;
             }
             EQUAL | CASE_EQUAL => {
+                // Decode the layout once for the entire comparison. A
+                // single wide vector still needs no string or allocation.
+                let wide;
+                let fields;
+                let header = (c >> 32) as u32;
+                let records = if c == 0 {
+                    None
+                } else if header & ComparisonField::FIELD_LIST == 0 {
+                    wide = [ComparisonField {
+                        offset: 0,
+                        width: c as u32,
+                        kind: ComparisonKind::Logic,
+                    }];
+                    Some(Records {
+                        depth: header,
+                        fields: &wide,
+                    })
+                } else {
+                    let Some(layout) = ComparisonField::decode(self.string(c as Handle)) else {
+                        return 0;
+                    };
+                    fields = layout;
+                    Some(Records {
+                        depth: header & !ComparisonField::FIELD_LIST,
+                        fields: &fields,
+                    })
+                };
                 return match self.equality(
                     a as Handle,
                     b as Handle,
                     op == CASE_EQUAL,
                     layout,
-                    Records::of(c),
+                    records,
                 ) {
                     0 => 0,
                     1 => 1,
@@ -2353,6 +2487,55 @@ mod tests {
         assert_eq!(call(&mut heap, GET_MASK, four, merged, 1, 0), 0b1111);
         let short = queue(&mut heap, &[1]);
         assert_eq!(call(&mut heap, MERGE, four, a, short, 0), 0);
+    }
+
+    #[test]
+    fn record_comparisons_use_declared_bits_and_numeric_values() {
+        let mut heap = Heap::new();
+        let layout = parameter(32, true, 2, 1, 0, false, false, false);
+        let fields = [
+            ComparisonField {
+                offset: 0,
+                width: 3,
+                kind: ComparisonKind::Logic,
+            },
+            ComparisonField {
+                offset: 4,
+                width: 32,
+                kind: ComparisonKind::Shortreal,
+            },
+            ComparisonField {
+                offset: 8,
+                width: 128,
+                kind: ComparisonKind::Real,
+            },
+        ];
+        let descriptor = ComparisonField::encode(fields.into_iter());
+        let handle = heap.intern(descriptor.as_bytes());
+        let records = u64::from(ComparisonField::header(0)) << 32 | u64::from(handle);
+        let array = |heap: &mut Heap, record: Handle| {
+            let arr = call(heap, NEW, layout, 1, 0, 0);
+            call(heap, SET, layout, arr, 0, u64::from(record))
+        };
+        // A missing record reads as X and positive zeroes. Only padding
+        // and the sign bits of the zeroes differ in the explicit record.
+        let a = array(&mut heap, 0);
+        let mut bytes = [0; 24];
+        bytes[1] = 0xf8;
+        bytes[3] = 0xff;
+        bytes[4..8].copy_from_slice(&(-0.0_f32).to_le_bytes());
+        bytes[16..].copy_from_slice(&(-0.0_f64).to_le_bytes());
+        let value = heap.new_box(&bytes, None);
+        let b = array(&mut heap, value);
+        assert_eq!(call(&mut heap, EQUAL, layout, a, b, records), 3);
+        assert_eq!(call(&mut heap, CASE_EQUAL, layout, a, b, records), 1);
+        // The second double decides both comparisons even for the same
+        // container handle and an unknown first field.
+        bytes[16..].copy_from_slice(&f64::NAN.to_le_bytes());
+        let value = heap.new_box(&bytes, None);
+        let c = array(&mut heap, value);
+        assert_eq!(call(&mut heap, EQUAL, layout, c, c, records), 0);
+        assert_eq!(call(&mut heap, CASE_EQUAL, layout, c, c, records), 0);
     }
 
     #[test]

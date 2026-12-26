@@ -1598,11 +1598,7 @@ mod shape_struct_tests {
         crate::analyze_source(source, std::path::Path::new("real.sv")).unwrap();
         let source = "module Top; typedef struct {real value;} sample;
                     sample q[$], r[$]; bit equal; initial equal = q === r; endmodule";
-        let error = crate::analyze_source(source, std::path::Path::new("real.sv")).unwrap_err();
-        assert!(
-            matches!(error.source_error(), AnalyzerError::Unsupported(message) if message.contains("comparison of dynamic containers")),
-            "{error}"
-        );
+        crate::analyze_source(source, std::path::Path::new("real.sv")).unwrap();
     }
 
     /// Structure `S` of one bit member `a` with initial value `default`.

@@ -125,6 +125,17 @@
       "category": "Operators",
       "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n",
       "expectation": "Simulation",
+      "name": "floating_point::record_array_value_comparison",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n",
+      "expectation": "Simulation",
       "name": "floating_point::record_real_value_comparison",
       "phase": "compile",
       "status": "compile_error",
