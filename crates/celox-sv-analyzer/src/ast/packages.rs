@@ -997,8 +997,6 @@ impl Packages {
 
     pub fn specialized_state_modules(&self, design: &Design) -> Vec<crate::ir::Module> {
         let specialized = design.foreign.states();
-        // Different compilation units may each have a state module named
-        // `$unit`; preserve every one rather than indexing them by name.
         let mut states = self
             .state_modules()
             .filter(|module| !specialized.contains_key(module.name()))
@@ -1174,7 +1172,8 @@ impl Packages {
             .iter()
             .map(|(tree, path)| (tree.compilation_scope(), *path))
             .collect();
-        for (tree, path) in &units {
+        let mut analyzed_units = Vec::new();
+        for (file, (tree, path)) in units.iter().enumerate() {
             if tree.body_membership()?.is_empty()
                 || needed.is_some_and(|(_, units)| !units.contains(*path))
             {
@@ -1189,19 +1188,6 @@ impl Packages {
             session.class_declaration_scopes.clear();
             session.class_declarations_repeated.clear();
             let scope = analyze_package(UNIT, tree, &packages, session);
-            if scope
-                .as_ref()
-                .is_ok_and(|scope| scope.state_module.is_some())
-                && packages.units.values().any(|unit| {
-                    unit.scope
-                        .as_ref()
-                        .is_ok_and(|scope| scope.state_module.is_some())
-                })
-            {
-                return Err(AnalyzerError::Unsupported(
-                    "compilation-unit variables in more than one source file".to_string(),
-                ));
-            }
             // Modules find their unit by the path of their source.
             if trees.iter().filter(|(_, other)| other == path).count() > 1 {
                 return Err(AnalyzerError::Unsupported(format!(
@@ -1210,9 +1196,36 @@ impl Packages {
                     path.display()
                 )));
             }
-            packages
-                .units
-                .insert(path.to_path_buf(), Arc::new(Unit { visibility, scope }));
+            analyzed_units.push((file, path.to_path_buf(), Unit { visibility, scope }));
+        }
+        // A source always spells its own scope $unit. Only the storage
+        // owner needs a design-wide identity (3.12.1). Preserve the public
+        // $unit::name paths when just one file owns state.
+        let multiple = analyzed_units
+            .iter()
+            .filter(|(_, _, unit)| {
+                unit.scope
+                    .as_ref()
+                    .is_ok_and(|scope| scope.state_module.is_some())
+            })
+            .nth(1)
+            .is_some();
+        for (file, path, mut unit) in analyzed_units {
+            if multiple
+                && let Ok(scope) = &mut unit.scope
+                && let Some(state) = &mut scope.state_module
+            {
+                let owner = format!("{UNIT}[{file}]");
+                for signal in &mut scope.symbols.state_signals {
+                    if let Some((package, _)) = &mut signal.package_variable
+                        && package == UNIT
+                    {
+                        package.clone_from(&owner);
+                    }
+                }
+                state.set_unit_owner(owner);
+            }
+            packages.units.insert(path, Arc::new(unit));
         }
         // Modules analyzed with the packages start from what analyzing
         // them made.
