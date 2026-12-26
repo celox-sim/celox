@@ -1268,13 +1268,18 @@ For example, an unpacked struct on the first argument of a callback with the C n
 `total` gets the C type `celox_dpi_total_0_t`. The suffix uses the zero-based
 position where the type was first declared.
 The generated `sv_dpi.h` declares the C layout, including nested structs,
-strings, packed vectors and fixed-size integral array members. Declarations
-sharing a C name must agree on types, directions and array bounds.
+strings, packed vectors and fixed-size arrays of integers or unpacked
+structs. For a member declared as `item_t items[5:4]`, C accesses
+`items[4]` as `items[0]` and `items[5]` as `items[1]`. Each element
+includes the padding in `sizeof(item_t)`. Declarations sharing a C name
+must agree on types, directions and array bounds.
 
 Open arrays are permitted on imports. Dynamic arrays and queues can be
 passed to `input` and `inout` open arrays, including arrays of fixed-size
 rows such as `int data[][5:3]`. Elements can be unpacked structs with
-integral, string, `real`, `shortreal` or fixed-size integral array fields.
+integral, string, `real` or `shortreal` fields. A fixed-size array field may
+also contain integers or records whose fields are all two-state integers
+or all four-state integers.
 Inner dimensions can also have variable length. When rows differ in length,
 `svGetArrayPtr` returns null and `svSizeOfArray` returns zero. Access each
 element by its indices, for example with `svGetArrElemPtr2`. An index

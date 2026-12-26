@@ -12,7 +12,8 @@
 use super::*;
 pub(super) mod callbacks;
 use crate::ir::{
-    DpiArgument, DpiBuiltin, DpiDirection, DpiField, DpiImport, DpiStructure, DpiType,
+    DpiArgument, DpiBuiltin, DpiDirection, DpiField, DpiImport, DpiRecordArray, DpiStructure,
+    DpiType,
 };
 
 /// Tags on the first attribute of a generated adapter's port.
@@ -780,6 +781,7 @@ pub(super) fn import(
         }
         argument.element = previous.element.clone();
         argument.structure = previous.structure.clone();
+        argument.record_arrays = previous.record_arrays.clone();
         argument.has_default = port.default.is_some();
         arguments.push(argument);
     }
@@ -849,6 +851,7 @@ struct NativeType {
     abi: DpiType,
     element: Option<Box<Type>>,
     structure: Option<Arc<DpiStructure>>,
+    record_arrays: Vec<Vec<DpiRecordArray>>,
     dimensions: Vec<Option<(i32, i32)>>,
     open_packed: bool,
 }
@@ -859,6 +862,7 @@ impl NativeType {
             abi,
             element: None,
             structure: None,
+            record_arrays: Vec::new(),
             dimensions: Vec::new(),
             open_packed: false,
         }
@@ -934,11 +938,19 @@ fn native_dpi_type(
             dimensions.push(Some((bound(range.left())?, bound(range.right())?)));
         }
     }
+    let mut record_arrays = Vec::new();
     let (abi, structure) = if let Some(record) = ty.unpacked_struct() {
         if role == "result" {
             return Err(invalid());
         }
-        let (layout, fields) = structure_layout(record, tree, context).ok_or_else(invalid)?;
+        let (layout, members) = structure_layout(record, tree, context).ok_or_else(invalid)?;
+        let fields: Vec<_> = if members.iter().any(|member| !member.arrays.is_empty()) {
+            let (fields, arrays) = members.into_iter().map(|m| (m.field, m.arrays)).unzip();
+            record_arrays = arrays;
+            fields
+        } else {
+            members.into_iter().map(|m| m.field).collect()
+        };
         let width = record.width();
         // The SV value remains a concatenation of ordinary leaf variables.
         let flat = if fields.iter().any(|f| f.ty.is_4state()) {
@@ -969,6 +981,7 @@ fn native_dpi_type(
         abi,
         element: Some(Box::new(procedural::scoped_type(ty, &context.const_env))),
         structure,
+        record_arrays,
         dimensions,
         open_packed: false,
     })
@@ -1003,6 +1016,11 @@ fn basic_type(ty: &Type, width: usize) -> Option<DpiType> {
     }
 }
 
+struct StructureMember {
+    field: DpiField,
+    arrays: Vec<DpiRecordArray>,
+}
+
 /// Compute the C offsets once per declaration. Nested structures use their
 /// own alignment and tail padding. In Celox's flat SV value the first member
 /// occupies the most significant bits (see unpacked_structs::UnpackedStruct).
@@ -1010,7 +1028,7 @@ fn structure_layout(
     record: &unpacked_structs::UnpackedStruct,
     tree: &AnalysisContext<'_>,
     context: &PackedDimensions,
-) -> Option<(std::alloc::Layout, Vec<DpiField>)> {
+) -> Option<(std::alloc::Layout, Vec<StructureMember>)> {
     use std::alloc::Layout;
     let mut layout = Layout::new::<()>();
     let mut fields = Vec::new();
@@ -1021,46 +1039,58 @@ fn structure_layout(
         if ty.container().is_some() || ty.is_unpacked_union() {
             return None;
         }
-        let (field, start) = if let Some(nested) = ty.unpacked_struct() {
-            if !ty.unpacked_ranges().is_empty() {
-                return None;
+        let mut bounds = Vec::new();
+        let mut count = 1usize;
+        let bound = |expr| {
+            i32::try_from(eval_ast_const_expr(
+                &tree.functions,
+                expr,
+                &context.const_env,
+            )?)
+            .ok()
+        };
+        for range in ty.unpacked_ranges() {
+            let (l, r) = (bound(range.left())?, bound(range.right())?);
+            bounds.push((l, r));
+            count = count.checked_mul(l.abs_diff(r) as usize + 1)?;
+        }
+        let start = fields.len();
+        let field = if let Some(nested) = ty.unpacked_struct() {
+            let (inner, mut children) = structure_layout(nested, tree, context)?;
+            if !bounds.is_empty() {
+                // The array occupies one SV leaf. Save its internal strides
+                // without allocating a descriptor per record at binding.
+                for child in &mut children {
+                    child.arrays.push(DpiRecordArray {
+                        rank: bounds.len(),
+                        member_bit: std::mem::take(&mut child.field.bit_offset),
+                        bits: nested.width(),
+                        bytes: inner.size(),
+                    });
+                    child.field.bounds.splice(..0, bounds.iter().copied());
+                }
             }
-            let (inner, children) = structure_layout(nested, tree, context)?;
-            let start = fields.len();
             fields.extend(children);
-            (inner, start)
+            Layout::from_size_align(inner.size().checked_mul(count)?, inner.align()).ok()?
         } else {
-            let mut bounds = Vec::new();
-            let mut count = 1usize;
-            let bound = |expr| {
-                i32::try_from(eval_ast_const_expr(
-                    &tree.functions,
-                    expr,
-                    &context.const_env,
-                )?)
-                .ok()
-            };
-            for range in ty.unpacked_ranges() {
-                let (l, r) = (bound(range.left())?, bound(range.right())?);
-                bounds.push((l, r));
-                count = count.checked_mul(l.abs_diff(r) as usize + 1)?;
-            }
             let ty = basic_type(ty, member.width / count)?;
             let align = if ty.is_vector() { 4 } else { ty.c_bytes() };
             let field = Layout::from_size_align(ty.c_bytes().checked_mul(count)?, align).ok()?;
-            let start = fields.len();
-            fields.push(DpiField {
-                bit_offset: 0,
-                byte_offset: 0,
-                ty,
-                bounds,
+            fields.push(StructureMember {
+                field: DpiField {
+                    bit_offset: 0,
+                    byte_offset: 0,
+                    ty,
+                    bounds,
+                },
+                arrays: Vec::new(),
             });
-            (field, start)
+            field
         };
         let (next, byte_offset) = layout.extend(field).ok()?;
         for leaf in &mut fields[start..] {
-            leaf.bit_offset += bit_offset;
-            leaf.byte_offset += byte_offset;
+            leaf.field.bit_offset += bit_offset;
+            leaf.field.byte_offset += byte_offset;
         }
         layout = next;
     }
