@@ -100,7 +100,6 @@ struct Port {
 // the same anonymous record declaration (IEEE 1800-2023 6.22.1).
 struct AnonymousRecord {
     sv: String,
-    c: String,
     site: usize,
     end: usize,
     exported: bool,
@@ -151,6 +150,15 @@ struct Bindings {
     unbound_sites: Vec<(usize, Range<usize>)>,
 }
 
+// Terminate an escaped SV identifier before any punctuation emitted
+// by a wrapper, such as a comma or a parenthesis (IEEE 1800-2023 5.6.1).
+fn sv_identifier(mut name: String) -> String {
+    if name.starts_with('\\') {
+        name.push(' ');
+    }
+    name
+}
+
 fn c_identifier(name: &str) -> Result<&str, String> {
     if name.is_empty()
         || !name
@@ -179,7 +187,7 @@ impl Source<'_> {
         scope: &mut CallbackScope,
         id: Option<TypeId>,
         dimensions: &[Dimension],
-        result: bool,
+        port: Option<(&str, usize)>,
         anonymous: Option<&AnonymousRecord>,
     ) -> Result<DataType, String> {
         let Some(id) = id else {
@@ -199,17 +207,25 @@ impl Source<'_> {
             self.text[self.range(ty.tokens)].to_owned()
         };
         let shape = scope
-            .resolve(id, dimensions, result)
+            .resolve(id, dimensions, port.is_none())
             .map_err(|e| e.to_string())?;
         let mut records = Vec::new();
         let record = !shape.fields.is_empty();
         let c = if record {
-            let name = match anonymous {
-                Some(record) => &record.c,
-                None => c_identifier(sv.trim().rsplit("::").next().unwrap())?,
+            // A scope separator can be part of an escaped name. Use the
+            // parsed path, falling back to the same convention as inline
+            // structs when there is no usable C spelling.
+            let name = if let DataTypeKind::Named(path) = &ty.kind
+                && let Some(segment) = path.last()
+                && let Ok(name) = c_identifier(&segment.name.spelling)
+            {
+                name.to_owned()
+            } else {
+                let (entry, index) = port.ok_or("DPI-C structure result")?;
+                format!("celox_dpi_{entry}_{index}_t")
             };
-            declare_record(&mut records, name, &shape)?;
-            name.to_owned()
+            declare_record(&mut records, &name, &shape)?;
+            name
         } else {
             c_type(shape.abi)?.into()
         };
@@ -409,7 +425,7 @@ impl DataType {
             _ => expr,
         };
         if self.enumeration {
-            writeln!(sv, "{value} = {}'({expr});", self.sv).unwrap();
+            writeln!(sv, "{value} = {} '({expr});", self.sv).unwrap();
         } else {
             writeln!(sv, "{value} = {expr};").unwrap();
         }
@@ -656,9 +672,8 @@ impl Bindings {
                             break;
                         }
                     }
-                    let c =
-                        c_identifier(decl.c_name.as_ref().map_or(name.as_str(), |n| n.value()))?
-                            .to_owned();
+                    let c = c_identifier(decl.c_name.as_ref().unwrap_or(&decl.name).value())?
+                        .to_owned();
                     let linkage = (decl.import, decl.kind, decl.property);
                     if self
                         .linkage
@@ -701,6 +716,7 @@ impl Bindings {
                     let mut ports = Vec::new();
                     let mut direction = Direction::Input;
                     let mut previous = None;
+                    let mut type_position = 0;
                     let mut type_site = range.start;
                     let types = types.as_mut().unwrap();
                     let mut add_port = |name: Option<&celox_sv_syntax::Name>,
@@ -727,6 +743,7 @@ impl Bindings {
                         let ty = if declared.is_none() && omitted {
                             previous.or(explicit)
                         } else {
+                            type_position = ports.len();
                             explicit
                         };
                         direction = declared.unwrap_or(direction);
@@ -757,7 +774,6 @@ impl Bindings {
                                 .entry((file, ty_range.start))
                                 .or_insert_with(|| AnonymousRecord {
                                     sv: format!("celox$dpi$record_{file}_{}", ty_range.start),
-                                    c: format!("celox_dpi_{c}_{}_t", ports.len()),
                                     site,
                                     end: ty_range.end,
                                     exported: !decl.import,
@@ -767,12 +783,18 @@ impl Bindings {
                         } else {
                             None
                         };
-                        let ty = src.data_type(types, ty, dimensions, false, anonymous)?;
+                        let ty = src.data_type(
+                            types,
+                            ty,
+                            dimensions,
+                            Some((&c, type_position)),
+                            anonymous,
+                        )?;
                         if ty.open && !decl.import {
                             return Err(format!("unsupported DPI-C callback array {name}"));
                         }
                         ports.push(Port {
-                            name,
+                            name: sv_identifier(name),
                             ty,
                             dir: direction,
                             default: default.map_or_else(String::new, |id| {
@@ -833,13 +855,13 @@ impl Bindings {
                             None
                         }
                         None if task => None,
-                        id => Some(src.data_type(types, id, &[], true, None)?),
+                        id => Some(src.data_type(types, id, &[], None, None)?),
                     };
                     if result.as_ref().is_some_and(|ty| ty.by_pointer) {
                         return Err(format!("DPI-C packed array result for {name}"));
                     }
                     let binding = Subroutine {
-                        sv: name.clone(),
+                        sv: sv_identifier(name.clone()),
                         c,
                         scope,
                         generated: group_index != 0,
@@ -954,7 +976,11 @@ impl Bindings {
             .join(", ");
         let local = |base: &str| {
             let mut name = base.to_owned();
-            while sub.ports.iter().any(|p| p.name == name) {
+            while sub
+                .ports
+                .iter()
+                .any(|p| p.name.strip_prefix('\\').unwrap_or(&p.name).trim_end() == name)
+            {
                 name.push('_');
             }
             name
@@ -1194,7 +1220,7 @@ endfunction
             sv.push_str("result = ");
         }
         if scope.package {
-            write!(sv, "{}::", scope.name).unwrap();
+            write!(sv, "{}::", sv_identifier(scope.name.clone())).unwrap();
         }
         writeln!(sv, "{}({args});", sub.sv).unwrap();
         for (i, p) in sub
