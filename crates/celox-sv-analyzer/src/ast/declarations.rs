@@ -486,7 +486,7 @@ pub(super) fn signals_from_scope_with_declaration_ranges(
 /// The variables `signals` declared so far, as the scope of a type operator
 /// applied to an expression (IEEE 1800-2023 6.23). Boxed: the recursion of
 /// class specializations goes through the caller.
-fn declared_scope(
+pub(super) fn declared_scope(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     env: &ConstEnv,
@@ -579,10 +579,9 @@ pub(super) fn signals_from_body_item(
             return Ok(());
         };
         let stored = || {
-            block
-                .vars
-                .iter()
-                .filter(|var| var.input.is_some() || var.driver.is_some())
+            block.vars.iter().filter(|var| {
+                var.input.is_some() || var.driver.is_some() || var.expression.is_some()
+            })
         };
         let ports = if stored().any(|var| !signals.iter().any(|signal| signal.name() == var.signal))
         {
@@ -652,6 +651,9 @@ pub(super) fn signals_from_body_item(
                             block.name, var.name
                         )));
                     };
+                    if var.output.is_some() {
+                        clocking::output_parts(var, tree, session, &scope)?;
+                    }
                     expressions.insert(var.signal.clone(), ty);
                 }
             }

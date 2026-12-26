@@ -55,8 +55,8 @@ impl BodyBuilder<'_, '_, '_> {
             )));
         }
         let no_output = || clocking::no_output(&block, &var);
-        let timing = if let Some((_, output)) = &virtual_target {
-            output.as_ref().ok_or_else(no_output)?.timing
+        let connection_info = if let Some((_, output)) = &virtual_target {
+            output.clone().ok_or_else(no_output)?
         } else if let Some(handle) = &interface_target {
             let imported = scope::imported(&self.tree);
             let event = clocking::interface_signal(&imported, handle, block.clone())?;
@@ -64,25 +64,28 @@ impl BodyBuilder<'_, '_, '_> {
                 .clocking_outputs
                 .get(&event)
                 .and_then(|outputs| outputs.get(&var))
-                .map(|output| output.timing)
+                .cloned()
                 .ok_or_else(no_output)?
         } else {
             let declaration = clocking::declared(&self.tree, &block)?
                 .ok_or_else(|| unsupported(format!("clocking block `{block}` of another scope")))?;
-            let output = declaration
+            let variable = declaration
                 .vars
                 .iter()
                 .find(|clockvar| clockvar.name == var)
-                .and_then(|clockvar| clockvar.output)
                 .ok_or_else(no_output)?;
-            // The skew is evaluated in the clocking block's scope,
-            // independently of the caller's imports, formals and locals.
-            if output.delay.is_some() {
-                self.in_declaration_scope(|this| {
-                    clocking::output_timing(output, &this.tree, this.session, &this.dims)
-                })?
+            let output = variable.output.ok_or_else(no_output)?;
+            let bind = |this: &mut Self| -> Converted<clocking::InterfaceOutput> {
+                Ok(clocking::InterfaceOutput {
+                    signal: variable.driven_signal().to_owned(),
+                    parts: clocking::output_parts(variable, &this.tree, this.session, &this.dims)?,
+                    timing: clocking::output_timing(output, &this.tree, this.session, &this.dims)?,
+                })
+            };
+            if output.delay.is_some() || variable.expression.is_some() {
+                self.in_declaration_scope(bind)?
             } else {
-                clocking::output_timing(output, &self.tree, self.session, &self.dims)?
+                bind(self)?
             }
         };
         // Count cycles of the target block, independently of the
@@ -129,7 +132,7 @@ impl BodyBuilder<'_, '_, '_> {
             for item in items {
                 item.body = self.schedule_drive(
                     std::mem::take(&mut item.body),
-                    timing,
+                    &connection_info,
                     &block,
                     cycles.as_deref(),
                     Some(&target),
@@ -141,7 +144,7 @@ impl BodyBuilder<'_, '_, '_> {
             let imported = scope::imported(&self.tree);
             output.extend(self.schedule_drive(
                 assignment,
-                timing,
+                &connection_info,
                 &block,
                 cycles.as_deref(),
                 None,
@@ -157,7 +160,7 @@ impl BodyBuilder<'_, '_, '_> {
     fn schedule_drive(
         &mut self,
         assignment: Vec<Stmt>,
-        timing: clocking::OutputTiming,
+        connection: &clocking::InterfaceOutput,
         block: &str,
         cycles: Option<&str>,
         target: Option<&Type>,
@@ -187,12 +190,19 @@ impl BodyBuilder<'_, '_, '_> {
             _ => lvalue_expr_type(&self.tree.functions, &lhs, &self.dims),
         }
         .ok_or_else(|| unsupported("synchronous drive width"))?;
-        let two_state = match target {
-            Some(ty) => dimensions_from_type(ty).is_2state,
-            None => self
-                .dims
+        let target_shape = target.map(dimensions_from_type);
+        let shape = target_shape.as_ref().or_else(|| {
+            self.dims
                 .get(if shadowed { &qualified } else { lhs.name() })
-                .is_some_and(|shape| shape.is_2state),
+        });
+        let two_state = shape.is_some_and(|shape| shape.is_2state);
+        // A whole drive starts at bit zero. A select is expressed in the
+        // clockvar's own range, which can differ from the connected signal.
+        let origin = if !connection.parts.is_empty() && matches!(lhs, LValue::Select { .. }) {
+            let shape = shape.ok_or_else(|| unsupported("clocking output select range"))?;
+            clocking::select_origin(shape, &self.tree, &self.dims)?
+        } else {
+            (0, false)
         };
         let mut storage = Type::new(if two_state {
             TypeKind::Bit
@@ -219,25 +229,31 @@ impl BodyBuilder<'_, '_, '_> {
             rhs,
             nonblocking: false,
         });
+        let timing = connection.timing;
         let ticks = timing.ticks;
-        let drive = Stmt::DelayedNonblocking {
-            control: Box::new(Stmt::Delay {
-                amount: Expr::Literal(format!("64'd{ticks}")),
-                ticks_per_unit: 1,
-                ticks_per_precision: 1,
-                precision_steps_per_tick: 1,
-            }),
-            assignment: Box::new(Stmt::Assign {
-                lhs,
-                rhs: Expr::Ident(saved),
-                nonblocking: true,
-            }),
-            drive: Some(if target.is_some() {
-                celox_design::ClockingDrive::Virtual
-            } else {
-                celox_design::ClockingDrive::Static
-            }),
-        };
+        let writes =
+            self.connection_writes(lhs, origin, saved, ty.width, &connection.parts, &signal)?;
+        let drives = writes
+            .into_iter()
+            .map(|(lhs, rhs)| Stmt::DelayedNonblocking {
+                control: Box::new(Stmt::Delay {
+                    amount: Expr::Literal(format!("64'd{ticks}")),
+                    ticks_per_unit: 1,
+                    ticks_per_precision: 1,
+                    precision_steps_per_tick: 1,
+                }),
+                assignment: Box::new(Stmt::Assign {
+                    lhs,
+                    rhs,
+                    nonblocking: true,
+                }),
+                drive: Some(if target.is_some() {
+                    celox_design::ClockingDrive::Virtual
+                } else {
+                    celox_design::ClockingDrive::Static
+                }),
+            })
+            .collect::<Vec<_>>();
         let wait = |name: String| {
             Stmt::WaitEvent(vec![EventItemBase {
                 edge: EventEdge::Any,
@@ -273,15 +289,16 @@ impl BodyBuilder<'_, '_, '_> {
         // proceed. Even a skew specifying the clocking edge itself must
         // wait for a later occurrence (14.3). A subsequent edge may
         // have the same timestamp, so wait for the toggle itself.
-        let drive = if let Some(edge) = timing.edge {
-            let next_edge = wait(signal(clocking::edge_marker(block, edge))?);
-            Stmt::Fork {
+        let drives = if let Some(edge) = timing.edge {
+            let mut branch = vec![wait(signal(clocking::edge_marker(block, edge))?)];
+            branch.extend(drives);
+            vec![Stmt::Fork {
                 join: celox_design::ForkJoin::None,
                 unseeded: true,
-                branches: vec![vec![next_edge, drive]],
-            }
+                branches: vec![branch],
+            }]
         } else {
-            drive
+            drives
         };
         let occurred = clocking::occurred(marker.clone());
         let wait_marker = wait(marker);
@@ -352,7 +369,9 @@ impl BodyBuilder<'_, '_, '_> {
         } else {
             occurred
         };
-        pending.extend([wait_marker, wait_turn, drive.clone(), increment(matured)]);
+        pending.extend([wait_marker, wait_turn]);
+        pending.extend(drives.iter().cloned());
+        pending.push(increment(matured));
         // A process of the analysis, no child of the process:
         // `disable fork` and `wait fork` do not reach the drive.
         issue.push(Stmt::Fork {
@@ -362,9 +381,178 @@ impl BodyBuilder<'_, '_, '_> {
         });
         output.push(Stmt::If {
             condition: immediate,
-            then_body: vec![drive],
+            then_body: drives,
             else_body: issue,
         });
         Ok(output)
+    }
+
+    /// Distribute a single saved drive over the overlapping bits of an
+    /// output connection. A slice of a clockvar may straddle the boundary
+    /// of two concatenation operands. Unselected bits retain whatever
+    /// value they have when the drive matures.
+    fn connection_writes(
+        &self,
+        lhs: LValue,
+        (origin, ascending): (i128, bool),
+        saved: String,
+        width: usize,
+        parts: &[clocking::OutputPart],
+        signal: &impl Fn(String) -> Converted<String>,
+    ) -> Converted<Vec<(LValue, Expr)>> {
+        if parts.is_empty() {
+            return Ok(vec![(lhs, Expr::Ident(saved))]);
+        }
+        let literal = parameters::const_expr_from_i128;
+        let (start, window) = match lhs {
+            LValue::Ident(_) => (literal(0), None),
+            LValue::Select { lsb, window, .. } => (lsb, window),
+            _ => return Err(unsupported("clocking output target")),
+        };
+        // Split the base from the constant adjustment for an
+        // indexed part-select. Widen the captured index with its own sign
+        // before translating it to possibly negative declared coordinates.
+        let (base, adjustment) =
+            statements::offset_from_base(&self.tree.functions, &start, &self.dims)
+                .ok_or_else(|| unsupported("clocking output select position"))?;
+        let overflow = || unsupported("clocking output select bounds");
+        // For a run-time element index both the drive and the element
+        // move by the same amount. Clip the saved value relative to that
+        // element first. The leaf window still excludes invalid indices
+        // even when the connection itself is inside a larger structure.
+        let mut first = 0;
+        let mut last = width as i128 - 1;
+        if let Some(window) = &window
+            && let Some(at) = &window.at
+        {
+            let (element, bottom) =
+                statements::offset_from_base(&self.tree.functions, at, &self.dims)
+                    .ok_or_else(overflow)?;
+            if element != base {
+                return Err(unsupported("clocking output element offset"));
+            }
+            let shift = bottom.checked_sub(adjustment).ok_or_else(overflow)?;
+            first = first.max(shift.checked_add(window.lsb.into()).ok_or_else(overflow)?);
+            last = last.min(shift.checked_add(window.msb.into()).ok_or_else(overflow)?);
+            if first > last {
+                return Ok(Vec::new());
+            }
+        }
+        let mut payload = Expr::Ident(saved);
+        if first != 0 || last != width as i128 - 1 {
+            payload = Expr::Select {
+                expr: Box::new(payload),
+                msb: literal(last),
+                lsb: literal(first),
+                signed: false,
+            };
+        }
+        let adjustment = if ascending {
+            origin.checked_sub(adjustment)
+        } else {
+            adjustment.checked_sub(origin)
+        }
+        .ok_or_else(overflow)?;
+        let start = match base {
+            None => literal(0),
+            Some(ConstExpr::Ident(name)) => {
+                let local = self.state.locals.iter().rev().find(|v| v.name == *name);
+                let source = local.map_or(name, |v| &v.source_name);
+                let ty = lvalue_expr_type(
+                    &self.tree.functions,
+                    &LValue::Ident(source.clone()),
+                    &self.dims,
+                )
+                .ok_or_else(|| unsupported("clocking output select index type"))?;
+                let width = ty.width.saturating_add(2).max(64);
+                ConstExpr::Resize {
+                    expr: Box::new(ConstExpr::Resize {
+                        expr: Box::new(ConstExpr::Ident(name.clone())),
+                        width,
+                        signed: ty.signed,
+                    }),
+                    width,
+                    signed: true,
+                }
+            }
+            Some(expr) => expr.clone(),
+        };
+        // Translate the original drive to each target's coordinates. The
+        // select window clips the same saved payload to each part even if
+        // the issuing process selected the bits with a run-time index.
+        let mut writes = Vec::new();
+        for part in parts {
+            let Some(mut bounds) = part.window.clone() else {
+                continue;
+            };
+            let offset = part.offset;
+            let index = |bit: i128| -> Converted<ConstExpr> {
+                let delta = adjustment.checked_add(bit - offset).ok_or_else(overflow)?;
+                let right = if part.ascending {
+                    part.right.checked_sub(delta)
+                } else {
+                    part.right.checked_add(delta)
+                }
+                .ok_or_else(overflow)?;
+                if base.is_none() {
+                    return Ok(literal(right));
+                }
+                // The dynamic term changes sign when exactly one of
+                // the two ranges counts up toward its right bound.
+                let position = if ascending != part.ascending {
+                    ConstExpr::Binary {
+                        left: Box::new(literal(0)),
+                        op: BinaryOp::Sub,
+                        right: Box::new(start.clone()),
+                    }
+                } else {
+                    start.clone()
+                };
+                Ok(ConstExpr::Binary {
+                    left: Box::new(position),
+                    op: BinaryOp::Add,
+                    right: Box::new(literal(right)),
+                })
+            };
+            // A fixed element window counts from bit zero of the
+            // clockvar. Intersect it with this operand before translating
+            // to the physical bits of the connected signal (11.5.1).
+            if let Some(window) = window.as_ref().filter(|w| w.at.is_none()) {
+                let span = i128::from(bounds.msb - bounds.lsb) + 1;
+                let low = (i128::from(window.lsb) - offset).max(0);
+                let high = (i128::from(window.msb) - offset).min(span - 1);
+                if low > high {
+                    continue;
+                }
+                bounds.msb = bounds.lsb + high as u32;
+                bounds.lsb += low as u32;
+            }
+            let lhs = LValue::Select {
+                name: signal(part.name.clone())?,
+                msb: index(last)?,
+                lsb: index(first)?,
+                signed: false,
+                array_slice_width: None,
+                array_slice_reversed: false,
+                window: Some(bounds),
+                is_2state: part.is_2state,
+            };
+            // The saved payload is already sized. Each connection
+            // leaf has its own state conversion, even when the packed
+            // structure containing the leaf is four-state (7.2.1).
+            let mut rhs = payload.clone();
+            if part.is_2state {
+                rhs = Expr::Unary {
+                    op: UnaryOp::ToTwoState,
+                    expr: Box::new(rhs),
+                };
+            }
+            writes.push((lhs, rhs));
+        }
+        // Offsets are computed from the least significant end. Schedule
+        // in source order, as for an ordinary nonblocking concatenation,
+        // so the rightmost operand updates overlapping bits last.
+        writes.reverse();
+        Ok(writes)
     }
 }

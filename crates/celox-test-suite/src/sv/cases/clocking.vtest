@@ -1,5 +1,252 @@
 (group clocking (category sequential))
 
+(case output_connection_slice
+  ; Select in the declaring scope. An overlapping name in the module
+  ; using the modport does not affect this connection (14.5, 25.5).
+  (source "slice.sv" #"
+interface Bus(input bit clk);
+    localparam int START = 2;
+    bit [0:7] data = 8'ha5;
+    clocking cb @(posedge clk);
+        output nibble = data[START +: 4];
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Send(Bus.driver bus);
+    localparam int START = 3;
+    initial #1 bus.cb.nibble <= 4'h1;
+endmodule
+module Top(output bit [7:0] result);
+    bit clk;
+    Bus bus(clk);
+    Send tx(bus.driver);
+    initial begin
+        #3 clk = 1;
+        #1 result = bus.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq result 133))
+
+(case output_connection_concat
+  ; A drive may straddle two leaves of an output connection. Keep the
+  ; unselected bits, including changes after the drive was issued.
+  (source "concat.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] data = 8'ha4, flag_bits = 8'h5a;
+    clocking cb @(posedge clk);
+        output #1 split = {data[1:0], flag_bits[5:4]};
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [7:0] data, flag_bits);
+    bit clk;
+    Bus bus(clk);
+    virtual Bus.driver tx;
+    initial begin
+        tx = bus;
+        #1 tx.cb.split[2:1] <= 2'b11;
+        #1 bus.data[7:4] = 4'hb;
+        #1 clk = 1;
+        #2;
+        data = bus.data;
+        flag_bits = bus.flag_bits;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq data 181) (assert_eq flag_bits 122))
+
+(case output_connection_variable_part
+  ; A saved indexed selection crosses the concatenation boundary.
+  ; Translate each part into the declared coordinates of its signal.
+  (source "variable.sv" #"
+interface Bus(input bit clk);
+    logic [-2:-9] data = 8'ha5;
+    logic [3:0] tail = 4'ha;
+    clocking cb @(posedge clk);
+        output tx = {data[-3:-5], tail[2:0]};
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [11:0] result);
+    bit clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    bit [2:0] k = 2;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 v.cb.tx[k +: 3] <= 3'b011;
+        k = 0;
+        #5 result = {b.data, b.tail};
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 7) (assert_eq result 0x95e))
+
+(case output_connection_member_range
+  ; Each clockvar keeps its member's declared bounds. Select its
+  ; least significant bit, then drive a part of the ascending member.
+  (source "member_range.sv" #"
+interface Bus(input bit clk);
+    struct packed { logic [7:4] hi; logic [2:5] lo; } s = '0;
+    clocking cb @(posedge clk);
+        output high = s.hi, low = s.lo;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [7:0] first, second);
+    bit clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    int i = 3;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 b.cb.high[4] <= 1'b1;
+        v.cb.low[5] <= 1'b1;
+        #5 first = b.s;
+        v.cb.low[i+:2] <= 2'b10;
+        i = 2;
+        #10 second = b.s;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq first 17) (assert_eq second 21))
+
+(case output_connection_overlap
+  ; Compare the order of overlapping writes with the same concatenation
+  ; as an ordinary nonblocking assignment.
+  (source "overlap.sv" #"
+module Top(output bit [3:0] driven, ordinary);
+    bit clk;
+    logic [3:0] pins, reference;
+    clocking cb @(posedge clk);
+        output tx = {pins[3:1], pins[2:0]};
+    endclocking
+    always #5 clk = ~clk;
+    initial begin
+        #1 cb.tx <= 6'b111001;
+        {reference[3:1], reference[2:0]} <= 6'b111001;
+        #5 driven = pins;
+        ordinary = reference;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq ordinary 9) (assert_eq driven 9))
+
+(case output_connection_element_window
+  ; Only bits within the selected lane may change (11.5.1).
+  ; The clockvar itself connects to the middle of a packed object.
+  (source "element_window.sv" #"
+interface Bus(input bit clk);
+    struct packed {
+        bit head;
+        logic [1:0][3:0] lane;
+        bit tail;
+    } s = '0;
+    clocking cb @(posedge clk);
+        output tx = s.lane;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [9:0] first, second);
+    bit clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    int i = 1;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 b.cb.tx[0][4:3] <= 2'b11;
+        #5 first = b.s;
+        v.cb.tx[i][0:-1] <= 2'b10;
+        i = 0;
+        #10 second = b.s;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq first 16) (assert_eq second 48))
+
+(case output_connection_leaf_window
+  ; Clip each connected part to its lane. The clipped bits still
+  ; occupy their original positions in the concatenated payload.
+  (source "leaf_window.sv" #"
+module Top(output bit [7:0] result, output bit [3:0] tail);
+    bit clk;
+    logic [1:0][3:0] m = '0;
+    logic [3:0] t = '0;
+    clocking cb @(posedge clk);
+        output tx = {m[0][4:3], t[3:2], m[1][0:-1], t[1:0]};
+    endclocking
+    always #5 clk = ~clk;
+    initial begin
+        #1 cb.tx <= 8'b1101_0010;
+        #5 result = m;
+        tail = t;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq result 8) (assert_eq tail 6))
+
+(case output_connection_mixed_state
+  ; When a packed structure has both kinds of members, read the
+  ; entire structure to observe the bits stored by the drive (7.2.1).
+  (source "mixed.sv" #"
+interface Bus(input bit clk);
+    struct packed { bit b; logic l; } s;
+    clocking cb @(posedge clk);
+        output tx = {s.b, s.l};
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit first, second);
+    bit clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 v.cb.tx <= 2'bxx;
+        #5 first = b.s === 2'b0x;
+        v.cb.tx <= 2'bzz;
+        #10 second = b.s === 2'b0z;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17)
+  (assert_eq first 1) (assert_eq second 1))
+
+(case output_connection_inout
+  ; An inout clockvar samples the expression and independently drives
+  ; the same connection as an output (14.5).
+  (source "inout.sv" #"
+module Top(output bit [3:0] old_value, new_value, output bit [7:0] contents);
+    bit clk;
+    bit [7:0] word_value = 8'hac;
+    clocking cb @(posedge clk);
+        inout parts = {word_value[7:6], word_value[1:0]};
+    endclocking
+    initial begin
+        #1 cb.parts <= 4'h7;
+        @(cb);
+        old_value = cb.parts;
+        @(cb);
+        new_value = cb.parts;
+        contents = word_value;
+    end
+    always #2 clk = !clk;
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq old_value 8) (assert_eq new_value 7) (assert_eq contents 111))
+
 (case net_drive_resolution
   ; Each clockvar targeting a net has an independent strong driver,
   ; initially high impedance (14.16 and 14.16.2).
