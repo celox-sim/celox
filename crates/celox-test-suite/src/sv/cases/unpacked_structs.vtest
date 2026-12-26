@@ -1586,6 +1586,64 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq defaults 1) (assert_eq positional 1) (assert_eq named 1) (assert_eq copied 1))
 
+(case fixed_array_members_in_containers
+  (source "array_records.sv" #"
+    module Top(output bit [6:0] original, output bit [6:0] copied,
+               output int wide, output int saved);
+      typedef struct { bit [2:0] code[2:1]; bit tag; } item_t;
+      typedef struct { int lanes[2]; byte tag; } row_t;
+      item_t items[], q[$], item;
+      row_t data[], rows[$];
+      initial begin
+        int i;
+        items = new[2];
+        items[1].code[2] = 5;
+        items[1].code[1] = 3;
+        items[1].tag = 1;
+        q.push_back(items[1]);
+        i = 1;
+        q[0].code[i] = 6;
+        item = q[0];
+        original = {items[1].code[2], items[1].code[1], items[1].tag};
+        copied = {item.code[2], item.code[1], item.tag};
+        data = new[1];
+        data[0].lanes[0] = 21;
+        data[0].lanes[1] = -3;
+        data[0].tag = 7;
+        rows.push_back(data[0]);
+        rows[0].lanes[i] += 4;
+        wide = rows[0].lanes[0] * 100 + rows[0].lanes[1] * 10 + rows[0].tag;
+        saved = data[0].lanes[0] + data[0].lanes[1];
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq original 87) (assert_eq copied 93)
+  (assert_eq wide 2117) (assert_eq saved 18))
+
+(case fixed_array_members_in_containers_four_state
+  (source "logic_records.sv" #"
+    module Top(output bit same);
+      typedef struct { logic [8:0] words[2:1]; byte tag; } row_t;
+      row_t data[], rows[$];
+      logic [1:0] index;
+      initial begin
+        data = new[1];
+        data[0].words[2] = 9'b10xz01011;
+        data[0].words[1] = 9'bz01010x00;
+        data[0].tag = 12;
+        rows.push_back(data[0]);
+        rows[0].words[1][2:0] = 3'b1xz;
+        index = 2'bxx;
+        rows[0].words[index] = 9'd0;
+        same = data[0].words[1] === 9'bz01010x00
+            && rows[0].words[1] === 9'bz010101xz && rows[0].words[2] === 9'b10xz01011
+            && rows[0].words[index] === 9'bx && rows[0].tag == 12;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq same 1))
+
 (case real_members_in_containers
   (source "real_records.sv" #"
     module Top(output bit [63:0] wide_bits, output bit [31:0] narrow_bits,

@@ -1357,17 +1357,12 @@ pub(in crate::ast) fn record(
     aggregate: &UnpackedStruct,
     env: &ConstEnv,
 ) -> Converted<Option<crate::system_functions::Record>> {
-    if aggregate.has_array_members() {
-        return Err(unsupported(
-            "dynamic container of an unpacked structure with array members",
-        ));
-    }
-    if aggregate.leaves().iter().any(|leaf| leaf.default.is_some()) {
+    let leaves = aggregate.leaves();
+    if leaves.iter().any(|leaf| leaf.default.is_some()) {
         return Err(unsupported(
             "dynamic container of an unpacked structure with member initial values",
         ));
     }
-    let leaves = aggregate.leaves();
     let two_state = |leaf: &Leaf| {
         matches!(
             leaf.r#type.kind,
@@ -1395,7 +1390,19 @@ pub(in crate::ast) fn record(
     let mut size = 0;
     let mut fields = Vec::new();
     for leaf in &leaves {
-        let mut field = classes::field(functions, &leaf.r#type, env, size)?;
+        let mut field = if leaf.r#type.unpacked_ranges.is_empty() {
+            classes::field(functions, &leaf.r#type, env, size)?
+        } else {
+            // A fixed array occupies one leaf. The element type determines
+            // its state planes, and the first declared index starts at bit 0.
+            let mut element = leaf.r#type.clone();
+            element.unpacked_ranges_mut().clear();
+            let mut field = classes::field(functions, &element, env, size)?;
+            field.width = u32::try_from(leaf.width)
+                .map_err(|_| unsupported("array member too large for a record"))?;
+            field.signed = false;
+            field
+        };
         field.nullable = true;
         size = field.offset + field.storage();
         fields.push(field);
