@@ -10,3 +10,5 @@ Rebase on master at #7059 to integrate event cancellation when disabling a suspe
 Address review of floating and string array row copies, comparison and ordinary task arguments, retain reviewed simulator differences and replay dependent changes.
 
 Preserve diagnostic locations of existing cases and retain only the reviewed failures introduced by the DPI regressions for the external comparison gate.
+
+Sync the remaining stack after #7067–#7069 landed on master.
