@@ -435,6 +435,14 @@ impl ModuleTables {
         {
             stmt.walk(&mut |stmt| {
                 if let sv::ir::Stmt::WaitEvent(items) = stmt {
+                    // A wait on a virtual interface member combines per-instance
+                    // terms gated by the handle with the selected value itself.
+                    // Publish blocking writes to the members and the selector
+                    // before the next statement can retarget the wait (9.4.2).
+                    if items.iter().any(super::virtual_interfaces::member_gate) {
+                        observe(items);
+                        return;
+                    }
                     // An event list can combine module signals with operands
                     // in the current frame. A frame comparison samples the
                     // whole list at each change, including the plain items.
