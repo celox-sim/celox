@@ -4345,19 +4345,52 @@ fn cycle_delays_keep_the_count_separate_from_the_statement() {
 }
 
 #[test]
+fn cycle_delay_numbers_leave_an_unsized_drive_rhs() {
+    let syntax = parse(
+        "module M;
+         initial cb.q <= ##1 'h2a;
+         initial cb.q <= ##0 'd 7;
+         initial cb.q <= ##2 'h3 * a;
+         initial cb.q <= ##8 'd2 -1;
+         initial ##8 'd2;
+         endmodule",
+    );
+    for (procedure, (count, rhs)) in syntax.procedures.iter().zip([
+        ("1", "'h2a"),
+        ("0", "'d 7"),
+        ("2", "'h3 * a"),
+        ("8'd2", "-1"),
+    ]) {
+        let StatementKind::Assignment {
+            right,
+            timing_control: Some(control),
+            ..
+        } = syntax.statement(procedure.body).kind
+        else {
+            panic!()
+        };
+        let value = syntax.timing_control(control).cycle_delay(&syntax).unwrap();
+        assert!(matches!(&syntax.expression(value).kind, ExprKind::Literal(n) if n == count));
+        assert_eq!(syntax.token_text(syntax.expression(right).tokens), rhs);
+    }
+    let count = syntax.timing_controls[4].cycle_delay(&syntax).unwrap();
+    assert!(matches!(&syntax.expression(count).kind, ExprKind::Literal(n) if n == "8'd2"));
+}
+
+#[test]
 fn clocking_drive_cycle_delay_keeps_a_sized_integral_number() {
     let syntax = parse("module M; initial cb.q <= ##8 'd2 value; endmodule");
-    let StatementKind::Assignment { right, .. } = syntax.statement(syntax.procedures[0].body).kind
+    let StatementKind::Assignment {
+        right,
+        timing_control: Some(control),
+        ..
+    } = syntax.statement(syntax.procedures[0].body).kind
     else {
         panic!()
     };
     assert_eq!(syntax.token_text(syntax.expression(right).tokens), "value");
-    assert!(
-        syntax
-            .expressions
-            .iter()
-            .any(|expr| matches!(&expr.kind, ExprKind::Literal(value) if value == "8'd2"))
-    );
+    let count = syntax.timing_control(control).cycle_delay(&syntax).unwrap();
+    assert!(matches!(&syntax.expression(count).kind, ExprKind::Literal(value) if value == "8'd2"));
 }
 
 #[test]

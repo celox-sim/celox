@@ -2193,7 +2193,7 @@ pub enum StatementKind {
         right: ExprId,
         nonblocking: bool,
         timing: Option<TokenRange>,
-        /// Native delay or event payload; cycle controls remain unsupported.
+        /// Native time, event or cycle delay payload.
         timing_control: Option<TimingControlId>,
         /// A repeat count evaluated once before an intra-assignment event wait.
         repeat_count: Option<ExprId>,

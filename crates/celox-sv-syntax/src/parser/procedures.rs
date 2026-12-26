@@ -569,6 +569,10 @@ impl Parser<'_> {
     }
 
     pub(super) fn typed_timing_control(&mut self) -> Result<TimingControlId> {
+        self.parse_timing_control(false)
+    }
+
+    fn parse_timing_control(&mut self, drive: bool) -> Result<TimingControlId> {
         let start = self.at;
         let kind = match self.peek() {
             "##" => {
@@ -583,12 +587,7 @@ impl Parser<'_> {
                     .token()
                     .is_some_and(|token| token.kind == TokenKind::Number)
                 {
-                    let mut literal = self.peek().to_owned();
-                    self.at += 1;
-                    self.finish_numeric_literal(&mut literal)?;
-                    if !super::numbers::integral(&literal) {
-                        return Err(self.error("expected an integral cycle count"));
-                    }
+                    let literal = self.cycle_count_literal(drive)?;
                     self.node(operand, ExprKind::Literal(literal))?
                 } else {
                     let name = self.name()?;
@@ -905,53 +904,21 @@ impl Parser<'_> {
         }
     }
 
-    fn timing_range(&mut self) -> Result<(TokenRange, Option<TimingControlId>, Option<ExprId>)> {
+    fn timing_range(&mut self) -> Result<(TokenRange, TimingControlId, Option<ExprId>)> {
         let start = self.at;
-        let mut repeat_count = None;
-        let control = match self.peek() {
-            "repeat" => {
-                self.at += 1;
-                self.expect("(")?;
-                repeat_count = Some(self.expression(0)?);
-                self.expect(")")?;
-                if !matches!(self.peek(), "@" | "@*") {
-                    return Err(self.error("expected event control after repeat count"));
-                }
-                Some(self.typed_timing_control()?)
+        let repeat_count = if self.eat("repeat") {
+            self.expect("(")?;
+            let count = self.expression(0)?;
+            self.expect(")")?;
+            if !matches!(self.peek(), "@" | "@*") {
+                return Err(self.error("expected event control after repeat count"));
             }
-            "#" | "@" | "@*" => Some(self.typed_timing_control()?),
-            _ => {
-                self.timing_atom()?;
-                None
-            }
-        };
-        Ok((self.range(start), control, repeat_count))
-    }
-
-    fn timing_atom(&mut self) -> Result<()> {
-        let operator = self.peek().to_owned();
-        if !matches!(operator.as_str(), "#" | "@" | "@*" | "##") {
-            return Err(self.error("expected timing control"));
-        }
-        self.at += 1;
-        if operator == "@*" || (operator == "@" && self.eat("*")) {
-            return Ok(());
-        }
-        // The lexer retains attribute delimiters as longest-match tokens. In
-        // an event control the same spelling denotes the wildcard event.
-        if operator == "@"
-            && ((self.peek() == "(*" && self.nth(1) == ")")
-                || (self.peek() == "(" && self.nth(1) == "*)"))
-        {
-            self.at += 2;
-            return Ok(());
-        }
-        if self.peek() == "(" {
-            self.parentheses()?;
+            Some(count)
         } else {
-            self.timing_operand()?;
-        }
-        Ok(())
+            None
+        };
+        let control = self.parse_timing_control(true)?;
+        Ok((self.range(start), control, repeat_count))
     }
 
     pub(super) fn declaration_start(&self) -> bool {
@@ -1626,7 +1593,7 @@ impl Parser<'_> {
                                     if matches!(self.peek(), "#" | "@" | "@*" | "repeat" | "##") {
                                         let (tokens, control, repeat_count) =
                                             self.timing_range()?;
-                                        (Some(tokens), control, repeat_count)
+                                        (Some(tokens), Some(control), repeat_count)
                                     } else {
                                         (None, None, None)
                                     };
