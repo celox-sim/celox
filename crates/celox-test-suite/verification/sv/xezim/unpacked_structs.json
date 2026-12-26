@@ -718,6 +718,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::mixed_record_array_member at 2689:3: assert_eq good: expected 0xf, got 0xb",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::mixed_record_array_member",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "unpacked_structs::module_port_four_state_members",

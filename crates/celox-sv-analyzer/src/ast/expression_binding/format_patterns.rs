@@ -556,19 +556,7 @@ fn container_text(
     };
     let leaf_values = leaves
         .iter()
-        .enumerate()
-        .map(|(position, leaf)| match &container.record {
-            Some(record) => classes::object_call(
-                ObjectOp::Load(record.fields[position]),
-                vec![item_value.clone()],
-            ),
-            None => Expr::Select {
-                expr: Box::new(item_value.clone()),
-                msb: ConstExpr::Literal((leaf.offset + leaf.width - 1).to_string()),
-                lsb: ConstExpr::Literal(leaf.offset.to_string()),
-                signed: leaf.r#type.is_signed,
-            },
-        })
+        .map(|leaf| containers::record_leaf(container, &item_value, leaf))
         .collect::<Vec<_>>();
     // The text of one element, after the text so far and a separator: an
     // associative array labels it with its index (`'{1:'{...}}`).

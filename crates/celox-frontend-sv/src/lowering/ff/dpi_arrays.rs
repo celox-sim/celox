@@ -315,12 +315,15 @@ impl<'m> Ff<'_, 'm> {
         else {
             unreachable!()
         };
-        let (mut target, member, guards) = self.capture_system_actual(expr)?;
+        // A row inside an array of records has two enclosing selections.
+        // Capture them from the outside in, once per index expression.
+        let (mut target, member, guards) = self.capture_dpi_array_actual(expr)?;
         let [
             LValue::Select {
                 name,
                 lsb: base,
                 msb: top,
+                window: parent,
                 ..
             },
         ] = target.parts.as_slice()
@@ -358,8 +361,44 @@ impl<'m> Ff<'_, 'm> {
         let LValue::Select { msb, lsb, .. } = self.freeze_lvalue(relative)? else {
             unreachable!()
         };
+        // Moving the clipping window into a nested field must not make
+        // an invalid outer index point into the parent's next sibling.
+        let mut start = base.clone();
+        if let Some(parent) = parent {
+            use sv::ir::BinaryOp;
+            let binary = |left, op, right| ConstExpr::Binary {
+                left: Box::new(left),
+                op,
+                right: Box::new(right),
+            };
+            let bound = |bit: u32| {
+                let value = ConstExpr::Literal(bit.to_string());
+                match &parent.at {
+                    Some(at) => binary((**at).clone(), BinaryOp::Add, value),
+                    None => value,
+                }
+            };
+            let valid = binary(
+                binary(base.clone(), BinaryOp::Ge, bound(parent.lsb)),
+                BinaryOp::LogicAnd,
+                binary(top.clone(), BinaryOp::Le, bound(parent.msb)),
+            );
+            let variable = self
+                .m
+                .id(name)
+                .ok_or_else(|| unsupported("DPI-C member variable"))?;
+            start = ConstExpr::Mux {
+                condition: Box::new(binary(
+                    valid,
+                    BinaryOp::EqCase,
+                    ConstExpr::Literal("1'b1".into()),
+                )),
+                then_expr: Box::new(start),
+                else_expr: Box::new(ConstExpr::Literal(self.m.var(variable).width.to_string())),
+            };
+        }
         let absolute = |bound: &ConstExpr| ConstExpr::Binary {
-            left: Box::new(base.clone()),
+            left: Box::new(start.clone()),
             op: sv::ir::BinaryOp::Add,
             right: Box::new(bound.clone()),
         };
@@ -373,7 +412,7 @@ impl<'m> Ff<'_, 'm> {
                 lsb: 0,
                 msb: u32::try_from(width - 1)
                     .map_err(|_| unsupported("DPI-C record member width"))?,
-                at: Some(Box::new(base.clone())),
+                at: Some(Box::new(start)),
             }),
         };
         let read = Expr::Select {
@@ -500,8 +539,13 @@ impl<'m> Ff<'_, 'm> {
         let Expr::Select { expr, msb, lsb, .. } = expr else {
             return None;
         };
+        let parent;
         let ty = match &**expr {
             Expr::Ident(name) => self.m.fixed_structure(self.m.id(name)?)?,
+            Expr::Select { .. } => {
+                parent = self.dpi_member_layout(expr)?.0;
+                &parent
+            }
             expr => match object(expr)? {
                 (ObjectOp::Unbox(_), [Some(get)]) => get_type(get)?,
                 (
@@ -561,7 +605,14 @@ impl<'m> Ff<'_, 'm> {
             Expr::Select { expr, .. } => self.dpi_member_layout(expr),
             _ => None,
         };
-        if let Some((ty, width)) = field.or_else(|| self.dpi_member_layout(source)) {
+        // If selecting a field inside an array of records, prefer its
+        // own dimensions over those of the array containing the records.
+        let layout = if slice {
+            field.or_else(|| self.dpi_member_layout(source))
+        } else {
+            self.dpi_member_layout(source).or(field)
+        };
+        if let Some((ty, width)) = layout {
             let bound = |expr| {
                 sv::typecheck::eval_const_expr_with_types(
                     expr,
@@ -768,11 +819,20 @@ impl<'m> Ff<'_, 'm> {
             }
             if let Some(layout) = formal.structure() {
                 let record = actual_type.ok_or_else(mismatch)?.sequence_record();
-                // Members of a repeated record share one SV leaf.
-                let groups = || layout.fields.chunk_by(|a, b| a.bit_offset == b.bit_offset);
-                if record.is_some_and(|r| r.fields.len() != groups().count())
-                    || (record.is_none() && width > 64)
-                {
+                // Match SV bits to the actual field that stores them. An
+                // embedded array of records can occupy a single flat field
+                // or separate fields for each handle the heap must trace.
+                let mut storage = Vec::new();
+                if let Some(record) = record {
+                    let mut offset = 0;
+                    for field in record.fields.iter().rev() {
+                        storage.push((offset, *field));
+                        offset += field.width as usize;
+                    }
+                    if offset != width {
+                        return Err(mismatch());
+                    }
+                } else if width > 64 {
                     return Err(mismatch());
                 }
                 format |= ops::DPI_STRUCT;
@@ -782,35 +842,39 @@ impl<'m> Ff<'_, 'm> {
                     record.map_or(0, |r| r.size as u64),
                     0, // number of scalar or packed elements, filled below
                 ]);
-                let members = groups()
-                    .enumerate()
-                    .flat_map(|(i, group)| group.iter().map(move |field| (i, field)));
-                for (ordinal, (i, field)) in members.enumerate() {
-                    let ty = field.ty;
-                    let storage = record.map(|r| r.fields[i]);
-                    let mut element = ops::dpi_element(
+                for (ty, bit, byte) in fields(layout, formal) {
+                    let mut offset = bit;
+                    let mut slice = None;
+                    let mut planes = ty.is_4state();
+                    if record.is_some() {
+                        let end = storage.partition_point(|&(base, _)| base <= bit);
+                        let &(base, field) = storage[..end].last().ok_or_else(mismatch)?;
+                        let shift = bit - base;
+                        if shift + ty.width() > field.width as usize {
+                            return Err(mismatch());
+                        }
+                        offset = field.offset as usize;
+                        planes = field.four_state;
+                        if ty.width() != field.width as usize {
+                            slice = Some((u64::from(field.bytes()) << 32) | shift as u64);
+                        }
+                    }
+                    let element = ops::dpi_element(
                         ty.width(),
                         ty.is_vector(),
                         ty.is_4state(),
                         ty == DpiType::String,
-                        ty.is_4state(),
+                        planes,
                         self.m.four_state,
                     );
-                    let slice = storage.filter(|_| !field.bounds.is_empty());
-                    if slice.is_some() {
-                        element |= ops::DPI_FIELD_SLICE;
-                    }
-                    for (bit, byte) in field_elements(field, formal.record_arrays(ordinal)) {
-                        let offset = storage.map_or(field.bit_offset + bit, |s| s.offset as usize);
-                        descriptor.extend([offset as u64, byte as u64, element]);
-                        if let Some(s) = slice {
-                            if bit + ty.width() > s.width as usize {
-                                return Err(mismatch());
-                            }
-                            descriptor.push((u64::from(s.bytes()) << 32) | bit as u64);
-                        }
-                        descriptor[count] += 1;
-                    }
+                    let tag = if slice.is_some() {
+                        ops::DPI_FIELD_SLICE
+                    } else {
+                        0
+                    };
+                    descriptor.extend([offset as u64, byte as u64, element | tag]);
+                    descriptor.extend(slice);
+                    descriptor[count] += 1;
                 }
             }
             let snapshot = self.heap_operand(

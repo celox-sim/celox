@@ -925,25 +925,29 @@ impl MailboxProperties<'_> {
     }
 }
 
+/// A read of a class property and the object that owns it.
+pub(in crate::lowering) fn property_load(
+    expr: &sv::ir::Expr,
+) -> Option<(&sv::ir::Expr, sv::ir::ObjectField)> {
+    let (sv::ir::ObjectOp::Load(field), object) = unary_object(expr)? else {
+        return None;
+    };
+    Some((object, *field))
+}
+
 pub(in crate::lowering) fn mailbox_properties<'a>(
     message: &'a sv::ir::Expr,
     args: &[Option<sv::ir::Expr>],
 ) -> Option<MailboxProperties<'a>> {
-    use sv::ir::{Expr, ObjectOp};
-    fn property(expr: &Expr) -> Option<(&Expr, sv::ir::ObjectField)> {
-        let (ObjectOp::Load(field), object) = unary_object(expr)? else {
-            return None;
-        };
-        Some((object, *field))
-    }
+    use sv::ir::Expr;
     let parts = match message {
         Expr::Concat(parts) => parts.as_slice(),
         _ => std::slice::from_ref(message),
     };
     let (first, rest) = parts.split_first()?;
     Some(MailboxProperties {
-        first: property(first)?,
-        rest: rest.iter().map(property).collect::<Option<_>>()?,
+        first: property_load(first)?,
+        rest: rest.iter().map(property_load).collect::<Option<_>>()?,
         structure: matches!(args.get(4), Some(Some(Expr::Literal(v))) if v == "1'd1"),
     })
 }

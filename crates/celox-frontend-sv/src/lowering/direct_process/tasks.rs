@@ -308,7 +308,25 @@ pub(super) fn call(
         args
     };
     let mut stores = Vec::new();
-    let mut save = |ctx: &mut Context<'_>, name: &str| {
+    let mut save = |ctx: &mut Context<'_>, slot: direct::CopySlot<'_>| {
+        let name = match slot {
+            direct::CopySlot::Result(name) => name,
+            direct::CopySlot::Scratch { width, signed } => {
+                let bits = Expr {
+                    width,
+                    signed,
+                    op: Op::Const(0u8.into(), 0u8.into()),
+                };
+                let (_, read) = host::cell(
+                    plan,
+                    process,
+                    "copy_out",
+                    &bits,
+                    celox_design::ValueKind::Bits,
+                )?;
+                return ctx.temporary(plan, read, None);
+            }
+        };
         let source = SourceExpr::Ident(name.to_owned());
         let formal = ctx.lookup(name)?;
         let value = ctx.expr(&source, None)?;
@@ -321,7 +339,7 @@ pub(super) fn call(
         ctx.temporary(plan, read, precision)
     };
     let result = if let Some(name) = task.return_var.as_ref() {
-        Some(save(context, name)?)
+        Some(save(context, direct::CopySlot::Result(name))?)
     } else {
         None
     };
@@ -331,22 +349,12 @@ pub(super) fn call(
         .any(|value| requests::host_expression(context, value));
     // Copy-out resolves the place after the call. Stage selectors with
     // side effects once before the read-modify-write duplicates the address.
-    let mut elements = Vec::new();
-    let mut args = context.bind_outputs(task, args, order, save, |before, actual, value| {
-        if (matches!(
+    let mut args = context.bind_outputs(task, args, order, save, |actual| {
+        (matches!(
             floating::decoded_element(actual),
             Some((SourceExpr::Select { .. }, _))
         ) || ff::row_place(actual).is_some())
             && procedural::expr_calls(actual, &mut positions::needed)
-        {
-            elements.push(ElementOutput {
-                before,
-                actual: actual.clone(),
-                value: value.clone(),
-            });
-            return true;
-        }
-        false
     })?;
     let key = process
         .frame
@@ -487,7 +495,7 @@ pub(super) fn call(
                 plan,
                 context,
                 process,
-                (&args.outputs, elements),
+                (&args.outputs, args.deferred),
                 scope,
                 (return_pc, stores, result),
             );
@@ -650,25 +658,17 @@ pub(super) fn call(
         plan,
         context,
         process,
-        (&args.outputs, elements),
+        (&args.outputs, args.deferred),
         scope,
         (return_pc, stores, result),
     )
-}
-
-/// An element or row whose address needs evaluation at copy-out.
-struct ElementOutput {
-    /// Number of ordinary output statements before this actual.
-    before: usize,
-    actual: SourceExpr,
-    value: SourceExpr,
 }
 
 fn finish_call(
     plan: &mut Plan,
     context: &mut Context<'_>,
     process: &mut Process,
-    (outputs, elements): (&[Stmt], Vec<ElementOutput>),
+    (outputs, deferred): (&[Stmt], Vec<(usize, direct::DeferredOutput)>),
     mut scope: Scope,
     (return_pc, stores, result): (Option<usize>, Vec<Action>, Option<SourceExpr>),
 ) -> Option<Option<SourceExpr>> {
@@ -680,18 +680,26 @@ fn finish_call(
         process.actions.push(Action::LeaveCall);
     }
     let mut start = 0;
-    for mut element in elements {
-        block(
-            plan,
-            context,
-            &outputs[start..element.before],
-            process,
-            &mut scope,
-        )?;
-        start = element.before;
-        requests::capture_float_selection(plan, context, process, &mut element.actual)?;
-        let store = Stmt::Eval(context.place_output(&element.actual, &element.value)?);
-        block(plan, context, &[store], process, &mut scope)?;
+    for (before, step) in deferred {
+        block(plan, context, &outputs[start..before], process, &mut scope)?;
+        start = before;
+        match step {
+            direct::DeferredOutput::Element(element) => {
+                let (mut actual, value) = *element;
+                requests::capture_float_selection(plan, context, process, &mut actual)?;
+                let store = Stmt::Eval(context.place_output(&actual, &value)?);
+                block(plan, context, &[store], process, &mut scope)?;
+            }
+            direct::DeferredOutput::Member(mut update) => {
+                // An index may update a sibling field. Run it once, after
+                // the enclosing indices but before the read-modify-write.
+                let [_, Stmt::Assign { lhs, .. }, _] = update.as_mut() else {
+                    return None;
+                };
+                positions::write(plan, context, process, lhs)?;
+                block(plan, context, update.as_ref(), process, &mut scope)?;
+            }
+        }
     }
     block(plan, context, &outputs[start..], process, &mut scope)?;
     context.active_tasks.pop();

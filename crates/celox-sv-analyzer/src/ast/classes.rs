@@ -1779,7 +1779,7 @@ fn lay_out_shared_class(
                         // The record layout uses decimal bounds. Runtime
                         // selections need signed SV literals for negative ones.
                         types::freeze_bounds(&mut leaf.r#type, &tree.functions, env);
-                        leaf.set_array_layout(&mut field)?;
+                        unpacked_structs::set_array_layout(&mut field, leaf.width)?;
                     }
                     size = field.offset + field.storage();
                     let leaf_name = leaf.name(&property_name);
