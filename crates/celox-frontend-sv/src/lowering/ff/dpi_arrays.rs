@@ -19,6 +19,36 @@ fn array_offset(bounds: &[(i32, i32)], mut stride: usize, mut slot: usize) -> us
     offset
 }
 
+/// A row keeps the trailing dimensions of its declaration. A slice
+/// renumbers only its outermost remaining dimension from zero.
+fn array_bounds(
+    declared: &[(i128, i128)],
+    width: usize,
+    selected: usize,
+    rank: usize,
+    slice: bool,
+) -> Result<Vec<(i128, i128)>, sv::AnalyzerError> {
+    let start = declared
+        .len()
+        .checked_sub(rank)
+        .ok_or_else(|| unsupported("DPI-C array rank"))?;
+    let mut bounds = declared[start..].to_vec();
+    if slice {
+        let stride = declared[..=start]
+            .iter()
+            .try_fold(width, |width, &(left, right)| {
+                let count = usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)?;
+                width.is_multiple_of(count).then(|| width / count)
+            })
+            .ok_or_else(|| unsupported("DPI-C array slice bounds"))?;
+        if stride == 0 || selected == 0 || !selected.is_multiple_of(stride) {
+            return Err(unsupported("DPI-C array slice width"));
+        }
+        bounds[0] = (0, (selected / stride - 1) as i128);
+    }
+    Ok(bounds)
+}
+
 pub(super) struct Array<'a> {
     formal: &'a DpiArgument,
     pub(super) target: LValue,
@@ -318,6 +348,98 @@ impl<'m> Ff<'_, 'm> {
         Ok((id, layout))
     }
 
+    /// An array member may be loaded as a field, or selected from the
+    /// flattened value of a container element for a writable argument.
+    /// Recover the declaration from the receiver, since distinct records
+    /// can have the same field offset and width but different bounds.
+    fn dpi_member_layout(&self, mut expr: &Expr) -> Option<(sv::ast::Type, usize)> {
+        while let Expr::Resize { expr: inner, .. }
+        | Expr::Unary {
+            op: sv::ir::UnaryOp::ToTwoState,
+            expr: inner,
+        } = expr
+        {
+            expr = inner;
+        }
+        use sv::ir::{Callee, ContainerOp, ObjectOp};
+        fn object(value: &Expr) -> Option<(&ObjectOp, &[Option<Expr>])> {
+            match value {
+                Expr::Call {
+                    callee: Callee::Object(op),
+                    args,
+                    ..
+                } => Some((op.as_ref(), args.as_slice())),
+                _ => None,
+            }
+        }
+        let get_type = |value: &Expr| self.dpi_array_source(value).ok()?.1;
+        if let Some((ObjectOp::Load(field), [Some(get)])) = object(expr)
+            && field.nullable
+        {
+            let (
+                ObjectOp::Container {
+                    op: ContainerOp::Get,
+                    ..
+                },
+                [Some(base), ..],
+            ) = object(get)?
+            else {
+                return None;
+            };
+            let sequence = get_type(base)?;
+            let fields = &sequence.sequence_record()?.fields;
+            let index = fields.iter().position(|f| f == field)?;
+            let offset = fields[index + 1..].iter().map(|f| f.width as usize).sum();
+            let width = field.width as usize;
+            let ty = sequence
+                .sequence_dimension()?
+                .1
+                .fixed_array_member(offset, width)?;
+            return Some((ty, width));
+        }
+        let Expr::Select { expr, msb, lsb, .. } = expr else {
+            return None;
+        };
+        let ty = match &**expr {
+            Expr::Ident(name) => self.m.fixed_structure(self.m.id(name)?)?,
+            expr => match object(expr)? {
+                (ObjectOp::Unbox(_), [Some(get)]) => get_type(get)?,
+                (
+                    ObjectOp::Container {
+                        op: ContainerOp::Get,
+                        ..
+                    },
+                    _,
+                ) => get_type(expr)?,
+                _ => return None,
+            },
+        };
+        let constant = |value| {
+            sv::typecheck::eval_const_expr_with_types(
+                value,
+                self.m.constants,
+                self.m.parameter_types,
+            )
+        };
+        let (low, width) = if let (Some(high), Some(low)) = (constant(msb), constant(lsb)) {
+            (
+                low,
+                usize::try_from(high.abs_diff(low)).ok()?.checked_add(1)?,
+            )
+        } else {
+            let (constants, types) = (self.m.constants, self.m.parameter_types);
+            let (_, low) = split_dynamic_array_offset(lsb, constants, types)?;
+            (
+                low,
+                runtime_select_width(msb, lsb, self.m.name_to_id, constants, types)?,
+            )
+        };
+        Some((
+            ty.fixed_array_member(usize::try_from(low).ok()?, width)?,
+            width,
+        ))
+    }
+
     /// Keep the unpacked dimensions of a row or function result while
     /// evaluating the expression exactly once. Open formals use the
     /// actual bounds and sized formals map the positions to their own
@@ -335,6 +457,35 @@ impl<'m> Ff<'_, 'm> {
             return self.heap_operand(read, None, None);
         }
         let (source, slice) = array_payload(actual);
+        let field = match source {
+            Expr::Select { expr, .. } => self.dpi_member_layout(expr),
+            _ => None,
+        };
+        if let Some((ty, width)) = field.or_else(|| self.dpi_member_layout(source)) {
+            let bound = |expr| {
+                sv::typecheck::eval_const_expr_with_types(
+                    expr,
+                    self.m.constants,
+                    self.m.parameter_types,
+                )
+            };
+            let bounds = ty
+                .unpacked_ranges()
+                .iter()
+                .map(|range| Some((bound(range.left())?, bound(range.right())?)))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| unsupported("DPI-C record array bounds"))?;
+            let kind = if ty.kind() == sv::ast::TypeKind::String {
+                ValueKind::StrRef
+            } else {
+                ValueKind::Bits
+            };
+            let (id, name, value) = self.prepare_heap_operand(read, None, Some(kind))?;
+            let bounds = array_bounds(&bounds, width, self.m.var(id).width, rank, slice)?;
+            set_array_bounds(self.m.variables.get_mut(&id).unwrap(), bounds)?;
+            self.store_dpi_array_value(id, value);
+            return Ok(Expr::Ident(name));
+        }
         let (id, layout) = self.dpi_array_source(source)?;
         // A container get can end at a flat record. Its selected field is
         // an SV value, even though the enclosing queue has a heap handle.
@@ -350,39 +501,23 @@ impl<'m> Ff<'_, 'm> {
             self.m.dpi_sequence_layouts.insert(result, ty);
         } else if let Some(id) = id {
             let var = self.m.var(id);
-            let start = var
-                .unpacked_ranges
-                .len()
-                .checked_sub(rank)
-                .ok_or_else(|| unsupported("DPI-C array rank"))?;
-            let mut bounds = var.unpacked_ranges[start..].to_vec();
-            // A slice keeps the remaining element dimensions. Its own
-            // dimension has the same zero-based bounds as in type queries.
-            if slice {
-                let selected = self.m.var(result).width;
-                let stride = var.unpacked_ranges[..=start]
-                    .iter()
-                    .try_fold(var.width, |width, &(left, right)| {
-                        let count = usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)?;
-                        width.is_multiple_of(count).then(|| width / count)
-                    })
-                    .ok_or_else(|| unsupported("DPI-C array slice bounds"))?;
-                if stride == 0 || selected == 0 || !selected.is_multiple_of(stride) {
-                    return Err(unsupported("DPI-C array slice width"));
-                }
-                bounds[0] = (0, (selected / stride - 1) as i128);
-            }
+            let bounds = array_bounds(
+                &var.unpacked_ranges,
+                var.width,
+                self.m.var(result).width,
+                rank,
+                slice,
+            )?;
             set_array_bounds(self.m.variables.get_mut(&result).unwrap(), bounds)?;
         }
-        self.record_element_width(result);
-        let var = self.m.var(result);
-        self.store(
-            result,
-            sv_memory_offset(var, 0, var.width),
-            var.width,
-            value,
-        );
+        self.store_dpi_array_value(result, value);
         Ok(Expr::Ident(name))
+    }
+
+    fn store_dpi_array_value(&mut self, id: SourceVarId, value: RegisterId) {
+        self.record_element_width(id);
+        let var = self.m.var(id);
+        self.store(id, sv_memory_offset(var, 0, var.width), var.width, value);
     }
 
     /// Give a computed array its formal's shape, before the ordinary

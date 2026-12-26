@@ -236,6 +236,31 @@ impl Ff<'_, '_> {
         else {
             return Ok(None);
         };
+        // Heap records are immutable. Keep the container address, then
+        // unbox its current element and replace it with a fresh record at
+        // copy-out so that copies and other members remain independent.
+        let (op, args, record) = match (&**op, args.as_slice()) {
+            (
+                ObjectOp::Unbox(record),
+                [
+                    Some(Expr::Call {
+                        callee: Callee::Object(get),
+                        args,
+                        ..
+                    }),
+                ],
+            ) if matches!(
+                get.as_ref(),
+                ObjectOp::Container {
+                    op: ContainerOp::Get,
+                    ..
+                }
+            ) =>
+            {
+                (get, args, Some(record))
+            }
+            _ => (op, args, None),
+        };
         let (store, args, width, four_state) = match (&**op, args.as_slice()) {
             // A property holding a handle is written whole.
             (ObjectOp::Load(field), [Some(handle)])
@@ -255,7 +280,11 @@ impl Ff<'_, '_> {
                     layout,
                 },
                 [Some(container), Some(index)],
-            ) if member.is_some() || layout.handle.is_none() || select.is_none() => {
+            ) if record.is_some()
+                || member.is_some()
+                || layout.handle.is_none()
+                || select.is_none() =>
+            {
                 let (read, address) = self.capture_output_element(
                     container,
                     index,
@@ -315,8 +344,22 @@ impl Ff<'_, '_> {
             ObjectOp::Container {
                 op: ContainerOp::Set,
                 layout,
-            } => Some(layout),
+            } if record.is_none() => Some(layout),
             _ => None,
+        };
+        let wrap = |op, expr| Expr::Call {
+            callee: Callee::Object(Box::new(op)),
+            args: vec![Some(expr)],
+            arg_order: Vec::new(),
+        };
+        let (load, width, four_state) = if let Some(record) = record {
+            (
+                wrap(ObjectOp::Unbox(record.clone()), load),
+                record.width(),
+                self.m.four_state && record.fields.iter().any(|f| f.four_state),
+            )
+        } else {
+            (load, width, four_state)
         };
         let load = match layout {
             Some(layout) => layout.decode_element(load, super::locators::system),
@@ -342,7 +385,7 @@ impl Ff<'_, '_> {
             ObjectOp::Container { layout, .. } => layout.handle,
             _ => None,
         };
-        if let Some(handle) = handle.filter(|_| member.is_none()) {
+        if let Some(handle) = handle.filter(|_| record.is_none() && member.is_none()) {
             variable.value_kind = match handle {
                 sv::ir::HandleProperty::Object => celox_design::ValueKind::ObjRef,
                 sv::ir::HandleProperty::String => celox_design::ValueKind::StrRef,
@@ -388,9 +431,10 @@ impl Ff<'_, '_> {
                 .ok_or_else(|| unsupported("record member output actual"))?,
             None => value,
         };
-        let value = match layout {
-            Some(layout) => layout.encode_element(value, super::locators::system),
-            None => value,
+        let value = match (record, layout) {
+            (Some(record), _) => wrap(ObjectOp::Box(record.clone()), value),
+            (_, Some(layout)) => layout.encode_element(value, super::locators::system),
+            _ => value,
         };
         let store = Expr::Call {
             callee: Callee::Object(Box::new(store)),

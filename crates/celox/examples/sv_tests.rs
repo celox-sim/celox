@@ -3343,6 +3343,101 @@ int drive(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_array_members_preserve_bounds_and_neighboring_fields() {
+        let sv = r#"module top;
+    typedef struct { int first; int data[5:4]; int tail; } block_t;
+    typedef struct { shortreal factor[2]; logic [8:0] tag; } sample_t;
+    block_t bank[2];
+    sample_t queue[$], blank;
+    import "DPI-C" context function int inspect(input int data[]);
+    import "DPI-C" context function int inspect_slice(input int data[]);
+    import "DPI-C" function void update(inout int data[]);
+    import "DPI-C" context function void scale(inout shortreal factors[2]);
+    initial begin
+        bank[1].first = 33;
+        bank[1].data[5] = 41;
+        bank[1].data[4] = -7;
+        bank[1].tail = 18;
+        if (!inspect(bank[1].data)) $fatal(1, "member bounds");
+        if (!inspect_slice(bank[1].data[5:4])) $fatal(1, "full member slice bounds");
+        update(bank[1].data);
+        if (bank[1].data[5] != 42 || bank[1].data[4] != -7 ||
+            bank[1].first != 33 || bank[1].tail != 18)
+            $fatal(1, "fixed record array");
+        queue.push_back(blank);
+        queue[0].factor[0] = -1.5;
+        queue[0].factor[1] = 3.25;
+        queue[0].tag = 9'b1x1z0z010;
+        scale(queue[0].factor);
+        if (queue[0].factor[0] != -3.0 || queue[0].factor[1] != 3.25 ||
+            queue[0].tag !== 9'b1x1z0z010)
+            $fatal(1, "queue member");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 4);
+    return p && svLeft(h, 1) == 5 && svRight(h, 1) == 4 && p[0] == -7 && p[1] == 41;
+}
+int inspect_slice(const svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 0);
+    return p && svLeft(h, 1) == 0 && svRight(h, 1) == 1 && p[0] == 41 && p[1] == -7;
+}
+void update(svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 5);
+    if (p) ++*p;
+}
+void scale(float *p) { p[0] *= 2.0f; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_timed_array_member_replaces_only_the_captured_field() {
+        let sv = r#"module top;
+    typedef struct { int tag; int data[5:4]; int count; } row_t;
+    row_t q[$], empty, saved;
+    int calls;
+    function automatic int index();
+        return calls++;
+    endfunction
+    import "DPI-C" context task adjust(inout int items[]);
+    export "DPI-C" task update_neighbor;
+    task automatic update_neighbor();
+        #1;
+        q[0].tag = 7;
+        q[0].count = 31;
+        q[1].data[5] = 99;
+    endtask
+    initial begin
+        q.push_back(empty);
+        q.push_back(empty);
+        q[0].tag = 3;
+        q[0].data[5] = 41;
+        q[0].data[4] = -11;
+        saved = q[0];
+        adjust(q[index()].data);
+        if (calls != 1 || q[0].tag != 7 || q[0].count != 31 ||
+            q[0].data[5] != 42 || q[0].data[4] != -11 ||
+            q[1].data[5] != 99 || saved.tag != 3 || saved.data[5] != 41)
+            $fatal(1, "member copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int adjust(svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 5);
+    if (!p || svLeft(h,1) != 5 || svRight(h,1) != 4 || *p != 41) return 0;
+    if (update_neighbor()) return 1;
+    ++*p;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_sized_inout_captures_properties_and_selection_once() {
         let sv = r#"module top;
     typedef int row_t[5:3];
