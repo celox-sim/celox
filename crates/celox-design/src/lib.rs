@@ -1143,10 +1143,15 @@ pub enum ProcessOp {
     /// With a term index, query that captured handle independently of
     /// the others, without consuming the result.
     NamedWaitMatched,
-    /// Record the enclosing task block of a timing control. With no
-    /// argument, the activation has passed the control and stops listening.
+    /// Record the enclosing task blocks of a timing control or a call.
+    /// A leading zero denotes a call that may suspend in another frame.
+    /// With no arguments, end the most recent group of watches.
+    /// For a bound counter, `strings[i]` is the decimal block ID and
+    /// argument i refers to its storage in the declaring instance. An
+    /// absent or empty descriptor means the argument holds a literal ID.
     WatchBlock,
     /// Interrupt timing controls of other active calls of this block (9.6.2).
+    /// Uses the same block operands as `WatchBlock`.
     DisableBlock,
 }
 impl ProcessOp {

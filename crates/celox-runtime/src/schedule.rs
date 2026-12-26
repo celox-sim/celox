@@ -75,9 +75,9 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// The description of each process by activation: a kernel's, which
     /// the activations it spawns share.
     pub(crate) processes: Vec<std::sync::Arc<ProcessRefs>>,
-    /// Module instance by kernel for calls that can watch or disable a
-    /// named block. Dynamic activations inherit the kernel's scope.
-    pub(crate) block_owners: FxHashMap<usize, InstanceId>,
+    /// A kernel may call tasks belonging to different instances. Bind
+    /// each block at its relocated counter, including aliases in callers.
+    pub(crate) block_owners: FxHashMap<(usize, SignalSlot), (InstanceId, Option<u64>)>,
     pub(crate) rearm: Vec<Rearm>,
     /// For large static wait sets, map a single write to the kernels
     /// that can observe it. Offsets narrow the search; terms still check
@@ -539,19 +539,23 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                     .host_requests
                     .iter()
                     .map(|site| {
-                        // The request's argument lives in the issuing module.
-                        // The direct plan allocates status and delay slots in
-                        // shared testbench storage, outside that module.
+                        // The counter's instance survives a hierarchical
+                        // call. Its address in this backend is only a key
+                        // for looking up a backend-independent declaration.
                         if site.kind == HostRequestKind::Process
                             && matches!(
                                 ProcessOp::from_code(site.operation & 0xff),
                                 Some(ProcessOp::WatchBlock | ProcessOp::DisableBlock)
                             )
-                            && let Some(arg) = site.args.first()
                         {
-                            let owner = arg.id.instance_id;
-                            let prior = block_owners.insert(site.process.index(), owner);
-                            debug_assert!(prior.is_none_or(|id| id == owner));
+                            for (index, arg) in site.args.iter().enumerate() {
+                                let declaration =
+                                    site.strings.get(index).and_then(|s| s.parse::<u64>().ok());
+                                let key = (site.process.index(), resolve(&arg.id));
+                                let owner = (arg.id.instance_id, declaration);
+                                let prior = block_owners.insert(key, owner);
+                                debug_assert!(prior.is_none_or(|old| old == owner));
+                            }
                         }
                         site.map(|id| resolve(&id))
                     })

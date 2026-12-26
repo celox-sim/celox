@@ -414,14 +414,24 @@ static int dpi_disable(dpi_invocation *call, uint64_t ticks) {
     return status;
 }
 
-// A disable unwinds every import waiting on an export of this dynamic
-// process, innermost first (35.9). Each worker gets its chance to
-// acknowledge the disable even if a nested import already failed.
-int celox_dpi_disable_process(size_t process, uint64_t ticks) {
+// A task called by an export can itself enter C again. A disable of
+// that task must leave imports outside the task active (35.9).
+uint64_t celox_dpi_current_call(size_t process) {
+    for (dpi_invocation *call = active; call; call = call->next)
+        if (call->process == process) return (uint64_t)call->handle;
+    return 0;
+}
+
+// Unwind from the inside out. Each worker gets its chance to acknowledge
+// the disable even if a nested import already failed. A process kill
+// passes zero for keep, so it reaches the outermost import.
+int celox_dpi_disable_process(size_t process, uint64_t keep, uint64_t ticks) {
     int failed = 0;
     for (dpi_invocation *call = active, *next; call; call = next) {
         next = call->next;
-        if (call->process != process || call->request <= 0) continue;
+        if (call->process != process) continue;
+        if ((uint64_t)call->handle == keep) break;
+        if (call->request <= 0) continue;
         int status = dpi_disable(call, ticks);
         if (!failed) failed = status;
     }

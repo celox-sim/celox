@@ -65,6 +65,23 @@ pub trait UnitExecutor {
         self.run_process(kernel)
     }
 
+    /// The innermost host call of this process, or zero outside a callback.
+    fn current_host_call(&self, _process: usize) -> u64 {
+        0
+    }
+
+    /// Disable calls made inside a block, retaining its host caller.
+    fn unwind_host_calls(&mut self, _process: usize, _keep: u64, _now: u64) -> Result<(), Halt> {
+        Ok(())
+    }
+
+    /// The byte offset and value of the resume slot of the innermost
+    /// function unit suspended in this process. Only needed for a watched
+    /// call made from a resumable unit.
+    fn unit_continuation(&self, _kernel: usize, _resume: u64, _top: usize) -> Option<(usize, u64)> {
+        None
+    }
+
     /// Release resources owned by a disabled process before its ID can
     /// be reused, including any outstanding deferred assertions. A host
     /// callback resumed by the disable observes its time in ticks.

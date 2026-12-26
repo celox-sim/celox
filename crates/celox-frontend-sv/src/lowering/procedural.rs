@@ -31,6 +31,84 @@ pub(super) use slt::*;
 pub(super) use system_tasks::*;
 pub(super) use writes::*;
 
+/// The analyzer binds each watched block to an internal counter. Aliases
+/// created for cross-instance calls keep its final path component.
+pub(super) fn block_counter(arg: &sv::ir::Expr) -> Option<(&str, u64)> {
+    let sv::ir::Expr::Ident(name) = arg else {
+        return None;
+    };
+    let id = name
+        .rsplit_once("disable%")?
+        .1
+        .strip_suffix("%epoch")?
+        .parse()
+        .ok()?;
+    Some((name, id))
+}
+
+/// A block operand identifies the counter's storage, irrespective of
+/// the current generation. Only boundary markers use a value argument.
+pub(super) fn block_argument<A>(
+    id: A,
+    block: u64,
+    index: usize,
+    descriptors: &mut Vec<String>,
+) -> celox_design::HostRequestValue<A> {
+    descriptors.resize(index, String::new());
+    descriptors.push(block.to_string());
+    celox_design::HostRequestValue {
+        id,
+        width: 64,
+        signed: false,
+        is_string: false,
+        value_kind: celox_design::ValueKind::Bits,
+        float_precision: None,
+    }
+}
+
+pub(super) struct DisableEpoch {
+    pub counter: Option<String>,
+}
+
+/// A suspended activation of a block can be interrupted by a disable
+/// in another call of the same task or by a caller of an exported task.
+/// The latter has a notification and an immediate exit at the disable
+/// site, and watches the same block at each timing control in the task.
+pub(super) fn disable_epoch(id: u64, body: &[sv::ir::Stmt], in_task: bool) -> Option<DisableEpoch> {
+    use celox_design::ProcessOp;
+    use sv::ir::{Callee, Expr, Stmt, SystemFunction};
+    // The analyzer sets the high bit for declarations in subroutines.
+    // These may also be targeted directly from a process body.
+    if !in_task && id >> 63 == 0 {
+        return None;
+    }
+    let mut disabled = false;
+    let mut counter = None;
+    for stmt in body {
+        stmt.walk(&mut |s| match s {
+            Stmt::DisableBlock(target) if *target == id => disabled = true,
+            Stmt::Eval(Expr::Call {
+                callee: Callee::System(SystemFunction::Process(ProcessOp::WatchBlock | ProcessOp::DisableBlock)),
+                args, ..
+            }) => {
+                // Several lexical blocks may share one timing control.
+                // Match only the IDs registered by the analyzer.
+                for arg in args.iter().flatten() {
+                    if let Some((name, watched)) = block_counter(arg) && watched == id {
+                        disabled = true;
+                        counter.get_or_insert_with(|| name.to_owned());
+                    } else if matches!(arg, Expr::Literal(value)
+                        if value.strip_prefix("64'd").and_then(|v| v.parse::<u64>().ok()) == Some(id)) {
+                        disabled = true;
+                    }
+                }
+            }
+            _ => {}
+        });
+    }
+    disabled.then_some(DisableEpoch { counter })
+}
+
 /// Select an exact case of integral literals before allocating either
 /// actions or kernel slots. Both lowerings then visit the same suspension
 /// points, including when the chosen item contains a timing control.

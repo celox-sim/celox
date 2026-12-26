@@ -809,6 +809,18 @@ add = ["interpreter"]
 [sv.cases."fork::compound_event_tracks_result_not_operands"]
 add = ["interpreter"]
 
+[sv.cases."fork_control::recursive_disable_unwinds_intervening_tasks"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."fork_control::task_disable_interrupts_wait_fork"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."fork_control::task_disable_uses_declaring_instance"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."fork_control::recursive_disable_releases_the_call_watch"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."fork_control::function_join_none_automatic_values_outlive_returns"]
 add = ["interpreter"]
 

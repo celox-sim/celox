@@ -101,6 +101,64 @@ impl Call {
 }
 
 impl Transfer {
+    /// A disable can resume an enclosing caller even while its callee
+    /// is parked at a different continuation. Translate that return
+    /// point into the frame the caller now owns in the native stack.
+    pub(in crate::backend::tiered::promotion) fn block_call(
+        &self,
+        kernel: usize,
+        call: &mut celox_runtime::BlockCall,
+        saved: Option<&celox_runtime::SavedCalls>,
+        target: &RuntimeProgram,
+    ) -> Result<(), SimulatorError> {
+        let missing = || failure("missing entry for a watched task call");
+        let point = self
+            .kernels
+            .get(kernel)
+            .and_then(Option::as_ref)
+            .and_then(|k| k.resume.get(call.resume as usize))
+            .copied()
+            .flatten()
+            .filter(|next| matches!(next.target, Request(celox_design::ProcessOp::WatchBlock, _)))
+            .ok_or_else(missing)?
+            .pc;
+        if call.depth == 0 {
+            call.resume = u64::from(point);
+            return Ok(());
+        }
+        let saved = saved.ok_or_else(missing)?;
+        call.resume = saved.resume;
+        let schema = &target.runtime_schema;
+        let mut sites = schema
+            .process_call_resumes
+            .get(kernel)
+            .ok_or_else(missing)?;
+        let mut current = saved.resume;
+        let mut base = 0;
+        for _ in 0..call.depth {
+            let frame = sites
+                .iter()
+                .find(|site| u64::from(site.point) == current)
+                .and_then(|site| schema.function_frames.get(site.function as usize))
+                .ok_or_else(missing)?;
+            let (offset, width) = frame.resume.ok_or_else(missing)?;
+            let slot = base + offset;
+            let bytes = width.div_ceil(8);
+            let mut resume = [0; 8];
+            resume
+                .get_mut(..bytes)
+                .ok_or_else(missing)?
+                .copy_from_slice(saved.stack.get(slot..slot + bytes).ok_or_else(missing)?);
+            current = u64::from_le_bytes(resume);
+            call.unit = Some((slot, u64::from(point)));
+            sites = &frame.calls;
+            base += frame.size;
+        }
+        call.top = base;
+        call.depth = 0;
+        Ok(())
+    }
+
     /// Build the exact native stack through the same ABI used for an
     /// ordinary native suspension. The direct return PCs are unique within
     /// each source kernel, even if multiple sites share a callee.

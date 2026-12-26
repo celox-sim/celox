@@ -514,6 +514,9 @@ impl Image {
         ) {
             return Err(failure("cannot install native waits"));
         }
+        next.state.translate_block_calls(|kernel, call, saved| {
+            transfer.block_call(kernel, call, saved, &next.simulator.program)
+        })?;
         next.simulator
             .adopt_monitors(old.simulator.monitor_state(), &transfer.monitors)
             .ok_or_else(|| failure("invalid monitor registration"))?;
@@ -2361,6 +2364,51 @@ mod tests {
                     16u8.into(),
                     "four={four} at {boundary}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_blocks_skip_nested_calls_after_native_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int late, finished);
+                task automatic wait_deep(input int depth);
+                    if (depth > 0) wait_deep(depth - 1);
+                    else #90;
+                    late++;
+                endtask
+                task automatic outer(input int id);
+                    begin : work
+                        if (id == 0) wait_deep(3);
+                        else #4;
+                        disable work;
+                    end
+                    finished += $time;
+                endtask
+                task automatic caller(input int depth);
+                    if (depth > 0) begin caller(depth-1); #1; end
+                    else outer(0);
+                endtask
+                initial caller(2);
+                initial outer(1);
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 2, 6] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                if boundary == 2 {
+                    restore_wait(&mut sim);
+                }
+                compile(&mut sim);
+                adopt(&mut sim);
+                if boundary == 2 {
+                    restore_wait(&mut sim);
+                }
+                sim.run_until(5.max(boundary)).unwrap();
+                assert_eq!(sim.get(sim.signal("finished")), 8u8.into(), "at {boundary}");
+                sim.run_until(100).unwrap();
+                assert_eq!(sim.get(sim.signal("late")), 0u8.into(), "at {boundary}");
             }
         }
     }

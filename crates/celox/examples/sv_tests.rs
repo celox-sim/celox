@@ -4283,6 +4283,117 @@ int status(void) { return observed; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_disabling_an_export_only_unwinds_imports_called_inside_it() {
+        let sv = r#"module top;
+    import "DPI-C" context task launch(input int id);
+    import "DPI-C" context task nested();
+    import "DPI-C" function int status();
+    import "DPI-C" context task deeper();
+    export "DPI-C" task middle;
+    task automatic middle();
+        deeper();
+        $fatal(1, "continued cancelled middle");
+    endtask
+    export "DPI-C" task outer;
+    export "DPI-C" task pause_here;
+    task automatic pause_here();
+        #90;
+        $fatal(1, "returned from wait");
+    endtask
+    task automatic outer(input int id);
+        if (id == 0) begin
+            nested();
+            $fatal(1, "continued cancelled import");
+        end else #2;
+        disable outer;
+    endtask
+    initial begin
+        fork launch(0); launch(1); join
+        if ($time != 2 || status() != 15) $fatal(1,"status %d", status());
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int observed;
+int launch(int id) {
+    int rc = outer(id);
+    if (!rc && !svIsDisabledState()) observed |= 1 << id;
+    return rc;
+}
+int nested(void) {
+    int rc = middle();
+    if (rc && svIsDisabledState() && (observed & 4)) observed |= 8;
+    return rc;
+}
+int deeper(void) {
+    int rc = pause_here();
+    if (rc && svIsDisabledState()) observed |= 4;
+    return rc;
+}
+int status(void) { return observed; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+        let invalid = c.replace(
+            "observed |= 4;\n    return rc;",
+            "observed |= 4;\n    return 0;",
+        );
+        let error = run_dpi(sv, &invalid, true).unwrap_err();
+        assert!(error.contains("did not acknowledge disable"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disabling_the_export_leaves_each_import_active() {
+        let sv = r#"module top;
+    import "DPI-C" context task launch();
+    import "DPI-C" function int status();
+    export "DPI-C" task stop;
+    export "DPI-C" function resumed;
+    int calls, returns;
+    function automatic void resumed();
+        returns++;
+    endfunction
+    task automatic delay();
+        // Finishing an inner wait must keep the caller interruptible.
+        #0;
+        if (calls == 0) disable delay;
+        #50;
+        $fatal(1, "delay was not interrupted");
+    endtask
+    task automatic stop();
+        if (calls++ == 0) begin
+            delay();
+            $fatal(1, "first task not cancelled");
+        end
+        disable stop;
+        $fatal(1, "returned from self-disable");
+    endtask
+    initial begin
+        fork
+            launch();
+            begin #1; launch(); end
+        join
+        if ($time != 1 || calls != 2) $fatal(1, "peer still running");
+        if (status() != 2 || returns != 2) $fatal(1,"import disabled with its export");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int observed;
+int launch(void) {
+    int rc = stop();
+    if (rc || svIsDisabledState()) return 1;
+    resumed();
+    ++observed;
+    return 0;
+}
+int status(void) { return observed; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_exported_task_disables_its_callers_named_block() {
         let sv = r#"module top;
     import "DPI-C" context task launch();

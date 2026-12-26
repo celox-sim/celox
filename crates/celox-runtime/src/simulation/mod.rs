@@ -3,7 +3,7 @@
 
 mod activation;
 pub use activation::{
-    Activation, ActivationCall, ProcessControl, SuspendedProcess,
+    Activation, ActivationCall, BlockCall, ProcessControl, SuspendedProcess,
     frame_image::{FrameImage, ImageLayout},
 };
 mod batch;

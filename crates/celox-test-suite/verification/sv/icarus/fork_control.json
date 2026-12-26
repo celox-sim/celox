@@ -252,6 +252,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "fork_control::task_disable_interrupts_wait_fork at 1219:3: assert_eq returned: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "fork_control::task_disable_interrupts_wait_fork",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
