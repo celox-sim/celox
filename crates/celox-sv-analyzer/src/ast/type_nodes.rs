@@ -27,6 +27,32 @@ impl Type {
         })
     }
 
+    /// The bits of a packed value with its self-determined dimensions.
+    /// A named element also needs the members or enumeration of its declaration.
+    pub(super) fn packed_bits(bits: &semantic_types::Packed) -> Self {
+        let mut ty = Type::new(if bits.four_state {
+            TypeKind::Logic
+        } else {
+            TypeKind::Bit
+        });
+        ty.is_signed = bits.signed;
+        ty.packed_ranges = bits
+            .dims
+            .iter()
+            .map(|range| {
+                PackedRange::new(
+                    ConstExpr::Literal(range.left.to_string()),
+                    ConstExpr::Literal(range.right.to_string()),
+                )
+            })
+            .collect();
+        ty.signed_element_depth = bits.signed_element_depth;
+        if let Some(keyword) = bits.keyword {
+            ty.keyword = type_names::Keyword::new(keyword);
+        }
+        ty
+    }
+
     /// Name an enumeration, struct or union type after typedef `name`,
     /// unless an earlier typedef already named it (`typedef A B` names the
     /// type of `A`). `typename` is how `$typename` writes the name.

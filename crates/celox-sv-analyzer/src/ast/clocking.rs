@@ -63,6 +63,7 @@ pub(super) struct Clockvar {
     /// The signal connected to this clockvar, which can have a different
     /// name in the block (IEEE 1800-2023 14.5).
     pub(super) signal: String,
+    pub(super) expression: Option<celox_sv_syntax::ExprId>,
     pub(super) input: Option<InputSkew>,
     pub(super) output: Option<OutputSkew>,
 }
@@ -267,14 +268,22 @@ pub(super) fn block(
         };
         for signal in signals {
             let var = instances::normalize_identifier(&signal.name.spelling);
+            let mut expression = None;
             let target = if let Some(expr) = signal.expression {
                 let root = expression_binding::ungroup(expr, native);
-                let celox_sv_syntax::ExprKind::Name(name) = &native.expression(root).kind else {
+                if let celox_sv_syntax::ExprKind::Name(id) = &native.expression(root).kind {
+                    instances::normalize_identifier(&id.spelling)
+                } else if output.is_none() {
+                    // A clocking input accepts a module input port
+                    // expression (14.5). Keep it live so each input skew
+                    // uses the history of the whole expression.
+                    expression = Some(expr);
+                    format!("%clockexpr${name}${var}")
+                } else {
                     return Err(unsupported(
-                        "clockvar of a hierarchical expression other than a signal name (IEEE 1800-2023 14.5)",
+                        "clocking output of a hierarchical expression other than a signal name (IEEE 1800-2023 14.5)",
                     ));
-                };
-                instances::normalize_identifier(&name.spelling)
+                }
             } else {
                 var.clone()
             };
@@ -286,6 +295,7 @@ pub(super) fn block(
             vars.push(Clockvar {
                 name: var,
                 signal: target,
+                expression,
                 input,
                 output,
             });
@@ -396,6 +406,53 @@ pub(super) fn check_scope(tree: &AnalysisContext<'_>, id: ClockingId) -> Convert
     Ok(())
 }
 
+/// A clockvar associated with an expression has the expression's type
+/// (14.5). Keep its resolved ranges, including after a select, and the
+/// declaration that gives names to the members of a packed result.
+pub(super) fn expression_type(
+    id: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Option<Type> {
+    use semantic_types::{PackedElement, TyData};
+
+    let native = tree.declarations();
+    let result = expression_types::type_of(tree, session, id, native, context).ok()?;
+    let bits = match session.types.data(result) {
+        TyData::Packed(bits) => bits,
+        TyData::Real => return type_binding::builtin_type("real", None),
+        TyData::Shortreal => return type_binding::builtin_type("shortreal", None),
+        TyData::String => return type_binding::builtin_type("string", None),
+        _ => return None,
+    };
+    let mut ty = Type::packed_bits(bits);
+    if matches!(bits.element, PackedElement::Bits) {
+        return Some(ty);
+    }
+    if let Some(enumeration) = semantic_types::EnumBinding::of(&session.types, result) {
+        ty.keep_enumeration(enumeration);
+        return Some(ty);
+    }
+
+    let id = expression_binding::ungroup(id, native);
+    let shape = match native.expression(id).kind {
+        celox_sv_syntax::ExprKind::Call { expression, .. } => {
+            let name = expression_binding::callable_name(tree, expression, native)?;
+            let declared = context
+                .function_return_types
+                .get(&name)?
+                .pattern_type
+                .as_ref()?;
+            procedural::dimensions_from_type(declared)
+        }
+        _ => dimensions::operand_shape(id, tree, session, context).ok()??,
+    };
+    ty.members = shape.members.clone();
+    ty.keep_enumeration(shape.retained_enumeration());
+    Some(ty)
+}
+
 /// The type of the variable that holds the sampled values of a clockvar
 /// whose signal has type `ty`.
 fn sample_type(ty: &Type) -> Type {
@@ -406,21 +463,18 @@ fn sample_type(ty: &Type) -> Type {
     ty
 }
 
-/// The variables of clocking declaration `id` (see the module
+/// The variables of clocking declaration `block` (see the module
 /// documentation), or the one `selected` names. Each clockvar names a port
 /// of the scope, in `ports`, or a variable declared before the clocking
 /// block, in `declared`.
 pub(super) fn signals(
-    native: &celox_sv_syntax::Declarations,
-    id: ClockingId,
+    block: &Block<'_>,
     selected: Option<&str>,
     ports: &[Port],
     declared: &[Signal],
+    expressions: &HashMap<String, Type>,
     table: &mut semantic_types::TyTable,
 ) -> Converted<Vec<Signal>> {
-    let Some(block) = block(native, id)? else {
-        return Ok(Vec::new());
-    };
     let event = classes::handle(table, events::CLASS);
     let mut signals = Vec::new();
     let mut time = Type::new(TypeKind::Bit);
@@ -446,13 +500,22 @@ pub(super) fn signals(
         if var.input.is_none() {
             continue;
         }
+        if var.expression.is_some() {
+            // The declarations-only pass discovers the child instances
+            // needed to resolve a hierarchical input. Only its private
+            // sampling variables depend on that input's type.
+            let Some(ty) = expressions.get(&var.signal) else {
+                continue;
+            };
+            push(var.signal.clone(), ty.clone());
+        }
         let name = sampled(&block.name, &var.name);
         let skew = skewed(&block.name, &var.name);
         let delayed = matches!(var.input, Some(InputSkew::Delay(_)));
         if selected.is_some_and(|selected| selected != name && (!delayed || selected != skew)) {
             continue;
         }
-        let ty = signal_type(&var.signal, ports, declared).ok_or_else(|| {
+        let ty = expressions.get(&var.signal).or_else(|| signal_type(&var.signal, ports, declared)).ok_or_else(|| {
             unsupported(format!(
                 "clockvar `{}` of clocking block `{}` whose signal is not a port or a variable declared before the block",
                 var.name, block.name
@@ -1040,6 +1103,9 @@ pub(super) fn variables(block: &Block<'_>) -> Vec<String> {
         drives_matured(&block.name),
     ];
     for var in &block.vars {
+        if var.expression.is_some() {
+            names.push(var.signal.clone());
+        }
         if var.input.is_some() {
             names.push(sampled(&block.name, &var.name));
         }

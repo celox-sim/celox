@@ -75,6 +75,7 @@ pub(super) fn comb_processes_from_scope(
         if !matches!(
             &syntax_tree.declarations().body_item(item.id).kind,
             celox_sv_syntax::BodyItemKind::Assign(_)
+                | celox_sv_syntax::BodyItemKind::Clocking(_)
                 | celox_sv_syntax::BodyItemKind::LogicGate(_)
                 | celox_sv_syntax::BodyItemKind::Procedure(_)
                 | celox_sv_syntax::BodyItemKind::Net(_)
@@ -189,6 +190,32 @@ fn comb_processes_from_item(
     state: &mut procedural::BodyState<'_>,
 ) -> Result<(), AnalyzerError> {
     match &syntax_tree.declarations().body_item(item.id).kind {
+        celox_sv_syntax::BodyItemKind::Clocking(id) => {
+            if let Some(block) = clocking::block(syntax_tree.declarations(), *id)? {
+                for var in block.vars {
+                    let Some(id) = var.expression else { continue };
+                    let value = locators::with_locals(
+                        session,
+                        state.counter,
+                        state.locals,
+                        packed_dimensions,
+                        |session, scope| expression_binding::bind(id, syntax_tree, session, scope),
+                    )?;
+                    let process = CombProcess::new(
+                        CombProcessKind::ContinuousAssign,
+                        condition.clone(),
+                        vec![Assignment::new(LValue::Ident(var.signal), value)],
+                    );
+                    processes.push(substitute_process_constants_with_parameter_literals(
+                        syntax_tree,
+                        session,
+                        process,
+                        const_env,
+                        parameter_literals,
+                    ));
+                }
+            }
+        }
         celox_sv_syntax::BodyItemKind::Assign(id) => {
             let assign = syntax_tree.declarations().assign_statement(*id);
             for mut process in locators::with_locals(
