@@ -1217,6 +1217,62 @@ fn dpi_libraries_link_from_the_project_the_target_and_the_command_line() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn dpi_caller_locations_survive_nested_includes_and_macro_calls() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::write(
+        root.join("top.sv"),
+        r#"module Top;
+    import "DPI-C" context function int check_site(input string file, input int line);
+`line 80 "mapped top.sv" 0
+    `include "checks.svh"
+    initial begin
+        `CHECK("mapped top.sv", 82)
+        if (!check_site("mapped top.sv", 83)) $fatal(1, "root");
+    end
+endmodule"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("checks.svh"),
+        r#"`define CHECK(F, N) if (!check_site(F, N)) $fatal(1, "wrong caller");
+initial begin
+    `CHECK("checks.svh", 3)
+    `include "inner.svh"
+    `CHECK("checks.svh", 5)
+end // no final newline"#,
+    )
+    .unwrap();
+    fs::write(root.join("inner.svh"), r#"`CHECK("inner.svh", 1)"#).unwrap();
+    fs::write(
+        root.join("model.c"),
+        r#"#include "sv_dpi.h"
+#include <string.h>
+int check_site(const char *expected, int n) {
+    const char *file = NULL;
+    int line = 0;
+    return svGetCallerInfo(&file, &line) && file && strstr(file, expected) && n == line;
+}"#,
+    )
+    .unwrap();
+    for mode in ["--single-unit", "--separate-units"] {
+        success(&invoke(
+            root,
+            &[
+                "run",
+                "top.sv",
+                "--top",
+                "Top",
+                "--dpi-source",
+                "model.c",
+                mode,
+            ],
+        ));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn dpi_library_calls_an_exported_function_in_its_import_scope() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
