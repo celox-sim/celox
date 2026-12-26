@@ -1,16 +1,7 @@
 Revision history for #7091:
 
+rev 3 (rebase) 2026-12-26 13:38 UTC
 rev 2 (content) 2026-12-26 07:34 UTC — Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.
 rev 1 (initial) 2026-12-26 07:34 UTC
 
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":7091,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c8f5470f29f4cc700b6ef8a1c3f6eb12b2fc4736","timestamp_iso":"2026-12-26T07:34:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"c8f5470f29f4cc700b6ef8a1c3f6eb12b2fc4736","new_sha":"b6461514e403b84f1bc47b25afb1b84d5aac043b","timestamp_iso":"2026-12-26T07:34:30Z","reason":"Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c8f5470f29f4cc700b6ef8a1c3f6eb12b2fc4736...b6461514e403b84f1bc47b25afb1b84d5aac043b"}]} -->
-
-Rebase on master at #7059 to integrate event cancellation when disabling a suspended DPI call.
-
-Address review of floating and string array row copies, comparison and ordinary task arguments, retain reviewed simulator differences and replay dependent changes.
-
-Preserve diagnostic locations of existing cases and retain only the reviewed failures introduced by the DPI regressions for the external comparison gate.
-
-Sync the remaining stack after #7067–#7069 landed on master.
-
-Replay review fixes after #7070 and #7071 reached master.
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7091,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c8f5470f29f4cc700b6ef8a1c3f6eb12b2fc4736","timestamp_iso":"2026-12-26T07:34:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"c8f5470f29f4cc700b6ef8a1c3f6eb12b2fc4736","new_sha":"b6461514e403b84f1bc47b25afb1b84d5aac043b","timestamp_iso":"2026-12-26T07:34:30Z","reason":"Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c8f5470f29f4cc700b6ef8a1c3f6eb12b2fc4736...b6461514e403b84f1bc47b25afb1b84d5aac043b"},{"number":3,"change_type":"rebase","old_sha":"b6461514e403b84f1bc47b25afb1b84d5aac043b","new_sha":"642e3cb60712f0ef73b7a83af7786d60b6d08d5e","timestamp_iso":"2026-12-26T13:38:28Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b6461514e403b84f1bc47b25afb1b84d5aac043b...642e3cb60712f0ef73b7a83af7786d60b6d08d5e"}]} -->
