@@ -37,43 +37,6 @@ import "DPI-C" function void celox_dpi_set_chandle(longint handle, int index, ch
 import "DPI-C" function void celox_dpi_end(longint handle);
 "#;
 
-// A disable of the importing process skips the remainder of the SV wrapper.
-// Observe it from a separate process so the suspended C worker can unwind
-// and acknowledge the disable (IEEE 1800-2023 35.9).
-const SV_MONITOR: &str = r#"
-import "DPI-C" function int celox_dpi_disable(longint handle);
-class invocation;
-    process owner;
-    longint handle;
-    bit done;
-    function new(process p, longint h);
-        owner = p;
-        handle = h;
-    endfunction
-    task observe();
-        process p = owner;
-        fork p.await(); wait (done); join_any
-        disable fork;
-        if (!done && celox_dpi_disable(handle) != 0)
-            $fatal(1, "DPI-C import did not acknowledge disable");
-    endtask
-endclass
-mailbox #(invocation) active = new();
-bit monitoring;
-task automatic monitor();
-    if (monitoring) return;
-    monitoring = 1;
-    forever begin
-        invocation w;
-        active.get(w);
-        fork
-            automatic invocation copy = w;
-            copy.observe();
-        join_none
-    end
-endtask
-"#;
-
 #[derive(Default)]
 struct DataType {
     // Unpacked structs require a C declaration in sv_dpi.h.
@@ -145,7 +108,6 @@ struct Bindings {
     receiver_sites: Vec<(usize, usize, usize)>,
     // Insert the dispatcher in the same time scope as the first bound unit.
     dispatcher_site: Option<(usize, usize, String)>,
-    monitor_sites: Vec<(usize, usize)>,
     // An insertion point, or the item to enclose for a single-item body.
     unbound_sites: Vec<(usize, Range<usize>)>,
 }
@@ -606,10 +568,6 @@ fn declaration_groups(syntax: &Declarations, items: &[BodyItemId]) -> Vec<Declar
 }
 
 impl Bindings {
-    fn monitors_tasks(&self) -> bool {
-        self.imports.iter().any(|s| s.task && s.context) && self.exports.iter().any(|s| s.task)
-    }
-
     fn collect(
         &mut self,
         file: usize,
@@ -628,13 +586,6 @@ impl Bindings {
         for unit in std::iter::once(None).chain(syntax.units.iter().map(Some)) {
             let unit_name = unit.map_or("$unit", |unit| unit.name.spelling.as_str());
             let items = unit.map_or(compilation.as_slice(), |unit| unit.items.as_slice());
-            if let Some(unit) = unit
-                && unit.kind.is_module_like()
-                && !unit.external
-            {
-                self.monitor_sites
-                    .push((file, syntax.tokens[unit.body.end].origin.spelling.start));
-            }
             let src = Source {
                 syntax,
                 text: source,
@@ -988,7 +939,6 @@ impl Bindings {
         let handle = local("handle");
         let request = local("request");
         let result = local("celox$result");
-        let watch = local("celox$watch");
         let caller = if sub.context {
             let file = local("celox$file");
             let line = local("celox$line");
@@ -1004,7 +954,6 @@ impl Bindings {
         } else {
             r#""", 0"#.to_owned()
         };
-        let monitor = sub.task && sub.context && self.monitors_tasks();
         let key = format!("import_{index}");
         let (mut sv, _) = sub.vector_helpers(&key, None);
         self.specialized_prototype(sub, &key, &mut sv);
@@ -1024,9 +973,6 @@ impl Bindings {
         .unwrap();
         if let Some(ty) = &sub.result {
             writeln!(sv, "{} {result};", ty.sv).unwrap();
-        }
-        if monitor {
-            writeln!(sv, "celox$dpi::invocation {watch};").unwrap();
         }
         let mut setters = String::new();
         for (i, p) in sub.ports.iter().enumerate() {
@@ -1055,9 +1001,6 @@ impl Bindings {
         sv.push_str(&setters);
         let step = format!("{request} = celox$dpi::celox_dpi_step({handle}, $celox_dpi_ticks);");
         writeln!(sv, "{step}").unwrap();
-        if monitor {
-            writeln!(sv, "if ({request} > 0) begin\n{watch} = new(process::self(), {handle});\ncelox$dpi::active.put({watch});\nend").unwrap();
-        }
         if sub.context && !self.exports.is_empty() {
             writeln!(sv, "while ({request} > 0) begin\ncase ({request})").unwrap();
             for (i, export) in self.exports.iter().enumerate() {
@@ -1077,9 +1020,6 @@ impl Bindings {
                 "default: $fatal(1, \"invalid DPI-C callback scope\");\nendcase\n{step}\nend"
             )
             .unwrap();
-        }
-        if monitor {
-            writeln!(sv, "if ({watch} != null) {watch}.done = 1;").unwrap();
         }
         writeln!(sv, "if ({request} < 0) begin\ncelox$dpi::celox_dpi_end({handle});\n$fatal(1, \"DPI-C import {} failed\");\nend", sub.c).unwrap();
         for (i, p) in sub
@@ -1106,9 +1046,6 @@ impl Bindings {
         // and export number identify it even when svSetScope selects a
         // different instance or another export with the same C name.
         let mut sv = format!("package celox$dpi;\n{timing}\n{SV_HELPERS}\n");
-        if self.monitors_tasks() {
-            sv.push_str(SV_MONITOR);
-        }
         for task in [false, true] {
             if !self.exports.iter().any(|e| e.task == task) {
                 continue;
@@ -1561,15 +1498,6 @@ impl DpiSources {
             return Err(String::from_utf8_lossy(&output.stderr).into_owned());
         }
         let mut edits = Vec::new();
-        if bindings.monitors_tasks() {
-            for &(file, offset) in &bindings.monitor_sites {
-                edits.push((
-                    file,
-                    offset..offset,
-                    "\ninitial celox$dpi::monitor();\n".to_owned(),
-                ));
-            }
-        }
         for (id, (file, range)) in bindings.sites.iter().enumerate() {
             let mut wrapper = bindings.wrapper(id);
             if bindings.scopes[bindings.imports[id].scope].implicit {
@@ -1683,7 +1611,19 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
         // SAFETY: runtime.c defines this function with this signature.
         let cleanup = *unsafe { library.get::<unsafe extern "C" fn()>(b"celox_dpi_cleanup") }
             .map_err(|e| super::DpiError::Sources(e.to_string()))?;
+        // SAFETY: the private runtime takes a size_t process ID.
+        let set_process =
+            *unsafe { library.get::<unsafe extern "C" fn(usize)>(b"celox_dpi_set_process") }
+                .map_err(|e| super::DpiError::Sources(e.to_string()))?;
+        // SAFETY: runtime.c takes a size_t ID and uint64_t tick count,
+        // returning an int cancellation status.
+        let disable_process = *unsafe {
+            library.get::<unsafe extern "C" fn(usize, u64) -> i32>(b"celox_dpi_disable_process")
+        }
+        .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         Ok(Some(Instance {
+            set_process,
+            disable_process,
             record_layouts: self.record_layouts.clone(),
             library,
             _dir: dir,
@@ -1732,7 +1672,9 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
 }
 
 #[derive(Debug)]
-pub(super) struct Instance {
+pub(crate) struct Instance {
+    set_process: unsafe extern "C" fn(usize),
+    disable_process: unsafe extern "C" fn(usize, u64) -> i32,
     record_layouts: Arc<RecordLayouts>,
     library: libloading::Library,
     _dir: tempfile::TempDir,
@@ -1740,6 +1682,21 @@ pub(super) struct Instance {
 }
 
 impl Instance {
+    pub(crate) fn set_process(&self, process: Option<usize>) {
+        // SAFETY: the hook belongs to this live runtime. SIZE_MAX marks
+        // execution outside a process kernel.
+        unsafe { (self.set_process)(process.unwrap_or(usize::MAX)) }
+    }
+
+    pub(crate) fn disable_process(&self, process: usize, now: u64) -> Result<(), &'static str> {
+        // SAFETY: as above. Only the scheduler cancels suspended calls.
+        match unsafe { (self.disable_process)(process, now) } {
+            0 => Ok(()),
+            2 => Err("DPI-C import called an export after disable"),
+            _ => Err("DPI-C import did not acknowledge disable"),
+        }
+    }
+
     pub(super) fn check_layout(
         &self,
         function: &celox_design::ExternFunction,

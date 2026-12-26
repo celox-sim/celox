@@ -72,6 +72,8 @@ pub use waveform::*;
 /// cross-codegen builds or unsupported hosts.
 pub struct Simulator<B: SimBackend = crate::DefaultBackend> {
     pub(crate) backend: B,
+    /// Private C runtime, if a timed simulation can suspend imports.
+    pub(crate) dpi: Option<Arc<crate::dpi::Instance>>,
     /// The heap handles of the design state and of running processes.
     pub(crate) heap: super::heap::HeapRoots,
     /// The memory files the initial state has loaded.
@@ -262,6 +264,7 @@ impl<B: SimBackend> Simulator<B> {
         )]
         let mut sim = Self {
             backend,
+            dpi: None,
             program,
             schedule,
             vcd_writer: None,

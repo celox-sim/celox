@@ -4230,7 +4230,6 @@ int exercise(int *y) {
         fork work(); join_none
         #1;
         disable fork;
-        #1;
         if (status() != 1) $fatal(1, "worker not notified");
         $finish;
     end
@@ -4245,6 +4244,124 @@ int status(void) { return observed; }"#;
         run_dpi(sv, c, false).unwrap();
         let error = run_dpi(sv, &c.replace("return observed;", "return 0;"), false).unwrap_err();
         assert!(error.contains("did not acknowledge disable"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disable_unwinds_nested_imports_and_checks_function_acknowledgement() {
+        let sv = r#"module top;
+    import "DPI-C" context task outer();
+    import "DPI-C" context function int inner();
+    import "DPI-C" function int status();
+    export "DPI-C" task bounce;
+    export "DPI-C" function stop;
+    task automatic bounce();
+        #1;
+        void'(inner());
+        $fatal(1, "returned from inner");
+    endtask
+    function automatic void stop();
+        process p;
+        p = process::self();
+        p.kill();
+        $fatal(1, "returned from kill");
+    endfunction
+    initial begin
+        fork begin
+            outer();
+            $fatal(1, "returned from outer");
+        end join
+        if (status() != 12) $fatal(1, "unwind order %0d", status());
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int outer(void) {
+    int rc = bounce();
+    svTimeVal t = { .type = sv_sim_time };
+    if (rc && svIsDisabledState() && !svGetTime(svGetScope(), &t) && t.low == 1)
+        seen = 10 * seen + 2;
+    return rc;
+}
+int inner(void) {
+    stop();
+    if (svIsDisabledState()) {
+        seen = 10 * seen + 1;
+        svAckDisabledState();
+    }
+    return 0;
+}
+int status(void) { return seen; }"#;
+        run_dpi(sv, c, true).unwrap();
+        for (invalid, message) in [
+            ("", "did not acknowledge disable"),
+            (
+                "svAckDisabledState(); stop();",
+                "called an export after disable",
+            ),
+        ] {
+            let error =
+                run_dpi(sv, &c.replace("svAckDisabledState();", invalid), true).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disable_distinguishes_activations_of_the_same_call_site() {
+        let sv = r#"module top;
+    import "DPI-C" context task work(input int id);
+    import "DPI-C" function int status();
+    export "DPI-C" task pause_here;
+    process p[2];
+    task automatic pause_here(input int id); #4; endtask
+    initial begin
+        for (int i = 0; i < 2; i++) fork
+            automatic int j = i;
+            begin
+                p[j] = process::self();
+                work(j);
+            end
+        join_none
+        #1;
+        p[0].kill();
+        if (status() != 1) $fatal(1, "wrong worker stopped");
+        wait fork;
+        if (status() != 3) $fatal(1, "second worker did not finish");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int work(int id) {
+    int rc = pause_here(id);
+    if (rc == svIsDisabledState() && rc == (id == 0)) seen |= 1 << id;
+    return rc;
+}
+int status(void) { return seen; }"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_preserves_caller_random_state() {
+        let sv = r#"module top;
+    import "DPI-C" context task work();
+    export "DPI-C" task tick;
+    task automatic tick(); #1; endtask
+    initial begin
+        process p;
+        int expected;
+        p = process::self();
+        p.srandom(1111);
+        expected = $urandom;
+        p.srandom(1111);
+        work();
+        if (expected != $urandom) $fatal(1, "random state changed");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int work(void) { return tick(); }"#;
+        run_dpi(sv, c, false).unwrap();
     }
 
     #[cfg(unix)]
