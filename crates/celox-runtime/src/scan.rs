@@ -771,7 +771,7 @@ fn scan_fields_timed(
                     return Err("scan string destination requires %s or %m".into());
                 }
                 (code, Target::Numeric(destination)) => {
-                    let real = matches!(code, b'e' | b'f' | b'g');
+                    let real = matches!(code, b'e'..=b'g');
                     if real != destination.float_precision.is_some() {
                         return Err(if real {
                             "scan real conversion requires a real or shortreal destination"
@@ -852,7 +852,7 @@ fn scan_fields_timed(
                             mask: BigUint::default(),
                         }),
                     }),
-                    b'e' | b'f' | b'g' => {
+                    b'e'..=b'g' => {
                         let precision = numeric
                             .and_then(|d| d.float_precision)
                             .unwrap_or(FloatPrecision::F64);

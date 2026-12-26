@@ -145,7 +145,7 @@ pub(super) fn split_units(units: &[&NativeUnit], limit: usize) -> Option<Vec<Nat
         let block = block(position);
         let mut used = |register: RegisterId| {
             let (definition, instruction) = &definitions[&register];
-            if !instruction.as_ref().is_some_and(&recomputable) {
+            if !instruction.as_ref().is_some_and(recomputable) {
                 cross(*definition, position);
             }
         };

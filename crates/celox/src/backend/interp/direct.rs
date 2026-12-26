@@ -3735,14 +3735,15 @@ impl Program {
                 };
                 #[cfg(not(hotspot_jit))]
                 let compiled: Option<Exec> = None;
-                compiled.unwrap_or_else(|| {
-                    eval.settle(
+                match compiled {
+                    Some(result) => result,
+                    None => eval.settle(
                         &self.comb,
                         group,
                         #[cfg(target_endian = "little")]
                         &mut self.cache.assignments,
-                    )
-                })?;
+                    ),
+                }?;
                 if indexed {
                     self.cache
                         .completed_group(id, group.range.clone(), eval.backend);
