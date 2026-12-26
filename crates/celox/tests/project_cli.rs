@@ -1229,6 +1229,9 @@ fn dpi_caller_locations_survive_nested_includes_and_macro_calls() {
     initial begin
         `CHECK("mapped top.sv", 82)
         if (!check_site("mapped top.sv", 83)) $fatal(1, "root");
+        `CHECK({"mapped ",
+                "top.sv"}, 84)
+        if (!check_site("mapped top.sv", 86)) $fatal(1, "after multiline call");
     end
 endmodule"#,
     )
