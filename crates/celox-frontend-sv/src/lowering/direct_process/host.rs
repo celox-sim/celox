@@ -294,7 +294,7 @@ pub(super) fn capture_destination(
         };
         args.truncate(2);
         capture_element(plan, process, source, source_args, layout, &mut args, slots)?;
-        element = Some((layout, args));
+        element = Some((layout, args, context.cell_counter().cloned()));
         place.width
     } else {
         // Checked union members require checking the tag again on copy-out.
@@ -399,8 +399,9 @@ pub(super) fn capture_destination(
             signed: false,
             op: Op::Object(Box::new(ObjectMethod::Store(field)), args),
         })
-    } else if let Some((layout, mut args)) = element {
+    } else if let Some((layout, mut args, counter)) = element {
         args.push(value);
+        args.extend(counter);
         DirectStmt::Eval(Expr {
             width: 32,
             signed: false,
