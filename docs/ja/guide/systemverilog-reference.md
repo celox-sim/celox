@@ -1083,8 +1083,8 @@ let builder = celox::Simulation::from_sv_sources(files, "Top");
 let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
 ```
 
-ビルダーごとにコールバック用のスコープを作成します。`svGetScopeFromName`
-と `svSetScope` でパッケージやモジュールインスタンスを選べます。C からは
+ビルダーごとにコールバック用のスコープを作成します。`svGetScopeFromName` で、
+登録済みのパッケージ、モジュール、program、interface、generate ブロックを検索できます。
 `svGetTime` で時刻を取得し、`svPutUserData` と `svGetUserData` で
 スコープごとにデータを保存できます。`disable fork` で呼び出し元プロセスが
 終了した場合、待機中の C タスクには無効化が通知されます。
@@ -1100,9 +1100,11 @@ open array は import で使えます。`input` と `inout` には 1 次元の�
 動的コンテナの入れ子や、配列・浮動小数点数をメンバに持つ構造体の動的配列とキューには
 対応していません。
 
-export の呼び出しはスコープ登録後に行います。例えば `initial` ブロックから呼び出せます。
-モジュール内の export からは、そのモジュールの変数を参照できます。
-コールバック中のモジュールのサブルーチンからの階層参照には対応していません。
+export はスコープ登録後に、例えば `initial` ブロックから呼び出します。
+`svSetScope` でモジュールインスタンスを切り替えると、export 内で階層名を使って
+読み書きする変数はそのインスタンスを基準に解決されます。
+interface や generate ブロック内の export を呼び出すには、同じスコープの
+同じインスタンスで宣言した `context` import を使ってください。
 `svGetCallerInfo` は呼び出し元の位置を取得できないため 0 を返します。
 C タスクの中断中は同じホストスレッドでシミュレーションを実行・終了してください。
 中断中の C スタックのチェックポイント保存には対応していません。

@@ -65,6 +65,7 @@ struct InstanceScope {
     imported: Arc<scope::ScopeSymbols>,
     functions: const_functions::ConstantFunctions,
     dimensions: PackedDimensions,
+    generated: Vec<generate::Item>,
 }
 
 impl CallbackScopes {
@@ -101,7 +102,13 @@ impl CallbackScopes {
             let syntax = trees[file].declarations();
             let unit = handle.unit(syntax).unwrap();
             scopes.insert((file, handle));
-            if unit.overridable_parameters().next().is_some() {
+            let generated = unit
+                .items
+                .iter()
+                .filter(|&&id| matches!(syntax.body_item(id).kind, BodyItemKind::Dpi(_)))
+                .count()
+                < unit.dpi_declarations.len();
+            if generated || unit.overridable_parameters().next().is_some() {
                 scopes.extend(hierarchy.ancestors(&trees, unit.name.value()));
             }
         }
@@ -138,9 +145,15 @@ impl CallbackScopes {
         self.trees[file].declarations()
     }
 
-    /// An inactive parent generate branch may leave no instance to bind.
-    pub fn scope(&self, file: usize, unit: &Unit) -> Converted<Option<CallbackScope>> {
-        if unit.overridable_parameters().next().is_none() {
+    /// Collect each specialization and each generate iteration in which
+    /// this declaration is active, before assigning its C layout.
+    pub fn scope(
+        &self,
+        file: usize,
+        unit: &Unit,
+        generated: Option<celox_sv_syntax::BodyItemId>,
+    ) -> Converted<Option<CallbackScope>> {
+        if generated.is_none() && unit.overridable_parameters().next().is_none() {
             return Ok(Some(CallbackScope {
                 instances: vec![self.bind_scope(file, unit, Vec::new())?],
             }));
@@ -177,6 +190,7 @@ impl CallbackScopes {
             let mut caller = self.bind_scope(file, current, bindings)?;
             let target = name == unit.name.value();
             if target
+                && generated.is_none()
                 && !current.instantiations.iter().any(|&id| {
                     definitions.contains_key(self.declarations(file).instantiation(id).name.value())
                 })
@@ -235,6 +249,14 @@ impl CallbackScopes {
             }
             // A recursive child can specialize the same declaration again.
             if target {
+                if let Some(id) = generated {
+                    caller
+                        .generated
+                        .extend(items.iter().filter(|item| item.id == id).cloned());
+                    if caller.generated.is_empty() {
+                        continue;
+                    }
+                }
                 instances.push(caller);
             }
         }
@@ -294,6 +316,7 @@ impl CallbackScopes {
             imported,
             functions,
             dimensions,
+            generated: Vec::new(),
         })
     }
 }
@@ -305,10 +328,16 @@ impl CallbackScope {
         dimensions: &[Dimension],
         result: bool,
     ) -> Converted<CallbackType> {
-        let mut types = self
-            .instances
-            .iter_mut()
-            .map(|instance| instance.resolve(id, dimensions, result));
+        CallbackType::common(
+            self.instances
+                .iter_mut()
+                .map(|instance| instance.resolve(id, dimensions, result)),
+        )
+    }
+}
+
+impl CallbackType {
+    fn common(mut types: impl Iterator<Item = Converted<Self>>) -> Converted<Self> {
         let first = types.next().expect("at least one active instance")?;
         for other in types {
             if !first.same_layout(&other?) {
@@ -319,9 +348,7 @@ impl CallbackScope {
         }
         Ok(first)
     }
-}
 
-impl CallbackType {
     // Vector helpers receive a word count per call. Records have a single
     // compiled sizeof and fixed field offsets, including padding and strings.
     fn same_layout(&self, other: &Self) -> bool {
@@ -359,30 +386,40 @@ impl InstanceScope {
         if unit.kind == UnitKind::Package {
             tree.package = Some(unit.name.spelling.as_str().into());
         }
-        let native = native_dpi_type(
-            id,
-            &tree,
-            &mut self.session,
-            &self.dimensions,
-            if result { "result" } else { "argument" },
-        )?;
-        let mut bounds = dpi_dimensions(dimensions, &tree, &mut self.session, &self.dimensions)?;
-        bounds.extend(native.dimensions);
-        let mut ty = self.describe(&tree, native.element.as_deref(), native.abi)?;
-        ty.structure = native.structure;
-        ty.unpacked = bounds;
-        ty.open_packed = native.open_packed;
-        Ok(ty)
+        let mut resolve = |tree: &AnalysisContext<'_>, dims: &PackedDimensions| {
+            let native = native_dpi_type(
+                id,
+                tree,
+                &mut self.session,
+                dims,
+                if result { "result" } else { "argument" },
+            )?;
+            let mut bounds = dpi_dimensions(dimensions, tree, &mut self.session, dims)?;
+            bounds.extend(native.dimensions);
+            let mut ty = Self::describe(dims, tree, native.element.as_deref(), native.abi)?;
+            ty.structure = native.structure;
+            ty.unpacked = bounds;
+            ty.open_packed = native.open_packed;
+            Ok(ty)
+        };
+        if self.generated.is_empty() {
+            return resolve(&tree, &self.dimensions);
+        }
+        CallbackType::common(
+            self.generated
+                .iter()
+                .map(|item| resolve(&item.scoped(&tree), &item.dimensions(&self.dimensions))),
+        )
     }
 
     fn describe(
-        &self,
+        dims: &PackedDimensions,
         tree: &AnalysisContext<'_>,
         ty: Option<&Type>,
         abi: DpiType,
     ) -> Converted<CallbackType> {
         let bound = |expr| {
-            eval_ast_const_expr(&tree.functions, expr, &self.dimensions.const_env)
+            eval_ast_const_expr(&tree.functions, expr, &dims.const_env)
                 .and_then(|n| i32::try_from(n).ok())
                 .ok_or_else(|| unsupported("DPI-C callback array bound"))
         };
@@ -398,7 +435,7 @@ impl InstanceScope {
         };
         let Some(ty) = ty else { return Ok(output) };
         output.enumeration = ty.enumeration().is_some();
-        output.packed = packed_bounds(ty, tree, &self.dimensions)?;
+        output.packed = packed_bounds(ty, tree, dims)?;
         for range in ty.unpacked_ranges() {
             output
                 .unpacked
@@ -422,7 +459,7 @@ impl InstanceScope {
                 };
                 output.fields.push(CallbackField {
                     name: member.name.clone(),
-                    ty: self.describe(tree, Some(field), abi)?,
+                    ty: Self::describe(dims, tree, Some(field), abi)?,
                 });
             }
         }
@@ -444,7 +481,7 @@ mod tests {
             .unwrap();
         let arg = &syntax.dpi_declaration(unit.dpi_declarations[0]).ports[0];
         scopes
-            .scope(0, unit)?
+            .scope(0, unit, None)?
             .unwrap()
             .resolve(arg.data_type, &arg.dimensions, false)
     }
