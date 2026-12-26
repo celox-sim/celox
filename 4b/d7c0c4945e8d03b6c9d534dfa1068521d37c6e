@@ -6,3 +6,5 @@ rev 1 (initial) 2026-12-26 13:15 UTC
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":7125,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"ee2ad67deecb7de749ccc5e281cfd44b7c746928","timestamp_iso":"2026-12-26T13:15:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"ee2ad67deecb7de749ccc5e281cfd44b7c746928","new_sha":"4bd7c0c4945e8d03b6c9d534dfa1068521d37c6e","timestamp_iso":"2026-12-26T13:15:45Z","reason":"Coerce each two-state leaf of a mixed packed clocking connection before scheduling the write, as raised in review on #7125.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/ee2ad67deecb7de749ccc5e281cfd44b7c746928...4bd7c0c4945e8d03b6c9d534dfa1068521d37c6e"}]} -->
 
 Address #7125 review on declared clockvar indices and ordering when connected variable slices overlap.
+
+Resolve the #7101 merge queue conflict with the UART cases added in #7052 by placing the clockvar cases before the existing last case. Preserve all test bodies and replay the dependent changes.
