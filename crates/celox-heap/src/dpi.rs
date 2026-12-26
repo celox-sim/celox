@@ -45,6 +45,7 @@ impl Heap {
             (format & !0xffff_ffff) | width as u64,
             record,
             0,
+            None,
         );
         if store {
             record
@@ -62,6 +63,7 @@ impl Heap {
         format: u64,
         record: Handle,
         start: usize,
+        slice: Option<u64>,
     ) {
         let width = format as u32 as usize;
         let bytes = width.div_ceil(8);
@@ -85,6 +87,14 @@ impl Heap {
             }
             return;
         }
+        // Adjacent array elements may share a byte. Their masks occupy
+        // the same bit positions in a second plane for the whole array.
+        let (start, shift, plane_bytes) = if let Some(slice) = slice {
+            let bit = slice as u32 as usize;
+            (start + bit / 8, bit % 8, (slice >> 32) as usize)
+        } else {
+            (start, 0, bytes)
+        };
         for i in 0..bytes {
             let index = if logic && vector {
                 8 * (i / 4) + i % 4
@@ -93,15 +103,17 @@ impl Heap {
             };
             let at = offset + index as u64;
             let bits = 0xffu64 >> (8 - (width - 8 * i).min(8));
+            let span = if bits << shift > 0xff { 2 } else { 1 };
             let (value, mask) = if store {
-                let byte = |j| {
-                    self.object_bytes(record)
-                        .and_then(|raw| raw.get(start + j))
-                        .copied()
-                        .unwrap_or(0) as u64
+                let mut byte = |j| {
+                    if record == 0 {
+                        0
+                    } else {
+                        self.load(record, start + j, span) >> shift
+                    }
                 };
                 if complemented {
-                    (!byte(i), !byte(i + bytes))
+                    (!byte(i), !byte(i + plane_bytes))
                 } else {
                     (byte(i), 0)
                 }
@@ -123,11 +135,22 @@ impl Heap {
                 if logic && vector {
                     self.dpi_call(ops::DPI_STORE, 1, at + 4, mask & bits);
                 }
-            } else if complemented {
-                self.store(record, start + i, 1, !value & bits);
-                self.store(record, start + i + bytes, 1, !mask & bits);
             } else {
-                self.store(record, start + i, 1, value & !mask & bits);
+                let mut put = |j: usize, value: u64| {
+                    let at = start + j;
+                    let keep = if slice.is_some() && bits << shift != 0xff {
+                        self.load(record, at, span) & !(bits << shift)
+                    } else {
+                        0
+                    };
+                    self.store(record, at, span, keep | ((value & bits) << shift));
+                };
+                if complemented {
+                    put(i, !value);
+                    put(i + plane_bytes, !mask);
+                } else {
+                    put(i, value & !mask);
+                }
             }
         }
     }
@@ -147,13 +170,19 @@ impl Heap {
             element.value as Handle
         };
         let mut result = Element { value: 0, mask: 0 };
-        for i in 0..count {
-            let index = slot + 4 + i * 3;
+        let mut index = slot + 4;
+        for _ in 0..count {
             let start = self.dpi.words[index] as usize;
             let at = offset + self.dpi.words[index + 1];
             let format = self.dpi.words[index + 2];
+            index += 3;
             if size != 0 {
-                self.dpi_record_field(store, at, format, record, start);
+                let slice = (format & ops::DPI_FIELD_SLICE != 0).then(|| {
+                    let slice = self.dpi.words[index];
+                    index += 1;
+                    slice
+                });
+                self.dpi_record_field(store, at, format, record, start, slice);
             } else {
                 let width = format as u32 as usize;
                 let bits = u64::MAX >> (64 - width);
@@ -387,12 +416,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn array_element_crosses_bytes_and_c_words_without_changing_its_neighbors() {
+        let mut heap = Heap::new();
+        heap.call(ops::DPI_AREA, 2, 0, 0);
+        // Three 37-bit logic elements use 14 bytes per plane. The
+        // middle element starts five bits into byte four of each.
+        let record = heap.new_object(RECORD_CLASS, 28);
+        let format = ops::dpi_element(37, true, true, false, true, true) | ops::DPI_FIELD_SLICE;
+        let slice = Some((14 << 32) | 37);
+        for start in [4, 18] {
+            heap.store(record, start, 6, 0xabcd_abcd_abcd);
+        }
+        heap.dpi_call(ops::DPI_STORE, 8, 0, 0x1122_3344_5566_7788);
+        heap.dpi_call(ops::DPI_STORE, 8, 8, 0x0000_0012_0000_001a);
+        heap.dpi_record_field(false, 0, format, record, 0, slice);
+        let bits = ((1u64 << 37) - 1) << 5;
+        for (start, value) in [(4, 0x1a_5566_7788u64), (18, 0x12_1122_3344)] {
+            let raw = heap.load(record, start, 6);
+            assert_eq!(raw & !bits, 0xabcd_abcd_abcd & !bits);
+            assert_eq!((!raw & bits) >> 5, value);
+        }
+        heap.call(ops::DPI_AREA, 2, 0, 0);
+        heap.dpi_record_field(true, 0, format, record, 0, slice);
+        assert_eq!(
+            heap.dpi.words,
+            [0x1122_3344_5566_7788, 0x0000_0012_0000_001a]
+        );
+    }
+
+    #[test]
     fn copied_string_fields_survive_collection_with_their_record() {
         let mut heap = Heap::new();
         heap.call(ops::DPI_AREA, 1, 0, 0);
         heap.dpi_call(ops::DPI_STORE, 8, 0, c"returned".as_ptr() as u64);
         let record = heap.new_object(RECORD_CLASS, 8);
-        heap.dpi_record_field(false, 0, 32 | (1 << 34), record, 4);
+        heap.dpi_record_field(false, 0, 32 | (1 << 34), record, 4, None);
         let record = heap.finish_record(record);
         let string = heap.load(record, 4, 4) as Handle;
         heap.collect([Root::object(record)]);

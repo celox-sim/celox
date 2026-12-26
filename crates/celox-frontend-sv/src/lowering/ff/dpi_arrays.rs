@@ -3,7 +3,7 @@
 //! header used by the query and element functions in dpi/sources/svdpi.c.
 use super::*;
 use celox_heap::ops;
-use sv::ir::{ConstExpr, DpiArgument, DpiStructure, DpiType, Expr, LValue};
+use sv::ir::{ConstExpr, DpiArgument, DpiField, DpiStructure, DpiType, Expr, LValue};
 
 // Celox numbers slots from the left bound. C places the lowest
 // numerical index first, including in descending dimensions.
@@ -61,20 +61,25 @@ impl Array<'_> {
     }
 }
 
-/// Relate bit ranges in the flat SV structure to the C offsets of its
-/// fields, including fixed arrays of scalars or packed elements.
+/// Bit position in this SV field and byte offset in its C structure.
+/// A record keeps the entire array in one field, even when successive
+/// elements share a byte. C gives each element its own storage.
+fn field_elements(field: &DpiField) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let count = field
+        .bounds
+        .iter()
+        .map(|(l, r)| l.abs_diff(*r) as usize + 1)
+        .product::<usize>();
+    (0..count).map(move |slot| {
+        let byte = field.byte_offset + array_offset(&field.bounds, field.ty.c_bytes(), slot);
+        (slot * field.ty.width(), byte)
+    })
+}
+
+/// Relate bit ranges in the flat SV structure to C byte offsets.
 fn fields(layout: &DpiStructure) -> impl Iterator<Item = (DpiType, usize, usize)> + '_ {
     layout.fields.iter().flat_map(|field| {
-        let count = field
-            .bounds
-            .iter()
-            .map(|(l, r)| l.abs_diff(*r) as usize + 1)
-            .product::<usize>();
-        (0..count).map(move |slot| {
-            let bit = field.bit_offset + slot * field.ty.width();
-            let byte = field.byte_offset + array_offset(&field.bounds, field.ty.c_bytes(), slot);
-            (field.ty, bit, byte)
-        })
+        field_elements(field).map(move |(bit, byte)| (field.ty, field.bit_offset + bit, byte))
     })
 }
 
@@ -192,26 +197,34 @@ impl Ff<'_, '_> {
                 descriptor.extend([
                     layout.bytes as u64,
                     record.map_or(0, |r| r.size as u64),
-                    layout.fields.len() as u64,
+                    0, // number of scalar or packed elements, filled below
                 ]);
                 for (i, field) in layout.fields.iter().enumerate() {
-                    if !field.bounds.is_empty() {
-                        return Err(mismatch());
-                    }
-                    let offset = record.map_or(field.bit_offset, |r| r.fields[i].offset as usize);
                     let ty = field.ty;
-                    descriptor.extend([
-                        offset as u64,
-                        field.byte_offset as u64,
-                        ops::dpi_element(
-                            ty.width(),
-                            ty.is_vector(),
-                            ty.is_4state(),
-                            ty == DpiType::String,
-                            ty.is_4state(),
-                            self.m.four_state,
-                        ),
-                    ]);
+                    let storage = record.map(|r| r.fields[i]);
+                    let mut element = ops::dpi_element(
+                        ty.width(),
+                        ty.is_vector(),
+                        ty.is_4state(),
+                        ty == DpiType::String,
+                        ty.is_4state(),
+                        self.m.four_state,
+                    );
+                    let slice = storage.filter(|_| !field.bounds.is_empty());
+                    if slice.is_some() {
+                        element |= ops::DPI_FIELD_SLICE;
+                    }
+                    for (bit, byte) in field_elements(field) {
+                        let offset = storage.map_or(field.bit_offset + bit, |s| s.offset as usize);
+                        descriptor.extend([offset as u64, byte as u64, element]);
+                        if let Some(s) = slice {
+                            if bit + ty.width() > s.width as usize {
+                                return Err(mismatch());
+                            }
+                            descriptor.push((u64::from(s.bytes()) << 32) | bit as u64);
+                        }
+                        descriptor[2] += 1;
+                    }
                 }
             }
             let snapshot =
