@@ -15,6 +15,25 @@ use crate::ir::{
     DpiArgument, DpiBuiltin, DpiDirection, DpiField, DpiImport, DpiStructure, DpiType,
 };
 
+/// Tags on the first attribute of a generated adapter's port.
+pub(super) fn marked(
+    port: &celox_sv_syntax::SubroutinePort,
+    syntax: &celox_sv_syntax::Declarations,
+    attribute: &str,
+) -> bool {
+    syntax
+        .token_slice()
+        .get(port.tokens.start)
+        .is_some_and(|t| t.text == "(*")
+        && syntax
+            .token_slice()
+            .range(port.tokens.range())
+            .filter(|token| !token.is_trivia())
+            .map(|token| token.text)
+            .take(3)
+            .eq(["(*", attribute, "*)"])
+}
+
 /// A module owns the adapter object for exports in its generate blocks and
 /// interface instances. Only elaboration knows which of those scopes exist
 /// in this specialization. Connect the adapter to their lexical helpers now,
@@ -48,13 +67,7 @@ pub(super) fn connect_receivers(
         || port.direction != Some(celox_sv_syntax::Direction::Input)
         || !port.dimensions.is_empty()
         || port.default.is_some()
-        || !syntax
-            .token_slice()
-            .range(port.tokens.range())
-            .filter(|token| !token.is_trivia())
-            .map(|token| token.text)
-            .take(3)
-            .eq(["(*", "celox_dpi_instances", "*)"])
+        || !marked(port, syntax, "celox_dpi_instances")
     {
         return;
     }
@@ -160,20 +173,7 @@ impl OpenArray {
     ) -> Option<Self> {
         use celox_sv_syntax::{DimensionKind, Direction};
         let direction = port.direction?;
-        if direction == Direction::Ref || syntax.token_slice().get(port.tokens.start)?.text != "(*"
-        {
-            return None;
-        }
-        let mut tokens = syntax
-            .token_slice()
-            .range(port.tokens.range())
-            .filter(|token| !token.is_trivia())
-            .map(|token| token.text);
-        if !tokens
-            .by_ref()
-            .take(3)
-            .eq(["(*", "celox_dpi_open_array", "*)"])
-        {
+        if direction == Direction::Ref || !marked(port, syntax, "celox_dpi_open_array") {
             return None;
         }
         let unsized_dim =
