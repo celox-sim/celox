@@ -6,6 +6,8 @@
 //!   block event that `@(cb)` waits for (14.10);
 //! - [`marker`], one more than the time of the latest clocking event, 0
 //!   before the first; it also tells that `cb` names a clocking block;
+//! - [`edge_marker`] for each distinct output skew edge, toggled
+//!   on every occurrence, including later edges in the same time slot.
 //! - [`sampled`] for each input or inout clockvar: the value the block
 //!   sampled at its latest clocking event (14.13);
 //! - [`skewed`] for each input of a delay skew: the signal delayed by the
@@ -26,6 +28,7 @@
 //! An unnamed global block identifies the clock for sampled-value functions
 //! (16.9.4).
 use super::*;
+use crate::procedural::{EventEdge, EventItemBase, LoopKind};
 use celox_sv_syntax::{
     ClockingDeclaration, ClockingDirection, ClockingId, ClockingItem, ClockingKind, ClockingSkew,
     SkewDelay,
@@ -43,17 +46,20 @@ pub(super) enum InputSkew {
     Delay(celox_sv_syntax::ExprId),
 }
 
-/// When an output clockvar drives its signal after the clocking event
-/// (14.4, 14.16).
+/// The edge, if any, and the delay after it that specify the output
+/// time of a clockvar (14.3, 14.4, 14.16). An omitted skew is #0.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct OutputSkew {
+    edge: Option<EventEdge>,
+    pub(super) delay: Option<SkewDelay>,
+}
+
+/// A skew evaluated in the scope of the clocking declaration, before
+/// a port or a virtual interface imports it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum OutputSkew {
-    /// `#1step`, one step of the global time precision (3.14.3).
-    Step,
-    /// A delay, in the time unit of the clocking block's scope; `#0`
-    /// included.
-    Delay(celox_sv_syntax::ExprId),
-    /// No skew: `#0`.
-    Zero,
+pub(super) struct OutputTiming {
+    pub(super) edge: Option<EventEdge>,
+    pub(super) ticks: u64,
 }
 
 /// A clockvar of a clocking block.
@@ -152,15 +158,19 @@ fn output_skew(
     skew: &ClockingSkew,
     native: &celox_sv_syntax::Declarations,
 ) -> Converted<OutputSkew> {
-    if skew.edge.is_some() {
-        return Err(unsupported("clocking output skew with an edge"));
-    }
-    match skew.delay {
-        Some(SkewDelay::Step) => Ok(OutputSkew::Step),
-        Some(SkewDelay::Value(value)) if zero(value, native) => Ok(OutputSkew::Zero),
-        Some(SkewDelay::Value(value)) => Ok(OutputSkew::Delay(value)),
-        None => Err(unsupported("clocking output skew with an edge")),
-    }
+    use celox_sv_syntax::TimingEdge;
+    let edge = match skew.edge {
+        Some(TimingEdge::Pos) => Some(EventEdge::Pos),
+        Some(TimingEdge::Neg) => Some(EventEdge::Neg),
+        Some(TimingEdge::Both) => Some(EventEdge::Both),
+        Some(TimingEdge::Any) => return Err(unsupported("clocking output skew without an edge")),
+        None => None,
+    };
+    let delay = match skew.delay {
+        Some(SkewDelay::Value(value)) if zero(value, native) => None,
+        other => other,
+    };
+    Ok(OutputSkew { edge, delay })
 }
 
 /// Whether expression `value` is the literal 0.
@@ -237,7 +247,7 @@ pub(super) fn block(
     // Unless specified, inputs sample at #1step and outputs drive at #0
     // (14.3).
     let mut default_input = InputSkew::Step;
-    let mut default_output = OutputSkew::Zero;
+    let mut default_output = OutputSkew::default();
     for item in &declaration.items {
         if let ClockingItem::DefaultSkew { input, output, .. } = item {
             if let Some(input) = input {
@@ -474,6 +484,74 @@ fn sample_type(ty: &Type) -> Type {
     ty
 }
 
+/// One toggle per distinct output edge, shared by all the block's
+/// ports. The client need not have access to the raw clock signal.
+pub(super) fn edge_marker(block: &str, edge: EventEdge) -> String {
+    format!("%clocking${}%edge{edge:?}", component(block))
+}
+
+fn output_edges(block: &Block<'_>) -> impl Iterator<Item = EventEdge> {
+    [EventEdge::Pos, EventEdge::Neg, EventEdge::Both]
+        .into_iter()
+        .filter(|&edge| {
+            block
+                .vars
+                .iter()
+                .any(|var| var.output.and_then(|s| s.edge) == Some(edge))
+        })
+}
+
+/// Record each requested edge of the clock independently of the
+/// clocking event that counts cycles.
+pub(super) fn edge_processes(block: &Block<'_>, wait: &Stmt) -> Converted<Vec<Stmt>> {
+    output_edges(block)
+        .map(|edge| {
+            let unsupported_clock = || {
+                unsupported("output edge skew requires a simple clock signal (IEEE 1800-2023 14.3)")
+            };
+            let Stmt::WaitEvent(items) = wait else {
+                return Err(unsupported_clock());
+            };
+            let [item] = items.as_slice() else {
+                return Err(unsupported_clock());
+            };
+            if !matches!(item.expr, Expr::Ident(_)) || item.iff.is_some() {
+                return Err(unsupported_clock());
+            }
+            let marker = edge_marker(&block.name, edge);
+            Ok(Stmt::Loop {
+                kind: LoopKind::Forever,
+                init: Vec::new(),
+                condition: None,
+                step: Vec::new(),
+                body: vec![
+                    Stmt::WaitEvent(vec![EventItemBase {
+                        edge,
+                        expr: item.expr.clone(),
+                        iff: None,
+                    }]),
+                    assign(
+                        marker.clone(),
+                        Expr::Unary {
+                            op: UnaryOp::LogicNot,
+                            expr: Box::new(Expr::Ident(marker)),
+                        },
+                    ),
+                ],
+            })
+        })
+        .collect()
+}
+
+fn timestamp_type() -> Type {
+    let mut time = Type::new(TypeKind::Bit);
+    time.packed_ranges.push(PackedRange::new(
+        ConstExpr::Literal("64".into()),
+        ConstExpr::Literal("0".into()),
+    ));
+    time
+}
+
 /// The variables of clocking declaration `block` (see the module
 /// documentation), or the one `selected` names. Each clockvar names a port
 /// of the scope, in `ports`, or a variable declared before the clocking
@@ -488,18 +566,16 @@ pub(super) fn signals(
 ) -> Converted<Vec<Signal>> {
     let event = classes::handle(table, events::CLASS);
     let mut signals = Vec::new();
-    let mut time = Type::new(TypeKind::Bit);
-    time.packed_ranges.push(PackedRange::new(
-        ConstExpr::Literal("64".into()),
-        ConstExpr::Literal("0".into()),
-    ));
     let mut push = |name: String, ty: Type| {
         if selected.is_none_or(|selected| selected == name) {
             signals.push(Signal::new(name, ty));
         }
     };
     push(block.name.clone(), event);
-    push(marker(&block.name), time);
+    push(marker(&block.name), timestamp_type());
+    for edge in output_edges(block) {
+        push(edge_marker(&block.name, edge), Type::new(TypeKind::Bit));
+    }
     let mut count = Type::new(TypeKind::Bit);
     count.packed_ranges.push(PackedRange::new(
         ConstExpr::Literal("63".into()),
@@ -579,17 +655,23 @@ pub(super) fn now() -> Expr {
     }
 }
 
+/// Use one more than the tick number so time zero also has a
+/// distinct value from a clock or an edge that has never occurred.
+fn timestamp() -> Expr {
+    Expr::Binary {
+        left: Box::new(now()),
+        op: BinaryOp::Add,
+        right: Box::new(Expr::Literal("65'd1".into())),
+    }
+}
+
 /// Whether the latest clocking event recorded by `marker` occurred in
 /// the current time slot.
 pub(super) fn occurred(marker: String) -> Expr {
     Expr::Binary {
         left: Box::new(Expr::Ident(marker)),
         op: BinaryOp::Eq,
-        right: Box::new(Expr::Binary {
-            left: Box::new(now()),
-            op: BinaryOp::Add,
-            right: Box::new(Expr::Literal("65'd1".into())),
-        }),
+        right: Box::new(timestamp()),
     }
 }
 
@@ -605,17 +687,7 @@ fn assign(name: String, rhs: Expr) -> Stmt {
 /// for the clocking event of (see the module documentation): one round,
 /// which the process repeats.
 pub(super) fn process(block: &Block<'_>, wait: Stmt) -> Vec<Stmt> {
-    let mut body = vec![
-        wait,
-        assign(
-            marker(&block.name),
-            Expr::Binary {
-                left: Box::new(now()),
-                op: BinaryOp::Add,
-                right: Box::new(Expr::Literal("65'd1".into())),
-            },
-        ),
-    ];
+    let mut body = vec![wait, assign(marker(&block.name), timestamp())];
     let inputs = |skew: InputSkew| {
         block
             .vars
@@ -962,7 +1034,7 @@ pub(super) type InterfaceOutputs = HashMap<String, HashMap<String, InterfaceOutp
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct InterfaceOutput {
     pub(super) signal: String,
-    pub(super) ticks: u64,
+    pub(super) timing: OutputTiming,
 }
 
 /// An interface can have drives from another scope. Bind the skew
@@ -998,7 +1070,7 @@ pub(super) fn interface_outputs(
                     var.name,
                     InterfaceOutput {
                         signal: var.signal,
-                        ticks: skew_ticks(output, tree, session, dims)?,
+                        timing: output_timing(output, tree, session, dims)?,
                     },
                 );
             }
@@ -1091,18 +1163,22 @@ pub(super) fn virtual_clockvar(
     }))
 }
 
-/// The global precision ticks of output skew `skew` (3.14.3, 14.4).
-pub(super) fn skew_ticks(
+/// Resolve the delay component of an output skew to global precision ticks.
+pub(super) fn output_timing(
     skew: OutputSkew,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Converted<u64> {
-    match skew {
-        OutputSkew::Zero => Ok(0),
-        OutputSkew::Step => Ok(1),
-        OutputSkew::Delay(value) => delay_ticks(value, tree, session, dimensions),
-    }
+) -> Converted<OutputTiming> {
+    let ticks = match skew.delay {
+        None => 0,
+        Some(SkewDelay::Step) => 1,
+        Some(SkewDelay::Value(value)) => delay_ticks(value, tree, session, dimensions)?,
+    };
+    Ok(OutputTiming {
+        edge: skew.edge,
+        ticks,
+    })
 }
 
 /// The global precision ticks of skew delay `value` (14.4).
@@ -1126,6 +1202,7 @@ pub(super) fn variables(block: &Block<'_>) -> Vec<String> {
         drives_issued(&block.name),
         drives_matured(&block.name),
     ];
+    names.extend(output_edges(block).map(|edge| edge_marker(&block.name, edge)));
     for var in &block.vars {
         if var.expression.is_some() {
             names.push(var.signal.clone());

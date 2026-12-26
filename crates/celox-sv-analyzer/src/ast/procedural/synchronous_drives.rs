@@ -55,8 +55,8 @@ impl BodyBuilder<'_, '_, '_> {
             )));
         }
         let no_output = || clocking::no_output(&block, &var);
-        let ticks = if let Some((_, output)) = &virtual_target {
-            output.as_ref().ok_or_else(no_output)?.ticks
+        let timing = if let Some((_, output)) = &virtual_target {
+            output.as_ref().ok_or_else(no_output)?.timing
         } else if let Some(handle) = &interface_target {
             let imported = scope::imported(&self.tree);
             let event = clocking::interface_signal(&imported, handle, block.clone())?;
@@ -64,7 +64,7 @@ impl BodyBuilder<'_, '_, '_> {
                 .clocking_outputs
                 .get(&event)
                 .and_then(|outputs| outputs.get(&var))
-                .map(|output| output.ticks)
+                .map(|output| output.timing)
                 .ok_or_else(no_output)?
         } else {
             let declaration = clocking::declared(&self.tree, &block)?
@@ -77,12 +77,12 @@ impl BodyBuilder<'_, '_, '_> {
                 .ok_or_else(no_output)?;
             // The skew is evaluated in the clocking block's scope,
             // independently of the caller's imports, formals and locals.
-            if matches!(output, clocking::OutputSkew::Delay(_)) {
+            if output.delay.is_some() {
                 self.in_declaration_scope(|this| {
-                    clocking::skew_ticks(output, &this.tree, this.session, &this.dims)
+                    clocking::output_timing(output, &this.tree, this.session, &this.dims)
                 })?
             } else {
-                clocking::skew_ticks(output, &self.tree, self.session, &self.dims)?
+                clocking::output_timing(output, &self.tree, self.session, &self.dims)?
             }
         };
         // Count cycles of the target block, independently of the
@@ -129,7 +129,7 @@ impl BodyBuilder<'_, '_, '_> {
             for item in items {
                 item.body = self.schedule_drive(
                     std::mem::take(&mut item.body),
-                    ticks,
+                    timing,
                     &block,
                     cycles.as_deref(),
                     Some(&target),
@@ -141,7 +141,7 @@ impl BodyBuilder<'_, '_, '_> {
             let imported = scope::imported(&self.tree);
             output.extend(self.schedule_drive(
                 assignment,
-                ticks,
+                timing,
                 &block,
                 cycles.as_deref(),
                 None,
@@ -157,7 +157,7 @@ impl BodyBuilder<'_, '_, '_> {
     fn schedule_drive(
         &mut self,
         assignment: Vec<Stmt>,
-        ticks: u64,
+        timing: clocking::OutputTiming,
         block: &str,
         cycles: Option<&str>,
         target: Option<&Type>,
@@ -219,6 +219,7 @@ impl BodyBuilder<'_, '_, '_> {
             rhs,
             nonblocking: false,
         });
+        let ticks = timing.ticks;
         let drive = Stmt::DelayedNonblocking {
             control: Box::new(Stmt::Delay {
                 amount: Expr::Literal(format!("64'd{ticks}")),
@@ -267,6 +268,21 @@ impl BodyBuilder<'_, '_, '_> {
             signal(clocking::drives_matured(block))?,
         );
         let marker = signal(clocking::marker(block))?;
+        // Edge skews run after the drive matures. Release its turn
+        // immediately so outputs on other edges and later cycles can
+        // proceed. Even a skew specifying the clocking edge itself must
+        // wait for a later occurrence (14.3). A subsequent edge may
+        // have the same timestamp, so wait for the toggle itself.
+        let drive = if let Some(edge) = timing.edge {
+            let next_edge = wait(signal(clocking::edge_marker(block, edge))?);
+            Stmt::Fork {
+                join: celox_design::ForkJoin::None,
+                unseeded: true,
+                branches: vec![vec![next_edge, drive]],
+            }
+        } else {
+            drive
+        };
         let occurred = clocking::occurred(marker.clone());
         let wait_marker = wait(marker);
         let wait_turn = Stmt::Loop {
