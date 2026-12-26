@@ -516,6 +516,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "floating_point::floating_array_reference_bounds",
                 "floating_point::floating_array_row_arguments",
                 "floating_point::floating_array_row_references",
+                "floating_point::record_real_value_comparison",
                 "floating_point::whole_real_arrays_preserve_their_payloads",
                 "fork::compound_event_activations_outlive_parent",
                 "fork::compound_event_four_state_lsb_edges",

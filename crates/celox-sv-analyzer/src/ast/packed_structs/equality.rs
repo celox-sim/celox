@@ -1,6 +1,6 @@
-//! Compare the active values of unpacked tagged unions. The padding around
-//! an inline member and the handle used to store a dynamic array are not
-//! part of the member's value.
+//! Compare aggregate values by their members. A tagged union compares its
+//! active payload. A floating-point field compares by numeric value, even
+//! in an array or an inline substructure (IEEE 1800-2023 11.4.5).
 use super::*;
 use celox_sv_syntax::{Declarations, ExprId, ExprKind};
 
@@ -11,6 +11,14 @@ pub(in crate::ast) fn comparison_type(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Converted<Option<Type>> {
+    if let Some(id) = unpacked_structs::value_struct(operand, native, tree, session, dims)
+        && let Some(aggregate) = session.types.unpacked_struct(id)
+        && aggregate.has_real_members()
+    {
+        let mut ty = procedural::vector_type(aggregate.width(), false);
+        ty.keep_structure(Some(aggregate.clone()));
+        return Ok(Some(ty));
+    }
     if unpacked_structs::native_union(operand, native, tree, session, dims)?.is_none() {
         return Ok(None);
     }
@@ -57,27 +65,40 @@ struct Equality<'a> {
 }
 
 impl Equality<'_> {
-    // Keep the expression shallow for large fixed arrays. The leaf type
-    // determines how to compare an element, including signed zeros and NaNs.
-    fn elements(
-        &self,
-        element: &Type,
-        offset: usize,
-        width: usize,
-        stride: usize,
-    ) -> Converted<Expr> {
-        if width == stride {
-            return self.payload(element, offset, width);
+    /// Split on element boundaries. Keep the depth logarithmic even for
+    /// a large array. An unequal element determines a known false result
+    /// even if other fields have unknown bits.
+    fn elements(&self, ty: &Type, start: usize, stride: usize, count: usize) -> Converted<Expr> {
+        if count == 1 {
+            return self.payload(ty, start, stride);
         }
-        let split = (width / stride / 2) * stride;
+        let mid = count / 2;
         Ok(binary(
-            self.elements(element, offset, split, stride)?,
+            self.elements(ty, start, stride, mid)?,
             BinaryOp::LogicAnd,
-            self.elements(element, offset + split, width - split, stride)?,
+            self.elements(ty, start + mid * stride, stride, count - mid)?,
         ))
     }
 
     fn payload(&self, ty: &Type, offset: usize, width: usize) -> Converted<Expr> {
+        if !ty.unpacked_ranges().is_empty() {
+            let stride = match ty.kind() {
+                TypeKind::Real => Some(64),
+                TypeKind::Shortreal => Some(32),
+                _ => ty
+                    .unpacked_struct()
+                    .filter(|s| s.has_real_members() || expression_binding::holds_tagged(ty))
+                    .map(|s| s.width()),
+            };
+            if let Some(stride) = stride {
+                if stride == 0 || width == 0 || !width.is_multiple_of(stride) {
+                    return Err(unsupported("aggregate comparison element width"));
+                }
+                let mut element = ty.clone();
+                element.unpacked_ranges_mut().clear();
+                return self.elements(&element, offset, stride, width / stride);
+            }
+        }
         let (left, right) = (
             slice(self.left, offset, width),
             slice(self.right, offset, width),
@@ -94,29 +115,14 @@ impl Equality<'_> {
             }
             return Ok(containers::call(op, container.layout.clone(), args));
         }
-        if !ty.unpacked_ranges().is_empty() {
-            let stride = match ty.kind() {
-                TypeKind::Real => 64,
-                TypeKind::Shortreal => 32,
-                _ if let Some(storage) = ty.unpacked_struct()
-                    && expression_binding::holds_tagged(ty) =>
-                {
-                    storage.width()
-                }
-                _ => return Ok(binary(left, self.op, right)),
-            };
-            if width == 0 || stride == 0 || !width.is_multiple_of(stride) {
-                return Err(unsupported("tagged comparison array width"));
-            }
-            let mut element = ty.clone();
-            element.unpacked_ranges_mut().clear();
-            return self.elements(&element, offset, width, stride);
-        }
         if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
             let real = |bits| unpacked_structs::real_from_bits(Some(ty.kind()), bits);
             return Ok(binary(real(left), BinaryOp::Eq, real(right)));
         }
         if let Some(storage) = ty.unpacked_struct() {
+            if !ty.unpacked_ranges().is_empty() {
+                return Ok(binary(left, self.op, right));
+            }
             let mut end = offset + width;
             if !storage.variants.is_empty() {
                 let tag_width = storage.members()[0].width;
