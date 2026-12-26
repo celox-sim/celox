@@ -47,6 +47,7 @@ fn clocking_blocks_are_analyzed() {
         &"default clocking @(posedge clk); default input #10ns output #5ns; endclocking"
             .to_string(),
         &format!("{BLOCK} default clocking cb;"),
+        &format!("{BLOCK} initial cb.q <= ##2 1;"),
         &"default clocking dc @(posedge clk); input d; endclocking initial @(dc) q = dc.d;"
             .to_string(),
         &"global clocking g @(posedge clk); endclocking".to_string(),
@@ -68,7 +69,6 @@ fn clocking_blocks_are_analyzed() {
 #[test]
 fn unsupported_clocking_constructs_name_themselves() {
     for (items, construct) in [
-        (&format!("{BLOCK} initial cb.q <= ##2 1;"), "cycle delay"),
         (
             &"clocking cb @(posedge clk); input negedge d; endclocking".to_string(),
             "edge",
@@ -114,6 +114,9 @@ fn unsupported_clocking_constructs_name_themselves() {
 #[test]
 fn illegal_clockvar_uses_are_errors() {
     for (items, rule) in [
+        (&format!("{BLOCK} initial q <= ##2 1;"), "requires a synchronous drive"),
+        (&format!("{BLOCK} initial q = ##2 1;"), "requires a synchronous drive"),
+        (&format!("{BLOCK} initial cb.q <= ##(-1) 1;"), "non-negative"),
         // 14.3: an input clockvar is not written, an output one not read.
         (&format!("{BLOCK} initial cb.d <= 1;"), "no output clockvar"),
         (&format!("{BLOCK} initial d = cb.q;"), "no input clockvar"),

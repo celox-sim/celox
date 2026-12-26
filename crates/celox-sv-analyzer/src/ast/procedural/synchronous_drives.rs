@@ -5,7 +5,8 @@
 //! output skew of `x`. A drive executed in a time slot in which the
 //! clocking event occurred matures at that event; any other drive matures
 //! at the next one, as if it had executed then: a detached process waits for
-//! the clocking block to record that event and drives the saved value.
+//! the clocking block to record that event. An intra-assignment cycle
+//! delay counts further events of that block before the saved value is driven.
 use super::*;
 use crate::procedural::{EventEdge, EventItemBase};
 use celox_sv_syntax::{ExprId, ExprKind, TimingControlId, TokenRange};
@@ -47,13 +48,11 @@ impl BodyBuilder<'_, '_, '_> {
                 "a synchronous drive drives a clockvar or a select of one, not a member of `{block}.{var}` (IEEE 1800-2023 14.16)"
             )));
         }
-        if timing.is_some() {
-            return Err(match control {
-                None => unsupported("cycle delay in a synchronous drive (IEEE 1800-2023 14.16)"),
-                Some(_) => invalid(format!(
-                    "intra-assignment delay in the synchronous drive of `{block}.{var}` (IEEE 1800-2023 14.16)"
-                )),
-            });
+        let delay = control.and_then(|id| native.timing_control(id).cycle_delay(native));
+        if timing.is_some() && delay.is_none() {
+            return Err(invalid(format!(
+                "intra-assignment delay in the synchronous drive of `{block}.{var}` (IEEE 1800-2023 14.16)"
+            )));
         }
         let no_output = || {
             invalid(format!(
@@ -105,7 +104,25 @@ impl BodyBuilder<'_, '_, '_> {
             }
             clocking::skew_ticks(output, &self.tree, self.session, &self.dims)?
         };
-        let mut output = self.effects(&[left, right])?;
+        // Count cycles of the target block, independently of the
+        // default clocking (14.16). Capture the count before dispatch.
+        let mut output = Vec::new();
+        let cycles = if let Some(delay) = delay {
+            let (value, count) = self.cycle_count(delay, &mut output)?;
+            if count == Some(0) {
+                None
+            } else {
+                let (_, name) = self.hidden_of(delay)?;
+                output.push(Stmt::Local {
+                    name: name.clone(),
+                    init: Some(value),
+                });
+                Some(name)
+            }
+        } else {
+            None
+        };
+        output.extend(self.effects(&[left, right])?);
         self.prepare_pattern_values(left)?;
         self.prepare_pattern_values(right)?;
         output.append(&mut self.pattern_prelude);
@@ -129,6 +146,7 @@ impl BodyBuilder<'_, '_, '_> {
                     std::mem::take(&mut item.body),
                     ticks,
                     &block,
+                    cycles.as_deref(),
                     Some(&target),
                     |name| Ok(virtual_interfaces::placeholder(&interface, name)),
                 )?;
@@ -136,18 +154,17 @@ impl BodyBuilder<'_, '_, '_> {
             output.extend(assignment);
         } else {
             let imported = scope::imported(&self.tree);
-            output.extend(
-                self.schedule_drive(
-                    assignment,
-                    ticks,
-                    &block,
-                    None,
-                    |name| match &interface_target {
-                        Some(handle) => clocking::interface_signal(&imported, handle, name),
-                        None => Ok(name),
-                    },
-                )?,
-            );
+            output.extend(self.schedule_drive(
+                assignment,
+                ticks,
+                &block,
+                cycles.as_deref(),
+                None,
+                |name| match &interface_target {
+                    Some(handle) => clocking::interface_signal(&imported, handle, name),
+                    None => Ok(name),
+                },
+            )?);
         }
         Ok(Some(output))
     }
@@ -157,6 +174,7 @@ impl BodyBuilder<'_, '_, '_> {
         assignment: Vec<Stmt>,
         ticks: u64,
         block: &str,
+        cycles: Option<&str>,
         target: Option<&Type>,
         signal: impl Fn(String) -> Converted<String>,
     ) -> Converted<Vec<Stmt>> {
@@ -265,38 +283,87 @@ impl BodyBuilder<'_, '_, '_> {
             signal(clocking::drives_matured(block))?,
         );
         let marker = signal(clocking::marker(block))?;
+        let occurred = clocking::occurred(marker.clone());
+        let wait_marker = wait(marker);
+        let wait_turn = Stmt::Loop {
+            kind: LoopKind::While,
+            init: Vec::new(),
+            condition: Some(Expr::Binary {
+                left: Box::new(Expr::Ident(matured.clone())),
+                op: BinaryOp::Ne,
+                right: Box::new(Expr::Ident(turn.clone())),
+            }),
+            step: Vec::new(),
+            body: vec![wait(matured.clone())],
+        };
+        let mut issue = vec![
+            Stmt::Local {
+                name: turn.clone(),
+                init: Some(Expr::Ident(issued.clone())),
+            },
+            increment(issued.clone()),
+        ];
+        let mut pending = Vec::new();
+        let immediate = if let Some(cycles) = cycles {
+            // Between events, start counting at the next event. At an
+            // event, the first wait already counts for one cycle.
+            let name = cycles.to_owned();
+            issue.push(Stmt::If {
+                condition: occurred.clone(),
+                then_body: vec![Stmt::Assign {
+                    lhs: LValue::Ident(name.clone()),
+                    rhs: Expr::Binary {
+                        left: Box::new(Expr::Ident(name.clone())),
+                        op: BinaryOp::Sub,
+                        right: Box::new(Expr::Literal("1'b1".into())),
+                    },
+                    nonblocking: false,
+                }],
+                else_body: Vec::new(),
+            });
+            // Take a fresh turn for each future event, in issue order.
+            // A long drive must not block a later, shorter one (14.16.2).
+            pending.push(Stmt::Loop {
+                kind: LoopKind::Repeat(Expr::Ident(name.clone())),
+                init: Vec::new(),
+                condition: None,
+                step: Vec::new(),
+                body: vec![
+                    wait_marker.clone(),
+                    wait_turn.clone(),
+                    increment(matured.clone()),
+                    Stmt::Assign {
+                        lhs: LValue::Ident(turn),
+                        rhs: Expr::Ident(issued.clone()),
+                        nonblocking: false,
+                    },
+                    increment(issued),
+                ],
+            });
+            Expr::Binary {
+                left: Box::new(occurred),
+                op: BinaryOp::LogicAnd,
+                right: Box::new(Expr::Binary {
+                    left: Box::new(Expr::Ident(name)),
+                    op: BinaryOp::Eq,
+                    right: Box::new(Expr::Literal("1'b0".into())),
+                }),
+            }
+        } else {
+            occurred
+        };
+        pending.extend([wait_marker, wait_turn, drive.clone(), increment(matured)]);
+        // A process of the analysis, no child of the process:
+        // `disable fork` and `wait fork` do not reach the drive.
+        issue.push(Stmt::Fork {
+            join: celox_design::ForkJoin::None,
+            unseeded: true,
+            branches: vec![pending],
+        });
         output.push(Stmt::If {
-            condition: clocking::occurred(marker.clone()),
-            then_body: vec![drive.clone()],
-            else_body: vec![
-                Stmt::Local {
-                    name: turn.clone(),
-                    init: Some(Expr::Ident(issued.clone())),
-                },
-                increment(issued),
-                // A process of the analysis, no child of the process:
-                // `disable fork` and `wait fork` do not reach the drive.
-                Stmt::Fork {
-                    join: celox_design::ForkJoin::None,
-                    unseeded: true,
-                    branches: vec![vec![
-                        wait(marker),
-                        Stmt::Loop {
-                            kind: LoopKind::While,
-                            init: Vec::new(),
-                            condition: Some(Expr::Binary {
-                                left: Box::new(Expr::Ident(matured.clone())),
-                                op: BinaryOp::Ne,
-                                right: Box::new(Expr::Ident(turn)),
-                            }),
-                            step: Vec::new(),
-                            body: vec![wait(matured.clone())],
-                        },
-                        drive,
-                        increment(matured),
-                    ]],
-                },
-            ],
+            condition: immediate,
+            then_body: vec![drive],
+            else_body: issue,
         });
         Ok(output)
     }
