@@ -16,6 +16,8 @@ package dpi;
   import "DPI-C" function string uvm_dpi_get_tool_version_c ();
   typedef logic [1023:0] uvm_hdl_data_t;
   import "DPI-C" context function int uvm_hdl_read(string path, output uvm_hdl_data_t value);
+  import "DPI-C" context function int uvm_hdl_check_path(string path);
+  import "DPI-C" context uvm_hdl_signal_size = function int signal_width(string path);
   import "DPI-C" context function chandle uvm_polling_create(input string name, input int sv_key);
 
   function automatic bit glob_hit(string re, string str);
@@ -69,6 +71,11 @@ module Top(output int checks, output int failed);
     if (uvm_hdl_read("Top.missing", slots[next_slot()]) != 0 || selections != 2 || slots[1] != 8) failed |= 2048;
     if (!uvm_hdl_read("Top.wide", data) || data !== wide) failed |= 4096;
     if (uvm_hdl_read("Top.ascending[9]", wider) || wider !== '1) failed |= 8192;
+    arg = "$root.Top.ascending[1:4]";
+    if (!uvm_hdl_check_path(arg) || signal_width(arg) != 4 ||
+        signal_width("Top.wide") != 152 || signal_width("Top.ascending[8]") != 1 ||
+        uvm_hdl_check_path("Top.missing") || signal_width("Top.ascending[9]") != 0)
+        failed |= 32768;
     #1;
     if (!uvm_hdl_read("Top.ascending", observed)) failed |= 16384;
     observed = 0;

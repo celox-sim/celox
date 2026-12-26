@@ -1385,7 +1385,9 @@ The `uvm_re_*` functions use the Rust
 `regex` crate, whose syntax differs from POSIX extended regular expressions
 in rare constructs; `uvm_dpi_get_next_arg_c` returns `celox` followed by
 the plusargs and `uvm_dpi_get_tool_name_c` returns `Celox`. `uvm_hdl_read` reads an integral signal by hierarchical name, including packed
-bit- and part-selects. Other `uvm_hdl_*` and `uvm_polling_*` functions report
+bit- and part-selects. `uvm_hdl_check_path` checks whether the same lookup
+succeeds, and `uvm_hdl_signal_size` returns the selected width in bits.
+Both return zero for an unknown path. Other `uvm_hdl_*` and `uvm_polling_*` functions report
 the facility as unavailable. UVM 1.2's `uvm_re_match`, `uvm_glob_to_re`,
 `uvm_dump_re_cache`, `uvm_dpi_regcomp`, `uvm_dpi_regexec`, and
 `uvm_dpi_regfree` are provided too. Their reports (`UVM/DPI/REGEX_INV`,

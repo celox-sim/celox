@@ -646,10 +646,10 @@ pub(super) fn stage_in_scope(
                     .dpi_imports()
                     .iter()
                     .find(|i| i.name() == name)?;
-                let width = import.arguments().get(1)?.r#type().width();
+                let operation = import.hdl_read_operation()?;
                 let mut path = None;
                 let mut dest = None;
-                for pos in 0..2 {
+                for pos in 0..import.arguments().len() {
                     let position = arg_order.get(pos).copied().unwrap_or(pos);
                     let arg = args.get_mut(position)?.as_mut()?;
                     if position == 0 {
@@ -677,6 +677,19 @@ pub(super) fn stage_in_scope(
                     &control::integer(32, 0),
                     ValueKind::Bits,
                 )?;
+                if operation != celox_design::hdl_read::READ {
+                    host::call(
+                        process,
+                        celox_design::HostRequestKind::HdlRead,
+                        operation,
+                        vec![path?],
+                        vec![status],
+                        Vec::new(),
+                    )?;
+                    *expr = context.temporary(plan, read, None)?;
+                    return Some(());
+                }
+                let width = import.arguments().get(1)?.r#type().width();
                 let (data, value) = host::cell(
                     plan,
                     process,
@@ -690,7 +703,7 @@ pub(super) fn stage_in_scope(
                 host::call(
                     process,
                     celox_design::HostRequestKind::HdlRead,
-                    0,
+                    operation,
                     vec![path?],
                     vec![status, data],
                     Vec::new(),
