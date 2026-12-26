@@ -1132,6 +1132,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "source_0.sv:5: sorry: Reference ports not supported yet.",
                         ),
+                        ("icarus", "class::module_class_overrides_access_instance_handles") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: error: Invalid class item",
+                        ),
                         ("icarus", "floating_point::whole_real_arrays_preserve_their_payloads") => {
                             (
                                 "compile_error",
