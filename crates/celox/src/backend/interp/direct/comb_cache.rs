@@ -2144,6 +2144,12 @@ impl Scan<'_> {
                         };
                         if let Self::Kernel { implicit, .. } = self {
                             implicit.push(*i);
+                            if let Some(counter) = containers::update_args(*method, args).1 {
+                                let Op::Read(slot) = counter.op else {
+                                    return false;
+                                };
+                                implicit.push(slot);
+                            }
                         }
                     }
                     _ => return false,
@@ -2598,7 +2604,8 @@ mod tests {
                 pop: false,
             },
             0,
-            vec![read(12), read(13), read(14)],
+            // Receiver, index, value, and the counter for a waiting ref.
+            vec![read(12), read(13), read(14), read(15)],
         ));
         let length = expr(Op::Container(
             ContainerMethod::Call(celox_heap::containers::LEN),
@@ -2652,7 +2659,7 @@ mod tests {
         let mut outputs = kernel_outputs(&actions, &functions).unwrap();
         outputs.sort_unstable();
         outputs.dedup();
-        assert_eq!(outputs, [2, 4, 6, 8, 9, 10, 11, 12]);
+        assert_eq!(outputs, [2, 4, 6, 8, 9, 10, 11, 12, 15]);
         assert!(!pure(&length));
         // An unknown store, even inside a conditional path, prevents
         // the process from claiming that its write set is complete.
