@@ -228,6 +228,7 @@ pub(super) fn enter_call(
         };
         (
             Finish::Call {
+                id,
                 name,
                 args: vec![Some(destination), Some(source)],
                 order: Vec::new(),
@@ -249,7 +250,7 @@ pub(super) fn enter_call(
             id, name, args, scope, permits, jobs, values, native, tree, session, dimensions,
         );
     } else {
-        enter_subroutine_call(name, args, native, tree, session, dimensions)?
+        enter_subroutine_call(id, name, args, native, tree, session, dimensions)?
     }))
 }
 
@@ -582,7 +583,8 @@ fn enter_system_call(
             name,
             args: actuals,
             order: Vec::new(),
-            system: Some((function, id)),
+            id,
+            system: Some(function),
         },
         operands
             .into_iter()
@@ -594,6 +596,7 @@ fn enter_system_call(
 
 /// Enter a call of subroutine `name`.
 fn enter_subroutine_call(
+    id: ExprId,
     name: String,
     args: &[celox_sv_syntax::Argument],
     native: &Declarations,
@@ -688,6 +691,7 @@ fn enter_subroutine_call(
         .collect();
     Ok((
         Finish::Call {
+            id,
             name,
             args: actuals,
             order,
@@ -1097,6 +1101,7 @@ pub(super) fn finish_system_call(
 /// The call of subroutine `name` of its bound actuals, whose native
 /// expressions are `args`, evaluated in `order`.
 pub(super) fn finish_subroutine_call(
+    call: ExprId,
     name: String,
     args: Vec<Option<ExprId>>,
     order: Vec<usize>,
@@ -1137,11 +1142,7 @@ pub(super) fn finish_subroutine_call(
         }
         values.push(value);
     }
-    Ok(Expr::Call {
-        callee: Callee::Subroutine(name),
-        args: values,
-        arg_order: order,
-    })
+    calls::subroutine(call, name, values, order, native, dimensions)
 }
 
 /// Check that the formal of shape `formal` of an output or inout argument

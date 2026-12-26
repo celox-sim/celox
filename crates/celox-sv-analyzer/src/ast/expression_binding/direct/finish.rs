@@ -363,18 +363,19 @@ pub(super) fn finish_value(
             }
         }
         Finish::Call {
+            id,
             name,
             args,
             order,
             system,
         } => {
-            if let Some((function, call)) = system {
+            if let Some(function) = system {
                 finish_system_call(
-                    call, function, name, args, operands, native, tree, session, dimensions,
+                    id, function, name, args, operands, native, tree, session, dimensions,
                 )?
             } else {
                 finish_subroutine_call(
-                    name, args, order, operands, native, tree, session, dimensions,
+                    id, name, args, order, operands, native, tree, session, dimensions,
                 )?
             }
         }

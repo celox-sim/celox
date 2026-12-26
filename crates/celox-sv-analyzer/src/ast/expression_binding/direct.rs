@@ -720,7 +720,8 @@ enum Finish {
         name: String,
         args: Vec<Option<ExprId>>,
         order: Vec<usize>,
-        system: Option<(SystemFunction, ExprId)>,
+        id: ExprId,
+        system: Option<SystemFunction>,
     },
     Cast(casts::RuntimeCastTarget),
     /// A replication of count `count`; `literals` when every replicated

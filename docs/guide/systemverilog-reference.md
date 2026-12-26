@@ -1274,8 +1274,12 @@ context import in a module can call a task exported by an interface or a
 function exported by one iteration of a generate loop. Look up the full
 elaborated name, such as `top.bank[1].bus`, and restore the previous scope
 after the call. The export uses the selected instance's variables.
-`svGetCallerInfo` returns 0 because the call location is unavailable. Run
-and drop a simulation on the same host thread while a C task is suspended.
+In a `context` import, `svGetCallerInfo(&file, &line)` returns 1 and reports
+the logical filename and line of the SV call, including any `` `line ``
+directives. A nested call has its own location. If the location is
+unavailable, the function returns 0 and leaves both outputs unchanged.
+
+Run and drop a simulation on the same host thread while a C task is suspended.
 Checkpoints cannot capture a suspended C stack.
 With a prepared native DPI-C instance, `Differential` and `DifferentialRuns`
 run only the primary simulation. The shadow cannot restore C globals or
