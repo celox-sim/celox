@@ -117,10 +117,7 @@ pub(super) fn try_emit_load_fold(
             CmpKind::GeS => CmpKind::GeU,
             other => other,
         };
-        let d8 = preg_to_reg8(resolve(assignment, result));
-        let d32 = preg_to_reg32(resolve(assignment, result));
-        emit_setcc(asm, d8, kind)?;
-        asm.movzx(d32, d8)?;
+        emit_setcc(asm, resolve(assignment, result), kind)?;
         return Ok(true);
     }
     Ok(false)
@@ -351,10 +348,7 @@ fn emit_inst_with_memory(
                 let l = preg_to_reg64(resolve(assignment, *lhs));
                 asm.cmp(l, mem)?;
             }
-            let d8 = preg_to_reg8(resolve(assignment, *dst));
-            let d32 = preg_to_reg32(resolve(assignment, *dst));
-            emit_setcc(asm, d8, *kind)?;
-            asm.movzx(d32, d8)?;
+            emit_setcc(asm, resolve(assignment, *dst), *kind)?;
             Ok(true)
         }
         MInst::CmpImm {
@@ -364,10 +358,7 @@ fn emit_inst_with_memory(
             kind,
         } if *lhs == memory_vreg => {
             asm.cmp(qword_ptr(memory), *imm)?;
-            let d8 = preg_to_reg8(resolve(assignment, *dst));
-            let d32 = preg_to_reg32(resolve(assignment, *dst));
-            emit_setcc(asm, d8, *kind)?;
-            asm.movzx(d32, d8)?;
+            emit_setcc(asm, resolve(assignment, *dst), *kind)?;
             Ok(true)
         }
         MInst::BitNot { dst, src } if *src == memory_vreg => {
