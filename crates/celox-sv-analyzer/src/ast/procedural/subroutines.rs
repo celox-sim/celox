@@ -960,7 +960,12 @@ pub(in crate::ast) fn lower_subroutine(
     if return_type
         .as_ref()
         .into_iter()
-        .chain(params.iter().map(|(_, _, ty, _)| ty))
+        .chain(
+            params
+                .iter()
+                .filter(|(_, direction, _, _)| direction.is_reference())
+                .map(|(_, _, ty, _)| ty),
+        )
         .filter_map(|ty| ty.unpacked_struct_in(&session.types))
         .any(|aggregate| aggregate.has_array_members())
     {
@@ -1178,9 +1183,7 @@ pub(in crate::ast) fn lower_subroutine(
                 unique
             }
         };
-        if r#type.is_unpacked_struct_in(&builder.session.types) {
-            aggregate_formals.push((lowered_params.len(), r#type.clone()));
-        }
+        let mut forwarded = false;
         if direction.is_reference() {
             builder.reference_formals.insert(name.clone());
             // Inside an adapter the open-array reference carries only its
@@ -1194,7 +1197,16 @@ pub(in crate::ast) fn lower_subroutine(
                 .cloned()
             {
                 builder.dims.insert(source.clone(), shape);
+                forwarded = true;
             }
+        }
+        // The reference names the whole array. Splitting its element
+        // into scalar members here would lose the actual's dimensions.
+        if !forwarded
+            && r#type.unpacked_ranges.is_empty()
+            && r#type.is_unpacked_struct_in(&builder.session.types)
+        {
+            aggregate_formals.push((lowered_params.len(), r#type.clone()));
         }
         formal_types.insert(name.clone(), scoped_type(r#type.clone(), declaration_env));
         lowered_params.push(SubroutineParam {

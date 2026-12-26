@@ -3770,6 +3770,16 @@ pub enum DpiType {
 }
 
 impl DpiType {
+    /// Identify the element representation, dimensions and record layout of
+    /// a C aggregate at both adapter preparation and extern-table construction.
+    pub fn aggregate_layout(
+        self,
+        dimensions: &[Option<(i32, i32)>],
+        structure: Option<&DpiStructure>,
+    ) -> u64 {
+        fxhash::hash64(&(self, dimensions, structure))
+    }
+
     /// Bytes occupied by one value in a C array or structure, including
     /// all the words of a canonical packed vector (IEEE 1800-2023 H.7).
     pub fn c_bytes(self) -> usize {

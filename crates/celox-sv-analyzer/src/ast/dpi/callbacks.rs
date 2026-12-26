@@ -1,0 +1,501 @@
+//! Bind the declarations that native DPI adapters need before elaborating
+//! executable bodies. Use the same type binding and ABI as ordinary imports.
+use super::*;
+use crate::source_tree::ScopeHandle;
+use celox_sv_syntax::{BodyItemKind, Declarations, Dimension, TypeId, Unit, UnitKind};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallbackField {
+    pub name: String,
+    pub ty: CallbackType,
+}
+
+/// The array bounds are part of linkage compatibility even when the
+/// corresponding C prototypes both use the same pointer type (35.5.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallbackType {
+    pub abi: DpiType,
+    pub structure: Option<Arc<DpiStructure>>,
+    pub enumeration: bool,
+    pub packed: Vec<(i128, i128)>,
+    pub open_packed: bool,
+    pub unpacked: Vec<Option<(i32, i32)>>,
+    pub fields: Vec<CallbackField>,
+    pub record_name: Option<String>,
+}
+
+// A default value describes only the instances that use it. Even when
+// every parameter has a default, an override can change a C record layout.
+#[derive(Default)]
+struct Hierarchy {
+    parents: HashMap<String, Vec<(usize, ScopeHandle)>>,
+}
+
+impl Hierarchy {
+    fn ancestors(&self, trees: &[SyntaxTree], name: &str) -> Vec<(usize, ScopeHandle)> {
+        let mut result = Vec::new();
+        let mut seen = HashSet::default();
+        let mut pending = vec![name];
+        while let Some(child) = pending.pop() {
+            for &(file, handle) in self.parents.get(child).into_iter().flatten() {
+                if seen.insert((file, handle)) {
+                    let parent = handle.unit(trees[file].declarations()).unwrap();
+                    pending.push(parent.name.value());
+                    result.push((file, handle));
+                }
+            }
+        }
+        result
+    }
+}
+
+pub struct CallbackScopes {
+    hierarchy: Hierarchy,
+    trees: Vec<SyntaxTree>,
+    packages: packages::Packages,
+}
+
+pub struct CallbackScope {
+    instances: Vec<InstanceScope>,
+}
+
+struct InstanceScope {
+    tree: SyntaxTree,
+    session: Session,
+    imported: Arc<scope::ScopeSymbols>,
+    functions: const_functions::ConstantFunctions,
+    dimensions: PackedDimensions,
+}
+
+impl CallbackScopes {
+    pub fn parse(sources: &[(String, std::path::PathBuf)]) -> Converted<Self> {
+        let trees: Vec<_> = sources
+            .iter()
+            .map(|(text, path)| crate::source_tree::parse_source(text, path))
+            .collect::<Result<_, _>>()?;
+        let mut needed = HashSet::default();
+        let mut units = HashSet::default();
+        let mut hierarchy = Hierarchy::default();
+        let mut selected = Vec::new();
+        for (file, tree) in trees.iter().enumerate() {
+            let syntax = tree.declarations();
+            for handle in tree.root_scopes()? {
+                let Some(unit) = handle.unit(syntax) else {
+                    continue;
+                };
+                for &id in &unit.instantiations {
+                    let child = syntax.instantiation(id).name.value();
+                    hierarchy
+                        .parents
+                        .entry(child.to_owned())
+                        .or_default()
+                        .push((file, handle));
+                }
+                if !unit.dpi_declarations.is_empty() && unit.name.spelling != "uvm_pkg" {
+                    selected.push((file, handle));
+                }
+            }
+        }
+        let mut scopes = HashSet::default();
+        for &(file, handle) in &selected {
+            let syntax = trees[file].declarations();
+            let unit = handle.unit(syntax).unwrap();
+            scopes.insert((file, handle));
+            if unit.overridable_parameters().next().is_some() {
+                scopes.extend(hierarchy.ancestors(&trees, unit.name.value()));
+            }
+        }
+        for (file, handle) in scopes {
+            let tree = &trees[file];
+            needed.extend(imports::ScopeImports::from_scope(&tree.scoped(handle)?)?.packages);
+            if units.insert(tree.compilation_path().to_owned()) {
+                let compilation = tree.compilation_scope();
+                needed.extend(imports::ScopeImports::from_scope(&compilation)?.packages);
+            }
+        }
+        let files: Vec<_> = trees
+            .iter()
+            .map(|tree| (tree, tree.compilation_path()))
+            .collect();
+        let packages = packages::Packages::analyze_needed(
+            &files,
+            &needed,
+            &units,
+            crate::AnalysisOptions {
+                allow_mixed_timescales: true,
+                ..Default::default()
+            },
+            true,
+        )?;
+        Ok(Self {
+            trees,
+            packages,
+            hierarchy,
+        })
+    }
+
+    pub fn declarations(&self, file: usize) -> &Declarations {
+        self.trees[file].declarations()
+    }
+
+    /// An inactive parent generate branch may leave no instance to bind.
+    pub fn scope(&self, file: usize, unit: &Unit) -> Converted<Option<CallbackScope>> {
+        if unit.overridable_parameters().next().is_none() {
+            return Ok(Some(CallbackScope {
+                instances: vec![self.bind_scope(file, unit, Vec::new())?],
+            }));
+        }
+
+        // Walk down only the paths that can reach the requested unit.
+        let mut definitions = HashMap::default();
+        let mut pending = Vec::new();
+        definitions.insert(unit.name.value(), (file, unit));
+        for (file, handle) in self.hierarchy.ancestors(&self.trees, unit.name.value()) {
+            let parent = handle.unit(self.declarations(file)).unwrap();
+            let name = parent.name.value();
+            definitions.insert(name, (file, parent));
+            if !self.hierarchy.parents.contains_key(name) {
+                pending.push((name, Vec::new(), Vec::new()));
+            }
+        }
+        if pending.is_empty() {
+            pending.push((unit.name.value(), Vec::new(), Vec::new()));
+        }
+        let mut instances = Vec::new();
+        let mut seen = HashSet::default();
+        while let Some((name, bindings, mut path)) = pending.pop() {
+            if !seen.insert((name, bindings.clone())) {
+                continue;
+            }
+            // As in frontend specialization, bound parameter-changing
+            // recursion along a path, without limiting sibling instances.
+            if path.iter().filter(|&&ancestor| ancestor == name).count() >= 64 {
+                return Err(unsupported("recursive DPI-C callback specialization"));
+            }
+            path.push(name);
+            let (file, current) = definitions[name];
+            let mut caller = self.bind_scope(file, current, bindings)?;
+            let target = name == unit.name.value();
+            if target
+                && !current.instantiations.iter().any(|&id| {
+                    definitions.contains_key(self.declarations(file).instantiation(id).name.value())
+                })
+            {
+                instances.push(caller);
+                continue;
+            }
+            let tree = AnalysisContext::unspecialized(&caller.tree)
+                .importing(caller.imported.clone())
+                .with_functions(caller.functions.clone());
+            let dims = &caller.dimensions;
+            let items = generate::items(
+                &tree,
+                &mut caller.session,
+                &dims.const_env,
+                &dims.type_aliases,
+            )?;
+            for item in items.iter() {
+                let BodyItemKind::Instance(id) = tree.declarations().body_item(item.id).kind else {
+                    continue;
+                };
+                let instance = tree.declarations().instantiation(id);
+                let Some(&(_, child)) = definitions.get(instance.name.value()) else {
+                    continue;
+                };
+                let interface = ModuleInterface {
+                    parameters: child
+                        .overridable_parameters()
+                        .map(|p| p.name.spelling.clone())
+                        .collect(),
+                    ports: Vec::new(),
+                };
+                let context = item.scoped(&tree);
+                let local = item.dimensions(dims);
+                let mut bindings = instances::parameter_overrides(
+                    instance.parameters.as_deref(),
+                    &context,
+                    &mut caller.session,
+                    Some(&interface),
+                    &local,
+                    false,
+                )?;
+                for param in &mut bindings {
+                    instances::resolve_override(
+                        param,
+                        &context,
+                        &mut caller.session,
+                        &local.const_env,
+                        &local,
+                    )?;
+                }
+                // Equal value arguments can still denote different instances
+                // when a type argument changes the layout.
+                bindings.sort_by(|a, b| a.name.cmp(&b.name));
+                pending.push((child.name.value(), bindings, path.clone()));
+            }
+            // A recursive child can specialize the same declaration again.
+            if target {
+                instances.push(caller);
+            }
+        }
+        Ok((!instances.is_empty()).then_some(CallbackScope { instances }))
+    }
+
+    fn bind_scope(
+        &self,
+        file: usize,
+        unit: &Unit,
+        bindings: Vec<ParameterOverride>,
+    ) -> Converted<InstanceScope> {
+        let tree = &self.trees[file];
+        let handle = tree
+            .root_scopes()?
+            .into_iter()
+            .find(|h| {
+                h.unit(tree.declarations())
+                    .is_some_and(|u| u.tokens == unit.tokens)
+            })
+            .ok_or_else(|| unsupported("nested DPI-C callback scope"))?;
+        let tree = tree.scoped(handle)?;
+        let mut imported = imports::imported_symbols(
+            &tree,
+            &self.packages,
+            self.packages.unit(tree.compilation_path()),
+        )?;
+        let mut overrides = HashMap::default();
+        let mut types = Vec::new();
+        let mut patterns = Vec::new();
+        for binding in bindings {
+            if let Some(ty) = binding.bound_type {
+                types.push((binding.name, ty));
+            } else if let Some(pattern) = binding.bound_pattern {
+                patterns.push((binding.name, pattern));
+            } else if let Some(value) = binding.value {
+                overrides.insert(binding.name, value);
+            }
+        }
+        if !types.is_empty() {
+            imported.type_parameter_bindings = type_parameters::bind(&tree, &types, None)?;
+        }
+        if !patterns.is_empty() {
+            imported.pattern_parameter_bindings = type_parameters::bind_patterns(&tree, &patterns)?;
+        }
+        let imported = Arc::new(imported);
+        let mut session = Session::with_packages(&self.packages, &mut self.packages.design());
+        let mut context = AnalysisContext::unspecialized(&tree).importing(imported.clone());
+        if unit.kind == UnitKind::Package {
+            context.package = Some(unit.name.spelling.as_str().into());
+        }
+        let (functions, dimensions) =
+            module_elaboration::callback_declarations(&context, &mut session, &overrides)?;
+        Ok(InstanceScope {
+            tree,
+            session,
+            imported,
+            functions,
+            dimensions,
+        })
+    }
+}
+
+impl CallbackScope {
+    pub fn resolve(
+        &mut self,
+        id: TypeId,
+        dimensions: &[Dimension],
+        result: bool,
+    ) -> Converted<CallbackType> {
+        let mut types = self
+            .instances
+            .iter_mut()
+            .map(|instance| instance.resolve(id, dimensions, result));
+        let first = types.next().expect("at least one active instance")?;
+        for other in types {
+            if !first.same_layout(&other?) {
+                return Err(unsupported(
+                    "incompatible DPI-C callback layouts across instances",
+                ));
+            }
+        }
+        Ok(first)
+    }
+}
+
+impl CallbackType {
+    // Vector helpers receive a word count per call. Records have a single
+    // compiled sizeof and fixed field offsets, including padding and strings.
+    fn same_layout(&self, other: &Self) -> bool {
+        if self.structure.is_some() || other.structure.is_some() {
+            return self == other;
+        }
+        let same_element = self.abi == other.abi
+            || matches!(
+                (self.abi, other.abi),
+                (DpiType::BitVector { .. }, DpiType::BitVector { .. })
+                    | (DpiType::LogicVector { .. }, DpiType::LogicVector { .. })
+            );
+        same_element
+            && self.enumeration == other.enumeration
+            && self.open_packed == other.open_packed
+            && self
+                .unpacked
+                .iter()
+                .map(Option::is_some)
+                .eq(other.unpacked.iter().map(Option::is_some))
+    }
+}
+
+impl InstanceScope {
+    fn resolve(
+        &mut self,
+        id: TypeId,
+        dimensions: &[Dimension],
+        result: bool,
+    ) -> Converted<CallbackType> {
+        let mut tree = AnalysisContext::unspecialized(&self.tree)
+            .importing(self.imported.clone())
+            .with_functions(self.functions.clone());
+        let unit = self.tree.root_unit()?;
+        if unit.kind == UnitKind::Package {
+            tree.package = Some(unit.name.spelling.as_str().into());
+        }
+        let native = native_dpi_type(
+            id,
+            &tree,
+            &mut self.session,
+            &self.dimensions,
+            if result { "result" } else { "argument" },
+        )?;
+        let mut bounds = dpi_dimensions(dimensions, &tree, &mut self.session, &self.dimensions)?;
+        bounds.extend(native.dimensions);
+        let mut ty = self.describe(&tree, native.element.as_deref(), native.abi)?;
+        ty.structure = native.structure;
+        ty.unpacked = bounds;
+        ty.open_packed = native.open_packed;
+        Ok(ty)
+    }
+
+    fn describe(
+        &self,
+        tree: &AnalysisContext<'_>,
+        ty: Option<&Type>,
+        abi: DpiType,
+    ) -> Converted<CallbackType> {
+        let bound = |expr| {
+            eval_ast_const_expr(&tree.functions, expr, &self.dimensions.const_env)
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(|| unsupported("DPI-C callback array bound"))
+        };
+        let mut output = CallbackType {
+            abi,
+            structure: None,
+            enumeration: false,
+            packed: Vec::new(),
+            open_packed: false,
+            unpacked: Vec::new(),
+            fields: Vec::new(),
+            record_name: None,
+        };
+        let Some(ty) = ty else { return Ok(output) };
+        output.enumeration = ty.enumeration().is_some();
+        output.packed = packed_bounds(ty, tree, &self.dimensions)?;
+        for range in ty.unpacked_ranges() {
+            output
+                .unpacked
+                .push(Some((bound(range.left())?, bound(range.right())?)));
+        }
+        if let Some(record) = ty.unpacked_struct() {
+            output.record_name = ty.declaration_name().map(str::to_owned);
+            for member in record.members() {
+                let field = &member.r#type;
+                let abi = if let Some(inner) = field.unpacked_struct() {
+                    DpiType::BitVector {
+                        width: inner.width(),
+                        signed: false,
+                    }
+                } else {
+                    let mut width = member.width;
+                    for range in field.unpacked_ranges() {
+                        width /= bound(range.left())?.abs_diff(bound(range.right())?) as usize + 1;
+                    }
+                    basic_type(field, width).ok_or_else(|| unsupported("DPI-C field type"))?
+                };
+                output.fields.push(CallbackField {
+                    name: member.name.clone(),
+                    ty: self.describe(tree, Some(field), abi)?,
+                });
+            }
+        }
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argument(code: &str) -> Converted<CallbackType> {
+        let scopes = CallbackScopes::parse(&[(code.into(), "callback.sv".into())])?;
+        let syntax = scopes.declarations(0);
+        let unit = syntax
+            .units
+            .iter()
+            .find(|u| u.name.value() == "Child")
+            .unwrap();
+        let arg = &syntax.dpi_declaration(unit.dpi_declarations[0]).ports[0];
+        scopes
+            .scope(0, unit)?
+            .unwrap()
+            .resolve(arg.data_type, &arg.dimensions, false)
+    }
+
+    #[test]
+    fn record_layout_uses_each_active_specialization() {
+        let code = r#"module Child #(parameter int N = 2);
+            typedef struct {int lanes[N];} payload_t;
+            import "DPI-C" context function void edit(inout payload_t data);
+        endmodule
+        module top;
+            Child #(.N(1)) first();
+            if (0) Child second();
+        endmodule"#;
+        let shape = argument(code).unwrap();
+        assert_eq!(shape.structure.unwrap().bytes, 4);
+        assert_eq!(shape.fields[0].ty.unpacked, [Some((0, 0))]);
+        let mismatch = code.replace("if (0)", "if (1)");
+        let error = argument(&mismatch).unwrap_err().to_string();
+        assert!(
+            error.contains("incompatible DPI-C callback layouts"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn callback_bound_uses_local_array_parameter_elements() {
+        let code = r#"module Child;
+            localparam int WIDTHS[2] = '{8, 16};
+            import "DPI-C" context function void consume(input bit [WIDTHS[1]-1:0] data);
+        endmodule"#;
+        assert_eq!(argument(code).unwrap().packed, [(15, 0)]);
+    }
+
+    #[test]
+    fn task_names_survive_declaration_only_package_analysis() {
+        let code = r#"package bridge;
+            typedef int number_t;
+            import "DPI-C" context task plus_one(inout number_t x);
+        endpackage
+        module Child;
+            import bridge::number_t;
+            import bridge::plus_one;
+            import "DPI-C" context function int get(input number_t x);
+            int n;
+            initial plus_one(n);
+        endmodule"#;
+        assert_eq!(argument(code).unwrap().abi.width(), 32);
+        let qualified = code
+            .replace("import bridge::plus_one;", "")
+            .replace("initial plus_one", "initial bridge::plus_one");
+        assert_eq!(argument(&qualified).unwrap().abi.width(), 32);
+    }
+}

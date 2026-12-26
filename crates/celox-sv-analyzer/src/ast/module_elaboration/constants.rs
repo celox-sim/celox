@@ -224,13 +224,7 @@ impl ScopeElaboration<'_> {
             &self.type_aliases,
             self.applicable_parameter_overrides,
         )?;
-        for (name, value) in &self.enum_constants.numbers {
-            self.const_env.entry(name.clone()).or_insert(*value);
-            self.const_env.insert(enum_marker(name), *value);
-            if let Some(r#type) = self.enum_constants.types.get(name) {
-                insert_parameter_type_markers(&mut self.const_env, name, *r#type);
-            }
-        }
+        self.enum_constants.extend_const_env(&mut self.const_env);
         // Only members declared in this module have a hierarchical name
         // here (IEEE 1800-2023 6.19, 23.6). Keep the specialized type and
         // the literal, including unknown bits and values wider than i128.

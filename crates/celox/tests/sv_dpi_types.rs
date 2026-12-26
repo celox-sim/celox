@@ -270,6 +270,57 @@ fn empty_dpi_sources_keep_differential_checks_enabled() {
 
 #[cfg(unix)]
 #[test]
+fn changed_record_layout_is_rejected_before_any_native_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let native = dir.path().join("model.c");
+    std::fs::write(
+        &native,
+        r#"#include "sv_dpi.h"
+void edit(payload_t *data) { data->lanes[0]++; }"#,
+    )
+    .unwrap();
+    let mut sources = vec![(
+        String::from(
+            r#"module Top #(parameter int N = 2);
+            typedef struct { int lanes[N]; } payload_t;
+            import "DPI-C" context function void edit(inout payload_t data);
+            payload_t p;
+            initial begin
+                p.lanes[0] = 41;
+                edit(p);
+                if (p.lanes[0] != 42) $fatal(1, "record stride");
+            end
+        endmodule"#,
+        ),
+        dir.path().join("top.sv"),
+    )];
+    let model = celox::DpiSources::prepare(&mut sources, &[native], &[], &[]).unwrap();
+    let (sv, path) = &sources[0];
+    let original = Simulation::from_sv_sources(vec![(sv, path)], "Top");
+    // SAFETY: model.c implements the prototype generated for N = 2.
+    unsafe { original.dpi_sources(&model) }
+        .unwrap()
+        .build_interpreter()
+        .unwrap()
+        .run_until(0)
+        .unwrap();
+    let builder = Simulation::from_sv_sources(vec![(sv, path)], "Top").param("N", 1);
+    // SAFETY: model.c uses the generated prototype. Only the link is
+    // tested, so no callback runs with a different instance layout.
+    let error = unsafe { builder.dpi_sources(&model) }
+        .unwrap()
+        .build_interpreter()
+        .expect_err("the compiled helper expects a different record size");
+    assert!(
+        error
+            .to_string()
+            .contains("record layout changed after preparation"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn prepared_dpi_state_is_not_shared_with_differential_shadows() {
     use celox::SchedulerMode;
 
