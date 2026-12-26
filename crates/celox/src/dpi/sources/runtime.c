@@ -69,6 +69,8 @@ typedef struct dpi_invocation {
     int disabled, acknowledged, failed;
     dpi_scope *scope;
     uint64_t ticks;
+    const char *caller_file;
+    int caller_line;
     dpi_value *arguments;
     dpi_value *callback;
     dpi_buffer *buffers;
@@ -122,10 +124,11 @@ void *svGetUserData(const svScope handle, void *key) {
         if (d->key == key) return d->value;
     return NULL;
 }
-// Preprocessed wrappers have no call site information (IEEE 1800-2023 H.9.3).
 int svGetCallerInfo(const char **file, int *line) {
-    (void)file; (void)line;
-    return 0;
+    if (!current || !current->caller_file || !file || !line) return 0;
+    *file = current->caller_file;
+    *line = current->caller_line;
+    return 1;
 }
 
 int svGetTimeUnit(const svScope handle, int32_t *unit) {
@@ -204,7 +207,9 @@ static void *dpi_worker(void *arg) {
     return NULL;
 }
 
-long long celox_dpi_begin(int entry, int instance) {
+static const char *dpi_copy_string(dpi_invocation *call, const char *s);
+
+long long celox_dpi_begin(int entry, int instance, const char *file, int line) {
     if (entry < 0 || (size_t)entry >= entry_count) return 0;
     dpi_scope *s = scopes;
     while (s && s->id != instance) s = s->next;
@@ -227,6 +232,11 @@ long long celox_dpi_begin(int entry, int instance) {
     call->callback = call->arguments;
     call->entry = entry;
     call->scope = entries[entry].context ? s : NULL;
+    // The call area for this string is reused before the worker starts.
+    if (entries[entry].context && file && *file && line > 0) {
+        call->caller_file = dpi_copy_string(call, file);
+        call->caller_line = line;
+    }
     call->value_count = call->argument_count = count;
     do { call->handle = (long long)++serial; } while (!call->handle || dpi_lookup(call->handle));
     call->next = active;

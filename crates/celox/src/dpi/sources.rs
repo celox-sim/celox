@@ -23,7 +23,7 @@ use celox_sv_syntax::{
 const RUNTIME: &str = include_str!("sources/runtime.c");
 const SV_HELPERS: &str = r#"
 import "DPI-C" function int celox_dpi_register(int declaration, string path, int units, int prec, int global_prec);
-import "DPI-C" function longint celox_dpi_begin(int entry, int inst);
+import "DPI-C" function longint celox_dpi_begin(int entry, int inst, string file, int line);
 import "DPI-C" function int celox_dpi_step(longint handle, longint ticks);
 import "DPI-C" function int celox_dpi_scope(longint handle);
 import "DPI-C" function longint celox_dpi_get(longint handle, int index);
@@ -860,7 +860,7 @@ impl Bindings {
 
     fn wrapper(&self, index: usize) -> String {
         let sub = &self.imports[index];
-        let signature = sub
+        let mut signature = sub
             .ports
             .iter()
             .map(|p| {
@@ -895,6 +895,21 @@ impl Bindings {
         let request = local("request");
         let result = local("celox$result");
         let watch = local("celox$watch");
+        let caller = if sub.context {
+            let file = local("celox$file");
+            let line = local("celox$line");
+            if !signature.is_empty() {
+                signature.push_str(", ");
+            }
+            write!(
+                signature,
+                r#"input string {file} = "", (* celox_dpi_caller *) input int {line} = 0"#
+            )
+            .unwrap();
+            format!("{file}, {line}")
+        } else {
+            r#""", 0"#.to_owned()
+        };
         let monitor = sub.task && sub.context && self.monitors_tasks();
         let key = format!("import_{index}");
         let (mut sv, _) = sub.vector_helpers(&key, None);
@@ -921,7 +936,7 @@ impl Bindings {
         }
         writeln!(
             sv,
-            "{handle} = celox$dpi::celox_dpi_begin({index}, celox$scope);"
+            "{handle} = celox$dpi::celox_dpi_begin({index}, celox$scope, {caller});"
         )
         .unwrap();
         writeln!(
@@ -1372,10 +1387,15 @@ impl DpiSources {
             return Ok(None);
         }
         let mut bindings = Bindings::default();
-        if sources.iter().any(|(text, _)| text.contains("\"DPI-C\"")) {
-            let scopes = CallbackScopes::parse(sources).map_err(|e| e.to_string())?;
+        let scopes = sources
+            .iter()
+            .any(|(text, _)| text.contains("\"DPI-C\""))
+            .then(|| CallbackScopes::parse(sources))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if let Some(scopes) = &scopes {
             for (file, (text, _)) in sources.iter().enumerate() {
-                bindings.collect(file, &scopes, text)?;
+                bindings.collect(file, scopes, text)?;
             }
         }
         // Ordinary imports need neither source rewriting nor a host compiler.
@@ -1509,7 +1529,17 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
             edits.push((file, offset..offset, registration));
         }
         edits.sort_by_key(|(file, range, _)| (*file, range.start, range.end));
-        for (file, range, replacement) in edits.into_iter().rev() {
+        for (file, range, mut replacement) in edits.into_iter().rev() {
+            // Resume the original logical location after each insertion,
+            // including edits inside a file remapped by a `line directive.
+            if let Some(scopes) = &scopes {
+                let syntax = scopes.declarations(file);
+                let mut after = syntax.tokens[0].origin.spelling;
+                after.start = range.end;
+                after.end = range.end;
+                let (path, line, _) = syntax.sources.logical_location(after);
+                writeln!(replacement, "\n`line {line} {:?} 0", path.to_string_lossy()).unwrap();
+            }
             sources[file].0.replace_range(range, &replacement);
         }
         Ok(Some(dir))

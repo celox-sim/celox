@@ -117,6 +117,7 @@ impl Clone for VariableDimensions {
     fn clone(&self) -> Self {
         Self {
             dpi_open: self.dpi_open,
+            dpi_caller: self.dpi_caller,
             shape: self.shape.clone(),
             binding: self.binding.clone(),
             element: self.element.clone(),
