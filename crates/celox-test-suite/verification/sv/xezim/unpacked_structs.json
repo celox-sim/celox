@@ -773,6 +773,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::real_fields_in_fixed_record_arrays at 2263:27: assert_eq good: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::real_fields_in_fixed_record_arrays",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "unpacked_structs::real_member_class_property",
