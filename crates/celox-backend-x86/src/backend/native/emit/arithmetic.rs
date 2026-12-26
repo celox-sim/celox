@@ -41,7 +41,7 @@ pub(super) fn emit_inverse_jcc(
     }
 }
 
-fn emit_cmovcc(
+pub(super) fn emit_cmovcc(
     asm: &mut EmitAssembler,
     dst: AsmRegister64,
     src: AsmRegister64,
@@ -61,7 +61,7 @@ fn emit_cmovcc(
     }
 }
 
-fn emit_inverse_cmovcc(
+pub(super) fn emit_inverse_cmovcc(
     asm: &mut EmitAssembler,
     dst: AsmRegister64,
     src: AsmRegister64,
@@ -651,8 +651,14 @@ pub(super) fn emit_select_memory(
         return Ok(true);
     }
 
-    let c = preg_to_reg64(resolve(assignment, cond));
-    asm.test(c, c)?;
+    let reg = resolve(assignment, cond);
+    if asm.predicates.byte_only.contains(&cond) {
+        let c = preg_to_reg8(reg);
+        asm.test(c, c)?;
+    } else {
+        let c = preg_to_reg64(reg);
+        asm.test(c, c)?;
+    }
     if true_val == memory_vreg {
         let fv = preg_to_reg64(resolve(assignment, false_val));
         if d != fv {

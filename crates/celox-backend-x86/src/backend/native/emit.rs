@@ -24,6 +24,7 @@ mod memory;
 mod operands;
 mod packed_compare;
 mod pipeline;
+mod predicates;
 mod settle_layout;
 mod simd;
 
@@ -472,6 +473,7 @@ fn select_spill_register_cache(
 
 /// Per-function emission state, owned alongside the instruction assembler.
 struct EmitAssembler {
+    predicates: predicates::Predicates,
     label_start: usize,
     assembler: iced_x86::code_asm::CodeAssembler,
     sparse_writes: Vec<memory::SparseWrite>,
@@ -530,6 +532,7 @@ impl EmitAssembler {
 
     fn new(bitness: u32) -> Result<Self, IcedError> {
         Ok(Self {
+            predicates: predicates::Predicates::default(),
             label_start: 0,
             assembler: iced_x86::code_asm::CodeAssembler::new(bitness)?,
             sparse_writes: Vec::new(),
@@ -1426,6 +1429,7 @@ fn emit_planned_with_callees(
     let mut epilogue_label = asm.create_label();
     let mut tick_loop_success_label = tick_loop.then(|| asm.create_label());
     let use_counts = count_vreg_uses(func, plan);
+    asm.predicates.prepare(func, &use_counts);
     let spill_register_cache = select_spill_register_cache(func, plan, assignment, tick_loop);
     let tick_loop_entry = tick_loop
         .then(|| branch_label(&block_labels, func.blocks[0].id))
