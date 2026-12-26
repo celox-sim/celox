@@ -991,17 +991,7 @@ impl<B: SimBackend> SimulationState<B> {
             self.queues.observed.remove(&id);
             state.re_inactive.remove(&id);
             state.call_stacks.remove(&id);
-            // The named events it waits for, or observes.
-            let control = &mut state.activations[id].control;
-            let events: Vec<u32> = std::mem::take(&mut control.events)
-                .into_iter()
-                .chain(std::mem::take(&mut control.observed_events))
-                .collect();
-            for handle in events {
-                if let Some(event) = state.events.get_mut(&handle) {
-                    event.waiters.retain(|&waiter| waiter != id);
-                }
-            }
+            state.cancel_event_waits(id);
             if self.continued == Some(id) {
                 self.continued = None;
             }

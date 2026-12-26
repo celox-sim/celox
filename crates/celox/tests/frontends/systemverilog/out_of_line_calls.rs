@@ -1289,19 +1289,14 @@ endmodule
         ),
         Ok(vec![value(11), value(1), value(1), value(5), value(2)])
     );
-    // A level wait's predicate that reads `triggered` through a call
-    // observes the event, which a unit cannot tell the host: the call stays
-    // inlined, where it is rejected as before.
-    let predicate = source.replace("wait (done.triggered)", "wait (seen())");
-    for forced in [false, true] {
-        let built = simulate(&predicate, false, forced, "interpreter", 3, &["d"]);
-        assert!(
-            built
-                .as_ref()
-                .is_err_and(|error| error.contains("read by a function called in a wait condition")),
-            "forced {forced}: {built:?}"
-        );
-    }
+    // The same function reads the event inside and outside the predicate.
+    // Only the wait registers the caller for future triggers.
+    let predicate = source.replace("wait (done.triggered) d = 5", "wait (seen()) d = $time");
+    same_as_inlined(&predicate, 5, 3, &["a", "b", "c", "d", "e"]);
+    assert_eq!(
+        simulate(&predicate, false, false, "interpreter", 3, &["d"]),
+        Ok(vec![value(1)])
+    );
 }
 
 #[test]
