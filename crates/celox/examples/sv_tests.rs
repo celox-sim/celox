@@ -1559,6 +1559,45 @@ void edit(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_dimensions_in_typedefs_use_the_actual_ranges() {
+        let sv = r#"module top;
+    typedef int row_t[5:3];
+    typedef row_t rows_t[];
+    typedef int values_t[];
+    import "DPI-C" function int sum(input rows_t rows);
+    import "DPI-C" context task edit(inout values_t values);
+    row_t data[9:8];
+    int words[-2:1];
+    initial begin
+        data[8][4] = 17;
+        data[9][5] = 25;
+        if (sum(data) != 42) $fatal(1, "open rows");
+        words[-2] = 11;
+        words[1] = 29;
+        edit(words);
+        if (words[-2] != 13 || words[1] != 58) $fatal(1, "open reference");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int sum(const svOpenArrayHandle rows) {
+    if (svDimensions(rows) != 2 || svLeft(rows, 1) != 9 || svRight(rows, 1) != 8 ||
+        svLeft(rows, 2) != 5 || svRight(rows, 2) != 3) return -1;
+    return *(int *)svGetArrElemPtr2(rows, 8, 4) + *(int *)svGetArrElemPtr2(rows, 9, 5);
+}
+int edit(const svOpenArrayHandle values) {
+    if (svDimensions(values) == 1 && svLeft(values, 1) == -2 && svRight(values, 1) == 1) {
+        *(int *)svGetArrElemPtr1(values, -2) += 2;
+        *(int *)svGetArrElemPtr1(values, 1) *= 2;
+    }
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_arrays_keep_fixed_dimensions_from_package_typedefs() {
         let sv = r#"package types;
     typedef int row_t[-1:1];
