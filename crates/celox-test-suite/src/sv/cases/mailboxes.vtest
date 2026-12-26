@@ -1041,3 +1041,75 @@ endmodule
   (top Top) (run_until 1)
   (assert_eq status 1) (assert_eq chars 5)
   (assert_eq received 1) (assert_eq untouched 1))
+
+(case mailbox_type_parameter
+  ; The default mailbox type is itself a valid type argument. The
+  ; message is the handle, so both aliases share the same FIFO.
+  (source "handles.sv" #"
+module Top(output int first, pending, second);
+    mailbox #(mailbox) pipes = new;
+    mailbox source = new;
+    mailbox received;
+    int value = 41;
+    initial begin
+        source.put(value);
+        pipes.put(source);
+        pipes.get(received);
+        received.get(first);
+        value = first + 1;
+        received.put(value);
+        pending = source.num();
+        source.get(second);
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq first 41) (assert_eq pending 1) (assert_eq second 42))
+
+(case mailbox_type_scoped
+  ; std::mailbox and mailbox #() denote the same handle type in a
+  ; parameterized class as well as in another mailbox.
+  (source "scoped.sv" #"
+module Top(output int result, count);
+    class Slot #(type T = int);
+        T value;
+        function T read();
+            return value;
+        endfunction
+    endclass
+    Slot #(std::mailbox) slot = new;
+    mailbox #() source = new;
+    std::mailbox #(std::mailbox) channel = new;
+    mailbox received;
+    int word = 7;
+    initial begin
+        source.put(word);
+        slot.value = source;
+        channel.put(slot.read());
+        channel.get(received);
+        received.get(result);
+        count = source.num();
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq result 7) (assert_eq count 0))
+
+(case mailbox_type_shadowing
+  ; An explicitly qualified mailbox can transfer instances of a user
+  ; class which hides the unqualified built-in name.
+  (source "shadow.sv" #"
+module Top(output int result);
+    class mailbox;
+        int code = 61;
+    endclass
+    mailbox source = new, received;
+    std::mailbox #(mailbox) channel = new;
+    initial begin
+        channel.put(source);
+        channel.get(received);
+        result = received.code;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq result 61))
