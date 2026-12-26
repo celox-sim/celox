@@ -3389,8 +3389,17 @@ impl InterfaceDecl {
         for parameter in unit.parameters.iter().flatten() {
             interface.collect_parameter(parameter, true, file)?;
         }
-        for id in &unit.items {
-            interface.collect_item(*id, file, interfaces)?;
+        for id in crate::source_tree::unit_items(unit, native) {
+            // A clocking block may be a generate item. A modport
+            // declaration must be directly in the interface (A.1.6).
+            if matches!(native.body_item(id).kind, native::BodyItemKind::Modport(_))
+                && !unit.items.contains(&id)
+            {
+                return Err(AnalyzerError::Parse(
+                    "modport declaration in a generate region (IEEE 1800-2023 A.1.6)".into(),
+                ));
+            }
+            interface.collect_item(id, file, interfaces)?;
         }
         for (modport, items) in &interface.modports {
             for item in items {
@@ -3887,7 +3896,7 @@ impl InterfaceDecl {
                     self.clocking_outputs.push((
                         block.name.clone(),
                         var.name.clone(),
-                        var.signal.clone(),
+                        var.driven_signal().to_owned(),
                     ));
                 }
                 self.clockings.insert(block.name, variables);
