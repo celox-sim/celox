@@ -1,0 +1,1 @@
+Apply assignment sizing before checking active tags and reject integral updates of tagged union targets through virtual interfaces, per the two reviews on #7111.
