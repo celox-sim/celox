@@ -378,7 +378,8 @@ impl Ff<'_, '_> {
             self.m.four_state && kind == ValueKind::Bits,
             kind,
         )?;
-        let value = self.eval(&index, Some((width, signed)))?;
+        // Extend the original expression before storing the typed index.
+        let value = self.eval(&index, Some((width, self.expr_signed(&index))))?;
         self.store(id, SIROffset::Static(0), width, value);
         Ok(vec![receiver, Expr::Ident(name)])
     }

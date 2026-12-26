@@ -317,8 +317,11 @@ impl Ff<'_, '_> {
             for (index, arg) in args.iter_mut().enumerate() {
                 let (context, kind) = match operand(op, index, count) {
                     Operand::Receiver => continue,
+                    // Assignment to an element or a typed index uses
+                    // the expression's own signedness to extend it, even
+                    // when we freeze it before a later argument can run.
                     Operand::Element => (
-                        Some((layout.width as usize, layout.signed)),
+                        Some((layout.width as usize, self.expr_signed(arg))),
                         layout.handle.map(|h| match h {
                             HandleProperty::String => celox_design::ValueKind::StrRef,
                             HandleProperty::Object => celox_design::ValueKind::ObjRef,
@@ -330,7 +333,8 @@ impl Ff<'_, '_> {
                     Operand::Size => (Some((64, true)), None),
                     Operand::Bound => (None, None),
                     Operand::Key => (
-                        key_context(layout.kind, op),
+                        key_context(layout.kind, op)
+                            .map(|(width, _)| (width, self.expr_signed(arg))),
                         matches!(layout.kind, ContainerKind::Associative { string: true, .. })
                             .then_some(celox_design::ValueKind::StrRef),
                     ),
@@ -1233,7 +1237,9 @@ impl Ff<'_, '_> {
         }
         let (width, signed) = key_context(layout.kind, op).expect("a typed index or position");
         let value = self.hoist(key)?;
-        let reg = self.eval(&value, Some((width, signed)))?;
+        // Cast to the index type as for an assignment (7.8.4, 6.24.1).
+        // Only the resulting key uses the index type's signedness.
+        let reg = self.eval(&value, Some((width, self.expr_signed(&value))))?;
         let (raw, mask) = self.container_split(reg);
         let narrow = self.b.alloc_bit(width, signed);
         self.b.emit(SIRInstruction::Slice(narrow, raw, 0, width));
@@ -1266,7 +1272,8 @@ impl Ff<'_, '_> {
         index_type: Option<(usize, bool)>,
     ) -> Result<(RegisterId, RegisterId), sv::AnalyzerError> {
         let expr = self.hoist(expr)?;
-        let reg = self.eval(&expr, index_type)?;
+        let context = index_type.map(|(width, _)| (width, self.expr_signed(&expr)));
+        let reg = self.eval(&expr, context)?;
         let (width, signed) = index_type.unwrap_or_else(|| (self.b.register(&reg).width(), false));
         let logic = matches!(self.b.register(&reg), celox_sir::RegisterType::Logic { .. });
         let index = if logic {
@@ -1364,7 +1371,10 @@ impl Ff<'_, '_> {
         layout: &ContainerLayout,
     ) -> Result<(RegisterId, RegisterId), sv::AnalyzerError> {
         let expr = self.hoist(expr)?;
-        let value = self.eval(&expr, Some((layout.width as usize, layout.signed)))?;
+        let value = self.eval(
+            &expr,
+            Some((layout.width as usize, self.expr_signed(&expr))),
+        )?;
         if layout.two_state {
             let known = self.b.alloc_bit(layout.width as usize, layout.signed);
             self.b
