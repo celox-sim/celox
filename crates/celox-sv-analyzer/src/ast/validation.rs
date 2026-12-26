@@ -156,10 +156,15 @@ fn has_timing_control(
                 timing_control: Some(control),
                 repeat_count: None,
                 ..
-            } => matches!(
-                native.timing_control(*control).kind,
-                celox_sv_syntax::TimingControlKind::Delay { .. }
-            ),
+            } => {
+                matches!(
+                    native.timing_control(*control).kind,
+                    celox_sv_syntax::TimingControlKind::Delay { .. }
+                ) && native
+                    .timing_control(*control)
+                    .cycle_delay(native)
+                    .is_none()
+            }
             _ => false,
         };
         if intra_assignment_delay {
