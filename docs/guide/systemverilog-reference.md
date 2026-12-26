@@ -1297,7 +1297,13 @@ host C compiler (`cl` on MSVC, otherwise `cc`) during simulator construction.
 On Linux, precompiled libraries referencing the array API also need `cc`.
 
 Fixed-size unpacked arrays use C layout, with the lowest index first along
-each dimension. Open arrays use `svOpenArrayHandle` for every direction.
+each dimension. A dynamic array or queue can be passed to a fixed-size
+formal with an equivalent element type. The length must match on entry
+for `input` and `inout`. An `output` replaces the contents on return.
+If a bounded queue is too small, it keeps the first elements and Celox
+issues a warning.
+
+Open arrays use `svOpenArrayHandle` for every direction.
 For `svLeft`, `svRight`, `svSize` and related queries, dimension 0 selects
 the packed part and dimension 1 selects the outermost unpacked dimension.
 For example, passing `int a[3:1]` to `input int a[]` gives `svLeft(a, 1)`

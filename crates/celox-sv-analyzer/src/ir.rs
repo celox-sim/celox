@@ -1799,6 +1799,8 @@ pub struct Type {
     /// The type of an associative or dynamic array or of a queue, whose
     /// variable holds the handle of the container.
     container: Option<std::sync::Arc<ast::Type>>,
+    /// Set on a wrapper formal only, never on the underlying SV declaration.
+    dpi_sized_formal: bool,
     /// The declared type of a packed structure or union, or of a packed
     /// array of them, whose members a name of the variable from another
     /// scope selects (IEEE 1800-2023 7.2, 23.6).
@@ -1825,6 +1827,7 @@ impl PartialEq for Type {
             && self.class == other.class
             && self.chandle == other.chandle
             && self.container == other.container
+            && self.dpi_sized_formal == other.dpi_sized_formal
             && self.packed_structure == other.packed_structure
             && self.enumeration == other.enumeration
     }
@@ -1871,6 +1874,17 @@ impl Type {
     /// this signal must keep (see [`crate::ast::Type::with_chandle`]).
     pub fn is_chandle(&self) -> bool {
         self.chandle
+    }
+
+    pub(crate) fn with_dpi_sized_formal(mut self, sized: bool) -> Self {
+        self.dpi_sized_formal = sized;
+        self
+    }
+
+    /// A fixed-size DPI argument whose wrapper can forward a sequence
+    /// directly to a helper import for conversion to C layout.
+    pub fn is_dpi_sized_formal(&self) -> bool {
+        self.dpi_sized_formal
     }
 
     pub(crate) fn semantic_type(&self) -> Option<crate::ast::semantic_types::TyId> {
@@ -2068,6 +2082,7 @@ impl Type {
             class: None,
             chandle: false,
             container: None,
+            dpi_sized_formal: false,
             packed_structure: None,
             enumeration: None,
             semantic: None,
@@ -2130,6 +2145,7 @@ impl Type {
             class,
             chandle,
             container,
+            dpi_sized_formal: false,
             packed_structure,
             enumeration,
             semantic,

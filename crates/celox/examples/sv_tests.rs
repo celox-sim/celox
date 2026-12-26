@@ -2755,6 +2755,139 @@ int drive(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_sized_wrappers_keep_array_expression_context() {
+        let sv = r#"module top;
+    typedef int triple[3:1];
+    import "DPI-C" context function int last(input int x[3:1]);
+    import "DPI-C" context function void fill(output int x[3:1]);
+    function automatic triple make_row();
+        make_row = '{8, 9, 10};
+    endfunction
+    int row[2][3], seq[], calls;
+    function automatic int which();
+        calls++;
+        return 1;
+    endfunction
+    initial begin
+        seq = new[3];
+        seq[2] = 41;
+        if (last(seq) != 41 || last('{1, 2, 3}) != 3 || last(make_row()) != 10)
+            $fatal(1, "array input");
+        fill(row[which()]);
+        if (calls != 1 || last(row[1]) != 42 || row[0][2] != 0)
+            $fatal(1, "row copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int last(const int *x) { return x[0]; }
+void fill(int *x) { x[0] = 42; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_inputs_check_length_before_context_call() {
+        let sv = r#"module top;
+    import "DPI-C" context function void consume(input int x[3:1]);
+    int x[];
+    initial begin
+        x = new[2];
+        consume(x);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void consume(const int *x) { (void)x; }"#;
+        let error = run_dpi(sv, c, false).unwrap_err();
+        assert!(error.contains("DPI-C array size"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_formals_copy_sequences_and_bound_the_output() {
+        let sv = r#"module top;
+    import "DPI-C" context function int convert(input int src[3:1],
+        inout int row[-1:1], output byte dst[3:1]);
+    int x[], q[$];
+    byte dst[$:1];
+    initial begin
+        x = new[3];
+        x[0] = 4; x[1] = 8; x[2] = 15;
+        q.push_back(11); q.push_back(12); q.push_back(13);
+        dst.push_back(0);
+        if (convert(x, q, dst) != 42 || x[0] != 4 || q[1] != 20 ||
+            dst.size() != 2 || dst[0] != 4 || dst[1] != 8) $fatal(1, "conversion");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int convert(const int *src, int *row, signed char *dst) {
+    if (src[0] != 15 || src[2] != 4 || row[0] != 11) return 0;
+    for (int i = 0; i < 3; ++i) dst[i] = src[i];
+    row[1] += src[1];
+    return 42;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_formals_copy_string_sequences() {
+        let sv = r#"module top;
+    import "DPI-C" context function void edit(inout string src[3:2], output string dst[2]);
+    string x[], y[$];
+    initial begin
+        x = new[2]; x[0] = "a"; x[1] = "b";
+        edit(x,y);
+        if (y.size() != 2 || y[0] != "b" || y[1] != "a" || x[1] != "x") $fatal(1,"strings");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const char **src, const char **dst) {
+    dst[0] = src[0];
+    dst[1] = src[1];
+    src[0] = "x";
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_task_outputs_replace_resized_arrays_after_a_callback() {
+        let sv = r#"module top;
+    int x[], y[];
+    import "DPI-C" context task edit(inout int a[2], output int b[2]);
+    export "DPI-C" task pause_here;
+    task automatic pause_here();
+        #5;
+        x = new[1]; x[0] = 13;
+        y = new[4]; y[0] = 99;
+    endtask
+    initial begin
+        x = new[2]; x[1] = 41;
+        edit(x,y);
+        if ($time != 5 || x.size()!=2 || y.size()!=2 || x[1] != 42 ||
+            x[0] != 0 || y[0] != 42) $fatal(1, "late output");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(int *x, int *y) {
+    x[1]++;
+    if (pause_here()) return 1;
+    y[0] = x[1];
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_tasks_copy_fixed_and_dynamic_arrays() {
         let sv = r#"module top;
     typedef int word_t;

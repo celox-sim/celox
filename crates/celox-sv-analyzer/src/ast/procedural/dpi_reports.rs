@@ -236,7 +236,8 @@ fn wrapper(
             } else {
                 dpi_direction(argument.direction())
             },
-            r#type: ir(session, r#type),
+            r#type: ir(session, r#type)
+                .with_dpi_sized_formal(argument.is_array() && !argument.is_open()),
             default: None,
             leaves: Vec::new(),
         })
