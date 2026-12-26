@@ -1,0 +1,1 @@
+Keep the event cases beside the other pulse tests to avoid the pending generated-interface regressions in #7028. Isolate the original spurious wake and check the first qualified edge separately.
