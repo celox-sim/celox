@@ -1,0 +1,1 @@
+Synchronize the remaining changes after #7036, #7039 and #7047 merged. Preserve the captured property receiver across a blocked mailbox read at tier promotion.
