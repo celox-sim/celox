@@ -1,0 +1,1 @@
+Address review 5058381157. Check direct operands, conditional arms, casts and selected assignment destinations before lowering modports and virtual interfaces to integer identities. Supply virtual interface declarations to standalone analysis.
