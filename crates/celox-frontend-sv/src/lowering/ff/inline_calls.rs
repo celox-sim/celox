@@ -842,11 +842,7 @@ impl Ff<'_, '_> {
                 args,
                 ..
             }) if let sv::ir::ObjectOp::Container { op, layout } = &**object
-                && matches!(op, sv::ir::ContainerOp::Get | sv::ir::ContainerOp::RefValue)
-                && matches!(
-                    layout.kind,
-                    sv::ir::ContainerKind::Queue { .. } | sv::ir::ContainerKind::Dynamic
-                ) =>
+                && matches!(op, sv::ir::ContainerOp::Get | sv::ir::ContainerOp::RefValue) =>
             {
                 let [Some(queue), Some(index)] = args.as_slice() else {
                     return Err(unsupported("queue element reference receiver"));
@@ -936,7 +932,7 @@ impl Ff<'_, '_> {
                     })));
                 }
                 let handle = if *op == sv::ir::ContainerOp::Get {
-                    let cell = self.capture_queue_cell(&queue, index, layout)?;
+                    let cell = self.capture_element_cell(&queue, index, layout)?;
                     if let Some(formal) = formal {
                         let slot = self.m.id(&cell).expect("a captured element");
                         self.sites.locations.reference(formal, slot);

@@ -449,25 +449,26 @@ pub(crate) fn watched_properties(
         .filter(|sub| sub.params.iter().any(|p| p.direction.is_reference()))
         .map(|sub| (sub.name.as_str(), &sub.params))
         .collect();
-    let mut captures_queue = false;
+    let mut captures_element = false;
     let mut visit = |stmts: &[sv::ir::Stmt]| {
         for stmt in stmts {
             stmt.walk(&mut |stmt| match stmt {
-                sv::ir::Stmt::Call { name, args, .. } if !captures_queue => {
-                    captures_queue = reference_tasks.get(name.as_str()).is_some_and(|params| {
+                sv::ir::Stmt::Call { name, args, .. } if !captures_element => {
+                    captures_element = reference_tasks.get(name.as_str()).is_some_and(|params| {
                         params.iter().enumerate().any(|(position, param)| {
                             let arg = args
                                 .get(position)
                                 .and_then(Option::as_ref)
                                 .or(param.default.as_ref());
-                            param.direction.is_reference() && arg.is_some_and(|arg| {
-                                matches!(super::actuals::element_place(arg),
-                                    sv::ir::Expr::Call {callee: sv::ir::Callee::Object(op), ..}
-                                    if matches!(op.as_ref(), sv::ir::ObjectOp::Container {
-                                        op: sv::ir::ContainerOp::Get, layout
-                                    } if matches!(layout.kind, sv::ir::ContainerKind::Queue { .. } | sv::ir::ContainerKind::Dynamic))
-                                )
-                            })
+                            param.direction.is_reference()
+                                && arg.is_some_and(|arg| {
+                                    matches!(super::actuals::element_place(arg),
+                                        sv::ir::Expr::Call {callee: sv::ir::Callee::Object(op), ..}
+                                        if matches!(op.as_ref(), sv::ir::ObjectOp::Container {
+                                            op: sv::ir::ContainerOp::Get, ..
+                                        })
+                                    )
+                                })
                         })
                     });
                 }
@@ -492,10 +493,10 @@ pub(crate) fn watched_properties(
     for subroutine in module.subroutines() {
         visit(&subroutine.body);
     }
-    // Only a task call that captures a queue element can suspend on that
+    // Only a task call that captures a container element can suspend on that
     // element. Scalar ref arguments, including covergroup constructor and
     // sampler arguments, need no shared wakeup counter.
-    if captures_queue && (implicit || !conditions.is_empty() || !events.is_empty()) {
+    if captures_element && (implicit || !conditions.is_empty() || !events.is_empty()) {
         keys.insert(QUEUE_CELL_CHANGES);
     }
     for condition in &conditions {
@@ -520,7 +521,7 @@ pub(crate) fn watched_properties(
     }
 }
 
-/// Captured queue elements share a wakeup key. Each cell's own edge count
+/// Captured container elements share a wakeup key. Each cell's own edge count
 /// distinguishes changes to that element, as for class properties sharing a key.
 pub(in crate::lowering) const QUEUE_CELL_CHANGES: u32 = u32::from_be_bytes(*b"qref");
 
