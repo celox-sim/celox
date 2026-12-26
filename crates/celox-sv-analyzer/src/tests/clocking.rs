@@ -50,6 +50,8 @@ fn clocking_blocks_are_analyzed() {
         &format!("{BLOCK} int i; initial cb.q[i] <= 1;"),
         &format!("{BLOCK} initial begin logic [7:0] q; cb.q <= 1; end"),
         &"parameter D = 2; clocking cb @(posedge clk); output #D q; endclocking initial begin localparam D = 4; cb.q <= 1; end".to_string(),
+        &"clocking cb @(posedge clk); output negedge q; endclocking".to_string(),
+        &"clocking cb @(clk); default output negedge; output q; endclocking".to_string(),
         &format!("{BLOCK} initial cb.q <= ##2 1;"),
         &"default clocking dc @(posedge clk); input d; endclocking initial @(dc) q = dc.d;"
             .to_string(),
@@ -77,7 +79,7 @@ fn unsupported_clocking_constructs_name_themselves() {
             "edge",
         ),
         (
-            &"clocking cb @(posedge clk); output negedge q; endclocking".to_string(),
+            &"clocking cb @(posedge clk or negedge d); output negedge q; endclocking".to_string(),
             "edge",
         ),
         (
