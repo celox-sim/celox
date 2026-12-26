@@ -8,6 +8,7 @@ use crate::containers::Contents;
 struct Row {
     handle: Handle,
     first: usize,
+    len: usize,
     descending: bool,
     leaf: bool,
 }
@@ -16,24 +17,37 @@ struct Row {
 /// child handles may expand to many more elements in the call area.
 const LIMIT: usize = 1 << 24;
 
+// Non-rectangular arrays have a table of individual row extents between
+// the ordinary bounds and the data (see celox_dpi_array.h).
+const RAGGED: u64 = 1 << 63;
+
 impl Heap {
-    fn dpi_rows(&self, handle: Handle, bounds: &[[u64; 2]]) -> Result<(Vec<Row>, usize), Fault> {
+    fn dpi_rows(
+        &self,
+        handle: Handle,
+        bounds: &mut [[u64; 2]],
+    ) -> Result<(Vec<Row>, usize, bool), Fault> {
         let mut rows = vec![Row {
             handle,
             ..Row::default()
         }];
         let mut elements = 0usize;
         let mut start = 0;
-        for (depth, &[left, right]) in bounds.iter().enumerate() {
-            let leaf = depth + 1 == bounds.len();
+        let mut ragged = false;
+        let rank = bounds.len();
+        for (depth, bound) in bounds.iter_mut().enumerate() {
+            let [left, right] = *bound;
+            let leaf = depth + 1 == rank;
+            let mut size = None;
+            let mut uniform = true;
             let descending = left != ops::DPI_DYNAMIC_LEFT && left as i32 > right as i32;
             let end = rows.len();
             for index in start..end {
                 let handle = rows[index].handle;
                 let len = self.sequence_len(handle);
-                if left != ops::DPI_DYNAMIC_LEFT
-                    && len != (left as i32).abs_diff(right as i32) as usize + 1
-                {
+                if left == ops::DPI_DYNAMIC_LEFT {
+                    uniform &= *size.get_or_insert(len) == len;
+                } else if len != (left as i32).abs_diff(right as i32) as usize + 1 {
                     return Err(Fault::ArraySize);
                 }
                 let first = if leaf { elements } else { rows.len() };
@@ -43,6 +57,7 @@ impl Heap {
                 rows[index] = Row {
                     handle,
                     first,
+                    len,
                     descending,
                     leaf,
                 };
@@ -60,9 +75,16 @@ impl Heap {
                     }
                 }
             }
+            if left == ops::DPI_DYNAMIC_LEFT {
+                // A variable inner dimension has no single queryable
+                // size (20.7). Individual accesses use the row lengths.
+                let len = if uniform { size.unwrap_or(0) } else { 0 };
+                bound[1] = (len as u64).wrapping_sub(1);
+                ragged |= !uniform;
+            }
             start = end;
         }
-        Ok((rows, elements))
+        Ok((rows, elements, ragged))
     }
 
     pub(super) fn dpi_shaped(
@@ -76,32 +98,45 @@ impl Heap {
             .as_chunks::<2>()
             .0
             .to_vec();
-        bounds[0][1] = (self.sequence_len(handle) as u64).wrapping_sub(1);
-        let shape = self.dpi_rows(handle, &bounds).and_then(|(rows, elements)| {
-            let bytes = elements
-                .checked_mul(ty.stride)
-                .filter(|&n| n <= i32::MAX as usize)
-                .ok_or(Fault::ContainerAllocationLimit)?;
-            Ok((rows, bytes))
-        });
-        let (mut rows, bytes) = shape.unwrap_or_else(|fault| {
-            self.record_fault(fault);
-            (Vec::new(), 0)
-        });
+        let shape = self
+            .dpi_rows(handle, &mut bounds)
+            .and_then(|(rows, elements, ragged)| {
+                let bytes = elements
+                    .checked_mul(ty.stride)
+                    .filter(|&n| n <= i32::MAX as usize)
+                    .ok_or(Fault::ContainerAllocationLimit)?;
+                Ok((rows, bytes, ragged))
+            });
+        let (mut rows, bytes, ragged) = match shape {
+            Ok(shape) => shape,
+            Err(fault) => {
+                self.record_fault(fault);
+                return if store { 1 } else { handle.into() };
+            }
+        };
+        let extra = if ragged { 2 + 2 * rows.len() } else { 0 };
         let data = if store {
             self.dpi.words[slot] = (self.dpi.words.len() * 8) as u64;
+            let stride = if bytes == 0 { 0 } else { ty.stride as u64 };
             self.dpi.words.extend([
                 bounds.len() as u64,
-                if bytes == 0 { 0 } else { ty.stride as u64 },
+                if ragged { stride | RAGGED } else { stride },
                 ty.width as u64 - 1,
                 0,
             ]);
             self.dpi.words.extend(bounds.into_iter().flatten());
+            if ragged {
+                self.dpi.words.extend([rows.len() as u64, bytes as u64]);
+                self.dpi.words.extend(
+                    rows.iter()
+                        .flat_map(|row| [row.first as u64, row.len as u64]),
+                );
+            }
             let start = self.dpi.words.len();
             self.dpi.words.resize(start + bytes.div_ceil(8), 0);
             start * 8
         } else {
-            self.dpi.words[slot] as usize + (4 + 2 * bounds.len()) * 8
+            self.dpi.words[slot] as usize + (4 + 2 * bounds.len() + extra) * 8
         };
         // Children are published before their parent on copy-back. No
         // mutation of the caller's original handles is observable.
@@ -148,6 +183,22 @@ impl Heap {
 mod tests {
     use super::*;
     use crate::containers::parameter;
+
+    #[test]
+    fn sized_dimensions_check_every_row_before_exposing_data() {
+        let mut heap = Heap::new();
+        let bytes = parameter(8, true, 0, 0, 0, false, false, false);
+        let handles = parameter(32, true, 2, 0, 0, false, false, false);
+        let full = heap.random_sequence(0, bytes, vec![1, 2]);
+        let short = heap.random_sequence(0, bytes, vec![3]);
+        let array = heap.random_sequence(0, handles, vec![full.into(), short.into()]);
+        let format = ops::DPI_SHAPED | ops::dpi_element(8, false, false, false, false, false);
+        heap.dpi.words = vec![0, 2, ops::DPI_DYNAMIC_LEFT, 0, 5, 4];
+        assert_eq!(heap.dpi_sequence(ops::DPI_SEQUENCE, format, 0, array), 1);
+        assert_eq!(heap.take_fault(), Some(Fault::ArraySize));
+        assert_eq!(heap.dpi.words[0], 0);
+        assert_eq!(heap.dpi.words.len(), 6);
+    }
 
     #[test]
     fn copy_back_updates_only_the_selected_copy_of_a_shared_row() {

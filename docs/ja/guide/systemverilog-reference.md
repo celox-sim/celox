@@ -1110,7 +1110,10 @@ program、interface、generate ブロックを検索できます。通常の Sys
 open array は import で使えます。`input` と `inout` には動的配列とキューを渡せます。
 `int data[][5:3]` のように各行の長さが固定の多次元配列にも対応します。
 整数、文字列、`real`、`shortreal`、整数型の固定長配列をメンバに持つ unpacked
-構造体も要素にできます。長さを動的に変更できるのは一番外側の次元だけです。
+構造体も要素にできます。内側の次元の長さも動的に変更できます。
+行ごとに長さが異なる場合、`svGetArrayPtr` は null、`svSizeOfArray` は 0 を返します。
+`svGetArrElemPtr2` などに添字を渡して各要素にアクセスしてください。
+指定した行の範囲外の添字には null を返します。
 
 export はスコープ登録後に、例えば `initial` ブロックから呼び出します。
 `svSetScope` でコールバック先のインスタンスを選択できます。例えばモジュールの

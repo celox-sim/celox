@@ -1267,7 +1267,10 @@ Open arrays are permitted on imports. Dynamic arrays and queues can be
 passed to `input` and `inout` open arrays, including arrays of fixed-size
 rows such as `int data[][5:3]`. Elements can be unpacked structs with
 integral, string, `real`, `shortreal` or fixed-size integral array fields.
-Only the outermost dimension can have a variable size.
+Inner dimensions can also have variable length. When rows differ in length,
+`svGetArrayPtr` returns null and `svSizeOfArray` returns zero. Access each
+element by its indices, for example with `svGetArrElemPtr2`. An index
+outside the selected row returns null.
 
 Call exports after registration, for example from an `initial` block.
 `svSetScope` selects the instance for the next callback. For example, a
