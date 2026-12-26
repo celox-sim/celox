@@ -249,6 +249,41 @@ fn long_processes_dispatch_through_two_switch_levels() {
     check_all_backends(false, 300);
 }
 #[test]
+fn repeated_event_predicate_observes_each_event_once() {
+    let source = r#"`timescale 1ns/1ns
+        module Top(output int seen);
+            event a, b;
+            int count;
+            initial begin
+                wait (a.triggered || b.triggered || count == 20);
+                seen = count;
+                #10;
+            end
+            initial begin
+                #1 repeat (16) #0 count++;
+                #2 -> a;
+            end
+        endmodule"#;
+    let mut sim =
+        Simulation::from_sv_sources(vec![(source, std::path::Path::new("events.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    sim.run_until(2).unwrap();
+    let parts = sim.state.export_schedule(&sim.simulator.backend);
+    let events = &parts.process_state.events;
+    assert_eq!(events.len(), 2);
+    for event in events.values() {
+        assert_eq!(event.waiters.len(), 1);
+    }
+    sim.run_until(4).unwrap();
+    assert_eq!(sim.get(sim.signal("seen")), 16u8.into());
+    let parts = sim.state.export_schedule(&sim.simulator.backend);
+    for event in parts.process_state.events.values() {
+        assert!(event.waiters.is_empty());
+    }
+}
+
+#[test]
 fn odd_clock_phase_survives_checkpoint_across_backends() {
     fn check<B: crate::SimBackend>(mut backend: crate::Simulator<B>) {
         // Use a known low initial clock in both state representations.

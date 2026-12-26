@@ -167,8 +167,7 @@ pub(super) fn blocks(stmt: &Stmt) -> bool {
     )
 }
 
-/// Whether expression `expr` reads the `triggered` state of an event. A
-/// trigger does not reevaluate a wait condition that only contains it.
+/// Whether expression `expr` reads the `triggered` state of an event.
 pub(super) fn reads_triggered(expr: &Expr) -> bool {
     let mut found = false;
     const_functions::visit_expr_calls(expr, &mut |callee, _| {

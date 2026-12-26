@@ -1099,11 +1099,6 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                 right: Box::new(right),
             })
             .unwrap_or_else(|| Expr::Literal("1'b1".into()));
-        if events::reads_triggered(&condition) {
-            return Err(unsupported(
-                "`triggered` in a wait condition with other operands",
-            ));
-        }
         let mut statements = vec![Stmt::Wait(condition)];
         statements.extend(bindings);
         Ok(Some(statements))

@@ -555,7 +555,7 @@ impl BodyBuilder<'_, '_, '_> {
     /// change of the handle as well as of the member it selects (IEEE
     /// 1800-2023 9.4.2, 9.4.3). `this` does not change during the
     /// activation.
-    fn watched_property(&self, handle: &Expr) -> bool {
+    pub(super) fn watched_property(&self, handle: &Expr) -> bool {
         let Expr::Call {
             callee: Callee::Object(op),
             args,

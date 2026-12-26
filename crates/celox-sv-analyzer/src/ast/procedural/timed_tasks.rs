@@ -42,30 +42,8 @@ pub(in crate::ast) fn classify(
         .filter(|(_, effects)| effects.suspends)
         .map(|(name, _)| name.clone())
         .collect();
-    // A wait condition only registers the events it reads `triggered` of
-    // itself; one read in a called function would miss its wakeup.
-    let triggered_readers = triggered_readers(&subroutines, &body_facts);
     concurrent_actions(&subroutines, &body_facts, &definitions, comb, ff, processes)?;
     assertion_functions(assertion_callees, &definitions, dpi_imports)?;
-    if !triggered_readers.is_empty() {
-        for body in bodies(&subroutines, comb, ff, processes) {
-            let mut found = false;
-            for statement in body {
-                statement.walk(&mut |statement| {
-                    if let Stmt::Wait(condition) = statement {
-                        const_functions::visit_expr_calls(condition, &mut |callee, _| {
-                            found |= matches!(callee, Callee::Subroutine(name) if triggered_readers.contains(name));
-                        });
-                    }
-                });
-            }
-            if found {
-                return Err(unsupported(
-                    "`triggered` read by a function called in a wait condition",
-                ));
-            }
-        }
-    }
     for (subroutine, facts) in subroutines.iter().zip(&body_facts) {
         // A task suspends through what it calls too; a function never
         // suspends, and only a fork of its own body outlives the call with
@@ -693,12 +671,10 @@ fn statement_effects_of(body: &[Stmt], forks: FunctionForks) -> Effects {
     effects
 }
 
-/// What [`classify`] reads of the body of a subroutine that depends on the
-/// body alone: the effects of its statements, its calls with the arguments
-/// they give, whether it reads `triggered`, the subroutines it calls, and
-/// whether it assigns an automatic variable nonblocking. No fact resolves
-/// a name: what the calls name is resolved by the scope, through the
-/// definitions it passes, after the facts are taken.
+/// Facts that [`classify`] can derive from a subroutine body alone.
+/// They include statement effects, calls with their arguments and
+/// nonblocking writes to automatic variables. The enclosing scope
+/// resolves the callees later, using its own definitions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ast) struct BodyFacts {
     kernel: Effects,
@@ -707,9 +683,6 @@ pub(in crate::ast) struct BodyFacts {
     calls: super::final_procedures::WalkedCalls,
     /// Those of the body and its sensitivity body.
     full_calls: super::final_procedures::WalkedCalls,
-    reads_triggered: bool,
-    /// The names its statements and expressions call.
-    called: HashSet<String>,
     automatic_nba: bool,
 }
 
@@ -717,23 +690,6 @@ impl BodyFacts {
     fn of(subroutine: &Subroutine) -> Self {
         #[cfg(test)]
         OWN_EFFECT_WALKS.with(|count| count.set(count.get() + 1));
-        let mut reads_triggered = false;
-        let mut called = HashSet::default();
-        for statement in &subroutine.body {
-            statement.walk(&mut |statement| {
-                if let Stmt::Call { name, .. } = statement {
-                    called.insert(name.clone());
-                }
-                for expr in lifetimes::stmt_exprs(statement) {
-                    reads_triggered |= events::reads_triggered(expr);
-                    const_functions::visit_expr_calls(expr, &mut |callee, _| {
-                        if let Callee::Subroutine(name) = callee {
-                            called.insert(name.clone());
-                        }
-                    });
-                }
-            });
-        }
         let mut automatic_nba = false;
         for statement in subroutine.body.iter().chain(&subroutine.sensitivity_body) {
             statement.walk(&mut |statement| match statement {
@@ -769,8 +725,6 @@ impl BodyFacts {
             full_calls: super::final_procedures::walk_calls(
                 subroutine.body.iter().chain(&subroutine.sensitivity_body),
             ),
-            reads_triggered,
-            called,
             automatic_nba,
         }
     }
@@ -828,28 +782,6 @@ impl BodyFactsCache {
     fn release_unshared(&mut self) {
         self.entries
             .retain(|_, (subroutine, _)| std::sync::Arc::strong_count(subroutine) > 1);
-    }
-}
-
-/// The subroutines that read `triggered`, themselves or through the
-/// subroutines they call.
-fn triggered_readers(
-    subroutines: &[&Subroutine],
-    facts: &[std::sync::Arc<BodyFacts>],
-) -> HashSet<String> {
-    let mut found = HashSet::default();
-    loop {
-        let previous = found.len();
-        for (subroutine, facts) in subroutines.iter().zip(facts) {
-            if !found.contains(&subroutine.name)
-                && (facts.reads_triggered || facts.called.iter().any(|name| found.contains(name)))
-            {
-                found.insert(subroutine.name.clone());
-            }
-        }
-        if previous == found.len() {
-            return found;
-        }
     }
 }
 

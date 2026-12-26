@@ -863,9 +863,8 @@ impl BodyBuilder<'_, '_, '_> {
                                 let event = self.native_value(event)?;
                                 // A level wait also checks the condition again when
                                 // a variable of the design names another event.
-                                // Locals and class properties cannot wake a wait, so
-                                // a wait on them keeps the event it started with.
-                                if self.watched_handle(&event) {
+                                // A property store can change the prefix as well.
+                                if self.watched_handle(&event) || self.watched_property(&event) {
                                     output.extend(self.wait_statements(events::call(
                                         celox_design::ProcessOp::Triggered,
                                         vec![event],
@@ -897,26 +896,29 @@ impl BodyBuilder<'_, '_, '_> {
                                     let value = self.native_scalar_value(*condition)?;
                                     (std::mem::take(&mut self.pattern_prelude), value)
                                 };
-                                let mut reads_triggered = events::reads_triggered(&condition);
-                                for stmt in &setup {
-                                    stmt.walk(&mut |stmt| match stmt {
-                                        Stmt::Assign { rhs, .. } => {
-                                            reads_triggered |= events::reads_triggered(rhs);
-                                        }
-                                        Stmt::If { condition, .. } => {
-                                            reads_triggered |= events::reads_triggered(condition);
-                                        }
-                                        _ => {}
-                                    });
-                                }
-                                if reads_triggered {
-                                    return Err(unsupported(
-                                        "`triggered` in a wait condition with other operands",
-                                    ));
-                                }
                                 if setup.is_empty() {
                                     output.extend(self.wait_statements(condition)?);
                                 } else {
+                                    // Pattern setup waits on signal changes. A
+                                    // trigger alone would never run it again.
+                                    let mut reads_triggered = events::reads_triggered(&condition);
+                                    for stmt in &setup {
+                                        stmt.walk(&mut |stmt| match stmt {
+                                            Stmt::Assign { rhs, .. } => {
+                                                reads_triggered |= events::reads_triggered(rhs);
+                                            }
+                                            Stmt::If { condition, .. } => {
+                                                reads_triggered |=
+                                                    events::reads_triggered(condition);
+                                            }
+                                            _ => {}
+                                        });
+                                    }
+                                    if reads_triggered {
+                                        return Err(unsupported(
+                                            "`triggered` in a wait condition with pattern setup",
+                                        ));
+                                    }
                                     // A pattern predicate in a wait
                                     // condition is recomputed whenever what
                                     // it reads changes, until it holds

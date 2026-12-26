@@ -340,7 +340,9 @@ pub(in crate::lowering) fn property_wait_terms<T>(
                 matches!(
                     function,
                     sv::ir::SystemFunction::Process(
-                        celox_design::ProcessOp::MailboxNum | celox_design::ProcessOp::Status
+                        celox_design::ProcessOp::MailboxNum
+                            | celox_design::ProcessOp::Status
+                            | celox_design::ProcessOp::Triggered
                     )
                 )
             })

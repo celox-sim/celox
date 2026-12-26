@@ -2,6 +2,149 @@
 
 ; IEEE 1800-2023 15.5.1, 15.5.2: a trigger unblocks the processes already
 ; waiting for the event, and only those.
+(case wait_on_triggered_or_signal
+  (source "or_signal.sv" #"
+module Top(output bit first, second);
+    event fired;
+    bit enabled;
+    initial begin
+        wait (fired.triggered || enabled);
+        first = 1;
+        #1 wait (fired.triggered || enabled);
+        second = 1;
+    end
+    initial begin
+        #2 -> fired;
+        #3 enabled = 1;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 1) (assert_eq first 0)
+  (run_until 4) (assert_eq first 1) (assert_eq second 0)
+  (run_until 6) (assert_eq second 1))
+
+(case wait_on_triggered_same_slot
+  ; A trigger remains visible throughout this time step (15.5.3).
+  (source "same_slot.sv" #"
+module Top(output bit seen);
+    event a, b;
+    initial begin
+        wait (a.triggered && b.triggered);
+        seen = 1;
+    end
+    initial begin
+        #1 -> a;
+        #1 -> b;
+        #2 -> a;
+        #0 -> b;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 3) (assert_eq seen 0)
+  (run_until 5) (assert_eq seen 1))
+
+(case wait_on_triggered_indirect
+  (source "function.sv" #"
+module Top(output bit seen);
+    event a, b, selected;
+    function automatic bit fired();
+        return selected.triggered;
+    endfunction
+    function automatic bit ready();
+        return fired();
+    endfunction
+    initial begin
+        selected = a;
+        wait (ready());
+        seen = 1;
+    end
+    initial begin
+        #1 selected = b;
+        #1 -> a;
+        #2 -> b;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 3) (assert_eq seen 0)
+  (run_until 5) (assert_eq seen 1))
+
+(case wait_on_triggered_expiry
+  ; The expiration of the triggered state alone never wakes a process.
+  (source "expiry.sv" #"
+module Top(output bit seen);
+    event fired;
+    bit done, unrelated;
+    initial begin
+        -> fired;
+        wait (!fired.triggered || done);
+        seen = 1;
+    end
+    initial begin
+        #2 unrelated = 1;
+        #3 done = 1;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 3) (assert_eq seen 0)
+  (run_until 6) (assert_eq seen 1))
+
+(case wait_on_triggered_mailbox_count
+  (source "mailbox.sv" #"
+module Top(output int seen);
+    event fired;
+    mailbox #(int) m = new;
+    initial begin
+        wait (fired.triggered && m.num() != 0);
+        m.get(seen);
+    end
+    initial begin
+        #1 -> fired;
+        #1 m.put(9);
+        #2 -> fired;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 3) (assert_eq seen 0)
+  (run_until 5) (assert_eq seen 9))
+
+(case wait_on_triggered_member
+  (source "member.sv" #"
+module Top(output bit first, second);
+    class Channel;
+        event ready;
+        bit enabled;
+        function bit complete();
+            return enabled && ready.triggered;
+        endfunction
+    endclass
+    Channel c;
+    event other;
+    initial begin
+        c = new;
+        wait (c.complete());
+        first = 1;
+        #1 wait (c.ready.triggered);
+        second = 1;
+    end
+    initial begin
+        #1 -> c.ready;
+        #1 c.enabled = 1;
+        #1 -> c.ready;
+        #2 c.ready = other;
+        #1 -> other;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 2) (assert_eq first 0)
+  (run_until 4) (assert_eq first 1) (assert_eq second 0)
+  (run_until 7) (assert_eq second 1))
+
 (case trigger_unblocks_processes_already_waiting
  (source "trigger.sv" #"module Top(output int q);
  event e;
