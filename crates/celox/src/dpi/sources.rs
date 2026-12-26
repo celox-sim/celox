@@ -114,7 +114,7 @@ struct Subroutine {
 struct Scope {
     name: String,
     package: bool,
-    local_dispatch: bool,
+    lexical_adapter: bool,
     implicit: bool,
     site: (usize, usize),
 }
@@ -129,6 +129,8 @@ struct Bindings {
     // The native declaration being replaced, in its preprocessed SV file.
     sites: Vec<(usize, Range<usize>)>,
     export_sites: Vec<(usize, usize)>,
+    // Module-level adapters for exports declared in generate or interface scopes.
+    receiver_sites: Vec<(usize, usize, usize)>,
     // Insert the dispatcher in the same time scope as the first bound unit.
     dispatcher_site: Option<(usize, usize, String)>,
     monitor_sites: Vec<(usize, usize)>,
@@ -648,7 +650,7 @@ impl Bindings {
                             name: unit_name.to_owned(),
                             package: unit.is_none_or(|u| u.kind == UnitKind::Package),
                             implicit,
-                            local_dispatch: group_index != 0
+                            lexical_adapter: group_index != 0
                                 || unit.is_some_and(|u| u.kind == UnitKind::Interface),
                             site: (file, range.start),
                         });
@@ -783,6 +785,16 @@ impl Bindings {
                         self.imports.push(binding);
                     } else {
                         self.export_sites.push((file, range.end));
+                        if self.scopes[scope].lexical_adapter
+                            && let Some(unit) = unit
+                        {
+                            for (owner_file, owner) in scopes.module_owners(file, unit) {
+                                let tokens = &scopes.declarations(owner_file).tokens;
+                                let offset = tokens[owner.body.end].origin.spelling.start;
+                                self.receiver_sites
+                                    .push((owner_file, offset, self.exports.len()));
+                            }
+                        }
                         self.exports.push(binding);
                     }
                 }
@@ -920,12 +932,6 @@ impl Bindings {
                 if export.task && !sub.task {
                     continue;
                 }
-                if self.scopes[export.scope].local_dispatch {
-                    if sub.scope == export.scope {
-                        writeln!(sv, "{id}: if (celox$dpi::celox_dpi_scope({handle}) == celox$scope) celox$invoke{id}({handle}); else $fatal(1, \"invalid DPI-C callback scope\");").unwrap();
-                    }
-                    continue;
-                }
                 let dispatcher = if export.task {
                     "dispatch_task"
                 } else {
@@ -971,11 +977,7 @@ impl Bindings {
             sv.push_str(SV_MONITOR);
         }
         for task in [false, true] {
-            if !self
-                .exports
-                .iter()
-                .any(|e| e.task == task && !self.scopes[e.scope].local_dispatch)
-            {
+            if !self.exports.iter().any(|e| e.task == task) {
                 continue;
             }
             let (kind, ret) = if task {
@@ -1001,6 +1003,34 @@ end{kind}"#
         sv
     }
 
+    // Keep the virtual method at module scope. The compiler connects the
+    // two marked routines to the active instances in this specialization.
+    fn receiver_adapter(&self, index: usize, owner: usize) -> String {
+        let id = index + 1;
+        let (kind, ret) = if self.exports[index].task {
+            ("task", "")
+        } else {
+            ("function", "void ")
+        };
+        format!(
+            r#"
+function automatic void celox$each$attach{id}((* celox_dpi_instances *) input celox$dpi::callback_{kind} receiver);
+endfunction
+{kind} automatic {ret}celox$each$invoke{id}((* celox_dpi_instances *) input longint handle);
+end{kind}
+class celox$receiver{owner} extends celox$dpi::callback_{kind};
+    function new();
+        celox$each$attach{id}(this);
+    endfunction
+    virtual {kind} {ret}celox$invoke(longint handle);
+        celox$each$invoke{id}(handle);
+    end{kind}
+endclass
+celox$receiver{owner} celox$receiver_object{owner} = new;
+"#
+        )
+    }
+
     fn export_adapter(&self, index: usize) -> String {
         let sub = &self.exports[index];
         let scope = &self.scopes[sub.scope];
@@ -1014,13 +1044,15 @@ end{kind}"#
         } else {
             ("function", "void ")
         };
-        // Interface and generate declarations have a lexical receiver.
-        // Keep the call in that scope so genvars and interface members bind
-        // to the instance making the context import.
-        if scope.local_dispatch {
+        // Bind local types, genvars and interface members at the declaration.
+        // A single adapter can serve multiple instances in the same module.
+        if scope.lexical_adapter {
             writeln!(
                 sv,
-                "{kind} automatic {ret}celox$invoke{id}(input longint handle);"
+                r#"function automatic void celox$attach{id}(input celox$dpi::callback_{kind} receiver);
+    celox$dpi::targets_{kind}[{{celox$scope, 32'd{id}}}] = receiver;
+endfunction
+{kind} automatic {ret}celox$invoke{id}(input longint handle);"#
             )
             .unwrap();
         } else {
@@ -1031,6 +1063,13 @@ end{kind}"#
         }
         for (i, p) in sub.ports.iter().enumerate() {
             writeln!(sv, "{} a{i}{};", p.ty.sv, p.ty.dimensions).unwrap();
+        }
+        if scope.lexical_adapter {
+            writeln!(
+                sv,
+                "if (celox$dpi::celox_dpi_scope(handle) != celox$scope) return;"
+            )
+            .unwrap();
         }
         for (i, p) in sub
             .ports
@@ -1063,7 +1102,7 @@ end{kind}"#
             ty.set(&mut sv, "handle", sub.ports.len(), "result", &key);
         }
         writeln!(sv, "end{kind}").unwrap();
-        if !scope.local_dispatch {
+        if !scope.lexical_adapter {
             writeln!(sv, "endclass\ncelox$callback{id} celox$object{id} = new;").unwrap();
         }
         sv
@@ -1398,6 +1437,13 @@ impl DpiSources {
         }
         for (id, &(file, offset)) in bindings.export_sites.iter().enumerate() {
             edits.push((file, offset..offset, bindings.export_adapter(id)));
+        }
+        for (owner, &(file, offset, index)) in bindings.receiver_sites.iter().enumerate() {
+            edits.push((
+                file,
+                offset..offset,
+                bindings.receiver_adapter(index, owner),
+            ));
         }
         // svGetScopeFromName can also select instances with no import
         // or export. They have no C entry or export dispatch number.

@@ -15,6 +15,69 @@ use crate::ir::{
     DpiArgument, DpiBuiltin, DpiDirection, DpiField, DpiImport, DpiStructure, DpiType,
 };
 
+/// A module owns the adapter object for exports in its generate blocks and
+/// interface instances. Only elaboration knows which of those scopes exist
+/// in this specialization. Connect the adapter to their lexical helpers now,
+/// before the reachability pass can discard otherwise uncalled exports.
+pub(super) fn connect_receivers(
+    tree: &AnalysisContext<'_>,
+    dims: &PackedDimensions,
+    declaration: &celox_sv_syntax::Subroutine,
+    sub: &mut Subroutine,
+) {
+    let Some(helper) = sub.name.strip_prefix("celox$each$") else {
+        return;
+    };
+    let (Some([port]), [param]) = (declaration.ports.as_deref(), sub.params.as_slice()) else {
+        return;
+    };
+    let syntax = tree.declarations();
+    let id = if !sub.is_task && param.r#type.kind() == crate::ir::TypeKind::Object {
+        helper.strip_prefix("attach")
+    } else if matches!(&syntax.data_type(port.data_type).kind,
+        celox_sv_syntax::DataTypeKind::Builtin(ty) if ty == "longint")
+    {
+        helper.strip_prefix("invoke")
+    } else {
+        None
+    };
+    if !id.is_some_and(|id| id.parse::<usize>().is_ok())
+        || !sub.automatic
+        || sub.return_type.is_some()
+        || !declaration.items.is_empty()
+        || port.direction != Some(celox_sv_syntax::Direction::Input)
+        || !port.dimensions.is_empty()
+        || port.default.is_some()
+        || !syntax
+            .token_slice()
+            .range(port.tokens.range())
+            .filter(|token| !token.is_trivia())
+            .map(|token| token.text)
+            .take(3)
+            .eq(["(*", "celox_dpi_instances", "*)"])
+    {
+        return;
+    }
+    let helper = format!("celox${helper}");
+    let mut targets = dims.generated_subroutines.names(&helper).to_vec();
+    for (path, bound) in &tree.imported.interface_members {
+        if path
+            .rsplit_once('.')
+            .is_some_and(|(_, member)| member == helper)
+            && tree.imported.instance_items.contains(bound)
+        {
+            targets.push(bound.clone());
+        }
+    }
+    targets.sort_unstable();
+    targets.dedup();
+    sub.body.extend(targets.into_iter().map(|name| Stmt::Call {
+        name,
+        args: vec![Some(Expr::Ident(param.name.clone()))],
+        arg_order: Vec::new(),
+    }));
+}
+
 /// The SystemVerilog type of an argument or result of C type `r#type`.
 pub(super) fn argument_type(session: &mut Session, r#type: DpiType) -> Option<Type> {
     match r#type {
