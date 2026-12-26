@@ -48,6 +48,26 @@ fn bound_instances_are_instances_of_their_target() {
 }
 
 #[test]
+fn scalar_bind_actuals_are_classified_in_the_target_scope() {
+    for target in [
+        // b inherits a scalar port type even though an interface is named b.
+        "interface b; endinterface module n(input logic [7:0] a, b); endmodule",
+        // The interface instance is visible as g.b, not as b.
+        "module n; logic [7:0] b; if (1) begin : g i b(.d(8'd1)); end endmodule",
+    ] {
+        let source = format!("{MODULES}{target} bind n c k(.v(b));");
+        let ir = analyze(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
+        let module = ir.modules().iter().find(|m| m.name() == "n").unwrap();
+        assert!(
+            module
+                .instances()
+                .iter()
+                .any(|instance| instance.name() == "k")
+        );
+    }
+}
+
+#[test]
 fn unsupported_bind_targets_name_themselves() {
     for (items, construct) in [
         (
@@ -73,6 +93,14 @@ fn unsupported_bind_targets_name_themselves() {
         ),
         (
             "module n; i b(.d(8'd0)); endmodule bind n c k(.v(b.d));",
+            "interface port or instance `b`",
+        ),
+        (
+            "module n(i a, b); endmodule bind n c k(.v(b.d));",
+            "interface port or instance `b`",
+        ),
+        (
+            "module n; generate i b(.d(8'd0)); endgenerate endmodule bind n c k(.v(b.d));",
             "interface port or instance `b`",
         ),
     ] {
