@@ -651,14 +651,7 @@ pub(super) fn emit_select_memory(
         return Ok(true);
     }
 
-    let reg = resolve(assignment, cond);
-    if asm.predicates.byte_only.contains(&cond) {
-        let c = preg_to_reg8(reg);
-        asm.test(c, c)?;
-    } else {
-        let c = preg_to_reg64(reg);
-        asm.test(c, c)?;
-    }
+    asm.test_predicate(cond, resolve(assignment, cond))?;
     if true_val == memory_vreg {
         let fv = preg_to_reg64(resolve(assignment, false_val));
         if d != fv {

@@ -3,6 +3,14 @@
 use super::*;
 use iced_x86::{Instruction, Mnemonic as M, OpKind as K, Register};
 
+/// What the uses of a comparison require. A byte store and a byte test
+/// can observe only the SETcc result. Other uses require all 64 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Predicate {
+    LowByte(AsmRegister8),
+    Full(PhysReg),
+}
+
 #[derive(Default)]
 pub(super) struct Predicates {
     pub(super) byte_only: HashSet<VReg>,
@@ -11,6 +19,14 @@ pub(super) struct Predicates {
 }
 
 impl Predicates {
+    fn operand(&self, value: VReg, reg: PhysReg) -> Predicate {
+        if self.byte_only.contains(&value) {
+            Predicate::LowByte(preg_to_reg8(reg))
+        } else {
+            Predicate::Full(reg)
+        }
+    }
+
     pub(super) fn prepare(&mut self, func: &MFunction, uses: &HashMap<VReg, usize>) {
         // Only a byte store and a select condition may consume the result.
         // All other uses (including edge copies and select arms) require
@@ -67,7 +83,7 @@ impl EmitAssembler {
         let reg = resolve(assignment, dst);
         let byte = preg_to_reg8(reg);
         emit_setcc(self, byte, kind)?;
-        if !self.predicates.byte_only.contains(&dst) {
+        if let Predicate::Full(reg) = self.predicates.operand(dst, reg) {
             self.movzx(preg_to_reg32(reg), byte)?;
         }
         self.predicates.last = Some((dst, kind, self.instructions().len()));
@@ -91,13 +107,17 @@ impl EmitAssembler {
         {
             return Ok(kind);
         }
-        if self.predicates.byte_only.contains(&cond) {
-            let byte = preg_to_reg8(reg);
-            self.test(byte, byte)?;
-        } else {
-            self.test_zero(reg)?;
-        }
+        self.test_predicate(cond, reg)?;
         Ok(CmpKind::Ne)
+    }
+
+    /// Both register and memory selects must test exactly the bits the
+    /// materialization made valid. Nothing constrains the rest of a byte value.
+    pub(super) fn test_predicate(&mut self, cond: VReg, reg: PhysReg) -> Result<(), IcedError> {
+        match self.predicates.operand(cond, reg) {
+            Predicate::LowByte(byte) => self.test(byte, byte),
+            Predicate::Full(reg) => self.test_zero(reg),
+        }
     }
 
     pub(super) fn select_flags(
