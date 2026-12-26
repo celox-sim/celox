@@ -205,6 +205,9 @@ fn comb_processes_from_item(
                             )],
                         ));
                     }
+                    if var.input.is_none() {
+                        continue;
+                    }
                     let Some(id) = var.expression else { continue };
                     let value = locators::with_locals(
                         session,

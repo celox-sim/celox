@@ -1232,13 +1232,16 @@ impl InterfaceDecl {
             .filter(|name| self.member(name).is_some())
     }
 
-    /// The signal driven by `block.var` (14.5, 14.16).
-    fn clocking_target(&self, block: &str, var: String) -> String {
+    /// The leaves driven by `block.var` (14.5, 14.16).
+    fn clocking_targets<'a>(
+        &'a self,
+        block: &'a str,
+        var: &'a str,
+    ) -> impl Iterator<Item = String> + 'a {
         self.clocking_outputs
             .iter()
-            .find(|(owner, name, _)| owner == block && name == &var)
+            .filter(move |(owner, name, _)| owner == block && name == var)
             .map(|(_, _, signal)| signal.clone())
-            .unwrap_or(var)
     }
 
     /// The members that `functions` access: an output for a member one of
@@ -1266,9 +1269,10 @@ impl InterfaceDecl {
                         // A synchronous drive writes the selected signal,
                         // never the event or any other output of the block.
                         if written && let Some(var) = file.next_member((*start, *end)) {
-                            let var = self.clocking_target(name, var);
-                            captured.clocking_driven.insert(var.clone());
-                            captured.members.insert(var, Direction::Output);
+                            for signal in self.clocking_targets(name, &var) {
+                                captured.clocking_driven.insert(signal.clone());
+                                captured.members.insert(signal, Direction::Output);
+                            }
                         }
                         continue;
                     }
@@ -2317,9 +2321,10 @@ impl<'a> Design<'a> {
                         && declaration.clockings.contains_key(&item)
                         && let Some(var) = file.next_member(span)
                     {
-                        let target = declaration.clocking_target(&item, var);
-                        uses.clocking_drives
-                            .push((reference.handle.clone(), target, context));
+                        for target in declaration.clocking_targets(&item, &var) {
+                            uses.clocking_drives
+                                .push((reference.handle.clone(), target, context));
+                        }
                     } else {
                         uses.writes
                             .push((reference.handle.clone(), item.clone(), context));
@@ -3893,11 +3898,10 @@ impl InterfaceDecl {
                     })?;
                 }
                 for var in block.vars.iter().filter(|var| var.output.is_some()) {
-                    self.clocking_outputs.push((
-                        block.name.clone(),
-                        var.name.clone(),
-                        var.driven_signal().to_owned(),
-                    ));
+                    for member in clocking::output_members(var, native)? {
+                        self.clocking_outputs
+                            .push((block.name.clone(), var.name.clone(), member));
+                    }
                 }
                 self.clockings.insert(block.name, variables);
                 self.items.push(Item::Process(span));

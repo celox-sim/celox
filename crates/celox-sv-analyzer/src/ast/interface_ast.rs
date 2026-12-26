@@ -209,6 +209,8 @@ fn analyze_body(
         session,
         &symbols.const_env,
         &symbols.type_aliases,
+        &module.signals,
+        &module.ports,
         |_| symbols.parameter_values.clone(),
     )?);
     Ok(module)
@@ -467,9 +469,23 @@ fn signature_from(
         .collect::<Vec<_>>();
     let properties = SignatureMembers {
         enumerations,
-        clocking_outputs: clocking::interface_outputs(tree, session, &env, &aliases, |session| {
-            parameter_value_env_with_imported(tree, session, &module.parameters, &env, &imported)
-        })?,
+        clocking_outputs: clocking::interface_outputs(
+            tree,
+            session,
+            &env,
+            &aliases,
+            &declarations,
+            &module.ports,
+            |session| {
+                parameter_value_env_with_imported(
+                    tree,
+                    session,
+                    &module.parameters,
+                    &env,
+                    &imported,
+                )
+            },
+        )?,
     };
     let names = names
         .iter()
