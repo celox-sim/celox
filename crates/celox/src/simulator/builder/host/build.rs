@@ -778,6 +778,15 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         } else {
             layout_mode
         };
+        if self.options.diagnostics.native_word_pack
+            && native_image
+            && !vcd_recording
+            && self.options.optimize_options.parallel_lanes() == 1
+            && !self.options.four_state
+            && self.options.signal_access.force_signals.is_empty()
+        {
+            super::word_pack::run(&mut program);
+        }
         // Build memory layout (consumes semantic layout requirements).
         let layout_start = phase_timing.then(crate::timing::now);
         // Native lanes and nested calls share one window. Reserve it

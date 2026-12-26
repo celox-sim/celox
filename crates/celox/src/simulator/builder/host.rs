@@ -12,6 +12,7 @@ mod options;
 mod simulation;
 #[cfg(test)]
 mod tests;
+mod word_pack;
 pub use native_compilation::*;
 pub use options::*;
 
