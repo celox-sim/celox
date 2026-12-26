@@ -1223,6 +1223,14 @@ Celox provides `svdpi.h` for the standard types and APIs and `sv_dpi.h` for
 design-specific callback prototypes. Use `extern "C"` for DPI entry points
 defined in C++ when the generated header does not declare them.
 
+For SV3.1a code, `import "DPI"` and `export "DPI"` select the deprecated
+packed array interface (IEEE 1800-2023 H.14). Celox warns on each declaration.
+Include `svdpi.h` for the opaque `svBitPackedArrRef` and `svLogicPackedArrRef`
+handles and accessors, or `svdpi_src.h` to also declare packed storage with
+`SV_BIT_PACKED_ARRAY` and `SV_LOGIC_PACKED_ARRAY`. Use one specifier for all
+declarations of a C symbol. Switching to `"DPI-C"` may require changes
+to the C code.
+
 On Linux, libraries passed to `celox run --dpi-lib` can also call back into SV.
 On Linux with glibc, each simulation loads its precompiled callback libraries
 and their dependencies in a separate loader namespace. On other Linux systems,

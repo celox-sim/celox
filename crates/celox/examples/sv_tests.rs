@@ -1274,6 +1274,62 @@ int bounds(const svOpenArrayHandle h, int n, int step) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_legacy_direct_uses_opaque_packed_references() {
+        let sv = r#"module top;
+    import "DPI" function void adjust(input bit [70:0] bits, inout logic [65:0] v);
+    initial begin
+        logic [65:0] value;
+        value = 'z;
+        adjust(71'h4_0000_0000_0000_0000, value);
+        if (value[65:64] !== 2'bxz || value[63:32] !== 32'h76543210 ||
+            value[31:0] !== 'z) $fatal(1, "value %h", value);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void adjust(const svBitPackedArrRef bits, svLogicPackedArrRef v) {
+    if (!svGetSelectBit(bits, 66) || svGetSelectLogic(v, 65) != sv_z) return;
+    svPutSelectLogic(v, 65, sv_x);
+    svPutPartSelectLogic(v, (svLogicVec32){0x76543210u, 0}, 32, 32);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_legacy_task_uses_opaque_packed_references() {
+        let sv = r#"module top;
+    import "DPI" context task apply(input bit [64:0] src, inout logic [64:0] dst);
+    export "DPI" task rotate;
+    task automatic rotate(input bit [64:0] src, inout logic [64:0] dst);
+        #3;
+        if (src[64:63] == 2'b11 && dst[32] === 1'bz)
+            dst[64:62] = 3'bx1z;
+    endtask
+    initial begin
+        logic [64:0] data;
+        data = 'z;
+        apply(65'h1_0000_0000_0000_0000, data);
+        if ($time != 3 || data[64:61] !== 4'bx1zz ||
+            data[33:31] !== 3'bz0z) $fatal(1, "value %h", data);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include "svdpi_src.h"
+int apply(const svBitPackedArrRef src, svLogicPackedArrRef dst) {
+    SV_BIT_PACKED_ARRAY(65, tmp);
+    svBitVec32 copy[SV_CANONICAL_SIZE(65)];
+    svGetBitVec32(copy, src, 65);
+    svPutBitVec32(&tmp, copy, 65);
+    svPutSelectBit(&tmp, 63, 1);
+    if (rotate(&tmp, dst)) return 1;
+    if (svGetSelectLogic(dst, 64) == sv_x) svPutSelectLogic(dst, 32, sv_0);
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_sv31a_packed_accessors() {
         let sv = r#"module top;
     import "DPI-C" function int compatibility();
@@ -3092,6 +3148,17 @@ void edit(svBitVecVal *v) {
     if (v[1] == 0x33 && v[3] == 0x44) { v[1] = 0x55; v[3] = 0x66; }
 }"#;
         run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_linkage_distinguishes_legacy_and_c_specifiers() {
+        let sv = r#"module top;
+    import "DPI" context function int legacy(int a);
+    import "DPI-C" context legacy = function int modern(int a);
+endmodule"#;
+        let error = run_dpi(sv, "", false).unwrap_err();
+        assert!(error.contains("incompatible DPI-C signatures"), "{error}");
     }
 
     #[cfg(unix)]
