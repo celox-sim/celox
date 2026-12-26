@@ -315,6 +315,12 @@ pub(super) fn interface_variable(
     let Ok((mut parts, None)) = direct::path(id, native, tree, session, dimensions) else {
         return None;
     };
+    // A query may already have resolved the whole path to one signal,
+    // e.g. a clockvar or the template for a virtual interface member.
+    // Keep the signal's declared bounds instead of just its bit count.
+    if dimensions.type_query && parts.len() == 1 {
+        return parts.pop();
+    }
     if parts.len() < 2 || !packed_structs::bind_interface_path(tree, &mut parts, dimensions) {
         return None;
     }
