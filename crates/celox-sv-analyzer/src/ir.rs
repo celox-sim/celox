@@ -3916,10 +3916,26 @@ pub enum DpiDirection {
 /// of an unpacked structure (IEEE 1800-2023 H.7.8).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DpiField {
+    /// Start of the SV leaf. For a record-array leaf, combine it with
+    /// the offsets and strides from [`DpiArgument::record_arrays`].
     pub bit_offset: usize,
+    /// C offset at the lowest numerical index in each dimension.
     pub byte_offset: usize,
     pub ty: DpiType,
+    /// Unpacked dimensions along the path to the member, outermost first.
     pub bounds: Vec<(i32, i32)>,
+}
+
+/// An enclosing array of unpacked records. SV concatenates the bits of
+/// each record and C repeats the full structure including tail padding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DpiRecordArray {
+    /// How many dimensions of the member path select a record here.
+    pub rank: usize,
+    /// Offset of this field in each repeated SV record.
+    pub member_bit: usize,
+    pub bits: usize,
+    pub bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -3939,6 +3955,7 @@ pub struct DpiArgument {
     /// The SV element type, before conversion to the C representation.
     pub(crate) element: Option<Box<ast::Type>>,
     pub(crate) structure: Option<std::sync::Arc<DpiStructure>>,
+    pub(crate) record_arrays: Vec<Vec<DpiRecordArray>>,
     direction: DpiDirection,
     dimensions: Vec<Option<(i32, i32)>>,
     open_packed: bool,
@@ -3957,6 +3974,7 @@ impl DpiArgument {
             packed_bounds: Vec::new(),
             element: None,
             structure: None,
+            record_arrays: Vec::new(),
             direction,
             dimensions: Vec::new(),
             open_packed: false,
@@ -3977,6 +3995,12 @@ impl DpiArgument {
     /// bounds from the actual at the call site (IEEE 1800-2023 H.7.6).
     pub fn dimensions(&self) -> &[Option<(i32, i32)>] {
         &self.dimensions
+    }
+
+    /// Arrays of records enclosing a field in declaration order,
+    /// listed from the innermost record out.
+    pub fn record_arrays(&self, field: usize) -> &[DpiRecordArray] {
+        self.record_arrays.get(field).map_or(&[], Vec::as_slice)
     }
 
     pub fn structure(&self) -> Option<&DpiStructure> {
@@ -4119,6 +4143,7 @@ impl DpiImport {
                     && a.dimensions == b.dimensions
                     && a.packed_bounds == b.packed_bounds
                     && a.structure == b.structure
+                    && a.record_arrays == b.record_arrays
             })
     }
 
