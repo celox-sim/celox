@@ -124,8 +124,46 @@ struct NamedObject {
     /// Whether the elements are string handles, which a file records as
     /// references to its strings section.
     strings: bool,
+    /// String fields of a mixed record, in logical bit order.
+    embedded_strings: Vec<usize>,
     /// Whether the elements are object handles, which a file cannot record.
     objects: bool,
+}
+
+impl NamedObject {
+    /// The rest of a mixed record, including its four-state mask, is
+    /// ordinary data. Replace just the handle bits when crossing heaps.
+    fn string_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        let end = if self.strings { self.signal.width } else { 0 };
+        (0..end)
+            .step_by(celox_design::HANDLE_WIDTH)
+            .chain(self.embedded_strings.iter().copied())
+    }
+
+    /// Return offsets within the signal. A scheduled update may cover any
+    /// number of neighboring fields, but never part of a string handle.
+    fn embedded_range(&self, start: usize, width: usize) -> Option<&[usize]> {
+        let end = start.checked_add(width)?;
+        if end > self.signal.width {
+            return None;
+        }
+        let bits = &self.embedded_strings;
+        let first = bits.partition_point(|&bit| bit + celox_design::HANDLE_WIDTH <= start);
+        let last = bits.partition_point(|&bit| bit < end);
+        let fields = bits.get(first..last)?;
+        if fields.first().is_some_and(|&bit| bit < start)
+            || fields
+                .last()
+                .is_some_and(|&bit| bit + celox_design::HANDLE_WIDTH > end)
+        {
+            return None;
+        }
+        Some(fields)
+    }
+
+    fn has_strings(&self) -> bool {
+        self.strings || !self.embedded_strings.is_empty()
+    }
 }
 
 /// The state objects of a built design, with the paths and roles that state
@@ -185,6 +223,11 @@ impl StateSchema {
                     } else {
                         StateRole::State
                     },
+                    embedded_strings: design
+                        .embedded_strings
+                        .get(address)
+                        .cloned()
+                        .unwrap_or_default(),
                     strings: design.state_objects.get(address).is_some_and(|metadata| {
                         metadata.value_kind == celox_design::ValueKind::StrRef
                     }),
@@ -241,15 +284,8 @@ impl StateSchema {
             if named.objects && object.value.iter().any(|&byte| byte != 0) {
                 return Err(StateError::Objects(named.path.clone()));
             }
-            if !named.strings {
-                continue;
-            }
-            for element in object
-                .value
-                .as_chunks_mut::<{ celox_heap::HANDLE_BYTES }>()
-                .0
-            {
-                let handle = celox_heap::Handle::from_le_bytes(*element);
+            for bit in named.string_slots() {
+                let handle = read_handle(&object.value, bit);
                 let contents = heap.string(handle);
                 let id = if contents.is_empty() {
                     0
@@ -260,7 +296,7 @@ impl StateSchema {
                         strings.len() as u32
                     })
                 };
-                element.copy_from_slice(&id.to_le_bytes());
+                write_handle(&mut object.value, bit, id);
             }
         }
         Ok(StateFile {
@@ -326,6 +362,18 @@ impl StateSchema {
                 mismatch.missing_in_design.push(object.path.clone());
             }
         }
+        for (object, saved) in seeds.iter().chain(&writes) {
+            if object.has_strings()
+                && (saved.value.len() != object.signal.width.div_ceil(8)
+                    || object
+                        .string_slots()
+                        .any(|bit| read_handle(&saved.value, bit) as usize > file.strings.len()))
+            {
+                mismatch
+                    .unknown_names
+                    .push(format!("invalid string reference in {}", object.path));
+            }
+        }
         if !mismatch.is_empty() {
             return Err(mismatch);
         }
@@ -337,15 +385,15 @@ impl StateSchema {
         }
         for (named, object) in seeds.into_iter().chain(writes) {
             let signal = named.signal;
-            let value = if named.strings {
+            let value = if named.has_strings() {
                 let mut value = object.value.clone();
-                for element in value.as_chunks_mut::<{ celox_heap::HANDLE_BYTES }>().0 {
-                    let id = u32::from_le_bytes(*element) as usize;
+                for bit in named.string_slots() {
+                    let id = read_handle(&value, bit) as usize;
                     let contents = id
                         .checked_sub(1)
                         .and_then(|index| file.strings.get(index))
                         .map_or(&[][..], Vec::as_slice);
-                    element.copy_from_slice(&backend.heap_mut().intern(contents).to_le_bytes());
+                    write_handle(&mut value, bit, backend.heap_mut().intern(contents));
                 }
                 BigUint::from_bytes_le(&value)
             } else {
@@ -636,12 +684,25 @@ impl<B: SimBackend> Simulator<B> {
         let kernel = |index: usize| state.activations.get(index).map_or(index, |a| a.kernel);
         let mut name_nba = |update: &celox_runtime::NbaUpdate| -> Result<NbaRecord, StateError> {
             let target = path(update.target);
+            let object = objects.get(&update.target.offset);
+            let embedded = if let Some(object) = object.filter(|o| !o.embedded_strings.is_empty()) {
+                object
+                    .embedded_range(update.lsb, update.width)
+                    .ok_or_else(|| {
+                        activations::mismatch(format!("partial string update to {target}"))
+                    })?
+            } else {
+                &[]
+            };
             let string_ids = update.string_index.is_none()
-                && objects
-                    .get(&update.target.offset)
-                    .is_some_and(|o| o.strings);
+                && (object.is_some_and(|o| o.strings) || !embedded.is_empty());
             let mut value = update.value.0.to_bytes_le();
-            if string_ids {
+            if string_ids && !embedded.is_empty() {
+                value.resize(update.width.div_ceil(8), 0);
+                for &bit in embedded {
+                    self.capture_string_at(&mut value, bit - update.lsb, strings)?;
+                }
+            } else if string_ids {
                 if !update.lsb.is_multiple_of(celox_design::HANDLE_WIDTH)
                     || !update.width.is_multiple_of(celox_design::HANDLE_WIDTH)
                     || value.len() > update.width / 8
@@ -1355,5 +1416,35 @@ impl<B: SimBackend> Simulator<B> {
             host_pending: record.processes.host_pending,
             finished: record.processes.finished,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_record_writes_must_cover_whole_string_slots() {
+        let packet = NamedObject {
+            path: "packet".into(),
+            signal: SignalSlot {
+                offset: 0,
+                width: 138,
+                is_4state: true,
+                array_layout: None,
+            },
+            role: StateRole::State,
+            strings: false,
+            embedded_strings: vec![5, 74],
+            objects: false,
+        };
+        assert_eq!(packet.embedded_range(0, 138), Some(&[5, 74][..]));
+        assert_eq!(packet.embedded_range(5, 32), Some(&[5][..]));
+        assert_eq!(packet.embedded_range(69, 69), Some(&[74][..]));
+        assert_eq!(packet.embedded_range(37, 37), Some(&[][..]));
+        assert_eq!(packet.embedded_range(6, 32), None);
+        assert_eq!(packet.embedded_range(37, 38), None);
+        assert_eq!(packet.embedded_range(106, 33), None);
+        assert_eq!(packet.embedded_range(74, usize::MAX), None);
     }
 }

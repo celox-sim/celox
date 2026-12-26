@@ -40,6 +40,7 @@ impl ProcModule<'_> {
         let variable = self.variables.get_mut(&id).expect("a new temporary");
         variable.float = shape.float;
         variable.value_kind = shape.value_kind;
+        variable.embedded_strings = shape.embedded_strings;
         variable.array_dims = shape.array_dims;
         variable.unpacked_ranges = shape.unpacked_ranges;
         Ok((id, name))
@@ -237,6 +238,7 @@ impl ProcModule<'_> {
             signed: false,
             is_4state: source.is_4state,
             is_unpacked_struct: false,
+            embedded_strings: None,
             union_default: None,
             packed_ranges: vec![(0, 0)],
             array_dims: Vec::new(),
@@ -333,6 +335,7 @@ pub(in crate::lowering) fn register_locals(
                 signed: type_info.signed,
                 is_4state: type_info.is_4state,
                 is_unpacked_struct: type_info.is_unpacked_struct,
+                embedded_strings: type_info.embedded_strings,
                 union_default: type_info.union_default,
                 packed_ranges: type_info.packed_ranges,
                 array_dims: type_info.array_dims,
@@ -388,6 +391,7 @@ impl SvVariable {
             signed,
             is_4state,
             is_unpacked_struct: false,
+            embedded_strings: None,
             union_default: None,
             packed_ranges: vec![(i128::try_from(width.max(1)).unwrap_or(1) - 1, 0)],
             array_dims: Vec::new(),

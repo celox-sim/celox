@@ -43,7 +43,13 @@ fn frame_value_matches(
         }
     }
     match value.kind {
-        FrameValueKind::Bits => object.signal.is_4state || value.mask.iter().all(|&b| b == 0),
+        FrameValueKind::Bits => {
+            (object.signal.is_4state || value.mask.iter().all(|&b| b == 0))
+                && object
+                    .embedded_strings
+                    .iter()
+                    .all(|&bit| read_handle(&value.value, bit) as usize <= strings.len())
+        }
         FrameValueKind::Object => value.value.iter().chain(&value.mask).all(|&b| b == 0),
         FrameValueKind::String => {
             value.mask.iter().all(|&b| b == 0)
@@ -85,10 +91,8 @@ impl<B: SimBackend> Simulator<B> {
             bytes_value
         };
         let mut bits = encode(&value.0);
-        if object.strings {
-            for element in bits.as_chunks_mut::<{ celox_heap::HANDLE_BYTES }>().0 {
-                self.capture_string(element, strings)?;
-            }
+        for bit in object.string_slots() {
+            self.capture_string_at(&mut bits, bit, strings)?;
         }
         Ok(FrameValueRecord {
             width: object.signal.width as u64,
@@ -97,6 +101,18 @@ impl<B: SimBackend> Simulator<B> {
             value: bits,
             mask: encode(&value.1),
         })
+    }
+
+    pub(super) fn capture_string_at(
+        &self,
+        value: &mut [u8],
+        bit: usize,
+        strings: &mut Vec<Vec<u8>>,
+    ) -> Result<(), StateError> {
+        let mut bytes = read_handle(value, bit).to_le_bytes();
+        self.capture_string(&mut bytes, strings)?;
+        write_handle(value, bit, u32::from_le_bytes(bytes));
+        Ok(())
     }
 
     /// Replace the string handle `element` by its portable ID: 0 for `""`,
@@ -184,9 +200,7 @@ impl<B: SimBackend> Simulator<B> {
                         write_handle(&mut stack, offset, id);
                     }
                     celox_design::ValueKind::StrRef => {
-                        let mut bytes = handle.to_le_bytes();
-                        self.capture_string(&mut bytes, strings)?;
-                        write_handle(&mut stack, offset, u32::from_le_bytes(bytes));
+                        self.capture_string_at(&mut stack, offset, strings)?;
                     }
                     celox_design::ValueKind::Bits => {}
                 }
@@ -216,13 +230,45 @@ impl<B: SimBackend> Simulator<B> {
         let heap_objects: HashMap<_, _> = schema
             .objects
             .iter()
-            .filter(|object| object.strings || object.objects)
+            .filter(|object| object.has_strings() || object.objects)
             .map(|object| (object.path.as_str(), object))
             .collect();
         let nonzero = |value: &[u8], mask: &[u8]| value.iter().chain(mask).any(|b| *b != 0);
         for update in record.queued_nbas() {
             let heap = heap_objects.get(update.target.as_str());
             if heap.is_none() && !update.string_ids && update.string_index.is_none() {
+                continue;
+            }
+            if let Some(object) = heap.filter(|object| !object.embedded_strings.is_empty()) {
+                let fields = usize::try_from(update.lsb)
+                    .ok()
+                    .zip(usize::try_from(update.width).ok())
+                    .and_then(|(start, width)| object.embedded_range(start, width));
+                let valid = fields.is_some_and(|bits| {
+                    if update.string_index.is_some() {
+                        return bits.len() == 1
+                            && update.width == celox_design::HANDLE_WIDTH as u64
+                            && !update.string_ids
+                            && !update.drive
+                            && update.value.iter().skip(1).all(|byte| *byte == 0)
+                            && update.mask.iter().all(|byte| *byte == 0);
+                    }
+                    if bits.is_empty() {
+                        return !update.string_ids;
+                    }
+                    update.string_ids
+                        && update.value.len() as u64 == update.width.div_ceil(8)
+                        && bits.iter().all(|&bit| {
+                            read_handle(&update.value, bit - update.lsb as usize) as usize
+                                <= strings.len()
+                        })
+                });
+                if !valid {
+                    return Err(mismatch(format!(
+                        "invalid queued record write to {}",
+                        update.target
+                    )));
+                }
                 continue;
             }
             let aligned = update.lsb.is_multiple_of(celox_design::HANDLE_WIDTH as u64)
@@ -1080,29 +1126,43 @@ impl<B: SimBackend> Simulator<B> {
         record: &ProcessRecord,
         strings: &[Vec<u8>],
     ) {
-        let string_offsets: crate::HashSet<_> = if record.queued_nbas().any(|n| n.string_ids) {
-            self.state_schema()
+        let schema = record
+            .queued_nbas()
+            .any(|n| n.string_ids)
+            .then(|| self.state_schema());
+        let string_slots: HashMap<_, _> = if let Some(schema) = &schema {
+            schema
                 .objects
                 .iter()
-                .filter(|object| object.strings)
-                .map(|object| object.signal.offset)
+                .filter(|object| object.has_strings())
+                .map(|object| (object.signal.offset, object))
                 .collect()
         } else {
             Default::default()
         };
-        let mut bind = |value: &mut Value| {
+        // An empty list denotes a homogeneous array of string handles.
+        let mut bind = |value: &mut Value, members: &[usize], start: usize| {
             let mut bytes = value.0.to_bytes_le();
-            bytes.resize(
-                bytes.len().div_ceil(celox_heap::HANDLE_BYTES) * celox_heap::HANDLE_BYTES,
-                0,
-            );
-            for element in bytes.as_chunks_mut::<{ celox_heap::HANDLE_BYTES }>().0 {
-                let id = u32::from_le_bytes(*element) as usize;
+            let mut resolve = |bit: usize| {
+                let end = (bit + celox_design::HANDLE_WIDTH).div_ceil(8);
+                if bytes.len() < end {
+                    bytes.resize(end, 0);
+                }
+                let id = read_handle(&bytes, bit) as usize;
                 let content = id
                     .checked_sub(1)
                     .and_then(|i| strings.get(i))
                     .map_or(&[][..], Vec::as_slice);
-                *element = self.backend.heap_mut().intern(content).to_le_bytes();
+                write_handle(&mut bytes, bit, self.backend.heap_mut().intern(content));
+            };
+            if members.is_empty() {
+                for bit in (0..value.0.bits() as usize).step_by(celox_design::HANDLE_WIDTH) {
+                    resolve(bit);
+                }
+            } else {
+                for &bit in members {
+                    resolve(bit - start);
+                }
             }
             value.0 = BigUint::from_bytes_le(&bytes);
         };
@@ -1118,10 +1178,20 @@ impl<B: SimBackend> Simulator<B> {
                     .map(|(_, update)| update),
             )
         {
-            if update.string_index.is_none() && string_offsets.contains(&update.target.offset) {
-                bind(&mut update.value);
+            if update.string_index.is_none()
+                && let Some(object) = string_slots.get(&update.target.offset)
+            {
+                if object.strings {
+                    bind(&mut update.value, &[], 0);
+                } else if let Some(bits) = object.embedded_range(update.lsb, update.width)
+                    && !bits.is_empty()
+                {
+                    bind(&mut update.value, bits, update.lsb);
+                }
             }
         }
+        let design = &self.program.design;
+        let mut mixed_cells = HashMap::default();
         for activation in &mut state.activations {
             if let Some(frame) = self
                 .program
@@ -1131,23 +1201,45 @@ impl<B: SimBackend> Simulator<B> {
                 .and_then(Option::as_ref)
             {
                 for (index, slot) in frame.private.iter().enumerate() {
-                    if self
-                        .program
-                        .design
-                        .state_objects
-                        .get(slot)
-                        .is_some_and(|m| m.value_kind == celox_design::ValueKind::StrRef)
+                    let fields = design.embedded_strings.get(slot);
+                    if (fields.is_some()
+                        || design
+                            .state_objects
+                            .get(slot)
+                            .is_some_and(|m| m.value_kind == celox_design::ValueKind::StrRef))
                         && let Some(mut value) = activation.private.get(index)
                     {
-                        bind(&mut value);
+                        bind(&mut value, fields.map_or(&[][..], Vec::as_slice), 0);
                         activation.private.set(index, &value);
+                    }
+                }
+                // A cell can be shared by several forks or shadowed by a
+                // call. Bind each portable ID only once, in file order.
+                let shadowed = activation
+                    .calls
+                    .iter()
+                    .flat_map(|call| call.shadowed.iter().copied());
+                for (local, cell) in activation
+                    .locals
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .chain(shadowed)
+                {
+                    if let Some(cell) = cell
+                        && let Some(slot) = frame.locals.get(local)
+                        && let Some(bits) = design.embedded_strings.get(slot)
+                    {
+                        mixed_cells.insert(cell, bits);
                     }
                 }
             }
         }
-        for (value, saved) in state.cells.iter_mut().zip(&record.cells) {
+        for (index, (value, saved)) in state.cells.iter_mut().zip(&record.cells).enumerate() {
             if saved.kind == FrameValueKind::String {
-                bind(value);
+                bind(value, &[], 0);
+            } else if let Some(bits) = mixed_cells.get(&index) {
+                bind(value, bits, 0);
             }
         }
         // The string and box slots of saved frames, which the load

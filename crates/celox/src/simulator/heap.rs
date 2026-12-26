@@ -34,6 +34,9 @@ pub(crate) struct HeapRoots {
     /// Bit offsets of every handle slot in the stable and working
     /// regions, with what its handles refer to, sorted by offset.
     pub(super) handle_slots: Arc<[(usize, celox_heap::HandleKind)]>,
+    /// Saved values are dense even when state memory pads array elements.
+    /// Only those layouts need a second set of physical positions.
+    memory_slots: Arc<[(usize, HandleKind)]>,
     /// Set while handles live outside state memory, where no collection
     /// may run: between the polls of concurrent testbench processes.
     pub(crate) safepoints_blocked: bool,
@@ -51,8 +54,22 @@ impl HeapRoots {
     /// The heap roots of a simulator of `program` on `backend`, with the
     /// tables of its state layout computed once, at build.
     pub(super) fn new<B: SimBackend>(backend: &B, program: &crate::ir::RuntimeProgram) -> Self {
+        let slots = handle_slots(backend, program, false);
+        let strided = program.design.embedded_strings.keys().any(|id| {
+            backend
+                .layout()
+                .unpacked_arrays
+                .get(id)
+                .is_some_and(|array| array.element_width != array.element_stride * 8)
+        });
+        let memory_slots = if strided {
+            handle_slots(backend, program, true)
+        } else {
+            slots.clone()
+        };
         Self {
-            handle_slots: handle_slots(backend, program),
+            handle_slots: slots,
+            memory_slots,
             testbench_hardware_ranges: testbench_hardware_ranges(backend, program),
             ..Self::default()
         }
@@ -63,20 +80,25 @@ impl HeapRoots {
 fn handle_slots<B: SimBackend>(
     backend: &B,
     program: &crate::ir::RuntimeProgram,
+    physical: bool,
 ) -> Arc<[(usize, HandleKind)]> {
     let layout = backend.layout();
     let mut slots = Vec::new();
     for (address, metadata) in &program.design.state_objects {
-        let kind = match metadata.value_kind {
-            celox_design::ValueKind::Bits => continue,
-            celox_design::ValueKind::StrRef => HandleKind::String,
-            celox_design::ValueKind::ObjRef => HandleKind::Object,
+        let (kind, fields) = match metadata.value_kind {
+            celox_design::ValueKind::Bits => {
+                let Some(fields) = program.design.embedded_strings.get(address) else {
+                    continue;
+                };
+                (HandleKind::String, Some(fields))
+            }
+            celox_design::ValueKind::StrRef => (HandleKind::String, None),
+            celox_design::ValueKind::ObjRef => (HandleKind::Object, None),
         };
-        debug_assert!(
-            !layout.sparse_offsets.contains_key(address),
-            "handle slots are never sparse FF targets"
-        );
-        let elements = metadata.width / celox_design::HANDLE_WIDTH;
+        // A sparse edge store may copy a whole record containing strings.
+        // Its dirty chunks publish to stable state before a heap safepoint.
+        // Unmarked chunks can hold stale parts of a handle and are never roots.
+        let elements = fields.map_or(metadata.width / celox_design::HANDLE_WIDTH, Vec::len);
         let bases = layout.offsets.get(address).copied().into_iter().chain(
             layout
                 .working_offsets
@@ -84,9 +106,16 @@ fn handle_slots<B: SimBackend>(
                 .map(|offset| layout.working_base_offset + offset),
         );
         for base in bases {
-            slots.extend(
-                (0..elements).map(|index| (base * 8 + index * celox_design::HANDLE_WIDTH, kind)),
-            );
+            slots.extend((0..elements).map(|index| {
+                let bit = fields.map_or(index * celox_design::HANDLE_WIDTH, |v| v[index]);
+                let bit = if physical {
+                    let (byte, intra) = layout.map_static_bit_offset(address, bit);
+                    8 * byte + intra
+                } else {
+                    bit
+                };
+                (base * 8 + bit, kind)
+            }));
         }
     }
     slots.sort_unstable_by_key(|&(offset, _)| offset);
@@ -158,6 +187,12 @@ impl<B: SimBackend> Simulator<B> {
                     .handles
                     .iter()
                     .map(|&(offset, kind)| ((base + offset) * 8, kind)),
+            );
+            handles.extend(
+                frame
+                    .embedded_strings
+                    .iter()
+                    .map(|&bit| (base * 8 + bit, celox_design::ValueKind::StrRef)),
             );
         })?;
         Some(handles)
@@ -252,7 +287,8 @@ impl<B: SimBackend> Simulator<B> {
     /// this to stable data, so select slots before discarding null handles.
     pub(crate) fn handle_roots(&self, bytes: std::ops::Range<usize>) -> Vec<Root> {
         let (memory, len) = self.backend.memory_as_ptr();
-        self.handle_slot_slice()
+        self.heap
+            .memory_slots
             .iter()
             .filter_map(|&(bit, kind)| {
                 let start = bit / 8;

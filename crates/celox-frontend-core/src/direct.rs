@@ -53,6 +53,8 @@ pub struct Plan {
     pub precision: TimePrecision,
     pub scale: TimeScale,
     pub variables: Vec<VariableInfo>,
+    /// Variable index to bit positions of strings in a flat record.
+    pub embedded_strings: HashMap<usize, Vec<usize>>,
     pub instances: Vec<Instance>,
     /// Only for designs using $dumpports. Root first, then instance order.
     /// Addresses are declaration indices local to each instance.

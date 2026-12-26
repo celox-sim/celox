@@ -754,6 +754,11 @@ pub(super) fn lower_with<'a>(
             .into_iter()
             .map(|(slot, package, name)| (slot.0 as usize, package, name))
             .collect(),
+        embedded_strings: declarations
+            .variables
+            .iter()
+            .filter_map(|(id, var)| Some((id.0 as usize, var.embedded_strings.as_ref()?.to_vec())))
+            .collect(),
         variables: (0..declarations.next_id.0)
             .map(|index| {
                 let id = SourceVarId(index);

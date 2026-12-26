@@ -22,6 +22,7 @@ pub(super) struct SvSignalType {
     pub(super) is_4state: bool,
     /// Flat structure storage is selected only through analyzer-checked member windows.
     pub(super) is_unpacked_struct: bool,
+    pub(super) embedded_strings: Option<std::sync::Arc<[usize]>>,
     /// Initial value of an unpacked union or fixed array of unions (7.3).
     pub(super) union_default: Option<std::sync::Arc<sv::typecheck::IntegralLiteral>>,
     pub(super) packed_ranges: Vec<(i128, i128)>,
@@ -150,6 +151,12 @@ pub(super) fn signal_type_from_sv(
         signed,
         is_4state,
         is_unpacked_struct: typ.structure_identity().is_some(),
+        embedded_strings: typ
+            .packed_structure()
+            .map(|ty| ty.embedded_strings(width))
+            .transpose()?
+            .filter(|bits| !bits.is_empty())
+            .map(std::sync::Arc::from),
         union_default: typ.union_initial_value(width).map(std::sync::Arc::new),
         packed_ranges,
         array_dims,

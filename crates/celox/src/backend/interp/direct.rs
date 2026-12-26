@@ -853,6 +853,11 @@ impl InterpBackend {
                 data: init.data,
             })
             .collect();
+        design.embedded_strings = plan
+            .embedded_strings
+            .into_iter()
+            .map(|(id, bits)| (addr(id), bits))
+            .collect();
         design.events.aliases = plan
             .aliases
             .into_iter()
