@@ -33,6 +33,8 @@ endpackage
 module Top(output int checks, output int failed);
   import dpi::*;
   logic [1:8] ascending = 8'h81;
+  logic [4:1][0:4] bank[7:5][-1:0];
+  logic marks[-2:1];
   logic [151:0] wide = {4'b1xz0, 146'habc, 2'b11};
   bit [7:0] observed;
   bit saw_posedge;
@@ -71,6 +73,18 @@ module Top(output int checks, output int failed);
     if (uvm_hdl_read("Top.missing", slots[next_slot()]) != 0 || selections != 2 || slots[1] != 8) failed |= 2048;
     if (!uvm_hdl_read("Top.wide", data) || data !== wide) failed |= 4096;
     if (uvm_hdl_read("Top.ascending[9]", wider) || wider !== '1) failed |= 8192;
+    bank[7][-1] = 20'h641fe;
+    bank[6][0] = 20'ha_xz31;
+    marks[-2] = 1;
+    marks[1] = 0;
+    if (!uvm_hdl_read("Top.bank[6][0]", data) || data !== bank[6][0] ||
+        !uvm_hdl_read("$root.Top.bank[7][-1][2][1:4]", data) || data !== bank[7][-1][2][1:4] ||
+        !uvm_hdl_read("Top.marks[-2]", data) || data !== 1) failed |= 65536;
+    if (uvm_hdl_read("Top.bank[7]", data) || data !== 1 ||
+        !uvm_hdl_check_path("Top.bank[7]") || uvm_hdl_check_path("Top.bank[6][-2]") ||
+        uvm_hdl_check_path("Top.bank[6:5]") || signal_width("Top.bank") != 3 ||
+        signal_width("Top.bank[5]") != 2 || signal_width("Top.bank[6][0]") != 20 ||
+        signal_width("Top.bank[6][0][3]") != 5) failed |= 131072;
     arg = "$root.Top.ascending[1:4]";
     if (!uvm_hdl_check_path(arg) || signal_width(arg) != 4 ||
         signal_width("Top.wide") != 152 || signal_width("Top.ascending[8]") != 1 ||
