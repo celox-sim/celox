@@ -1083,7 +1083,11 @@ pub enum EventControl {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TimingControlKind {
-    Delay { value: ExprId, parenthesized: bool },
+    /// A time delay or a cycle delay. See [`TimingControl::cycle_delay`].
+    Delay {
+        value: ExprId,
+        parenthesized: bool,
+    },
     Event(EventControl),
 }
 
@@ -1091,6 +1095,18 @@ pub enum TimingControlKind {
 pub struct TimingControl {
     pub kind: TimingControlKind,
     pub tokens: TokenRange,
+}
+
+impl TimingControl {
+    /// The count of a cycle delay (`##`, IEEE 1800-2023 14.11).
+    pub fn cycle_delay(&self, declarations: &crate::Declarations) -> Option<ExprId> {
+        if let TimingControlKind::Delay { value, .. } = self.kind
+            && declarations.token_slice().at(self.tokens.start).text == "##"
+        {
+            return Some(value);
+        }
+        None
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

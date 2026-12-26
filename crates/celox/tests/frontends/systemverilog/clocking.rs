@@ -36,6 +36,41 @@ fn virtual_clockvars_check_directions_and_block_event_uses() {
     }
 }
 
+#[test]
+fn invalid_dynamic_cycle_counts_stop_the_process() {
+    for count in ["-1", "32'hx", "32'hz"] {
+        let source = format!(
+            "module Top;
+                bit clk;
+                integer n;
+                always #5 clk = ~clk;
+                default clocking cb @(posedge clk); endclocking
+                initial begin
+                    #1 n = {count};
+                    ##n $display(\"continued\");
+                end
+            endmodule"
+        );
+        let mut sim = simulation(&source)
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+        let _ = sim.run_until(100_000);
+        let events = sim.drain_runtime_events();
+        assert!(events.iter().any(|event| matches!(event,
+            celox::RuntimeEvent::Report(report)
+                if report.severity == celox::Severity::Fatal
+                && String::from_utf8_lossy(&report.message).contains("non-negative integer count")
+        )), "{count}: {events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, celox::RuntimeEvent::Display { .. })),
+            "{count}: {events:?}"
+        );
+    }
+}
+
 sv_backends! {
     fn future_and_ordinary_sampled_calls_use_their_own_ticks(sim) {
         @setup {
