@@ -1,0 +1,9 @@
+Revision history for #7088:
+
+rev 3 (content) 2026-12-26 13:38 UTC
+rev 2 (rebase) 2026-12-26 07:34 UTC — Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.
+rev 1 (initial) 2026-12-26 07:34 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7088,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"1479627c28bd8753ab5818b8f9eed0aa01d032fe","timestamp_iso":"2026-12-26T07:34:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"1479627c28bd8753ab5818b8f9eed0aa01d032fe","new_sha":"3d9a690d391bdec5e92270638a0d73ed8f1cc33a","timestamp_iso":"2026-12-26T07:34:30Z","reason":"Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/1479627c28bd8753ab5818b8f9eed0aa01d032fe...3d9a690d391bdec5e92270638a0d73ed8f1cc33a"},{"number":3,"change_type":"content","old_sha":"3d9a690d391bdec5e92270638a0d73ed8f1cc33a","new_sha":"250af42c9743cd90d68f71ea0134ff21e45153fc","timestamp_iso":"2026-12-26T13:38:28Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3d9a690d391bdec5e92270638a0d73ed8f1cc33a...250af42c9743cd90d68f71ea0134ff21e45153fc"}]} -->
+
+Replay on the reviewed fix in 4c0bf631a8.
