@@ -1408,6 +1408,10 @@ impl DpiSources {
             std::fs::write(dir.path().join(name), text).map_err(|e| e.to_string())
         };
         write("svdpi.h", include_str!("sources/svdpi.h").to_owned())?;
+        write(
+            "celox_dpi_array.h",
+            include_str!("sources/celox_dpi_array.h").to_owned(),
+        )?;
         write("svdpi.c", include_str!("sources/svdpi.c").to_owned())?;
         write("sv_dpi.h", header)?;
         write("celox_dpi.c", c)?;

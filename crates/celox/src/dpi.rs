@@ -267,6 +267,11 @@ fn with_array_api(path: &std::path::Path) -> Result<libloading::Library, String>
     let source = dir.path().join("svdpi.c");
     std::fs::write(&source, include_str!("dpi/sources/svdpi.c")).map_err(|e| e.to_string())?;
     std::fs::write(
+        dir.path().join("celox_dpi_array.h"),
+        include_str!("dpi/sources/celox_dpi_array.h"),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
         dir.path().join("svdpi.h"),
         include_str!("dpi/sources/svdpi.h"),
     )

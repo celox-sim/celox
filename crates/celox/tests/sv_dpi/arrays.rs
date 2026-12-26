@@ -13,7 +13,33 @@ unsafe extern "C" fn transpose(x: *const i32, y: *mut u8) -> i32 {
     x[0].wrapping_sub(x[5])
 }
 
+extern "C" fn unexpected_rows(_: *mut std::ffi::c_void) -> i32 {
+    record("unexpected_rows", 1);
+    0
+}
+
 dpi_backends! {
+    fn wrong_row_length_stops_before_c(sim) {
+        // SAFETY: a single open-array handle, returning an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int unexpected_rows(input int a[][5:4]);
+                    int x[][];
+                    always_ff @(posedge clk) begin
+                        x = new[2];
+                        x[0] = new[2];
+                        x[1] = new[1];
+                        result = unexpected_rows(x);
+                    end
+                endmodule
+            "#).dpi_function("unexpected_rows", unexpected_rows as *const ())
+        };
+        let error = sim.tick(sim.event("clk")).unwrap_err().to_string();
+        assert!(error.contains("array size") || error.contains("differ in size"), "{error}");
+        assert!(recorded("unexpected_rows").is_empty());
+    }
+
     fn fixed_multidimensional(sim) {
         @build unsafe {
             builder(r#"
@@ -58,6 +84,24 @@ fn array_library() -> std::path::PathBuf {
                     *p!=41 || *q!=15) return 0;
                 ++*p;
                 ++*q;
+                return 1;
+            }
+            int edit_queues(svOpenArrayHandle a) {
+                if (svDimensions(a)!=2 || svLeft(a,1)!=4 || svRight(a,1)!=2 ||
+                    svSize(a,0)!=37) return 0;
+                if (svSizeOfArray(a)) {
+                    svBitVecVal *p = svGetArrayPtr(a);
+                    return p && svSizeOfArray(a)==24 && svSize(a,2)==1 &&
+                        svGetArrElemPtr2(a,4,0)==p+4 && p[0]==7 && p[4]==9;
+                }
+                if (svGetArrayPtr(a) || svGetArrElemPtr2(a,2,1) ||
+                    svGetArrElemPtr2(a,3,0) || svGetArrElemPtr2(a,4,-1) ||
+                    svGetArrElemPtr2(a,4,2)) return 0;
+                svBitVecVal words[2] = {0};
+                svGetBitArrElem2VecVal(words,a,4,1);
+                if (words[0]!=41 || words[1]!=17) return 0;
+                ++words[0];
+                svPutBitArrElemVecVal(a,words,4,1);
                 return 1;
             }
             int packed_value(svOpenArrayHandle bits) {
@@ -210,6 +254,34 @@ dpi_backends! {
         @build open_arrays(true);
         sim.tick(sim.event("clk")).unwrap();
         assert_eq!(sim.get(sim.signal("result")), BigUint::from(157u32));
+    }
+
+    fn sized_formal_with_variable_queues(sim) {
+        // SAFETY: edit_queues takes one svOpenArrayHandle and returns an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int edit_queues(inout bit [] a[4:2][]);
+                    bit [36:0] x[][$], saved[][$];
+                    always_ff @(posedge clk) begin
+                        x = new[3];
+                        x[2].push_back(7);
+                        x[1].push_back(8);
+                        x[0].push_back(9);
+                        result = edit_queues(x);
+                        x[1].delete();
+                        x[0].push_back(37'h11_0000_0029);
+                        saved = x;
+                        result += edit_queues(x);
+                        if (x[0][1] == 37'h11_0000_002a && saved[0][1] == 37'h11_0000_0029 &&
+                            x[2].size() == 1 && x[1].size() == 0 && x[0].size() == 2)
+                            result += 40;
+                    end
+                endmodule
+            "#).dpi_library(array_library())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(42u32));
     }
 
     fn dynamic_array_fixed_rows(sim) {

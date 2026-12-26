@@ -1,5 +1,6 @@
 // IEEE 1800-2023 H.11 and H.12. No global simulator state is needed here.
 #include "svdpi.h"
+#include "celox_dpi_array.h"
 #include <limits.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -42,7 +43,6 @@ PART_SELECT(Logic, svLogicVecVal)
 // Each entry before the C-layout data occupies one 64-bit word. Dimension
 // zero describes the normalized packed part. See ff/dpi_arrays.rs.
 int svDimensions(svOpenArrayHandle h) { return h ? (int)((uint64_t *)h)[0] : 0; }
-static size_t stride(svOpenArrayHandle h) { return ((uint64_t *)h)[1]; }
 static int valid(svOpenArrayHandle h, int d) {
     return h && d >= 0 && d <= svDimensions(h);
 }
@@ -71,25 +71,28 @@ int svSize(svOpenArrayHandle h, int d) {
     return size <= INT_MAX ? (int)size : 0;
 }
 int svSizeOfArray(svOpenArrayHandle h) {
-    if (!h) return 0;
-    size_t size = stride(h);
+    if (!h || dpi_row_table(h)) return 0;
+    size_t size = dpi_stride(h);
     for (int d = 1; d <= svDimensions(h); ++d) size *= svSize(h,d);
     return size <= INT_MAX ? (int)size : 0;
 }
 void *svGetArrayPtr(svOpenArrayHandle h) {
-    return h && stride(h) ? (uint64_t *)h + 4 + 2*svDimensions(h) : NULL;
+    return h && dpi_stride(h) && !dpi_row_table(h) ? dpi_payload(h) : NULL;
 }
 
 // Lower numerical indices come first, even for descending declarations.
 static void *element(svOpenArrayHandle h, int first, va_list rest) {
-    if (!h || !stride(h)) return NULL;
+    if (!h || !dpi_stride(h)) return NULL;
+    const uint64_t *rows = dpi_row_table(h);
     size_t offset = 0;
     for (int d = 1; d <= svDimensions(h); ++d) {
         int i = d == 1 ? first : va_arg(rest, int);
-        if (i < svLow(h,d) || i > svHigh(h,d)) return NULL;
-        offset = offset * svSize(h,d) + (i - svLow(h,d));
+        int64_t slot = (int64_t)i - svLow(h,d);
+        size_t length = rows ? rows[3 + 2*offset] : (size_t)svSize(h,d);
+        if (slot < 0 || (uint64_t)slot >= length) return NULL;
+        offset = (rows ? rows[2 + 2*offset] : offset * length) + (size_t)slot;
     }
-    return (unsigned char *)svGetArrayPtr(h) + offset * stride(h);
+    return (unsigned char *)dpi_payload(h) + offset * dpi_stride(h);
 }
 #define LOCATE() \
     va_list rest; \
@@ -111,11 +114,11 @@ void svPut##K##ArrElem(svOpenArrayHandle h, T value, int i, ...) { \
 } \
 void svGet##K##ArrElemVecVal(V *out, svOpenArrayHandle h, int i, ...) { \
     LOCATE(); \
-    if (ptr) memmove(out, ptr, stride(h)); \
+    if (ptr) memmove(out, ptr, dpi_stride(h)); \
 } \
 void svPut##K##ArrElemVecVal(svOpenArrayHandle h, const V *in, int i, ...) { \
     LOCATE(); \
-    if (ptr) memmove(ptr, in, stride(h)); \
+    if (ptr) memmove(ptr, in, dpi_stride(h)); \
 }
 ARRAY_ACCESS(Bit, svBit, svBitVecVal)
 ARRAY_ACCESS(Logic, svLogic, svLogicVecVal)

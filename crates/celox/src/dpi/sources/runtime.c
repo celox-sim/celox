@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sv_dpi.h"
+#include "celox_dpi_array.h"
 
 typedef struct dpi_user_data {
     struct dpi_user_data *next;
@@ -307,8 +308,7 @@ static void get_vector(long long handle, int index, void *data, size_t size) {
 // An open-array handle points to the heap's dimension table followed by
 // C-layout elements. The suspended frame owns a snapshot of both parts.
 static void set_array(long long handle, int index, svOpenArrayHandle data) {
-    size_t header = (4 + 2 * (size_t)svDimensions(data)) * sizeof(uint64_t);
-    set_vector(handle, index, data, header + svSizeOfArray(data));
+    set_vector(handle, index, data, dpi_header_bytes(data) + dpi_payload_bytes(data));
 }
 // Copy the pointed-to strings as well. The next call to an SV helper
 // releases the strings backing the pointers in the original array.
@@ -319,8 +319,8 @@ static void copy_strings(long long handle, int index, int count, int open,
     if (!a || !a->pointer) return;
     char *data = a->pointer;
     if (open) {
-        count = svSizeOfArray(a->pointer) / stride;
-        data = svGetArrayPtr(a->pointer);
+        count = (int)(dpi_payload_bytes(a->pointer) / stride);
+        data = dpi_payload(a->pointer);
     }
     for (int i = 0; i < count; ++i) {
         const char **strings = (const char **)(data + i * stride + offset);
@@ -332,9 +332,13 @@ static void get_array(long long handle, int index, svOpenArrayHandle data) {
     dpi_invocation *call = dpi_lookup(handle);
     dpi_value *a = dpi_argument(call, index);
     if (!a || !a->pointer) return;
-    int size = svSizeOfArray(data);
-    if (size != svSizeOfArray(a->pointer)) { call->failed = 1; return; }
-    if (size) memcpy(svGetArrayPtr(data), svGetArrayPtr(a->pointer), (size_t)size);
+    size_t header = dpi_header_bytes(data);
+    if (header != dpi_header_bytes(a->pointer) || memcmp(data, a->pointer, header)) {
+        call->failed = 1;
+        return;
+    }
+    size_t size = dpi_payload_bytes(data);
+    if (size) memcpy(dpi_payload(data), dpi_payload(a->pointer), size);
 }
 
 int celox_dpi_scope(long long handle) {
