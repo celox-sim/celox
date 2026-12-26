@@ -851,6 +851,15 @@ impl Ff<'_, '_> {
                 let [Some(queue), Some(index)] = args.as_slice() else {
                     return Err(unsupported("queue element reference receiver"));
                 };
+                // The interpreter records these slots in evaluation order
+                // under the reference formal (direct_process::tasks::capture_alias).
+                // A suspended call may need both the property owner and
+                // the selected row position or live element cell.
+                let formal = self
+                    .sites
+                    .locations
+                    .enabled()
+                    .then(|| self.m.id(&param.name).expect("a formal"));
                 // Capture the object before evaluating the index. Ref writes
                 // follow the original property even if the caller rebinds it.
                 let queue = match queue {
@@ -862,9 +871,17 @@ impl Ff<'_, '_> {
                         let [Some(owner)] = args.as_slice() else {
                             return Err(unsupported("array property reference receiver"));
                         };
+                        let mut slots = Vec::new();
+                        let owner =
+                            self.capture_request_handle(owner, formal.map(|_| &mut slots))?;
+                        if let Some(formal) = formal {
+                            for slot in slots {
+                                self.sites.locations.reference(formal, slot);
+                            }
+                        }
                         sv::ir::Expr::Call {
                             callee: sv::ir::Callee::Object(op.clone()),
-                            args: vec![Some(self.capture_handle(owner)?)],
+                            args: vec![Some(owner)],
                             arg_order: Vec::new(),
                         }
                     }
@@ -903,6 +920,9 @@ impl Ff<'_, '_> {
                         false,
                         celox_design::ValueKind::Bits,
                     )?;
+                    if let Some(formal) = formal {
+                        self.sites.locations.reference(formal, id);
+                    }
                     let position = self.integer_of_width(index, 64, true)?;
                     self.store(id, SIROffset::Static(0), 64, position);
                     return Ok(Reference::Alias(Box::new(references::Alias {
@@ -916,7 +936,12 @@ impl Ff<'_, '_> {
                     })));
                 }
                 let handle = if *op == sv::ir::ContainerOp::Get {
-                    self.capture_queue_cell(&queue, index, layout)?
+                    let cell = self.capture_queue_cell(&queue, index, layout)?;
+                    if let Some(formal) = formal {
+                        let slot = self.m.id(&cell).expect("a captured element");
+                        self.sites.locations.reference(formal, slot);
+                    }
+                    cell
                 } else if let sv::ir::Expr::Ident(cell) = index {
                     cell.clone()
                 } else {

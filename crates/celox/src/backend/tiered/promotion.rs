@@ -1920,6 +1920,58 @@ mod tests {
     }
 
     #[test]
+    fn suspended_references_keep_their_container_cells_and_owners() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int moved, neighbor, original, replaced);
+                class Data;
+                    int a[];
+                endclass
+                Data d, saved;
+                int q[$];
+                task automatic update(ref int v, ref int prop);
+                    #3 v += 7;
+                    prop += 9;
+                endtask
+                initial begin
+                    q.push_back(1);
+                    q.push_back(2);
+                    q.push_back(3);
+                    d = new;
+                    saved = d;
+                    d.a = new[1];
+                    d.a[0] = 5;
+                    update(q[1], d.a[0]);
+                    moved = q[0];
+                    neighbor = q[1];
+                    original = saved.a[0];
+                    replaced = d.a[0];
+                end
+                initial begin
+                    #1 void'(q.pop_front());
+                    d = new;
+                    d.a = new[1];
+                    d.a[0] = 17;
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            for (name, expected) in [
+                ("moved", 9u8),
+                ("neighbor", 3),
+                ("original", 14),
+                ("replaced", 17),
+            ] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn suspended_references_keep_their_original_objects_and_positions() {
         let cases = [
             (
