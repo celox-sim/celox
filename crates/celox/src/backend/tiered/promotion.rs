@@ -462,6 +462,7 @@ impl Image {
             Vec::new(),
         );
         simulator.diagnostics = old.simulator.diagnostics.clone();
+        simulator.dpi = old.simulator.dpi.clone();
         simulator.plusargs = old.simulator.plusargs.clone();
         let mut next = Simulation::try_new_with_initialization(simulator, false)?;
         next.state.set_scheduler_mode(self.options.scheduler);
