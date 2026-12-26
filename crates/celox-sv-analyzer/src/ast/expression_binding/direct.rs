@@ -1550,6 +1550,12 @@ fn cast_shape(
         .filter(|ty| {
             !ty.members.is_empty()
                 || ty.is_chandle() && !ty.unpacked_ranges().is_empty()
+                || ty.binding.get(&session.types).is_some_and(|id| {
+                    matches!(
+                        session.types.data(id),
+                        semantic_types::TyData::VirtualInterface { .. }
+                    )
+                })
                 || ty
                     .container()
                     .is_some_and(|container| container.element.is_chandle())

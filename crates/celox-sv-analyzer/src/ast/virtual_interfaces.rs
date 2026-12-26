@@ -1926,6 +1926,49 @@ pub(super) fn home_handles(
     handles
 }
 
+/// An explicit modport selection keeps the identity of its instance but
+/// restricts the source type of the assignment (IEEE 1800-2023 25.9).
+fn selected_modport<'a>(
+    tree: &AnalysisContext<'_>,
+    session: &Session,
+    id: celox_sv_syntax::ExprId,
+    name: &'a str,
+    dimensions: &PackedDimensions,
+) -> Option<(&'a str, &'a str)> {
+    // The final identifier may itself contain a dot (5.6.1).
+    let native = tree.declarations();
+    let celox_sv_syntax::ExprKind::Member {
+        separator,
+        name: member,
+        ..
+    } = &native
+        .expression(expression_binding::ungroup(id, native))
+        .kind
+    else {
+        return None;
+    };
+    if separator != "." {
+        return None;
+    }
+    let spelling = instances::identifier_key(&member.spelling);
+    let handle = name.strip_suffix(spelling)?.strip_suffix('.')?;
+    let view = &name[handle.len() + 1..];
+    let imported = &tree.imported;
+    let interface = imported.interface_types.get(handle)?;
+    if imported.interface_modports.contains_key(handle)
+        || imported.interface_types.contains_key(name)
+        || dimensions.get(handle).is_some()
+    {
+        return None;
+    }
+    declarations(session)?
+        .interfaces
+        .get(interface)?
+        .modports
+        .get(view)?;
+    Some((handle, view))
+}
+
 /// The element of an interface instance array, or the interface instance of
 /// a generate scope, that native expression `id` names, as a virtual
 /// interface value.
@@ -1944,7 +1987,9 @@ pub(super) fn native_identity(
         &dimensions.type_aliases,
     )
     .ok()?;
-    identity(tree, session, &handle, dimensions).ok().flatten()
+    let instance = selected_modport(tree, session, id, &handle, dimensions)
+        .map_or(handle.as_str(), |(handle, _)| handle);
+    identity(tree, session, instance, dimensions).ok().flatten()
 }
 
 /// What native expression `id` is as a virtual interface value: `None` for
@@ -1962,6 +2007,16 @@ fn native_value_type(
     match &native.expression(id).kind {
         celox_sv_syntax::ExprKind::Literal(text) if text == "null" => return Ok(None),
         celox_sv_syntax::ExprKind::Name(name) if name.spelling == "null" => return Ok(None),
+        // A cast can provide the context for an instance or modport
+        // with no ordinary expression type (6.24.1, 25.9). The binder
+        // checks the operand in that destination type.
+        celox_sv_syntax::ExprKind::Cast { target, .. }
+            if let Some(ty) =
+                expression_types::cast_type(tree, session, *target, native, dimensions)
+                    .and_then(|id| of_type(&session.types, id)) =>
+        {
+            return Ok(Some(ty.as_ref().clone()));
+        }
         celox_sv_syntax::ExprKind::Call { expression, .. } => {
             // An element removed from a queue of virtual interfaces.
             if let celox_sv_syntax::ExprKind::Member {
@@ -2028,14 +2083,21 @@ fn native_value_type(
         &dimensions.type_aliases,
     )
     .ok();
-    if let Some(handle) = &handle {
+    if let Some(handle) = &handle
+        && dimensions.get(handle).is_none()
+    {
         let imported = scope::imported(tree);
+        let (handle, modport) = match selected_modport(tree, session, id, handle, dimensions) {
+            Some((handle, view)) => (handle, Some(view.to_owned())),
+            None => (
+                handle.as_str(),
+                imported.interface_modports.get(handle).cloned(),
+            ),
+        };
         if let Some(interface) = imported.interface_types.get(handle) {
-            // A port declared with a modport is a view of the instance
-            // restricted to it (IEEE 1800-2023 25.5).
             return Ok(Some(VirtualInterface::new(
                 interface.clone(),
-                imported.interface_modports.get(handle).cloned(),
+                modport,
                 imported
                     .interface_arguments
                     .get(handle)
@@ -2048,6 +2110,91 @@ fn native_value_type(
         Some(handle) => format!("`{handle}`"),
         None => "the value".to_owned(),
     })
+}
+
+/// The values a conditional or grouped expression can supply. Avoid
+/// recursion for nested expressions, as in `assignments::check_assign`.
+fn value_arms(
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+) -> impl Iterator<Item = celox_sv_syntax::ExprId> {
+    let mut pending = Vec::new();
+    let mut current = Some(id);
+    std::iter::from_fn(move || {
+        loop {
+            let id = expression_binding::ungroup(current.take()?, native);
+            if let celox_sv_syntax::ExprKind::Conditional {
+                then_expression,
+                else_expression,
+                ..
+            } = &native.expression(id).kind
+            {
+                pending.push(*else_expression);
+                current = Some(*then_expression);
+            } else {
+                current = pending.pop();
+                return Some(id);
+            }
+        }
+    })
+}
+
+/// A virtual interface a value can supply, including an interface
+/// instance or selected modport with no ordinary expression type.
+pub(super) fn operand(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    dimensions: &PackedDimensions,
+) -> Option<VirtualInterface> {
+    use celox_sv_syntax::ExprKind;
+    declarations(session)?;
+    value_arms(id, native).find_map(|id| match native.expression(id).kind {
+        ExprKind::Name(_)
+        | ExprKind::Member { .. }
+        | ExprKind::Select { .. }
+        | ExprKind::Cast { .. }
+        | ExprKind::Call { .. } => native_value_type(tree, session, id, native, dimensions)
+            .ok()
+            .flatten(),
+        _ => None,
+    })
+}
+
+/// Check a direct operand before its handle becomes an integer identity
+/// (IEEE 1800-2023 25.9).
+pub(super) fn check_operator(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    dimensions: &PackedDimensions,
+    op: &str,
+) -> Converted<()> {
+    if let Some(ty) = operand(tree, session, id, native, dimensions) {
+        return Err(arithmetic(op, &ty));
+    }
+    Ok(())
+}
+
+/// An interface instance, modport or virtual interface is represented by
+/// an integer identity, but cannot supply a numeric or string value (25.9, 6.22.3).
+pub(super) fn check_scalar_assignment(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    dimensions: &PackedDimensions,
+    target: semantic_types::TyId,
+) -> Converted<()> {
+    if let Some(source) = operand(tree, session, id, native, dimensions) {
+        let source = source.type_id(&mut session.types);
+        return assignments::check_types(tree, session, dimensions, source, target, &|| {
+            "assignment".into()
+        });
+    }
+    Ok(())
 }
 
 /// Check that native expression `id` may be assigned to a virtual interface
@@ -2171,47 +2318,37 @@ pub(super) fn check_array_assignment(
     })
 }
 
-/// The interface of each value that native expression `id` may be in an
-/// equality: `None` for `null`, or the interface; each branch of a
-/// conditional counts.
-fn equality_operand(
+/// Discrete nonintegral set members compare by equality (11.4.13).
+/// An unpacked array compares each element to the left operand.
+pub(super) fn check_inside_item(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
-    id: celox_sv_syntax::ExprId,
+    left: celox_sv_syntax::ExprId,
+    item: celox_sv_syntax::ExprId,
     native: &celox_sv_syntax::Declarations,
     dimensions: &PackedDimensions,
-    interface: &str,
-) -> Result<(), String> {
-    if let celox_sv_syntax::ExprKind::Conditional {
-        then_expression,
-        else_expression,
-        ..
-    } = &native
-        .expression(expression_binding::ungroup(id, native))
-        .kind
-    {
-        equality_operand(
-            tree,
-            session,
-            *then_expression,
-            native,
-            dimensions,
-            interface,
-        )?;
-        return equality_operand(
-            tree,
-            session,
-            *else_expression,
-            native,
-            dimensions,
-            interface,
-        );
+) -> Converted<()> {
+    if declarations(session).is_none() {
+        return Ok(());
     }
-    match native_value_type(tree, session, id, native, dimensions)? {
-        None => Ok(()),
-        Some(source) if source.key() == interface => Ok(()),
-        Some(source) => Err(format!("a `{}`", source.spelling())),
+    let mut ty = match expression_types::type_of(tree, session, item, native, dimensions) {
+        Ok(ty) if matches!(session.types.data(ty), semantic_types::TyData::Array { .. }) => ty,
+        _ => return check_equality(tree, session, left, item, native, dimensions),
+    };
+    while let semantic_types::TyData::Array { element, .. } = session.types.data(ty) {
+        ty = *element;
     }
+    let Some(element) = of_type(&session.types, ty) else {
+        return check_operator(tree, session, left, native, dimensions, "inside");
+    };
+    check_equality_values(
+        tree,
+        session,
+        element.as_ref().clone(),
+        value_arms(left, native),
+        native,
+        dimensions,
+    )
 }
 
 /// Check the operands of an equality, one of which is a virtual interface:
@@ -2225,16 +2362,43 @@ pub(super) fn check_equality(
     native: &celox_sv_syntax::Declarations,
     dimensions: &PackedDimensions,
 ) -> Converted<()> {
-    if declarations(session).is_none() {
+    let Some(ty) = operand(tree, session, left, native, dimensions)
+        .or_else(|| operand(tree, session, right, native, dimensions))
+    else {
         return Ok(());
-    }
-    for (one, other) in [(left, right), (right, left)] {
-        let Some(ty) = native_type(tree, session, one, native, dimensions) else {
-            continue;
-        };
-        let Err(actual) = equality_operand(tree, session, other, native, dimensions, &ty.key())
-        else {
-            return Ok(());
+    };
+    let values = value_arms(left, native).chain(value_arms(right, native));
+    check_equality_values(tree, session, ty, values, native, dimensions)
+}
+
+fn check_equality_values(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    mut ty: VirtualInterface,
+    values: impl Iterator<Item = celox_sv_syntax::ExprId>,
+    native: &celox_sv_syntax::Declarations,
+    dimensions: &PackedDimensions,
+) -> Converted<()> {
+    // Validate both arms even when the conditional supplied the first
+    // interface type. A full instance can be viewed through a modport,
+    // but two distinct selected modports are incompatible (25.9).
+    for id in values {
+        let actual = match native_value_type(tree, session, id, native, dimensions) {
+            Ok(None) => continue,
+            Ok(Some(source))
+                if source.interface == ty.interface
+                    && source.arguments == ty.arguments
+                    && (source.modport.is_none()
+                        || ty.modport.is_none()
+                        || source.modport == ty.modport) =>
+            {
+                if ty.modport.is_none() {
+                    ty.modport = source.modport;
+                }
+                continue;
+            }
+            Ok(Some(source)) => format!("a `{}`", source.spelling()),
+            Err(actual) => actual,
         };
         return Err(AnalyzerError::IncompatibleVirtualInterface {
             context: "equality".into(),
@@ -2682,6 +2846,58 @@ mod holds_virtual_interface_tests {
         // Any other change of the type may change its elements.
         ty.is_signed = true;
         assert!(ty.element.get(&table).is_none());
+    }
+
+    #[test]
+    fn virtual_interface_operator_errors_keep_the_source_type() {
+        for (statement, context) in [
+            ("n = b.r inside {[0:2]};", "operator `inside`"),
+            ("n = v inside {[$:2]};", "operator `inside`"),
+            ("n = 1 inside {[v:$]};", "operator `inside`"),
+            ("n = 1 inside {[0:b.r]};", "operator `inside`"),
+            ("n = 1 inside {b.r};", "equality"),
+            ("n = v inside {b.w};", "equality"),
+            ("n = v inside {data};", "operator `inside`"),
+            ("n = 1 inside {views};", "equality"),
+            ("case (b.r) inside [0:2]: n=1; endcase", "operator `inside`"),
+            ("case (1) inside [v:2]: n=1; endcase", "operator `inside`"),
+            ("case (1) inside b.r: n=1; endcase", "equality"),
+            ("case (v) 1: n=1; endcase", "operator `===`"),
+            ("repeat (b.r) n++;", "operator `repeat`"),
+            ("#(v) n++;", "operator `delay`"),
+            ("wait (b.r) n++;", "operator `condition`"),
+            ("n = {>>{b.r}};", "operator `streaming concatenation`"),
+            ("n = $unsigned(b.r);", "operator `$unsigned`"),
+            ("n = $countones(v);", "operator `$countones`"),
+            ("n += v;", "operator `+=`"),
+            ("if (v) n = 1;", "operator `condition`"),
+            ("n = data[v];", "operator `index`"),
+            ("n = v ? 1 : 0;", "operator `?:`"),
+            ("n = (b.w == v);", "equality"),
+            ("n = ((n ? v : 1) == null);", "equality"),
+        ] {
+            let source = format!(
+                "interface bus(input bit clk); bit d; modport r(input d), w(output d); endinterface
+                 module Top;
+                     bit clk;
+                     bus b(clk);
+                     virtual bus.r v, views[2];
+                     int n, data[4];
+                     initial begin v = b; {statement} end
+                 endmodule"
+            );
+            let error = match crate::analyze_source(&source, std::path::Path::new("handle.sv")) {
+                Ok(_) => panic!("accepted {statement}"),
+                Err(error) => error.into_error(),
+            };
+            assert!(
+                matches!(&error,
+                    AnalyzerError::IncompatibleVirtualInterface { context: actual, target, .. }
+                    if actual == context && target.starts_with("virtual bus.")
+                ),
+                "{statement} gave {error:?}"
+            );
+        }
     }
 
     /// A virtual interface type has the shape of the number that holds its

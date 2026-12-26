@@ -99,6 +99,14 @@ impl BodyBuilder<'_, '_, '_> {
         // values before writing the result (11.4.1).
         if op != "=" {
             for operand in [left, right] {
+                virtual_interfaces::check_operator(
+                    &self.tree,
+                    self.session,
+                    operand,
+                    self.syntax().declarations(),
+                    &self.dims,
+                    op,
+                )?;
                 expression_binding::check_chandle_array_operand(
                     operand,
                     self.syntax().declarations(),
@@ -344,19 +352,6 @@ impl BodyBuilder<'_, '_, '_> {
                 || "assignment".into(),
                 &self.dims,
             )?;
-        }
-        // A virtual interface is assigned or compared, not computed with
-        // (IEEE 1800-2023 25.9).
-        if op != "="
-            && let Some(ty) = virtual_interfaces::native_type(
-                &self.tree,
-                self.session,
-                left,
-                self.syntax().declarations(),
-                &self.dims,
-            )
-        {
-            return Err(virtual_interfaces::arithmetic(op, &ty));
         }
         // An element of an array or a container of virtual interfaces is
         // given no target type below, so it is checked here (25.9).

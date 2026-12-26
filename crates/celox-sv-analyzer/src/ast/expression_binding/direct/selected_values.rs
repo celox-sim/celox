@@ -48,6 +48,7 @@ fn operand_value(
         return Ok(ConstExpr::Literal(text.clone()));
     }
     chandles::check_scalar(id, native, tree, session, dimensions)?;
+    virtual_interfaces::check_operator(tree, session, id, native, dimensions, "index")?;
     let value = bind_value(id, native, tree, session, dimensions, None)?;
     if real_value(&value, dimensions) {
         return Err(unsupported("real-valued select index"));
@@ -1019,6 +1020,16 @@ pub(in crate::ast::expression_binding) fn select_suffix(
         .is_some_and(|ty| ty.chandle && suffix.len() > ty.unpacked.len())
     {
         return Err(chandles::packed_select());
+    }
+    if virtual_interfaces::declarations(session).is_some()
+        && context.get(&name).is_some_and(|shape| {
+            suffix.len() > shape.unpacked.len()
+                && virtual_interfaces::holds_virtual_interface(shape, tree, session, context)
+        })
+    {
+        return Err(unsupported(
+            "bit-select or part-select of a virtual interface",
+        ));
     }
     if context
         .get(&name)

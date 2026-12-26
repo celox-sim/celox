@@ -774,7 +774,11 @@ fn analyze_interface_source(
     overrides: &HashMap<String, i128>,
 ) -> Result<Ir, AnalyzerError> {
     let source = ParsedSource::parse(code, path)?;
-    let packages = ParsedSource::analyze_packages(&[&source])?;
+    // Standalone analysis needs the same virtual interface declarations
+    // as the hierarchy frontend to check handle operands (25.9).
+    let mut options = AnalysisOptions::default();
+    options.virtual_interfaces = VirtualInterfaces::declarations_of(&[], &[&source], &options)?;
+    let packages = ParsedSource::analyze_packages_with_options(&[&source], None, options)?;
     let plan = packages.interface_plan.clone();
     let mut names = source
         .module_names()

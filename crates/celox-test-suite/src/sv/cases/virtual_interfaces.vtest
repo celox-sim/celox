@@ -278,6 +278,423 @@ endmodule
   (top Top) (run_until 1)
   (assert_eq seen 0xabc))
 
+(case explicit_modport_preserves_instance
+  ; A selection restricts the type while retaining the instance (25.9).
+  (source "view.sv" #"
+interface bus #(parameter int W = 8)(input bit clk);
+    bit [W-1:0] data;
+    modport reader(input data);
+endinterface
+module Top(output bit [11:0] a, b);
+    bit clk;
+    bus #(12) lanes[2](clk);
+    virtual bus #(12).reader view;
+    initial begin
+        lanes[0].data = 12'h123;
+        lanes[1].data = 12'habc;
+        view = lanes[1].reader;
+        #1 a = view.data;
+        view = lanes[0].reader;
+        #1 b = view.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq a 0xabc) (assert_eq b 0x123))
+
+(case explicit_modport_rejects_full_interface
+  (source "view.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d), other(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus v;
+    initial v = b.reader;
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case explicit_modport_rejects_different_modport
+  (source "view.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d), other(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.other v;
+    initial v = b.reader;
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case explicit_modport_in_a_generate_scope
+  ; A local instance supplies the type parameters of the selected view.
+  (source "generated_view.sv" #"
+interface bus #(parameter int W = 8);
+    bit [W-1:0] data;
+    modport reader(input data);
+endinterface
+module Top(output bit [11:0] a, b, output bit [7:0] other);
+    bus link();
+    virtual bus #(12).reader views[2];
+    for (genvar i = 0; i < 2; i++) begin : lane
+        bus #(12) link();
+        initial begin
+            link.data = 12'h800 + i;
+            views[i] = link.reader;
+        end
+    end
+    initial begin
+        link.data = 3;
+        #1 a = views[0].data;
+        b = views[1].data;
+        other = link.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq a 0x800) (assert_eq b 0x801) (assert_eq other 3))
+
+(case explicit_modport_rejects_integer_destination
+  (source "value.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n;
+    initial begin
+        v = b;
+        n = b.reader;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case rejects_integer_from_instance
+  (source "value.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n;
+    initial begin
+        v = b;
+        n = b;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case rejects_integer_from_virtual_interface
+  (source "value.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n;
+    initial begin
+        v = b;
+        n = v;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case virtual_interface_cast_uses_assignment_type
+  ; A cast to the declared handle type can supply the context for a
+  ; selection and can be compared with another handle (6.24.1, 25.9).
+  (source "cast.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top(output bit [2:0] ok);
+    bit clk;
+    bus b(clk);
+    typedef virtual bus.reader view_t;
+    view_t v;
+    initial begin
+        b.d = 1;
+        v = view_t'(b.reader);
+        ok[0] = v == b.reader;
+        ok[1] = view_t'(v) != null;
+        #1 ok[2] = v.d;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq ok 7))
+
+(case invalid_handle_operator_indexed_plus
+  (source "indexed_plus.sv" #"
+interface bus(input bit clk);
+    bit [11:0] data;
+    modport reader(input data);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n;
+    bit [15:0] data;
+    initial begin
+        v = b;
+        data = '1;
+        n = data[b.reader +: 1];
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case invalid_handle_operator_indexed_minus
+  (source "indexed_minus.sv" #"
+interface bus(input bit clk);
+    bit [11:0] data;
+    modport reader(input data);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n;
+    bit [15:0] data;
+    initial begin
+        v = b;
+        data = '1;
+        data[v -: 2] = 0;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case invalid_handle_operator_inside_range
+  ; A range compares the left value to both bounds (11.4.13).
+  (source "selector.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n;
+    initial begin
+        v = b;
+        n = b.reader inside {[0:2]};
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case invalid_handle_operator_inside_bound
+  (source "bound.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n;
+    initial begin
+        v = b;
+        n = 1 inside {[0:b.reader]};
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case invalid_handle_operator_inside_value
+  (source "item.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n;
+    initial begin
+        v = b;
+        n = 1 inside {b.reader};
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case virtual_interface_inside_uses_equality
+  ; Discrete nonintegral values use equality (11.4.13, 25.9).
+  (source "values.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top(output bit [2:0] ok);
+    bit clk;
+    bus a(clk), b(clk);
+    virtual bus.reader v;
+    initial begin
+        v = b;
+        ok[0] = v inside {a.reader, b.reader};
+        ok[1] = !(v inside {a.reader, null});
+        v = null;
+        ok[2] = v inside {a.reader, null};
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq ok 7))
+
+(case invalid_handle_operator_arithmetic
+  (source "handle.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n, words[2];
+    initial begin
+        v = b;
+        n = b.reader + 1;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case invalid_handle_operator_cast
+  (source "handle.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n, words[2];
+    initial begin
+        v = b;
+        n = int'(b.reader);
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case invalid_handle_operator_selected_destination
+  (source "handle.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n, words[2];
+    initial begin
+        v = b;
+        words[0] = v;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case invalid_handle_operator_conditional_value
+  (source "handle.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n, words[2];
+    initial begin
+        v = b;
+        n = (clk ? v : null) + 1;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case invalid_handle_operator_concatenation
+  (source "handle.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n, words[2];
+    initial begin
+        v = b;
+        n = {v, clk};
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case invalid_handle_operator_case_equality
+  (source "handle.sv" #"
+interface bus(input bit clk);
+    bit d;
+    modport reader(input d);
+endinterface
+module Top;
+    bit clk;
+    bus b(clk);
+    virtual bus.reader v;
+    int n, words[2];
+    initial begin
+        v = b;
+        n = (v === null);
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
 (case rejects_modport_ports_to_full_interface
   ; A port declared with a modport is a view restricted to it, which a
   ; virtual interface without that modport may not hold (IEEE 1800-2023
