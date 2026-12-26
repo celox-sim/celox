@@ -9,6 +9,48 @@ fn parse(code: &str) -> Declarations {
 mod illegal_items;
 
 #[test]
+fn line_mappings_inside_expressions_do_not_split_the_grammar() {
+    let source = r#"`default_nettype none
+module M;
+    int data = sum(1,
+`line 90 "args.svh" 1
+        next() +
+`line 8 "caller.sv" 2
+        3);
+endmodule
+`resetall"#;
+    let path = Path::new("main.sv");
+    for syntax in [
+        parse(source),
+        Declarations::parse_indexed(source, path, |_| true)
+            .unwrap()
+            .unwrap(),
+    ] {
+        let directives: Vec<_> = syntax
+            .directives
+            .iter()
+            .map(|range| syntax.token_text(*range))
+            .collect();
+        assert_eq!(
+            directives,
+            [
+                "`default_nettype none",
+                "`line 90 \"args.svh\" 1",
+                "`line 8 \"caller.sv\" 2",
+                "`resetall"
+            ]
+        );
+        let next = syntax
+            .token_slice()
+            .iter()
+            .find(|t| t.text == "next")
+            .unwrap();
+        let (file, line, _) = syntax.sources.logical_location(next.origin.spelling);
+        assert_eq!((file, line), (Path::new("args.svh"), 90));
+    }
+}
+
+#[test]
 fn specify_block_preserves_directives_between_items() {
     let syntax = parse(
         r#"module M; specify
