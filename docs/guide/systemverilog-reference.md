@@ -1246,9 +1246,14 @@ constants. Use `svGetScopeFromName` to look up a registered `$unit`,
 package, module, program, interface or generate block.
 If several files register compilation-unit scopes, look them up by
 `$unit[i]`, where `i` is the zero-based source file index.
-Use `svGetTime` to read simulation time and `svPutUserData` and
-`svGetUserData` to store data per scope. When `disable fork` kills the
-caller, the suspended C task receives a disable notification.
+Use `svPutUserData` and `svGetUserData` to store data per scope.
+When `disable fork` kills the caller, the suspended C task receives a
+disable notification.
+
+For the exact 64-bit tick count, set `t.type = sv_sim_time` and call
+`svGetTime(NULL, &t)`. Combine `t.high` and `t.low` as unsigned words.
+Passing a scope rounds the count to that scope's time unit. For a
+fractional result in that unit, use `sv_scaled_real_time` and read `t.real`.
 
 Callbacks support local and package typedefs, enums, packed structs and
 unions, and fixed-size arrays. For unpacked structs, use a named typedef.

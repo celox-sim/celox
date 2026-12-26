@@ -1891,6 +1891,46 @@ int get_identity(void) { return getppid(); }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_time_preserves_ticks_past_double_precision_across_a_callback() {
+        let sv = r#"module top;
+    timeunit 1ns / 1ps;
+    import "DPI-C" context task check_time(output int ok);
+    export "DPI-C" task advance_once;
+    task automatic advance_once(); #506ps; endtask
+    int ok;
+    initial begin
+        #9007199254740;
+        #993ps;
+        check_time(ok);
+        if (!ok) $fatal(1, "lost a simulation tick");
+    end
+endmodule"#;
+        // 2^53 + 1 cannot round-trip through a double. The second sample
+        // is one tick below the next rounding boundary for the local unit.
+        let c = r#"#include "sv_dpi.h"
+#include <stddef.h>
+#include <stdint.h>
+static int at(uint64_t expected) {
+    svTimeVal t = { .type = sv_sim_time };
+    if (svGetTime(NULL, &t)) return 0;
+    uint64_t absolute = ((uint64_t)t.high << 32) | t.low;
+    if (svGetTime(svGetScope(), &t)) return 0;
+    uint64_t local = ((uint64_t)t.high << 32) | t.low;
+    return absolute == expected && local == UINT64_C(9007199254741);
+}
+int check_time(int *ok) {
+    *ok = at(UINT64_C(9007199254740993));
+    if (advance_once()) return 1;
+    *ok &= at(UINT64_C(9007199254741499));
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn context_dpi_functions_have_instance_scopes_time_and_user_data() {
         let sv = r#"timeunit 1ns / 1ps;
 module Leaf #(parameter int ID = 0);

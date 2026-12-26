@@ -332,13 +332,10 @@ int celox_dpi_scope(long long handle) {
     return call && call->scope ? call->scope->id : 0;
 }
 
-int celox_dpi_step(long long handle, long long real_bits, int unit) {
+int celox_dpi_step(long long handle, long long ticks) {
     dpi_invocation *call = dpi_lookup(handle);
     if (!call || (call->started && call->request <= 0) || call->failed) return -1;
-    double now;
-    memcpy(&now, &real_bits, sizeof(now));
-    double ticks = now * dpi_scale(unit);
-    call->ticks = ticks >= 0x1p64 ? UINT64_MAX : (uint64_t)(ticks + 0.5);
+    call->ticks = (uint64_t)ticks;
     pthread_mutex_lock(&call->lock);
     call->running = 1;
     if (!call->started) {
