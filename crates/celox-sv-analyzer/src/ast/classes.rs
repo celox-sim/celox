@@ -1775,6 +1775,12 @@ fn lay_out_shared_class(
                         leaf.r#type.bind(&session.types, id);
                     }
                     let mut field = field(&tree.functions, &leaf.r#type, env, size)?;
+                    if field.real && !leaf.r#type.unpacked_ranges().is_empty() {
+                        // The record layout uses decimal bounds. Runtime
+                        // selections need signed SV literals for negative ones.
+                        types::freeze_bounds(&mut leaf.r#type, &tree.functions, env);
+                        leaf.set_array_layout(&mut field)?;
+                    }
                     size = field.offset + field.storage();
                     let leaf_name = leaf.name(&property_name);
                     field.key = crate::system_functions::ChangeKey::Property(property_key(

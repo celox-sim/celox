@@ -6,25 +6,52 @@ use super::*;
 /// A real element is read through a precision-specific decode around its
 /// heap access. Preserve the underlying location for output and inout arguments.
 pub(in crate::lowering) fn element_place(expr: &sv::ir::Expr) -> &sv::ir::Expr {
-    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp, SystemFunction};
-    if let Expr::Call {
-        callee: Callee::System(SystemFunction::Bitstoreal | SystemFunction::Bitstoshortreal),
-        args,
+    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp};
+    let Some((value, _)) = floating::decoded_element(expr) else {
+        return expr;
+    };
+    let base = match value {
+        Expr::Select { expr, .. } if super::process::record_member(expr).is_some() => return value,
+        Expr::Select { expr, .. } => &**expr,
+        _ => value,
+    };
+    let Expr::Call {
+        callee: Callee::Object(op),
         ..
-    } = expr
-        && let [
-            Some(
-                get @ Expr::Call {
-                    callee: Callee::Object(op),
-                    ..
-                },
-            ),
-        ] = args.as_slice()
-        && matches!(op.as_ref(), ObjectOp::Container { op: ContainerOp::Get, layout } if layout.real)
-    {
-        get
-    } else {
-        expr
+    } = base
+    else {
+        return expr;
+    };
+    match op.as_ref() {
+        ObjectOp::Container {
+            op: ContainerOp::Get,
+            layout,
+        } if layout.real => value,
+        ObjectOp::Load(_) if matches!(value, Expr::Select { .. }) => value,
+        _ => expr,
+    }
+}
+
+/// Storage of a real array row marked by the analyzer for raw copy-out.
+/// Variable rows are handled by floating::array_target.
+pub(in crate::lowering) fn row_place(actual: &sv::ir::Expr) -> Option<&sv::ir::Expr> {
+    use sv::ir::{Callee, Expr, ObjectOp};
+    let Expr::Select { expr, .. } = actual else {
+        return None;
+    };
+    let Expr::Concat(parts) = &**expr else {
+        return None;
+    };
+    let [place] = parts.as_slice() else {
+        return None;
+    };
+    match place {
+        Expr::Call {
+            callee: Callee::Object(op),
+            ..
+        } if matches!(op.as_ref(), ObjectOp::Load(_)) => Some(place),
+        _ if super::process::record_member(place).is_some() => Some(place),
+        _ => None,
     }
 }
 
@@ -187,6 +214,20 @@ impl Ff<'_, '_> {
             } => (&**place, Some((msb, lsb))),
             place => (place, None),
         };
+        // For q[i].gain[j], capture the container and i once. Keep j
+        // relative to gain so an invalid j cannot select another member.
+        let element_bits = select
+            .and_then(|_| floating::decoded_element(expr))
+            .map(|(_, encode)| encode);
+        let row = row_place(expr);
+        let place = row.unwrap_or(place);
+        let (place, member) = if (row.is_some() || element_bits.is_some())
+            && let Some((get, member)) = super::process::record_member(place)
+        {
+            (get, Some(member))
+        } else {
+            (place, None)
+        };
         let Expr::Call {
             callee: Callee::Object(op),
             args,
@@ -214,7 +255,7 @@ impl Ff<'_, '_> {
                     layout,
                 },
                 [Some(container), Some(index)],
-            ) if layout.handle.is_none() || select.is_none() => {
+            ) if member.is_some() || layout.handle.is_none() || select.is_none() => {
                 let (read, address) = self.capture_output_element(
                     container,
                     index,
@@ -243,7 +284,7 @@ impl Ff<'_, '_> {
                     layout,
                 },
                 [Some(queue @ Expr::Ident(_)), Some(cell)],
-            ) if layout.handle.is_none() || select.is_none() => (
+            ) if member.is_some() || layout.handle.is_none() || select.is_none() => (
                 ObjectOp::Container {
                     op: ContainerOp::RefStore,
                     layout: layout.clone(),
@@ -281,6 +322,14 @@ impl Ff<'_, '_> {
             Some(layout) => layout.decode_element(load, super::locators::system),
             None => load,
         };
+        let (load, width, four_state, member) = if let Some(member) = member {
+            let (field, width) = member
+                .read_member(load.clone())
+                .ok_or_else(|| unsupported("record member output actual"))?;
+            (field, width, false, Some((member, load)))
+        } else {
+            (load, width, four_state, None)
+        };
         // The local is written after the request, from its result.
         let (id, local) = self.m.temp("actual_value", width, false, four_state);
         let float = self.m.expr_float_precision(&load);
@@ -293,7 +342,7 @@ impl Ff<'_, '_> {
             ObjectOp::Container { layout, .. } => layout.handle,
             _ => None,
         };
-        if let Some(handle) = handle {
+        if let Some(handle) = handle.filter(|_| member.is_none()) {
             variable.value_kind = match handle {
                 sv::ir::HandleProperty::Object => celox_design::ValueKind::ObjRef,
                 sv::ir::HandleProperty::String => celox_design::ValueKind::StrRef,
@@ -323,7 +372,22 @@ impl Ff<'_, '_> {
             },
             LValue::Ident(_) => load.clone(),
         };
+        // The local still holds the entire field as bits. Convert just
+        // the selected element on copy-in and copy-out.
+        let read = match expr {
+            Expr::Call {
+                callee: Callee::System(decode),
+                ..
+            } if element_bits.is_some() => super::locators::system(*decode, read),
+            _ => read,
+        };
         let value = Expr::Ident(local.clone());
+        let value = match member {
+            Some((member, current)) => member
+                .updated(Some(current), value, false)
+                .ok_or_else(|| unsupported("record member output actual"))?,
+            None => value,
+        };
         let value = match layout {
             Some(layout) => layout.encode_element(value, super::locators::system),
             None => value,
@@ -351,6 +415,7 @@ impl Ff<'_, '_> {
                     local,
                     load,
                     store,
+                    element_bits,
                     guards,
                 }),
             },
@@ -503,7 +568,10 @@ impl Ff<'_, '_> {
             self.check_tagged_guards(&place.guards)?;
         }
         let converted;
-        let value = if actual.two_state {
+        let value = if let Some(encode) = actual.place.as_ref().and_then(|p| p.element_bits) {
+            converted = super::locators::system(encode, value.clone());
+            &converted
+        } else if actual.two_state {
             converted = sv::ir::Expr::Unary {
                 op: sv::ir::UnaryOp::ToTwoState,
                 expr: Box::new(value.clone()),
@@ -582,5 +650,6 @@ pub(super) struct SystemPlace {
     pub(super) local: String,
     pub(super) load: sv::ir::Expr,
     pub(super) store: sv::ir::Expr,
+    element_bits: Option<sv::ir::SystemFunction>,
     pub(super) guards: Vec<sv::ir::Expr>,
 }

@@ -5146,6 +5146,8 @@
         "pattern_matching::clauses_short_circuit",
         "pattern_matching::conditional_matches",
         "pattern_matching::constant_patterns_and_filters",
+        "pattern_matching::fixed_real_array_pattern",
+        "pattern_matching::floating_array_struct_pattern",
         "pattern_matching::if_matches_clauses",
         "pattern_matching::packed_and_integral_patterns",
         "pattern_matching::pattern_more_contexts",
@@ -5173,6 +5175,8 @@
         "pattern_matching::clauses_short_circuit",
         "pattern_matching::conditional_matches",
         "pattern_matching::constant_patterns_and_filters",
+        "pattern_matching::fixed_real_array_pattern",
+        "pattern_matching::floating_array_struct_pattern",
         "pattern_matching::if_matches_clauses",
         "pattern_matching::packed_and_integral_patterns",
         "pattern_matching::pattern_more_contexts",
@@ -5308,6 +5312,40 @@
       "verilator": [
         "unpacked_structs::record_array_checked_indices",
         "unpacked_structs::record_array_leaf_in_tagged_payload"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_tagged_real_array_constructor",
+    "category": "simulator_compile_limitation",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 reports “Unsupported: tagged union” at the constructor tagged Samples samples. IEEE 1800-2023 7.3.2 and 11.9 permit the fixed array payload and the dynamic array alternative.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/tagged_unions.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "tagged_unions::fixed_real_array_equality",
+        "tagged_unions::fixed_real_array_payload"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_real_array_reference_bounds",
+    "category": "simulator_disagreement",
+    "phase": "execute",
+    "observed_version": "Verilator 5.054 2026-11-01 rev v5.054",
+    "reason": "Verilator 5.054 copies the first row's -1.5 into copy[0] when a ref formal selects matrix[3] from a three-row real matrix. IEEE 1800-2023 7.4.5 and Table 7-1 require 0.0 for both elements and no effect from the write through the forwarded row. Xezim 0.11.7 leaves copy[0] at its initial 1.0. Celox reads zeros and leaves the neighboring matrix unchanged.",
+    "upstream": [],
+    "evidence": [
+      "verification/sv/limitations/real-array-reference-verilator.json",
+      "src/sv/cases/floating_point.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "floating_point::floating_array_reference_bounds"
       ]
     }
   }

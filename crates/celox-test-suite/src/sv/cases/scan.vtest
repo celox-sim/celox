@@ -520,3 +520,31 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 2) (assert_eq ok 1))
+
+(case sscanf_real_array_members
+  (source "sscanf_real_array_members.sv" #"
+module Top(output bit good);
+    typedef struct { int id; real gain[2]; shortreal bias[2]; int tag; } entry_t;
+    entry_t q[$], original;
+    int n, j;
+    initial begin
+        original.id = 31;
+        original.tag = 42;
+        original.gain[0] = -3.5;
+        original.gain[1] = 6.25;
+        original.bias[0] = 1.25;
+        original.bias[1] = 2.25;
+        q.push_back(original);
+        j = 1;
+        n = $sscanf("1.25 -0.75", "%f %f", q[0].gain[j], q[0].bias[0]);
+        good = n == 2 && q[0].gain[0] == -3.5 && q[0].gain[1] == 1.25 &&
+               q[0].bias[0] == -0.75 && q[0].bias[1] == 2.25 &&
+               q[0].id == 31 && q[0].tag == 42 &&
+               original.gain[1] == 6.25 && original.bias[0] == 1.25;
+        n = $sscanf("2.5 bad", "%f %f", q[0].gain[0], q[0].gain[1]);
+        good &= n == 1 && q[0].gain[0] == 2.5 && q[0].gain[1] == 1.25;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))

@@ -617,7 +617,28 @@ pub(in crate::lowering) fn record_element(
     (expr, None)
 }
 
+/// An array member selected from a record held in a container. Keep the
+/// member's bounds separate from the index into that array.
+pub(in crate::lowering) fn record_member(
+    expr: &sv::ir::Expr,
+) -> Option<(&sv::ir::Expr, RecordElement<'_>)> {
+    let (element, record) = record_element(expr);
+    Some((element, record.filter(RecordElement::is_member)?))
+}
+
 impl RecordElement<'_> {
+    pub(super) fn read_member(&self, current: sv::ir::Expr) -> Option<(sv::ir::Expr, usize)> {
+        use sv::ir::{ConstExpr, Expr};
+        let (low, high) = self.member?;
+        let value = Expr::Select {
+            expr: Box::new(mailbox_value(Some(self.record), current)),
+            msb: ConstExpr::Literal(high.to_string()),
+            lsb: ConstExpr::Literal(low.to_string()),
+            signed: false,
+        };
+        Some((value, high.checked_sub(low)? + 1))
+    }
+
     pub(in crate::lowering) fn is_member(&self) -> bool {
         self.member.is_some()
     }

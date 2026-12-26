@@ -329,7 +329,25 @@ pub(super) fn call(
         .iter()
         .flatten()
         .any(|value| requests::host_expression(context, value));
-    let mut args = context.bind_outputs(task, args, order, save)?;
+    // Copy-out resolves the place after the call. Stage selectors with
+    // side effects once before the read-modify-write duplicates the address.
+    let mut elements = Vec::new();
+    let mut args = context.bind_outputs(task, args, order, save, |before, actual, value| {
+        if (matches!(
+            floating::decoded_element(actual),
+            Some((SourceExpr::Select { .. }, _))
+        ) || ff::row_place(actual).is_some())
+            && procedural::expr_calls(actual, &mut positions::needed)
+        {
+            elements.push(ElementOutput {
+                before,
+                actual: actual.clone(),
+                value: value.clone(),
+            });
+            return true;
+        }
+        false
+    })?;
     let key = process
         .frame
         .as_ref()
@@ -469,7 +487,7 @@ pub(super) fn call(
                 plan,
                 context,
                 process,
-                &args.outputs,
+                (&args.outputs, elements),
                 scope,
                 (return_pc, stores, result),
             );
@@ -575,15 +593,30 @@ pub(super) fn call(
         }
     }
     for alias in aliases {
-        let mut partial = false;
+        let mut partial = None;
         let rewritten = alias
-            .rewrite(body.into_owned(), &|e| context.constant(e), &mut |_| {
-                partial = true;
-                String::new()
+            .rewrite(body.into_owned(), &|e| context.constant(e), &mut |field| {
+                // Keep the raw array private to this activation, including
+                // when a call suspends between the load and the store.
+                let value = Expr {
+                    width: field.width as usize,
+                    signed: field.signed,
+                    op: Op::Const(0u8.into(), 0u8.into()),
+                };
+                let (cell, read) = host::cell(
+                    plan,
+                    process,
+                    "ref_part",
+                    &value,
+                    celox_design::ValueKind::Bits,
+                )?;
+                plan.variables[cell.id].metadata.is_4state = field.four_state;
+                partial = Some(read);
+                Some(plan.variables[cell.id].path[0].clone())
             })
             .ok()?;
-        if partial {
-            return None;
+        if let Some(read) = partial {
+            context.temporary(plan, read, None)?;
         }
         body = std::borrow::Cow::Owned(rewritten);
     }
@@ -617,17 +650,25 @@ pub(super) fn call(
         plan,
         context,
         process,
-        &args.outputs,
+        (&args.outputs, elements),
         scope,
         (return_pc, stores, result),
     )
+}
+
+/// An element or row whose address needs evaluation at copy-out.
+struct ElementOutput {
+    /// Number of ordinary output statements before this actual.
+    before: usize,
+    actual: SourceExpr,
+    value: SourceExpr,
 }
 
 fn finish_call(
     plan: &mut Plan,
     context: &mut Context<'_>,
     process: &mut Process,
-    outputs: &[Stmt],
+    (outputs, elements): (&[Stmt], Vec<ElementOutput>),
     mut scope: Scope,
     (return_pc, stores, result): (Option<usize>, Vec<Action>, Option<SourceExpr>),
 ) -> Option<Option<SourceExpr>> {
@@ -638,7 +679,21 @@ fn finish_call(
     if return_pc.is_some() {
         process.actions.push(Action::LeaveCall);
     }
-    block(plan, context, outputs, process, &mut scope)?;
+    let mut start = 0;
+    for mut element in elements {
+        block(
+            plan,
+            context,
+            &outputs[start..element.before],
+            process,
+            &mut scope,
+        )?;
+        start = element.before;
+        requests::capture_float_selection(plan, context, process, &mut element.actual)?;
+        let store = Stmt::Eval(context.place_output(&element.actual, &element.value)?);
+        block(plan, context, &[store], process, &mut scope)?;
+    }
+    block(plan, context, &outputs[start..], process, &mut scope)?;
     context.active_tasks.pop();
     Some(result)
 }
@@ -713,7 +768,11 @@ fn capture_alias(
             let value = context.expr(&expr_from_const_expr_with_calls(&index, true)?, None)?;
             let position = capture(process, plan, context, value, false)?;
             Target::Element {
-                element: Box::new(ff::references::frozen_element(name, position, width)),
+                element: Box::new(ff::references::frozen_element(
+                    name,
+                    position,
+                    context.variables.get(&declaration)?,
+                )),
                 signed,
                 width,
                 total,
@@ -736,6 +795,10 @@ fn capture_alias(
                     Target::Property {
                         handle,
                         field,
+                        array_precision: context
+                            .variables
+                            .get(&declaration)
+                            .and_then(floating::array_precision),
                         queue: None,
                     }
                 }
@@ -812,6 +875,7 @@ fn capture_alias(
                             capture(process, plan, context, cell, true)?
                         };
                         Target::Property {
+                            array_precision: None,
                             handle,
                             field: ff::containers::cell_field(&layout),
                             queue: Some((Box::new(queue), Box::new(layout))),

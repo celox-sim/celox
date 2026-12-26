@@ -123,11 +123,10 @@ impl Ff<'_, '_> {
                 }
                 argument => (argument, None),
             };
-            let (lvalues, _, guards) = self.capture_system_actual(argument)?;
-            let precision = match lvalues.parts.as_slice() {
-                [one] => self.m.id(one.name()).and_then(|id| self.m.var(id).float),
-                _ => None,
-            };
+            let (lvalues, read, guards) = self.capture_system_actual(argument)?;
+            // A selected real or shortreal can share its raw storage with
+            // other elements. Only the captured read has its scalar type.
+            let precision = self.m.expr_float_precision(&read);
             let width = if let Some(ScanByteArray::Fixed { width }) = array {
                 *width
             } else if matches!(array, Some(ScanByteArray::Sequence { .. })) {

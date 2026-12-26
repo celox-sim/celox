@@ -1143,6 +1143,47 @@ void edit(svOpenArrayHandle h) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_record_fields_keep_the_precision_of_floating_array_elements() {
+        let sv = r#"module top;
+    typedef struct {
+        int id;
+        real gain[5:4];
+        shortreal bias[2];
+        logic [2:0] flags;
+    } item_t;
+    item_t values[], original;
+    import "DPI-C" context function void edit(inout item_t data[]);
+    initial begin
+        values = new[2];
+        values[1].id = 13;
+        values[1].gain[4] = 1.25;
+        values[1].gain[5] = -3.75;
+        values[1].bias[0] = -0.5;
+        values[1].bias[1] = 1.5;
+        values[1].flags = 3'bx0z;
+        original = values[1];
+        edit(values);
+        if (values[1].id != 13 || values[1].gain[4] != 2.5 ||
+            values[1].gain[5] != -3.75 || values[1].bias[0] != -0.5 ||
+            values[1].bias[1] != 2.75 || values[1].flags !== 3'bx0z ||
+            original.gain[4] != 1.25 || original.bias[1] != 1.5)
+            $fatal(1, "floating array members");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(svOpenArrayHandle h) {
+    item_t *p = svGetArrElemPtr1(h, 1);
+    if (!p || p->id != 13 || p->gain[0] != 1.25 || p->gain[1] != -3.75 ||
+        p->bias[0] != -0.5f || p->bias[1] != 1.5f || (p->flags[0].bval & 7) != 5)
+        return;
+    p->gain[0] *= 2.0;
+    p->bias[1] += 1.25f;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_fixed_records_keep_mixed_state_real_and_chandle_members() {
         let sv = r#"module top;
     typedef struct {

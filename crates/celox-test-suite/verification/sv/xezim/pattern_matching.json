@@ -68,6 +68,28 @@
     },
     {
       "category": "ControlFlow",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:9:33: error: expected Semicolon, found Identifier 'samples'\n    9 |         packet = tagged Samples samples;\n      |                                 ^~~~~~~\nParsed 3 file(s): 3 descriptions, 1 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "pattern_matching::fixed_real_array_pattern",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "pattern_matching::floating_array_struct_pattern at 616:3: assert_eq good: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "pattern_matching::floating_array_struct_pattern",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
       "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 3 descriptions, 0 errors, 0 warnings\nSimulation error: Undeclared identifier 'x' at <case>/source_0.sv:11:52\n",
       "expectation": "Simulation",
       "name": "pattern_matching::if_matches_clauses",
