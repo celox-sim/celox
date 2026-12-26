@@ -655,6 +655,7 @@ fn enter_kind(
             let celox_sv_syntax::DimensionKind::Index(index) = dimension.kind else {
                 return Err(unsupported("part-select of a string"));
             };
+            virtual_interfaces::check_operator(tree, session, index, native, dimensions, "index")?;
             (
                 Finish::StringCall(StringOp::Getc),
                 vec![(*expression, None), (index, None)],

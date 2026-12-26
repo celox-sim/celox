@@ -501,6 +501,14 @@ impl ContainerType {
         Self::part_class(self.key_id(table), table)
     }
 
+    /// Associative arrays may use a virtual interface as their key (7.8.5).
+    fn interface_key(
+        &self,
+        table: &semantic_types::TyTable,
+    ) -> Option<Arc<virtual_interfaces::VirtualInterface>> {
+        virtual_interfaces::of_type(table, self.key_id(table)?)
+    }
+
     /// Whether the container's elements are of an unpacked structure type
     /// (7.2), from their semantic type.
     pub(super) fn element_is_unpacked_struct(&self, table: &semantic_types::TyTable) -> bool {
@@ -1114,6 +1122,7 @@ pub(super) fn assignment_value(
             return Err(unsupported("dynamic array size"));
         };
         expression_binding::check_chandle_array_operand(size, native, tree, session, dims)?;
+        virtual_interfaces::check_operator(tree, session, size, native, dims, "array size")?;
         let size = expression_binding::value(size, native, tree, session, dims)?;
         let init = match initializer {
             // `'{default: v}` gives each of the `size` elements the value
@@ -1995,6 +2004,13 @@ fn index_value_in(
 ) -> Converted<Expr> {
     let native = tree.declarations();
     expression_binding::check_chandle_array_operand(id, native, tree, session, dims)?;
+    // An interface identity is only a key for a compatible virtual
+    // interface index. It cannot supply an offset into a sequence.
+    if let Some(view) = target.interface_key(&session.types) {
+        virtual_interfaces::check_assignment(tree, session, id, native, dims, &view)?;
+    } else {
+        virtual_interfaces::check_operator(tree, session, id, native, dims, "index")?;
+    }
     // A class index takes handles of its class or a derived one.
     if let Some(class) = target.key_class(&session.types).filter(|_| {
         matches!(
@@ -2487,6 +2503,35 @@ pub(super) fn value(
                     let shape = dims
                         .get(&instances::normalize_identifier(&name.spelling))
                         .ok_or_else(|| unsupported("associative traversal index variable"))?;
+                    // A traversal writes a key into its argument (7.9.8).
+                    // next and prev also use the argument as a search key.
+                    if let Some(key) = target.interface_key(&session.types) {
+                        let source = key.type_id(&mut session.types);
+                        let destination =
+                            expression_types::type_of(tree, session, id, native, dims)?;
+                        assignments::check_types(
+                            tree,
+                            session,
+                            dims,
+                            source,
+                            destination,
+                            &|| "associative traversal index".into(),
+                        )?;
+                        if matches!(op, ContainerOp::Next | ContainerOp::Prev) {
+                            virtual_interfaces::check_assignment(
+                                tree, session, id, native, dims, &key,
+                            )?;
+                        }
+                    } else {
+                        virtual_interfaces::check_operator(
+                            tree,
+                            session,
+                            id,
+                            native,
+                            dims,
+                            "associative traversal",
+                        )?;
+                    }
                     // The index variable of a class index is passed by
                     // reference, so it has the index's class (IEEE 1800-2023
                     // 7.9.4).

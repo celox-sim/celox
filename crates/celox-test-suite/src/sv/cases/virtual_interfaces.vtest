@@ -2296,3 +2296,141 @@ endmodule
 "#)
   (top Top) (run_to_finish)
   (expect_output "woke 5000\nwoke 15000\nwoke 25000\n"))
+
+; 7.8.5, 25.9. Virtual interfaces have equality and can be declared
+; as keys, including a null key.
+(case virtual_key_associative_array
+  (source "keys.sv" #"
+interface bus;
+    bit d;
+    modport reader(input d);
+endinterface
+module Top(output bit [3:0] ok);
+    bus a(), b();
+    typedef virtual bus.reader key_t;
+    int items[key_t];
+    key_t x, y, k;
+    initial begin
+        x = a;
+        y = b;
+        items[x] = 41;
+        items[y] = 42;
+        items[k] = 7;
+        ok[0] = items[x] == 41 && items[y] == 42;
+        ok[1] = items.num() == 3 && items.exists(k);
+        items.delete(x);
+        ok[2] = items.num() == 2 && !items.exists(x);
+        ok[3] = items.first(k) && (k == y || k == null);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq ok 15))
+
+(case virtual_key_reject_modport
+  (source "modport.sv" #"
+interface bus;
+    bit d;
+    modport reader(input d), writer(output d);
+endinterface
+module Top;
+    bus b();
+    virtual bus.reader v;
+    typedef virtual bus.reader key_t; int a[key_t]; virtual bus.writer w;
+    initial begin
+        w = b; a[w] = 1;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case virtual_key_reject_queue
+  (source "queue.sv" #"
+interface bus;
+    bit d;
+    modport reader(input d), writer(output d);
+endinterface
+module Top;
+    bus b();
+    virtual bus.reader v;
+    int q[$];
+    initial begin
+        int n; n = q[b.reader];
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case virtual_key_reject_size
+  (source "size.sv" #"
+interface bus;
+    bit d;
+    modport reader(input d), writer(output d);
+endinterface
+module Top;
+    bus b();
+    virtual bus.reader v;
+    int a[];
+    initial begin
+        a = new[b.reader];
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case virtual_key_reject_string
+  (source "string.sv" #"
+interface bus;
+    bit d;
+    modport reader(input d), writer(output d);
+endinterface
+module Top;
+    bus b();
+    virtual bus.reader v;
+    string s;
+    initial begin
+        s = "abc"; s[b.reader] = 65;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case virtual_key_reject_stream
+  (source "stream.sv" #"
+interface bus;
+    bit d;
+    modport reader(input d), writer(output d);
+endinterface
+module Top;
+    bus b();
+    virtual bus.reader v;
+    int q[$];
+    initial begin
+        int n; n = {>>{q with [b.reader +: 1]}};
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+(case virtual_key_reject_traversal
+  (source "traversal.sv" #"
+interface bus;
+    bit d;
+    modport reader(input d), writer(output d);
+endinterface
+module Top;
+    bus b();
+    typedef virtual bus.reader key_t;
+    int a[key_t];
+    virtual bus.writer w;
+    int status;
+    initial status = a.first(w);
+endmodule
+"#)
+  (top Top)
+  (expect reject))

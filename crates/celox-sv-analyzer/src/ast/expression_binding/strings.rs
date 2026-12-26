@@ -561,6 +561,30 @@ fn enum_name(
         .is_some_and(|(method, _, _)| method.returns_string())
 }
 
+/// The positional arguments of a string method, whether called as
+/// an expression or as a statement (6.16). A handle is neither an
+/// integral argument nor a string.
+pub(in crate::ast) fn method_arguments(
+    op: &StringOp,
+    args: &[celox_sv_syntax::Argument],
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Vec<ExprId>> {
+    let (_, count) = StringOp::method(&op.to_string()).expect("a method name");
+    let values = args
+        .iter()
+        .map(|arg| arg.value.filter(|_| arg.name.is_none()))
+        .collect::<Option<Vec<_>>>()
+        .filter(|values| values.len() == count)
+        .ok_or_else(|| unsupported(format!("arguments of string method `{op}`")))?;
+    for &id in &values {
+        virtual_interfaces::check_operator(tree, session, id, native, dimensions, "string method")?;
+    }
+    Ok(values)
+}
+
 /// The string method that native callee expression `id` names, with the
 /// expression it is called on.
 pub(in crate::ast) fn method(
