@@ -394,6 +394,7 @@ fn storage_type(
                             | TypeKind::Reg
                             | TypeKind::Real
                             | TypeKind::Shortreal
+                            | TypeKind::String
                             | TypeKind::Implicit
                     )
                     || default.is_some()

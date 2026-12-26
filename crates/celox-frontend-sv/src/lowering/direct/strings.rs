@@ -82,9 +82,7 @@ impl Context<'_> {
                     sv::ir::StreamOp::ToString | sv::ir::StreamOp::TakeString { .. },
                 ) => true,
                 sv::ir::ObjectOp::Coverage(op) => op.returns_string(),
-                sv::ir::ObjectOp::Load(field) => {
-                    field.handle == Some(sv::ir::HandleProperty::String)
-                }
+                sv::ir::ObjectOp::Load(field) => field.single_string_handle(),
                 sv::ir::ObjectOp::Container {
                     op:
                         sv::ir::ContainerOp::Get

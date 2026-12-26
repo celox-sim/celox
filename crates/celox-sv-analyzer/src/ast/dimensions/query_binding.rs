@@ -1745,6 +1745,13 @@ pub(in crate::ast) fn shape(
                 if !shape.unpacked.is_empty() {
                     return Err(unsupported("query array member"));
                 }
+                if let Some(member) = shape
+                    .unpacked_struct_in(&session.types)
+                    .and_then(|record| record.member(&name))
+                {
+                    *shape = procedural::dimensions_from_type(&member.r#type);
+                    continue;
+                }
                 let Some(member) = shape.members.iter().find(|member| member.name() == name) else {
                     return Ok(None);
                 };
