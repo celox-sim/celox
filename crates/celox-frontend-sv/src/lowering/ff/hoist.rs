@@ -446,9 +446,27 @@ impl Ff<'_, '_> {
                         signed,
                         check,
                     },
-                args,
                 ..
             } => {
+                let mut calls = Vec::new();
+                let mut bound = expr.clone();
+                procedural::checked_positions(&mut bound, |position, guard| {
+                    if guard {
+                        *position = self.hoist_const(position, &mut calls)?;
+                    } else {
+                        position.rewrite(&mut |part| {
+                            let Some((_, saved)) = calls.iter().find(|(call, _)| call == part) else {
+                                return false;
+                            };
+                            *part = saved.clone();
+                            true
+                        });
+                    }
+                    Ok::<_, sv::AnalyzerError>(())
+                })?;
+                let Expr::Call { args, .. } = &bound else {
+                    unreachable!()
+                };
                 let [Some(condition), Some(value)] = args.as_slice() else {
                     return Err(unsupported("invalid tagged access check"));
                 };
