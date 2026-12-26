@@ -348,6 +348,32 @@ dpi_backends! {
         assert_eq!(sim.get(sim.signal("result")), BigUint::from(11643u32));
     }
 
+    fn open_array_record_member_preserves_dimensions_and_copies(sim) {
+        // SAFETY: edit_rows takes one open array handle and returns an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int edit_rows(inout int data[][]);
+                    typedef struct { int tag; int data[2][5:3]; int tail; } block_t;
+                    block_t rows[];
+                    always_ff @(posedge clk) begin
+                        rows = new[2];
+                        rows[0].tag = 7;
+                        rows[0].data[0][5] = 15;
+                        rows[0].data[1][3] = 41;
+                        rows[0].tail = 8;
+                        rows[1] = rows[0];
+                        result = edit_rows(rows[1].data);
+                        result += rows[1].tag + rows[1].tail + rows[1].data[1][3]
+                            + 100 * rows[1].data[0][5] + 10000 * rows[0].data[1][3];
+                    end
+                endmodule
+            "#).dpi_library(array_library())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(411658u32));
+    }
+
     fn dynamic_array_access(sim) {
         @build open_arrays(true);
         sim.tick(sim.event("clk")).unwrap();

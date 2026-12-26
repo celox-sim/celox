@@ -135,6 +135,22 @@ impl Type {
         self.container()?.record.as_ref()
     }
 
+    /// An unpacked array occupying a whole leaf of a flattened structure
+    /// element. Its declared range remains visible through DPI open arrays.
+    pub fn fixed_array_member(&self, offset: usize, width: usize) -> Option<Self> {
+        let record = self.unpacked_struct()?;
+        let bit = offset.checked_rem(record.width())?;
+        record
+            .leaves()
+            .into_iter()
+            .find(|leaf| {
+                leaf.offset == bit
+                    && leaf.width == width
+                    && !leaf.r#type.unpacked_ranges().is_empty()
+            })
+            .map(|leaf| leaf.r#type)
+    }
+
     /// Width and four-state storage of a packed sequence element, even
     /// for an empty array. A wide packed value occupies a one-field record.
     pub fn sequence_element_layout(&self) -> Option<(usize, bool)> {

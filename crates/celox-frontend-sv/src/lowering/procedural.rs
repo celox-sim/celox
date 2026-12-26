@@ -131,6 +131,7 @@ pub(super) fn unsupported(construct: impl Into<String>) -> sv::AnalyzerError {
 struct FixedMemory<'a> {
     bounds: Vec<(i128, i128)>,
     enumeration: Option<&'a sv::ast::Type>,
+    structure: Option<&'a sv::ast::Type>,
 }
 
 /// The variables and subroutines of the module being lowered.
@@ -644,6 +645,10 @@ impl super::CallDefinitions for TableCalls<'_> {
 }
 
 impl<'a> ProcModule<'a> {
+    pub(super) fn fixed_structure(&self, id: SourceVarId) -> Option<&'a sv::ast::Type> {
+        self.fixed_memories.get(&self.declared(id))?.structure
+    }
+
     /// The lowering state of `module`, whose tables `tables` are.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -718,6 +723,7 @@ impl<'a> ProcModule<'a> {
                     FixedMemory {
                         bounds,
                         enumeration: r#type.enumeration(),
+                        structure: r#type.packed_structure(),
                     },
                 );
             }
