@@ -332,13 +332,16 @@ fn prototypes_from_files(
                                     .references
                                     .iter()
                                     .any(|(span, name)| written(span, name, &member.name))
-                                || interface.clocking_outputs.iter().any(|(block, var)| {
-                                    var == &member.name
-                                        && interface.references.iter().any(|(span, name)| {
-                                            written(span, name, block)
-                                                && file.next_member(*span).as_ref() == Some(var)
-                                        })
-                                })
+                                || interface
+                                    .clocking_outputs
+                                    .iter()
+                                    .any(|(block, var, signal)| {
+                                        signal == &member.name
+                                            && interface.references.iter().any(|(span, name)| {
+                                                written(span, name, block)
+                                                    && file.next_member(*span).as_ref() == Some(var)
+                                            })
+                                    })
                         })
                         .map(|member| member.name.clone())
                         .collect(),
@@ -1019,7 +1022,7 @@ struct InterfaceDecl {
     clocking_members: Vec<String>,
     /// The output and inout clockvars of the clocking blocks, by block, which
     /// a synchronous drive `cb.x <= e` writes.
-    clocking_outputs: Vec<(String, String)>,
+    clocking_outputs: Vec<(String, String, String)>,
 }
 
 impl InterfaceDecl {
@@ -1165,6 +1168,15 @@ impl InterfaceDecl {
             .filter(|name| self.member(name).is_some())
     }
 
+    /// The signal driven by `block.var` (14.5, 14.16).
+    fn clocking_target(&self, block: &str, var: String) -> String {
+        self.clocking_outputs
+            .iter()
+            .find(|(owner, name, _)| owner == block && name == &var)
+            .map(|(_, _, signal)| signal.clone())
+            .unwrap_or(var)
+    }
+
     /// The members that `functions` access: an output for a member one of
     /// them assigns, an input for one they only read.
     fn captured_members(&self, functions: &[String], file: &File<'_>) -> Captures {
@@ -1190,6 +1202,7 @@ impl InterfaceDecl {
                         // A synchronous drive writes the selected signal,
                         // never the event or any other output of the block.
                         if written && let Some(var) = file.next_member((*start, *end)) {
+                            let var = self.clocking_target(name, var);
                             captured.clocking_driven.insert(var.clone());
                             captured.members.insert(var, Direction::Output);
                         }
@@ -1821,9 +1834,9 @@ impl<'a> Design<'a> {
                 for member in &interface.clockings[block] {
                     listed.entry(member.clone()).or_insert(Direction::Input);
                 }
-                for (owner, var) in &interface.clocking_outputs {
+                for (owner, _, signal) in &interface.clocking_outputs {
                     if owner == block {
-                        listed.insert(var.clone(), Direction::Output);
+                        listed.insert(signal.clone(), Direction::Output);
                     }
                 }
             }
@@ -2240,8 +2253,9 @@ impl<'a> Design<'a> {
                         && declaration.clockings.contains_key(&item)
                         && let Some(var) = file.next_member(span)
                     {
+                        let target = declaration.clocking_target(&item, var);
                         uses.clocking_drives
-                            .push((reference.handle.clone(), var, context));
+                            .push((reference.handle.clone(), target, context));
                     } else {
                         uses.writes
                             .push((reference.handle.clone(), item.clone(), context));
@@ -3806,8 +3820,11 @@ impl InterfaceDecl {
                     })?;
                 }
                 for var in block.vars.iter().filter(|var| var.output.is_some()) {
-                    self.clocking_outputs
-                        .push((block.name.clone(), var.name.clone()));
+                    self.clocking_outputs.push((
+                        block.name.clone(),
+                        var.name.clone(),
+                        var.signal.clone(),
+                    ));
                 }
                 self.clockings.insert(block.name, variables);
                 self.items.push(Item::Process(span));

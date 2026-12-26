@@ -707,6 +707,11 @@ endmodule
 fn clocking_modports_only_expose_listed_blocks() {
     for (view, statement, issue) in [
         ("driver", "$display(v.d);", None),
+        ("driver", "$display(v.observed);", None),
+        ("driver", "$display(v.driven);", None),
+        ("driver", "v.driven = 1;", None),
+        ("driver", "v.cb.rx <= 1;", Some("no output clockvar")),
+        ("driver", "$display(v.cb.tx);", Some("no input clockvar")),
         ("driver", "v.q = 1;", None),
         ("driver", "v.cb.d <= 1;", Some("no output clockvar")),
         ("driver", "$display(v.cb.q);", Some("no input clockvar")),
@@ -730,8 +735,11 @@ fn clocking_modports_only_expose_listed_blocks() {
         ] {
             let source = format!(
                 "interface bus(input bit clk);
-                    bit d, q;
-                    clocking cb @(posedge clk); input d; output q; endclocking
+                    bit d, q, observed, driven;
+                    clocking cb @(posedge clk);
+                        input d, rx = observed;
+                        output q, tx = driven;
+                    endclocking
                     modport driver(clocking cb), raw(input d, output q), dual(input q, clocking cb);
                 endinterface
                 {client}
