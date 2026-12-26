@@ -268,11 +268,73 @@ fn emit_guarded_cmp_select_branchy(
     }
 }
 
+/// SETcc preserves bits 8..63. Look for a local proof that those bits are
+/// already clear, so even a full-width consumer will see exactly 0 or 1.
+fn zero_above_byte(asm: &EmitAssembler, reg: PhysReg) -> bool {
+    use iced_x86::{Code, Mnemonic as M, OpKind, Register};
+
+    let wide = Register::from(preg_to_reg64(reg));
+    let dword = Register::from(preg_to_reg32(reg));
+    // Bound the work per comparison and never cross a possible entry point.
+    for inst in asm.instructions()[asm.label_start..].iter().rev().take(10) {
+        match inst.mnemonic() {
+            M::Cmp | M::Test => continue,
+            // Only instructions whose sole possible GPR write is operand 0.
+            M::Mov
+            | M::Movzx
+            | M::Movsx
+            | M::Movsxd
+            | M::Movq
+            | M::Lea
+            | M::And
+            | M::Or
+            | M::Xor
+            | M::Add
+            | M::Sub
+            | M::Shr
+            | M::Shl
+            | M::Not
+            | M::Neg => {}
+            _ => return false,
+        }
+        if inst.op0_kind() != OpKind::Register {
+            continue;
+        }
+        let dst = inst.op0_register();
+        if dst != wide && dst != dword {
+            // Stop at partial writes, including legacy high-byte registers.
+            if dst.is_gpr8() || dst.is_gpr16() {
+                return false;
+            }
+            continue;
+        }
+        return match inst.mnemonic() {
+            M::Movzx => matches!(inst.code(), Code::Movzx_r32_rm8 | Code::Movzx_r64_rm8),
+            M::Xor => inst.op1_kind() == OpKind::Register && inst.op1_register() == dst,
+            M::And | M::Mov => {
+                // immediate() includes sign extension for the short encodings.
+                matches!(
+                    inst.op1_kind(),
+                    OpKind::Immediate8to32
+                        | OpKind::Immediate8to64
+                        | OpKind::Immediate32
+                        | OpKind::Immediate32to64
+                        | OpKind::Immediate64
+                ) && inst.immediate(1) <= u8::MAX as u64
+            }
+            _ => false,
+        };
+    }
+    false
+}
+
 pub(super) fn emit_setcc(
     asm: &mut EmitAssembler,
-    d8: AsmRegister8,
+    dst: PhysReg,
     kind: CmpKind,
 ) -> Result<(), IcedError> {
+    let omit_movzx = zero_above_byte(asm, dst);
+    let d8 = preg_to_reg8(dst);
     match kind {
         CmpKind::Eq => asm.sete(d8),
         CmpKind::Ne => asm.setne(d8),
@@ -284,7 +346,11 @@ pub(super) fn emit_setcc(
         CmpKind::GtS => asm.setg(d8),
         CmpKind::GeU => asm.setae(d8),
         CmpKind::GeS => asm.setge(d8),
+    }?;
+    if !omit_movzx {
+        asm.movzx(preg_to_reg32(dst), d8)?;
     }
+    Ok(())
 }
 
 /// Shift operation kind.
