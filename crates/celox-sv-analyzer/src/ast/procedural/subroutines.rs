@@ -965,15 +965,8 @@ pub(in crate::ast) fn lower_subroutine(
     }
     if return_type
         .as_ref()
-        .into_iter()
-        .chain(
-            params
-                .iter()
-                .filter(|(_, direction, _, _)| direction.is_reference())
-                .map(|(_, _, ty, _)| ty),
-        )
-        .filter_map(|ty| ty.unpacked_struct_in(&session.types))
-        .any(|aggregate| aggregate.has_array_members())
+        .and_then(|ty| ty.unpacked_struct_in(&session.types))
+        .is_some_and(|aggregate| aggregate.has_array_members())
     {
         return Err(unsupported(
             "unpacked structure array members in subroutine interfaces",
