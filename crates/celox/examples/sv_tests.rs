@@ -1545,6 +1545,111 @@ int sum(const int *data) { return data[0] + data[1]; }"#,
 
     #[cfg(unix)]
     #[test]
+    fn dpi_tasks_in_the_compilation_unit_keep_their_declaring_scope() {
+        let sv = r#"package numbers;
+    typedef int number_t;
+endpackage
+import numbers::number_t;
+import "DPI-C" context task inc(inout number_t n);
+module top;
+    int n = 40;
+    initial begin
+        inc(n);
+        $unit::inc(n);
+        if (n != 42) $fatal(1, "unit task copy-back");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int inc(int *n) {
+    svScope scope = svGetScope();
+    if (!scope || scope != svGetScopeFromName("$unit") ||
+        strcmp(svGetNameFromScope(scope), "$unit")) return 1;
+    ++*n;
+    return 0;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_registration_is_independent_across_compilation_units() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = fixture(
+            dir.path(),
+            "first.sv",
+            r#"import "DPI-C" context first_call = task advance(inout int n);
+module First(output int result);
+    initial begin result = 1; advance(result); end
+endmodule"#,
+        );
+        let second = fixture(
+            dir.path(),
+            "second.sv",
+            r#"import "DPI-C" context second_call = function int advance(input int n);
+function automatic int plus_ten(input int n); return n + 10; endfunction
+export "DPI-C" function plus_ten;
+module Second(output int result);
+    initial result = advance(30);
+endmodule"#,
+        );
+        let top = fixture(
+            dir.path(),
+            "top.sv",
+            r#"int other = 11;
+module top;
+    wire int a, b;
+    First one(a);
+    Second two(b);
+    initial begin
+        #1;
+        if (a != 2 || b != 40 || $unit::other != 11) $fatal(1, "unit state");
+    end
+endmodule"#,
+        );
+        let mut options = fixture_options(vec![first, second, top], Mode::Simulation);
+        options.native.push(fixture(
+            dir.path(),
+            "model.c",
+            r#"#include "sv_dpi.h"
+static svScope first, second;
+static int valid(svScope *out, svScope other) {
+    *out = svGetScope();
+    return *out && *out != other && svGetScopeFromName(svGetNameFromScope(*out)) == *out;
+}
+int first_call(int *n) {
+    if (!valid(&first, second)) return 1;
+    ++*n;
+    return 0;
+}
+int second_call(int n) {
+    if (!valid(&second, first)) return -1;
+    return plus_ten(n);
+}"#,
+        ));
+        run(&options).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_export_in_the_compilation_unit_uses_local_constants() {
+        let sv = r#"localparam int N = 2;
+typedef int pair_t[N];
+function automatic int sum(input pair_t data);
+    return data[0] + data[1];
+endfunction
+export "DPI-C" function sum;
+import "DPI-C" context function int exercise();
+module top;
+    initial if (exercise() != 42) $fatal(1, "unit callback");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int exercise(void) { int pair[2] = {10, 32}; return sum(pair); }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callback_types_follow_compilation_unit_imports() {
         let sv = r#"package p;
     typedef int number_t;
