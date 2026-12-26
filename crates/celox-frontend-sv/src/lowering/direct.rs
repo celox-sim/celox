@@ -780,6 +780,7 @@ pub(super) fn lower_with<'a>(
             .collect(),
         ..Plan::default()
     };
+    let first_scratch = plan.variables.len();
     let assertion_control = plan
         .imports
         .iter()
@@ -1235,6 +1236,12 @@ pub(super) fn lower_with<'a>(
     plan.report_homes.append(&mut context.report_homes);
     let first_connection = plan.comb.len();
     let identities = recording.map(|r| r.finish(&mut context, &plan));
+    // Lowering slots have no source declarations. Their storage paths
+    // still identify scheduler events and random streams in state files.
+    // Mark this scope before appending the child declarations.
+    for slot in &mut plan.variables[first_scratch..] {
+        slot.hide_direct_path();
+    }
     connections(&mut context, &mut plan, identities)?;
     plan.extern_functions.append(&mut context.externs.functions);
     if let Some(nets) = nets
