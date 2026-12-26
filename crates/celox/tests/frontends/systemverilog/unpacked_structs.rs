@@ -671,10 +671,6 @@ fn unsupported_and_illegal_uses_are_rejected() {
             "structure member `d.p.b`",
         ),
         (
-            "typedef struct { bit a; logic b; } mixed_t; mixed_t v[2];",
-            "array of unpacked structures with",
-        ),
-        (
             "typedef struct { int a; int b; } array_t; array_t v[2]; initial v[0] += v[1];",
             "operator `+=` on an unpacked structure",
         ),

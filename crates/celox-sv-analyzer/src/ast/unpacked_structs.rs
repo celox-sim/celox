@@ -381,7 +381,7 @@ fn storage_type(
                 let ty = if let Some(aggregate) = ty.unpacked_struct() {
                     // Use the same flat cell as a standalone array of
                     // structures. It must have one uniform state layout.
-                    if !flat_array_elements(aggregate) {
+                    if !flat_array_elements(&aggregate.leaves()) {
                         return None;
                     }
                     flat_structure_storage(ty)
@@ -502,24 +502,37 @@ pub(in crate::ast) fn member_tag_checks(
     checks
 }
 
-/// A stored string handle must stay reachable for the lifetime of its array.
-fn holds_strings(ty: &Type) -> bool {
-    !ty.unpacked_ranges.is_empty()
-        && ty.unpacked_struct().is_some_and(|aggregate| {
-            aggregate
-                .leaves()
-                .iter()
-                .any(|leaf| leaf.r#type.kind() == TypeKind::String)
-        })
-}
-
-pub(in crate::ast) fn string_array_storage(
+/// One bit vector per element only works when all members share a
+/// state representation. Keep other records in typed fields, just
+/// like the elements of a dynamic array. This also keeps strings live.
+pub(in crate::ast) fn record_array_storage(
     ty: Type,
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
     dims: &PackedDimensions,
 ) -> Converted<Type> {
-    if !holds_strings(&ty) {
+    let Some(aggregate) = ty
+        .unpacked_struct()
+        .filter(|_| !ty.unpacked_ranges.is_empty())
+    else {
+        return Ok(ty);
+    };
+    let leaves = aggregate.leaves();
+    if flat_array_elements(&leaves) {
+        return Ok(ty);
+    }
+    let strings = leaves
+        .iter()
+        .any(|leaf| leaf.r#type.kind() == TypeKind::String);
+    let basic = leaves.iter().all(|leaf| {
+        leaf.default.is_none()
+            && leaf.r#type.container().is_none()
+            && !matches!(
+                leaf.r#type.kind(),
+                TypeKind::Object | TypeKind::Process | TypeKind::Event
+            )
+    });
+    if !strings && !basic {
         return Ok(ty);
     }
     let mut storage =
@@ -528,29 +541,27 @@ pub(in crate::ast) fn string_array_storage(
     Ok(containers::of(storage))
 }
 
-/// Integral records occupy a flat cell per element. Records with strings
-/// live in a container that traces the handles in its elements.
+/// Uniform integral records occupy a flat cell per element.
 pub(in crate::ast) fn array_storage(
     ty: Type,
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
     dims: &PackedDimensions,
 ) -> Converted<Type> {
-    let ty = string_array_storage(ty, tree, table, dims)?;
-    if ty.container().is_some() {
-        return Ok(ty);
-    }
     let aggregate = ty.unpacked_struct().expect("an unpacked structure");
-    if !flat_array_elements(aggregate) {
+    if flat_array_elements(&aggregate.leaves()) {
+        return Ok(flat_structure_storage(ty));
+    }
+    let ty = record_array_storage(ty, tree, table, dims)?;
+    if ty.container().is_none() {
         return Err(unsupported(
-            "array of unpacked structures with non-integral, mixed-state or defaulted members",
+            "array of unpacked structures with unsupported handles or defaulted members",
         ));
     }
-    Ok(flat_structure_storage(ty))
+    Ok(ty)
 }
 
-fn flat_array_elements(aggregate: &UnpackedStruct) -> bool {
-    let leaves = aggregate.leaves();
+fn flat_array_elements(leaves: &[Leaf]) -> bool {
     let two_state = leaves
         .first()
         .is_some_and(|leaf| matches!(leaf.r#type.kind, TypeKind::Bit | TypeKind::Chandle));

@@ -2212,3 +2212,52 @@ endmodule
     endmodule
   "#)
   (four_state) (top Top) (run_until 0) (assert_eq same 1))
+
+(case mixed_state_fixed_record_arrays
+  (source "records.sv" #"
+    module Top(output bit good);
+      typedef struct { bit valid; logic [36:0] n; byte tag; } item_t;
+      typedef item_t rows_t[5:3];
+      rows_t rows, saved;
+      task automatic edit(inout rows_t items);
+        items[4].n[3:0] = 4'b10zx;
+        items[4].tag += 1;
+        items[5].valid = 1'bx;
+      endtask
+      initial begin
+        rows[4].valid = 1;
+        rows[4].n = 'z;
+        rows[4].tag = 41;
+        saved = rows;
+        edit(rows);
+        good = rows[4].n === {33'bz, 4'b10zx} && saved[4].n === 'z &&
+               rows[4].tag == 42 && saved[4].tag == 41 &&
+               rows[4].valid && rows[5].valid === 1'b0 &&
+               rows[3].n === 'x && rows[3].tag == 0;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq good 1))
+
+(case real_fields_in_fixed_record_arrays
+  (source "records.sv" #"
+    module Top(output bit good);
+      typedef struct { real scale; int n; } item_t;
+      typedef item_t samples_t[2:1];
+      samples_t items, saved;
+      function automatic samples_t scaled(input samples_t data);
+        data[1].scale *= 2.0;
+        data[2].n += 1;
+        return data;
+      endfunction
+      initial begin
+        items[1].scale = 1.25;
+        items[2].n = 41;
+        saved = scaled(items);
+        good = items[1].scale == 1.25 && saved[1].scale == 2.5 &&
+               items[2].n == 41 && saved[2].n == 42 &&
+               items[2].scale == 0.0 && saved[1].n == 0;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
