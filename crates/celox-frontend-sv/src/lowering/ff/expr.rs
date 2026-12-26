@@ -368,6 +368,19 @@ impl Ff<'_, '_> {
         context: Option<(usize, bool)>,
         kind: Option<celox_design::ValueKind>,
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        let (id, name, value) = self.prepare_heap_operand(expr, context, kind)?;
+        self.store(id, SIROffset::Static(0), self.m.var(id).width, value);
+        Ok(sv::ir::Expr::Ident(name))
+    }
+
+    /// Defer the store when a DPI argument's shape depends on the evaluated
+    /// width. The first store must already respect unpacked element boundaries.
+    pub(super) fn prepare_heap_operand(
+        &mut self,
+        expr: &sv::ir::Expr,
+        context: Option<(usize, bool)>,
+        kind: Option<celox_design::ValueKind>,
+    ) -> Result<(SourceVarId, String, RegisterId), sv::AnalyzerError> {
         let expr = self.hoist(expr)?;
         let value_kind = kind.unwrap_or_else(|| {
             if let sv::ir::Expr::Ident(name) = &expr {
@@ -392,7 +405,6 @@ impl Ff<'_, '_> {
         let variable = self.m.variables.get_mut(&id).unwrap();
         variable.value_kind = value_kind;
         variable.float = float;
-        self.store(id, SIROffset::Static(0), width, value);
-        Ok(sv::ir::Expr::Ident(name))
+        Ok((id, name, value))
     }
 }

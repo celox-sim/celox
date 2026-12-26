@@ -3381,6 +3381,91 @@ void fill(int *x) { x[0] = 42; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_context_import_writes_back_a_selected_real_row() {
+        let sv = r#"module top;
+    real samples[2][4:3];
+    import "DPI-C" context function void edit(inout real values[]);
+    initial begin
+        samples[0][4] = 1.5;
+        samples[0][3] = -2.25;
+        samples[1][4] = 9.5;
+        edit(samples[0]);
+        if (samples[0][4] != 2.0 || samples[0][3] != -4.5 || samples[1][4] != 9.5)
+            $fatal(1, "real row copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle values) {
+    double *p = svGetArrayPtr(values);
+    if (p && svLeft(values, 1) == 4 && svRight(values, 1) == 3) {
+        p[0] *= 2.0;
+        p[1] += 0.5;
+    }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+            run_dpi(&sv.replace("context function", "function"), c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_import_writes_back_a_flat_queue_member() {
+        let sv = r#"module top;
+    typedef struct { byte lanes[2]; byte tag; } row_t;
+    row_t q[$], r;
+    import "DPI-C" context function void edit(inout byte values[2]);
+    initial begin
+        r.lanes[0] = 7;
+        r.lanes[1] = -4;
+        r.tag = 42;
+        q.push_back(r);
+        edit(q[0].lanes);
+        if (q[0].lanes[0] != 9 || q[0].lanes[1] != -5 ||
+            q[0].tag != 42 || r.lanes[0] != 7)
+            $fatal(1, "flat queue member copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(signed char *values) {
+    values[0] += 2;
+    values[1] -= 1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+            run_dpi(&sv.replace("context function", "function"), c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_real_arrays_keep_each_element_in_a_context_call() {
+        let sv = r#"module top;
+    import "DPI-C" context function void scale(input real src[4:5], inout shortreal dst[2]);
+    real readings[5:4];
+    shortreal factors[2];
+    initial begin
+        readings[5] = 1.25;
+        readings[4] = -2.5;
+        factors[0] = 1.5;
+        factors[1] = -1.25;
+        scale(readings, factors);
+        if (factors[0] != 1.875 || factors[1] != 3.125)
+            $fatal(1, "precision lost during array argument conversion");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void scale(const double *src, float *dst) {
+    dst[0] *= src[0];
+    dst[1] *= src[1];
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_sized_logic_rows_preserve_both_planes() {
         let sv = r#"module top;
     import "DPI-C" function void set_word(inout logic [35:0] x[1:0]);

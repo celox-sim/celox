@@ -505,6 +505,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "file_io::fgets_reports_failure_for_selected_packed_buffers",
                 "file_io::fmonitor_tracks_string_changes",
                 "floating_point::copies_of_real_array_slices",
+                "floating_point::floating_array_arguments",
+                "floating_point::floating_array_row_arguments",
                 "floating_point::whole_real_arrays_preserve_their_payloads",
                 "fork::compound_event_activations_outlive_parent",
                 "fork::compound_event_four_state_lsb_edges",
