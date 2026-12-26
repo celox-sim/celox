@@ -587,6 +587,10 @@ fn unsupported_and_illegal_uses_are_rejected() {
             "comparison of dynamic containers of unpacked structures with 4-state members",
         ),
         (
+            "typedef struct { real x; } f_t; f_t q[$], r[$]; bit same; initial same = q == r;",
+            "comparison of dynamic containers of unpacked structures with real or shortreal members",
+        ),
+        (
             "typedef struct { int a; int w[$]; } c_t; c_t q[$], r[$]; bit x; initial x = q === r;",
             "comparison of dynamic containers of unpacked structures with dynamic container members",
         ),

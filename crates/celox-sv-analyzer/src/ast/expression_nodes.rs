@@ -105,12 +105,15 @@ impl ObjectPlace {
                 width,
                 r#type,
                 ..
-            } => Expr::Select {
-                expr: Box::new(outer.load()),
-                msb: ConstExpr::Literal((offset + width - 1).to_string()),
-                lsb: ConstExpr::Literal(offset.to_string()),
-                signed: r#type.is_signed,
-            },
+            } => unpacked_structs::real_from_bits(
+                r#type.container().is_none().then_some(r#type.kind()),
+                Expr::Select {
+                    expr: Box::new(outer.load()),
+                    msb: ConstExpr::Literal((offset + width - 1).to_string()),
+                    lsb: ConstExpr::Literal(offset.to_string()),
+                    signed: r#type.is_signed,
+                },
+            ),
         }
     }
 
@@ -121,9 +124,17 @@ impl ObjectPlace {
             offset,
             width,
             outer_width,
-            ..
+            r#type,
         } = self
         {
+            // The other members travel as raw bits. Encode real and
+            // shortreal at the precision of the destination before splicing.
+            let value = match r#type.kind() {
+                kind @ (TypeKind::Real | TypeKind::Shortreal) if r#type.container().is_none() => {
+                    unpacked_structs::real_bits(kind == TypeKind::Shortreal, value)
+                }
+                _ => value,
+            };
             // The value at `outer`, read again, with the member's bits
             // replaced: its address has no side effects (see
             // `save_destination`).
