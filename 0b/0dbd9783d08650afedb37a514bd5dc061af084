@@ -1,0 +1,11 @@
+Revision history for #7081:
+
+rev 3 (content) 2026-12-26 13:38 UTC
+rev 2 (rebase) 2026-12-26 07:34 UTC — Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.
+rev 1 (initial) 2026-12-26 07:34 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7081,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f66e3a53b29985839d6c0912ac8ba5bc35d369c4","timestamp_iso":"2026-12-26T07:34:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"f66e3a53b29985839d6c0912ac8ba5bc35d369c4","new_sha":"068c21678fff38943f39b8ba775f8cc66329c267","timestamp_iso":"2026-12-26T07:34:30Z","reason":"Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f66e3a53b29985839d6c0912ac8ba5bc35d369c4...068c21678fff38943f39b8ba775f8cc66329c267"},{"number":3,"change_type":"content","old_sha":"068c21678fff38943f39b8ba775f8cc66329c267","new_sha":"4c0bf631a871855f158445a819ced2f9ef67a4ce","timestamp_iso":"2026-12-26T13:38:28Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/068c21678fff38943f39b8ba775f8cc66329c267...4c0bf631a871855f158445a819ced2f9ef67a4ce"}]} -->
+
+Bind ref and const ref real array rows on both lowering paths and encode tagged array payloads at full width.
+
+Replay on the reviewed fix in 6d9e25cafe.
