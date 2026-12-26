@@ -1,1 +1,6 @@
-Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.
+Revision history for #7076:
+
+rev 2 (content) 2026-12-26 07:34 UTC — Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.
+rev 1 (initial) 2026-12-26 07:34 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7076,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"d2dc1c0c685640dacea8f1a7cf249fafe1879b69","timestamp_iso":"2026-12-26T07:34:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"d2dc1c0c685640dacea8f1a7cf249fafe1879b69","new_sha":"f12055e0236ab5baa96ae0927baa0534051f7dfa","timestamp_iso":"2026-12-26T07:34:30Z","reason":"Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/d2dc1c0c685640dacea8f1a7cf249fafe1879b69...f12055e0236ab5baa96ae0927baa0534051f7dfa"}]} -->
