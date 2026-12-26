@@ -633,3 +633,121 @@ endmodule
 "#)
   (top Top) (run_until 15)
   (assert_eq sampled 3) (assert_eq before_drive 0) (assert_eq after_drive 9))
+
+(case mailbox_serial_frames
+  ; A class driver consumes two frames from a bounded untyped mailbox
+  ; (15.4.9) and drives one bit per clock through a virtual modport
+  ; (14.16, 25.5.5). Sample between drives after the output skew.
+  (source "serial_frames.sv" #"
+interface serial(input bit clk);
+    bit tx = 1;
+    clocking cb @(posedge clk);
+        output #1 tx;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+
+class Frame;
+    bit [7:0] value;
+    function new(bit [7:0] value);
+        this.value = value;
+    endfunction
+endclass
+
+class Driver;
+    virtual serial.driver vif;
+    mailbox incoming;
+    function new(virtual serial.driver vif, mailbox incoming);
+        this.vif = vif;
+        this.incoming = incoming;
+    endfunction
+    task run();
+        Frame f;
+        repeat (2) begin
+            incoming.get(f);
+            @(vif.cb);
+            vif.cb.tx <= 0;
+            for (int i = 0; i < 8; i++) begin
+                @(vif.cb);
+                vif.cb.tx <= f.value[i];
+            end
+            @(vif.cb);
+            vif.cb.tx <= 1;
+        end
+    endtask
+endclass
+
+module Top(output bit [9:0] first, second);
+    bit clk;
+    serial s(clk);
+    mailbox incoming = new(1);
+    Driver d;
+    always #2 clk = ~clk;
+    initial begin
+        d = new(s.driver, incoming);
+        d.run();
+    end
+    initial begin
+        Frame a, b;
+        #1;
+        a = new(8'ha5);
+        b = new(8'h6c);
+        incoming.put(a);
+        incoming.put(b);
+    end
+    initial begin
+        for (int i = 0; i < 10; i++) begin
+            @(negedge clk);
+            first[i] = s.tx;
+        end
+        for (int i = 0; i < 10; i++) begin
+            @(negedge clk);
+            second[i] = s.tx;
+        end
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 41) (assert_eq first 0x34a) (assert_eq second 0)
+  (run_until 81) (assert_eq second 0x2d8))
+
+(case mailbox_serial_modports
+  ; A mismatched destination leaves the queued view intact. Each of
+  ; the two recovered driver views controls its own clocking block.
+  (source "serial_modports.sv" #"
+interface serial(input bit clk);
+    bit [7:0] data;
+    clocking cb @(posedge clk);
+        output #1 data;
+    endclocking
+    modport driver(clocking cb);
+    modport monitor(input data);
+endinterface
+module Top(output bit mismatch, output bit [7:0] first, second);
+    bit clk;
+    serial s(clk), t(clk);
+    mailbox m = new(1);
+    virtual serial.driver origin, dest;
+    virtual serial.monitor wrong;
+    always #2 clk = ~clk;
+    initial begin
+        origin = s.driver;
+        m.put(origin);
+        origin = t.driver;
+        m.put(origin);
+    end
+    initial begin
+        #1;
+        mismatch = m.try_get(wrong) < 0 && wrong == null;
+        repeat (2) begin
+            m.get(dest);
+            @(dest.cb);
+            dest.cb.data <= (dest == s.driver) ? 8'ha5 : 8'h6c;
+        end
+        #2 first = s.data;
+        second = t.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 9)
+  (assert_eq mismatch 1) (assert_eq first 0xa5) (assert_eq second 0x6c))
