@@ -1,0 +1,10 @@
+Revision history for #7125:
+
+rev 4 (content) 2026-12-26 14:11 UTC
+rev 3 (content) 2026-12-26 13:43 UTC
+rev 2 (content) 2026-12-26 13:15 UTC — Coerce each two-state leaf of a mixed packed clocking connection before scheduling the write, as raised in review on #7125.
+rev 1 (initial) 2026-12-26 13:15 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7125,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"ee2ad67deecb7de749ccc5e281cfd44b7c746928","timestamp_iso":"2026-12-26T13:15:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"ee2ad67deecb7de749ccc5e281cfd44b7c746928","new_sha":"4bd7c0c4945e8d03b6c9d534dfa1068521d37c6e","timestamp_iso":"2026-12-26T13:15:45Z","reason":"Coerce each two-state leaf of a mixed packed clocking connection before scheduling the write, as raised in review on #7125.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/ee2ad67deecb7de749ccc5e281cfd44b7c746928...4bd7c0c4945e8d03b6c9d534dfa1068521d37c6e"},{"number":3,"change_type":"content","old_sha":"4bd7c0c4945e8d03b6c9d534dfa1068521d37c6e","new_sha":"fe134f90ab97bfe3c8a87b1f7be93f6528845b56","timestamp_iso":"2026-12-26T13:43:30Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4bd7c0c4945e8d03b6c9d534dfa1068521d37c6e...fe134f90ab97bfe3c8a87b1f7be93f6528845b56"},{"number":4,"change_type":"content","old_sha":"fe134f90ab97bfe3c8a87b1f7be93f6528845b56","new_sha":"e2693170620cec30951df1b0c07356e0b3e3a990","timestamp_iso":"2026-12-26T14:11:51Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/fe134f90ab97bfe3c8a87b1f7be93f6528845b56...e2693170620cec30951df1b0c07356e0b3e3a990"}]} -->
+
+Recognize a subsequent output skew edge in the same time slot after review on #7116. Preserve the input skew sampling time and replay dependent changes. Keep the connection lvalue's clipping window independently of its payload width in response to review on #7125.
