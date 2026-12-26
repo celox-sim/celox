@@ -140,8 +140,8 @@ pub(super) fn formal_type(session: &mut Session, argument: &DpiArgument) -> Opti
     if argument.is_array() && !argument.is_open() {
         for &(left, right) in argument.dimensions().iter().flatten() {
             ty.unpacked_ranges_mut().push(UnpackedRange::new(
-                ConstExpr::Literal(left.to_string()),
-                ConstExpr::Literal(right.to_string()),
+                types::bound_literal(i128::from(left)),
+                types::bound_literal(i128::from(right)),
             ));
         }
     }
