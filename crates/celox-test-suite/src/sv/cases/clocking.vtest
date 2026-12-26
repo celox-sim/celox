@@ -1,5 +1,118 @@
 (group clocking (category sequential))
 
+(case clockvar_nested_interface_member
+  ; The clocking block exposes the sampled value of its internal
+  ; interface instance without exposing that instance to the reader.
+  (source "nested.sv" #"
+interface Pins(input bit [7:0] data);
+endinterface
+interface Reader(input bit clk, input bit [7:0] data);
+    Pins p(data);
+    clocking cb @(posedge clk);
+        input #0 code = {p.data[7:6], p.data[3:2]};
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int first, second, width);
+    bit clk;
+    bit [7:0] data = 8'h8c;
+    Reader bus(clk, data);
+    virtual Reader.monitor reader;
+    initial begin
+        reader = bus;
+        @(reader.cb);
+        first = reader.cb.code;
+        width = $bits(reader.cb.code);
+        @(reader.cb);
+        second = reader.cb.code;
+    end
+    initial begin
+        #2 clk = 1;
+        #1 clk = 0;
+        data = 8'h44;
+        #2 clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq first 11) (assert_eq second 5) (assert_eq width 4))
+
+(case clockvar_nested_declarations
+  ; Resolve the leaf's types in its own compilation unit, and the
+  ; parameter in each specialization of the enclosing interface.
+  (source "pins.sv" #"
+package Types;
+    typedef bit [3:0] nibble_t;
+endpackage
+typedef bit [1:0] prefix_t;
+interface Pins #(parameter int W = 3);
+    prefix_t tag_bits = 2'b10;
+    Types::nibble_t code = 4'h9;
+    bit [W-1:0] data = '1;
+endinterface
+"#)
+  (source "reader.sv" #"
+interface Reader #(parameter int W = 3) (input bit clk);
+    Pins #(.W(W)) p();
+    clocking cb @(posedge clk);
+        input #0 value = {p.tag_bits, p.code, p.data};
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int small_word, large_word, width);
+    bit clk;
+    Reader a(clk);
+    Reader #(6) b(clk);
+    virtual Reader.monitor x;
+    virtual Reader #(6).monitor y;
+    initial begin
+        x = a;
+        y = b;
+        #3;
+        small_word = x.cb.value;
+        large_word = y.cb.value;
+        width = $bits(y.cb.value);
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq small_word 335) (assert_eq large_word 2687) (assert_eq width 12))
+
+(case clockvar_nested_parameter
+  ; Type the nested parameter in each specialization. The indexed
+  ; part-select has a constant width and an expression for its base.
+  (source "nested_parameter.sv" #"
+interface Pins #(parameter bit [3:0] W = 2);
+    bit [7:0] data = 8'ha5;
+endinterface
+interface Reader #(parameter int W = 3) (input bit clk);
+    Pins #(.W(W+1)) p();
+    clocking cb @(posedge clk);
+        input #0 code = {p.W, p.data[p.W-1 -: 2]};
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int first, second, width);
+    bit clk;
+    Reader a(clk);
+    Reader #(6) b(clk);
+    virtual Reader.monitor x;
+    virtual Reader #(6).monitor y;
+    initial begin
+        x = a;
+        y = b;
+        #3;
+        first = x.cb.code;
+        second = y.cb.code;
+        width = $bits(y.cb.code);
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq first 17) (assert_eq second 29) (assert_eq width 6))
+
 (case identifier_boundaries
   ; '$' is a character of a simple identifier (5.6). None of the
   ; sampled values or event markers share storage.
