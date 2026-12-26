@@ -8778,7 +8778,7 @@ module Top; bit clk; logic [3:0] q; ifc a(clk, q); user u(a); endmodule";
     let error = error.to_string().replace('│', " ");
     let error = error.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        error.contains("clocking block `cb` of interface `ifc` used by a task or function called through an interface port"),
+        error.contains("covergroup declared in an interface constructed by a function called through an interface port"),
         "{error}"
     );
 }
