@@ -1,3 +1,6 @@
-Address review 5058808674. Record level-wait observations on the calling activation so recursive and out-of-line functions work on compiled backends and the interpreter. Test both an immediately true predicate and a later wake.
+Revision history for #7047:
 
-Sync the remaining mailbox changes after #7014 and #7035 merged into master.
+rev 2 (content) 2026-12-26 04:56 UTC — Address review 5058808674. Record level-wait observations on the calling activation so recursive and out-of-line functions work on compiled backends and the interpreter. Test both an immediately true predicate and a later wake.  Sync the remaining mailbox changes after #7014 and #7035 merged into master.
+rev 1 (initial) 2026-12-26 04:56 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7047,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"6d18357aca7bbe15cd4a5045ea9a039ae4810dcf","timestamp_iso":"2026-12-26T04:56:54Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"6d18357aca7bbe15cd4a5045ea9a039ae4810dcf","new_sha":"2cf8a0f99a1d258f15a521157ec4072362e9748f","timestamp_iso":"2026-12-26T04:56:54Z","reason":"Address review 5058808674. Record level-wait observations on the calling activation so recursive and out-of-line functions work on compiled backends and the interpreter. Test both an immediately true predicate and a later wake.\n\nSync the remaining mailbox changes after #7014 and #7035 merged into master.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6d18357aca7bbe15cd4a5045ea9a039ae4810dcf...2cf8a0f99a1d258f15a521157ec4072362e9748f"}]} -->
