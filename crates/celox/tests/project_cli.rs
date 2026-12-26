@@ -1217,6 +1217,76 @@ fn dpi_libraries_link_from_the_project_the_target_and_the_command_line() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn dpi_mixed_c_and_cpp_sources_can_call_a_timed_export() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::write(
+        root.join("top.sv"),
+        r#"module Top;
+    import "DPI-C" context task drive(output int value);
+    export "DPI-C" task tick;
+    task automatic tick(inout int v);
+        #2;
+        v++;
+    endtask
+    initial begin
+        int value;
+        drive(value);
+        if ($time != 2 || value != 42) $fatal(1, "wrong C++ result");
+    end
+endmodule"#,
+    )
+    .unwrap();
+    // Keep a C-only keyword and a C++ standard library dependency in
+    // the same model. The generated header gives drive C linkage.
+    fs::write(
+        root.join("model.c"),
+        "void base(int *restrict v) { *v = 40; }",
+    )
+    .unwrap();
+    fs::write(
+        root.join("model.cc"),
+        r#"#include "sv_dpi.h"
+#include <vector>
+extern "C" void base(int *);
+int increment(const std::vector<int>&);
+int drive(int *value) {
+    base(value);
+    std::vector<int> values{*value};
+    if (tick(&values.front())) return 1;
+    *value = increment(values);
+    return 0;
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("model.cpp"),
+        r#"#include <string>
+#include <vector>
+int increment(const std::vector<int>& values) {
+    return std::stoi(std::to_string(values.at(0))) + 1;
+}"#,
+    )
+    .unwrap();
+    success(&invoke(
+        root,
+        &[
+            "run",
+            "top.sv",
+            "--top",
+            "Top",
+            "--dpi-source",
+            "model.c",
+            "--dpi-source",
+            "model.cc",
+            "--dpi-source",
+            "model.cpp",
+        ],
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn dpi_caller_locations_survive_nested_includes_and_macro_calls() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();

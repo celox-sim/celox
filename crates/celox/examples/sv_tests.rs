@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state \
-//!     [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--plusarg ARG] [--simvariant ARG] [--dpi-source FILE.c] -- FILE...
+//!     [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--plusarg ARG] [--simvariant ARG] [--dpi-source FILE] -- FILE...
 //! ```
 
 #![allow(clippy::disallowed_methods)] // This binary is the process environment boundary.
@@ -651,7 +651,7 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(error) => {
             eprintln!(
-                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--plusarg ARG] [--simvariant ARG] [--dpi-source FILE.c] -- FILE..."
+                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--plusarg ARG] [--simvariant ARG] [--dpi-source FILE] -- FILE..."
             );
             return ExitCode::from(2);
         }
