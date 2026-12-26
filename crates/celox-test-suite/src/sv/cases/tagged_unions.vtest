@@ -507,3 +507,50 @@ module Top(output bit matched, copied);
 endmodule
 "#)
   (top Top) (run_until 1) (assert_eq matched 1) (assert_eq copied 1))
+
+(case fixed_real_array_payload
+  (source "fixed_real_array_payload.sv" #"
+module Top(output bit good);
+    typedef union tagged { int Words[]; real Samples[2]; } packet_t;
+    packet_t packet;
+    real samples[2], saved[2];
+    initial begin
+        samples[0] = -1.25;
+        samples[1] = 3.5;
+        packet = tagged Samples samples;
+        samples[0] = 0.0;
+        saved = packet.Samples;
+        packet.Samples[1] += 0.25;
+        good = packet.Samples[0] == -1.25 && packet.Samples[1] == 3.75 &&
+               saved[0] == -1.25 && saved[1] == 3.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))
+
+(case fixed_real_array_equality
+  (source "fixed_real_array_equality.sv" #"
+module Top(output bit different, zeros, nan);
+    typedef union tagged { int Words[]; real Samples[2]; } packet_t;
+    packet_t a, b;
+    real samples[2];
+    initial begin
+        samples[0] = 1.25;
+        samples[1] = -2.0;
+        a = tagged Samples samples;
+        samples[1] = 0.0;
+        b = tagged Samples samples;
+        different = (a != b) && !(a == b);
+        samples[1] = $bitstoreal(64'h8000000000000000);
+        a = tagged Samples samples;
+        zeros = (a == b) && (a === b);
+        samples[1] = $bitstoreal(64'h7ff8000000000001);
+        a = tagged Samples samples;
+        b = a;
+        nan = (a != b) && (a !== b);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq different 1) (assert_eq zeros 1) (assert_eq nan 1))

@@ -335,6 +335,7 @@ impl Ff<'_, '_> {
                 source_name: name.clone(),
                 target: super::super::references::Target::Property {
                     queue: None,
+                    array_precision: None,
                     handle: handle.clone(),
                     field,
                 },
@@ -349,7 +350,7 @@ impl Ff<'_, '_> {
                     nonblocking: false,
                 });
             }
-            body = alias.rewrite(body, &constant, &mut |field| self.part_scratch(field))?;
+            body = alias.rewrite(body, &constant, &mut |field| Some(self.part_scratch(field)))?;
             boxes.push((
                 param.is_some(),
                 SharedBox {

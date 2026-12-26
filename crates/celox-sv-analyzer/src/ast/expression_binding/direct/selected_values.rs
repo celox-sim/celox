@@ -636,8 +636,7 @@ pub(super) fn selected_value(
         return packed_structs::checked_value(storage_guards, value, tree, dimensions);
     }
     if !storage_guards.is_empty()
-        && let Expr::Ident(name) = &value
-        && let Some(shape) = dimensions.get(name).filter(|shape| shape.real)
+        && let Some(shape) = packed_structs::real_leaf(&lvalue, dimensions)
     {
         return Ok(packed_structs::checked_real(
             storage_guards,
@@ -724,22 +723,37 @@ pub(in crate::ast) fn place_output(
         unreachable!("a place is an object place");
     };
     let load = object.load();
-    // The bits the place's selection names, as a variable's are named.
+    let ty = object.value_type();
+    // Keep the same singleton concatenation that expr_from_selection
+    // uses for a whole real row, even when it holds only one element.
     let value = match &**select {
         LValue::Ident(_) => load,
-        // A member keeps its signedness, as a select of a variable does.
         LValue::Select {
             msb,
             lsb,
             signed,
-            array_slice_width: None,
+            array_slice_width,
+            array_slice_reversed: false,
             ..
-        } => Expr::Select {
-            expr: Box::new(load),
-            msb: msb.clone(),
-            lsb: lsb.clone(),
-            signed: *signed,
-        },
+        } => {
+            let row = array_slice_width.is_some();
+            if row && !matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
+                return Err(unsupported("output actual of a slice of a place"));
+            }
+            let selected = Expr::Select {
+                expr: Box::new(if row { Expr::Concat(vec![load]) } else { load }),
+                msb: msb.clone(),
+                lsb: lsb.clone(),
+                signed: *signed,
+            };
+            // Value-result transfers the full row as bits but converts
+            // individual elements at their declared precision (13.5).
+            if !row && !ty.unpacked_ranges().is_empty() {
+                unpacked_structs::real_from_bits(Some(ty.kind()), selected)
+            } else {
+                selected
+            }
+        }
         _ => return Err(unsupported("output actual of a slice of a place")),
     };
     packed_structs::checked_value(guards.clone(), value, tree, dimensions)

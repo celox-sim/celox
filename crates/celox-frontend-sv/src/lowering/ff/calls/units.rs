@@ -212,6 +212,10 @@ impl Ff<'_, '_> {
                         source_name: param.source_name.clone(),
                         target: super::super::references::Target::Property {
                             queue: None,
+                            array_precision: self
+                                .m
+                                .id(&param.name)
+                                .and_then(|id| floating::array_precision(self.m.var(id))),
                             handle: handle_name,
                             field: *field,
                         },
@@ -457,7 +461,7 @@ impl Ff<'_, '_> {
         };
         self.split_property_concats(&mut body, &aliases);
         for alias in &aliases {
-            body = alias.rewrite(body, &constant, &mut |field| self.part_scratch(field))?;
+            body = alias.rewrite(body, &constant, &mut |field| Some(self.part_scratch(field)))?;
         }
         let mut copy_out = Vec::new();
         let (body, shared) = self.share_forked(subroutine, body, &mut copy_out)?;

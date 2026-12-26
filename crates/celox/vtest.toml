@@ -770,6 +770,30 @@ add = ["native-image"]
 [sv.cases."floating_point::floating_array_row_arguments"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."floating_point::floating_array_output_arguments"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."floating_point::floating_array_reference_bounds"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."floating_point::floating_array_queue_actuals"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."floating_point::floating_array_property_references"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."floating_point::floating_array_property_rows"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."floating_point::floating_array_queue_rows"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."floating_point::floating_array_forwarded_references"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."floating_point::floating_array_row_references"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."floating_point::floating_array_arguments"]
 add = ["interpreter", "tiered"]
 
@@ -851,6 +875,12 @@ add = ["interpreter", "tiered"]
 [sv.cases."operators::signing_functions_preserve_operand_evaluation"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."pattern_matching::fixed_real_array_pattern"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."pattern_matching::floating_array_struct_pattern"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."procedural::disable_block_after_wait_fork"]
 add = ["native-image", "interpreter"]
 
@@ -902,6 +932,9 @@ add = ["interpreter", "tiered"]
 [sv.cases."references::wait_element_scan"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."scan::sscanf_real_array_members"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."scan::sscanf_string_format_expression"]
 add = ["native-image"]
 
@@ -934,6 +967,12 @@ add = ["native-image"]
 
 [sv.cases."references::function_select_plain_reference"]
 add = ["interpreter"]
+
+[sv.cases."tagged_unions::fixed_real_array_equality"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."tagged_unions::fixed_real_array_payload"]
+add = ["interpreter", "tiered"]
 
 [sv.cases."timing::coincident_direct_and_derived_resets"]
 add = ["interpreter", "tiered"]
@@ -1014,6 +1053,18 @@ add = ["interpreter", "tiered"]
 add = ["interpreter", "tiered"]
 
 [sv.cases."unpacked_structs::packed_array_fields_four_state"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::real_array_property_actuals"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::real_array_class_property"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::real_array_fields"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::real_array_field_rows"]
 add = ["interpreter", "tiered"]
 
 [sv.cases."unpacked_structs::fixed_array_members_in_containers"]

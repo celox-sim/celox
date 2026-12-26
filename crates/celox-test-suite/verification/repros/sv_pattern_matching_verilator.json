@@ -75,6 +75,28 @@
     },
     {
      "category": "ControlFlow",
+     "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:17:50: Unsupported: &&& expression\n   17 |         wait (packet matches tagged Samples .row &&& (row[1] == 3.5))\n      |                                                  ^~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error: Exiting due to 1 error(s)\n",
+     "expectation": "Simulation",
+     "name": "pattern_matching::fixed_real_array_pattern",
+     "phase": "compile",
+     "status": "compile_error",
+     "stronger_than_sv": false,
+     "tag_reasons": {},
+     "tags": []
+    },
+    {
+     "category": "ControlFlow",
+     "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-SHORTREAL: <case>/source_0.sv:3:30: Unsupported: shortreal being promoted to real (suggest use real instead)\n    3 |     typedef struct { int id; shortreal bias[2]; real gain[2]; int tag; } entry_t;\n      |                              ^~~~~~~~~\n                    ... For warning description see https://verilator.org/warn/SHORTREAL?v=5.054\n                    ... Use \"/* verilator lint_off SHORTREAL */\" and lint_on around source to disable this message.\n%Error-UNSUPPORTED: <case>/source_0.sv:12:18: Unsupported: matches operator\n   12 |         if (data matches '{17, .offsets, .values, 42}) begin\n      |                  ^~~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:12:32: Unsupported: pattern variable\n   12 |         if (data matches '{17, .offsets, .values, 42}) begin\n      |                                ^\n%Error-UNSUPPORTED: <case>/source_0.sv:12:42: Unsupported: pattern variable\n   12 |         if (data matches '{17, .offsets, .values, 42}) begin\n      |                                          ^\n%Error: <case>/source_0.sv:13:20: Can't find definition of variable: 'offsets'\n   13 |             good = offsets[0] == -1.25 && offsets[1] == 0.5 &&\n      |                    ^~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: <case>/source_0.sv:14:20: Can't find definition of variable: 'values'\n   14 |                    values[0] == -3.5 && values[1] == 2.25;\n      |                    ^~~~~~\n%Error: Exiting due to 5 error(s)\n",
+     "expectation": "Simulation",
+     "name": "pattern_matching::floating_array_struct_pattern",
+     "phase": "compile",
+     "status": "compile_error",
+     "stronger_than_sv": false,
+     "tag_reasons": {},
+     "tags": []
+    },
+    {
+     "category": "ControlFlow",
      "detail": "Verilator 5.054 reports tagged unions, void tagged members, pattern variables and &&& expressions as unsupported, which IEEE 1800-2023 7.3.2 and 12.6 require. Celox executes the unchanged cases on every backend.",
      "expectation": "Simulation",
      "name": "pattern_matching::if_matches_clauses",
