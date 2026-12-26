@@ -1,5 +1,57 @@
 (group clocking (category sequential))
 
+(case identifier_boundaries
+  ; '$' is a character of a simple identifier (5.6). None of the
+  ; sampled values or event markers share storage.
+  (source "identifiers.sv" #"
+interface Link(input bit clk);
+    bit [7:0] left = 12, right = 31;
+    clocking cb @(posedge clk);
+        input #0 a = left, a$b = left + 1;
+    endclocking
+    clocking cb$a @(posedge clk);
+        input #0 b = right + 1;
+    endclocking
+    modport watch(clocking cb, clocking cb$a);
+endinterface
+module Top(output int a, first, second);
+    bit clk;
+    Link d(clk);
+    virtual Link.watch v;
+    initial begin
+        v = d;
+        #3;
+        a = v.cb.a;
+        first = v.cb.a$b;
+        second = v.cb$a.b;
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq a 12) (assert_eq first 13) (assert_eq second 32))
+
+(case identifier_skew_suffix
+  (source "skew.sv" #"
+module Top(output int earlier, current);
+    bit clk;
+    bit [7:0] data = 7, flag = 21;
+    clocking cb @(posedge clk);
+        input #2 a = data;
+        input #0 a$skew = flag;
+    endclocking
+    initial begin
+        #3 data = 19;
+        #1 clk = 1;
+        @(cb);
+        earlier = cb.a;
+        current = cb.a$skew;
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq earlier 7) (assert_eq current 21))
+
 (case clockvar_expression_history
   ; The input connection is live between edges. Each skew uses
   ; the value of the expression at its own sampling time (14.4, 14.5).

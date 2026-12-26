@@ -88,11 +88,22 @@ pub(super) fn is_drive_counter(name: &str) -> bool {
     name.starts_with("%drives_issued$") || name.starts_with("%drives_matured$")
 }
 
+/// Keep identifier boundaries in private names. A simple identifier
+/// can contain `$` and an escaped one can also contain `%` (5.6.1).
+/// Keep the common case unchanged, including in waveform dumps.
+fn component(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.contains(['$', '%']) {
+        std::borrow::Cow::Owned(name.replace('%', "%25").replace('$', "%24"))
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    }
+}
+
 /// The variable that holds one more than the time of the latest clocking
 /// event of clocking block `block`.
 pub(super) fn marker(block: &str) -> String {
     // `%` starts no identifier of the source (see `continuous_delays`).
-    format!("%clocking${block}")
+    format!("%clocking${}", component(block))
 }
 
 /// The count of the synchronous drives through clocking block `block` that
@@ -110,13 +121,13 @@ pub(super) fn drives_matured(block: &str) -> String {
 /// The variable that holds the sampled value of input clockvar `var` of
 /// clocking block `block`.
 pub(super) fn sampled(block: &str, var: &str) -> String {
-    format!("%clocking${block}${var}")
+    format!("%clocking${}${}", component(block), component(var))
 }
 
 /// The variable that holds the signal of input clockvar `var` of clocking
 /// block `block` delayed by its input skew.
 pub(super) fn skewed(block: &str, var: &str) -> String {
-    format!("%clocking${block}${var}$skew")
+    format!("%clocking${}${}$skew", component(block), component(var))
 }
 
 fn invalid(text: impl Into<String>) -> AnalyzerError {
@@ -278,7 +289,7 @@ pub(super) fn block(
                     // expression (14.5). Keep it live so each input skew
                     // uses the history of the whole expression.
                     expression = Some(expr);
-                    format!("%clockexpr${name}${var}")
+                    format!("%clockexpr${}${}", component(&name), component(&var))
                 } else {
                     return Err(unsupported(
                         "clocking output of a hierarchical expression other than a signal name (IEEE 1800-2023 14.5)",
