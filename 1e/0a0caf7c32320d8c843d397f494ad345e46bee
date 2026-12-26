@@ -1,0 +1,16 @@
+Revision history for #7090:
+
+rev 2 (rebase) 2026-12-26 07:34 UTC — Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.
+rev 1 (initial) 2026-12-26 07:34 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7090,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4517f6c1d4e22e5e76fb257aee718a61ac4bb3ee","timestamp_iso":"2026-12-26T07:34:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"4517f6c1d4e22e5e76fb257aee718a61ac4bb3ee","new_sha":"9096e2c39cc4b627c35621e334541bb89d9a9414","timestamp_iso":"2026-12-26T07:34:30Z","reason":"Address review of record array initialization, comparison, tag guards, slice bounds and C++ callback isolation, then replay dependent changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4517f6c1d4e22e5e76fb257aee718a61ac4bb3ee...9096e2c39cc4b627c35621e334541bb89d9a9414"}]} -->
+
+Rebase on master at #7059 to integrate event cancellation when disabling a suspended DPI call.
+
+Address review of floating and string array row copies, comparison and ordinary task arguments, retain reviewed simulator differences and replay dependent changes.
+
+Preserve diagnostic locations of existing cases and retain only the reviewed failures introduced by the DPI regressions for the external comparison gate.
+
+Sync the remaining stack after #7067–#7069 landed on master.
+
+Replay review fixes after #7070 and #7071 reached master.
