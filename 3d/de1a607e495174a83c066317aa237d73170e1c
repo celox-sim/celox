@@ -1,0 +1,1 @@
+Address review 5058418827. Check virtual interface set comparisons and range bounds before reducing selected modports to instance numbers, including case inside and other numeric contexts.
