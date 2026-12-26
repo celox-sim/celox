@@ -8019,6 +8019,14 @@
       "classification": "xezim_bug",
       "bug": "sv_global_clock_future_sample",
       "note": "The next samples after the first four attempts are 3, 4, 4 and 0. The first three are true; xezim 0.11.7 executes none of the three pass actions."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::record_array_leaf_in_tagged_payload",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "xezim 0.11.7 parses tagged Payload as a complete expression and rejects the following identifier x. The Payload member has a data_t payload."
     }
   ]
 }

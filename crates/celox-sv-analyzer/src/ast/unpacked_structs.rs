@@ -193,7 +193,11 @@ impl UnpackedStruct {
         let mut stack = Vec::new();
         push(&mut stack, &[], &self.members);
         while let Some((path, member)) = stack.pop() {
-            if let Some(inner) = member.r#type.unpacked_struct() {
+            // An array of records is a single leaf with a flat value
+            // at each index. Only a scalar record splits into leaves.
+            if member.r#type.unpacked_ranges.is_empty()
+                && let Some(inner) = member.r#type.unpacked_struct()
+            {
                 push(&mut stack, &path, &inner.members);
                 continue;
             }
@@ -354,8 +358,7 @@ fn storage_type(
                 };
                 (ty, width)
             } else {
-                if ty.unpacked_struct().is_some()
-                    || !ty.members.is_empty()
+                if !ty.members.is_empty()
                     || ty.enumeration().is_some()
                     || !matches!(
                         ty.kind,
@@ -375,6 +378,16 @@ fn storage_type(
                     constants: env,
                     functions,
                 })?;
+                let ty = if let Some(aggregate) = ty.unpacked_struct() {
+                    // Use the same flat cell as a standalone array of
+                    // structures. It must have one uniform state layout.
+                    if !flat_array_elements(aggregate) {
+                        return None;
+                    }
+                    flat_structure_storage(ty)
+                } else {
+                    ty
+                };
                 let mut element = ty.clone();
                 element.unpacked_ranges_mut().clear();
                 let width = ty.unpacked_ranges.iter().try_fold(
@@ -460,14 +473,10 @@ pub(in crate::ast) fn member_tag_checks(
     native: &celox_sv_syntax::Declarations,
     dims: &PackedDimensions,
 ) -> Vec<Expr> {
-    let mut base = expression_binding::ungroup(id, native);
-    while let ExprKind::Select { expression, .. } = native.expression(base).kind {
-        base = expression_binding::ungroup(expression, native);
-    }
-    if !matches!(native.expression(base).kind, ExprKind::Member { .. }) {
-        return Vec::new();
-    }
-    let Some(parts) = member_path(base, native) else {
+    // A separately stored discriminant precedes the first subscript.
+    // In u.Payload.rows[i].field it guards u.Payload.rows. Fields
+    // below the subscript use the selected element's own layout.
+    let Some(parts) = member_path_to_leaf(id, native, true) else {
         return Vec::new();
     };
     let mut path = parts[0].clone();
@@ -532,11 +541,20 @@ pub(in crate::ast) fn array_storage(
         return Ok(ty);
     }
     let aggregate = ty.unpacked_struct().expect("an unpacked structure");
+    if !flat_array_elements(aggregate) {
+        return Err(unsupported(
+            "array of unpacked structures with non-integral, mixed-state or defaulted members",
+        ));
+    }
+    Ok(flat_structure_storage(ty))
+}
+
+fn flat_array_elements(aggregate: &UnpackedStruct) -> bool {
     let leaves = aggregate.leaves();
     let two_state = leaves
         .first()
         .is_some_and(|leaf| matches!(leaf.r#type.kind, TypeKind::Bit | TypeKind::Chandle));
-    if leaves.iter().any(|leaf| {
+    !leaves.iter().any(|leaf| {
         leaf.default.is_some()
             || !matches!(
                 leaf.r#type.kind,
@@ -548,12 +566,7 @@ pub(in crate::ast) fn array_storage(
             )
             || leaf.r#type.is_chandle()
             || (matches!(leaf.r#type.kind, TypeKind::Bit | TypeKind::Chandle)) != two_state
-    }) {
-        return Err(unsupported(
-            "array of unpacked structures with non-integral, mixed-state or defaulted members",
-        ));
-    }
-    Ok(flat_structure_storage(ty))
+    })
 }
 
 /// Describe each field as a selection of the same flat structure value.
@@ -696,6 +709,11 @@ pub(in crate::ast) fn aggregates(base: &str, r#type: &Type) -> Vec<(String, Type
     while let Some((name, ty)) = jobs.pop() {
         if let Some(aggregate) = ty.unpacked_struct() {
             for member in aggregate.members.iter().rev() {
+                // Array-valued members already have their own storage
+                // in leaves(), including arrays of unpacked records.
+                if !member.r#type.unpacked_ranges.is_empty() {
+                    continue;
+                }
                 jobs.push((format!("{name}.{}", member.name), member.r#type.clone()));
             }
             found.push((name, ty));
@@ -846,10 +864,19 @@ pub(in crate::ast) fn value_struct(
 }
 
 /// The names of a native `a.b.c` path, or `None` for another expression.
-fn member_path(mut id: ExprId, native: &celox_sv_syntax::Declarations) -> Option<Vec<String>> {
+fn member_path(id: ExprId, native: &celox_sv_syntax::Declarations) -> Option<Vec<String>> {
+    member_path_to_leaf(id, native, false)
+}
+
+fn member_path_to_leaf(
+    mut id: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    before_index: bool,
+) -> Option<Vec<String>> {
     let mut parts = Vec::new();
     loop {
         match &native.expression(id).kind {
+            ExprKind::Name(_) if before_index && parts.is_empty() => return None,
             ExprKind::Name(name) => {
                 parts.push(instances::normalize_identifier(&name.spelling));
                 break;
@@ -860,6 +887,10 @@ fn member_path(mut id: ExprId, native: &celox_sv_syntax::Declarations) -> Option
                 name,
             } if separator == "." => {
                 parts.push(instances::normalize_identifier(&name.spelling));
+                id = *expression;
+            }
+            ExprKind::Select { expression, .. } if before_index => {
+                parts.clear();
                 id = *expression;
             }
             ExprKind::Group(inner) => id = *inner,
@@ -1332,7 +1363,11 @@ fn flat_leaf_parts(aggregate: &UnpackedStruct, value: &Expr) -> Option<Vec<Expr>
     if parts.len() == aggregate.members.len() {
         let mut leaves = Vec::new();
         for (member, part) in aggregate.members.iter().zip(parts) {
-            match member.r#type.unpacked_struct() {
+            match member
+                .r#type
+                .unpacked_struct()
+                .filter(|_| member.r#type.unpacked_ranges.is_empty())
+            {
                 Some(inner) => match flat_leaf_parts(inner, part) {
                     Some(inner_parts) => leaves.extend(inner_parts),
                     // A whole variable member with one leaf is that leaf.
