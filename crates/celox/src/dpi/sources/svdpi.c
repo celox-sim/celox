@@ -52,20 +52,21 @@ int svLeft(svOpenArrayHandle h, int d) {
 int svRight(svOpenArrayHandle h, int d) {
     return valid(h,d) ? (int)((uint64_t *)h)[3+2*d] : 0;
 }
-int svLow(svOpenArrayHandle h, int d) {
-    int a = svLeft(h,d), b = svRight(h,d);
-    return a < b ? a : b;
-}
-int svHigh(svOpenArrayHandle h, int d) {
-    int a = svLeft(h,d), b = svRight(h,d);
-    return a > b ? a : b;
-}
 int svIncrement(svOpenArrayHandle h, int d) {
     if (!valid(h,d)) return 0;
+    // Dynamic arrays and queues grow from zero, even at size 0 or 1
+    // (IEEE 1800-2023 20.7, H.12.2). See DYNAMIC_LEFT in the heap.
+    if (d > 0 && ((uint64_t *)h)[2+2*d] == (UINT64_C(1) << 32)) return -1;
     return svLeft(h,d) >= svRight(h,d) ? 1 : -1;
 }
+int svLow(svOpenArrayHandle h, int d) {
+    return svIncrement(h,d) == 1 ? svRight(h,d) : svLeft(h,d);
+}
+int svHigh(svOpenArrayHandle h, int d) {
+    return svIncrement(h,d) == 1 ? svLeft(h,d) : svRight(h,d);
+}
 int svSize(svOpenArrayHandle h, int d) {
-    if (!valid(h,d) || (d > 0 && !stride(h))) return 0;
+    if (!valid(h,d)) return 0;
     int64_t size = (int64_t)svHigh(h,d) - svLow(h,d) + 1;
     return size <= INT_MAX ? (int)size : 0;
 }

@@ -1089,6 +1089,30 @@ void edit(item_t *v) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_empty_and_singleton_dimensions_distinguish_fixed_and_dynamic_bounds() {
+        let sv = r#"module top;
+    import "DPI-C" context function int bounds(input int data[], input int n, input int step);
+    int a[], q[$], singleton[0:0], descending[0:-1];
+    initial begin
+        if (!bounds(a,0,-1) || !bounds(q,0,-1)) $fatal(1, "empty");
+        a = new[1];
+        q.push_back(42);
+        if (!bounds(a,1,-1) || !bounds(q,1,-1)) $fatal(1, "singleton");
+        if (!bounds(singleton,1,1) || !bounds(descending,2,1)) $fatal(1, "fixed");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int bounds(const svOpenArrayHandle h, int n, int step) {
+    int right = step < 0 ? n - 1 : 1 - n;
+    return svLeft(h,1) == 0 && svRight(h,1) == right && svIncrement(h,1) == step &&
+        svLow(h,1) == (step < 0 ? 0 : right) && svHigh(h,1) == (step < 0 ? right : 0) &&
+        svSize(h,1) == n && svSizeOfArray(h) == 4*n && !!svGetArrayPtr(h) == !!n;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_dynamic_struct_array() {
         let sv = r#"module top;
     typedef struct { byte tag; int n; } item_t;
