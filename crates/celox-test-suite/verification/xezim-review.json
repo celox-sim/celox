@@ -8159,6 +8159,14 @@
       "classification": "xezim_bug",
       "bug": "sv_negative_member_row_store",
       "note": "xezim 0.11.7 reads 41, -9, 14 for the row at index -2. Incrementing row[1] gives 42. Writing the row back leaves the first element of packets[0].data[-2] at 41."
+    },
+    {
+      "suite": "sv",
+      "name": "fork_control::subroutines_disable_named_blocks",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_disable_module_qualified_block",
+      "note": "At time 1 the function disables Top.first in a different process. In xezim 0.11.7 that block remains suspended until time 4 and adds 10. The observed count at time 5 is 12 instead of 3."
     }
   ]
 }

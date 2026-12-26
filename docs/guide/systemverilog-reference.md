@@ -1258,9 +1258,11 @@ If several files register compilation-unit scopes, look them up by
 `$unit[i]`, where `i` is the zero-based source file index.
 Use `svPutUserData` and `svGetUserData` to store data per scope.
 
-If `disable fork` or `p.kill()` terminates the caller while C is
-waiting for an export, the suspended imports resume from the innermost
-call outwards. Check `svIsDisabledState()` when the export returns. A
+An exported task can use `disable top.worker` to stop the named block
+that called the import. If a named block disable, `disable fork` or
+`p.kill()` ends the caller while C is waiting for an export, the suspended
+imports resume from the innermost call outwards. Check
+`svIsDisabledState()` when the export returns. A
 disabled C task must return 1. A disabled C function must call
 `svAckDisabledState()` before returning. Calling another export after
 the disable or missing the acknowledgement ends the simulation with

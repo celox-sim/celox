@@ -94,7 +94,17 @@ fn module_block(native: &Declarations, tokens: TokenRange, module: &str, label: 
                 {
                     pending.extend(items);
                 }
-                StatementKind::Timing { body, .. } => pending.push(*body),
+                // Unlike for and foreach headers, these controls cannot
+                // declare a loop variable with its own scope (12.7).
+                StatementKind::Loop {
+                    kind:
+                        celox_sv_syntax::LoopSyntax::Repeat(_)
+                        | celox_sv_syntax::LoopSyntax::While(_)
+                        | celox_sv_syntax::LoopSyntax::DoWhile(_)
+                        | celox_sv_syntax::LoopSyntax::Forever,
+                    body,
+                }
+                | StatementKind::Timing { body, .. } => pending.push(*body),
                 _ => {}
             }
         }

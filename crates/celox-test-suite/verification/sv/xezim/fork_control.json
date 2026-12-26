@@ -464,6 +464,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "fork_control::subroutines_disable_named_blocks at 1058:3: assert_eq seen: expected 0x3, got 0xc",
+      "expectation": "Simulation",
+      "name": "fork_control::subroutines_disable_named_blocks",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "fork_control::wait_excludes_descendants_of_completed_children",
