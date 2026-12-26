@@ -1065,6 +1065,33 @@ endmodule"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_strings_in_fixed_array_elements_keep_their_indices() {
+        let sv = r#"module top;
+    typedef struct { string name; int code; } label_t;
+    label_t labels[-4:-2];
+    import "DPI-C" context function void edit(inout label_t p[]);
+    initial begin
+        labels[-4].name = "low";
+        labels[-2].code = 41;
+        edit(labels);
+        if (labels[-4].name != "new" || labels[-2].code != 42) $fatal(1, "record bounds");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+void edit(svOpenArrayHandle h) {
+    if (svLeft(h, 1) != -4 || svRight(h, 1) != -2) return;
+    label_t *p = svGetArrElemPtr1(h, -4);
+    label_t *q = svGetArrElemPtr1(h, -2);
+    if (p && q && !strcmp(p->name, "low")) { p->name = "new"; ++q->code; }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_fixed_struct_array() {
         let sv = r#"module top;
     typedef struct { byte tag; int n; } item_t;
