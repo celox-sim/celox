@@ -96,7 +96,7 @@ impl ProcModule<'_> {
             warnings,
             calls,
             // Facts of subroutines, the same whatever was lowered.
-            requesting_subroutines: _,
+            suspending_subroutines: _,
             activation_bindings,
         } = self;
         Checkpoint {
