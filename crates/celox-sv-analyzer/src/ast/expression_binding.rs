@@ -256,11 +256,12 @@ pub(super) fn selected_assignment(
     };
     // A selected chandle array receives a value in its own array type,
     // even a fill literal. A packed selection must also check an opaque
-    // array source against the selected type.
+    // array source or a virtual interface value against the selected type.
     if !selected
         || (!direct::needs_assignment_context(right, native)
             && chandles::array_operand(left, native, tree, session, dimensions).is_none()
-            && chandles::array_operand(right, native, tree, session, dimensions).is_none())
+            && chandles::array_operand(right, native, tree, session, dimensions).is_none()
+            && virtual_interfaces::operand(tree, session, right, native, dimensions).is_none())
     {
         return Ok(None);
     }
@@ -443,6 +444,7 @@ pub(super) fn condition(
 ) -> Converted<Expr> {
     let native = tree.declarations();
     chandles::check_scalar(id, native, tree, session, dims)?;
+    virtual_interfaces::check_operator(tree, session, id, native, dims, "condition")?;
     bind_chandle_value(id, native, tree, session, dims, None)
 }
 
