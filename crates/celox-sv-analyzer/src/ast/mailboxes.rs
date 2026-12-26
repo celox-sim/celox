@@ -28,6 +28,8 @@ struct Message {
     /// A floating-point number or an opaque C handle, distinct from
     /// a packed integral value with the same representation.
     scalar: Option<TypeKind>,
+    /// The specialized interface name including its modport (25.9).
+    interface: Option<String>,
     /// The class of a message that is a class, process or event handle.
     class: Option<String>,
     /// The declaration of a structure, including when held in a heap record.
@@ -42,6 +44,7 @@ impl Message {
             two_state: true,
             handle: None,
             scalar: Some(kind),
+            interface: None,
             class: None,
             structure: None,
         }
@@ -75,6 +78,7 @@ impl Message {
                 two_state: true,
                 handle: Some(HandleProperty::Object),
                 scalar: None,
+                interface: None,
                 class: None,
                 structure: Some(aggregate.identity().into()),
             });
@@ -100,6 +104,9 @@ impl Message {
                 ),
             handle,
             scalar: None,
+            interface: ty.binding.get(table).and_then(|id| {
+                matches!(table.data(id), TyData::VirtualInterface { .. }).then(|| table.spell(id))
+            }),
             class: ty.class_in(table).map(|class| class.to_string()),
             structure: structure.map(|aggregate| aggregate.identity().into()),
         })
@@ -120,6 +127,7 @@ impl Message {
             two_state: true,
             handle: None,
             scalar: None,
+            interface: None,
             class: None,
             structure: None,
         };
@@ -167,6 +175,7 @@ impl Message {
             }
             TyData::VirtualInterface { .. } => {
                 message.width = virtual_interfaces::WIDTH as u32;
+                message.interface = Some(types.spell(id));
                 types.canonical_text(id)
             }
             TyData::UnpackedStruct(_) => {
@@ -210,6 +219,7 @@ impl Message {
             match (self.handle, self.class.as_deref()) {
                 (Some(HandleProperty::Object), _) if self.structure.is_some() => 5,
                 (None, _) if self.structure.is_some() => 6,
+                (None, _) if self.interface.is_some() => 10,
                 (Some(HandleProperty::String), _) => 1,
                 (Some(HandleProperty::Object), _) => 2,
                 (None, Some(processes::CLASS)) => 3,
@@ -231,7 +241,7 @@ impl Message {
         let mut field = || fields.next()?.parse::<u32>().ok();
         let (width, signed, two_state, kind) = (field()?, field()?, field()?, field()?);
         let (handle, class) = match kind {
-            0 => (None, None),
+            0 | 10 => (None, None),
             1 => (Some(HandleProperty::String), None),
             2 => (Some(HandleProperty::Object), Some(spelling)),
             3 => (None, Some(processes::CLASS)),
@@ -249,9 +259,81 @@ impl Message {
             two_state: two_state != 0,
             handle,
             scalar: None,
+            interface: (kind == 10).then(|| spelling.to_owned()),
             class: class.map(str::to_owned),
             structure: matches!(kind, 5 | 6).then(|| spelling.to_owned()),
         })
+    }
+
+    /// Check the source type before virtual interfaces turn into integer
+    /// identities. A put can pass an unrestricted instance to an input
+    /// with a modport (25.9). A receiver must have the exact type (15.4.9).
+    fn check_interface(
+        &self,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        argument: ExprId,
+        native: &Declarations,
+        dimensions: &PackedDimensions,
+        op: ProcessOp,
+    ) -> Converted<()> {
+        if virtual_interfaces::declarations(session).is_none() {
+            return Ok(());
+        }
+        let put = matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut);
+        let mut pending = vec![argument];
+        while let Some(id) = pending.pop() {
+            let id = expression_binding::ungroup(id, native);
+            if put
+                && let ExprKind::Conditional {
+                    then_expression,
+                    else_expression,
+                    ..
+                } = &native.expression(id).kind
+            {
+                pending.extend([*else_expression, *then_expression]);
+                continue;
+            }
+            let actual = if put {
+                virtual_interfaces::native_value_type(tree, session, id, native, dimensions)
+            } else {
+                virtual_interfaces::native_type(tree, session, id, native, dimensions)
+                    .map(|ty| Some(ty.as_ref().clone()))
+                    .ok_or_else(|| "the destination".to_owned())
+            };
+            let detail = match (self.interface.as_deref(), actual) {
+                (_, Ok(None)) | (None, Err(_)) => continue,
+                (None, Ok(Some(view))) => {
+                    format!("a `{}` is not a message of this mailbox", view.spelling())
+                }
+                (Some(expected), Ok(Some(view))) => {
+                    let name = view.spelling();
+                    if expected == name {
+                        continue;
+                    }
+                    if put
+                        && view.modport.is_none()
+                        && let Some(port) = expected
+                            .strip_prefix(&name)
+                            .and_then(|s| s.strip_prefix('.'))
+                        && virtual_interfaces::declarations(session)
+                            .and_then(|decls| decls.interfaces.get(&view.key()))
+                            .is_some_and(|decl| decl.modports.contains_key(port))
+                    {
+                        continue;
+                    }
+                    format!("a `{name}` is not compatible with `{expected}`")
+                }
+                (Some(expected), Err(actual)) => {
+                    format!("{actual} is not compatible with `{expected}`")
+                }
+            };
+            return Err(AnalyzerError::InvalidCallArguments {
+                subroutine: system_functions::SystemFunction::Process(op).name().into(),
+                detail,
+            });
+        }
+        Ok(())
     }
 
     /// Both typeless messages and values wider than a queue word use
@@ -500,6 +582,7 @@ pub(super) fn value(
         let tag = message.needs_box().then(String::new);
         (message, tag)
     };
+    message.check_interface(tree, session, argument, native, dimensions, op)?;
     let class_matches = |session: &mut Session, id| {
         expression_binding::object_native_class(tree, session, id, native, dimensions)
             == message.class

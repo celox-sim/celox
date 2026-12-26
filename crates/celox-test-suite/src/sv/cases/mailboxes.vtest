@@ -356,3 +356,111 @@ endmodule"#)
     end
 endmodule"#)
  (top Top) (run_until 0) (assert_eq ok 7))
+
+; 15.4.9, 25.9. A virtual interface value includes its specialization
+; and modport. A failed try_get leaves the mailbox and receiver intact.
+(case virtual_handle_untyped
+ (source "virtual.sv" #"interface bus #(parameter int W = 8);
+    bit [W-1:0] data;
+    modport reader(input data), writer(output data);
+endinterface
+module Top(output bit [6:0] ok);
+    bus b();
+    virtual bus.reader v, views[2];
+    virtual bus.writer w;
+    virtual bus #(9).reader wide;
+    virtual bus whole;
+    mailbox m = new();
+    initial begin
+        b.data = 42;
+        v = b;
+        views[1] = v;
+        m.put(views[1]);
+        v = null;
+        ok[0] = m.try_get(w) < 0 && w == null;
+        ok[1] = m.try_peek(wide) < 0 && wide == null;
+        ok[2] = m.try_get(whole) < 0 && m.num() == 1;
+        m.get(views[0]);
+        ok[3] = views[0] == views[1] && views[0].data == 42;
+        m.put(v);
+        ok[4] = m.try_get(w) < 0;
+        ok[5] = m.try_get(views[0]) > 0;
+        ok[6] = views[0] == null && m.num() == 0;
+    end
+endmodule"#)
+ (top Top) (run_until 0) (assert_eq ok 127))
+
+(case virtual_handle_typed
+ (source "typed.sv" #"interface bus(input bit clk);
+    bit [7:0] data;
+    modport reader(input data);
+endinterface
+module Top(output bit [4:0] ok);
+    bit clk;
+    bus b(clk);
+    typedef virtual bus.reader view_t;
+    view_t v, r;
+    mailbox #(view_t) m = new(1);
+    initial begin
+        b.data = 41;
+        v = b;
+        ok[0] = m.try_put(v) > 0;
+        v = null;
+        ok[1] = m.try_peek(r) > 0 && r.data == 41;
+        b.data = 42;
+        m.get(v);
+        ok[2] = v == r && v.data == 42;
+        m.put(null);
+        ok[3] = m.try_get(r) > 0;
+        ok[4] = r == null && m.num() == 0;
+    end
+endmodule"#)
+ (top Top) (run_until 0) (assert_eq ok 31))
+
+(case virtual_handle_reject_wrong_view
+ (source "port.sv" #"interface bus;
+    bit [7:0] data;
+    modport reader(input data), writer(output data);
+endinterface
+module Top;
+    bus b();
+    virtual bus.reader v;
+    virtual bus.writer w;
+    mailbox #(virtual bus.reader) m = new;
+    initial begin
+        v = b;
+        m.put(v);
+        m.get(w);
+    end
+endmodule"#)
+ (top Top) (expect reject))
+
+(case virtual_handle_reject_wrong_parameters
+ (source "parameters.sv" #"interface bus #(parameter int W = 8);
+    bit [W-1:0] data;
+endinterface
+module Top;
+    bus #(9) b();
+    virtual bus #(9) v;
+    mailbox #(virtual bus #(8)) m = new;
+    initial begin
+        v = b;
+        m.put(v);
+    end
+endmodule"#)
+ (top Top) (expect reject))
+
+(case virtual_handle_reject_integer
+ (source "integer.sv" #"interface bus;
+    bit [7:0] data;
+endinterface
+module Top;
+    bus b();
+    virtual bus v;
+    mailbox #(int) m = new;
+    initial begin
+        v = b;
+        m.put(v);
+    end
+endmodule"#)
+ (top Top) (expect reject))

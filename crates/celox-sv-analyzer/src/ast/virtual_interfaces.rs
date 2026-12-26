@@ -1957,7 +1957,7 @@ pub(super) fn native_identity(
 /// `null`, the type of a virtual interface, of the interface instance it
 /// names or of the result of the function it calls, or an error naming what
 /// else it is.
-fn native_value_type(
+pub(super) fn native_value_type(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     id: celox_sv_syntax::ExprId,
