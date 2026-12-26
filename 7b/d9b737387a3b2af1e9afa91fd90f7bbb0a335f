@@ -1,0 +1,1 @@
+Resolve the #7101 merge queue conflict with the UART cases added in #7052 by placing the clockvar cases before the existing last case. Preserve all test bodies and replay the dependent changes.

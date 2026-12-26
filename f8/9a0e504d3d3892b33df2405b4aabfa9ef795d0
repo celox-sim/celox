@@ -1,0 +1,8 @@
+Revision history for #7108:
+
+rev 2 (content) 2026-12-26 09:05 UTC — Preserve declared packed dimensions and members of clocking inputs, and allocate temporary locals used in their expressions per the reviews on #7108.
+rev 1 (initial) 2026-12-26 09:05 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7108,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"84100ba8cad75ab1c19cf97ea33c3e48dd4a86b6","timestamp_iso":"2026-12-26T09:05:10Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"84100ba8cad75ab1c19cf97ea33c3e48dd4a86b6","new_sha":"6d08841e0358006d46178db8bfd1e78d93cd4389","timestamp_iso":"2026-12-26T09:05:10Z","reason":"Preserve declared packed dimensions and members of clocking inputs, and allocate temporary locals used in their expressions per the reviews on #7108.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/84100ba8cad75ab1c19cf97ea33c3e48dd4a86b6...6d08841e0358006d46178db8bfd1e78d93cd4389"}]} -->
+
+Resolve the #7101 merge queue conflict with the UART cases added in #7052 by placing the clockvar cases before the existing last case. Preserve all test bodies and replay the dependent changes.
