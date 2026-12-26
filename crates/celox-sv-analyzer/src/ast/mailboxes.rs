@@ -5,7 +5,7 @@ use super::*;
 use celox_design::ProcessOp;
 use celox_sv_syntax::{Argument, Declarations, ExprId, ExprKind, TypeSegment};
 use expression_binding::objects;
-use semantic_types::{Decl, TyData, TyId};
+use semantic_types::{ArrayKind, Decl, TyData, TyId};
 use system_functions::HandleProperty;
 
 /// The start of the class name of each `mailbox #(T)`.
@@ -34,6 +34,8 @@ struct Message {
     class: Option<String>,
     /// The declaration of a structure, including when held in a heap record.
     structure: Option<String>,
+    /// A fixed unpacked array whose elements travel as a flat value.
+    array: bool,
 }
 
 impl Message {
@@ -46,6 +48,7 @@ impl Message {
             scalar: Some(kind),
             interface: None,
             class: None,
+            array: false,
             structure: None,
         }
     }
@@ -53,13 +56,18 @@ impl Message {
     /// The message type of `mailbox #(ty)`.
     fn of(
         functions: &const_functions::ConstantFunctions,
-        table: &semantic_types::TyTable,
+        table: &mut semantic_types::TyTable,
         ty: &Type,
         env: &ConstEnv,
     ) -> Converted<Self> {
-        if !ty.unpacked_ranges.is_empty() || ty.container().is_some() || ty.is_unpacked_union() {
+        if !ty.unpacked_ranges.is_empty() && ty.container().is_none() {
+            let id = semantic_types::of_type(table, functions, ty, env)
+                .ok_or_else(|| unsupported("mailbox array type"))?;
+            return Self::integral(table, id).map(|(message, _)| message);
+        }
+        if ty.container().is_some() || ty.is_unpacked_union() {
             return Err(unsupported(
-                "mailbox messages that are unpacked arrays or unions",
+                "mailbox messages that are containers or unpacked unions",
             ));
         }
         if matches!(
@@ -80,6 +88,7 @@ impl Message {
                 scalar: None,
                 interface: None,
                 class: None,
+                array: false,
                 structure: Some(aggregate.identity().into()),
             });
         }
@@ -108,8 +117,69 @@ impl Message {
                 matches!(table.data(id), TyData::VirtualInterface { .. }).then(|| table.spell(id))
             }),
             class: ty.class_in(table).map(|class| class.to_string()),
+            array: false,
             structure: structure.map(|aggregate| aggregate.identity().into()),
         })
+    }
+
+    /// Integral messages and fixed unpacked arrays of them share
+    /// the same bit storage. For arrays, equivalence compares each
+    /// dimension's size, irrespective of its bounds or direction (6.22.2).
+    fn integral(types: &semantic_types::TyTable, mut id: TyId) -> Converted<(Self, String)> {
+        let array = matches!(types.data(id), TyData::Array { .. });
+        let mut count = 1u32;
+        let mut tag = String::new();
+        if array {
+            tag.push_str("unpacked ");
+        }
+        while let TyData::Array {
+            kind: ArrayKind::Fixed(range),
+            element,
+        } = types.data(id)
+        {
+            let size = range.size();
+            count = u32::try_from(size)
+                .ok()
+                .and_then(|n| count.checked_mul(n))
+                .ok_or_else(|| unsupported("mailbox array width"))?;
+            tag.push_str(&format!("[{size}]"));
+            id = *element;
+        }
+        let TyData::Packed(packed) = types.data(id) else {
+            return Err(unsupported(
+                "mailbox arrays other than fixed arrays of integral values",
+            ));
+        };
+        let bits = u32::try_from(packed.bits())
+            .ok()
+            .filter(|&bits| bits > 0)
+            .ok_or_else(|| unsupported("mailbox message width"))?;
+        let width = count
+            .checked_mul(bits)
+            .ok_or_else(|| unsupported("mailbox array width"))?;
+        // An enum is nominal. Other integral types, including
+        // packed structures, need only width, states and signing.
+        if types.is_enum(id) {
+            tag.push_str(&types.canonical_text(id));
+        } else {
+            let base = if packed.four_state { "logic" } else { "bit" };
+            let signing = if packed.signed { " signed" } else { "" };
+            tag.push_str(&format!("{base}{signing} [{}:0]", bits - 1));
+        }
+        Ok((
+            Self {
+                width,
+                signed: !array && packed.signed,
+                two_state: !packed.four_state,
+                handle: None,
+                scalar: None,
+                interface: None,
+                class: None,
+                structure: None,
+                array,
+            },
+            tag,
+        ))
     }
 
     /// Infer a typeless mailbox operation's payload from the argument at
@@ -129,26 +199,11 @@ impl Message {
             scalar: None,
             interface: None,
             class: None,
+            array: false,
             structure: None,
         };
         let tag = match types.data(id) {
-            TyData::Packed(packed) => {
-                message.width = u32::try_from(packed.bits())
-                    .ok()
-                    .filter(|&width| width != 0)
-                    .ok_or_else(|| unsupported("mailbox message width"))?;
-                message.signed = packed.signed;
-                message.two_state = !packed.four_state;
-                // An enum is nominal. Other integral types, including
-                // packed structures, need only width, states and signing.
-                if types.is_enum(id) {
-                    types.canonical_text(id)
-                } else {
-                    let base = if packed.four_state { "logic" } else { "bit" };
-                    let signing = if packed.signed { " signed" } else { "" };
-                    format!("{base}{signing} [{}:0]", message.width - 1)
-                }
-            }
+            TyData::Packed(_) | TyData::Array { .. } => return Self::integral(types, id),
             TyData::Class(Decl::Class(decl)) => {
                 let name = types.decl(*decl).name.as_ref();
                 message.class = Some(name.to_owned());
@@ -220,6 +275,7 @@ impl Message {
                 (Some(HandleProperty::Object), _) if self.structure.is_some() => 5,
                 (None, _) if self.structure.is_some() => 6,
                 (None, _) if self.interface.is_some() => 10,
+                (None, _) if self.array => 11,
                 (Some(HandleProperty::String), _) => 1,
                 (Some(HandleProperty::Object), _) => 2,
                 (None, Some(processes::CLASS)) => 3,
@@ -241,7 +297,7 @@ impl Message {
         let mut field = || fields.next()?.parse::<u32>().ok();
         let (width, signed, two_state, kind) = (field()?, field()?, field()?, field()?);
         let (handle, class) = match kind {
-            0 | 10 => (None, None),
+            0 | 10 | 11 => (None, None),
             1 => (Some(HandleProperty::String), None),
             2 => (Some(HandleProperty::Object), Some(spelling)),
             3 => (None, Some(processes::CLASS)),
@@ -261,6 +317,7 @@ impl Message {
             scalar: None,
             interface: (kind == 10).then(|| spelling.to_owned()),
             class: class.map(str::to_owned),
+            array: kind == 11,
             structure: matches!(kind, 5 | 6).then(|| spelling.to_owned()),
         })
     }
@@ -410,18 +467,28 @@ pub(super) fn named_type(
     else {
         return Ok(None);
     };
-    let name = Message::of(
+    let payload = Message::of(
         &tree.functions,
-        &session.types,
+        &mut session.types,
         &message,
         &context.const_env,
-    )?
-    .class_name(
+    )?;
+    let name = payload.class_name(
         &message,
         &mut session.types,
         &tree.functions,
         &context.const_env,
     );
+    if payload.array && !session.mailbox_arrays.contains_key(&name) {
+        let declared = procedural::scoped_type(message, &context.const_env);
+        let shape = procedural::bound_dimensions_from_type(
+            &declared,
+            &tree.functions,
+            &mut session.types,
+            &context.const_env,
+        );
+        session.mailbox_arrays.insert(name.clone(), shape);
+    }
     Ok(Some(Box::new(classes::handle(&mut session.types, &name))))
 }
 
@@ -547,14 +614,42 @@ pub(super) fn value(
         return Err(unsupported(format!("arguments of mailbox {method}")));
     };
     let put = matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut);
+    let formal = session.mailbox_arrays.get(&class).cloned();
     let (message, tag) = if class == UNTYPED {
         let id = expression_types::type_of(tree, session, argument, native, dimensions)?;
         let (message, tag) = Message::dynamic(tree, &session.types, id, dimensions)?;
         (message, Some(tag))
     } else {
         let message = Message::parse(&class).ok_or_else(|| unsupported("mailbox class"))?;
-        if let Some(kind) = message.scalar {
-            let id = expression_types::type_of(tree, session, argument, native, dimensions)?;
+        // A pattern has no type on its own (10.8). Other array
+        // arguments, including calls, need equivalent types (15.4.9).
+        let contextual =
+            put && message.array && expression_binding::needs_assignment_context(argument, native);
+        let actual = expression_types::type_of(tree, session, argument, native, dimensions);
+        if !contextual
+            && (message.array
+                || actual
+                    .as_ref()
+                    .is_ok_and(|&id| matches!(session.types.data(id), TyData::Array { .. })))
+        {
+            let id = actual?;
+            let expected = formal.as_ref().and_then(|shape| {
+                shape.type_id(&mut session.types, &tree.functions, &dimensions.const_env)
+            });
+            if !expected.is_some_and(|expected| session.types.equivalent(expected, id)) {
+                expression_binding::check_chandle_array_operand(
+                    argument, native, tree, session, dimensions,
+                )?;
+                return Err(AnalyzerError::InvalidCallArguments {
+                    subroutine: format!("mailbox.{method}"),
+                    detail: format!(
+                        "argument type {} is not equivalent to the message type (IEEE 1800-2023 15.4.9)",
+                        session.types.spell(id)
+                    ),
+                });
+            }
+        } else if let Some(kind) = message.scalar {
+            let id = actual?;
             let actual = session.types.data(id);
             let expected = match kind {
                 TypeKind::Real if !matches!(actual, TyData::Real) => Some("real"),
@@ -588,7 +683,43 @@ pub(super) fn value(
             == message.class
     };
     let string = expression_binding::native_string(tree, session, argument, native, dimensions);
-    let message_value = if message.scalar == Some(TypeKind::Chandle) {
+    let message_value = if message.array {
+        let storage = containers::native_type(argument, native, tree, session, dimensions)?
+            .filter(|storage| storage.fixed.is_some());
+        if put {
+            // Class properties store a handle. Bind their value as an
+            // assignment to a flat array, copying the elements just once.
+            let target = formal.or_else(|| {
+                storage
+                    .as_ref()?
+                    .fixed_type()
+                    .map(|ty| procedural::dimensions_from_type(&ty))
+            });
+            expression_binding::bind_value(
+                argument,
+                native,
+                tree,
+                session,
+                dimensions,
+                target.as_ref(),
+            )?
+        } else {
+            let destination =
+                expression_binding::value(argument, native, tree, session, dimensions)?;
+            if let Some(storage) = storage {
+                // As with boxed records, wrap the destination in its storage
+                // operation. Lowering captures the location now and builds
+                // the complete container only on a successful receive.
+                containers::call(
+                    system_functions::ContainerOp::Literal,
+                    storage.layout.clone(),
+                    vec![containers::stored_element(&storage, destination)],
+                )
+            } else {
+                destination
+            }
+        }
+    } else if message.scalar == Some(TypeKind::Chandle) {
         expression_binding::bind_chandle_value(argument, native, tree, session, dimensions, None)?
     } else if let Some(identity) = &message.structure {
         let aggregate =

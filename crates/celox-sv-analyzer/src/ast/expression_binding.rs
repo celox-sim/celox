@@ -25,7 +25,6 @@ pub(super) use chandles::{
     check_target as check_chandle_target, holds_chandle, native_chandle,
     read as check_chandle_read, type_holds_chandle,
 };
-pub(super) use direct::bind_argument;
 pub(super) use direct::interface_member_name;
 pub(super) use direct::{
     arguments, array_value, bind_chandle_value, bind_discarded_value, bind_value,
@@ -35,6 +34,7 @@ pub(super) use direct::{
     real_value, remove_real_division_guards, scoped_name, string_literal_bytes,
     string_literal_content, targets_tagged_union, ungroup, writable_system_actual,
 };
+pub(super) use direct::{bind_argument, needs_assignment_context};
 pub(super) use enums::{domain as enum_domain, membership as enum_membership};
 pub(in crate::ast) use format_patterns::ScopeName;
 pub(super) use format_patterns::{
