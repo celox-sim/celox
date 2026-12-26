@@ -4,3 +4,5 @@ rev 2 (content) 2026-12-26 12:04 UTC — Inspect bare generate regions for both 
 rev 1 (initial) 2026-12-26 12:04 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":7119,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"0f0be077dab39cecfe35ffc95dcbd0c310858290","timestamp_iso":"2026-12-26T12:04:05Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"0f0be077dab39cecfe35ffc95dcbd0c310858290","new_sha":"ff7518532bea735a2ba5c30058416148c764496b","timestamp_iso":"2026-12-26T12:04:05Z","reason":"Inspect bare generate regions for both clocking declarations and nets after review on #7119.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/0f0be077dab39cecfe35ffc95dcbd0c310858290...ff7518532bea735a2ba5c30058416148c764496b"}]} -->
+
+Resolve the #7101 merge queue conflict with the UART cases added in #7052 by placing the clockvar cases before the existing last case. Preserve all test bodies and replay the dependent changes.
