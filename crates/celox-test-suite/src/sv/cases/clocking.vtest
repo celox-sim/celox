@@ -27,6 +27,66 @@ endmodule
   (four_state) (top Top) (run_until 7)
   (assert_eq valid 1) (assert_eq ignored 1))
 
+(case clocking_scope_local_signal
+  (source "hidden.sv" #"
+module Top(output bit [7:0] q, output bit local_value);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output q;
+    endclocking
+    initial begin
+        bit q;
+        q = 1;
+        #1 cb.q <= {q,7'h25};
+        #6 local_value = q;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 8)
+  (assert_eq local_value 1) (assert_eq q 165))
+
+(case clocking_scope_formal_select
+  (source "formal.sv" #"
+module Top(output bit [7:0] q);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output q;
+    endclocking
+    task automatic drive(input int q);
+        cb.q[q +: 2] <= 3;
+    endtask
+    initial begin
+        #1 drive(5);
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 6)
+  (assert_eq q 96))
+
+(case clocking_scope_skew
+  (source "skew.sv" #"
+module Top(output bit [7:0] q, output int local_value);
+    parameter int DELAY = 2;
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output #DELAY q;
+    endclocking
+    initial begin
+        localparam int DELAY = 4;
+        #1 cb.q <= DELAY + 7;
+        local_value = DELAY;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 6) (assert_eq q 0)
+  (run_until 8) (assert_eq q 11) (assert_eq local_value 4))
+
 (case dynamic_drive_selects
   ; A clocking drive can select a bit or a slice (14.16). Remember
   ; the target as well as the data, even with a positive output skew.
