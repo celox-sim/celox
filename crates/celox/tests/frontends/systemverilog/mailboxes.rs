@@ -1024,6 +1024,18 @@ fn unsupported_mailbox_forms_are_rejected() {
             "mailbox put, which is a task, used as a value",
         ),
         (
+            "mailbox #(real) m = new; longint v; initial m.get(v);",
+            "is not equivalent to `real`",
+        ),
+        (
+            "mailbox #(shortreal) m = new; real v; initial m.try_put(v);",
+            "is not equivalent to `shortreal`",
+        ),
+        (
+            "mailbox #(chandle) m = new; longint v; initial m.put(v);",
+            "is not equivalent to `chandle`",
+        ),
+        (
             "mailbox #(int) m = new; string s; initial m.get(s);",
             "mailbox get into a variable of another type than its messages",
         ),

@@ -281,6 +281,7 @@ impl Ff<'_, '_> {
                     signed,
                     four_state,
                     kind,
+                    float,
                     tag,
                 } = mailbox_payload(args, self.m.four_state)
                     .ok_or_else(|| unsupported("mailbox message type"))?;
@@ -306,12 +307,11 @@ impl Ff<'_, '_> {
                     values.push(value(id, width, kind));
                 } else {
                     let (id, name) = self.m.temp("mailbox_message", width, signed, four_state);
-                    // A typeless mailbox transports a real as its IEEE bits.
-                    // Mark the slot before assigning it to a real destination.
-                    let precision = tag.and_then(|_| self.m.expr_float_precision(message));
+                    // A mailbox transports a real as its IEEE bits. Mark
+                    // its precision before assigning to the destination.
                     let slot = self.m.variables.get_mut(&id).unwrap();
                     slot.value_kind = kind;
-                    slot.float = precision;
+                    slot.float = float;
                     results.push(value(id, width, kind));
                     let (message, record) = mailbox_target(message);
                     let message_value = mailbox_value(record, Expr::Ident(name));
@@ -427,6 +427,7 @@ pub(in crate::lowering) struct MailboxPayload<'a> {
     pub signed: bool,
     pub kind: ValueKind,
     pub four_state: bool,
+    pub float: Option<celox_sir::FloatPrecision>,
     pub tag: Option<&'a str>,
 }
 
@@ -440,11 +441,14 @@ pub(in crate::lowering) fn mailbox_payload(
     };
     let width = literal(2)?.strip_prefix("32'd")?.parse().ok()?;
     let signed = literal(3)? == "1'd1";
-    let (kind, four_state) = match literal(5)? {
-        "2'd0" => (ValueKind::Bits, four_state),
-        "2'd1" => (ValueKind::Bits, false),
-        "2'd2" => (ValueKind::StrRef, false),
-        "2'd3" => (ValueKind::ObjRef, false),
+    use celox_sir::FloatPrecision;
+    let (kind, four_state, float) = match literal(5)? {
+        "2'd0" => (ValueKind::Bits, four_state, None),
+        "2'd1" => (ValueKind::Bits, false, None),
+        "2'd2" => (ValueKind::StrRef, false, None),
+        "2'd3" => (ValueKind::ObjRef, false, None),
+        "3'd4" => (ValueKind::Bits, false, Some(FloatPrecision::F64)),
+        "3'd5" => (ValueKind::Bits, false, Some(FloatPrecision::F32)),
         _ => return None,
     };
     let tag = match args.len() {
@@ -457,6 +461,7 @@ pub(in crate::lowering) fn mailbox_payload(
         signed,
         kind,
         four_state,
+        float,
         tag,
     })
 }
