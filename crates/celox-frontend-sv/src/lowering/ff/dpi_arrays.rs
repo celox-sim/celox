@@ -20,7 +20,7 @@ fn array_offset(bounds: &[(i32, i32)], mut stride: usize, mut slot: usize) -> us
 }
 
 pub(super) struct Array<'a> {
-    structure: Option<&'a DpiStructure>,
+    formal: &'a DpiArgument,
     pub(super) target: LValue,
     element: DpiType,
     bounds: Vec<(i32, i32)>,
@@ -35,7 +35,8 @@ pub(super) struct Array<'a> {
 
 impl Array<'_> {
     fn stride(&self) -> usize {
-        self.structure
+        self.formal
+            .structure()
             .map_or_else(|| self.element.c_bytes(), |s| s.bytes)
     }
 
@@ -66,22 +67,45 @@ impl Array<'_> {
 /// Bit position in this SV field and byte offset in its C structure.
 /// A record keeps the entire array in one field, even when successive
 /// elements share a byte. C gives each element its own storage.
-fn field_elements(field: &DpiField) -> impl Iterator<Item = (usize, usize)> + '_ {
-    let count = field
-        .bounds
-        .iter()
-        .map(|(l, r)| l.abs_diff(*r) as usize + 1)
-        .product::<usize>();
-    (0..count).map(move |slot| {
-        let byte = field.byte_offset + array_offset(&field.bounds, field.ty.c_bytes(), slot);
-        (slot * field.ty.width(), byte)
+fn field_elements<'a>(
+    field: &'a DpiField,
+    arrays: &'a [sv::ir::DpiRecordArray],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let size = |bounds: &[(i32, i32)]| {
+        bounds
+            .iter()
+            .map(|(l, r)| l.abs_diff(*r) as usize + 1)
+            .product::<usize>()
+    };
+    let rank = arrays.iter().map(|array| array.rank).sum();
+    let (outer, leaf) = field.bounds.split_at(rank);
+    let count = size(leaf);
+    (0..size(&field.bounds)).map(move |index| {
+        let slot = index % count;
+        let mut bit = slot * field.ty.width();
+        let mut byte = field.byte_offset + array_offset(leaf, field.ty.c_bytes(), slot);
+        let mut index = index / count;
+        let mut end = outer.len();
+        for array in arrays {
+            let bounds = &outer[end - array.rank..end];
+            let n = size(bounds);
+            bit += array.member_bit + (index % n) * array.bits;
+            byte += array_offset(bounds, array.bytes, index % n);
+            index /= n;
+            end -= array.rank;
+        }
+        (bit, byte)
     })
 }
 
 /// Relate bit ranges in the flat SV structure to C byte offsets.
-fn fields(layout: &DpiStructure) -> impl Iterator<Item = (DpiType, usize, usize)> + '_ {
-    layout.fields.iter().flat_map(|field| {
-        field_elements(field).map(move |(bit, byte)| (field.ty, field.bit_offset + bit, byte))
+fn fields<'a>(
+    layout: &'a DpiStructure,
+    formal: &'a DpiArgument,
+) -> impl Iterator<Item = (DpiType, usize, usize)> + 'a {
+    layout.fields.iter().enumerate().flat_map(|(i, field)| {
+        field_elements(field, formal.record_arrays(i))
+            .map(move |(bit, byte)| (field.ty, field.bit_offset + bit, byte))
     })
 }
 
@@ -132,13 +156,13 @@ impl Ff<'_, '_> {
         &mut self,
         offset: usize,
         ty: DpiType,
-        structure: Option<&DpiStructure>,
+        formal: &DpiArgument,
         input: &Expr,
     ) -> Result<(), sv::AnalyzerError> {
-        let Some(layout) = structure else {
+        let Some(layout) = formal.structure() else {
             return self.store_area(offset, ty, input);
         };
-        for (member, bit, byte) in fields(layout) {
+        for (member, bit, byte) in fields(layout, formal) {
             let slice = Expr::Select {
                 expr: Box::new(input.clone()),
                 msb: ConstExpr::Literal((bit + member.width() - 1).to_string()),
@@ -154,9 +178,9 @@ impl Ff<'_, '_> {
         &mut self,
         offset: usize,
         ty: DpiType,
-        structure: Option<&DpiStructure>,
+        formal: &DpiArgument,
     ) -> Result<String, sv::AnalyzerError> {
-        let Some(layout) = structure else {
+        let Some(layout) = formal.structure() else {
             return Ok(self.load_area(offset, ty));
         };
         // A single scalar member has a scalar assignment target. Keep its
@@ -172,7 +196,7 @@ impl Ff<'_, '_> {
             false,
             ty.is_4state() && self.m.four_state,
         );
-        for (member, bit, byte) in fields(layout) {
+        for (member, bit, byte) in fields(layout, formal) {
             let value = self.load_area(offset + byte, member);
             let value = self.eval(&Expr::Ident(value), Some((member.width(), false)))?;
             self.store(temp, SIROffset::Static(bit), member.width(), value);
@@ -332,7 +356,9 @@ impl Ff<'_, '_> {
             }
             if let Some(layout) = formal.structure() {
                 let record = actual_type.ok_or_else(mismatch)?.sequence_record();
-                if record.is_some_and(|r| r.fields.len() != layout.fields.len())
+                // Members of a repeated record share one SV leaf.
+                let groups = || layout.fields.chunk_by(|a, b| a.bit_offset == b.bit_offset);
+                if record.is_some_and(|r| r.fields.len() != groups().count())
                     || (record.is_none() && width > 64)
                 {
                     return Err(mismatch());
@@ -344,7 +370,10 @@ impl Ff<'_, '_> {
                     record.map_or(0, |r| r.size as u64),
                     0, // number of scalar or packed elements, filled below
                 ]);
-                for (i, field) in layout.fields.iter().enumerate() {
+                let members = groups()
+                    .enumerate()
+                    .flat_map(|(i, group)| group.iter().map(move |field| (i, field)));
+                for (ordinal, (i, field)) in members.enumerate() {
                     let ty = field.ty;
                     let storage = record.map(|r| r.fields[i]);
                     let mut element = ops::dpi_element(
@@ -359,7 +388,7 @@ impl Ff<'_, '_> {
                     if slice.is_some() {
                         element |= ops::DPI_FIELD_SLICE;
                     }
-                    for (bit, byte) in field_elements(field) {
+                    for (bit, byte) in field_elements(field, formal.record_arrays(ordinal)) {
                         let offset = storage.map_or(field.bit_offset + bit, |s| s.offset as usize);
                         descriptor.extend([offset as u64, byte as u64, element]);
                         if let Some(s) = slice {
@@ -378,7 +407,7 @@ impl Ff<'_, '_> {
                 Some(celox_design::ValueKind::ObjRef),
             )?;
             return Ok(Array {
-                structure: None,
+                formal,
                 target: LValue::Ident(name.clone()),
                 element,
                 bounds: Vec::new(),
@@ -443,7 +472,7 @@ impl Ff<'_, '_> {
             }
         }
         Ok(Array {
-            structure: formal.structure(),
+            formal,
             target: LValue::Ident(name.clone()),
             element,
             bounds,
@@ -500,7 +529,7 @@ impl Ff<'_, '_> {
             self.store_dpi_element(
                 array.byte_offset(offset, slot),
                 array.element,
-                array.structure,
+                array.formal,
                 value,
             )?;
         }
@@ -556,7 +585,7 @@ impl Ff<'_, '_> {
             let value = self.load_dpi_element(
                 array.byte_offset(offset, slot),
                 array.element,
-                array.structure,
+                array.formal,
             )?;
             let value = self.eval(&Expr::Ident(value), Some((width, false)))?;
             self.store(temp, SIROffset::Static(slot * width), width, value);
