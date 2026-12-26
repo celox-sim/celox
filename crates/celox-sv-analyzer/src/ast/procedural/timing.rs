@@ -634,6 +634,14 @@ impl BodyBuilder<'_, '_, '_> {
                 value = typical;
             }
         }
+        virtual_interfaces::check_operator(
+            &self.tree,
+            self.session,
+            value,
+            native,
+            &self.dims,
+            "delay",
+        )?;
         expression_binding::check_chandle_array_operand(
             value,
             native,

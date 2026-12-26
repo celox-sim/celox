@@ -1509,6 +1509,14 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
             self.session,
             &self.dims,
         )?;
+        virtual_interfaces::check_operator(
+            &self.tree,
+            self.session,
+            id,
+            self.syntax().declarations(),
+            &self.dims,
+            "condition",
+        )?;
         self.native_value(id)
     }
 

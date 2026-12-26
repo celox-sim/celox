@@ -600,6 +600,14 @@ impl BodyBuilder<'_, '_, '_> {
                                         self.session,
                                         &self.dims,
                                     )?;
+                                    virtual_interfaces::check_operator(
+                                        &self.tree,
+                                        self.session,
+                                        *value,
+                                        native,
+                                        &self.dims,
+                                        "repeat",
+                                    )?;
                                     // The count is evaluated once (12.7.2).
                                     output.extend(self.effects(&[*value])?);
                                     let mut count = self.native_value(*value)?;
@@ -2166,6 +2174,21 @@ impl BodyBuilder<'_, '_, '_> {
             (_, "case") => "===",
             (_, keyword) => keyword,
         };
+        // A set of discrete values uses equality for nonintegral
+        // elements. A range or case equality cannot compare virtual
+        // interfaces (11.4.13, 12.5, 25.9).
+        if operator != "inside" || !bounds.is_empty() {
+            for &id in std::iter::once(&value).chain(bounds) {
+                virtual_interfaces::check_operator(
+                    &self.tree,
+                    self.session,
+                    id,
+                    native,
+                    &self.dims,
+                    operator,
+                )?;
+            }
+        }
         // Only `case` compares chandles, with chandle or `null` items
         // (6.14); the binder rejects them elsewhere. A selector is a
         // chandle also when only a default arm compares nothing with it.
@@ -2178,6 +2201,25 @@ impl BodyBuilder<'_, '_, '_> {
                 self.session,
             );
         for label in labels {
+            if operator == "inside" {
+                virtual_interfaces::check_inside_item(
+                    &self.tree,
+                    self.session,
+                    value,
+                    *label,
+                    native,
+                    &self.dims,
+                )?;
+            } else {
+                virtual_interfaces::check_operator(
+                    &self.tree,
+                    self.session,
+                    *label,
+                    native,
+                    &self.dims,
+                    operator,
+                )?;
+            }
             chandles |= expression_binding::check_chandle_equality(
                 operator,
                 value,

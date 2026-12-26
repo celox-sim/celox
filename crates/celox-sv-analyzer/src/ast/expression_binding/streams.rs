@@ -587,6 +587,7 @@ fn operand(
             Packed::Dynamic(stream) => Item::Dynamic(StreamItem::Stream, vec![stream]),
         }]);
     }
+    virtual_interfaces::check_operator(tree, session, id, native, dims, "streaming concatenation")?;
     let shape = dimensions::operand_shape(id, tree, session, dims)?;
     if stream_operand
         && let Some(shape) = &shape

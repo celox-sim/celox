@@ -351,6 +351,13 @@ fn check_received(
         });
     if let Some(target) = target_type {
         chandles::check_array_value(tree, session, id, dimensions, target)?;
+        if session.types.data(target).is_numeric()
+            || matches!(session.types.data(target), semantic_types::TyData::String)
+        {
+            virtual_interfaces::check_scalar_assignment(
+                tree, session, id, native, dimensions, target,
+            )?;
+        }
     }
     if let Some(ty) = target_type.and_then(|ty| virtual_interfaces::of_type(&session.types, ty)) {
         virtual_interfaces::check_assignment(tree, session, id, native, dimensions, &ty)?;
@@ -453,6 +460,14 @@ fn enter_kind(
         } if !matches!(operator.as_str(), "++" | "--") => {
             // A Boolean test (6.14).
             chandles::check_scalar(*expression, native, tree, session, dimensions)?;
+            virtual_interfaces::check_operator(
+                tree,
+                session,
+                *expression,
+                native,
+                dimensions,
+                operator,
+            )?;
             permits.grant_if(operator == "!", *expression);
             (Finish::Unary(operator.clone()), vec![(*expression, None)])
         }
@@ -469,10 +484,16 @@ fn enter_kind(
             operator,
             right,
         } if operator != "inside" => {
-            if matches!(operator.as_str(), "==" | "!=" | "===" | "!==") {
+            if matches!(operator.as_str(), "==" | "!=") {
                 virtual_interfaces::check_equality(
                     tree, session, *left, *right, native, dimensions,
                 )?;
+            } else {
+                for &operand in [left, right] {
+                    virtual_interfaces::check_operator(
+                        tree, session, operand, native, dimensions, operator,
+                    )?;
+                }
             }
             permits.binary(session, operator, *left, *right, tree, native, dimensions)?;
             let finish = if matches!(operator.as_str(), "==" | "!=" | "===" | "!==")
@@ -505,6 +526,7 @@ fn enter_kind(
         ExprKind::Concatenation(parts) if !parts.is_empty() => {
             for &part in parts {
                 chandles::check_scalar(part, native, tree, session, dimensions)?;
+                virtual_interfaces::check_operator(tree, session, part, native, dimensions, "{}")?;
             }
             (Finish::Concat, parts.iter().map(|id| (*id, None)).collect())
         }
@@ -512,6 +534,7 @@ fn enter_kind(
             chandles::check_scalar(*count, native, tree, session, dimensions)?;
             for &part in expressions {
                 chandles::check_scalar(part, native, tree, session, dimensions)?;
+                virtual_interfaces::check_operator(tree, session, part, native, dimensions, "{}")?;
             }
             let literals = expressions.iter().all(|&id| {
                 matches!(
@@ -555,13 +578,14 @@ fn enter_kind(
         ExprKind::Cast { target, expression } => {
             let shape = cast_shape(*target, native, tree, session, dimensions)?;
             if shape.as_ref().is_some_and(|shape| {
-                (shape.chandle && !shape.unpacked.is_empty())
+                virtual_interfaces::holds_virtual_interface(shape, tree, session, dimensions)
+                    || (shape.chandle && !shape.unpacked.is_empty())
                     || shape
                         .container()
                         .is_some_and(|container| container.element.is_chandle())
             }) {
-                // A cast to an array of handles has the value that assignment
-                // to such an array would produce (6.24.1).
+                // A cast to a virtual interface or an array of handles
+                // uses assignment compatibility (6.24.1).
                 jobs.push(Job::Enter(
                     *expression,
                     shape.map(Arc::new).map(Destination::receiving),
@@ -570,6 +594,14 @@ fn enter_kind(
                 return Ok(());
             }
             chandles::check_scalar(*expression, native, tree, session, dimensions)?;
+            virtual_interfaces::check_operator(
+                tree,
+                session,
+                *expression,
+                native,
+                dimensions,
+                "cast",
+            )?;
             (
                 Finish::Cast(cast_target_native(
                     *target,
@@ -892,6 +924,7 @@ fn enter_conditional(
     // The condition is a Boolean test; the branches are
     // values where the conditional is one.
     chandles::check_scalar(*condition, native, tree, session, dimensions)?;
+    virtual_interfaces::check_operator(tree, session, *condition, native, dimensions, "?:")?;
     permits.grant(*condition);
     permits.conditional(
         session,
@@ -1035,11 +1068,15 @@ fn enter_inside(
     if array(session, *left) {
         return Err(unsupported("an unpacked array as the operand of inside"));
     }
-    let mut children = vec![(*left, None)];
+    let subject = *left;
+    let mut children = vec![(subject, None)];
     let mut ranges = Vec::new();
     for item in items {
         match item.kind {
             DimensionKind::Index(id) => {
+                virtual_interfaces::check_inside_item(
+                    tree, session, subject, id, native, dimensions,
+                )?;
                 ranges.push(if array(session, id) {
                     match containers::native_type(id, native, tree, session, dimensions)? {
                         Some(container) => InsideMember::Container(container),
@@ -1053,10 +1090,16 @@ fn enter_inside(
                 children.push((id, None));
             }
             DimensionKind::Range { left, right } => {
+                virtual_interfaces::check_operator(
+                    tree, session, subject, native, dimensions, "inside",
+                )?;
                 let lower_open = unbounded_endpoint(left, native, dimensions);
                 let upper_open = unbounded_endpoint(right, native, dimensions);
                 for (bound, open) in [(left, lower_open), (right, upper_open)] {
                     if !open {
+                        virtual_interfaces::check_operator(
+                            tree, session, bound, native, dimensions, "inside",
+                        )?;
                         chandles::check_scalar(bound, native, tree, session, dimensions)?;
                         children.push((bound, None));
                     }

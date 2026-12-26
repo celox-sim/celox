@@ -561,6 +561,7 @@ fn enter_system_call(
             }
         } else if position != 0 || function != SystemFunction::Fread {
             chandles::check_scalar(*id, native, tree, session, dimensions)?;
+            virtual_interfaces::check_operator(tree, session, *id, native, dimensions, &name)?;
         }
         if function.writes_argument(position) {
             // Such as `$fread` into a memory.
