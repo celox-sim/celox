@@ -1100,6 +1100,122 @@ void edit(const svOpenArrayHandle data) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_scope_switch_reaches_export_in_each_generate_iteration() {
+        let sv = r#"module Lane #(parameter int N=1);
+    for (genvar i=0; i<N; ++i) begin : g
+        int total = i;
+        function automatic int add(input int n);
+            total += n;
+            return total;
+        endfunction
+        export "DPI-C" function add;
+    end
+endmodule
+module top;
+    Lane a();
+    Lane #(.N(2)) b();
+    import "DPI-C" context function int visit(input string path, input int n);
+    initial begin
+        if (visit("top.b.g[1]", 40) != 41) $fatal(1, "genvar");
+        if (visit("top.b.g[0]", 7) != 7) $fatal(1, "sibling iteration");
+        if (visit("top.a.g[0]", 5) != 5) $fatal(1, "sibling module");
+        if (visit("top.b.g[1]", 1) != 42) $fatal(1, "state");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int visit(const char *path, int n) {
+    svScope target = svGetScopeFromName(path);
+    if (!target) return -1;
+    svScope old = svSetScope(target);
+    int result = add(n);
+    svSetScope(old);
+    return result;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_scope_switch_reaches_export_in_each_interface_instance() {
+        let sv = r#"interface Channel;
+    int total;
+    task automatic accumulate(input int value, output int sum);
+        #2;
+        total += value;
+        sum = total;
+    endtask
+    export "DPI-C" task accumulate;
+endinterface
+module top;
+    Channel a(), b();
+    import "DPI-C" context task visit(output int result);
+    int result;
+    initial begin
+        visit(result);
+        if (result != 42 || a.total != 42 || b.total != 3 || $time != 6)
+            $fatal(1, "selected interface");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int visit(int *result) {
+    svScope a = svGetScopeFromName("top.a"), b = svGetScopeFromName("top.b");
+    if (!a || !b) return 1;
+    svScope saved = svSetScope(a);
+    if (accumulate(40, result) || *result != 40) return 1;
+    svSetScope(b);
+    if (accumulate(3, result) || *result != 3) return 1;
+    svSetScope(a);
+    if (accumulate(2, result)) return 1;
+    svSetScope(saved);
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_scope_switch_selects_a_generated_member_of_a_nested_interface() {
+        let sv = r#"interface Channel;
+    for (genvar i=0; i<2; ++i) begin : lane
+        int total = i;
+        function automatic int add(input int n);
+            total += n;
+            return total;
+        endfunction
+        export "DPI-C" function add;
+    end
+endinterface
+interface Bus;
+    Channel data();
+endinterface
+module top;
+    for (genvar j=0; j<2; ++j) begin : bank
+        Bus bus();
+    end
+    import "DPI-C" context function int exercise();
+    initial if (exercise() != 42) $fatal(1, "nested interface scope");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int exercise(void) {
+    svScope a = svGetScopeFromName("top.bank[1].bus.data.lane[0]");
+    svScope b = svGetScopeFromName("top.bank[0].bus.data.lane[1]");
+    if (!a || !b || a == b) return -1;
+    svScope saved = svSetScope(a);
+    if (add(40) != 40 || svSetScope(b) != a || add(2) != 3) return -2;
+    svSetScope(a);
+    int result = add(2);
+    svSetScope(saved);
+    return result;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_generate_export_scope() {
         let sv = r#"module top;
     for (genvar i=0; i<2; ++i) begin : g
