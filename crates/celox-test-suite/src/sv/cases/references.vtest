@@ -427,6 +427,83 @@ endmodule"#)
  (run_until 10)
  (assert_eq q 13570))
 
+(case ref_associative_entry
+  ; A missing key is allocated before the function sees its argument (7.8.7).
+  (source "map.sv" #"
+module Top(output int before_write, after_write, count);
+    int a[string] = '{default: 17};
+    function automatic int add(ref int x);
+        count = a.num();
+        add = x;
+        x += 8;
+    endfunction
+    initial begin
+        before_write = add(a["abc"]);
+        after_write = a["abc"];
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq before_write 17) (assert_eq after_write 25) (assert_eq count 1))
+
+(case ref_associative_delete
+  ; Deletion detaches the old reference. A new entry at the same key is
+  ; independent, even when the key has every bit set (13.5.2).
+  (source "removed.sv" #"
+module Top(output int old, changed, current);
+    int a[longint unsigned];
+    longint unsigned key = '1;
+    task automatic work(ref int x);
+        #2 old = x;
+        x = 42;
+        changed = x;
+    endtask
+    initial begin
+        a[key] = 3;
+        work(a[key]);
+        current = a[key];
+    end
+    initial begin
+        #1 a[key] = 5;
+        a.delete(key);
+        a[key] = 9;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq old 5) (assert_eq changed 42) (assert_eq current 9))
+
+(case ref_associative_forwarded
+  (source "alias.sv" #"
+module Top(output int first, second, calls);
+    int a[int];
+    int key = -3;
+    function automatic int position();
+        calls++;
+        return key;
+    endfunction
+    task automatic store(ref int dest);
+        #2 dest += 7;
+    endtask
+    task automatic forward(ref int arg);
+        store(arg);
+    endtask
+    initial begin
+        a[-3] = 2;
+        forward(a[position()]);
+        first = a[-3];
+        second = a[3];
+    end
+    initial begin
+        #1 key = 3;
+        a[-3] = 12;
+        a[3] = 8;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first 19) (assert_eq second 8) (assert_eq calls 1))
+
 (case ref_dynamic_array_property_element
  (source "ref_dynamic_array_property_element.sv" #"module Top(output int errors, output bit done);
     class Item;
@@ -460,3 +537,84 @@ endmodule"#)
 endmodule
 "#)
  (top Top) (run_until 0) (assert_eq done 1) (assert_eq errors 0))
+
+(case wait_element_queue_move
+  ; The reference follows the element past pop_front (7.10.3). A later
+  ; assignment to that element must wake the level wait in the task.
+  (source "queue.sv" #"
+module Top(output int observed, updated);
+    int q[$];
+    task automatic watch(ref int x, output int value);
+        wait (x == 5);
+        value = x;
+        x += 7;
+    endtask
+    initial begin
+        q = '{1, 2};
+        watch(q[1], observed);
+        updated = q[0];
+    end
+    initial begin
+        #1 void'(q.pop_front());
+        #1 q[0] = 5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq observed 0)
+  (run_until 3) (assert_eq observed 5) (assert_eq updated 12))
+
+(case wait_element_array_reverse
+  (source "array.sv" #"
+module Top(output int observed, updated);
+    int a[];
+    task automatic watch(ref int x, output int value);
+        wait (x > 3);
+        value = x;
+        x = 8;
+    endtask
+    initial begin
+        a = '{2, 5};
+        watch(a[0], observed);
+        updated = a[0];
+    end
+    initial #1 a.reverse();
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq observed 5) (assert_eq updated 8))
+
+(case wait_element_scan
+  (source "scan.sv" #"
+module Top(output int observed, count);
+    int q[$];
+    task automatic watch(ref int x, output int value);
+        wait (x == 42);
+        value = x;
+    endtask
+    initial begin
+        q.push_back(0);
+        watch(q[0], observed);
+    end
+    initial #1 count = $sscanf("42", "%d", q[0]);
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq observed 42) (assert_eq count 1))
+
+(case wait_element_function
+  (source "function.sv" #"
+module Top(output int observed);
+    int a[];
+    task automatic watch(ref int x, output int value);
+        wait (x == 5);
+        value = x;
+    endtask
+    function automatic void assign_f(ref int x);
+        x = 5;
+    endfunction
+    initial begin
+        a = '{2};
+        watch(a[0], observed);
+    end
+    initial #1 assign_f(a[0]);
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq observed 5))

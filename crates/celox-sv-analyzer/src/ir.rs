@@ -297,6 +297,8 @@ impl GenerateScopes {
     }
 }
 
+pub(crate) type DpiProperties = Arc<crate::HashMap<ObjectField, ast::Type>>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     id: ModuleId,
@@ -315,6 +317,7 @@ pub struct Module {
     subroutines: Vec<Arc<Subroutine>>,
     declaration_subroutines: Vec<Subroutine>,
     dpi_imports: Vec<DpiImport>,
+    dpi_properties: DpiProperties,
     imported_parameters: Vec<Parameter>,
     enum_literals: EnumLiterals,
     generated_parameters: GeneratedParameterLiterals,
@@ -674,6 +677,7 @@ impl Module {
             subroutines,
             declaration_subroutines: Vec::new(),
             dpi_imports: Vec::new(),
+            dpi_properties: Default::default(),
             imported_parameters: Vec::new(),
             program: false,
             enum_literals: Default::default(),
@@ -902,9 +906,19 @@ impl Module {
         check_carried(&self.name, &self.pruned_subroutines, name);
     }
 
-    pub(crate) fn with_dpi_imports(mut self, dpi_imports: Vec<DpiImport>) -> Self {
+    pub(crate) fn with_dpi_imports(
+        mut self,
+        dpi_imports: Vec<DpiImport>,
+        properties: DpiProperties,
+    ) -> Self {
         self.dpi_imports = dpi_imports;
+        self.dpi_properties = properties;
         self
+    }
+
+    /// Layouts of array properties passed through a DPI array argument.
+    pub fn dpi_properties(&self) -> impl Iterator<Item = (ObjectField, &ast::Type)> {
+        self.dpi_properties.iter().map(|(&field, ty)| (field, ty))
     }
 
     /// Functions imported from C through DPI-C.
@@ -1779,6 +1793,13 @@ impl From<ast::PortDirection> for PortDirection {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DpiFormal {
+    Ordinary,
+    Sized,
+    Open(usize),
+}
+
 #[derive(Debug, Clone)]
 pub struct Type {
     structure: Option<std::sync::Arc<StructureType>>,
@@ -1800,7 +1821,7 @@ pub struct Type {
     /// variable holds the handle of the container.
     container: Option<std::sync::Arc<ast::Type>>,
     /// Set on a wrapper formal only, never on the underlying SV declaration.
-    dpi_sized_formal: bool,
+    dpi_formal: DpiFormal,
     /// The declared type of a packed structure or union, or of a packed
     /// array of them, whose members a name of the variable from another
     /// scope selects (IEEE 1800-2023 7.2, 23.6).
@@ -1827,7 +1848,7 @@ impl PartialEq for Type {
             && self.class == other.class
             && self.chandle == other.chandle
             && self.container == other.container
-            && self.dpi_sized_formal == other.dpi_sized_formal
+            && self.dpi_formal == other.dpi_formal
             && self.packed_structure == other.packed_structure
             && self.enumeration == other.enumeration
     }
@@ -1876,15 +1897,28 @@ impl Type {
         self.chandle
     }
 
-    pub(crate) fn with_dpi_sized_formal(mut self, sized: bool) -> Self {
-        self.dpi_sized_formal = sized;
+    pub(crate) fn with_dpi_formal(mut self, sized: bool, open_rank: Option<usize>) -> Self {
+        self.dpi_formal = match open_rank {
+            Some(rank) => DpiFormal::Open(rank),
+            None if sized => DpiFormal::Sized,
+            None => DpiFormal::Ordinary,
+        };
         self
     }
 
     /// A fixed-size DPI argument whose wrapper can forward a sequence
     /// directly to a helper import for conversion to C layout.
     pub fn is_dpi_sized_formal(&self) -> bool {
-        self.dpi_sized_formal
+        self.dpi_formal == DpiFormal::Sized
+    }
+
+    /// The number of unpacked dimensions forwarded by a DPI wrapper.
+    /// An unsized packed argument alone has rank zero.
+    pub fn dpi_open_rank(&self) -> Option<usize> {
+        match self.dpi_formal {
+            DpiFormal::Open(rank) => Some(rank),
+            _ => None,
+        }
     }
 
     pub(crate) fn semantic_type(&self) -> Option<crate::ast::semantic_types::TyId> {
@@ -2082,7 +2116,7 @@ impl Type {
             class: None,
             chandle: false,
             container: None,
-            dpi_sized_formal: false,
+            dpi_formal: DpiFormal::Ordinary,
             packed_structure: None,
             enumeration: None,
             semantic: None,
@@ -2145,7 +2179,7 @@ impl Type {
             class,
             chandle,
             container,
-            dpi_sized_formal: false,
+            dpi_formal: DpiFormal::Ordinary,
             packed_structure,
             enumeration,
             semantic,
@@ -3916,10 +3950,26 @@ pub enum DpiDirection {
 /// of an unpacked structure (IEEE 1800-2023 H.7.8).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DpiField {
+    /// Start of the SV leaf. For a record-array leaf, combine it with
+    /// the offsets and strides from [`DpiArgument::record_arrays`].
     pub bit_offset: usize,
+    /// C offset at the lowest numerical index in each dimension.
     pub byte_offset: usize,
     pub ty: DpiType,
+    /// Unpacked dimensions along the path to the member, outermost first.
     pub bounds: Vec<(i32, i32)>,
+}
+
+/// An enclosing array of unpacked records. SV concatenates the bits of
+/// each record and C repeats the full structure including tail padding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DpiRecordArray {
+    /// How many dimensions of the member path select a record here.
+    pub rank: usize,
+    /// Offset of this field in each repeated SV record.
+    pub member_bit: usize,
+    pub bits: usize,
+    pub bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -3939,6 +3989,7 @@ pub struct DpiArgument {
     /// The SV element type, before conversion to the C representation.
     pub(crate) element: Option<Box<ast::Type>>,
     pub(crate) structure: Option<std::sync::Arc<DpiStructure>>,
+    pub(crate) record_arrays: Vec<Vec<DpiRecordArray>>,
     direction: DpiDirection,
     dimensions: Vec<Option<(i32, i32)>>,
     open_packed: bool,
@@ -3957,6 +4008,7 @@ impl DpiArgument {
             packed_bounds: Vec::new(),
             element: None,
             structure: None,
+            record_arrays: Vec::new(),
             direction,
             dimensions: Vec::new(),
             open_packed: false,
@@ -3977,6 +4029,12 @@ impl DpiArgument {
     /// bounds from the actual at the call site (IEEE 1800-2023 H.7.6).
     pub fn dimensions(&self) -> &[Option<(i32, i32)>] {
         &self.dimensions
+    }
+
+    /// Arrays of records enclosing a field in declaration order,
+    /// listed from the innermost record out.
+    pub fn record_arrays(&self, field: usize) -> &[DpiRecordArray] {
+        self.record_arrays.get(field).map_or(&[], Vec::as_slice)
     }
 
     pub fn structure(&self) -> Option<&DpiStructure> {
@@ -4119,6 +4177,7 @@ impl DpiImport {
                     && a.dimensions == b.dimensions
                     && a.packed_bounds == b.packed_bounds
                     && a.structure == b.structure
+                    && a.record_arrays == b.record_arrays
             })
     }
 

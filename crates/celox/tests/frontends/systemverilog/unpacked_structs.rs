@@ -591,6 +591,14 @@ fn unsupported_and_illegal_uses_are_rejected() {
             "comparison of dynamic containers of unpacked structures with real or shortreal members",
         ),
         (
+            "typedef struct { real gain[2]; } f_t; f_t a[], b[]; bit same; initial same = a == b;",
+            "comparison of dynamic containers of unpacked structures with real or shortreal members",
+        ),
+        (
+            "typedef struct { shortreal bias[2]; } f_t; typedef struct { f_t item; } s_t; s_t q[$], r[$]; bit same; initial same = q !== r;",
+            "comparison of dynamic containers of unpacked structures with real or shortreal members",
+        ),
+        (
             "typedef struct { int a; int w[$]; } c_t; c_t q[$], r[$]; bit x; initial x = q === r;",
             "comparison of dynamic containers of unpacked structures with dynamic container members",
         ),
@@ -669,10 +677,6 @@ fn unsupported_and_illegal_uses_are_rejected() {
         (
             "class B; i_t p; endclass typedef struct { int a; } one_t; class D extends B; one_t p; endclass D d; bit x; initial begin d = new; x = d.p.b; end",
             "structure member `d.p.b`",
-        ),
-        (
-            "typedef struct { bit a; logic b; } mixed_t; mixed_t v[2];",
-            "array of unpacked structures with",
         ),
         (
             "typedef struct { int a; int b; } array_t; array_t v[2]; initial v[0] += v[1];",
@@ -848,7 +852,7 @@ fn integral_array_member_boundaries_are_explicit() {
         assert!(error.to_string().contains(expected), "{source}: {error}");
     }
     for fields in [
-        "string values[2];",
+        "string values[0];",
         "int values[0];",
         "int values[2] = '{1, 2};",
     ] {

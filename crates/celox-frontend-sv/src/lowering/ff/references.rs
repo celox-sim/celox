@@ -26,7 +26,12 @@ pub(in crate::lowering) fn element_index(
     })
 }
 
-pub(in crate::lowering) fn frozen_element(name: String, position: String, width: usize) -> LValue {
+pub(in crate::lowering) fn frozen_element(
+    name: String,
+    position: String,
+    formal: &SvVariable,
+) -> LValue {
+    let width = formal.width;
     let index = ConstExpr::Ident(position);
     let lsb = if width == 1 {
         index
@@ -46,7 +51,7 @@ pub(in crate::lowering) fn frozen_element(name: String, position: String, width:
         name,
         msb,
         lsb,
-        array_slice_width: None,
+        array_slice_width: floating::array_element_width(formal),
         array_slice_reversed: false,
         window: None,
     }
@@ -83,6 +88,7 @@ pub(in crate::lowering) enum Target {
     Property {
         handle: String,
         field: sv::ir::ObjectField,
+        array_precision: Option<celox_sir::FloatPrecision>,
         queue: Option<(Box<Expr>, Box<sv::ir::ContainerLayout>)>,
     },
     /// A queue stored in a fixed array backed by a heap container. Its
@@ -134,11 +140,25 @@ impl Alias {
             Target::Element {
                 element, signed, ..
             } => {
-                let LValue::Select { name, msb, lsb, .. } = &**element else {
+                let LValue::Select {
+                    name,
+                    msb,
+                    lsb,
+                    array_slice_width,
+                    ..
+                } = &**element
+                else {
                     unreachable!("an element is a select")
                 };
+                // A reference to a row still reads the whole array payload.
+                // Selects within the row use the scalar storage directly.
+                let base = Expr::Ident(name.clone());
                 Expr::Select {
-                    expr: Box::new(Expr::Ident(name.clone())),
+                    expr: Box::new(if array_slice_width.is_some() {
+                        Expr::Concat(vec![base])
+                    } else {
+                        base
+                    }),
                     msb: msb.clone(),
                     lsb: lsb.clone(),
                     signed: *signed,
@@ -234,7 +254,7 @@ impl Alias {
         &self,
         body: Vec<Stmt>,
         constant: &dyn Fn(&ConstExpr) -> Option<i128>,
-        scratch: &mut dyn FnMut(&sv::ir::ObjectField) -> String,
+        scratch: &mut dyn FnMut(&sv::ir::ObjectField) -> Option<String>,
     ) -> Result<Vec<Stmt>, sv::AnalyzerError> {
         let body = self.constant_positions(body, constant)?;
         let unsupported_write = || {
@@ -252,6 +272,7 @@ impl Alias {
                     if let Target::Property {
                         handle,
                         field,
+                        array_precision,
                         queue: Some(_),
                     } = &self.target =>
                 {
@@ -263,6 +284,7 @@ impl Alias {
                         target: Target::Property {
                             handle: handle.clone(),
                             field: *field,
+                            array_precision: *array_precision,
                             queue: None,
                         },
                     };
@@ -385,15 +407,23 @@ impl Alias {
         &self,
         write: &mut Stmt,
         value: &mut Option<String>,
-        scratch: &mut dyn FnMut(&sv::ir::ObjectField) -> String,
+        scratch: &mut dyn FnMut(&sv::ir::ObjectField) -> Option<String>,
     ) -> Option<Stmt> {
-        let Target::Property { field, .. } = &self.target else {
+        let Target::Property {
+            field,
+            array_precision,
+            ..
+        } = &self.target
+        else {
             return None;
         };
         if field.handle.is_some() || field.real {
             return None;
         }
-        let value = value.get_or_insert_with(|| scratch(field)).clone();
+        let value = match value {
+            Some(name) => name.clone(),
+            None => value.insert(scratch(field)?).clone(),
+        };
         let mut write = std::mem::replace(write, Stmt::Break);
         let rename = |lvalue: &mut LValue| match lvalue {
             LValue::Ident(name) | LValue::Select { name, .. } if *name == self.formal => {
@@ -402,7 +432,27 @@ impl Alias {
             _ => {}
         };
         match &mut write {
-            Stmt::Assign { lhs, .. } => rename(lhs),
+            Stmt::Assign { lhs, rhs, .. } => {
+                // A scalar write updates the selected payload in the raw
+                // field. Whole rows already hold all their element bits.
+                if let Some(precision) = array_precision
+                    && matches!(
+                        lhs,
+                        LValue::Select {
+                            array_slice_width: None,
+                            ..
+                        }
+                    )
+                {
+                    use sv::ir::SystemFunction as F;
+                    let encode = match precision {
+                        celox_sir::FloatPrecision::F32 => F::Shortrealtobits,
+                        celox_sir::FloatPrecision::F64 => F::Realtobits,
+                    };
+                    *rhs = super::locators::system(encode, rhs.clone());
+                }
+                rename(lhs);
+            }
             Stmt::AssignConcat { parts, .. } => parts.iter_mut().for_each(rename),
             _ => unreachable!("a write to part of the formal"),
         }
@@ -434,7 +484,7 @@ impl Alias {
         body: Vec<Stmt>,
         constant: &dyn Fn(&ConstExpr) -> Option<i128>,
     ) -> Result<Vec<Stmt>, sv::AnalyzerError> {
-        let Target::Element { width, .. } = &self.target else {
+        let Target::Element { width, total, .. } = &self.target else {
             return Ok(body);
         };
         let literal = |position: ConstExpr| match constant(&position) {
@@ -448,16 +498,39 @@ impl Alias {
             Some(sample(msb)?.abs_diff(sample(lsb)?) + 1)
         };
         let mut failed = false;
-        let mut read = |msb: ConstExpr, lsb: ConstExpr, signed: bool| {
+        let mut read = |base: Box<Expr>, msb: ConstExpr, lsb: ConstExpr, signed: bool| {
             let (msb, lsb) = (literal(msb), literal(lsb));
             let select = |msb, lsb| Expr::Select {
-                expr: Box::new(Expr::Ident(self.formal.clone())),
+                expr: base.clone(),
                 msb,
                 lsb,
                 signed,
             };
             if matches!(msb, ConstExpr::Literal(_)) {
                 return select(msb, lsb);
+            }
+            // A whole row can itself be a ref actual. Guard the position
+            // rather than the value so it remains a writable selection.
+            // A bad row must stay past the caller's entire array when
+            // place() adds the captured base (7.4.5, 13.5.2).
+            if matches!(*base, Expr::Concat(_))
+                && let ConstExpr::Binary {
+                    left,
+                    op: sv::ir::BinaryOp::Add,
+                    right,
+                } = &msb
+                && **left == lsb
+            {
+                let low = ConstExpr::Mux {
+                    condition: Box::new(ConstExpr::Binary {
+                        left: Box::new(msb.clone()),
+                        op: sv::ir::BinaryOp::Lt,
+                        right: Box::new(ConstExpr::Literal(width.to_string())),
+                    }),
+                    then_expr: Box::new(lsb),
+                    else_expr: Box::new(ConstExpr::Literal(total.to_string())),
+                };
+                return select(offset(&low, (**right).clone()), low);
             }
             let (Some(inside), Some(bits)) = (self.inside(&msb), select_width(&msb, &lsb)) else {
                 failed = true;
@@ -508,7 +581,7 @@ impl Alias {
     fn select_positions(
         &self,
         expr: Expr,
-        read: &mut dyn FnMut(ConstExpr, ConstExpr, bool) -> Expr,
+        read: &mut dyn FnMut(Box<Expr>, ConstExpr, ConstExpr, bool) -> Expr,
     ) -> Expr {
         let mut inner = |expr| self.select_positions(expr, read);
         match expr {
@@ -517,9 +590,7 @@ impl Alias {
                 msb,
                 lsb,
                 signed,
-            } if matches!(&*expr, Expr::Ident(name) if *name == self.formal) => {
-                read(msb, lsb, signed)
-            }
+            } if self.selection_base(&expr).is_some() => read(expr, msb, lsb, signed),
             expr => map_operands(expr, &mut inner),
         }
     }
@@ -646,45 +717,80 @@ impl Alias {
         }
     }
 
+    /// Fold a subrow selection into the captured position before passing
+    /// it on. Keep the singleton concatenation that marks a whole real row.
+    fn selection_base(&self, base: &Expr) -> Option<Expr> {
+        let Target::Element { element, .. } = &self.target else {
+            return None;
+        };
+        let LValue::Select {
+            name,
+            array_slice_width,
+            ..
+        } = &**element
+        else {
+            unreachable!("an element is a select")
+        };
+        match base {
+            Expr::Ident(formal) if *formal == self.formal => Some(Expr::Ident(name.clone())),
+            Expr::Concat(parts)
+                if array_slice_width.is_some()
+                    && matches!(parts.as_slice(), [Expr::Ident(formal)] if *formal == self.formal) =>
+            {
+                Some(Expr::Concat(vec![Expr::Ident(name.clone())]))
+            }
+            _ => None,
+        }
+    }
+
     fn expr(&self, expr: Expr) -> Expr {
         let boxed = |expr: Box<Expr>| Box::new(self.expr(*expr));
         match expr {
             Expr::Ident(name) if name == self.formal => self.load(),
             Expr::Ident(_) | Expr::Literal(_) => expr,
-            // A select of an element formal selects bits of the element.
             Expr::Select {
                 expr,
                 msb,
                 lsb,
                 signed,
-            } if matches!(&*expr, Expr::Ident(name) if *name == self.formal)
-                && matches!(self.target, Target::Element { .. }) =>
-            {
-                let Target::Element { element, .. } = &self.target else {
-                    unreachable!("checked by the guard")
+            } => {
+                let (msb, lsb) = (self.const_expr(msb), self.const_expr(lsb));
+                // A scalar reads the element precision of the formal. A
+                // concatenation-marked subrow remains a raw array copy.
+                if let Target::Property {
+                    array_precision: Some(precision),
+                    ..
+                } = &self.target
+                    && matches!(&*expr, Expr::Ident(name) if *name == self.formal)
+                {
+                    use sv::ir::SystemFunction as F;
+                    let decode = match precision {
+                        celox_sir::FloatPrecision::F32 => F::Bitstoshortreal,
+                        celox_sir::FloatPrecision::F64 => F::Bitstoreal,
+                    };
+                    return super::locators::system(
+                        decode,
+                        Expr::Select {
+                            expr: Box::new(self.load()),
+                            msb,
+                            lsb,
+                            signed,
+                        },
+                    );
+                }
+                let (expr, msb, lsb) = if let Some(base) = self.selection_base(&expr) {
+                    let (msb, lsb) = self.place(msb, lsb);
+                    (Box::new(base), msb, lsb)
+                } else {
+                    (boxed(expr), msb, lsb)
                 };
-                let LValue::Select { name, .. } = &**element else {
-                    unreachable!("an element is a select")
-                };
-                let (msb, lsb) = self.place(self.const_expr(msb), self.const_expr(lsb));
                 Expr::Select {
-                    expr: Box::new(Expr::Ident(name.clone())),
+                    expr,
                     msb,
                     lsb,
                     signed,
                 }
             }
-            Expr::Select {
-                expr,
-                msb,
-                lsb,
-                signed,
-            } => Expr::Select {
-                expr: boxed(expr),
-                msb: self.const_expr(msb),
-                lsb: self.const_expr(lsb),
-                signed,
-            },
             Expr::Concat(parts) => {
                 Expr::Concat(parts.into_iter().map(|part| self.expr(part)).collect())
             }

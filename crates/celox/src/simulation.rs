@@ -285,6 +285,30 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
         self.runtime_finish()
     }
 
+    fn run_process_activation(&mut self, process: usize, kernel: usize) -> Result<(), Halt> {
+        if let Some(dpi) = &self.dpi {
+            dpi.set_process(Some(process));
+        }
+        let result = self.run_process(kernel);
+        if let Some(dpi) = &self.dpi {
+            dpi.set_process(None);
+        }
+        result
+    }
+
+    fn disable_process(&mut self, process: usize, now: u64) -> Result<(), Halt> {
+        self.cancel_deferred_assertion_process(process);
+        if let Some(dpi) = &self.dpi
+            && let Err(message) = dpi.disable_process(process, now)
+        {
+            return Err(Halt::Error(RuntimeErrorCode::Runtime {
+                message: message.into(),
+                signals: Vec::new(),
+            }));
+        }
+        Ok(())
+    }
+
     fn enter_deferred_assertion_process(&mut self, process: usize) {
         self.enter_deferred_process(process);
     }

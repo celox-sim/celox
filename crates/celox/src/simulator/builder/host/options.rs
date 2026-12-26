@@ -34,6 +34,7 @@ pub struct SimulatorOptions {
     pub x86_options: crate::backend::X86BackendOptions,
     pub trace: crate::debug::TraceOptions,
     pub diagnostics: crate::RuntimeDiagnostics,
+    pub(crate) native_word_pack: bool,
     pub diagnostic_policy: crate::DiagnosticPolicy,
     /// Default SystemVerilog time unit and global scheduler precision.
     pub sv_timescale: Option<crate::SvTimescale>,
@@ -61,6 +62,7 @@ pub struct SimulatorOptions {
     /// Emit the additional combinational entries needed to reapply foreign
     /// force overrides between procedural store boundaries.
     pub native_force_support: bool,
+    pub(crate) native_bit_pack: bool,
     /// Generate the compiled scheduler with a host observation point at
     /// every update (see [`SimulatorBuilder::observable_updates`]).
     pub observable_updates: bool,
@@ -121,6 +123,7 @@ impl Default for SimulatorOptions {
             x86_options: crate::backend::X86BackendOptions::default(),
             trace: Default::default(),
             diagnostics: Default::default(),
+            native_word_pack: false,
             diagnostic_policy: Default::default(),
             sv_timescale: None,
             legacy_empty_reductions: false,
@@ -134,6 +137,7 @@ impl Default for SimulatorOptions {
             settle_check: false,
             activation_profile: false,
             native_force_support: false,
+            native_bit_pack: false,
             observable_updates: false,
             signal_access: crate::SignalAccessOptions::default(),
             dead_store_policy: DeadStorePolicy::Off,
@@ -148,5 +152,42 @@ impl Default for SimulatorOptions {
             scheduler: crate::SchedulerMode::default(),
             top_level_modules: Vec::new(),
         }
+    }
+}
+
+impl SimulatorOptions {
+    // A foreign force can override a scalar signal between store boundaries
+    // without updating a packed copy, even with no explicit force targets.
+    pub(super) fn allows_native_packing(&self, native_image: bool, vcd_recording: bool) -> bool {
+        native_image
+            && !vcd_recording
+            && self.optimize_options.parallel_lanes() == 1
+            && !self.four_state
+            && !self.native_force_support
+            && self.signal_access.force_signals.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_packing_requires_unforced_serial_two_state_images() {
+        let mut options = SimulatorOptions::default();
+        assert!(options.allows_native_packing(true, false));
+        assert!(!options.allows_native_packing(false, false));
+        assert!(!options.allows_native_packing(true, true));
+        options.four_state = true;
+        assert!(!options.allows_native_packing(true, false));
+        options.four_state = false;
+        options.native_force_support = true;
+        assert!(!options.allows_native_packing(true, false));
+        options.native_force_support = false;
+        options.signal_access.force_signals.push("top.x".into());
+        assert!(!options.allows_native_packing(true, false));
+        options.signal_access.force_signals.clear();
+        options.optimize_options.set_parallel_lanes(2);
+        assert!(!options.allows_native_packing(true, false));
     }
 }

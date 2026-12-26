@@ -773,6 +773,77 @@ endmodule
   (four_state)
   (top Top) (run_until 0) (assert_eq done 1))
 
+(case container_cast_associative_key
+  ; An integral key is cast as if assigned to the declared index type
+  ; (7.8.4, 6.24.1). The source determines the extension bits.
+  (source "key.sv" #"
+module Top(output int small_key, wide_key, positive, remaining);
+    int table32[bit [31:0]], table97[bit [96:0]], signed_keys[longint];
+    byte n = -3;
+    byte unsigned u = 8'hfd;
+    initial begin
+        table32[n] = 11;
+        table97[n] = 22;
+        signed_keys[u] = 33;
+        small_key = table32[32'hffff_fffd];
+        wide_key = table97[97'h1_ffff_ffff_ffff_ffff_ffff_fffd];
+        positive = signed_keys[253];
+        table32.delete(n);
+        table97.delete(n);
+        remaining = table32.num() + table97.num();
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq small_key 11) (assert_eq wide_key 22)
+  (assert_eq positive 33) (assert_eq remaining 0))
+
+(case container_cast_element
+  (source "element.sv" #"
+module Top(output bit [63:0] queued, expanded, mapped, positive);
+    bit [63:0] q[$], a[], b[int];
+    longint c[$];
+    int i = -3;
+    byte unsigned j = 8'hff;
+    initial begin
+        a = new[1];
+        a[0] = i;
+        b[0] = i;
+        q.push_back(i);
+        c.push_back(j);
+        queued = q[0];
+        expanded = a[0];
+        mapped = b[0];
+        positive = c[0];
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq queued 0xfffffffffffffffd) (assert_eq expanded 0xfffffffffffffffd)
+  (assert_eq mapped 0xfffffffffffffffd) (assert_eq positive 255))
+
+(case container_cast_frozen_arguments
+  (source "functions.sv" #"
+module Top(output int calls, mapped, from_task);
+    int data[bit [63:0]];
+    function automatic int negative();
+        calls++;
+        return -5;
+    endfunction
+    task automatic set_value(output int value);
+        value = 24;
+    endtask
+    initial begin
+        data[negative()] = negative();
+        mapped = data[64'hffff_ffff_ffff_fffb];
+        set_value(data[negative()]);
+        from_task = data[64'hffff_ffff_ffff_fffb];
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq calls 3) (assert_eq mapped 0xfffffffb) (assert_eq from_task 24))
+
 (case associative_integer_keys
   (source "containers.sv" #"
 module Top(output bit [7:0] flags);

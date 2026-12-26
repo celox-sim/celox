@@ -1,0 +1,153 @@
+//! Physical register facts for the append-only instruction stream. Process
+//! each instruction at most once, on demand, and forget everything at labels.
+//! Keep the effects conservative even for instructions the MIR rarely emits.
+use super::*;
+use iced_x86::{Instruction, Mnemonic as M, Register};
+
+#[derive(Clone, Copy, Default)]
+enum Flags {
+    #[default]
+    Unknown,
+    /// SETcc captured this comparison, and both the flags and value survive.
+    Comparison(VReg, Register, CmpKind),
+    /// Only ZF describes the full register. Other flags are unconstrained.
+    Zero(Register),
+}
+
+#[derive(Default)]
+pub(super) struct MachineFacts {
+    next: usize,
+    flags: Flags,
+}
+
+struct Effect {
+    /// Enclosing register even for a partial or conditional write (including AH).
+    write: Register,
+    flags: FlagEffect,
+}
+
+enum FlagEffect {
+    Preserve,
+    Zero(Register),
+}
+
+/// Only classify instructions whose sole possible GPR write is operand 0.
+/// Unknown effects are a barrier, including calls and control transfers.
+fn effect(i: &Instruction) -> Option<Effect> {
+    let dst = if i.op0_kind() == iced_x86::OpKind::Register {
+        i.op0_register()
+    } else {
+        Register::None
+    };
+    let flags = match i.mnemonic() {
+        // A narrow TEST leaves the upper bits unchanged, so its ZF
+        // cannot answer a full-width query.
+        M::Test
+            if dst.is_gpr64()
+                && i.op1_kind() == iced_x86::OpKind::Register
+                && i.op1_register() == dst =>
+        {
+            return Some(Effect {
+                write: Register::None,
+                flags: FlagEffect::Zero(dst),
+            });
+        }
+        M::Mov
+        | M::Movzx
+        | M::Movsx
+        | M::Movsxd
+        | M::Movq
+        | M::Lea
+        | M::Cmove
+        | M::Cmovne
+        | M::Cmovb
+        | M::Cmovbe
+        | M::Cmova
+        | M::Cmovae
+        | M::Cmovl
+        | M::Cmovle
+        | M::Cmovg
+        | M::Cmovge
+        | M::Sete
+        | M::Setne
+        | M::Setb
+        | M::Setbe
+        | M::Seta
+        | M::Setae
+        | M::Setl
+        | M::Setle
+        | M::Setg
+        | M::Setge => {
+            debug_assert_eq!(i.rflags_modified(), 0);
+            FlagEffect::Preserve
+        }
+        M::And | M::Or | M::Xor | M::Add | M::Sub | M::Inc | M::Dec | M::Neg
+            if dst.is_gpr32() || dst.is_gpr64() =>
+        {
+            // A 32-bit write also clears the high half, so ZF is valid for all 64 bits.
+            FlagEffect::Zero(dst.full_register())
+        }
+        _ => return None,
+    };
+    Some(Effect {
+        write: dst.full_register(),
+        flags,
+    })
+}
+
+fn wide(reg: PhysReg) -> Register {
+    preg_to_reg64(reg).into()
+}
+
+impl MachineFacts {
+    pub(super) fn at(next: usize) -> Self {
+        Self {
+            next,
+            ..Self::default()
+        }
+    }
+
+    fn advance(&mut self, instructions: &[Instruction]) {
+        for i in &instructions[self.next..] {
+            let Some(Effect { write, flags }) = effect(i) else {
+                self.flags = Flags::Unknown;
+                continue;
+            };
+            self.flags = match flags {
+                FlagEffect::Preserve => match self.flags {
+                    // Even a conditional write may replace the value.
+                    Flags::Comparison(_, reg, _) | Flags::Zero(reg) if reg != write => self.flags,
+                    _ => Flags::Unknown,
+                },
+                FlagEffect::Zero(reg) => Flags::Zero(reg),
+            };
+        }
+        self.next = instructions.len();
+    }
+
+    pub(super) fn record_comparison(&mut self, value: VReg, reg: PhysReg, kind: CmpKind) {
+        self.flags = Flags::Comparison(value, wide(reg), kind);
+    }
+
+    pub(super) fn comparison(&self, value: VReg, reg: PhysReg) -> Option<CmpKind> {
+        match self.flags {
+            Flags::Comparison(v, r, kind) if v == value && r == wide(reg) => Some(kind),
+            _ => None,
+        }
+    }
+}
+
+impl EmitAssembler {
+    pub(super) fn machine_facts(&mut self) -> &mut MachineFacts {
+        self.facts.advance(self.assembler.instructions());
+        &mut self.facts
+    }
+
+    pub(super) fn test_zero(&mut self, reg: PhysReg) -> Result<(), IcedError> {
+        if matches!(self.machine_facts().flags, Flags::Zero(r) if r == wide(reg)) {
+            return Ok(());
+        }
+        let r = preg_to_reg64(reg);
+        self.test(r, r)
+    }
+}

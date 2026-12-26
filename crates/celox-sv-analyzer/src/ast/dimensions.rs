@@ -497,8 +497,8 @@ fn extend_variable_dimensions_from_markers(
                 let left = *const_env.get(&variable_dimension_marker(name, index, "left"))?;
                 let right = *const_env.get(&variable_dimension_marker(name, index, "right"))?;
                 Some(PackedRange::new(
-                    ConstExpr::Literal(left.to_string()),
-                    ConstExpr::Literal(right.to_string()),
+                    types::bound_literal(left),
+                    types::bound_literal(right),
                 ))
             })
             .collect::<Option<Vec<_>>>();

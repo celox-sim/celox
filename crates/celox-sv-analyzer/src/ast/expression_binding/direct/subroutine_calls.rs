@@ -617,13 +617,14 @@ fn enter_subroutine_call(
                     open.check(shape, *id, native, tree, session, dimensions)?;
                     continue;
                 }
-                // Only a sequence variable is forwarded to the sized DPI
-                // adapter. Expressions such as assignment patterns still
-                // need the fixed formal as their destination (10.9).
+                // Keep the heap storage of a sequence variable or a
+                // writable property/row through a sized DPI adapter.
+                // An input pattern still needs the formal's context (10.9).
                 if shape.dpi_sized
-                    && let Some(actual) =
-                        call_name(tree, *id, native).and_then(|name| dimensions.get(&name))
-                    && containers::holds_container(actual, tree, session, dimensions)
+                    && (!copied_in(dimensions, &name, position)
+                        || call_name(tree, *id, native).is_some())
+                    && let Some(from) =
+                        containers::held_array(*id, native, tree, session, dimensions)
                 {
                     let mismatch = || {
                         unsupported(format!(
@@ -631,9 +632,6 @@ fn enter_subroutine_call(
                             position + 1
                         ))
                     };
-                    let from = actual
-                        .type_id(&mut session.types, &tree.functions, &dimensions.const_env)
-                        .ok_or_else(mismatch)?;
                     let to = shape
                         .type_id(&mut session.types, &tree.functions, &dimensions.const_env)
                         .ok_or_else(mismatch)?;
@@ -1149,17 +1147,60 @@ pub(super) fn finish_subroutine_call(
         // one, or a container element is bound as the
         // place an assignment to it writes (see
         // `place_output`).
+        let formal = dimensions
+            .subroutine_param_shapes
+            .get(&name)
+            .and_then(|params| params.get(position));
+        let array = formal.is_some_and(|shape| {
+            shape.dpi_sized || shape.dpi_open.is_some_and(|open| open.rank > 0)
+        });
+        let written = dimensions
+            .subroutine_directions
+            .get(&name)
+            .and_then(|directions| directions.get(position))
+            .is_some_and(|direction| {
+                matches!(direction, ParamDirection::Output | ParamDirection::Inout)
+                    || *direction == ParamDirection::Ref
+                        && formal.is_some_and(|shape| shape.dpi_open.is_some())
+            });
         if let Some(id) = id
-            && dimensions
-                .subroutine_directions
-                .get(&name)
-                .and_then(|directions| directions.get(position))
-                .is_some_and(|direction| {
-                    matches!(direction, ParamDirection::Output | ParamDirection::Inout)
-                })
+            && array
+            && let Some(selected) =
+                dpi_member_select(id, written, native, tree, session, dimensions)?
+        {
+            value = Some(selected);
+        } else if let Some(id) = id
+            && written
             && let Some(place) = object_place(id, native, tree, session, dimensions)?
         {
             value = Some(place_output(&place, tree, dimensions)?);
+        }
+        // An unpacked slice is an anonymous array starting at zero, even
+        // if the slice covers the entire dimension. Keep the selected
+        // elements as one array concatenation so flattening cannot turn
+        // it back into a row with the original bounds (7.4.5, H.12.1).
+        // A two-state field can also have a conversion around its select.
+        if let Some(id) = id
+            && matches!(
+                value,
+                Some(
+                    Expr::Select { .. }
+                        | Expr::Ident(_)
+                        | Expr::Resize { .. }
+                        | Expr::Unary {
+                            op: UnaryOp::ToTwoState,
+                            ..
+                        }
+                )
+            )
+            && array
+            && let ExprKind::Select { dimension, .. } = &native.expression(ungroup(id, native)).kind
+            && matches!(
+                dimension.kind,
+                DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
+            )
+        {
+            value = value.map(|part| Expr::Concat(vec![part]));
         }
         if let Some(value) = &value {
             expressions::validate_call_argument(&name, position, value, dimensions)?;
@@ -1167,6 +1208,68 @@ pub(super) fn finish_subroutine_call(
         values.push(value);
     }
     calls::subroutine(call, name, values, order, native, dimensions)
+}
+
+/// Keep the field and its local selection separate. Flattening both into
+/// one run-time offset would lose the declaration that supplies the row
+/// bounds, and an invalid row must never address a neighbouring field.
+fn dpi_member_select(
+    id: ExprId,
+    written: bool,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Option<Expr>> {
+    let mut base = ungroup(id, native);
+    while let ExprKind::Select { expression, .. } = native.expression(base).kind {
+        base = ungroup(expression, native);
+    }
+    if base == ungroup(id, native)
+        || !matches!(native.expression(base).kind, ExprKind::Member { .. })
+        || unpacked_structs::native_member(base, native, &session.types, dimensions).is_some()
+    {
+        return Ok(None);
+    }
+    let Some((_, ty)) = member_context(base, native, tree, session, dimensions)? else {
+        return Ok(None);
+    };
+    if ty.unpacked_ranges().is_empty() {
+        return Ok(None);
+    }
+    let member =
+        if written && let Some(place) = object_place(base, native, tree, session, dimensions)? {
+            place_output(&place, tree, dimensions)?
+        } else {
+            bind_value(base, native, tree, session, dimensions, None)?
+        };
+    let steps = value_selects::steps(id, base, native).ok_or_else(disagreement)?;
+    let selection = value_selects::selection(
+        OBJECT_VALUE,
+        Expr::Ident(OBJECT_VALUE.into()),
+        &ty,
+        &steps,
+        native,
+        tree,
+        session,
+        dimensions,
+    )?;
+    let LValue::Select {
+        msb,
+        lsb,
+        signed,
+        array_slice_reversed: false,
+        ..
+    } = selection.lvalue
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Expr::Select {
+        expr: Box::new(member),
+        msb,
+        lsb,
+        signed,
+    }))
 }
 
 /// Check that the formal of shape `formal` of an output or inout argument

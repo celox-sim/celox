@@ -57,6 +57,26 @@ struct Equality<'a> {
 }
 
 impl Equality<'_> {
+    // Keep the expression shallow for large fixed arrays. The leaf type
+    // determines how to compare an element, including signed zeros and NaNs.
+    fn elements(
+        &self,
+        element: &Type,
+        offset: usize,
+        width: usize,
+        stride: usize,
+    ) -> Converted<Expr> {
+        if width == stride {
+            return self.payload(element, offset, width);
+        }
+        let split = (width / stride / 2) * stride;
+        Ok(binary(
+            self.elements(element, offset, split, stride)?,
+            BinaryOp::LogicAnd,
+            self.elements(element, offset + split, width - split, stride)?,
+        ))
+    }
+
     fn payload(&self, ty: &Type, offset: usize, width: usize) -> Converted<Expr> {
         let (left, right) = (
             slice(self.left, offset, width),
@@ -73,6 +93,24 @@ impl Equality<'_> {
                 args.push(Expr::Literal(format!("64'd{records}")));
             }
             return Ok(containers::call(op, container.layout.clone(), args));
+        }
+        if !ty.unpacked_ranges().is_empty() {
+            let stride = match ty.kind() {
+                TypeKind::Real => 64,
+                TypeKind::Shortreal => 32,
+                _ if let Some(storage) = ty.unpacked_struct()
+                    && expression_binding::holds_tagged(ty) =>
+                {
+                    storage.width()
+                }
+                _ => return Ok(binary(left, self.op, right)),
+            };
+            if width == 0 || stride == 0 || !width.is_multiple_of(stride) {
+                return Err(unsupported("tagged comparison array width"));
+            }
+            let mut element = ty.clone();
+            element.unpacked_ranges_mut().clear();
+            return self.elements(&element, offset, width, stride);
         }
         if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
             let real = |bits| unpacked_structs::real_from_bits(Some(ty.kind()), bits);

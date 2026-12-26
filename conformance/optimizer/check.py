@@ -13,6 +13,7 @@ from typed_rules import body, compile_mir
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MODULES = {
+    "X86Zero": ["self_test", "dword_result", "preserve_zero", "narrow_counterexample"],
     "Program": ["program_sound"],
     "SirMux": ["foldMux_sound"],
     "SirParity": ["xor_chain_sound"],
@@ -39,6 +40,7 @@ MODULES = {
         "parity_sound",
         "field_sound",
     ],
+    "X86Predicate": ["low_byte_sound", "movzx_sound", "full_test_counterexample"],
     "MirIdentity": ["identities_sound", "mov32_required"],
     "MirDce": ["mark_least", "mark_sound", "dce_sound", "dce_fixed"],
     "MirPipeline": ["pipeline_sound"],

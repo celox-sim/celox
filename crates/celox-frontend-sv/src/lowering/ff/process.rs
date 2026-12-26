@@ -213,6 +213,43 @@ impl Ff<'_, '_> {
         self.b.switch_to_block(join);
     }
 
+    /// Match the cell of a direct mailbox operand. The two lowerers
+    /// represent the final bit offset differently, so carry its source
+    /// operands across a switch of execution tier.
+    fn mailbox_position(
+        &mut self,
+        index: &sv::ir::ConstExpr,
+        address: &mut Vec<SourceVarId>,
+    ) -> Result<sv::ir::ConstExpr, sv::AnalyzerError> {
+        if sv::typecheck::eval_const_expr_with_types(
+            index,
+            self.m.constants,
+            self.m.parameter_types,
+        )
+        .is_some()
+        {
+            return Ok(index.clone());
+        }
+        let expr = expr_from_const_expr_with_calls(index, true)
+            .ok_or_else(|| unsupported("mailbox select position"))?;
+        let expr = self.hoist(&expr)?;
+        let signed = self.expr_signed(&expr);
+        let bits = sv_expr_natural_width(
+            &self.m.typed_calls(&expr),
+            self.m.variables,
+            self.m.name_to_id,
+            self.m.constants,
+            self.m.parameter_types,
+        )
+        .ok_or_else(|| unsupported("mailbox select position of unknown width"))?;
+        // Opening a frame slot starts a new block. Read the operand in it.
+        let (slot, name) = self.position_temp(bits, signed, self.m.four_state)?;
+        let value = self.eval(&expr, Some((bits, signed)))?;
+        self.store(slot, SIROffset::Static(0), bits, value);
+        address.push(slot);
+        Ok(sv::ir::ConstExpr::Ident(name))
+    }
+
     /// A mailbox method (IEEE 1800-2023 15.4). A blocking method that
     /// cannot complete parks the process and is called again when it wakes.
     pub(super) fn mailbox_call(
@@ -315,26 +352,51 @@ impl Ff<'_, '_> {
                     results.push(value(id, width, kind));
                     let (message, record) = mailbox_target(message);
                     let message_value = mailbox_value(record, Expr::Ident(name));
+                    let (message, element) = record_element(message);
+                    let mut address = Vec::new();
+                    let staged = self.sites.locations.enabled()
+                        && matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxPeek);
                     destination = Some(
                         if let Some(properties) = mailbox_properties(message, args) {
                             Destination::Properties {
-                                fields: properties.capture(|object| self.capture_handle(object))?,
+                                fields: properties.capture(|object| {
+                                    self.capture_request_handle(
+                                        object,
+                                        staged.then_some(&mut address),
+                                    )
+                                })?,
                                 message: message_value,
                                 signed,
                             }
                         } else {
                             let saved =
                                 std::mem::replace(&mut self.activation.frame_positions, true);
-                            let target = mailbox_indices(message, |index| {
+                            let target = mailbox_indices(message, staged, |index| {
+                                if staged {
+                                    return self.mailbox_position(index, &mut address);
+                                }
                                 let index = self.hoist_const(index, &mut Vec::new())?;
                                 self.freeze_const(&index, &mut HashMap::default())
                             })
-                            .and_then(|target| self.capture_system_actual(&target));
+                            .and_then(|target| {
+                                self.capture_request_actual(
+                                    &target,
+                                    true,
+                                    staged.then_some(&mut address),
+                                )
+                            });
                             self.activation.frame_positions = saved;
-                            let (lvalues, _, guards) = target?;
+                            let (lvalues, read, guards) = target?;
+                            let message_value = match element {
+                                Some(element) => element
+                                    .updated(Some(read), message_value, signed)
+                                    .ok_or_else(|| unsupported("mailbox element member"))?,
+                                None => message_value,
+                            };
                             Destination::Variable(Box::new(lvalues), message_value, guards)
                         },
                     );
+                    self.sites.locations.mailbox_destination(op, address);
                 }
             }
         }
@@ -466,6 +528,21 @@ pub(in crate::lowering) fn mailbox_payload(
     })
 }
 
+/// Preserve element identity when a mailbox reader blocks, and bind
+/// missing associative entries even for a nonblocking try_get or try_peek
+/// (7.8.7, 7.10.3, 13.5.2 and 15.4). A fixed array stored as a heap
+/// sequence has stable positions instead.
+pub(in crate::lowering) fn mailbox_element_ref(
+    layout: &sv::ir::ContainerLayout,
+    index: &sv::ir::Expr,
+) -> bool {
+    use sv::ir::ContainerKind;
+    match layout.kind {
+        ContainerKind::Queue { .. } | ContainerKind::Associative { .. } => true,
+        ContainerKind::Dynamic => !super::fixed_row_position(index),
+    }
+}
+
 /// Where a mailbox method copies a message out to.
 enum Destination {
     /// Variables, as an output actual of a system function: the parts, the
@@ -494,6 +571,125 @@ fn unary_object(expr: &sv::ir::Expr) -> Option<(&sv::ir::ObjectOp, &sv::ir::Expr
     Some((op, arg))
 }
 
+/// A wide integral element or a member of a structure element. The
+/// analyzer supplies the full immutable record for either destination.
+pub(in crate::lowering) struct RecordElement<'a> {
+    record: &'a sv::system_functions::Record,
+    member: Option<(usize, usize)>,
+}
+
+pub(in crate::lowering) fn record_element(
+    expr: &sv::ir::Expr,
+) -> (&sv::ir::Expr, Option<RecordElement<'_>>) {
+    use sv::ir::{Callee, ConstExpr, ContainerOp, Expr, ObjectOp};
+    let (whole, member) = match expr {
+        Expr::Select {
+            expr: inner,
+            msb: ConstExpr::Literal(high),
+            lsb: ConstExpr::Literal(low),
+            ..
+        } => {
+            let (Ok(high), Ok(low)) = (high.parse::<usize>(), low.parse::<usize>()) else {
+                return (expr, None);
+            };
+            (inner.as_ref(), Some((low, high)))
+        }
+        _ => (expr, None),
+    };
+    let Some((ObjectOp::Unbox(record), element)) = unary_object(whole) else {
+        return (expr, None);
+    };
+    if let Expr::Call {
+        callee: Callee::Object(op),
+        ..
+    } = element
+        && matches!(
+            op.as_ref(),
+            ObjectOp::Container {
+                op: ContainerOp::Get | ContainerOp::RefValue,
+                ..
+            }
+        )
+        && (member.is_some() || matches!(record.fields.as_slice(), [field] if field.width > 64))
+    {
+        return (element, Some(RecordElement { record, member }));
+    }
+    (expr, None)
+}
+
+/// An array member selected from a record held in a container. Keep the
+/// member's bounds separate from the index into that array.
+pub(in crate::lowering) fn record_member(
+    expr: &sv::ir::Expr,
+) -> Option<(&sv::ir::Expr, RecordElement<'_>)> {
+    let (element, record) = record_element(expr);
+    Some((element, record.filter(RecordElement::is_member)?))
+}
+
+impl RecordElement<'_> {
+    pub(super) fn read_member(&self, current: sv::ir::Expr) -> Option<(sv::ir::Expr, usize)> {
+        use sv::ir::{ConstExpr, Expr};
+        let (low, high) = self.member?;
+        let value = Expr::Select {
+            expr: Box::new(mailbox_value(Some(self.record), current)),
+            msb: ConstExpr::Literal(high.to_string()),
+            lsb: ConstExpr::Literal(low.to_string()),
+            signed: false,
+        };
+        Some((value, high.checked_sub(low)? + 1))
+    }
+
+    pub(in crate::lowering) fn is_member(&self) -> bool {
+        self.member.is_some()
+    }
+
+    /// Read other members from the captured element at successful
+    /// copy-out, after any wait. Box the result in a fresh record.
+    pub(in crate::lowering) fn updated(
+        &self,
+        current: Option<sv::ir::Expr>,
+        value: sv::ir::Expr,
+        signed: bool,
+    ) -> Option<sv::ir::Expr> {
+        use sv::ir::{Callee, ConstExpr, Expr, ObjectOp};
+        let width = self.record.width();
+        let (low, high) = self.member.unwrap_or((0, width.checked_sub(1)?));
+        if low > high || high >= width {
+            return None;
+        }
+        let value = Expr::Resize {
+            expr: Box::new(value),
+            width: high - low + 1,
+            signed,
+        };
+        let value = if low == 0 && high + 1 == width {
+            value
+        } else {
+            let old = mailbox_value(Some(self.record), current?);
+            let bits = |msb: usize, lsb: usize| Expr::Select {
+                expr: Box::new(old.clone()),
+                msb: ConstExpr::Literal(msb.to_string()),
+                lsb: ConstExpr::Literal(lsb.to_string()),
+                signed: false,
+            };
+            let mut parts = Vec::new();
+            if high + 1 < width {
+                parts.push(bits(width - 1, high + 1));
+            }
+            parts.push(value);
+            if low > 0 {
+                parts.push(bits(low - 1, 0));
+            }
+            Expr::Concat(parts)
+        };
+        Some(Expr::Call {
+            callee: Callee::Object(Box::new(ObjectOp::Box(self.record.clone()))),
+            args: vec![Some(value)],
+            arg_order: Vec::new(),
+        })
+    }
+}
+
 /// The destination to capture before a mailbox request and the value to
 /// assign only when it succeeds.
 pub(in crate::lowering) fn mailbox_target(
@@ -513,15 +709,16 @@ pub(in crate::lowering) fn mailbox_target(
     (target, Some(record))
 }
 
-/// A checked member repeats the element index in its tag test and its
-/// payload. Bind the index once per destination, leaving the tag and
-/// payload themselves live across a blocking transfer.
+/// Bind indices once per destination. A checked member repeats them in
+/// its tag test and its payload. With staged execution the two lowerers
+/// must also agree on which values to carry across a blocked request.
 pub(in crate::lowering) fn mailbox_indices<E>(
     target: &sv::ir::Expr,
+    staged: bool,
     mut capture: impl FnMut(&sv::ir::ConstExpr) -> Result<sv::ir::ConstExpr, E>,
 ) -> Result<std::borrow::Cow<'_, sv::ir::Expr>, E> {
     use sv::ir::{Callee, Expr};
-    if tagged_actual_guards(target).is_empty() {
+    if !staged && tagged_actual_guards(target).is_empty() {
         return Ok(std::borrow::Cow::Borrowed(target));
     }
     let mut bound = target.clone();
@@ -548,7 +745,10 @@ pub(in crate::lowering) fn mailbox_indices<E>(
                 pending.push((left, true));
             }
             Expr::Select { expr, lsb, msb, .. } => {
-                if checked {
+                if !checked {
+                    copies.clear();
+                }
+                if checked || staged {
                     bind_position(lsb, &mut copies, &mut capture)?;
                     bind_position(msb, &mut copies, &mut capture)?;
                 }
@@ -569,11 +769,46 @@ fn bind_position<E>(
 ) -> Result<(), E> {
     use sv::ir::ConstExpr::*;
     let mut result = Ok(());
+    let mut shared = Vec::new();
     position.rewrite(&mut |node| {
-        if !matches!(
-            node,
-            Ident(_) | Function { .. } | Select { .. } | SelectRange { .. }
-        ) {
+        // Bounds checks repeat the source index in their condition
+        // and the offset. This includes indices of later dimensions,
+        // under another &&. Preserve the stride of the offset and bind
+        // the shared operands, never the enclosing check.
+        if let Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } = node
+        {
+            let mut common = Vec::new();
+            for arm in [then_expr, else_expr] {
+                procedural::shared_calls(condition, arm, &mut |_| true, &mut common);
+            }
+            shared.extend(common.into_iter().cloned());
+        }
+        // An authored conditional must keep its short-circuit behavior.
+        let conditional = |arm: &sv::ir::ConstExpr| {
+            procedural::const_calls(arm, &mut |_| true)
+                && !shared
+                    .iter()
+                    .any(|part| procedural::const_contains(arm, part))
+        };
+        let needed = match node {
+            Ident(_) | Function { .. } | Select { .. } | SelectRange { .. } => true,
+            Mux {
+                then_expr,
+                else_expr,
+                ..
+            } => conditional(then_expr) || conditional(else_expr),
+            Binary {
+                op: sv::ir::BinaryOp::LogicAnd | sv::ir::BinaryOp::LogicOr,
+                right,
+                ..
+            } => conditional(right),
+            _ => false,
+        };
+        if !needed {
             return false;
         }
         if let Some(copy) = copies.get(node) {

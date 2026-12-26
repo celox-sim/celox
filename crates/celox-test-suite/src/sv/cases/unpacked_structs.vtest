@@ -2028,3 +2028,577 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq assigned 235) (assert_eq property_copy 353)
   (assert_eq calls 1) (assert_eq receivers 1))
+
+(case record_array_leaf_initializer
+  (source "record_array_leaf_initializer.sv" #"
+    module Top(output int first, second, third, fourth, tail);
+      typedef struct { int a; int b; } item_t;
+      typedef struct { item_t items[2]; int tail; } batch_t;
+      initial begin
+        static batch_t data = '{'{'{1, 2}, '{3, 4}}, 5};
+        first = data.items[0].a;
+        second = data.items[0].b;
+        third = data.items[1].a;
+        fourth = data.items[1].b;
+        tail = data.tail;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 1) (assert_eq second 2)
+  (assert_eq third 3) (assert_eq fourth 4) (assert_eq tail 5))
+
+(case record_array_leaf_in_tagged_payload
+  (source "record_array_leaf_in_tagged_payload.sv" #"
+    module Top(output bit different, same, copied, output int updated);
+      typedef struct { int value; } item_t;
+      typedef struct { item_t items[2]; } data_t;
+      typedef union tagged { void Empty; data_t Payload; int Other[]; } variant_t;
+      variant_t u, v;
+      data_t x, y;
+      int i;
+      initial begin
+        i = 0;
+        x.items[0].value = 31;
+        x.items[1].value = 41;
+        y = x;
+        y.items[0].value = 32;
+        u = tagged Payload x;
+        v = tagged Payload y;
+        different = u != v && !(u == v);
+        u.Payload.items[i].value++;
+        updated = u.Payload.items[i].value;
+        same = u == v;
+        copied = x.items[0].value == 31;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq different 1) (assert_eq same 1)
+  (assert_eq copied 1) (assert_eq updated 32))
+
+(case arrays_of_records_as_members
+  (source "batches.sv" #"
+    module Top(output int first, output int second, output bit [7:0] tag,
+               output int original);
+      typedef struct { byte code; int value; } item_t;
+      typedef struct { item_t items[3:2]; byte tail; } batch_t;
+      batch_t data, saved;
+      initial begin
+        int index;
+        data.items[3].value = 17;
+        data.items[2].value = 41;
+        data.items[2].code = 7;
+        data.tail = 11;
+        saved = data;
+        index = 2;
+        data.items[index].value += 1;
+        first = data.items[3].value;
+        second = data.items[2].value;
+        tag = data.items[2].code + data.tail;
+        original = saved.items[2].value;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 17) (assert_eq second 42)
+  (assert_eq tag 18) (assert_eq original 41))
+
+(case arrays_of_records_as_members_four_state
+  (source "batches.sv" #"
+    module Top(output bit same);
+      typedef struct { logic [36:0] n; logic tag; } item_t;
+      typedef struct { item_t items[2]; logic tail; } batch_t;
+      batch_t b;
+      initial begin
+        b.items[1].n = 'z;
+        b.items[0].n = {5'bx101z, 32'hdeadbeef};
+        b.items[0].tag = 1'bx;
+        b.tail = 1'b1;
+        b.items[1].tag = 1'b0;
+        same = b.items[0].n === {5'bx101z, 32'hdeadbeef} &&
+               b.items[1].n === 'z && b.items[0].tag === 1'bx &&
+               b.items[1].tag === 1'b0 && b.tail === 1'b1;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq same 1))
+
+(case record_array_checked_indices
+  (source "record_array_checked_indices.sv" #"
+    module Top(output int calls, from_queue, from_array, after_write, both, conditional, skipped);
+      typedef union tagged packed { void Empty; logic [7:0] Full; } variant_t;
+      typedef struct { variant_t u; logic [7:0] neighbor; } item_t;
+      typedef struct { item_t items[2]; } packet_t;
+      packet_t q[$], blank;
+      item_t standalone[2];
+      function automatic int index_of();
+        calls++;
+        return 1;
+      endfunction
+      function automatic int unexpected_index();
+        calls += 10;
+        return 1;
+      endfunction
+      initial begin
+        q.push_back(blank);
+        q[0].items[0].u = tagged Empty;
+        q[0].items[1].u = tagged Full 31;
+        standalone[1].u = tagged Full 23;
+        from_queue = q[0].items[index_of()].u.Full;
+        from_array = standalone[index_of()].u.Full;
+        q[0].items[index_of()].u.Full += 4;
+        after_write = q[0].items[1].u.Full;
+        both = q[0].items[index_of()].u.Full + q[0].items[index_of()].u.Full;
+        conditional = q[0].items[after_write ? index_of() : unexpected_index()].u.Full;
+        skipped = q[0].items[after_write || unexpected_index()].u.Full;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq from_queue 31) (assert_eq from_array 23)
+  (assert_eq after_write 35) (assert_eq both 70)
+  (assert_eq conditional 35) (assert_eq skipped 35) (assert_eq calls 6))
+
+(case record_array_members_in_containers
+  (source "item_records.sv" #"
+    module Top(output int prev_value, output int cur_value, output int check);
+      typedef struct { byte code; int n; } item_t;
+      typedef struct { item_t items[3:2]; byte tail; } batch_t;
+      batch_t data[], rows[$];
+      initial begin
+        int i;
+        data = new[2];
+        data[1].items[2].code = 7;
+        data[1].items[3].n = 17;
+        data[1].items[2].n = 41;
+        data[1].tail = 3;
+        rows.push_back(data[1]);
+        i = 2;
+        rows[0].items[i].n += 1;
+        rows[0].items[3].n[3:0] = 5;
+        prev_value = data[1].items[i].n;
+        cur_value = rows[0].items[2].n;
+        check = rows[0].items[i].code + rows[0].items[3].n + rows[0].tail;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq prev_value 41) (assert_eq cur_value 42) (assert_eq check 31))
+
+(case record_array_members_in_containers_four_state
+  (source "logic_item_records.sv" #"
+    module Top(output bit same);
+      typedef struct { logic [36:0] n; logic tag; } item_t;
+      typedef struct { item_t items[2]; byte tail; } batch_t;
+      batch_t data[], q[$];
+      initial begin
+        logic [1:0] i;
+        data = new[1];
+        data[0].items[0].n = {5'bx101z, 32'hdeadbeef};
+        data[0].items[0].tag = 1'bx;
+        data[0].items[1].n = 'z;
+        data[0].items[1].tag = 1'b0;
+        data[0].tail = 8;
+        q.push_back(data[0]);
+        q[0].items[1].n[3:0] = 4'b10zx;
+        i = 'x;
+        q[0].items[i].n = '0;
+        same = q[0].items[0].n === {5'bx101z, 32'hdeadbeef} &&
+               q[0].items[1].n === {33'bz, 4'b10zx} &&
+               q[0].items[0].tag === 1'bx && q[0].items[1].tag === 1'b0 &&
+               data[0].items[1].n === 'z && q[0].tail == 8;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq same 1))
+
+(case mixed_state_fixed_record_arrays
+  (source "records.sv" #"
+    module Top(output bit good);
+      typedef struct { bit valid; logic [36:0] n; byte tag; } item_t;
+      typedef item_t rows_t[5:3];
+      rows_t rows, saved;
+      task automatic edit(inout rows_t items);
+        items[4].n[3:0] = 4'b10zx;
+        items[4].tag += 1;
+        items[5].valid = 1'bx;
+      endtask
+      initial begin
+        rows[4].valid = 1;
+        rows[4].n = 'z;
+        rows[4].tag = 41;
+        saved = rows;
+        edit(rows);
+        good = rows[4].n === {33'bz, 4'b10zx} && saved[4].n === 'z &&
+               rows[4].tag == 42 && saved[4].tag == 41 &&
+               rows[4].valid && rows[5].valid === 1'b0 &&
+               rows[3].n === 'x && rows[3].tag == 0;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq good 1))
+
+(case real_fields_in_fixed_record_arrays
+  (source "records.sv" #"
+    module Top(output bit good);
+      typedef struct { real scale; int n; } item_t;
+      typedef item_t samples_t[2:1];
+      samples_t items, saved;
+      function automatic samples_t scaled(input samples_t data);
+        data[1].scale *= 2.0;
+        data[2].n += 1;
+        return data;
+      endfunction
+      initial begin
+        items[1].scale = 1.25;
+        items[2].n = 41;
+        saved = scaled(items);
+        good = items[1].scale == 1.25 && saved[1].scale == 2.5 &&
+               items[2].n == 41 && saved[2].n == 42 &&
+               items[2].scale == 0.0 && saved[1].n == 0;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case packed_array_fields
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef enum int { IDLE = 0, READY = 2, DONE = 3 } kind_t;
+      typedef struct packed { bit [2:0] tag; bit [8:0] n; } word_t;
+      typedef union packed { bit [7:0] bits; byte unsigned number; } value_t;
+      typedef struct { word_t words[5:4]; kind_t state[2]; value_t bytes[2]; int tail; } data_t;
+      data_t original, rows[], q[$];
+      initial begin
+        original.words[4].n = 41;
+        original.words[5].tag = 7;
+        original.state[1] = READY;
+        original.bytes[1].number = 99;
+        original.tail = 11;
+        rows = new[1];
+        rows[0] = original;
+        q.push_back(rows[0]);
+        q[0].words[4].n += 1;
+        q[0].state[1] = DONE;
+        q[0].bytes[1].bits[3:0] = 4'ha;
+        good = q[0].words[4].n == 42 && q[0].words[5].tag == 7 &&
+               q[0].state[1] == DONE && rows[0].state[1] == READY &&
+               q[0].bytes[1].number == 106 && q[0].tail == 11 &&
+               original.bytes[1].bits == 99 && rows[0].words[4].n == 41;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case packed_array_fields_four_state
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef struct packed { logic [36:0] bits; logic mark; } word_t;
+      typedef struct { word_t words[2]; int tail; } data_t;
+      data_t a[], b;
+      initial begin
+        a = new[1];
+        a[0].words[0].bits = 'z;
+        a[0].words[1].mark = 1'bx;
+        a[0].words[1].bits = {5'bx1z01, 32'd13};
+        a[0].tail = 42;
+        b = a[0];
+        a[0].words[0].bits[3:0] = 4'b1x0z;
+        good = a[0].words[0].bits === {33'bz, 4'b1x0z} &&
+               a[0].words[1].bits === {5'bx1z01, 32'd13} &&
+               a[0].words[1].mark === 1'bx && b.words[0].bits === 'z &&
+               b.tail == 42 && a[0].tail == 42;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq good 1))
+
+(case real_array_property_actuals
+  (source "property_actuals.sv" #"
+module Top(output bit good);
+    typedef struct { real gain[-1:1]; shortreal bias[2]; int tag; } entry_t;
+    class Holder;
+        entry_t entry;
+    endclass
+    Holder h;
+    int i;
+    task automatic fill(output real value, output shortreal offset);
+        value = 1.25;
+        offset = -0.75;
+    endtask
+    task automatic adjust(inout real value, inout shortreal offset);
+        #1;
+        value += 0.5;
+        offset -= 0.125;
+    endtask
+    initial begin
+        h = new;
+        i = 1;
+        h.entry.tag = 42;
+        h.entry.gain[-1] = -3.5;
+        h.entry.gain[0] = 6.25;
+        h.entry.bias[1] = 2.25;
+        fill(h.entry.gain[1], h.entry.bias[0]);
+        adjust(h.entry.gain[i], h.entry.bias[1 - i]);
+        good = h.entry.gain[-1] == -3.5 && h.entry.gain[0] == 6.25 &&
+               h.entry.gain[1] == 1.75 &&
+               h.entry.bias[0] == -0.875 && h.entry.bias[1] == 2.25 &&
+               h.entry.tag == 42;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq good 1))
+
+(case real_array_class_property
+  (source "real_array_class_property.sv" #"
+module Top(output bit good);
+    typedef struct { real gain[2]; shortreal bias[2]; int tag; } entry_t;
+    class Holder;
+        entry_t entry;
+        int neighbor;
+    endclass
+    Holder h;
+    entry_t src, dst;
+    initial begin
+        h = new;
+        h.neighbor = 42;
+        src.gain[0] = 1.25;
+        src.gain[1] = -2.75;
+        src.bias[0] = -0.5;
+        src.bias[1] = 3.25;
+        src.tag = 17;
+        h.entry = src;
+        src.gain[0] = 0.0;
+        dst = h.entry;
+        good = dst.gain[0] == 1.25 && dst.gain[1] == -2.75 &&
+               dst.bias[0] == -0.5 && dst.bias[1] == 3.25 &&
+               dst.tag == 17 && h.neighbor == 42;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))
+
+(case real_array_fields
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef struct { real gain[5:4]; shortreal bias[2]; int tail; } data_t;
+      data_t a, rows[], q[$];
+      initial begin
+        a.gain[4] = 1.25;
+        a.gain[5] = -3.75;
+        a.bias[0] = -1.5;
+        a.bias[1] = 2.5;
+        a.tail = 17;
+        rows = new[2];
+        rows[1] = a;
+        q.push_back(rows[1]);
+        q[0].gain[4] *= 2.0;
+        q[0].bias[1] = -1.25;
+        good = q[0].gain[4] == 2.5 && q[0].gain[5] == -3.75 &&
+               q[0].bias[0] == -1.5 && q[0].bias[1] == -1.25 &&
+               q[0].tail == 17 && rows[0].gain[4] == 0.0 &&
+               rows[1].gain[4] == 1.25 && a.bias[1] == 2.5;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case real_array_field_rows
+  (source "field_rows.sv" #"
+    module Top(output bit good);
+      typedef struct { real gain[2][2]; shortreal bias[2][1]; } item_t;
+      item_t item, q[$];
+      real row[2];
+      shortreal single[1];
+      initial begin
+        item.gain[0][0] = 1.5;
+        item.gain[0][1] = -2.25;
+        item.bias[1][0] = -0.5;
+        q.push_back(item);
+        row = q[0].gain[0];
+        single = q[0].bias[1];
+        good = row[0] == 1.5 && row[1] == -2.25 && single[0] == -0.5;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case string_array_fields_bit_size
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef struct { int tag; string names[5:4]; } item_t;
+      item_t rows[];
+      initial begin
+        rows = new[2];
+        rows[1].names[5] = "one";
+        rows[1].names[4] = "second";
+        rows[1].names[4][0] = "S";
+        good = rows[1].names[4] == "Second" &&
+               $bits(rows[1].names) == 72 && $bits(rows[1]) == 104 &&
+               $bits(rows) == 136 && $bits(rows[0].names) == 0;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case string_array_fields
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef struct { string names[5:4]; int tail; } data_t;
+      data_t a, rows[], q[$];
+      initial begin
+        a.names[4] = "low";
+        a.names[5] = "high";
+        a.tail = 17;
+        rows = new[2];
+        rows[1] = a;
+        q.push_back(rows[1]);
+        q[0].names[4] = {q[0].names[4], "!"};
+        good = q[0].names[4] == "low!" && q[0].names[5] == "high" &&
+               q[0].tail == 17 && rows[0].names[4] == "" &&
+               rows[1].names[4] == "low" && a.names[5] == "high";
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case string_array_field_equality
+  (source "string_arrays.sv" #"
+    module Top(output bit good);
+      typedef struct { string names[2]; string code[5:5]; string label; } row_t;
+      row_t rows[], q[$];
+      string expected[2], one[1];
+      initial begin
+        rows = new[1];
+        rows[0].names[0] = "red";
+        rows[0].names[1] = "blue";
+        rows[0].code[5] = "A1";
+        rows[0].label = "ready";
+        q.push_back(rows[0]);
+        expected[0] = "red";
+        expected[1] = "blue";
+        one[0] = "A1";
+        good = rows[0].names == expected && expected === q[0].names &&
+               q[0].code == one && one == rows[0].code && rows[0].label == "ready";
+        expected[1] = "green";
+        one[0] = "B2";
+        good = good && q[0].names != expected && one !== rows[0].code &&
+               q[0].names[1] == "blue" && q[0].code[5] == "A1";
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case selected_array_member_rows_real
+  (source "real_member_rows.sv" #"
+    module Top(output int calls, output bit copied, output bit preserved);
+      typedef struct { real samples[7:6][5:3]; int tag; } record_t;
+      record_t data[2];
+      real row[2:4], one[2][1], saved[1];
+      function automatic int select_row();
+        calls++;
+        return 6;
+      endfunction
+      initial begin
+        data[1].tag = 9;
+        data[1].samples[7][5] = 3.75;
+        data[1].samples[6][5] = 1.5;
+        data[1].samples[6][3] = -0.25;
+        row = data[1].samples[select_row()];
+        one[1][0] = 1.25;
+        saved = one[1];
+        copied = row[2] == 1.5 && row[4] == -0.25 && saved[0] == 1.25;
+        row[2] = -2.5;
+        data[1].samples[select_row()] = row;
+        preserved = data[1].tag == 9 && data[1].samples[7][5] == 3.75
+            && data[1].samples[6][5] == -2.5 && data[1].samples[6][3] == -0.25;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq calls 2)
+  (assert_eq copied 1) (assert_eq preserved 1))
+
+(case selected_array_member_rows
+  (source "member_rows.sv" #"
+    module Top(output int calls, output bit copied, output bit preserved);
+      typedef struct { int tag; string data[7:6][5:3]; } packet_t;
+      packet_t packets[];
+      string row[2:4];
+      function automatic int select_row();
+        calls++;
+        return 6;
+      endfunction
+      initial begin
+        packets = new[2];
+        packets[1].tag = 17;
+        packets[1].data[7][5] = "other";
+        packets[1].data[6][5] = "first";
+        packets[1].data[6][3] = "last";
+        row = packets[1].data[select_row()];
+        copied = row[2] == "first" && row[4] == "last";
+        row[2] = "new";
+        packets[1].data[select_row()] = row;
+        preserved = packets[1].tag == 17 && packets[1].data[7][5] == "other"
+            && packets[1].data[6][5] == "new" && packets[1].data[6][3] == "last";
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq calls 2)
+  (assert_eq copied 1) (assert_eq preserved 1))
+
+(case selected_array_member_rows_four_state
+  (source "logic_member_rows.sv" #"
+    module Top(output int calls, output bit preserved);
+      typedef struct { int tag; logic [36:0] words[7:6][5:3]; } entry_t;
+      entry_t entries[$], item;
+      logic [36:0] row[2:4];
+      function automatic int select_row();
+        calls++;
+        return 6;
+      endfunction
+      initial begin
+        item.tag = 19;
+        item.words[6][5] = {1'bz, 4'b0x00, 32'd7};
+        entries.push_back(item);
+        row = entries[0].words[select_row()];
+        row[4] = {1'bx, 4'bz001, 32'd8};
+        entries[0].words[select_row()] = row;
+        preserved = entries[0].words[6][5] === {1'bz, 4'b0x00, 32'd7}
+            && entries[0].words[6][3] === {1'bx, 4'bz001, 32'd8}
+            && entries[0].words[7][3] === 'x && entries[0].tag == 19;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq calls 2) (assert_eq preserved 1))
+
+(case negative_bounds_on_array_members
+  (source "negative_bounds.sv" #"
+    module Top(output int first, middle, last, untouched);
+      localparam int BASE = -5;
+      typedef struct { int tag; int data[-3:-2][BASE:BASE+2]; } packet_t;
+      packet_t packets[$], item;
+      int row[1:3], index;
+      initial begin
+        item.tag = 7;
+        item.data[-3][-5] = 11;
+        item.data[-2][-5] = 41;
+        item.data[-2][-4] = -9;
+        item.data[-2][-3] = 14;
+        packets.push_back(item);
+        index = -2;
+        row = packets[0].data[index];
+        row[1]++;
+        packets[0].data[index] = row;
+        first = packets[0].data[-2][-5];
+        middle = packets[0].data[-2][-4];
+        last = packets[0].data[-2][-3];
+        untouched = packets[0].data[-3][-5] + packets[0].tag;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 42) (assert_eq middle 0xfffffff7)
+  (assert_eq last 14) (assert_eq untouched 18))

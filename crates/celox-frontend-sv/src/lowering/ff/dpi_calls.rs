@@ -64,21 +64,34 @@ impl Ff<'_, '_> {
                 unsupported(format!("omitted argument of DPI-C function `{name}`"))
             })?;
             if argument.is_array() {
-                // A sized formal supplies all the bounds for a selected
-                // row, a function result or an assignment pattern. Freeze
-                // a writable selector once, before evaluating later args.
+                // Freeze any selectors once, before evaluating later
+                // arguments. Open dimensions use the actual's bounds.
                 let value;
-                let actual = if !argument.is_open()
-                    && !matches!(actual, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
+                let actual = if !matches!(actual, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
                 {
                     let read = if argument.is_output() {
-                        let (target, read, guards) = self.capture_system_actual(actual)?;
+                        let (target, read, guards) = self.capture_dpi_array_actual(actual)?;
                         targets[position] = Some((target, guards));
                         read
                     } else {
                         actual.clone()
                     };
-                    value = self.sized_dpi_array_value(argument, &read)?;
+                    value = if argument.is_open()
+                        || (argument.is_output()
+                            && self
+                                .dpi_array_source(actual)?
+                                .1
+                                .is_some_and(|ty| ty.sequence_dimension().is_some()))
+                    {
+                        self.selected_dpi_array_value(
+                            argument.dimensions().len(),
+                            actual,
+                            &read,
+                            None,
+                        )?
+                    } else {
+                        self.sized_dpi_array_value(argument, &read)?
+                    };
                     &value
                 } else {
                     actual
@@ -138,7 +151,7 @@ impl Ff<'_, '_> {
                     registers[position] = Some(self.dpi_register(value, r#type));
                 }
                 (Some(offset), Some(input)) => {
-                    self.store_dpi_element(offset * 8, r#type, argument.structure(), input)?
+                    self.store_dpi_element(offset * 8, r#type, argument, input)?
                 }
                 (Some(_), None) => {}
                 (None, None) => unreachable!("an argument passed by value is an input"),
@@ -215,7 +228,7 @@ impl Ff<'_, '_> {
                 let value = if let Some(array) = &arrays[position] {
                     self.load_dpi_array(offset, array)?
                 } else {
-                    self.load_dpi_element(offset * 8, argument.r#type(), argument.structure())?
+                    self.load_dpi_element(offset * 8, argument.r#type(), argument)?
                 };
                 outputs.push((position, value));
             }

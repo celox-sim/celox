@@ -82,6 +82,9 @@ impl Heap {
         let logic = format & (1 << 33) != 0;
         let complemented = format & (1 << 35) != 0 && format & (1 << 36) != 0;
         if format & (1 << 34) != 0 {
+            // Handles are byte-aligned. For an array member the descriptor
+            // supplies a bit offset within the field for each handle.
+            let start = start + slice.map_or(0, |slice| slice as u32 as usize / 8);
             if store {
                 let value = if record == 0 {
                     0
@@ -481,6 +484,29 @@ mod tests {
             heap.dpi.words,
             [0x1122_3344_5566_7788, 0x0000_0012_0000_001a]
         );
+    }
+
+    #[test]
+    fn strings_in_a_fixed_record_field_have_distinct_traced_handles() {
+        let mut heap = Heap::new();
+        heap.call(ops::DPI_AREA, 2, 0, 0);
+        let record = heap.new_object(RECORD_CLASS, 16);
+        let format = ops::dpi_element(32, false, false, true, false, false) | ops::DPI_FIELD_SLICE;
+        for (slot, text) in [c"left", c"right"].into_iter().enumerate() {
+            let offset = 8 * slot as u64;
+            let slice = Some((8 << 32) | (32 * slot as u64));
+            heap.dpi_call(ops::DPI_STORE, 8, offset, text.as_ptr() as u64);
+            heap.dpi_record_field(false, offset, format, record, 8, slice);
+        }
+        let record = heap.finish_record(record);
+        let left = heap.load(record, 8, 4) as Handle;
+        let right = heap.load(record, 12, 4) as Handle;
+        heap.collect([Root::object(record)]);
+        assert_eq!(heap.string(left), b"left");
+        assert_eq!(heap.string(right), b"right");
+        heap.collect([]);
+        assert!(!heap.contains(left));
+        assert!(!heap.contains(right));
     }
 
     #[test]

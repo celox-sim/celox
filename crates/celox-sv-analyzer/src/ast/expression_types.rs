@@ -223,19 +223,13 @@ fn resolve(
     {
         return of_shape(session, shape);
     }
-    // A clockvar, `cb.x`, has the type of the variable that holds the value
-    // its clocking block sampled (14.13), which a read of it reads. An
-    // output clockvar, which has none, has the type of its signal: the read
-    // that binds it rejects it (14.3).
+    // The clockvar has the type of the sampled value or output signal.
     if let ExprKind::Member { separator, .. } = &native.expression(id).kind
         && separator == "."
         && let Some(path) = clocking::clockvar_path(id, native, tree, session, dims)
         && path.members.is_empty()
-        && let Some(shape) = path
-            .signal(tree, false)
-            .ok()
-            .and_then(|s| dims.get(&s))
-            .or_else(|| path.signal(tree, true).ok().and_then(|s| dims.get(&s)))
+        && let Ok(name) = path.type_signal(tree, dims)
+        && let Some(shape) = dims.get(&name)
     {
         return of_shape(session, shape);
     }
@@ -243,7 +237,11 @@ fn resolve(
     // type, in the specialization named by the virtual interface (25.9.1).
     if let Some(Ok(clockvar)) = clocking::virtual_clockvar(id, native, tree, session, dims) {
         let base = clockvar.interface.type_id(&mut session.types);
-        return member_of(tree, session, base, &clockvar.var, dims);
+        let signal = clockvar
+            .output
+            .map(|output| output.signal)
+            .unwrap_or_else(|| clocking::sampled(&clockvar.block, &clockvar.var));
+        return member_of(tree, session, base, &signal, dims);
     }
     // A member of an element of an array of interface instances or ports,
     // such as `bus[0].data` (25.3).

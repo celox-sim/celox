@@ -773,11 +773,25 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
                 .host_request_sites
                 .iter()
                 .any(|site| site.kind == celox_design::HostRequestKind::Vcd);
+        if self.options.native_bit_pack
+            && self
+                .options
+                .allows_native_packing(native_image, vcd_recording)
+        {
+            super::bit_pack::run(&mut program);
+        }
         let layout_mode = if vcd_recording {
             crate::backend::memory_layout::MemoryLayoutMode::Packed
         } else {
             layout_mode
         };
+        if self.options.native_word_pack
+            && self
+                .options
+                .allows_native_packing(native_image, vcd_recording)
+        {
+            super::word_pack::run(&mut program);
+        }
         // Build memory layout (consumes semantic layout requirements).
         let layout_start = phase_timing.then(crate::timing::now);
         // Native lanes and nested calls share one window. Reserve it

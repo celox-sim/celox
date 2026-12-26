@@ -195,7 +195,7 @@ impl<B: SimBackend> SimulationState<B> {
                 }
                 self.continued = None;
                 if plain {
-                    executor.run_process(process)?;
+                    executor.run_process_activation(process, process)?;
                 }
                 self.register_waiter(executor.backend_mut(), process, 0)?;
                 return Ok(false);
@@ -445,7 +445,7 @@ impl<B: SimBackend> SimulationState<B> {
     {
         {
             executor.enter_deferred_assertion_process(process);
-            let result = executor.run_process(kernel);
+            let result = executor.run_process_activation(process, kernel);
             executor.leave_deferred_assertion_process();
             result?;
             let status: u8 = executor
@@ -489,7 +489,7 @@ impl<B: SimBackend> SimulationState<B> {
                     let program = self.model.processes[process].program;
                     for (index, candidate) in self.model.processes.iter().enumerate() {
                         if candidate.program == program {
-                            executor.cancel_deferred_assertion_process(index);
+                            executor.disable_process(index, current_time)?;
                         }
                     }
                     self.program_kernel_ended(executor.backend())?;
@@ -542,7 +542,7 @@ impl<B: SimBackend> SimulationState<B> {
                 Some(ProcessStatus::WaitFork) => return Ok(self.wait_for_children(process).into()),
                 Some(ProcessStatus::DisableFork) => {
                     for child in self.disable_children(process) {
-                        executor.cancel_deferred_assertion_process(child);
+                        executor.disable_process(child, current_time)?;
                     }
                     return Ok(Continuation::Run);
                 }

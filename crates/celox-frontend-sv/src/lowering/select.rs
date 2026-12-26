@@ -329,9 +329,9 @@ pub(super) fn unpacked_element_width(variable: &SvVariable) -> Option<usize> {
     (element_count != 0).then(|| variable.width.checked_div(element_count))?
 }
 
-/// The bit position used to compute the run-time index includes all
-/// complete elements, including a constant column within a selected row.
-/// Only the remainder within that element belongs to the packed access.
+/// A single column folds into the element index. A slice spanning
+/// several columns instead uses the stride of its enclosing row, with
+/// the selected columns in the access range.
 fn dynamic_array_selection(
     variable: &SvVariable,
     msb: &sv::ir::ConstExpr,
@@ -349,25 +349,27 @@ fn dynamic_array_selection(
     let low = usize::try_from(low).ok()?;
     let access = BitAccess::new(low.min(high), low.max(high));
     let width = access.msb.checked_sub(access.lsb)?.checked_add(1)?;
-    let element_width = packed_element_width.max(width);
-    if !element_width.is_multiple_of(packed_element_width)
-        || !variable.width.is_multiple_of(element_width)
-        || access.msb / element_width != access.lsb / element_width
-    {
+    let slice = width > packed_element_width;
+    if slice {
+        if !width.is_multiple_of(packed_element_width)
+            || !access.lsb.is_multiple_of(packed_element_width)
+        {
+            return None;
+        }
+    } else if access.msb / packed_element_width != access.lsb / packed_element_width {
         return None;
     }
-    let mut stride = element_width;
-    if access.msb >= element_width {
+    let mut stride = packed_element_width;
+    if access.msb >= stride {
         // Only a larger unpacked subarray can contain the column.
         // A packed select past one element must not reach its neighbor.
-        stride = packed_element_width;
         for &dimension in variable.array_dims.iter().skip(1).rev() {
             stride = stride.checked_mul(dimension)?;
             if access.msb < stride {
                 break;
             }
         }
-        if access.msb >= stride || !stride.is_multiple_of(element_width) {
+        if access.msb >= stride {
             return None;
         }
     }
@@ -381,9 +383,15 @@ fn dynamic_array_selection(
     {
         return None;
     }
+    if slice {
+        return Some((stride, access));
+    }
     Some((
-        element_width,
-        BitAccess::new(access.lsb % element_width, access.msb % element_width),
+        packed_element_width,
+        BitAccess::new(
+            access.lsb % packed_element_width,
+            access.msb % packed_element_width,
+        ),
     ))
 }
 
@@ -419,9 +427,6 @@ pub(super) fn lower_dynamic_array_selection_slt<A: std::hash::Hash + Eq + Clone>
             variable_info.width,
         );
     }
-    if access.lsb != 0 || access.msb.checked_add(1)? != element_width {
-        return None;
-    }
     let inner_count = element_width.checked_div(packed_element_width)?;
     let inner_count_literal = arena
         .alloc(SLTNode::Constant(
@@ -434,8 +439,10 @@ pub(super) fn lower_dynamic_array_selection_slt<A: std::hash::Hash + Eq + Clone>
     let scaled_index = arena
         .alloc(SLTNode::Binary(index, BinaryOp::Mul, inner_count_literal))
         .ok()?;
-    let mut nodes = Vec::with_capacity(inner_count);
-    for inner_index in (0..inner_count).rev() {
+    let first = access.lsb / packed_element_width;
+    let last = access.msb / packed_element_width;
+    let mut nodes = Vec::with_capacity(last - first + 1);
+    for inner_index in (first..=last).rev() {
         let node = if inner_index == 0 {
             scaled_index
         } else {
@@ -975,6 +982,14 @@ pub(super) fn runtime_select_width(
             .ok()?
             .checked_add(1);
     }
+    // A slice of a selected row can have a nonzero offset at both
+    // ends. Its common base may include calls that cannot be sampled.
+    if let Some((base, high)) = split_dynamic_array_offset(msb, constants, parameter_types)
+        && let Some((other, low)) = split_dynamic_array_offset(lsb, constants, parameter_types)
+        && base == other
+    {
+        return usize::try_from(high.abs_diff(low)).ok()?.checked_add(1);
+    }
     // The width is the same for every value of the runtime operands: sample
     // them at zero, also the elements and bits selected from variables,
     // such as `idx[x][y]` of an unpacked array in `v[idx[x][y]*4 +: 4]`,
@@ -1360,36 +1375,6 @@ pub(super) fn runtime_select_as_shift(
             parameter_types,
         )?
     };
-    let shift = |value: sv::ir::Expr, op, amount: sv::ir::Expr| sv::ir::Expr::Binary {
-        left: Box::new(value),
-        op,
-        right: Box::new(amount),
-    };
-    // Bring the selection down to bit 0: right by `up`, or left by `down`
-    // when it hangs over the bottom.
-    let move_down = |value: sv::ir::Expr| {
-        // Bits shifted up from below the vector must fit in the result, even
-        // when the entire vector is narrower than the selected range.
-        let value = if position.width > position.vector_width {
-            sv::ir::Expr::Resize {
-                expr: Box::new(value),
-                width: position.width,
-                signed: false,
-            }
-        } else {
-            value
-        };
-        sv::ir::Expr::Select {
-            expr: Box::new(shift(
-                shift(value, sv::ir::BinaryOp::Shl, position.down.clone()),
-                sv::ir::BinaryOp::Shr,
-                position.up.clone(),
-            )),
-            msb: sv::ir::ConstExpr::Literal((position.width - 1).to_string()),
-            lsb: sv::ir::ConstExpr::Literal("0".to_string()),
-            signed: false,
-        }
-    };
     // Within an array element, only the element's bits can be selected.
     let vector = match position.window {
         Some(window) => sv::ir::Expr::Select {
@@ -1400,10 +1385,6 @@ pub(super) fn runtime_select_as_shift(
         },
         None => expr.clone(),
     };
-    let moved = move_down(vector);
-    // Shifting fills the missing bits with 0, which is what a two-state
-    // vector (or a parameter) reads, a select of one, such as the element of
-    // a two-state array a part-select of it is written on, included.
     fn four_state(
         expr: &sv::ir::Expr,
         variables: &HashMap<SourceVarId, SvVariable>,
@@ -1418,39 +1399,55 @@ pub(super) fn runtime_select_as_shift(
             _ => true,
         }
     }
-    let four_state = four_state(expr, variables, name_to_id);
-    if !four_state {
-        return Some(sv::ir::Expr::Select {
-            expr: Box::new(moved),
-            msb: sv::ir::ConstExpr::Literal((position.width - 1).to_string()),
-            lsb: sv::ir::ConstExpr::Literal("0".to_string()),
-            signed,
-        });
-    }
-    // Moving an all-ones vector the same way marks the selected bits that
-    // exist; the others read X.
-    let literal = |digit: &str, width: usize| {
-        sv::ir::Expr::Literal(format!("{width}'b{}", digit.repeat(width)))
-    };
-    let in_vector = move_down(literal("1", position.vector_width));
-    let binary = |left, op, right| sv::ir::Expr::Binary {
+    use sv::ir::{BinaryOp, Expr};
+    let binary = |left, op, right| Expr::Binary {
         left: Box::new(left),
         op,
         right: Box::new(right),
     };
-    let outside = sv::ir::Expr::Unary {
-        op: sv::ir::UnaryOp::BitNot,
-        expr: Box::new(in_vector.clone()),
+    let selected = if four_state(expr, variables, name_to_id) {
+        // Bitwise AND/OR masks turn a selected Z into X. Pad each side
+        // with one result's worth of X instead. Capping each distance at
+        // the last all-X window also handles indices far outside the vector.
+        let literal = |n| Expr::Literal(format!("64'd{n}"));
+        let cap = |distance: Expr, limit| {
+            // Compute the distance at its own width before the unsigned
+            // offset arithmetic can change the extension of a signed index.
+            let distance = Expr::Concat(vec![distance]);
+            Expr::Mux {
+                condition: Box::new(binary(distance.clone(), BinaryOp::Gt, literal(limit))),
+                then_expr: Box::new(literal(limit)),
+                else_expr: Box::new(distance),
+            }
+        };
+        let padding = Expr::Literal(format!("{}'bx", position.width));
+        let padded = Expr::Concat(vec![padding.clone(), vector, padding]);
+        let start = binary(
+            literal(position.width),
+            BinaryOp::Sub,
+            cap(position.down, position.width),
+        );
+        let offset = binary(
+            start,
+            BinaryOp::Add,
+            cap(position.up, position.vector_width),
+        );
+        binary(padded, BinaryOp::Shr, offset)
+    } else {
+        // Zero-fill the overhang of a two-state selection. Widen before
+        // the left shift if the selected range is wider than its source.
+        let vector = if position.width > position.vector_width {
+            Expr::Resize {
+                expr: Box::new(vector),
+                width: position.width,
+                signed: false,
+            }
+        } else {
+            vector
+        };
+        let raised = binary(vector, BinaryOp::Shl, position.down);
+        binary(raised, BinaryOp::Shr, position.up)
     };
-    let selected = binary(
-        binary(moved, sv::ir::BinaryOp::BitAnd, in_vector),
-        sv::ir::BinaryOp::BitOr,
-        binary(
-            literal("x", position.width),
-            sv::ir::BinaryOp::BitAnd,
-            outside,
-        ),
-    );
     Some(sv::ir::Expr::Select {
         expr: Box::new(selected),
         msb: sv::ir::ConstExpr::Literal((position.width - 1).to_string()),
@@ -2975,6 +2972,11 @@ mod tests {
         };
         // data[i][4][5:2]
         assert_eq!(select(40, 34, 37), Some((8, BitAccess::new(2, 5))));
+        // A three-column slice of a five-column row.
+        assert_eq!(select(40, 8, 31), Some((40, BitAccess::new(8, 31))));
+        assert_eq!(select(40, 9, 32), None);
+        assert_eq!(select(40, 8, 30), None);
+        assert_eq!(select(8, 8, 31), None);
         // A packed select crossing an element or escaping the entire row
         // must still go through the normal out-of-range handling.
         assert_eq!(select(40, 30, 33), None);

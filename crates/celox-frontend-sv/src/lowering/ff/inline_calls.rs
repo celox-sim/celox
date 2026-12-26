@@ -1,6 +1,7 @@
 //! Inlined subroutine calls: the body is lowered where the call is, with
 //! the formals bound to the actuals.
 
+use super::actuals::SystemActual;
 use super::*;
 
 /// The subroutine bodies being lowered, innermost last: the calls being
@@ -159,17 +160,21 @@ impl Ff<'_, '_> {
                 "function call `{name}` with too many arguments"
             )));
         }
-        // A fixed formal normally receives an SV value, including a
-        // pattern or a selected row. A sequence passed to a DPI adapter
-        // needs the original heap layout until its helper import runs.
+        // A sequence needs the original heap layout until the helper
+        // import runs. A writable selection also needs one frozen place
+        // shared by copy-in and copy-out. An input pattern still takes
+        // its value in the context of the fixed formal.
         for (param, actual) in subroutine.params.iter_mut().zip(args) {
             if param.r#type.is_dpi_sized_formal()
-                && let Some(sv::ir::Expr::Ident(name)) = actual
-                && let Some(id) = self.m.id(name)
-                && self
-                    .m
-                    .dpi_sequence_layouts
-                    .contains_key(&self.m.declared(id))
+                && let Some(expr) = actual
+                && match expr {
+                    sv::ir::Expr::Ident(name) => self.m.id(name).is_some_and(|id| {
+                        self.m
+                            .dpi_sequence_layouts
+                            .contains_key(&self.m.declared(id))
+                    }),
+                    _ => param.direction.is_written(),
+                }
             {
                 param.direction = if param.direction.is_written() {
                     sv::ir::ParamDirection::Ref
@@ -239,11 +244,37 @@ impl Ff<'_, '_> {
                 .actual(position, args, receiver_kept)
                 .map_err(unsupported)?;
             if param.leaves.is_empty() {
+                if let Some(rank) = param.r#type.dpi_open_rank().or_else(|| {
+                    param
+                        .r#type
+                        .is_dpi_sized_formal()
+                        .then(|| param.r#type.unpacked_ranges().len())
+                }) && let Some(expr) = &actual
+                    && !matches!(expr, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
+                {
+                    let (read, target) = if param.direction.is_written() {
+                        let (target, read, guards) = self.capture_dpi_array_actual(expr)?;
+                        (read, Some((target, guards)))
+                    } else {
+                        (expr.clone(), None)
+                    };
+                    let sized = param.r#type.is_dpi_sized_formal().then_some(id);
+                    let value = self.selected_dpi_array_value(rank, expr, &read, sized)?;
+                    let sv::ir::Expr::Ident(temp) = &value else {
+                        unreachable!()
+                    };
+                    references.push((param.name.clone(), id, self.m.id(temp).unwrap()));
+                    actual_names.insert(param.name.clone(), temp.clone());
+                    if let Some((target, guards)) = target {
+                        outputs.push((value, target, guards, false));
+                    }
+                    continue;
+                }
                 if let Some(sv::ir::Expr::Ident(actual)) = &actual {
                     if let Some(copy) = self.dpi_sequence_copy(param, actual)? {
                         outputs.push((
                             copy.output,
-                            vec![sv::ir::LValue::Ident(actual.clone())],
+                            SystemActual::variables(vec![sv::ir::LValue::Ident(actual.clone())]),
                             Vec::new(),
                             false,
                         ));
@@ -477,7 +508,7 @@ impl Ff<'_, '_> {
                 } else if let Some(stores) = forwarded_members(reference, &formal) {
                     property_outputs.extend(stores);
                 } else {
-                    let lvalues = lvalue_from_expr(reference).ok_or_else(|| {
+                    let lvalues = self.argument_lvalues(reference).ok_or_else(|| {
                         unsupported(format!(
                             "output argument `{}` of `{name}`",
                             param.source_name
@@ -488,7 +519,7 @@ impl Ff<'_, '_> {
                     // The members of an unpacked structure take the formal's
                     // bits, even a single string or handle member.
                     let concat = matches!(reference, sv::ir::Expr::Concat(_));
-                    outputs.push((value, lvalues, guards, concat));
+                    outputs.push((value, SystemActual::variables(lvalues), guards, concat));
                 }
             }
             if param.direction.is_read() {
@@ -541,8 +572,19 @@ impl Ff<'_, '_> {
                 };
                 let width = self.m.var(id).width;
                 let signed = self.expr_signed(&actual);
-                let from = floating::precision(&actual, self.m.variables, self.m.name_to_id);
-                let to = self.m.var(id).float;
+                // Only scalar arguments undergo numeric conversion. In an
+                // unpacked array the precision describes each element and
+                // the whole value already holds their IEEE 754 payloads,
+                // even when the actual selects a row of another array.
+                let formal = self.m.var(id);
+                let (from, to) = if formal.array_dims.is_empty() {
+                    (
+                        floating::precision(&actual, self.m.variables, self.m.name_to_id),
+                        formal.float,
+                    )
+                } else {
+                    (None, None)
+                };
                 let mut arena = SLTNodeArena::new();
                 let node = self.expr_slt(
                     &actual,
@@ -666,7 +708,8 @@ impl Ff<'_, '_> {
                 };
                 self.split_property_concats(&mut body, &aliases);
                 for alias in &aliases {
-                    body = alias.rewrite(body, &constant, &mut |field| self.part_scratch(field))?;
+                    body = alias
+                        .rewrite(body, &constant, &mut |field| Some(self.part_scratch(field)))?;
                 }
                 // A fork of a body inlined into a unit shares variables as
                 // the unit's own body does.
@@ -716,17 +759,15 @@ impl Ff<'_, '_> {
                 None
             }
         };
-        for (value, lvalues, guards, concat) in outputs {
+        for (value, target, guards, concat) in outputs {
             self.check_tagged_guards(&guards)?;
             let value = self.hoist(&value)?;
-            if let [lvalue] = lvalues.as_slice()
-                && !concat
-            {
-                self.assign(lvalue, &value)?;
+            if concat {
+                self.assign_concat(&target.parts, &value)?;
             } else {
-                self.assign_concat(&lvalues, &value)?;
+                self.write_system_actual(&target, &value)?;
             }
-            self.observe_assignment(&lvalues)?;
+            self.observe_assignment(&target.parts)?;
         }
         for (value, actual) in place_outputs {
             let value = self.hoist(&value)?;
@@ -822,6 +863,12 @@ impl Ff<'_, '_> {
         }
     }
 
+    fn argument_lvalues(&self, actual: &sv::ir::Expr) -> Option<Vec<sv::ir::LValue>> {
+        floating::array_target(actual, self.m.variables, self.m.name_to_id)
+            .map(|target| vec![target])
+            .or_else(|| lvalue_from_expr(actual))
+    }
+
     /// What reference formal `param` of `name` refers to for a call with
     /// `actual`. The object of a property is evaluated here, at the call.
     pub(super) fn reference(
@@ -842,15 +889,20 @@ impl Ff<'_, '_> {
                 args,
                 ..
             }) if let sv::ir::ObjectOp::Container { op, layout } = &**object
-                && matches!(op, sv::ir::ContainerOp::Get | sv::ir::ContainerOp::RefValue)
-                && matches!(
-                    layout.kind,
-                    sv::ir::ContainerKind::Queue { .. } | sv::ir::ContainerKind::Dynamic
-                ) =>
+                && matches!(op, sv::ir::ContainerOp::Get | sv::ir::ContainerOp::RefValue) =>
             {
                 let [Some(queue), Some(index)] = args.as_slice() else {
                     return Err(unsupported("queue element reference receiver"));
                 };
+                // The interpreter records these slots in evaluation order
+                // under the reference formal (direct_process::tasks::capture_alias).
+                // A suspended call may need both the property owner and
+                // the selected row position or live element cell.
+                let formal = self
+                    .sites
+                    .locations
+                    .enabled()
+                    .then(|| self.m.id(&param.name).expect("a formal"));
                 // Capture the object before evaluating the index. Ref writes
                 // follow the original property even if the caller rebinds it.
                 let queue = match queue {
@@ -862,9 +914,17 @@ impl Ff<'_, '_> {
                         let [Some(owner)] = args.as_slice() else {
                             return Err(unsupported("array property reference receiver"));
                         };
+                        let mut slots = Vec::new();
+                        let owner =
+                            self.capture_request_handle(owner, formal.map(|_| &mut slots))?;
+                        if let Some(formal) = formal {
+                            for slot in slots {
+                                self.sites.locations.reference(formal, slot);
+                            }
+                        }
                         sv::ir::Expr::Call {
                             callee: sv::ir::Callee::Object(op.clone()),
-                            args: vec![Some(self.capture_handle(owner)?)],
+                            args: vec![Some(owner)],
                             arg_order: Vec::new(),
                         }
                     }
@@ -903,6 +963,9 @@ impl Ff<'_, '_> {
                         false,
                         celox_design::ValueKind::Bits,
                     )?;
+                    if let Some(formal) = formal {
+                        self.sites.locations.reference(formal, id);
+                    }
                     let position = self.integer_of_width(index, 64, true)?;
                     self.store(id, SIROffset::Static(0), 64, position);
                     return Ok(Reference::Alias(Box::new(references::Alias {
@@ -916,7 +979,12 @@ impl Ff<'_, '_> {
                     })));
                 }
                 let handle = if *op == sv::ir::ContainerOp::Get {
-                    self.capture_queue_cell(&queue, index, layout)?
+                    let cell = self.capture_element_cell(&queue, index, layout)?;
+                    if let Some(formal) = formal {
+                        let slot = self.m.id(&cell).expect("a captured element");
+                        self.sites.locations.reference(formal, slot);
+                    }
+                    cell
                 } else if let sv::ir::Expr::Ident(cell) = index {
                     cell.clone()
                 } else {
@@ -928,6 +996,7 @@ impl Ff<'_, '_> {
                     target: references::Target::Property {
                         handle,
                         field: super::containers::cell_field(layout),
+                        array_precision: None,
                         queue: Some((Box::new(queue), Box::new(layout.clone()))),
                     },
                 })))
@@ -971,6 +1040,10 @@ impl Ff<'_, '_> {
                     target: references::Target::Property {
                         handle: handle_name,
                         field,
+                        array_precision: self
+                            .m
+                            .id(&param.name)
+                            .and_then(|id| floating::array_precision(self.m.var(id))),
                         queue: None,
                     },
                 })))
@@ -979,7 +1052,7 @@ impl Ff<'_, '_> {
             // has checked: its index is evaluated at the call.
             Some(actual @ sv::ir::Expr::Select { .. }) => {
                 let signed = self.expr_signed(&actual);
-                let element = match lvalue_from_expr(&actual).as_deref() {
+                let element = match self.argument_lvalues(&actual).as_deref() {
                     Some([element @ sv::ir::LValue::Select { .. }]) => element.clone(),
                     _ => {
                         return Err(unsupported(format!(
@@ -1007,7 +1080,7 @@ impl Ff<'_, '_> {
                     let (slot, position) = self.m.temp("ref_position", bits, false, true);
                     self.store(slot, SIROffset::Static(0), bits, value);
                     self.sites.locations.reference(formal, slot);
-                    references::frozen_element(name.clone(), position, width)
+                    references::frozen_element(name.clone(), position, self.m.var(formal))
                 } else {
                     self.activation.frame_positions = true;
                     let frozen = self.freeze_lvalue(element);
@@ -1087,10 +1160,20 @@ pub(super) fn place_actual(actual: &sv::ir::Expr) -> bool {
     {
         place = value;
     }
+    if row_place(place).is_some() {
+        return true;
+    }
+    let storage = element_place(place);
+    // The decoded element can name a captured property or a member of
+    // an unboxed record. Both are written back through their owner.
+    if matches!(storage, Expr::Select { .. }) && matches!(place, Expr::Call { .. }) {
+        return true;
+    }
+    place = storage;
     if let Expr::Select { expr, .. } = place {
         place = expr;
     }
-    match element_place(place) {
+    match place {
         Expr::Call {
             callee: Callee::Object(op),
             args,

@@ -31,8 +31,8 @@ pub(super) use direct::{
     arguments, array_value, bind_chandle_value, bind_discarded_value, bind_value,
     call_name as native_name, callable_name, cast_target_class, cast_target_native, check_argument,
     check_queue_argument, copied_in_target, formal_arguments, format_arguments,
-    hierarchical_callee, hierarchical_function_name, member_context, object_place, place_output,
-    real_value, remove_real_division_guards, scoped_name, string_literal_bytes,
+    hierarchical_callee, hierarchical_function_name, holds_tagged, member_context, object_place,
+    place_output, real_value, remove_real_division_guards, scoped_name, string_literal_bytes,
     string_literal_content, targets_tagged_union, ungroup, writable_system_actual,
 };
 pub(super) use enums::{domain as enum_domain, membership as enum_membership};
@@ -315,6 +315,12 @@ pub(super) fn interface_variable(
     let Ok((mut parts, None)) = direct::path(id, native, tree, session, dimensions) else {
         return None;
     };
+    // A query may already have resolved the whole path to one signal,
+    // e.g. a clockvar or the template for a virtual interface member.
+    // Keep the signal's declared bounds instead of just its bit count.
+    if dimensions.type_query && parts.len() == 1 {
+        return parts.pop();
+    }
     if parts.len() < 2 || !packed_structs::bind_interface_path(tree, &mut parts, dimensions) {
         return None;
     }

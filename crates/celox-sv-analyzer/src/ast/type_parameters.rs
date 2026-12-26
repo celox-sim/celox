@@ -80,12 +80,7 @@ pub(super) fn resolve(
         expr: &ConstExpr,
         env: &ConstEnv,
     ) -> Option<ConstExpr> {
-        let value = eval_ast_const_expr(functions, expr, env)?;
-        Some(if value >= 0 {
-            ConstExpr::Literal(value.to_string())
-        } else {
-            ConstExpr::Literal(format_typed_parameter_literal(value, 128, true))
-        })
+        eval_ast_const_expr(functions, expr, env).map(types::bound_literal)
     }
     // The bounds take their values in the scope whose names they are, so
     // the type keeps its semantic type.

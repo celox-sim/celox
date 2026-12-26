@@ -3,7 +3,7 @@ use super::*;
 use std::sync::Arc;
 mod enter;
 mod finish;
-mod indexed_members;
+pub(super) mod indexed_members;
 mod selected_values;
 mod subroutine_calls;
 use enter::*;
@@ -1294,7 +1294,7 @@ pub(in crate::ast) fn target_type(
 }
 
 /// Whether a value of type `ty` holds a tagged union, at any depth.
-fn holds_tagged(ty: &Type) -> bool {
+pub(in crate::ast) fn holds_tagged(ty: &Type) -> bool {
     ty.members
         .iter()
         .any(|member| member.is_tagged() || holds_tagged(member.r#type()))
@@ -1526,6 +1526,19 @@ fn path_context(
     if let Some(name) = qualified {
         parts[0] = name;
     }
+    // The template is itself the interface member. A selection such
+    // as v.items[i] can still be a whole tagged union (7.3.2).
+    if let [name] = parts.as_slice()
+        && matches!(
+            virtual_interfaces::VirtualInterfaceSignal::of(name),
+            Some(virtual_interfaces::VirtualInterfaceSignal::Template { .. })
+        )
+        && let Some(ty) = dims.get(name).and_then(type_names::declared_type)
+        && ty.has_packed_members()
+    {
+        let ty = selected_type(authored, root, ty.clone(), native, tree, session, dims)?;
+        return Ok(Some((Vec::new(), ty)));
+    }
     let Some((guards, member)) = packed_structs::member_access(parts, dims, tree)? else {
         return Ok(None);
     };
@@ -1624,10 +1637,9 @@ fn scheduler_call(
     {
         return Ok(Some(Box::new(call)));
     }
-    if let Some(call) =
-        super::super::mailboxes::value(tree, session, id, native, dimensions, false)?
+    if let Some(call) = super::super::mailboxes::call(tree, session, id, native, dimensions, false)?
     {
-        return Ok(Some(Box::new(call)));
+        return Ok(Some(Box::new(call.value(tree, session, dimensions)?)));
     }
     // `e.triggered` (IEEE 1800-2023 15.5.3).
     if let Some(event) = super::super::events::triggered(tree, session, id, native, dimensions)? {

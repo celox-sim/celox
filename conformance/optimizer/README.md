@@ -41,6 +41,20 @@ traces on arbitrary finite CFGs, including loops and parallel phi reads.
 Effects can record memory changes, calls, events and status. Pure operations
 must be total, and all register reads must be listed.
 
+### x86 predicate materialization
+
+[X86Predicate.lean](X86Predicate.lean) models a SETcc overwriting the low
+byte of an arbitrary 64-bit destination. It proves that the byte store and
+byte test observe the intended Boolean, that MOVZX produces its canonical
+full-width value, and that a full-width test of a byte-only result can fail.
+The choice of consumers is a separate obligation of the emitter.
+
+[X86Zero.lean](X86Zero.lean) checks the ZF conditions for full-width
+self-tests and zero-extended results. It also proves preservation through
+an independent conditional write and gives a counterexample for a narrow
+test. The decoded Z3 cases cover consecutive distinct selects with a shared
+condition and check that a narrow test alone would be insufficient.
+
 ### SystemVerilog reference semantics
 
 [SvSpec.lean](SvSpec.lean) imports only Lean Std. It defines a subset of
@@ -257,6 +271,14 @@ The Rust tests are compiled into the owning crates so they can invoke private
 passes. Ordinary unit tests exercise regression guards without requiring Z3.
 The solver tests are opt-in.
 
+[The x86 predicate checker](x86_predicates.rs) decodes the emitter's bytes
+for unsigned less-than followed by a register select. It compares the
+required result bits and selection against their specification for symbolic
+inputs, including dirty upper bits and a flag clobber. A negative control
+uses a full-width test on a byte result. This small checker trusts the
+decoder and its own instruction semantics. It does not validate the
+allocator, the selection of byte-only uses or the rest of the function.
+
 For each concrete pair of programs, the checker asks whether **any** initial
 memory makes the exit status or final memory differ. Each input word is a free
 64-bit vector shared by the two executions. Each run has fresh registers.
@@ -297,7 +319,7 @@ queries for deliberately different programs.
   modulo 64 and checks that removing the overshift guard is detectable.
 * The [solver interface](smt.rs), symbolic instruction semantics and Z3
   are trusted. Static memory is assumed valid and independent across SIR
-  objects. MIR uses one little-endian simulation memory. The checks concern
+  objects. MIR uses one little-endian simulation memory. The SIR and MIR checks concern
   declared IR effects. They do not validate register allocation, spill
   metadata, machine code or the IR interpreters themselves.
 

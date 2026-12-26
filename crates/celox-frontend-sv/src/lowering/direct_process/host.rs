@@ -73,52 +73,131 @@ pub(super) struct Message {
     pub four_state: bool,
 }
 
-fn capture_owner(plan: &mut Plan, process: &mut Process, args: &mut [Expr]) -> Option<()> {
+fn capture_owner(
+    plan: &mut Plan,
+    process: &mut Process,
+    args: &mut [Expr],
+    slots: Option<&mut Vec<SourceVarId>>,
+) -> Option<()> {
     let owner = args.first_mut()?;
     let (param, read) = cell(plan, process, "host_owner", owner, ValueKind::ObjRef)?;
     process
         .actions
         .push(Action::Assign(param.id, std::mem::replace(owner, read)));
+    if let Some(slots) = slots {
+        slots.push(plan.variables[param.id].id);
+    }
     Some(())
 }
 
-/// Capture the owner and keys from the inside out, keeping the receiver
-/// itself writable. On return the update walks the live container path.
+/// Capture the owner and keys from the inside out. A reader of a
+/// mailbox must bind every variable-size element, including an outer
+/// row that can move or disappear while the caller is blocked.
 fn capture_element(
     plan: &mut Plan,
     process: &mut Process,
-    source: &sv::ir::ContainerLayout,
-    source_args: &[Option<SourceExpr>],
-    layout: u64,
-    args: &mut [Expr],
+    source: &SourceExpr,
+    place: &mut Expr,
+    by_ref: bool,
+    counter: Option<&Expr>,
+    mut slots: Option<&mut Vec<SourceVarId>>,
 ) -> Option<()> {
-    let [receiver, key, ..] = args else {
+    let SourceExpr::Call {
+        callee: Callee::Object(op),
+        args: source_args,
+        ..
+    } = source
+    else {
+        return None;
+    };
+    let ObjectOp::Container {
+        op: sv::ir::ContainerOp::Get,
+        layout: source,
+    } = op.as_ref()
+    else {
+        return None;
+    };
+    let Op::Container(ContainerMethod::Element { fixed_row }, layout, args) = &mut place.op else {
+        return None;
+    };
+    let [receiver, key, ..] = args.as_mut_slice() else {
         return None;
     };
     match &mut receiver.op {
         Op::Read(slot) if plan.variables[*slot].var_kind != VariableKind::Input => {}
         Op::Object(method, fields) if matches!(**method, ObjectMethod::Load(_)) => {
-            capture_owner(plan, process, fields)?;
+            capture_owner(plan, process, fields, slots.as_deref_mut())?;
         }
-        Op::Container(_, parent_layout, parts) => {
-            let SourceExpr::Call {
-                callee: Callee::Object(op),
-                args: parent_args,
-                ..
-            } = source_args.first()?.as_ref()?
-            else {
-                return None;
-            };
-            let ObjectOp::Container {
-                op: sv::ir::ContainerOp::Get,
-                layout: parent,
-            } = op.as_ref()
-            else {
-                return None;
-            };
-            capture_element(plan, process, parent, parent_args, *parent_layout, parts)?;
+        Op::Container(ContainerMethod::Element { .. }, ..) => {
+            capture_element(
+                plan,
+                process,
+                source_args.first()?.as_ref()?,
+                receiver,
+                by_ref,
+                counter,
+                slots.as_deref_mut(),
+            )?;
         }
+        Op::Container(ContainerMethod::Reference, ..) => {}
         _ => return None,
+    }
+    capture_key(plan, process, source, *layout, key, slots.as_deref_mut())?;
+    if by_ref && !*fixed_row {
+        let bound = Expr {
+            width: 32,
+            signed: false,
+            op: Op::Container(
+                ContainerMethod::Capture,
+                *layout,
+                vec![receiver.clone(), key.clone()],
+            ),
+        };
+        let (handle, read) = cell(plan, process, "mailbox_element", &bound, ValueKind::ObjRef)?;
+        process.actions.push(Action::Assign(handle.id, bound));
+        if let Some(slots) = slots {
+            slots.push(plan.variables[handle.id].id);
+        }
+        let mut operands = vec![receiver.clone(), read];
+        operands.extend(counter.cloned());
+        place.op = Op::Container(ContainerMethod::Reference, *layout, operands);
+    }
+    Some(())
+}
+
+fn capture_key(
+    plan: &mut Plan,
+    process: &mut Process,
+    source: &sv::ir::ContainerLayout,
+    layout: u64,
+    key: &mut Expr,
+    slots: Option<&mut Vec<SourceVarId>>,
+) -> Option<()> {
+    if let Some(slots) = slots {
+        // The compiled request keeps the declared index, before the heap
+        // extends it to a word or encodes it as a byte string. Carry the
+        // same bits across promotion, including for constant indices.
+        use sv::ir::ContainerKind::Associative;
+        let kind = match source.kind {
+            Associative { string: true, .. } => ValueKind::StrRef,
+            Associative { object: true, .. } => ValueKind::ObjRef,
+            _ => ValueKind::Bits,
+        };
+        let key = match key {
+            Expr {
+                op: Op::Container(ContainerMethod::IntegralKey { .. }, _, parts),
+                ..
+            } => parts.first_mut()?,
+            key => key,
+        };
+        let (width, signed) = ff::containers::key_context(source.kind, sv::ir::ContainerOp::Get)
+            .unwrap_or((key.width, key.signed));
+        let value = direct::resize(key.clone(), width, signed);
+        let (slot, read) = cell(plan, process, "mailbox_key", &value, kind)?;
+        slots.push(plan.variables[slot.id].id);
+        process.actions.push(Action::Assign(slot.id, value));
+        *key = direct::resize(read, key.width, key.signed);
+        return Some(());
     }
     detached::capture(plan, process, key)?;
     // Keep a computed handle live across a blocking request. Encoded
@@ -146,6 +225,18 @@ pub(super) fn destination(
     arg: &SourceExpr,
     message: Option<Message>,
 ) -> Option<(HostRequestValue<usize>, DirectStmt)> {
+    capture_destination(plan, context, process, arg, message, false, None)
+}
+
+pub(super) fn capture_destination(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    arg: &SourceExpr,
+    message: Option<Message>,
+    by_ref: bool,
+    slots: Option<&mut Vec<SourceVarId>>,
+) -> Option<(HostRequestValue<usize>, DirectStmt)> {
     let (target, array) = match arg {
         SourceExpr::Call {
             callee: Callee::Object(op),
@@ -155,6 +246,20 @@ pub(super) fn destination(
             (args.first()?.as_ref()?, Some(kind))
         }
         _ => (arg, None),
+    };
+    // Real array elements are read through a bit conversion. The
+    // mailbox already transfers their IEEE payload. Capture the place
+    // inside the conversion and keep the precision for the result.
+    let message_precision = message.as_ref().and_then(|_| context.precision(target));
+    let target = if message.is_some() {
+        ff::element_place(target)
+    } else {
+        target
+    };
+    let (target, boxed) = if by_ref {
+        ff::process::record_element(target)
+    } else {
+        (target, None)
     };
     // Capture the owner once. A selected property is merged with
     // the current field on return, after earlier scan destinations.
@@ -188,6 +293,7 @@ pub(super) fn destination(
     };
     let mut property = None;
     let mut reference = None;
+    let mut element_load = None;
     let mut element = None;
     let mut variable = None;
     let width = if let SourceExpr::Call {
@@ -220,7 +326,7 @@ pub(super) fn destination(
         let ObjectMethod::Load(field) = *method else {
             return None;
         };
-        capture_owner(plan, process, &mut args)?;
+        capture_owner(plan, process, &mut args, slots)?;
         property = Some((field, args));
         slice.map_or(value.width, |(_, n)| n)
     } else if let SourceExpr::Call {
@@ -228,20 +334,42 @@ pub(super) fn destination(
         args,
         ..
     } = target
-        && let ObjectOp::Container {
-            op: sv::ir::ContainerOp::Get,
-            layout: source,
-        } = op.as_ref()
+        && matches!(
+            op.as_ref(),
+            ObjectOp::Container {
+                op: sv::ir::ContainerOp::Get,
+                ..
+            }
+        )
     {
-        let source_args = args;
-        let place = context.object(op, args)?;
-        let Op::Container(ContainerMethod::Element { .. }, layout, mut args) = place.op else {
-            return None;
-        };
-        args.truncate(2);
-        capture_element(plan, process, source, source_args, layout, &mut args)?;
-        element = Some((layout, args));
-        place.width
+        let mut place = context.object(op, args)?;
+        if by_ref {
+            context.container_receiver(&place, target)?;
+        }
+        capture_element(
+            plan,
+            process,
+            target,
+            &mut place,
+            by_ref,
+            context.cell_counter(),
+            slots,
+        )?;
+        let width = place.width;
+        if boxed.as_ref().is_some_and(|e| e.is_member())
+            && matches!(place.op, Op::Container(ContainerMethod::Element { .. }, ..))
+        {
+            element_load = Some(place.clone());
+        }
+        match place.op {
+            Op::Container(ContainerMethod::Reference, ..) => reference = Some(place),
+            Op::Container(ContainerMethod::Element { .. }, layout, mut args) => {
+                args.truncate(2);
+                element = Some((layout, args, context.cell_counter().cloned()));
+            }
+            _ => return None,
+        }
+        width
     } else {
         // Checked union members require checking the tag again on copy-out.
 
@@ -268,13 +396,34 @@ pub(super) fn destination(
         kind = msg.kind;
     }
     let (mut output, mut value) = cell(plan, process, "host_value", &shape, kind)?;
+    let mut read_record = None;
     if let Some(msg) = message {
         plan.variables[output.id].metadata.is_4state = msg.four_state;
         output.signed = false;
-        value = direct::resize(value, width, msg.signed);
+        value = if let Some(record) = boxed {
+            let raw = context.temporary(plan, value, None)?;
+            let current = if record.is_member() {
+                let load = reference.as_ref().or(element_load.as_ref())?;
+                let (slot, read) = cell(
+                    plan,
+                    process,
+                    "mailbox_element_value",
+                    load,
+                    ValueKind::ObjRef,
+                )?;
+                // This read belongs to the conditional copy-out, after the wait.
+                read_record = Some(DirectStmt::Assign(slot.id, load.clone()));
+                Some(context.temporary(plan, read, None)?)
+            } else {
+                None
+            };
+            context.expr(&record.updated(current, raw, msg.signed)?, Some(32))?
+        } else {
+            direct::resize(value, width, msg.signed)
+        };
     }
     output.is_string = matches!(array, Some(ScanByteArray::Fixed { .. }));
-    output.float_precision = context.precision(target);
+    output.float_precision = context.precision(target).or(message_precision);
     if output.float_precision.is_some() {
         plan.variables[output.id].metadata.is_4state = false;
     }
@@ -345,8 +494,9 @@ pub(super) fn destination(
             signed: false,
             op: Op::Object(Box::new(ObjectMethod::Store(field)), args),
         })
-    } else if let Some((layout, mut args)) = element {
+    } else if let Some((layout, mut args, counter)) = element {
         args.push(value);
+        args.extend(counter);
         DirectStmt::Eval(Expr {
             width: 32,
             signed: false,
@@ -369,6 +519,10 @@ pub(super) fn destination(
         write
     } else {
         DirectStmt::Block(vec![DirectStmt::Eval(context.expr(target, None)?), write])
+    };
+    let write = match read_record {
+        Some(read) => DirectStmt::Block(vec![read, write]),
+        None => write,
     };
     Some((output, write))
 }

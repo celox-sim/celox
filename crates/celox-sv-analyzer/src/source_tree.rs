@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::AnalyzerError;
 mod scopes;
-pub(crate) use scopes::ScopeHandle;
+pub(crate) use scopes::{ScopeHandle, unit_items};
 mod binds;
 pub(crate) use binds::visible_nested_unit;
 mod spans;

@@ -16,6 +16,7 @@ mod control_flow;
 mod diagnostics;
 mod dual_path;
 mod extern_call;
+mod facts;
 mod floating;
 mod folded_operands;
 mod frame;
@@ -24,6 +25,10 @@ mod memory;
 mod operands;
 mod packed_compare;
 mod pipeline;
+#[cfg(test)]
+#[path = "../../../../../conformance/optimizer/x86_predicates.rs"]
+mod predicate_proofs;
+mod predicates;
 mod settle_layout;
 mod simd;
 
@@ -472,7 +477,8 @@ fn select_spill_register_cache(
 
 /// Per-function emission state, owned alongside the instruction assembler.
 struct EmitAssembler {
-    label_start: usize,
+    predicates: predicates::Predicates,
+    facts: facts::MachineFacts,
     assembler: iced_x86::code_asm::CodeAssembler,
     sparse_writes: Vec<memory::SparseWrite>,
     context: EmissionContext,
@@ -498,95 +504,14 @@ struct EmissionContext {
 impl EmitAssembler {
     fn set_label(&mut self, label: &mut CodeLabel) -> Result<(), IcedError> {
         self.assembler.set_label(label)?;
-        self.label_start = self.instructions().len();
+        self.facts = facts::MachineFacts::at(self.instructions().len());
         Ok(())
-    }
-
-    /// Establish ZF for a consumer that tests only zero/nonzero.
-    fn test_zero(&mut self, reg: PhysReg) -> Result<(), IcedError> {
-        if self.has_zero_flag(reg) {
-            return Ok(());
-        }
-        let wide = preg_to_reg64(reg);
-        self.test(wide, wide)
-    }
-
-    fn has_zero_flag(&self, reg: PhysReg) -> bool {
-        use iced_x86::{Mnemonic as M, OpKind, Register};
-
-        let wide = Register::from(preg_to_reg64(reg));
-        let dword = Register::from(preg_to_reg32(reg));
-        // Look back through a short run of selects, never across a label.
-        for inst in self.instructions()[self.label_start..]
-            .iter()
-            .rev()
-            .take(12)
-        {
-            let dst = inst.op0_register();
-            let register_operand = inst.op0_kind() == OpKind::Register;
-            match inst.mnemonic() {
-                // TEST doesn't write its operands. A 32-bit TEST cannot
-                // establish that the high half of the GPR is zero.
-                M::Test => {
-                    return register_operand
-                        && dst == wide
-                        && inst.op1_kind() == OpKind::Register
-                        && inst.op1_register() == wide;
-                }
-                // A 32-bit result, in contrast, zero-extends to the full GPR.
-                M::And | M::Or | M::Xor | M::Add | M::Sub | M::Inc | M::Dec | M::Neg => {
-                    return register_operand && (dst == wide || dst == dword);
-                }
-                // These preserve flags and can only write operand 0. A
-                // conditional write to any alias also invalidates the proof.
-                M::Mov
-                | M::Movzx
-                | M::Movsx
-                | M::Movsxd
-                | M::Movq
-                | M::Lea
-                | M::Cmove
-                | M::Cmovne
-                | M::Cmovb
-                | M::Cmovbe
-                | M::Cmova
-                | M::Cmovae
-                | M::Cmovl
-                | M::Cmovle
-                | M::Cmovg
-                | M::Cmovge
-                | M::Sete
-                | M::Setne
-                | M::Setb
-                | M::Setbe
-                | M::Seta
-                | M::Setae
-                | M::Setl
-                | M::Setle
-                | M::Setg
-                | M::Setge => {
-                    if register_operand
-                        && (dst == wide
-                            || dst == dword
-                            || dst == Register::from(preg_to_reg16(reg))
-                            || dst == Register::from(preg_to_reg8(reg))
-                            || matches!(
-                                dst,
-                                Register::AH | Register::BH | Register::CH | Register::DH
-                            ))
-                    {
-                        return false;
-                    }
-                }
-                _ => return false,
-            }
-        }
-        false
     }
 
     fn new(bitness: u32) -> Result<Self, IcedError> {
         Ok(Self {
-            label_start: 0,
+            predicates: predicates::Predicates::default(),
+            facts: facts::MachineFacts::default(),
             assembler: iced_x86::code_asm::CodeAssembler::new(bitness)?,
             sparse_writes: Vec::new(),
             context: EmissionContext {
@@ -1482,6 +1407,7 @@ fn emit_planned_with_callees(
     let mut epilogue_label = asm.create_label();
     let mut tick_loop_success_label = tick_loop.then(|| asm.create_label());
     let use_counts = count_vreg_uses(func, plan);
+    asm.predicates.prepare(func, &use_counts);
     let spill_register_cache = select_spill_register_cache(func, plan, assignment, tick_loop);
     let tick_loop_entry = tick_loop
         .then(|| branch_label(&block_labels, func.blocks[0].id))

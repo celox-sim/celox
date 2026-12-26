@@ -190,11 +190,12 @@ fn member_in<'a>(root: &'a VariableDimensions, path: &[String]) -> Option<(usize
         }
         offset = offset.checked_add(member.offset)?;
         selected = Some(&member.r#type);
-        members = if member.r#type.packed_ranges.len() == 1 {
-            &member.r#type.members
-        } else {
-            &[]
-        };
+        members =
+            if member.r#type.packed_ranges.len() == 1 && member.r#type.unpacked_ranges.is_empty() {
+                &member.r#type.members
+            } else {
+                &[]
+            };
     }
     Some((offset, selected?))
 }

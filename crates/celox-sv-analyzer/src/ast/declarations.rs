@@ -2,6 +2,33 @@
 
 use super::*;
 
+pub(super) fn port_variable(
+    declarations: &celox_sv_syntax::Declarations,
+    native: &celox_sv_syntax::Port,
+    direction: PortDirection,
+    inherited_variable: bool,
+) -> bool {
+    // An output with an explicit data type defaults to a variable;
+    // input/inout and implicitly typed outputs default to nets unless
+    // `var` is present (IEEE 1800-2023 23.2.2.3).
+    let typed_output = direction == PortDirection::Output
+        && native.net_type.is_none()
+        && native.data_type.is_some_and(|id| {
+            !matches!(
+                declarations.data_type(id).kind,
+                celox_sv_syntax::DataTypeKind::Implicit
+            )
+        });
+    native.variable
+        || direction == PortDirection::Ref
+        || typed_output
+        || (direction == PortDirection::Output
+            && native.net_type.is_none()
+            && native.direction.is_none()
+            && native.data_type.is_none()
+            && inherited_variable)
+}
+
 pub(super) fn ports_from_scope(
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -37,17 +64,6 @@ pub(super) fn ports_from_scope(
         {
             return Err(unsupported("interconnect port with a data type"));
         }
-        // An output with an explicit data type defaults to a variable;
-        // input/inout and implicitly typed outputs default to nets unless
-        // `var` is present (IEEE 1800-2023 23.2.2.3).
-        let typed_output = direction == PortDirection::Output
-            && native.net_type.is_none()
-            && native.data_type.is_some_and(|id| {
-                !matches!(
-                    syntax_tree.declarations().data_type(id).kind,
-                    celox_sv_syntax::DataTypeKind::Implicit
-                )
-            });
         // The self-determined type of the expression of an explicitly named
         // port is the port's type (IEEE 1800-2023 23.2.2.2), which takes the
         // module's declarations: see `ScopeElaboration::ports_and_signals`.
@@ -162,14 +178,12 @@ pub(super) fn ports_from_scope(
                 return Err(unsupported("unpacked structure port default"));
             }
         }
-        let variable = native.variable
-            || direction == PortDirection::Ref
-            || typed_output
-            || (direction == PortDirection::Output
-                && native.net_type.is_none()
-                && native.direction.is_none()
-                && native.data_type.is_none()
-                && inherited_variable);
+        let variable = port_variable(
+            syntax_tree.declarations(),
+            native,
+            direction,
+            inherited_variable,
+        );
         // The initializer of a variable output port initializes the
         // variable (IEEE 1800-2023 23.2.2.2), as a variable declaration
         // assignment does: see `procedural::port_initializers`. It is no
@@ -472,7 +486,7 @@ pub(super) fn signals_from_scope_with_declaration_ranges(
 /// The variables `signals` declared so far, as the scope of a type operator
 /// applied to an expression (IEEE 1800-2023 6.23). Boxed: the recursion of
 /// class specializations goes through the caller.
-fn declared_scope(
+pub(super) fn declared_scope(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     env: &ConstEnv,
@@ -564,14 +578,19 @@ pub(super) fn signals_from_body_item(
         let Some(block) = clocking::block(native, clocking)? else {
             return Ok(());
         };
-        let inputs = || block.vars.iter().filter(|var| var.input.is_some());
-        let ports = if inputs().any(|var| !signals.iter().any(|signal| signal.name() == var.name)) {
+        let stored = || {
+            block.vars.iter().filter(|var| {
+                var.input.is_some() || var.driver.is_some() || var.expression.is_some()
+            })
+        };
+        let ports = if stored().any(|var| !signals.iter().any(|signal| signal.name() == var.signal))
+        {
             ports_from_scope(tree, session, env, aliases, None)?
         } else {
             Vec::new()
         };
         let missing =
-            inputs().any(|var| clocking::signal_type(&var.name, &ports, signals).is_none());
+            stored().any(|var| clocking::signal_type(&var.signal, &ports, signals).is_none());
         // A query of one variable knows no variables declared before.
         let declared = if missing && selected_name.is_some() {
             signals_from_scope(tree, session, env, aliases)?
@@ -583,12 +602,68 @@ pub(super) fn signals_from_body_item(
         } else {
             &declared[..]
         };
+        let mut expressions = HashMap::default();
+        if stored().any(|var| var.expression.is_some()) {
+            let mut scope = declared_scope(tree, session, env, aliases, declared);
+            // Hierarchical names and interface members bind to signals
+            // imported by the scope (14.5, 23.6).
+            let imported = scope::imported(tree);
+            for (name, ty) in ports
+                .iter()
+                .chain(&imported.ports)
+                .map(|p| (p.name(), p.r#type()))
+                .chain(
+                    imported
+                        .state_signals
+                        .iter()
+                        .chain(&imported.signals)
+                        .map(|s| (s.name(), s.r#type())),
+                )
+            {
+                if scope.get(name).is_none() {
+                    let dimensions = procedural::bound_dimensions_from_type(
+                        ty,
+                        &tree.functions,
+                        &mut session.types,
+                        env,
+                    );
+                    scope.insert(name.to_owned(), dimensions);
+                }
+            }
+            for var in stored() {
+                if let Some(id) = var.expression {
+                    // Declarations precede function bodies. Discover return
+                    // types and member shapes as for a data type query.
+                    let context = dimensions::query_context_for_operand(id, tree, session, &scope)?;
+                    let Some(ty) = clocking::expression_type(id, tree, session, &context) else {
+                        // Let elaboration resolve an as yet unbound path
+                        // in the enclosing design.
+                        if let Err(error) = expression_binding::bind(id, tree, session, &context) {
+                            if imported.declarations_only
+                                && interface_ast::hierarchical_reference(&error)
+                            {
+                                continue;
+                            }
+                            return Err(error);
+                        }
+                        return Err(unsupported(format!(
+                            "type of input expression for clockvar `{}.{}`",
+                            block.name, var.name
+                        )));
+                    };
+                    if var.output.is_some() {
+                        clocking::output_parts(var, tree, session, &scope)?;
+                    }
+                    expressions.insert(var.signal.clone(), ty);
+                }
+            }
+        }
         let declared = clocking::signals(
-            native,
-            clocking,
+            &block,
             selected_name,
             &ports,
             declared,
+            &expressions,
             &mut session.types,
         )?;
         signals.extend(declared);

@@ -2143,7 +2143,11 @@ pub(super) fn element_records(target: &ContainerType, op: ContainerOp) -> Conver
     }
     // Handle identity compares raw bytes. For real fields this would
     // distinguish signed zeroes and equate identical NaN payloads.
-    if record.fields.iter().any(|field| field.real) {
+    if level
+        .element
+        .unpacked_struct()
+        .is_some_and(|ty| ty.has_real_members())
+    {
         return Err(unsupported(
             "comparison of dynamic containers of unpacked structures with real or shortreal members",
         ));
@@ -2624,12 +2628,10 @@ fn record_array_size(
                         .try_fold(id, |ty, name| table.member(ty, name))?;
                     if let Some(width) = table.bit_stream(member)? {
                         fixed = fixed.wrapping_add(width as u32);
+                    } else if field.handle == Some(HandleProperty::String) {
+                        fields.extend(field.handle_slots().map(|slot| (slot, Size::String)));
                     } else {
-                        let size = if matches!(table.data(member), semantic_types::TyData::String) {
-                            Size::String
-                        } else {
-                            record_array_size(leaf.r#type.container()?, table)?
-                        };
+                        let size = record_array_size(leaf.r#type.container()?, table)?;
                         fields.push((*field, size));
                     }
                 }
@@ -3217,24 +3219,7 @@ fn compound_value(
     dims: &PackedDimensions,
     target: &ContainerType,
 ) -> Converted<Expr> {
-    // The outer write checks the active tag before evaluating its operands.
-    // A pure tag test does not make a simple member address effectful.
-    let mut place = container;
-    while let Expr::Call {
-        callee:
-            Callee::Checked {
-                check: system_functions::AccessCheck::TaggedMember,
-                ..
-            },
-        args,
-        ..
-    } = place
-        && let [Some(test), Some(member)] = args.as_slice()
-        && !inlining::effectful(test)
-    {
-        place = member;
-    }
-    if inlining::effectful(place) || inlining::effectful(index) {
+    if packed_structs::effectful_address(container) || inlining::effectful(index) {
         return Err(unsupported(
             "compound assignment to a dynamic element selected with a side effect",
         ));
@@ -3779,6 +3764,44 @@ pub(super) fn element_member(
         if native_struct_element(current, native, tree, session, dims)?.is_some() {
             break current;
         }
+        // A fixed array of integral records occupies one leaf of the
+        // container element. Read that leaf once, then select within it.
+        let mut base = current;
+        let mut indices = 0;
+        while let ExprKind::Select {
+            expression,
+            dimension,
+        } = &native.expression(base).kind
+        {
+            if !matches!(dimension.kind, DimensionKind::Index(_)) {
+                return Ok(None);
+            }
+            base = expression_binding::ungroup(*expression, native);
+            indices += 1;
+        }
+        if indices != 0
+            && matches!(native.expression(base).kind, ExprKind::Member { .. })
+            && let Some((array, value)) = element_member(base, native, tree, session, dims)?
+            && !array.members.is_empty()
+            && indices == array.unpacked_ranges().len()
+        {
+            let mut ty = &array;
+            for (index, name) in names.iter().rev().enumerate() {
+                if index != 0 && !ty.unpacked_ranges().is_empty() {
+                    return Err(unsupported("member of an unindexed array"));
+                }
+                let Some(member) = ty.members.iter().find(|member| member.name() == name) else {
+                    return Ok(None);
+                };
+                ty = member.r#type();
+            }
+            let steps = expression_binding::value_selects::steps(id, base, native)
+                .ok_or_else(|| unsupported("member of a record array value"))?;
+            let result = expression_binding::value_selects::read(
+                value, &array, &steps, native, tree, session, dims,
+            )?;
+            return Ok(Some((ty.clone(), result)));
+        }
     };
     names.reverse();
     let Some((target, raw)) = struct_element(element, native, tree, session, dims)? else {
@@ -3800,6 +3823,9 @@ pub(super) fn element_member(
         };
         packed.insert(0, name);
     };
+    if !packed.is_empty() && !member_type.unpacked_ranges().is_empty() {
+        return Err(unsupported("member of an unindexed array"));
+    }
     if !packed.is_empty() && member_type.members.is_empty() {
         return Ok(None);
     }
@@ -3842,7 +3868,12 @@ pub(super) fn element_member(
             "structure member with several members of an element read with a side effect",
         ));
     }
-    let value = if member_type.is_unpacked_struct_in(&session.types) {
+    // A one-element string array has the width of a scalar handle. Keep
+    // the aggregate wrapper so equality compares arrays of handles (11.2.2)
+    // without converting the other operand to a string.
+    let string_array =
+        member_type.kind() == TypeKind::String && !member_type.unpacked_ranges().is_empty();
+    let value = if member_type.is_unpacked_struct_in(&session.types) || string_array {
         Expr::Concat(parts)
     } else {
         parts.into_iter().next().expect("one leaf")

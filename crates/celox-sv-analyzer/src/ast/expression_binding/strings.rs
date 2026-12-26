@@ -42,8 +42,7 @@ pub(in crate::ast) fn string_value(expr: &Expr, dimensions: &PackedDimensions) -
             callee: Callee::Object(op),
             ..
         } => {
-            matches!(**op, crate::system_functions::ObjectOp::Load(field)
-            if field.handle == Some(crate::system_functions::HandleProperty::String))
+            matches!(**op, ObjectOp::Load(field) if field.single_string_handle())
                 || matches!(**op, ObjectOp::Pattern(_))
                 // A member of the options of a covergroup that is a string.
                 || matches!(
@@ -357,6 +356,19 @@ pub(in crate::ast) fn native_string(
     if fixed_array_element(tree, session, id, native, dimensions) {
         return true;
     }
+    // A virtual member has the type declared by its interface, even
+    // though its value selects an instance at run time (25.9).
+    if let ExprKind::Member {
+        expression,
+        separator,
+        ..
+    } = &native.expression(ungroup(id, native)).kind
+        && separator == "."
+        && virtual_interfaces::native_type(tree, session, *expression, native, dimensions).is_some()
+    {
+        return expression_types::type_of(tree, session, id, native, dimensions)
+            .is_ok_and(|ty| matches!(session.types.data(ty), semantic_types::TyData::String));
+    }
     // Hierarchical and interface names are bound to typed local aliases,
     // even when their native syntax is a dotted member expression.
     let alias = alias_name(tree, session, id, native, dimensions);
@@ -425,7 +437,9 @@ pub(in crate::ast) fn native_string(
             containers::element_member(ungroup(id, native), native, tree, session, dimensions)
                 .ok()
                 .flatten()
-                .is_some_and(|(ty, _)| ty.kind() == TypeKind::String)
+                .is_some_and(|(ty, _)| {
+                    ty.kind() == TypeKind::String && ty.unpacked_ranges().is_empty()
+                })
         }
         // A string member of an unpacked structure variable.
         ExprKind::Member { .. }
@@ -439,7 +453,7 @@ pub(in crate::ast) fn native_string(
         {
             unpacked_structs::native_member(ungroup(id, native), native, &session.types, dimensions)
                 .and_then(|name| dimensions.get(&name))
-                .is_some_and(|ty| ty.string)
+                .is_some_and(|ty| ty.string && ty.unpacked.is_empty())
         }
         // A member of the options of a covergroup that is a string (IEEE
         // 1800-2023 19.10).
@@ -515,6 +529,19 @@ pub(in crate::ast) fn fixed_array_element(
     }
     if let Some(ty) = array_result(id, native, tree, session, dimensions) {
         return ty.unpacked_ranges().len() == indices;
+    }
+    // A record field has its own dimensions, independent of any indices
+    // selecting the enclosing record. Its elements hold string handles.
+    if matches!(native.expression(id).kind, ExprKind::Member { .. }) {
+        if let Some(name) = unpacked_structs::native_member(id, native, &session.types, dimensions)
+            && let Some(ty) = dimensions.get(&name)
+        {
+            return ty.string && ty.unpacked.len() == indices;
+        }
+        if let Ok(Some((ty, _))) = containers::element_member(id, native, tree, session, dimensions)
+        {
+            return ty.kind() == TypeKind::String && ty.unpacked_ranges().len() == indices;
+        }
     }
     // Only the trailing selects consume the string array's dimensions.
     // The remaining path can still have generate or instance indices.

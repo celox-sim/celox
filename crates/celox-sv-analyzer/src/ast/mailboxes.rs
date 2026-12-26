@@ -12,7 +12,7 @@ use system_functions::HandleProperty;
 const PREFIX: &str = "$builtin::mailbox#(";
 
 /// A mailbox with the default type parameter checks each message at run time.
-const UNTYPED: &str = "$builtin::mailbox#()";
+pub(super) const UNTYPED: &str = "$builtin::mailbox#()";
 
 /// Whether class `name` is a mailbox.
 pub(super) fn is_class(name: &str) -> bool {
@@ -467,16 +467,92 @@ pub(super) fn new(
     ))
 }
 
+/// A virtual member is a variable in the instance selected by the
+/// handle when a receive starts. Dispatch before suspending the process
+/// so a later reassignment of the handle cannot redirect the write
+/// (IEEE 1800-2023 13.5.2, 15.4, 25.9).
+struct Destination {
+    handle: Expr,
+    interface: std::sync::Arc<virtual_interfaces::VirtualInterface>,
+    member: String,
+    template: Expr,
+}
+
+pub(super) struct Call {
+    pub(super) op: ProcessOp,
+    args: Vec<Expr>,
+    destination: Option<Box<Destination>>,
+}
+
+impl Call {
+    pub(super) fn rename(&mut self, rename: impl Fn(&mut Expr)) {
+        if let Some(destination) = &mut self.destination {
+            rename(&mut destination.handle);
+        }
+        for argument in &mut self.args {
+            rename(argument);
+        }
+    }
+
+    pub(super) fn statement(self, session: &mut Session) -> Converted<Stmt> {
+        let Some(destination) = self.destination else {
+            return Ok(Stmt::Eval(events::call(self.op, self.args)));
+        };
+        virtual_interfaces::dispatch(
+            session,
+            destination.handle,
+            &destination.interface,
+            &destination.member,
+            |_, signal| {
+                let mut args = self.args.clone();
+                args[1] = virtual_interfaces::replace(
+                    args[1].clone(),
+                    &destination.template,
+                    &Expr::Ident(signal),
+                );
+                Ok(vec![Stmt::Eval(events::call(self.op, args))])
+            },
+        )
+    }
+
+    pub(super) fn value(
+        self,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        dimensions: &PackedDimensions,
+    ) -> Converted<Expr> {
+        let Some(destination) = self.destination else {
+            return Ok(events::call(self.op, self.args));
+        };
+        // A try_get or try_peek call is evaluated only in the arm for
+        // the selected instance, including when used in an expression.
+        virtual_interfaces::read(
+            tree,
+            session,
+            destination.handle,
+            &destination.interface,
+            &destination.member,
+            dimensions,
+            |signal| {
+                let mut args = self.args.clone();
+                args[1] =
+                    virtual_interfaces::replace(args[1].clone(), &destination.template, &signal);
+                Ok(events::call(self.op, args))
+            },
+        )
+    }
+}
+
 /// A call of a method of a mailbox (15.4.2–15.4.8), as a statement or, for
 /// the methods that are functions, as a value.
-pub(super) fn value(
+pub(super) fn call(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     id: ExprId,
     native: &Declarations,
     dimensions: &PackedDimensions,
     statement: bool,
-) -> Converted<Option<Expr>> {
+) -> Converted<Option<Call>> {
     let id = expression_binding::ungroup(id, native);
     let (callee, arguments) = match &native.expression(id).kind {
         ExprKind::Call {
@@ -533,7 +609,11 @@ pub(super) fn value(
         if !arguments.is_empty() {
             return Err(unsupported("arguments of mailbox num"));
         }
-        return Ok(Some(events::call(op, vec![mailbox])));
+        return Ok(Some(Call {
+            op,
+            args: vec![mailbox],
+            destination: None,
+        }));
     }
     let [argument] = arguments else {
         return Err(unsupported(format!("arguments of mailbox {method}")));
@@ -686,7 +766,22 @@ pub(super) fn value(
                 "mailbox {method} into a variable of another type than its messages"
             )));
         }
-        expression_binding::value(argument, native, tree, session, dimensions)?
+        let value = expression_binding::value(argument, native, tree, session, dimensions)?;
+        // An ordinary read can load a single leaf without knowing the
+        // rest of its record. A receive needs the enclosing element's
+        // layout to replace a value without modifying earlier copies.
+        if let Expr::Call {
+            callee: Callee::Object(op),
+            ..
+        } = &value
+            && matches!(op.as_ref(), ObjectOp::Load(field) if field.nullable && !field.real && field.handle.is_none())
+            && let Some(place) =
+                expression_binding::object_place(argument, native, tree, session, dimensions)?
+        {
+            expression_binding::place_output(&place, tree, dimensions)?
+        } else {
+            value
+        }
     };
     // Transfer floating-point messages bit for bit, without the implicit
     // conversion to an integer that a packed host slot would perform.
@@ -722,5 +817,69 @@ pub(super) fn value(
     if let Some(tag) = tag {
         args.push(Expr::Literal(format!("\"{tag}\"")));
     }
-    Ok(Some(events::call(op, args)))
+    // A ref argument can select an element of an unpacked array
+    // (13.5.2). Bind it in the member template, keeping the indices
+    // on the destination until the selected instance makes the call.
+    let mut base = expression_binding::ungroup(argument, native);
+    let mut indices = 0;
+    while !put
+        && let ExprKind::Select {
+            expression,
+            dimension,
+        } = &native.expression(base).kind
+        && matches!(dimension.kind, celox_sv_syntax::DimensionKind::Index(_))
+    {
+        base = expression_binding::ungroup(*expression, native);
+        indices += 1;
+    }
+    let destination = if !put
+        && let Some((receiver, interface, member)) =
+            virtual_interfaces::native_member(tree, session, base, native, dimensions)
+                .transpose()?
+    {
+        clocking::reject_write(argument, native, tree, session, dimensions)?;
+        virtual_interfaces::check_write(session, &interface, &member)?;
+        let (found, _) = virtual_interfaces::member(session, &interface, &member)?;
+        if found.is_net {
+            return Err(AnalyzerError::InvalidCallArguments {
+                subroutine: format!("mailbox.{method}"),
+                detail: format!("net `{member}` is not a variable (IEEE 1800-2023 13.5.2)"),
+            });
+        }
+        let template = Expr::Ident(virtual_interfaces::template(&interface.key(), &member));
+        args[1] = if indices == 0 {
+            template.clone()
+        } else {
+            let ty = found.clone().type_in(&mut session.types);
+            if indices != ty.unpacked_ranges().len() {
+                return Err(AnalyzerError::InvalidCallArguments {
+                    subroutine: format!("mailbox.{method}"),
+                    detail: "expected an unpacked array element (IEEE 1800-2023 13.5.2)".into(),
+                });
+            }
+            let target = expression_binding::variable_lvalue(
+                argument,
+                native,
+                tree,
+                session,
+                dimensions,
+                ty.is_chandle(),
+            )?;
+            statements::expr_from_lvalue(tree, &session.types, &target, dimensions)
+        };
+        let handle = expression_binding::value(receiver, native, tree, session, dimensions)?;
+        Some(Box::new(Destination {
+            handle,
+            interface,
+            member,
+            template,
+        }))
+    } else {
+        None
+    };
+    Ok(Some(Call {
+        op,
+        args,
+        destination,
+    }))
 }

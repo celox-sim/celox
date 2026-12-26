@@ -25,6 +25,8 @@ mod adapters;
 mod sources;
 #[cfg(feature = "host-runtime")]
 pub use sources::DpiSources;
+#[cfg(feature = "host-runtime")]
+pub(crate) use sources::Instance;
 
 /// Where the C functions of DPI-C imports are found.
 ///
@@ -35,7 +37,7 @@ pub struct DpiSymbols {
     functions: Vec<(String, usize)>,
     libraries: Vec<PathBuf>,
     #[cfg(feature = "host-runtime")]
-    instance: Option<Arc<sources::Instance>>,
+    pub(crate) instance: Option<Arc<sources::Instance>>,
     /// An import nothing provides is not linked: its calls are a run-time
     /// error, which only an elaboration that never runs the design may
     /// accept (see

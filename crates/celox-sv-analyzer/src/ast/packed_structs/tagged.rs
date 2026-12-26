@@ -82,7 +82,7 @@ pub(in crate::ast) fn construct(
                     .take()
                     .ok_or_else(|| unsupported("missing tagged member value"))?;
                 let shape = procedural::dimensions_from_type(&field.r#type);
-                if shape.real {
+                if shape.real && shape.unpacked.is_empty() {
                     unpacked_structs::real_bits(shape.shortreal, value)
                 } else {
                     let signed = dimensions::expression_signedness(&value, dims, &dims.const_env)
@@ -112,7 +112,7 @@ pub(in crate::ast) fn construct(
         )));
     }
     match (plan.shape, value) {
-        (Some(shape), Some(value)) if shape.real => {
+        (Some(shape), Some(value)) if shape.real && shape.unpacked.is_empty() => {
             parts.push(unpacked_structs::real_bits(shape.shortreal, value));
         }
         (Some(shape), Some(value)) => {
@@ -212,6 +212,23 @@ pub(in crate::ast) fn element_guards(
     Ok(result.map(|ty| (guards, ty)))
 }
 
+/// A whole array or a partial selection carries the stored bits. Only a
+/// scalar leaf or a fully indexed element needs numeric conversion.
+pub(in crate::ast) fn real_leaf<'a>(
+    target: &LValue,
+    dims: &'a PackedDimensions,
+) -> Option<&'a VariableDimensions> {
+    let shape = dims.get(target.name()).filter(|shape| shape.real)?;
+    match target {
+        LValue::Ident(_) if shape.unpacked.is_empty() => Some(shape),
+        LValue::Select {
+            array_slice_width: None,
+            ..
+        } if !shape.unpacked.is_empty() => Some(shape),
+        _ => None,
+    }
+}
+
 /// A separately stored real leaf must retain its precision across the
 /// integral temporary used for a checked access.
 pub(in crate::ast) fn checked_real(guards: Vec<Expr>, value: Expr, short: bool) -> Expr {
@@ -225,6 +242,27 @@ pub(in crate::ast) fn checked_real(guards: Vec<Expr>, value: Expr, short: bool) 
         Some(kind),
         checked_typed_value(guards, bits, if short { 32 } else { 64 }, false),
     )
+}
+
+/// A read-modify-write may evaluate its address twice. A tag test can
+/// stop the simulation but does not change that address if the test and
+/// member expression are both pure. Keep the checks on the actual read.
+pub(in crate::ast) fn effectful_address(mut place: &Expr) -> bool {
+    while let Expr::Call {
+        callee:
+            Callee::Checked {
+                check: crate::system_functions::AccessCheck::TaggedMember,
+                ..
+            },
+        args,
+        ..
+    } = place
+        && let [Some(test), Some(member)] = args.as_slice()
+        && !inlining::effectful(test)
+    {
+        place = member;
+    }
+    inlining::effectful(place)
 }
 
 pub(in crate::ast) fn checked_value(

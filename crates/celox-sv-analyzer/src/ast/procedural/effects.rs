@@ -1435,7 +1435,7 @@ impl BodyBuilder<'_, '_, '_> {
         // of its declared range (`q[i].m[8]` of `bit [15:8] m`).
         if let Some((ty, _)) =
             containers::element_member(id, native, &self.tree, self.session, &self.dims)?
-            && !ty.is_unpacked_struct_in(&self.session.types)
+            && (!ty.unpacked_ranges().is_empty() || !ty.is_unpacked_struct_in(&self.session.types))
         {
             return Ok(self.hidden(ty));
         }
@@ -1494,6 +1494,9 @@ impl BodyBuilder<'_, '_, '_> {
             }
             semantic_types::TyData::String => {
                 type_binding::builtin_type("string", None).expect("a builtin type")
+            }
+            semantic_types::TyData::Chandle => {
+                type_binding::builtin_type("chandle", None).expect("a builtin type")
             }
             semantic_types::TyData::Class(semantic_types::Decl::Class(decl)) => {
                 let class = self.session.types.decl(decl).name.clone();
@@ -1611,7 +1614,7 @@ impl BodyBuilder<'_, '_, '_> {
         // The operand is read and then written: a select of it must not
         // change in between. A member read through a virtual interface checks
         // for `null`, which changes nothing; its handle is pure.
-        if inlining::effectful(&current)
+        if packed_structs::effectful_address(&current)
             && virtual_interfaces::native_member(
                 &self.tree,
                 self.session,

@@ -47,14 +47,13 @@ impl BodyBuilder<'_, '_, '_> {
             return Ok(Some(stmt));
         }
         if let Some(mut call) =
-            mailboxes::value(&self.tree, self.session, root, native, &self.dims, true)?
+            mailboxes::call(&self.tree, self.session, root, native, &self.dims, true)?
         {
-            self.rename_expr(&mut call);
-            let stmt = Stmt::Eval(call);
-            if events::blocks(&stmt) {
+            if events::process_effect(call.op) == events::ProcessEffect::Blocks {
                 self.allow_timing("mailbox put, get or peek")?;
             }
-            return Ok(Some(stmt));
+            call.rename(|expr| self.rename_expr(expr));
+            return call.statement(self.session).map(Some);
         }
         // The rand_mode of a static rand property is one bit every object
         // shares (IEEE 1800-2023 18.8).

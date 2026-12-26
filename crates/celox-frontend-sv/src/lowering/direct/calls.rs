@@ -1,7 +1,9 @@
 //! Functions and class methods run within one process activation.
 //! Bind the body once per instance and evaluate actual arguments at the call.
 use super::*;
-use celox_frontend_core::direct::{Function, FunctionStep as Step, Input, Invocation, LoopTest};
+use celox_frontend_core::direct::{
+    ContainerMethod, Function, FunctionStep as Step, Input, Invocation, LoopTest,
+};
 use sv::ir::{ParamDirection, Subroutine};
 
 struct Effects {
@@ -163,16 +165,76 @@ fn reference_members<'a>(
     (names.len() == parts.len()).then(|| names.iter().zip(parts))
 }
 
+/// Merge a floating-point payload into the current bits of an array property.
+fn replace_element(
+    field: &SourceExpr,
+    value: SourceExpr,
+    width: usize,
+    bits: usize,
+    offset: SourceExpr,
+) -> SourceExpr {
+    use sv::ir::{BinaryOp, UnaryOp};
+    let binary = |left, op, right| SourceExpr::Binary {
+        left: Box::new(left),
+        op,
+        right: Box::new(right),
+    };
+    let shift = |expr| {
+        binary(
+            SourceExpr::Resize {
+                expr: Box::new(expr),
+                width,
+                signed: false,
+            },
+            BinaryOp::Shl,
+            offset.clone(),
+        )
+    };
+    let mask = shift(SourceExpr::Literal(format!("{bits}'b{}", "1".repeat(bits))));
+    let keep = SourceExpr::Unary {
+        op: UnaryOp::BitNot,
+        expr: Box::new(mask),
+    };
+    binary(
+        binary(field.clone(), BinaryOp::BitAnd, keep),
+        BinaryOp::BitOr,
+        shift(value),
+    )
+}
+
 impl<'a> Context<'a> {
+    // A row's concatenation protects its payload on a value read. References
+    // need the underlying variable before the process captures the index.
+    fn array_reference(&self, actual: &SourceExpr) -> Option<SourceExpr> {
+        let SourceExpr::Select { signed, .. } = actual else {
+            return None;
+        };
+        let sv::ir::LValue::Select { name, msb, lsb, .. } =
+            floating::array_target(actual, self.variables, self.names)?
+        else {
+            return None;
+        };
+        Some(SourceExpr::Select {
+            expr: Box::new(SourceExpr::Ident(name)),
+            msb,
+            lsb,
+            signed: *signed,
+        })
+    }
+
     pub(in crate::lowering) fn bind_arguments(
         &mut self,
         task: &Subroutine,
         args: &[Option<SourceExpr>],
         order: &[usize],
     ) -> Option<Arguments> {
-        self.bind_outputs(task, args, order, |_, name| {
-            Some(SourceExpr::Ident(name.to_owned()))
-        })
+        self.bind_outputs(
+            task,
+            args,
+            order,
+            |_, name| Some(SourceExpr::Ident(name.to_owned())),
+            |_, _, _| false,
+        )
     }
 
     pub(in crate::lowering) fn bind_outputs(
@@ -181,6 +243,7 @@ impl<'a> Context<'a> {
         args: &[Option<SourceExpr>],
         order: &[usize],
         mut result: impl FnMut(&mut Self, &str) -> Option<SourceExpr>,
+        mut defer: impl FnMut(usize, &SourceExpr, &SourceExpr) -> bool,
     ) -> Option<Arguments> {
         use sv::ir::LValue;
         if args.len() > task.params.len() || (!order.is_empty() && order.len() != task.params.len())
@@ -215,7 +278,8 @@ impl<'a> Context<'a> {
                         if let SourceExpr::Ident(actual) = part {
                             refs.insert(name.clone(), actual.clone());
                         } else {
-                            captures.push((inputs.len(), name.clone(), part.clone()));
+                            let place = self.array_reference(part).unwrap_or_else(|| part.clone());
+                            captures.push((inputs.len(), name.clone(), place));
                         }
                     }
                     continue;
@@ -244,11 +308,16 @@ impl<'a> Context<'a> {
             {
                 let output = result(self, &param.name)?;
                 let value = procedural::argument_value(param, output.clone());
+                if defer(outputs.len(), actual, &value) {
+                    continue;
+                }
                 if let Some(store) = self.place_output(actual, &value) {
                     outputs.push(SourceStmt::Eval(store));
                     continue;
                 }
-                let parts = procedural::lvalue_from_expr(actual)?;
+                let parts = floating::array_target(actual, self.variables, self.names)
+                    .map(|target| vec![target])
+                    .or_else(|| procedural::lvalue_from_expr(actual))?;
                 let guards = procedural::tagged_actual_guards(actual);
                 if !guards.is_empty() {
                     outputs.push(SourceStmt::Eval(actual.clone()));
@@ -289,26 +358,40 @@ impl<'a> Context<'a> {
 
     // Resolve output actuals at return, including a receiver or index
     // changed by the callee. Real elements cross the heap as raw bits.
-    fn place_output(&self, actual: &SourceExpr, value: &SourceExpr) -> Option<SourceExpr> {
-        use sv::ir::{Callee, ContainerOp, ObjectOp, SystemFunction as F};
+    pub(in crate::lowering) fn place_output(
+        &self,
+        actual: &SourceExpr,
+        value: &SourceExpr,
+    ) -> Option<SourceExpr> {
+        use sv::ir::{Callee, ContainerOp, ObjectOp};
         let mut rhs = value.clone();
         let mut target = actual;
-        if let SourceExpr::Call {
-            callee: Callee::System(f @ (F::Bitstoreal | F::Bitstoshortreal)),
-            args,
-            ..
-        } = actual
-        {
-            target = args.first()?.as_ref()?;
+        let decoded = floating::decoded_element(actual);
+        if let Some((place, encode)) = decoded {
+            target = place;
             rhs = SourceExpr::Call {
-                callee: Callee::System(if *f == F::Bitstoreal {
-                    F::Realtobits
-                } else {
-                    F::Shortrealtobits
-                }),
+                callee: Callee::System(encode),
                 args: vec![Some(rhs)],
                 arg_order: vec![],
             };
+        }
+        let row = ff::row_place(actual);
+        if (decoded.is_some() || row.is_some())
+            && let SourceExpr::Select { expr, lsb, .. } = target
+        {
+            let expr = row.unwrap_or(expr);
+            // The field is a flat payload. Replace the element or row at the
+            // return-time index. An invalid index shifts past the field.
+            let width = self.natural(expr)?.0;
+            let bits = self.natural(&rhs)?.0;
+            let offset = expr_from_const_expr(lsb)?;
+            rhs = replace_element(expr, rhs, width, bits, offset);
+            if let Some((get, member)) = ff::process::record_member(expr) {
+                rhs = member.updated(Some(get.clone()), rhs, false)?;
+                target = get;
+            } else {
+                target = expr;
+            }
         }
         if let SourceExpr::Select { expr, msb, lsb, .. } = target {
             let width = self.natural(expr)?.0;
@@ -620,16 +703,17 @@ impl<'a> Context<'a> {
             let SourceExpr::Ident(name) = part else {
                 self.process_random?;
                 let width = b.width;
-                let part = ff::element_place(part);
-                let place = self.place_operand(part)?;
-                let mut target = &place;
-                while let Op::Checked(_, _, inner) = &target.op {
-                    target = inner;
-                }
+                let row = self.array_reference(part);
+                let part = ff::element_place(row.as_ref().unwrap_or(part));
+                let mut place = self.place_operand(part)?;
                 if place.width != width {
                     return None;
                 }
-                match &target.op {
+                let mut target = &mut place;
+                while let Op::Checked(_, _, ref mut inner) = target.op {
+                    target = inner;
+                }
+                match &mut target.op {
                     Op::Object(method, _)
                         if matches!(
                             **method,
@@ -637,10 +721,18 @@ impl<'a> Context<'a> {
                         ) => {}
                     Op::Slice(base, _) | Op::Select(base, _) if matches!(base.op, Op::Read(_)) => {}
                     Op::Container(
-                        celox_frontend_core::direct::ContainerMethod::Element { .. }
-                        | celox_frontend_core::direct::ContainerMethod::Reference,
-                        ..,
+                        method @ (ContainerMethod::Element { .. } | ContainerMethod::Reference),
+                        _,
+                        args,
                     ) => {
+                        if matches!(method, ContainerMethod::Element { fixed_row: false })
+                            && let Some(counter) = self.cell_counter()
+                        {
+                            // A reference binds a cell in place of reading
+                            // the element or evaluating its default row.
+                            args.truncate(2);
+                            args.push(counter.clone());
+                        }
                         self.container_receiver(&place, part)?;
                     }
                     _ => return None,

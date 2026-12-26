@@ -678,7 +678,13 @@ impl BodyBuilder<'_, '_, '_> {
                     "nonblocking assignment to a class property or container element",
                 ));
             }
-            let (source, unique) = self.hidden_of(left)?;
+            // A selected row still has unpacked dimensions. Stage the
+            // value using the selected member's type, retaining its bounds
+            // and its element type while evaluating the destination.
+            let (source, unique) = match &member_context {
+                Some((_, ty)) if !ty.unpacked_ranges().is_empty() => self.hidden(ty.clone()),
+                _ => self.hidden_of(left)?,
+            };
             self.rename_expr(&mut rhs);
             prelude.push(Stmt::Assign {
                 lhs: LValue::Ident(unique),
@@ -699,8 +705,7 @@ impl BodyBuilder<'_, '_, '_> {
         if let Some(deferred) = deferred_destination_checks {
             *deferred = guards;
         } else if !guards.is_empty()
-            && let LValue::Ident(name) = &written
-            && let Some(shape) = self.dims.get(name).filter(|shape| shape.real)
+            && let Some(shape) = packed_structs::real_leaf(&written, &self.dims)
         {
             rhs = packed_structs::checked_real(guards, rhs, shape.shortreal);
         } else {
@@ -1094,9 +1099,7 @@ impl BodyBuilder<'_, '_, '_> {
                 left,
                 native,
                 &self.dims,
-            )
-            .transpose()?
-            {
+            )? {
                 // The select is bound against the member's template.
                 Some((handle, ty, member)) => {
                     let lowered = expression_binding::variable_lvalue(
@@ -1115,6 +1118,9 @@ impl BodyBuilder<'_, '_, '_> {
             },
         };
         clocking::reject_write(left, native, &self.tree, self.session, &self.dims)?;
+        if op != "=" {
+            self.reject_tagged_integral_target(left)?;
+        }
         let (found, _) = virtual_interfaces::member(self.session, &ty, &member)?;
         let found = found.clone();
         virtual_interfaces::check_write(self.session, &ty, &member)?;
@@ -1123,9 +1129,35 @@ impl BodyBuilder<'_, '_, '_> {
                 "procedural assignment to net `{member}` through a virtual interface"
             )));
         }
-        let target = dimensions_from_type(&found.type_in(&mut self.session.types));
+        let target = found.type_in(&mut self.session.types);
+        // As on a local variable, a field supplies the assignment context
+        // and a write through a tagged union must check the active tag.
+        let (mut guards, context) = if selected.is_none() {
+            (Vec::new(), Some(dimensions_from_type(&target)))
+        } else if target.has_packed_members()
+            && let Some((guards, ty)) = expression_binding::member_context(
+                left,
+                native,
+                &self.tree,
+                self.session,
+                &self.dims,
+            )?
+        {
+            let mut shape = dimensions_from_type(&ty);
+            if ty.has_enumeration()
+                && assignments::union_member(&self.tree, self.session, left, native, &self.dims)?
+            {
+                shape = shape.without_enum();
+            }
+            (guards, Some(shape))
+        } else {
+            (Vec::new(), None)
+        };
+        for guard in &mut guards {
+            self.rename_expr(guard);
+        }
         let mut value = match (&selected, op) {
-            (Some((written, _)), "=") => expression_binding::expression(
+            (Some((written, _)), "=") if context.is_none() => expression_binding::expression(
                 right,
                 native,
                 written,
@@ -1133,13 +1165,13 @@ impl BodyBuilder<'_, '_, '_> {
                 self.session,
                 &self.dims,
             )?,
-            (None, "=") => expression_binding::bind_value(
+            (_, "=") => expression_binding::bind_value(
                 right,
                 native,
                 &self.tree,
                 self.session,
                 &self.dims,
-                Some(&target),
+                context.as_ref(),
             )?,
             _ => expression_binding::value(right, native, &self.tree, self.session, &self.dims)?,
         };
@@ -1150,6 +1182,11 @@ impl BodyBuilder<'_, '_, '_> {
         let template = virtual_interfaces::template(&ty.key(), &member);
         let stmt =
             virtual_interfaces::dispatch(self.session, handle, &ty, &member, |session, signal| {
+                let checks: Vec<_> = guards
+                    .iter()
+                    .cloned()
+                    .map(|guard| virtual_interfaces::rename(guard, &template, &signal))
+                    .collect();
                 let lhs = match &selected {
                     Some((_, lhs @ LValue::Select { name, .. })) if *name == template => {
                         let mut lhs = lhs.clone();
@@ -1170,6 +1207,21 @@ impl BodyBuilder<'_, '_, '_> {
                 } else {
                     assignment_op_expr(&self.tree, session, &lhs, op, value.clone(), &self.dims)?
                 };
+                // A checked expression has a fixed width. Supply the
+                // selected field's context first, just as on a local write.
+                let rhs = if !checks.is_empty()
+                    || matches!(
+                        lhs,
+                        LValue::Select {
+                            is_2state: true,
+                            ..
+                        }
+                    ) {
+                    coerce_procedural_assignment_rhs(&self.tree, rhs, &lhs, &self.dims)
+                } else {
+                    rhs
+                };
+                let rhs = packed_structs::checked_value(checks, rhs, &self.tree, &self.dims)?;
                 Ok(vec![Stmt::Assign {
                     lhs,
                     rhs,

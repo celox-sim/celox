@@ -6,25 +6,52 @@ use super::*;
 /// A real element is read through a precision-specific decode around its
 /// heap access. Preserve the underlying location for output and inout arguments.
 pub(in crate::lowering) fn element_place(expr: &sv::ir::Expr) -> &sv::ir::Expr {
-    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp, SystemFunction};
-    if let Expr::Call {
-        callee: Callee::System(SystemFunction::Bitstoreal | SystemFunction::Bitstoshortreal),
-        args,
+    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp};
+    let Some((value, _)) = floating::decoded_element(expr) else {
+        return expr;
+    };
+    let base = match value {
+        Expr::Select { expr, .. } if super::process::record_member(expr).is_some() => return value,
+        Expr::Select { expr, .. } => &**expr,
+        _ => value,
+    };
+    let Expr::Call {
+        callee: Callee::Object(op),
         ..
-    } = expr
-        && let [
-            Some(
-                get @ Expr::Call {
-                    callee: Callee::Object(op),
-                    ..
-                },
-            ),
-        ] = args.as_slice()
-        && matches!(op.as_ref(), ObjectOp::Container { op: ContainerOp::Get, layout } if layout.real)
-    {
-        get
-    } else {
-        expr
+    } = base
+    else {
+        return expr;
+    };
+    match op.as_ref() {
+        ObjectOp::Container {
+            op: ContainerOp::Get,
+            layout,
+        } if layout.real => value,
+        ObjectOp::Load(_) if matches!(value, Expr::Select { .. }) => value,
+        _ => expr,
+    }
+}
+
+/// Storage of a real array row marked by the analyzer for raw copy-out.
+/// Variable rows are handled by floating::array_target.
+pub(in crate::lowering) fn row_place(actual: &sv::ir::Expr) -> Option<&sv::ir::Expr> {
+    use sv::ir::{Callee, Expr, ObjectOp};
+    let Expr::Select { expr, .. } = actual else {
+        return None;
+    };
+    let Expr::Concat(parts) = &**expr else {
+        return None;
+    };
+    let [place] = parts.as_slice() else {
+        return None;
+    };
+    match place {
+        Expr::Call {
+            callee: Callee::Object(op),
+            ..
+        } if matches!(op.as_ref(), ObjectOp::Load(_)) => Some(place),
+        _ if super::process::record_member(place).is_some() => Some(place),
+        _ => None,
     }
 }
 
@@ -68,6 +95,15 @@ impl Ff<'_, '_> {
         &mut self,
         expr: &sv::ir::Expr,
     ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
+        self.capture_request_actual(expr, false, None)
+    }
+
+    pub(super) fn capture_request_actual(
+        &mut self,
+        expr: &sv::ir::Expr,
+        by_ref: bool,
+        slots: Option<&mut Vec<SourceVarId>>,
+    ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
         use sv::ir::{Callee, Expr, LValue};
         // A place comes with the checks of the tags its selection crosses,
         // which its write applies as a variable's does.
@@ -81,8 +117,9 @@ impl Ff<'_, '_> {
         {
             place = value;
         }
+        let frozen = slots.is_some();
         if let Some((actual, read)) =
-            self.capture_place_actual(place, &tagged_actual_guards(expr))?
+            self.capture_place_actual(place, &tagged_actual_guards(expr), by_ref, slots)?
         {
             return Ok((actual, read, Vec::new()));
         }
@@ -93,8 +130,14 @@ impl Ff<'_, '_> {
         let signed = self.expr_signed(expr);
         let mut captured = Vec::new();
         for part in parts {
-            let part = self.hoist_lvalue(&part)?;
-            captured.push(self.freeze_lvalue(part)?);
+            // A staged mailbox has already captured each position at
+            // the same source expression as the direct process.
+            if frozen {
+                captured.push(part);
+            } else {
+                let part = self.hoist_lvalue(&part)?;
+                captured.push(self.freeze_lvalue(part)?);
+            }
         }
         let reads = captured
             .iter()
@@ -154,10 +197,12 @@ impl Ff<'_, '_> {
     /// (written whole), or a select of an integral one: its
     /// object, container and index are evaluated now, in that order, into
     /// temporaries, and its select positions frozen as a variable's are.
-    pub(super) fn capture_place_actual(
+    fn capture_place_actual(
         &mut self,
         expr: &sv::ir::Expr,
         guards: &[sv::ir::Expr],
+        by_ref: bool,
+        slots: Option<&mut Vec<SourceVarId>>,
     ) -> Result<Option<(SystemActual, sv::ir::Expr)>, sv::AnalyzerError> {
         use sv::ir::{Callee, ContainerOp, Expr, LValue, ObjectOp};
         let (place, select) = match element_place(expr) {
@@ -169,6 +214,20 @@ impl Ff<'_, '_> {
             } => (&**place, Some((msb, lsb))),
             place => (place, None),
         };
+        // For q[i].gain[j], capture the container and i once. Keep j
+        // relative to gain so an invalid j cannot select another member.
+        let element_bits = select
+            .and_then(|_| floating::decoded_element(expr))
+            .map(|(_, encode)| encode);
+        let row = row_place(expr);
+        let place = row.unwrap_or(place);
+        let (place, member) = if (row.is_some() || element_bits.is_some())
+            && let Some((get, member)) = super::process::record_member(place)
+        {
+            (get, Some(member))
+        } else {
+            (place, None)
+        };
         let Expr::Call {
             callee: Callee::Object(op),
             args,
@@ -177,12 +236,37 @@ impl Ff<'_, '_> {
         else {
             return Ok(None);
         };
+        // Heap records are immutable. Keep the container address, then
+        // unbox its current element and replace it with a fresh record at
+        // copy-out so that copies and other members remain independent.
+        let (op, args, record) = match (&**op, args.as_slice()) {
+            (
+                ObjectOp::Unbox(record),
+                [
+                    Some(Expr::Call {
+                        callee: Callee::Object(get),
+                        args,
+                        ..
+                    }),
+                ],
+            ) if matches!(
+                get.as_ref(),
+                ObjectOp::Container {
+                    op: ContainerOp::Get,
+                    ..
+                }
+            ) =>
+            {
+                (get, args, Some(record))
+            }
+            _ => (op, args, None),
+        };
         let (store, args, width, four_state) = match (&**op, args.as_slice()) {
             // A property holding a handle is written whole.
             (ObjectOp::Load(field), [Some(handle)])
                 if field.handle.is_none() || select.is_none() =>
             {
-                let object = self.capture_handle(handle)?;
+                let object = self.capture_request_handle(handle, slots)?;
                 (
                     ObjectOp::Store(*field),
                     vec![object],
@@ -196,11 +280,26 @@ impl Ff<'_, '_> {
                     layout,
                 },
                 [Some(container), Some(index)],
-            ) if layout.handle.is_none() || select.is_none() => {
-                let address = self.capture_output_element(container, index, layout)?;
+            ) if record.is_some()
+                || member.is_some()
+                || layout.handle.is_none()
+                || select.is_none() =>
+            {
+                let (read, address) = self.capture_output_element(
+                    container,
+                    index,
+                    layout,
+                    by_ref && select.is_none(),
+                    slots,
+                )?;
+                let op = if read == ContainerOp::RefValue {
+                    ContainerOp::RefStore
+                } else {
+                    ContainerOp::Set
+                };
                 (
                     ObjectOp::Container {
-                        op: ContainerOp::Set,
+                        op,
                         layout: layout.clone(),
                     },
                     address,
@@ -214,7 +313,7 @@ impl Ff<'_, '_> {
                     layout,
                 },
                 [Some(queue @ Expr::Ident(_)), Some(cell)],
-            ) if layout.handle.is_none() || select.is_none() => (
+            ) if member.is_some() || layout.handle.is_none() || select.is_none() => (
                 ObjectOp::Container {
                     op: ContainerOp::RefStore,
                     layout: layout.clone(),
@@ -225,8 +324,18 @@ impl Ff<'_, '_> {
             ),
             _ => return Ok(None),
         };
+        let load_op = match &store {
+            ObjectOp::Container {
+                op: ContainerOp::RefStore,
+                layout,
+            } => Box::new(ObjectOp::Container {
+                op: ContainerOp::RefValue,
+                layout: layout.clone(),
+            }),
+            _ => op.clone(),
+        };
         let load = Expr::Call {
-            callee: Callee::Object(op.clone()),
+            callee: Callee::Object(load_op),
             args: args.iter().cloned().map(Some).collect(),
             arg_order: Vec::new(),
         };
@@ -235,12 +344,34 @@ impl Ff<'_, '_> {
             ObjectOp::Container {
                 op: ContainerOp::Set,
                 layout,
-            } => Some(layout),
+            } if record.is_none() => Some(layout),
             _ => None,
+        };
+        let wrap = |op, expr| Expr::Call {
+            callee: Callee::Object(Box::new(op)),
+            args: vec![Some(expr)],
+            arg_order: Vec::new(),
+        };
+        let (load, width, four_state) = if let Some(record) = record {
+            (
+                wrap(ObjectOp::Unbox(record.clone()), load),
+                record.width(),
+                self.m.four_state && record.fields.iter().any(|f| f.four_state),
+            )
+        } else {
+            (load, width, four_state)
         };
         let load = match layout {
             Some(layout) => layout.decode_element(load, super::locators::system),
             None => load,
+        };
+        let (load, width, four_state, member) = if let Some(member) = member {
+            let (field, width) = member
+                .read_member(load.clone())
+                .ok_or_else(|| unsupported("record member output actual"))?;
+            (field, width, false, Some((member, load)))
+        } else {
+            (load, width, four_state, None)
         };
         // The local is written after the request, from its result.
         let (id, local) = self.m.temp("actual_value", width, false, four_state);
@@ -254,7 +385,7 @@ impl Ff<'_, '_> {
             ObjectOp::Container { layout, .. } => layout.handle,
             _ => None,
         };
-        if let Some(handle) = handle {
+        if let Some(handle) = handle.filter(|_| record.is_none() && member.is_none()) {
             variable.value_kind = match handle {
                 sv::ir::HandleProperty::Object => celox_design::ValueKind::ObjRef,
                 sv::ir::HandleProperty::String => celox_design::ValueKind::StrRef,
@@ -284,10 +415,26 @@ impl Ff<'_, '_> {
             },
             LValue::Ident(_) => load.clone(),
         };
+        // The local still holds the entire field as bits. Convert just
+        // the selected element on copy-in and copy-out.
+        let read = match expr {
+            Expr::Call {
+                callee: Callee::System(decode),
+                ..
+            } if element_bits.is_some() => super::locators::system(*decode, read),
+            _ => read,
+        };
         let value = Expr::Ident(local.clone());
-        let value = match layout {
-            Some(layout) => layout.encode_element(value, super::locators::system),
+        let value = match member {
+            Some((member, current)) => member
+                .updated(Some(current), value, false)
+                .ok_or_else(|| unsupported("record member output actual"))?,
             None => value,
+        };
+        let value = match (record, layout) {
+            (Some(record), _) => wrap(ObjectOp::Box(record.clone()), value),
+            (_, Some(layout)) => layout.encode_element(value, super::locators::system),
+            _ => value,
         };
         let store = Expr::Call {
             callee: Callee::Object(Box::new(store)),
@@ -312,6 +459,7 @@ impl Ff<'_, '_> {
                     local,
                     load,
                     store,
+                    element_bits,
                     guards,
                 }),
             },
@@ -326,7 +474,9 @@ impl Ff<'_, '_> {
         receiver: &sv::ir::Expr,
         index: &sv::ir::Expr,
         layout: &sv::ir::ContainerLayout,
-    ) -> Result<Vec<sv::ir::Expr>, sv::AnalyzerError> {
+        by_ref: bool,
+        mut slots: Option<&mut Vec<SourceVarId>>,
+    ) -> Result<(sv::ir::ContainerOp, Vec<sv::ir::Expr>), sv::AnalyzerError> {
         use celox_design::ValueKind;
         use sv::ir::{Callee, ContainerKind, ContainerOp, Expr, ObjectOp};
         let receiver = match receiver {
@@ -336,25 +486,44 @@ impl Ff<'_, '_> {
                 args,
                 arg_order,
             } => {
-                let address = match (op.as_ref(), args.as_slice()) {
-                    (ObjectOp::Load(_), [Some(owner)]) => vec![self.capture_handle(owner)?],
+                let (op, address) = match (op.as_ref(), args.as_slice()) {
+                    (ObjectOp::Load(_), [Some(owner)]) => (
+                        op.clone(),
+                        vec![self.capture_request_handle(owner, slots.as_deref_mut())?],
+                    ),
                     (
                         ObjectOp::Container {
                             op: ContainerOp::Get,
                             layout,
                         },
                         [Some(outer), Some(key)],
-                    ) => self.capture_output_element(outer, key, layout)?,
+                    ) => {
+                        let (read, address) = self.capture_output_element(
+                            outer,
+                            key,
+                            layout,
+                            by_ref,
+                            slots.as_deref_mut(),
+                        )?;
+                        (
+                            Box::new(ObjectOp::Container {
+                                op: read,
+                                layout: layout.clone(),
+                            }),
+                            address,
+                        )
+                    }
                     _ => return Err(unsupported("output actual of a selected container")),
                 };
                 Expr::Call {
-                    callee: Callee::Object(op.clone()),
+                    callee: Callee::Object(op),
                     args: address.into_iter().map(Some).collect(),
                     arg_order: arg_order.clone(),
                 }
             }
             _ => return Err(unsupported("output actual of a selected container")),
         };
+        let bind = by_ref && super::process::mailbox_element_ref(layout, index);
         let index = self.hoist(index)?;
         let context = super::containers::key_context(layout.kind, ContainerOp::Get);
         let (width, signed) = match context {
@@ -378,15 +547,37 @@ impl Ff<'_, '_> {
             self.m.four_state && kind == ValueKind::Bits,
             kind,
         )?;
-        let value = self.eval(&index, Some((width, signed)))?;
+        // Extend the original expression before storing the typed index.
+        let value = self.eval(&index, Some((width, self.expr_signed(&index))))?;
         self.store(id, SIROffset::Static(0), width, value);
-        Ok(vec![receiver, Expr::Ident(name)])
+        if let Some(slots) = slots.as_deref_mut() {
+            slots.push(id);
+        }
+        // Bind each variable-size dimension. An outer queue can move a
+        // surviving row, or the caller can delete a whole associative row.
+        if bind {
+            let cell = self.capture_element_cell(&receiver, &Expr::Ident(name), layout)?;
+            if let Some(slots) = slots {
+                slots.push(self.m.id(&cell).expect("captured element"));
+            }
+            Ok((ContainerOp::RefValue, vec![receiver, Expr::Ident(cell)]))
+        } else {
+            Ok((ContainerOp::Get, vec![receiver, Expr::Ident(name)]))
+        }
     }
 
     /// A class handle evaluated now into a temporary that keeps its object.
     pub(super) fn capture_handle(
         &mut self,
         handle: &sv::ir::Expr,
+    ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        self.capture_request_handle(handle, None)
+    }
+
+    pub(super) fn capture_request_handle(
+        &mut self,
+        handle: &sv::ir::Expr,
+        slots: Option<&mut Vec<SourceVarId>>,
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
         if self.fork_box(handle).is_some() {
             return Ok(handle.clone());
@@ -400,6 +591,9 @@ impl Ff<'_, '_> {
         )?;
         let object = self.handle(handle)?;
         self.store(id, SIROffset::Static(0), 32, object);
+        if let Some(slots) = slots {
+            slots.push(id);
+        }
         Ok(sv::ir::Expr::Ident(name))
     }
 
@@ -418,7 +612,10 @@ impl Ff<'_, '_> {
             self.check_tagged_guards(&place.guards)?;
         }
         let converted;
-        let value = if actual.two_state {
+        let value = if let Some(encode) = actual.place.as_ref().and_then(|p| p.element_bits) {
+            converted = super::locators::system(encode, value.clone());
+            &converted
+        } else if actual.two_state {
             converted = sv::ir::Expr::Unary {
                 op: sv::ir::UnaryOp::ToTwoState,
                 expr: Box::new(value.clone()),
@@ -464,6 +661,17 @@ pub(in crate::lowering) struct SystemActual {
     pub(super) two_state: bool,
 }
 
+impl SystemActual {
+    /// Ordinary variable targets need no store through a property or element.
+    pub(super) fn variables(parts: Vec<sv::ir::LValue>) -> Self {
+        Self {
+            parts,
+            place: None,
+            two_state: false,
+        }
+    }
+}
+
 /// Whether output actual `expr` is read through a conversion to two states,
 /// as a two-state member of a four-state structure is.
 fn two_state_member(expr: &sv::ir::Expr) -> bool {
@@ -486,5 +694,6 @@ pub(super) struct SystemPlace {
     pub(super) local: String,
     pub(super) load: sv::ir::Expr,
     pub(super) store: sv::ir::Expr,
+    element_bits: Option<sv::ir::SystemFunction>,
     pub(super) guards: Vec<sv::ir::Expr>,
 }

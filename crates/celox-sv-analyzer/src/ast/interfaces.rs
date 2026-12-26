@@ -150,6 +150,42 @@ fn prototypes(
     prototypes_from_files(&files, &paths, selected, options, analyze_packages)
 }
 
+/// The definitions an interface signature needs to resolve its clocking
+/// inputs (14.5, 25.9). Follow inner instances across source files so
+/// that imports and compilation-unit declarations are available where
+/// each interface is declared, including for a specialization.
+fn signature_definitions(
+    files: &[File<'_>],
+    nested: &HashSet<String>,
+) -> Converted<HashMap<String, (usize, ScopeHandle)>> {
+    let mut definitions = HashMap::default();
+    if nested.is_empty() {
+        return Ok(definitions);
+    }
+    let mut interfaces = HashMap::default();
+    for (index, file) in files.iter().enumerate() {
+        for (scope, unit) in roots(&file.syntax_tree)? {
+            if unit.kind == native::UnitKind::Interface {
+                interfaces.insert(native_name(&unit.name), (index, scope, unit));
+            }
+        }
+    }
+    let mut pending = nested.iter().cloned().collect::<Vec<_>>();
+    while let Some(name) = pending.pop() {
+        let Some((index, scope, unit)) = interfaces.remove(&name) else {
+            continue;
+        };
+        let native = files[index].syntax_tree.declarations();
+        for item in body_items(unit, native)? {
+            if let native::BodyItemKind::Instance(id) = native.body_item(item).kind {
+                pending.push(native_name(&native.instantiation(id).name));
+            }
+        }
+        definitions.insert(name, (index, scope));
+    }
+    Ok(definitions)
+}
+
 fn prototypes_from_files(
     files: &[File<'_>],
     paths: &[&Path],
@@ -196,7 +232,18 @@ fn prototypes_from_files(
         .zip(paths)
         .map(|(file, path)| (&file.syntax_tree, *path))
         .collect::<Vec<_>>();
-    let packages = if analyze_packages != Packages::None {
+    let mut nested = HashSet::default();
+    for decl in &declarations {
+        if !decl.clockings.is_empty()
+            && interface_binding::reads_inner_interface(
+                &files[decl.file].syntax_tree.scoped(decl.scope)?,
+            )?
+        {
+            nested.insert(decl.name.clone());
+        }
+    }
+    let definitions = signature_definitions(files, &nested)?;
+    let mut packages = if analyze_packages != Packages::None {
         // Only the packages the interfaces name, and those they depend on:
         // the classes of others may use the virtual interface types these
         // prototypes declare.
@@ -205,11 +252,15 @@ fn prototypes_from_files(
         // analyzed.
         let mut needed = HashSet::default();
         let mut units = HashSet::default();
-        for interface in &declarations {
-            let tree = &files[interface.file].syntax_tree;
-            let scoped = tree.scoped(interface.scope)?;
+        for (index, scope) in declarations
+            .iter()
+            .map(|decl| (decl.file, decl.scope))
+            .chain(definitions.values().copied())
+        {
+            let tree = &files[index].syntax_tree;
+            let scoped = tree.scoped(scope)?;
             needed.extend(super::imports::ScopeImports::from_scope(&scoped)?.packages);
-            if units.insert(paths[interface.file].to_path_buf()) {
+            if units.insert(paths[index].to_path_buf()) {
                 let unit = tree.compilation_scope();
                 needed.extend(super::imports::ScopeImports::from_scope(&unit)?.packages);
             }
@@ -231,6 +282,16 @@ fn prototypes_from_files(
         }
         packages
     };
+    let mut sources = HashMap::default();
+    for (name, (index, _)) in definitions {
+        let tree = sources
+            .entry(index)
+            .or_insert_with(|| Arc::new(files[index].syntax_tree.clone()));
+        packages
+            .interface_sources
+            .insert(name, (tree.clone(), paths[index].to_owned()));
+    }
+    let packages = Arc::new(packages);
     let package_warnings = packages.warnings().to_vec();
     let mut package_design = packages.design();
     let mut used_names = design
@@ -278,7 +339,10 @@ fn prototypes_from_files(
                 );
                 let (module, properties, source) = {
                     let file = &files[interface.file];
-                    let scoped = file.syntax_tree.scoped(interface.scope)?;
+                    let scoped = interface_binding::signature_view(
+                        &file.syntax_tree.scoped(interface.scope)?,
+                        nested.contains(&interface.name),
+                    )?;
                     let members = interface
                         .members
                         .iter()
@@ -332,13 +396,16 @@ fn prototypes_from_files(
                                     .references
                                     .iter()
                                     .any(|(span, name)| written(span, name, &member.name))
-                                || interface.clocking_outputs.iter().any(|(block, var)| {
-                                    var == &member.name
-                                        && interface.references.iter().any(|(span, name)| {
-                                            written(span, name, block)
-                                                && file.next_member(*span).as_ref() == Some(var)
-                                        })
-                                })
+                                || interface
+                                    .clocking_outputs
+                                    .iter()
+                                    .any(|(block, var, signal)| {
+                                        signal == &member.name
+                                            && interface.references.iter().any(|(span, name)| {
+                                                written(span, name, block)
+                                                    && file.next_member(*span).as_ref() == Some(var)
+                                            })
+                                    })
                         })
                         .map(|member| member.name.clone())
                         .collect(),
@@ -1019,7 +1086,7 @@ struct InterfaceDecl {
     clocking_members: Vec<String>,
     /// The output and inout clockvars of the clocking blocks, by block, which
     /// a synchronous drive `cb.x <= e` writes.
-    clocking_outputs: Vec<(String, String)>,
+    clocking_outputs: Vec<(String, String, String)>,
 }
 
 impl InterfaceDecl {
@@ -1165,6 +1232,18 @@ impl InterfaceDecl {
             .filter(|name| self.member(name).is_some())
     }
 
+    /// The leaves driven by `block.var` (14.5, 14.16).
+    fn clocking_targets<'a>(
+        &'a self,
+        block: &'a str,
+        var: &'a str,
+    ) -> impl Iterator<Item = String> + 'a {
+        self.clocking_outputs
+            .iter()
+            .filter(move |(owner, name, _)| owner == block && name == var)
+            .map(|(_, _, signal)| signal.clone())
+    }
+
     /// The members that `functions` access: an output for a member one of
     /// them assigns, an input for one they only read.
     fn captured_members(&self, functions: &[String], file: &File<'_>) -> Captures {
@@ -1190,8 +1269,10 @@ impl InterfaceDecl {
                         // A synchronous drive writes the selected signal,
                         // never the event or any other output of the block.
                         if written && let Some(var) = file.next_member((*start, *end)) {
-                            captured.clocking_driven.insert(var.clone());
-                            captured.members.insert(var, Direction::Output);
+                            for signal in self.clocking_targets(name, &var) {
+                                captured.clocking_driven.insert(signal.clone());
+                                captured.members.insert(signal, Direction::Output);
+                            }
                         }
                         continue;
                     }
@@ -1821,9 +1902,9 @@ impl<'a> Design<'a> {
                 for member in &interface.clockings[block] {
                     listed.entry(member.clone()).or_insert(Direction::Input);
                 }
-                for (owner, var) in &interface.clocking_outputs {
+                for (owner, _, signal) in &interface.clocking_outputs {
                     if owner == block {
-                        listed.insert(var.clone(), Direction::Output);
+                        listed.insert(signal.clone(), Direction::Output);
                     }
                 }
             }
@@ -2240,8 +2321,10 @@ impl<'a> Design<'a> {
                         && declaration.clockings.contains_key(&item)
                         && let Some(var) = file.next_member(span)
                     {
-                        uses.clocking_drives
-                            .push((reference.handle.clone(), var, context));
+                        for target in declaration.clocking_targets(&item, &var) {
+                            uses.clocking_drives
+                                .push((reference.handle.clone(), target, context));
+                        }
                     } else {
                         uses.writes
                             .push((reference.handle.clone(), item.clone(), context));
@@ -3311,8 +3394,17 @@ impl InterfaceDecl {
         for parameter in unit.parameters.iter().flatten() {
             interface.collect_parameter(parameter, true, file)?;
         }
-        for id in &unit.items {
-            interface.collect_item(*id, file, interfaces)?;
+        for id in crate::source_tree::unit_items(unit, native) {
+            // A clocking block may be a generate item. A modport
+            // declaration must be directly in the interface (A.1.6).
+            if matches!(native.body_item(id).kind, native::BodyItemKind::Modport(_))
+                && !unit.items.contains(&id)
+            {
+                return Err(AnalyzerError::Parse(
+                    "modport declaration in a generate region (IEEE 1800-2023 A.1.6)".into(),
+                ));
+            }
+            interface.collect_item(id, file, interfaces)?;
         }
         for (modport, items) in &interface.modports {
             for item in items {
@@ -3806,8 +3898,10 @@ impl InterfaceDecl {
                     })?;
                 }
                 for var in block.vars.iter().filter(|var| var.output.is_some()) {
-                    self.clocking_outputs
-                        .push((block.name.clone(), var.name.clone()));
+                    for member in clocking::output_members(var, native)? {
+                        self.clocking_outputs
+                            .push((block.name.clone(), var.name.clone(), member));
+                    }
                 }
                 self.clockings.insert(block.name, variables);
                 self.items.push(Item::Process(span));

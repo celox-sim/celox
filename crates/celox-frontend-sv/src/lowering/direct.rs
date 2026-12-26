@@ -2055,17 +2055,23 @@ impl<'module> Context<'module> {
     ) -> Option<(usize, Expr)> {
         let (index, width) = self.target(name, driver)?;
         let variable = self.variables.get(&SourceVarId(index as u32))?;
-        let expr =
-            if let Some(precision) = variable.float.filter(|_| variable.array_dims.is_empty()) {
-                let rhs = self.prepare(rhs, self.four_state)?;
+        let expr = if let Some(precision) = variable.float {
+            let scalar = variable.array_dims.is_empty();
+            let rhs = self.prepare(rhs, self.four_state)?;
+            if scalar {
                 self.real_operand(&rhs, precision)?
-            } else if variable.value_kind == celox_design::ValueKind::StrRef
-                && variable.array_dims.is_empty()
-            {
-                self.string_value(rhs)?
             } else {
-                self.expr(rhs, Some(width))?
-            };
+                // Whole arrays, including rows used as input arguments,
+                // already contain one IEEE payload per element (7.6).
+                self.sized(&rhs, width, false)?
+            }
+        } else if variable.value_kind == celox_design::ValueKind::StrRef
+            && variable.array_dims.is_empty()
+        {
+            self.string_value(rhs)?
+        } else {
+            self.expr(rhs, Some(width))?
+        };
         let expr = match self.force_mask(index, driver) {
             Some(force) => forces::select(force, expr, None, self.four_state),
             None => expr,
@@ -3055,27 +3061,10 @@ impl<'module> Context<'module> {
                 return Some(resize(lookup, width, signed));
             }
             SourceExpr::Call {
-                callee:
-                    sv::ir::Callee::Checked {
-                        check,
-                        width: bits,
-                        signed: sign,
-                    },
-                args,
+                callee: sv::ir::Callee::Checked { .. },
                 ..
             } => {
-                let [Some(condition), Some(value)] = args.as_slice() else {
-                    return None;
-                };
-                let site = super::direct_process::access_check(self, *check);
-                let condition = self.condition(condition)?;
-                let value = self.expr(value, Some(*bits))?;
-                let checked = Expr {
-                    width: *bits,
-                    signed: *sign,
-                    op: Op::Checked(site, Box::new(condition), Box::new(value)),
-                };
-                return Some(resize(checked, width, signed));
+                return Some(resize(self.checked_access(expr)?, width, signed));
             }
             SourceExpr::Call {
                 callee: sv::ir::Callee::Subroutine(name),
