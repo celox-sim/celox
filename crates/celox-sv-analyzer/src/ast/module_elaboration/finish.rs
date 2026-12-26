@@ -639,6 +639,20 @@ impl ScopeElaboration<'_> {
                 .map(Arc::new)
                 .chain(self.imported_subroutines)
                 .collect(),
+            dpi_properties: dpi::properties(
+                &self.dpi_imports,
+                session
+                    .classes
+                    .values()
+                    .map(|(class, _)| class.as_ref())
+                    .chain(
+                        self.imported
+                            .classes
+                            .iter()
+                            .chain(&self.imported.object_classes)
+                            .map(Arc::as_ref),
+                    ),
+            ),
             dpi_imports: self.dpi_imports,
             constant_functions: syntax_tree.functions.clone(),
             symbolic_functions: self.functions,

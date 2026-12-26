@@ -64,12 +64,10 @@ impl Ff<'_, '_> {
                 unsupported(format!("omitted argument of DPI-C function `{name}`"))
             })?;
             if argument.is_array() {
-                // A sized formal supplies all the bounds for a selected
-                // row, a function result or an assignment pattern. Freeze
-                // a writable selector once, before evaluating later args.
+                // Freeze any selectors once, before evaluating later
+                // arguments. Open dimensions use the actual's bounds.
                 let value;
-                let actual = if !argument.is_open()
-                    && !matches!(actual, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
+                let actual = if !matches!(actual, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
                 {
                     let read = if argument.is_output() {
                         let (target, read, guards) = self.capture_system_actual(actual)?;
@@ -78,7 +76,11 @@ impl Ff<'_, '_> {
                     } else {
                         actual.clone()
                     };
-                    value = self.sized_dpi_array_value(argument, &read)?;
+                    value = if argument.is_open() {
+                        self.open_dpi_array_value(argument.dimensions().len(), actual, &read)?
+                    } else {
+                        self.sized_dpi_array_value(argument, &read)?
+                    };
                     &value
                 } else {
                     actual
