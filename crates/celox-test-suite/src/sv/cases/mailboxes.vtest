@@ -307,3 +307,52 @@ endmodule"#)
     end
 endmodule"#)
  (top Top) (run_until 2) (assert_eq ok 15))
+
+(case typed_scalar_real
+ (source "real.sv" #"module Top(output bit [4:0] ok);
+    mailbox #(real) m = new(1);
+    real d;
+    initial begin
+        m.put(-3.125);
+        ok[0] = !m.try_put(0.25);
+        m.peek(d);
+        ok[1] = d == -3.125 && m.num() == 1;
+        d = 0.0;
+        ok[2] = m.try_get(d) > 0 && d == -3.125;
+        ok[3] = m.try_put($bitstoreal(64'h8000_0000_0000_0000)) > 0;
+        m.get(d);
+        ok[4] = $realtobits(d) == 64'h8000_0000_0000_0000;
+    end
+endmodule"#)
+ (top Top) (run_until 0) (assert_eq ok 31))
+
+(case typed_scalar_shortreal
+ (source "shortreal.sv" #"module Top(output bit [2:0] ok);
+    typedef shortreal sample_t;
+    mailbox #(sample_t) m = new(1);
+    sample_t value;
+    initial begin
+        value = 2.75;
+        ok[0] = m.try_put(value) > 0;
+        value = 0.0;
+        ok[1] = m.try_peek(value) > 0 && value == 2.75;
+        value = 0.0;
+        m.get(value);
+        ok[2] = value == 2.75 && m.num() == 0;
+    end
+endmodule"#)
+ (top Top) (run_until 0) (assert_eq ok 7))
+
+(case typed_scalar_chandle
+ (source "chandle.sv" #"module Top(output bit [2:0] ok);
+    mailbox #(chandle) m = new();
+    chandle h;
+    initial begin
+        m.put(null);
+        ok[0] = m.try_peek(h) > 0 && h == null;
+        m.get(h);
+        ok[1] = m.try_put(h) > 0;
+        ok[2] = m.try_get(h) > 0 && h == null && m.num() == 0;
+    end
+endmodule"#)
+ (top Top) (run_until 0) (assert_eq ok 7))

@@ -1509,7 +1509,7 @@ mod tests {
             "chandle h; int m[chandle], x; initial x = m[0];",
             "chandle h; bit b; always @(posedge h) b = 1'b1;",
             "chandle h; bit b; always_ff @(posedge h) b <= 1'b1;",
-            "mailbox #(chandle) m;",
+            "mailbox #(chandle) m = new; bit [63:0] v; initial m.peek(v);",
             "bit [63:0] words[$]; chandle h; function automatic chandle take(ref chandle x[$]); return x[0]; endfunction initial h = take(words);",
             "chandle q[$]; function automatic void take(ref bit [63:0] x[$]); endfunction initial take(q);",
         ] {

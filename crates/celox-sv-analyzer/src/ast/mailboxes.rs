@@ -25,6 +25,9 @@ struct Message {
     signed: bool,
     two_state: bool,
     handle: Option<HandleProperty>,
+    /// A floating-point number or an opaque C handle, distinct from
+    /// a packed integral value with the same representation.
+    scalar: Option<TypeKind>,
     /// The class of a message that is a class, process or event handle.
     class: Option<String>,
     /// The declaration of a structure, including when held in a heap record.
@@ -32,6 +35,18 @@ struct Message {
 }
 
 impl Message {
+    fn scalar(kind: TypeKind) -> Self {
+        Self {
+            width: if kind == TypeKind::Shortreal { 32 } else { 64 },
+            signed: false,
+            two_state: true,
+            handle: None,
+            scalar: Some(kind),
+            class: None,
+            structure: None,
+        }
+    }
+
     /// The message type of `mailbox #(ty)`.
     fn of(
         functions: &const_functions::ConstantFunctions,
@@ -39,17 +54,16 @@ impl Message {
         ty: &Type,
         env: &ConstEnv,
     ) -> Converted<Self> {
-        if !ty.unpacked_ranges.is_empty()
-            || ty.container().is_some()
-            || ty.is_unpacked_union()
-            || matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)
-        {
+        if !ty.unpacked_ranges.is_empty() || ty.container().is_some() || ty.is_unpacked_union() {
             return Err(unsupported(
-                "mailbox messages that are not integral values, unpacked structures, strings or handles",
+                "mailbox messages that are unpacked arrays or unions",
             ));
         }
-        if ty.is_chandle() {
-            return Err(unsupported("mailbox messages that are chandles"));
+        if matches!(
+            ty.kind(),
+            TypeKind::Real | TypeKind::Shortreal | TypeKind::Chandle
+        ) {
+            return Ok(Self::scalar(ty.kind()));
         }
         let structure = ty.unpacked_struct_in(table);
         if let Some(aggregate) = structure
@@ -60,6 +74,7 @@ impl Message {
                 signed: false,
                 two_state: true,
                 handle: Some(HandleProperty::Object),
+                scalar: None,
                 class: None,
                 structure: Some(aggregate.identity().into()),
             });
@@ -81,9 +96,10 @@ impl Message {
             two_state: handle.is_some()
                 || matches!(
                     ty.kind(),
-                    TypeKind::Bit | TypeKind::Chandle | TypeKind::Process | TypeKind::Event
+                    TypeKind::Bit | TypeKind::Process | TypeKind::Event
                 ),
             handle,
+            scalar: None,
             class: ty.class_in(table).map(|class| class.to_string()),
             structure: structure.map(|aggregate| aggregate.identity().into()),
         })
@@ -103,6 +119,7 @@ impl Message {
             signed: false,
             two_state: true,
             handle: None,
+            scalar: None,
             class: None,
             structure: None,
         };
@@ -136,13 +153,17 @@ impl Message {
                 message.handle = Some(HandleProperty::String);
                 "string".to_owned()
             }
-            TyData::Real | TyData::Shortreal | TyData::Chandle => {
-                message.width = if matches!(types.data(id), TyData::Shortreal) {
-                    32
-                } else {
-                    64
-                };
-                types.canonical_text(id)
+            TyData::Real => {
+                message = Self::scalar(TypeKind::Real);
+                "real".to_owned()
+            }
+            TyData::Shortreal => {
+                message = Self::scalar(TypeKind::Shortreal);
+                "shortreal".to_owned()
+            }
+            TyData::Chandle => {
+                message = Self::scalar(TypeKind::Chandle);
+                "chandle".to_owned()
             }
             TyData::VirtualInterface { .. } => {
                 message.width = virtual_interfaces::WIDTH as u32;
@@ -193,7 +214,12 @@ impl Message {
                 (Some(HandleProperty::Object), _) => 2,
                 (None, Some(processes::CLASS)) => 3,
                 (None, Some(events::CLASS)) => 4,
-                (None, _) => 0,
+                (None, _) => match self.scalar {
+                    Some(TypeKind::Real) => 7,
+                    Some(TypeKind::Shortreal) => 8,
+                    Some(TypeKind::Chandle) => 9,
+                    _ => 0,
+                },
             },
         )
     }
@@ -212,6 +238,9 @@ impl Message {
             4 => (None, Some(events::CLASS)),
             5 => (Some(HandleProperty::Object), None),
             6 => (None, None),
+            7 => return Some(Self::scalar(TypeKind::Real)),
+            8 => return Some(Self::scalar(TypeKind::Shortreal)),
+            9 => return Some(Self::scalar(TypeKind::Chandle)),
             _ => return None,
         };
         Some(Self {
@@ -219,6 +248,7 @@ impl Message {
             signed: signed != 0,
             two_state: two_state != 0,
             handle,
+            scalar: None,
             class: class.map(str::to_owned),
             structure: matches!(kind, 5 | 6).then(|| spelling.to_owned()),
         })
@@ -434,14 +464,37 @@ pub(super) fn value(
     }) else {
         return Err(unsupported(format!("arguments of mailbox {method}")));
     };
-    let dynamic = (class == UNTYPED)
-        .then(|| expression_types::type_of(tree, session, argument, native, dimensions))
-        .transpose()?;
-    let (message, tag) = if let Some(id) = dynamic {
+    let put = matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut);
+    let (message, tag) = if class == UNTYPED {
+        let id = expression_types::type_of(tree, session, argument, native, dimensions)?;
         let (message, tag) = Message::dynamic(tree, &session.types, id, dimensions)?;
         (message, Some(tag))
     } else {
         let message = Message::parse(&class).ok_or_else(|| unsupported("mailbox class"))?;
+        if let Some(kind) = message.scalar {
+            let id = expression_types::type_of(tree, session, argument, native, dimensions)?;
+            let actual = session.types.data(id);
+            let expected = match kind {
+                TypeKind::Real if !matches!(actual, TyData::Real) => Some("real"),
+                TypeKind::Shortreal if !matches!(actual, TyData::Shortreal) => Some("shortreal"),
+                TypeKind::Chandle
+                    if !matches!(actual, TyData::Chandle)
+                        && !(put && matches!(actual, TyData::Null)) =>
+                {
+                    Some("chandle")
+                }
+                _ => None,
+            };
+            if let Some(expected) = expected {
+                return Err(AnalyzerError::InvalidCallArguments {
+                    subroutine: format!("mailbox.{method}"),
+                    detail: format!(
+                        "message type `{}` is not equivalent to `{expected}` (IEEE 1800-2023 15.4.9)",
+                        session.types.spell(id)
+                    ),
+                });
+            }
+        }
         // An empty tag requests boxed storage. The type of a typed
         // mailbox was already checked at compile time (15.4.9).
         let tag = message.needs_box().then(String::new);
@@ -452,9 +505,7 @@ pub(super) fn value(
             == message.class
     };
     let string = expression_binding::native_string(tree, session, argument, native, dimensions);
-    let message_value = if dynamic
-        .is_some_and(|id| matches!(session.types.data(id), TyData::Chandle))
-    {
+    let message_value = if message.scalar == Some(TypeKind::Chandle) {
         expression_binding::bind_chandle_value(argument, native, tree, session, dimensions, None)?
     } else if let Some(identity) = &message.structure {
         let aggregate =
@@ -463,7 +514,7 @@ pub(super) fn value(
                 .ok_or_else(|| {
                     unsupported(format!("mailbox {method} with a different structure type"))
                 })?;
-        let value = if !matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut)
+        let value = if !put
             && let Some((aggregate, class, receiver)) =
                 objects::aggregate_property(tree, session, argument, native, dimensions)?
         {
@@ -491,7 +542,7 @@ pub(super) fn value(
         return Err(unsupported(format!(
             "mailbox {method} with a different structure type"
         )));
-    } else if matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut) {
+    } else if put {
         match message.handle {
             Some(HandleProperty::Object) => {
                 let class = message.class.as_deref().unwrap_or_default();
@@ -556,14 +607,12 @@ pub(super) fn value(
     };
     // Transfer floating-point messages bit for bit, without the implicit
     // conversion to an integer that a packed host slot would perform.
-    let message_value = if matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut)
-        && let Some(ty @ (TyData::Real | TyData::Shortreal)) =
-            dynamic.map(|id| session.types.data(id))
-    {
-        unpacked_structs::real_bits(matches!(ty, TyData::Shortreal), message_value)
-    } else {
-        message_value
-    };
+    let message_value =
+        if put && let Some(ty @ (TypeKind::Real | TypeKind::Shortreal)) = message.scalar {
+            unpacked_structs::real_bits(ty == TypeKind::Shortreal, message_value)
+        } else {
+            message_value
+        };
     // The host slots describe the payload, which may be wider than a
     // queue element. Only a typeless mailbox needs the type at run time.
     let width = Expr::Literal(format!("32'd{}", message.width));
@@ -574,6 +623,8 @@ pub(super) fn value(
     let kind = match message.handle {
         Some(HandleProperty::String) => "2'd2",
         Some(HandleProperty::Object) => "2'd3",
+        None if message.scalar == Some(TypeKind::Real) => "3'd4",
+        None if message.scalar == Some(TypeKind::Shortreal) => "3'd5",
         None if message.two_state => "2'd1",
         None => "2'd0",
     };

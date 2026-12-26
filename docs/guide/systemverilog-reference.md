@@ -148,7 +148,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 | Feature | Not supported |
 | --- | --- |
 | **Named `event` (15.5)** | Arrays of events; event ports; event members of unpacked structures; functions returning an `event`; `triggered` combined with other operands or read via a function in `wait` |
-| **Mailboxes (15.4)** | Typed mailboxes support integral values, strings, unpacked structures supported as queue elements, and class, `mailbox`, `semaphore`, `process`, and `event` handles. Untyped mailboxes also support `real`, `shortreal`, `chandle`, and virtual interfaces. Unpacked arrays and unpacked unions are unsupported. |
+| **Mailboxes (15.4)** | Both typed and untyped mailboxes support integral values, `real`, `shortreal`, `chandle`, strings, unpacked structures supported as queue elements, and class, `mailbox`, `semaphore`, `process`, and `event` handles. Untyped mailboxes also support virtual interfaces. Unpacked arrays and unpacked unions are unsupported. |
 
 ### Classes {#classes}
 

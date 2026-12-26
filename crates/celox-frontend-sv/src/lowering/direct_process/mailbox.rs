@@ -67,6 +67,7 @@ pub(super) fn request(
             signed,
             four_state,
             kind,
+            float: _,
             tag,
         } = ff::process::mailbox_payload(args, context.four_state)?;
         strings.extend(tag.map(str::to_owned));
