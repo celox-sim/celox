@@ -271,7 +271,13 @@ impl<'m> Ff<'_, 'm> {
         actual: &Expr,
     ) -> Result<(SystemActual, Expr, Vec<Expr>), sv::AnalyzerError> {
         let (source, _) = array_payload(actual);
-        let Expr::Select { expr, signed, .. } = source else {
+        let Expr::Select {
+            expr,
+            msb,
+            lsb,
+            signed,
+        } = source
+        else {
             return self.capture_system_actual(actual);
         };
         // Ordinary output arguments use the same array target. A DPI
@@ -290,7 +296,57 @@ impl<'m> Ff<'_, 'm> {
             };
             return Ok((SystemActual::variables(vec![target]), read, Vec::new()));
         }
-        self.capture_system_actual(actual)
+        // Capture the enclosing record before the row index. A write to
+        // an invalid row must stay within this member's clipping window.
+        let Some((_, width)) = self.dpi_member_layout(expr) else {
+            return self.capture_system_actual(actual);
+        };
+        let (mut target, member, guards) = self.capture_system_actual(expr)?;
+        let [
+            LValue::Select {
+                name, lsb: base, ..
+            },
+        ] = target.parts.as_slice()
+        else {
+            return Err(unsupported("DPI-C record member target"));
+        };
+        let relative = LValue::Select {
+            name: name.clone(),
+            msb: msb.clone(),
+            lsb: lsb.clone(),
+            array_slice_width: None,
+            array_slice_reversed: false,
+            window: None,
+        };
+        let relative = self.hoist_lvalue(&relative)?;
+        let LValue::Select { msb, lsb, .. } = self.freeze_lvalue(relative)? else {
+            unreachable!()
+        };
+        let absolute = |bound: &ConstExpr| ConstExpr::Binary {
+            left: Box::new(base.clone()),
+            op: sv::ir::BinaryOp::Add,
+            right: Box::new(bound.clone()),
+        };
+        target.parts[0] = LValue::Select {
+            name: name.clone(),
+            msb: absolute(&msb),
+            lsb: absolute(&lsb),
+            array_slice_width: None,
+            array_slice_reversed: false,
+            window: Some(sv::ir::SelectWindow {
+                lsb: 0,
+                msb: u32::try_from(width - 1)
+                    .map_err(|_| unsupported("DPI-C record member width"))?,
+                at: Some(Box::new(base.clone())),
+            }),
+        };
+        let read = Expr::Select {
+            expr: Box::new(member),
+            msb,
+            lsb,
+            signed: *signed,
+        };
+        Ok((target, read, guards))
     }
 
     /// Follow the original declaration before capture replaces an array
