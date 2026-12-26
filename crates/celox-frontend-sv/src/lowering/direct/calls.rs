@@ -544,6 +544,8 @@ impl<'a> Context<'a> {
                     lhs: sv::ir::LValue::Ident(_),
                     rhs:
                         SourceExpr::Select { .. }
+                        | SourceExpr::Unary { .. }
+                        | SourceExpr::Mux { .. }
                         | SourceExpr::Binary { .. }
                         | SourceExpr::Call {
                             callee:
@@ -555,6 +557,38 @@ impl<'a> Context<'a> {
                         },
                     ..
                 } => true,
+                // A fixed, in-range store evaluates one RHS. Keep the
+                // caller's established ownership when that RHS calls a
+                // function. A reversed slice can repeat the RHS, and a
+                // completely invalid select can discard it.
+                SourceStmt::Assign {
+                    lhs:
+                        lhs @ sv::ir::LValue::Select {
+                            msb,
+                            lsb,
+                            window: None,
+                            array_slice_reversed: false,
+                            ..
+                        },
+                    rhs:
+                        SourceExpr::Binary { .. }
+                        | SourceExpr::Unary { .. }
+                        | SourceExpr::Mux { .. }
+                        | SourceExpr::Select { .. },
+                    nonblocking: false,
+                } if driver == Driver::Comb
+                    && let (Some(msb), Some(lsb)) = (self.constant(msb), self.constant(lsb))
+                    && let Some(var) = self
+                        .names
+                        .get(lhs.name())
+                        .and_then(|id| self.variables.get(id))
+                    && matches!(
+                        constant_select_write(var, msb, lsb, None),
+                        Some((Some(_), _))
+                    ) =>
+                {
+                    true
+                }
                 SourceStmt::Assign {
                     lhs: sv::ir::LValue::Select { .. },
                     rhs,
