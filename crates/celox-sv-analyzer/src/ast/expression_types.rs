@@ -243,7 +243,11 @@ fn resolve(
     // type, in the specialization named by the virtual interface (25.9.1).
     if let Some(Ok(clockvar)) = clocking::virtual_clockvar(id, native, tree, session, dims) {
         let base = clockvar.interface.type_id(&mut session.types);
-        return member_of(tree, session, base, &clockvar.var, dims);
+        let signal = clockvar
+            .output
+            .map(|output| output.signal)
+            .unwrap_or_else(|| clocking::sampled(&clockvar.block, &clockvar.var));
+        return member_of(tree, session, base, &signal, dims);
     }
     // A member of an element of an array of interface instances or ports,
     // such as `bus[0].data` (25.3).
