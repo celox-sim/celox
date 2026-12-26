@@ -55,6 +55,162 @@ endmodule
   (run_until 2) (assert_eq got 0)
   (run_until 4) (assert_eq got 33))
 
+(case reference_survives_queue_shift
+  ; The ref actual of peek denotes the element that was present at entry.
+  ; A queue method can move that element (7.10.3, 13.5.2 and 15.4.7).
+  (source "peek.sv" #"
+module Top(output int first, second, count);
+    int q[$];
+    mailbox m = new;
+    initial begin
+        q.push_back(1);
+        q.push_back(2);
+        q.push_back(3);
+        m.peek(q[1]);
+        first = q[0];
+        second = q[1];
+        count = m.num();
+    end
+    initial begin
+        #1 void'(q.pop_front());
+        #1 m.put(int'(42));
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first 42) (assert_eq second 3) (assert_eq count 1))
+
+(case reference_outdated_after_queue_delete
+  (source "removed.sv" #"
+module Top(output int first, second, count);
+    int q[$];
+    mailbox #(int) m = new;
+    initial begin
+        q.push_back(1);
+        q.push_back(2);
+        m.get(q[0]);
+        first = q[0];
+        second = q[1];
+        count = m.num();
+    end
+    initial begin
+        #1 q.delete(0);
+        q.push_front(7);
+        #1 m.put(42);
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first 7) (assert_eq second 2) (assert_eq count 0))
+
+(case reference_outdated_after_resize
+  (source "resized.sv" #"
+module Top(output int first, count);
+    int a[];
+    mailbox m = new;
+    initial begin
+        a = new[1];
+        a[0] = 7;
+        m.get(a[0]);
+        first = a[0];
+        count = m.num();
+    end
+    initial begin
+        #1 a = new[2](a);
+        #1 m.put(int'(42));
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first 7) (assert_eq count 0))
+
+(case reference_map_removed_while_waiting
+  ; A reference to a deleted element becomes outdated (13.5.2).
+  (source "removed.sv" #"
+module Top(output int result, count);
+    int values[string];
+    mailbox m = new;
+    initial begin
+        values["key"] = 1;
+        m.get(values["key"]);
+        result = values["key"];
+        count = m.num();
+    end
+    initial begin
+        #1 values.delete("key");
+        values["key"] = 9;
+        #1 m.put(int'(42));
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq result 9) (assert_eq count 0))
+
+(case reference_map_allocated_at_entry
+  ; Even a failed try_get binds its ref argument (7.8.7, 15.4.6).
+  (source "allocate.sv" #"
+module Top(output int initial_value, count, status, result);
+    int values[int] = '{default: 17};
+    mailbox m = new;
+    initial begin
+        status = m.try_get(values[3]);
+        count = values.num();
+        initial_value = values[3];
+        m.peek(values[-1]);
+        result = values[-1];
+    end
+    initial begin
+        #1 count += values.num();
+        #1 m.put(int'(42));
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq initial_value 17) (assert_eq count 3)
+  (assert_eq status 0) (assert_eq result 42))
+
+(case reference_outer_queue_shift
+  ; The selected row must also follow an outer queue shift (7.10.3).
+  (source "row.sv" #"
+module Top(output int result, count);
+    int rows[$][$], empty[$];
+    mailbox #(int) m = new;
+    initial begin
+        rows.push_back(empty);
+        rows.push_back(empty);
+        rows[1].push_back(8);
+        m.get(rows[1][0]);
+        result = rows[0][0];
+        count = rows.size();
+    end
+    initial begin
+        #1 void'(rows.pop_front());
+        #1 m.put(42);
+    end
+endmodule
+"#)
+  (top Top) (run_until 3) (assert_eq result 42) (assert_eq count 1))
+
+(case reference_outer_map_delete
+  ; Do not recreate a deleted row while committing an inner assignment.
+  (source "removed_row.sv" #"
+module Top(output int rows_left, messages);
+    int rows[int][string];
+    mailbox m = new;
+    initial begin
+        rows[7]["key"] = 8;
+        m.peek(rows[7]["key"]);
+        rows_left = rows.num();
+        messages = m.num();
+    end
+    initial begin
+        #1 rows.delete(7);
+        #1 m.put(int'(42));
+    end
+endmodule
+"#)
+  (top Top) (run_until 3) (assert_eq rows_left 0) (assert_eq messages 1))
+
 (case messages_come_out_in_put_order
  (source "order.sv" #"module Top(output int sum, output int first, output int count);
  mailbox #(int) m;
