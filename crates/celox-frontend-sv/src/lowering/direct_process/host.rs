@@ -256,6 +256,11 @@ pub(super) fn capture_destination(
     } else {
         target
     };
+    let (target, boxed) = if by_ref {
+        ff::process::record_element(target)
+    } else {
+        (target, None)
+    };
     // Capture the owner once. A selected property is merged with
     // the current field on return, after earlier scan destinations.
     let mut slice = None;
@@ -288,6 +293,7 @@ pub(super) fn capture_destination(
     };
     let mut property = None;
     let mut reference = None;
+    let mut element_load = None;
     let mut element = None;
     let mut variable = None;
     let width = if let SourceExpr::Call {
@@ -350,6 +356,11 @@ pub(super) fn capture_destination(
             slots,
         )?;
         let width = place.width;
+        if boxed.as_ref().is_some_and(|e| e.is_member())
+            && matches!(place.op, Op::Container(ContainerMethod::Element { .. }, ..))
+        {
+            element_load = Some(place.clone());
+        }
         match place.op {
             Op::Container(ContainerMethod::Reference, ..) => reference = Some(place),
             Op::Container(ContainerMethod::Element { .. }, layout, mut args) => {
@@ -385,10 +396,31 @@ pub(super) fn capture_destination(
         kind = msg.kind;
     }
     let (mut output, mut value) = cell(plan, process, "host_value", &shape, kind)?;
+    let mut read_record = None;
     if let Some(msg) = message {
         plan.variables[output.id].metadata.is_4state = msg.four_state;
         output.signed = false;
-        value = direct::resize(value, width, msg.signed);
+        value = if let Some(record) = boxed {
+            let raw = context.temporary(plan, value, None)?;
+            let current = if record.is_member() {
+                let load = reference.as_ref().or(element_load.as_ref())?;
+                let (slot, read) = cell(
+                    plan,
+                    process,
+                    "mailbox_element_value",
+                    load,
+                    ValueKind::ObjRef,
+                )?;
+                // This read belongs to the conditional copy-out, after the wait.
+                read_record = Some(DirectStmt::Assign(slot.id, load.clone()));
+                Some(context.temporary(plan, read, None)?)
+            } else {
+                None
+            };
+            context.expr(&record.updated(current, raw, msg.signed)?, Some(32))?
+        } else {
+            direct::resize(value, width, msg.signed)
+        };
     }
     output.is_string = matches!(array, Some(ScanByteArray::Fixed { .. }));
     output.float_precision = context.precision(target).or(message_precision);
@@ -487,6 +519,10 @@ pub(super) fn capture_destination(
         write
     } else {
         DirectStmt::Block(vec![DirectStmt::Eval(context.expr(target, None)?), write])
+    };
+    let write = match read_record {
+        Some(read) => DirectStmt::Block(vec![read, write]),
+        None => write,
     };
     Some((output, write))
 }
