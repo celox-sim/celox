@@ -329,7 +329,9 @@ impl DataType {
         match self.c.as_str() {
             "const char *" => "_string",
             "void *" => "_chandle",
-            "svLogic" => "_logic",
+            // Keep a scalar bit one bit wide on its way to C. Widening
+            // a set bit to signed longint can turn sv_1 into 0xff.
+            "svBit" | "svLogic" => "_logic",
             _ => "",
         }
     }
