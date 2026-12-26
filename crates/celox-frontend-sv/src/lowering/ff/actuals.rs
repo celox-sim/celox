@@ -68,6 +68,14 @@ impl Ff<'_, '_> {
         &mut self,
         expr: &sv::ir::Expr,
     ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
+        self.capture_request_actual(expr, None)
+    }
+
+    pub(super) fn capture_request_actual(
+        &mut self,
+        expr: &sv::ir::Expr,
+        slots: Option<&mut Vec<SourceVarId>>,
+    ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
         use sv::ir::{Callee, Expr, LValue};
         // A place comes with the checks of the tags its selection crosses,
         // which its write applies as a variable's does.
@@ -82,7 +90,7 @@ impl Ff<'_, '_> {
             place = value;
         }
         if let Some((actual, read)) =
-            self.capture_place_actual(place, &tagged_actual_guards(expr))?
+            self.capture_place_actual(place, &tagged_actual_guards(expr), slots)?
         {
             return Ok((actual, read, Vec::new()));
         }
@@ -154,10 +162,11 @@ impl Ff<'_, '_> {
     /// (written whole), or a select of an integral one: its
     /// object, container and index are evaluated now, in that order, into
     /// temporaries, and its select positions frozen as a variable's are.
-    pub(super) fn capture_place_actual(
+    fn capture_place_actual(
         &mut self,
         expr: &sv::ir::Expr,
         guards: &[sv::ir::Expr],
+        slots: Option<&mut Vec<SourceVarId>>,
     ) -> Result<Option<(SystemActual, sv::ir::Expr)>, sv::AnalyzerError> {
         use sv::ir::{Callee, ContainerOp, Expr, LValue, ObjectOp};
         let (place, select) = match element_place(expr) {
@@ -182,7 +191,7 @@ impl Ff<'_, '_> {
             (ObjectOp::Load(field), [Some(handle)])
                 if field.handle.is_none() || select.is_none() =>
             {
-                let object = self.capture_handle(handle)?;
+                let object = self.capture_request_handle(handle, slots)?;
                 (
                     ObjectOp::Store(*field),
                     vec![object],
@@ -197,7 +206,7 @@ impl Ff<'_, '_> {
                 },
                 [Some(container), Some(index)],
             ) if layout.handle.is_none() || select.is_none() => {
-                let address = self.capture_output_element(container, index, layout)?;
+                let address = self.capture_output_element(container, index, layout, slots)?;
                 (
                     ObjectOp::Container {
                         op: ContainerOp::Set,
@@ -326,6 +335,7 @@ impl Ff<'_, '_> {
         receiver: &sv::ir::Expr,
         index: &sv::ir::Expr,
         layout: &sv::ir::ContainerLayout,
+        mut slots: Option<&mut Vec<SourceVarId>>,
     ) -> Result<Vec<sv::ir::Expr>, sv::AnalyzerError> {
         use celox_design::ValueKind;
         use sv::ir::{Callee, ContainerKind, ContainerOp, Expr, ObjectOp};
@@ -337,14 +347,16 @@ impl Ff<'_, '_> {
                 arg_order,
             } => {
                 let address = match (op.as_ref(), args.as_slice()) {
-                    (ObjectOp::Load(_), [Some(owner)]) => vec![self.capture_handle(owner)?],
+                    (ObjectOp::Load(_), [Some(owner)]) => {
+                        vec![self.capture_request_handle(owner, slots.as_deref_mut())?]
+                    }
                     (
                         ObjectOp::Container {
                             op: ContainerOp::Get,
                             layout,
                         },
                         [Some(outer), Some(key)],
-                    ) => self.capture_output_element(outer, key, layout)?,
+                    ) => self.capture_output_element(outer, key, layout, slots.as_deref_mut())?,
                     _ => return Err(unsupported("output actual of a selected container")),
                 };
                 Expr::Call {
@@ -381,6 +393,9 @@ impl Ff<'_, '_> {
         // Extend the original expression before storing the typed index.
         let value = self.eval(&index, Some((width, self.expr_signed(&index))))?;
         self.store(id, SIROffset::Static(0), width, value);
+        if let Some(slots) = slots {
+            slots.push(id);
+        }
         Ok(vec![receiver, Expr::Ident(name)])
     }
 
@@ -388,6 +403,14 @@ impl Ff<'_, '_> {
     pub(super) fn capture_handle(
         &mut self,
         handle: &sv::ir::Expr,
+    ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        self.capture_request_handle(handle, None)
+    }
+
+    pub(super) fn capture_request_handle(
+        &mut self,
+        handle: &sv::ir::Expr,
+        slots: Option<&mut Vec<SourceVarId>>,
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
         if self.fork_box(handle).is_some() {
             return Ok(handle.clone());
@@ -401,6 +424,9 @@ impl Ff<'_, '_> {
         )?;
         let object = self.handle(handle)?;
         self.store(id, SIROffset::Static(0), 32, object);
+        if let Some(slots) = slots {
+            slots.push(id);
+        }
         Ok(sv::ir::Expr::Ident(name))
     }
 

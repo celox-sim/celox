@@ -84,7 +84,7 @@ pub(super) fn request(
                 kind,
                 four_state,
             };
-            let (dest, write) = destination(plan, context, process, args, message)?;
+            let (dest, write) = destination(plan, context, process, op, args, message)?;
             outputs.push(dest);
             commit = Some(write);
         }
@@ -133,6 +133,7 @@ fn destination(
     plan: &mut Plan,
     context: &mut Context<'_>,
     process: &mut Process,
+    op: ProcessOp,
     args: &[Option<SourceExpr>],
     message: host::Message,
 ) -> Option<(HostRequestValue<usize>, DirectStmt)> {
@@ -160,8 +161,20 @@ fn destination(
     .ok()?;
     let target = bound.as_ref();
     let guards = procedural::tagged_actual_guards(target);
+    let mut address = Vec::new();
+    let staged =
+        context.locations.enabled() && matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxPeek);
     if record.is_none() && !matches!(target, SourceExpr::Concat(_)) && guards.is_empty() {
-        return host::destination(plan, context, process, target, Some(message));
+        let destination = host::capture_destination(
+            plan,
+            context,
+            process,
+            target,
+            Some(message),
+            staged.then_some(&mut address),
+        )?;
+        context.locations.mailbox_destination(op, address);
+        return Some(destination);
     }
 
     let mut shape = control::integer(message.width, 0);
@@ -188,6 +201,9 @@ fn destination(
                 let (owner, read) =
                     host::cell(plan, process, "mailbox_owner", &receiver, ValueKind::ObjRef)
                         .ok_or(())?;
+                if staged {
+                    address.push(plan.variables[owner.id].id);
+                }
                 process.actions.push(Action::Assign(owner.id, receiver));
                 context.temporary(plan, read, None).ok_or(())
             })
@@ -223,5 +239,6 @@ fn destination(
             })
         })?);
     }
+    context.locations.mailbox_destination(op, address);
     Some((output, DirectStmt::Block(writes)))
 }

@@ -37,6 +37,7 @@ enum Location {
     Reference(Option<Statement>, SourceVarId, usize),
     Request(Option<Statement>, ProcessOp, usize),
     Argument(Option<Statement>, ProcessOp, usize, usize),
+    MailboxDestination(Option<Statement>, ProcessOp, usize, usize),
     Monitor(Option<Statement>),
     Join(usize),
     Timer(usize),
@@ -320,15 +321,33 @@ impl Locations {
         }
     }
 
+    fn request_index(&self, op: ProcessOp) -> usize {
+        self.requests
+            .get(&(self.statement, op))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Record the caller's side of a blocked get or peek. The mailbox
+    /// itself sees only the payload. Direct and compiled lowering capture
+    /// each object and container key from the inside out.
+    pub fn mailbox_destination(&mut self, op: ProcessOp, slots: Vec<SourceVarId>) {
+        if self.enabled && SuspensionKind::blocking(op) {
+            let index = self.request_index(op);
+            for (i, slot) in slots.into_iter().enumerate() {
+                self.points.push(Point {
+                    location: Location::MailboxDestination(self.statement, op, index, i),
+                    binding: Binding::State(slot),
+                });
+            }
+        }
+    }
+
     /// A blocked request may be retried. Its evaluated arguments outlive
     /// the host staging area, which is shared by all callers of a unit.
     pub fn arguments(&mut self, op: ProcessOp, inputs: impl Iterator<Item = SourceVarId>) {
         if self.enabled && SuspensionKind::blocking(op) {
-            let index = self
-                .requests
-                .get(&(self.statement, op))
-                .copied()
-                .unwrap_or_default();
+            let index = self.request_index(op);
             for (i, slot) in inputs.enumerate() {
                 self.points.push(Point {
                     location: Location::Argument(self.statement, op, index, i),

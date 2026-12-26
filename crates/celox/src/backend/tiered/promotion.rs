@@ -1712,6 +1712,106 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_destinations_keep_owners_and_keys_across_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int got, neighbor, other, nested, calls);
+                class Row;
+                    int data[2];
+                endclass
+                Row row, original;
+                int values[string][int];
+                string key = "live";
+                int index = 1;
+                mailbox m = new;
+                function automatic int position();
+                    calls++;
+                    return index;
+                endfunction
+                initial begin
+                    row = new;
+                    original = row;
+                    m.peek(row.data[position()]);
+                    got = original.data[1];
+                    neighbor = original.data[0];
+                    other = row.data[1];
+                end
+                initial begin
+                    values["live"][4] = 0;
+                    m.peek(values[key][4]);
+                    nested = values["live"][4];
+                end
+                initial begin
+                    #1 original.data[0] = 87;
+                    row = new;
+                    index = 0;
+                    key = "other";
+                    #2 m.put(int'(42));
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            for (name, expected) in [
+                ("got", 42u8),
+                ("neighbor", 87),
+                ("other", 0),
+                ("nested", 42),
+                ("calls", 1),
+            ] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn mailbox_destination_keeps_the_original_wide_key_across_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int entered, other, calls, old);
+                typedef bit [128:0] Index;
+                class C;
+                    int values[Index];
+                endclass
+                C obj, original;
+                int i = -3;
+                mailbox m = new;
+                function automatic int index();
+                    calls++;
+                    return i;
+                endfunction
+                initial begin
+                    obj = new;
+                    original = obj;
+                    obj.values[Index'(-3)] = 1;
+                    obj.values[1] = 23;
+                    m.get(obj.values[index()]);
+                    entered = original.values[129'h1_ffff_ffff_ffff_ffff_ffff_ffff_ffff_fffd];
+                    old = original.values[1];
+                    other = obj.values.num();
+                end
+                initial begin
+                    #1 i = 1;
+                    obj = new;
+                    #1 m.put(int'(42));
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            for (name, expected) in [("entered", 42u8), ("old", 23), ("calls", 1), ("other", 0)] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn recursive_mailbox_retry_keeps_the_evaluated_handle() {
         let source = r#"
             `timescale 1fs/1fs

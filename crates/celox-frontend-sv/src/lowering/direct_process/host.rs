@@ -73,12 +73,20 @@ pub(super) struct Message {
     pub four_state: bool,
 }
 
-fn capture_owner(plan: &mut Plan, process: &mut Process, args: &mut [Expr]) -> Option<()> {
+fn capture_owner(
+    plan: &mut Plan,
+    process: &mut Process,
+    args: &mut [Expr],
+    slots: Option<&mut Vec<SourceVarId>>,
+) -> Option<()> {
     let owner = args.first_mut()?;
     let (param, read) = cell(plan, process, "host_owner", owner, ValueKind::ObjRef)?;
     process
         .actions
         .push(Action::Assign(param.id, std::mem::replace(owner, read)));
+    if let Some(slots) = slots {
+        slots.push(plan.variables[param.id].id);
+    }
     Some(())
 }
 
@@ -91,6 +99,7 @@ fn capture_element(
     source_args: &[Option<SourceExpr>],
     layout: u64,
     args: &mut [Expr],
+    mut slots: Option<&mut Vec<SourceVarId>>,
 ) -> Option<()> {
     let [receiver, key, ..] = args else {
         return None;
@@ -98,7 +107,7 @@ fn capture_element(
     match &mut receiver.op {
         Op::Read(slot) if plan.variables[*slot].var_kind != VariableKind::Input => {}
         Op::Object(method, fields) if matches!(**method, ObjectMethod::Load(_)) => {
-            capture_owner(plan, process, fields)?;
+            capture_owner(plan, process, fields, slots.as_deref_mut())?;
         }
         Op::Container(_, parent_layout, parts) => {
             let SourceExpr::Call {
@@ -116,9 +125,43 @@ fn capture_element(
             else {
                 return None;
             };
-            capture_element(plan, process, parent, parent_args, *parent_layout, parts)?;
+            capture_element(
+                plan,
+                process,
+                parent,
+                parent_args,
+                *parent_layout,
+                parts,
+                slots.as_deref_mut(),
+            )?;
         }
         _ => return None,
+    }
+    if let Some(slots) = slots {
+        // The compiled request keeps the declared index, before the heap
+        // extends it to a word or encodes it as a byte string. Carry the
+        // same bits across promotion, including for constant indices.
+        use sv::ir::ContainerKind::Associative;
+        let kind = match source.kind {
+            Associative { string: true, .. } => ValueKind::StrRef,
+            Associative { object: true, .. } => ValueKind::ObjRef,
+            _ => ValueKind::Bits,
+        };
+        let key = match key {
+            Expr {
+                op: Op::Container(ContainerMethod::IntegralKey { .. }, _, parts),
+                ..
+            } => parts.first_mut()?,
+            key => key,
+        };
+        let (width, signed) = ff::containers::key_context(source.kind, sv::ir::ContainerOp::Get)
+            .unwrap_or((key.width, key.signed));
+        let value = direct::resize(key.clone(), width, signed);
+        let (slot, read) = cell(plan, process, "mailbox_key", &value, kind)?;
+        slots.push(plan.variables[slot.id].id);
+        process.actions.push(Action::Assign(slot.id, value));
+        *key = direct::resize(read, key.width, key.signed);
+        return Some(());
     }
     detached::capture(plan, process, key)?;
     // Keep a computed handle live across a blocking request. Encoded
@@ -145,6 +188,17 @@ pub(super) fn destination(
     process: &mut Process,
     arg: &SourceExpr,
     message: Option<Message>,
+) -> Option<(HostRequestValue<usize>, DirectStmt)> {
+    capture_destination(plan, context, process, arg, message, None)
+}
+
+pub(super) fn capture_destination(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    arg: &SourceExpr,
+    message: Option<Message>,
+    slots: Option<&mut Vec<SourceVarId>>,
 ) -> Option<(HostRequestValue<usize>, DirectStmt)> {
     let (target, array) = match arg {
         SourceExpr::Call {
@@ -220,7 +274,7 @@ pub(super) fn destination(
         let ObjectMethod::Load(field) = *method else {
             return None;
         };
-        capture_owner(plan, process, &mut args)?;
+        capture_owner(plan, process, &mut args, slots)?;
         property = Some((field, args));
         slice.map_or(value.width, |(_, n)| n)
     } else if let SourceExpr::Call {
@@ -239,7 +293,7 @@ pub(super) fn destination(
             return None;
         };
         args.truncate(2);
-        capture_element(plan, process, source, source_args, layout, &mut args)?;
+        capture_element(plan, process, source, source_args, layout, &mut args, slots)?;
         element = Some((layout, args));
         place.width
     } else {
