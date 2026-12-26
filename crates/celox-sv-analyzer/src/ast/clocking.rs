@@ -629,11 +629,14 @@ pub(super) fn reject_write(
     if session.clockvar_drive == Some(root) {
         return Ok(());
     }
-    let clockvar = clockvar_path(root, native, tree, session, dimensions)
-        .map(|(block, var, _)| (block, var))
-        .or_else(|| {
-            virtual_clockvar(root, native, tree, session, dimensions).map(|c| (c.block, c.var))
-        });
+    let clockvar =
+        if let Some((block, var, _)) = clockvar_path(root, native, tree, session, dimensions) {
+            Some((block, var))
+        } else {
+            virtual_clockvar(root, native, tree, session, dimensions)
+                .transpose()?
+                .map(|c| (c.block, c.var))
+        };
     match clockvar {
         Some((block, var)) => Err(invalid(format!(
             "write to clockvar `{block}.{var}` other than by a synchronous drive (IEEE 1800-2023 14.16)"
@@ -716,7 +719,7 @@ pub(super) fn virtual_clockvar(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Option<VirtualClockvar> {
+) -> Option<Converted<VirtualClockvar>> {
     use celox_sv_syntax::ExprKind;
     let declarations = virtual_interfaces::declarations(session)?;
     let ExprKind::Member {
@@ -750,22 +753,38 @@ pub(super) fn virtual_clockvar(
     {
         return None;
     }
-    let interface = virtual_interfaces::native_type(tree, session, *handle, native, dimensions)?;
-    let var = instances::normalize_identifier(&name.spelling);
-    let output = virtual_interfaces::declarations(session)?
+    let mut interface =
+        virtual_interfaces::native_type(tree, session, *handle, native, dimensions)?;
+    let declaration = virtual_interfaces::declarations(session)?
         .interfaces
-        .get(&interface.key())?
-        .clocking_outputs
-        .get(&block)?
-        .get(&var)
-        .copied();
-    Some(VirtualClockvar {
+        .get(&interface.key())?;
+    let outputs = declaration.clocking_outputs.get(&block)?;
+    if let Some(modport) = &interface.modport {
+        // A modport lists the block itself (IEEE 1800-2023 25.5.5).
+        // Resolve only this clockvar's sample and drive in the interface
+        // scope. Ordinary accesses through the handle retain the modport.
+        if !declaration
+            .modports
+            .get(modport)?
+            .iter()
+            .any(|(name, kind)| name == &block && kind == "clocking")
+        {
+            return Some(Err(unsupported(format!(
+                "clocking block `{block}` outside modport `{}.{modport}`",
+                interface.interface
+            ))));
+        }
+        Arc::make_mut(&mut interface).modport = None;
+    }
+    let var = instances::normalize_identifier(&name.spelling);
+    let output = outputs.get(&var).copied();
+    Some(Ok(VirtualClockvar {
         handle: *handle,
         interface,
         block,
         var,
         output,
-    })
+    }))
 }
 
 /// The global precision ticks of output skew `skew` (3.14.3, 14.4).
@@ -830,18 +849,19 @@ pub(super) fn reject_block_use(
             let name = instances::normalize_identifier(&name.spelling);
             is_block(&name, tree, session, dimensions).then_some(name)
         }
-        celox_sv_syntax::ExprKind::Member { .. } => virtual_interfaces::native_member(
-            tree, session, id, native, dimensions,
-        )
-        .and_then(|(_, ty, member)| {
-            let declaration = virtual_interfaces::declarations(session)?
-                .interfaces
-                .get(&ty.key())?;
-            declaration
-                .clocking_outputs
-                .contains_key(&member)
-                .then_some(member)
-        }),
+        celox_sv_syntax::ExprKind::Member { .. } => {
+            virtual_interfaces::native_member(tree, session, id, native, dimensions)
+                .transpose()?
+                .and_then(|(_, ty, member)| {
+                    let declaration = virtual_interfaces::declarations(session)?
+                        .interfaces
+                        .get(&ty.key())?;
+                    declaration
+                        .clocking_outputs
+                        .contains_key(&member)
+                        .then_some(member)
+                })
+        }
         _ => None,
     };
     if let Some(name) = block {

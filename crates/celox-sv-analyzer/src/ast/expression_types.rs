@@ -240,7 +240,7 @@ fn resolve(
     }
     // The clockvar has the signal's declared type, including its enumeration
     // type, in the specialization named by the virtual interface (25.9.1).
-    if let Some(clockvar) = clocking::virtual_clockvar(id, native, tree, session, dims) {
+    if let Some(Ok(clockvar)) = clocking::virtual_clockvar(id, native, tree, session, dims) {
         let base = clockvar.interface.type_id(&mut session.types);
         return member_of(tree, session, base, &clockvar.var, dims);
     }

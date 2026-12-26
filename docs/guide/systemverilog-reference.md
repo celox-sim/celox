@@ -68,7 +68,7 @@ Configurations use only the `work` library. Library maps, nested configurations,
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations** | Implicit nets, `enum`, module instances, macros, and compiler directives inside an interface; recursive specializations or nesting beyond 64 levels; variable declaration initializers on members of an interface array; default lifetime (`interface automatic`) differing from the using module |
-| **Modports and connections** | `inout`, `ref`, expression ports, `export`, and clocking modports; naming a modport in a connection when the receiving port declares none; writes through a port without a modport; member connections from a modport-less port to a non-ANSI module |
+| **Modports and connections** | `inout`, `ref`, expression ports, `export`, and access to clockvars through static interface ports; naming a modport in a connection when the receiving port declares none; writes through a port without a modport; member connections from a modport-less port to a non-ANSI module |
 | **Dependencies, names, and identifiers** | Member references in parameter, constant, type, or member declarations of an interface used through a port; `$unit` items used by an interface when a module in another file or earlier in the file uses it; references to implicit generate names (`genblk1`) and paths through generate blocks (`g.h.x`); declarations reusing an interface instance or port name; package names imported via an interface colliding with another imported package item or module declaration; user identifiers containing `$` or non-simple escaped identifiers in designs with interfaces (`$` is reserved for interface expansion) |
 
 For static-variable storage of interface tasks and functions called across modules ([#3739](https://github.com/celox-sim/celox/issues/3739)), see [Deviations affecting standard-conforming code](#deviations-standard-code).
@@ -139,7 +139,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 
 | Aspect | Not supported |
 | --- | --- |
-| **Declarations (14.3, 14.4)** | `##` cycle delays and the default clocking they use (14.11, 14.12); `$global_clock` (14.14); edge skews; clockvars of unpacked structures, unpacked arrays and containers; clockvars of hierarchical expressions (14.5); property, sequence and `let` declarations in a clocking block; clocking blocks in generate blocks; clocking modports |
+| **Declarations (14.3, 14.4)** | `##` cycle delays and the default clocking they use (14.11, 14.12); `$global_clock` (14.14); edge skews; clockvars of unpacked structures, unpacked arrays and containers; clockvars of hierarchical expressions (14.5); property, sequence and `let` declarations in a clocking block; clocking blocks in generate blocks |
 | **Events and sampling (14.10, 14.13, 14.15)** | Reading a clockvar through an interface instance (`bus.cb.x`); clocking blocks that tasks and functions use which a module calls through an interface port (modport imports included) |
 | **Synchronous drives (14.16)** | Drives of selects with run-time indices; `##` in a drive; drives of nets; drives through an interface instance (`bus.cb.x <= e`); drives in a procedure whose own variable hides the clockvar's signal, or whose own declaration hides a name of the output skew |
 
