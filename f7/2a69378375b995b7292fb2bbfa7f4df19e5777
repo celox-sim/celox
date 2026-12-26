@@ -1,0 +1,1 @@
+Fix the new Active-region settle for unobserved associative arrays in #7104, reproduced by the default-feature check on #7105. Replay dependent mailbox changes on that correction.
