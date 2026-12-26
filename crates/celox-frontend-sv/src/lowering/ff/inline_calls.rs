@@ -395,11 +395,9 @@ impl Ff<'_, '_> {
                 activation.push((name.clone(), original));
             }
         }
-        // An input evaluates into a register, which a host request in a later
-        // input, a default included, would lose: each input before the last
-        // one that can make a request is kept, converted to its formal, in a
-        // temporary until the formals are written.
-        let last_request = positions.iter().rposition(|&position| {
+        // Keep earlier inputs in temporaries if a later argument or a
+        // default can suspend and discard the caller's registers.
+        let last_suspension = positions.iter().rposition(|&position| {
             subroutine.params.get(position).is_some_and(|param| {
                 param.direction.is_read()
                     && !param.direction.is_reference()
@@ -407,7 +405,7 @@ impl Ff<'_, '_> {
                         .actual(position, args, receiver_kept)
                         .ok()
                         .flatten()
-                        .is_some_and(|actual| self.m.makes_host_request(&actual))
+                        .is_some_and(|actual| self.m.argument_may_suspend(&actual))
             })
         });
         // An out-of-line call passes the arguments it omits for the unit to
@@ -419,7 +417,7 @@ impl Ff<'_, '_> {
         });
         let mut omitted_bits = 0u64;
         for (index, position) in positions.into_iter().enumerate() {
-            let keep = last_request.is_some_and(|last| index < last);
+            let keep = last_suspension.is_some_and(|last| index < last);
             let param = subroutine
                 .params
                 .get(position)
@@ -685,7 +683,12 @@ impl Ff<'_, '_> {
                 let built = self.b.built();
                 self.call_stack.active_calls.push(name.to_string());
                 let parent = self.sites.locations.enter(&body);
+                // The call is hoisted before its enclosing expression. Its
+                // own statements may publish shared writes just like those
+                // in a task. Restore the caller's depth before copy-out.
+                let implicit = std::mem::take(&mut self.observation.implicit_write_depth);
                 let falls = self.exec_block(&body);
+                self.observation.implicit_write_depth = implicit;
                 self.sites.locations.leave(parent, declaration);
                 self.call_stack
                     .shared_boxes

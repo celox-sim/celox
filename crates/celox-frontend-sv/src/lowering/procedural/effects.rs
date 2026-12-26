@@ -4,10 +4,10 @@
 use super::*;
 
 impl ProcModule<'_> {
-    /// Whether evaluating `expr` can make a host request, which suspends
-    /// the process: it calls a function that makes one directly, in the
-    /// defaults of omitted arguments, or through the subroutines it calls.
-    pub fn makes_host_request(&mut self, expr: &sv::ir::Expr) -> bool {
+    /// A host request or publication of an observed write suspends the
+    /// process and invalidates live registers in the caller. Include
+    /// omitted arguments and calls in their defaults.
+    pub fn argument_may_suspend(&mut self, expr: &sv::ir::Expr) -> bool {
         let mut calls = Vec::new();
         collect_calls(expr, &mut calls);
         let mut seen_defaults = SeenDefaults::default();
@@ -29,7 +29,7 @@ impl ProcModule<'_> {
                     };
                     // An omitted argument evaluates its default at the call.
                     default_calls(subroutine, &args, &mut calls, &mut seen_defaults);
-                    if self.subroutine_makes_host_request(&name) {
+                    if self.subroutine_may_suspend(&name) {
                         return true;
                     }
                 }
@@ -39,10 +39,9 @@ impl ProcModule<'_> {
         false
     }
 
-    /// Whether the body of subroutine `name` can make a host request,
-    /// including through the calls it makes and their omitted defaults.
-    pub(in crate::lowering) fn subroutine_makes_host_request(&mut self, name: &str) -> bool {
-        if let Some(&known) = self.requesting_subroutines.get(name) {
+    /// Include nested calls and the defaults of omitted arguments.
+    fn subroutine_may_suspend(&mut self, name: &str) -> bool {
+        if let Some(&known) = self.suspending_subroutines.get(name) {
             return known;
         }
         let mut pending = vec![name.to_string()];
@@ -63,6 +62,13 @@ impl ProcModule<'_> {
             }
             if !visited.insert(name.clone()) {
                 continue;
+            }
+            if self
+                .written_names
+                .directly_writes_any(&name, &self.armed_inputs)
+            {
+                found = true;
+                break;
             }
             let Some(subroutine) = self.subroutine(&name) else {
                 continue;
@@ -97,7 +103,7 @@ impl ProcModule<'_> {
                 }
             }
         }
-        self.requesting_subroutines.insert(name.to_string(), found);
+        self.suspending_subroutines.insert(name.to_string(), found);
         found
     }
 

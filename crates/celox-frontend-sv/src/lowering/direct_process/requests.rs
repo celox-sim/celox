@@ -145,6 +145,12 @@ pub(super) fn classify(context: &mut Context<'_>) {
             if sub.is_task {
                 continue;
             }
+            // Executing a function as a single value would hide intervening
+            // writes from independent event controls. Lower the call into
+            // process actions so each shared assignment can be published.
+            if context.observes_write(stmt) {
+                pending.push(caller);
+            }
             stmt.walk(&mut |s| {
                 if matches!(
                     s,

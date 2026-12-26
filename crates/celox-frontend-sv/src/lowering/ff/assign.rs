@@ -986,7 +986,7 @@ impl Ff<'_, '_> {
                 .subroutine(name)
                 .is_some_and(|subroutine| !subroutine.is_task)
         });
-        if in_function || self.observation.implicit_write_depth != 0 {
+        if (in_function && !publish) || self.observation.implicit_write_depth != 0 {
             self.observation
                 .unobserved_function_writes
                 .extend(targets.iter().filter_map(|target| self.m.id(target.name())));
