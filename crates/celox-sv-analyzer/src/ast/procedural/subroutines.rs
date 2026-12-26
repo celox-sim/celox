@@ -257,6 +257,7 @@ pub(in crate::ast) fn subroutine_argument_names(
             if let Some(ports) = &native.ports {
                 for (port, shape) in ports.iter().zip(&mut param_shapes) {
                     shape.dpi_open = dpi::OpenArray::forwarded(port, tree.declarations());
+                    shape.dpi_caller = dpi::marked(port, tree.declarations(), "celox_dpi_caller");
                 }
             }
             let param_directions: Vec<ParamDirection> =

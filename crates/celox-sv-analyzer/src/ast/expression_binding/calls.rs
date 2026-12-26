@@ -71,11 +71,7 @@ pub(in crate::ast) fn statement(
     ) {
         let name =
             callee_name(tree, session, root, native, dimensions)?.ok_or_else(disagreement)?;
-        return Ok(Some(Expr::Call {
-            callee: Callee::Subroutine(name),
-            args: Vec::new(),
-            arg_order: Vec::new(),
-        }));
+        return subroutine(root, name, Vec::new(), Vec::new(), native, dimensions).map(Some);
     }
     // A context that already holds `signatures` binds the call as it is.
     let context = if std::ptr::eq(signatures, &*dimensions.subroutine_param_names) {
@@ -87,6 +83,52 @@ pub(in crate::ast) fn statement(
     };
     // The result, which may be a chandle, is discarded (13.4.1).
     super::bind_discarded_value(root, native, tree, session, &context).map(Some)
+}
+
+/// A context import may be called at many sites, including while another
+/// import is suspended. Pass its location as two trailing values on this
+/// call, after binding the authored positional and named actuals (H.9.3).
+pub(super) fn subroutine(
+    id: ExprId,
+    name: String,
+    mut args: Vec<Option<Expr>>,
+    arg_order: Vec<usize>,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+) -> Converted<Expr> {
+    if let Some(formals) = dimensions.subroutine_param_shapes.get(&name)
+        && let [ports @ .., _, line] = formals.as_slice()
+        && line.dpi_caller
+    {
+        let pos = ports.len();
+        if args.iter().skip(pos).any(Option::is_some)
+            || (arg_order.is_empty() && args.len() > pos.max(1))
+        {
+            return Err(AnalyzerError::InvalidCallArguments {
+                subroutine: name,
+                detail: format!("expected at most {pos} arguments"),
+            });
+        }
+        args.resize(pos, None);
+        let first = native
+            .token_slice()
+            .range(native.expression(id).tokens.range())
+            .find(|token| !token.is_trivia())
+            .ok_or_else(disagreement)?;
+        let (file, line, _) = native
+            .sources
+            .logical_location(native.sources.invocation(first.origin));
+        let path = bytes_literal(file.to_string_lossy().as_bytes());
+        args.push(Some(strings::to_string(path, dimensions)));
+        args.push(Some(Expr::Literal(
+            i32::try_from(line).unwrap_or(0).to_string(),
+        )));
+    }
+    Ok(Expr::Call {
+        callee: Callee::Subroutine(name),
+        args,
+        arg_order,
+    })
 }
 
 #[cfg(test)]

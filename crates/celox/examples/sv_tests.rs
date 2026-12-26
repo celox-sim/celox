@@ -904,6 +904,63 @@ int exercise(int v, int *out) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_caller_info_tracks_each_invocation_across_a_timed_callback() {
+        let sv = r#"module top;
+    import "DPI-C" context function int site(input int expected = 11);
+    import "DPI-C" context task drive();
+    export "DPI-C" task pause_here;
+    task automatic pause_here();
+        #3;
+        if (!site(.expected(7))) $fatal(1, "nested import");
+    endtask
+    initial begin
+        drive;
+        if (!site()) $fatal(1, "default");
+        if ($time != 3) $fatal(1, "callback did not run");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int site(int expected) {
+    const char *file;
+    int line;
+    return svGetCallerInfo(&file, &line) && line == expected && strstr(file, "top.sv");
+}
+int drive(void) {
+    if (!site(10) || pause_here()) return 1;
+    return !site(10);
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_caller_info_uses_logical_locations_at_package_call_sites() {
+        let sv = r#"package P;
+    import "DPI-C" context function int site(input string name, input int n);
+endpackage
+`line 93 "caller.sv" 0
+module top;
+    initial begin
+        if (!P::site("caller.sv", 95)) $fatal(1, "package");
+`line 17 "a second file.svh" 0
+        if (!P::site(.n(17), .name("a second file.svh"))) $fatal(1, "remapped");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int site(const char *name, int n) {
+    const char *file;
+    int line;
+    return svGetCallerInfo(&file, &line) && line == n && !strcmp(file, name);
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callback_record_strings_survive_other_helpers() {
         let sv = r#"module top;
     typedef struct {string label; int n;} msg_t;
