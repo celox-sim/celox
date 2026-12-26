@@ -734,7 +734,7 @@ pub(in crate::ast) fn subroutines_of_classes(
                 None,
                 None,
             );
-            let subroutine = match (lowered, rejected.as_deref_mut()) {
+            let mut subroutine = match (lowered, rejected.as_deref_mut()) {
                 (Ok(subroutine), _) => subroutine,
                 (Err(error), Some(rejected)) => {
                     rejected.insert(name, error);
@@ -742,6 +742,12 @@ pub(in crate::ast) fn subroutines_of_classes(
                 }
                 (Err(error), None) => return Err(error),
             };
+            dpi::connect_receivers(
+                tree,
+                item_dimensions,
+                tree.declarations().subroutine(native_id),
+                &mut subroutine,
+            );
             if !names.insert(subroutine.name.clone()) {
                 return Err(unsupported(format!(
                     "duplicate function declaration `{}`",

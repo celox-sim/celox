@@ -1268,10 +1268,11 @@ Nested dynamic containers and sequences of structs with array members are
 unsupported.
 
 Call exports after registration, for example from an `initial` block.
-After `svSetScope` selects a module instance, reads and writes of hierarchical
-variables in an export resolve relative to that instance. Exports declared
-inside an interface or generate block require a context import in the same
-instance of that scope.
+`svSetScope` selects the instance for the next callback. For example, a
+context import in a module can call a task exported by an interface or a
+function exported by one iteration of a generate loop. Look up the full
+elaborated name, such as `top.bank[1].bus`, and restore the previous scope
+after the call. The export uses the selected instance's variables.
 `svGetCallerInfo` returns 0 because the call location is unavailable. Run
 and drop a simulation on the same host thread while a C task is suspended.
 Checkpoints cannot capture a suspended C stack.
