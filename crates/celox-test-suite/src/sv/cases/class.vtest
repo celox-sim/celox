@@ -8910,3 +8910,56 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq result 7))
+
+; The declaring module supplies both the range and the identity of
+; handles reached by a virtual method through a base-class receiver.
+(case module_class_overrides_access_instance_handles
+  (source "module_class_handles.sv" #"
+package registration;
+    virtual class writer;
+        pure virtual function void capture(int i, string message);
+    endclass
+    writer client;
+endpackage
+
+module store #(int N = 6) (output bit ok);
+    class entry;
+        int visits;
+    endclass
+    entry items[N:N-1];
+    string labels[N:N-1];
+    process owners[N:N-1], last;
+    class recorder extends registration::writer;
+        virtual function void capture(int i, string message);
+            entry selected;
+            last = process::self();
+            owners[N-i] = last;
+            labels[N-i] = message;
+            selected = items[N-i];
+            selected.visits++;
+        endfunction
+    endclass
+    initial begin
+        recorder r = new;
+        registration::client = r;
+        items[N] = new;
+        items[N-1] = new;
+        labels[N] = "kept";
+        #2;
+        ok = last != null && last != process::self() &&
+             owners[N] == null && owners[N-1] == last &&
+             labels[N] == "kept" && labels[N-1] == "saved" &&
+             items[N].visits == 0 && items[N-1].visits == 1;
+    end
+endmodule
+
+module Top(output bit ok);
+    store #(9) s(ok);
+    initial begin
+        #1;
+        registration::client.capture(1, "saved");
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq ok 1))
