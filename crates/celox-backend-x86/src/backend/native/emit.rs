@@ -24,6 +24,9 @@ mod memory;
 mod operands;
 mod packed_compare;
 mod pipeline;
+#[cfg(test)]
+#[path = "../../../../../conformance/optimizer/x86_predicates.rs"]
+mod predicate_proofs;
 mod predicates;
 mod settle_layout;
 mod simd;
