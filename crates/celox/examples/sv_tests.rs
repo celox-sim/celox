@@ -1274,6 +1274,84 @@ int bounds(const svOpenArrayHandle h, int n, int step) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_ranked_accessors_agree_across_packed_word_boundaries() {
+        let sv = r#"module top;
+    import "DPI-C" context function int check_access(
+        inout bit a1[], inout logic b1[], inout bit [64:0] c1[], inout logic [64:0] d1[],
+        inout bit a2[][], inout logic b2[][], inout bit [64:0] c2[][], inout logic [64:0] d2[][],
+        inout bit a3[][][], inout logic b3[][][], inout bit [64:0] c3[][][], inout logic [64:0] d3[][][]);
+    bit a[2:3];
+    logic b[2:3];
+    bit [64:0] c[2:3];
+    logic [64:0] d[2:3];
+    bit e[2:3][0:-1];
+    logic f[2:3][0:-1];
+    bit [64:0] g[2:3][0:-1];
+    logic [64:0] h[2:3][0:-1];
+    bit i[2:3][0:-1][6:7];
+    logic j[2:3][0:-1][6:7];
+    bit [64:0] k[2:3][0:-1][6:7];
+    logic [64:0] l[2:3][0:-1][6:7];
+    initial begin
+        int status;
+        status = check_access(a,b,c,d,e,f,g,h,i,j,k,l);
+        if (status != 0) $fatal(1, "accessor at C line %0d", status);
+        if (!a[3] || b[3] !== 1'bz || c[3][63:32] != 32'h80abcdef || d[3][64] !== 1'bx ||
+            !e[3][-1] || f[3][-1] !== 1'bz || g[3][-1][63:32] != 32'h80abcdef || h[3][-1][64] !== 1'bx ||
+            !i[3][-1][7] || j[3][-1][7] !== 1'bz || k[3][-1][7][63:32] != 32'h80abcdef ||
+            l[3][-1][7][64] !== 1'bx || l[3][-1][7][30] !== 1'bz ||
+            i[2][-1][7] || i[3][0][7] || i[3][-1][6]) $fatal(1, "array copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+#define CHECK(expr) do { if (!(expr)) return __LINE__; } while (0)
+#define ARRAY(n) svOpenArrayHandle a##n, svOpenArrayHandle b##n, \
+                 svOpenArrayHandle c##n, svOpenArrayHandle d##n
+#define TEST(n, ...) do { \
+    CHECK(svDimensions(a##n) == n && svSize(c##n, 0) == 65); \
+    CHECK(svGetArrElemPtr##n(a##n, __VA_ARGS__) == svGetArrElemPtr(a##n, __VA_ARGS__)); \
+    svPutBitArrElem(a##n, sv_0, __VA_ARGS__); \
+    svPutLogicArrElem(b##n, sv_x, __VA_ARGS__); \
+    CHECK(svGetBitArrElem##n(a##n, __VA_ARGS__) == sv_0); \
+    CHECK(svGetLogicArrElem##n(b##n, __VA_ARGS__) == sv_x); \
+    svPutBitArrElem##n(a##n, sv_1, __VA_ARGS__); \
+    svPutLogicArrElem##n(b##n, sv_z, __VA_ARGS__); \
+    CHECK(svGetBitArrElem(a##n, __VA_ARGS__) == sv_1); \
+    CHECK(svGetLogicArrElem(b##n, __VA_ARGS__) == sv_z); \
+    CHECK(svGetBitArrElem##n(a##n, __VA_ARGS__) == sv_1); \
+    CHECK(svGetLogicArrElem##n(b##n, __VA_ARGS__) == sv_z); \
+    svBitVecVal bits[3] = {0}, out[3] = {0}; \
+    svLogicVecVal logic[3] = {0}, result[3] = {0}; \
+    svPutPartselBit(bits, 0xabcdef13u, 24, 32); \
+    svPutPartselLogic(logic, ((svLogicVecVal){1, 2}), 29, 2); \
+    svPutLogicArrElem##n##VecVal(d##n, logic, __VA_ARGS__); \
+    svPutBitArrElem##n##VecVal(c##n, bits, __VA_ARGS__); \
+    svGetLogicArrElemVecVal(result, d##n, __VA_ARGS__); \
+    svGetBitArrElemVecVal(out, c##n, __VA_ARGS__); \
+    CHECK(svGetBitselBit(out, 55) == sv_1 && svGetBitselLogic(result, 30) == sv_z); \
+    svPutBitselBit(out, 63, sv_1); \
+    svPutBitselLogic(result, 64, sv_x); \
+    svPutLogicArrElemVecVal(d##n, result, __VA_ARGS__); \
+    svPutBitArrElemVecVal(c##n, out, __VA_ARGS__); \
+    svGetLogicArrElem##n##VecVal(logic, d##n, __VA_ARGS__); \
+    svGetBitArrElem##n##VecVal(bits, c##n, __VA_ARGS__); \
+    CHECK(svGetBitselLogic(logic, 64) == sv_x && svGetBitselBit(bits, 63) == sv_1); \
+} while (0)
+int check_access(ARRAY(1), ARRAY(2), ARRAY(3)) {
+    CHECK(strcmp(svDpiVersion(), "1800-2005") == 0);
+    CHECK(SV_PACKED_DATA_NELEMS(65) == 3 && SV_MASK(32) == 0xffffffffu);
+    CHECK(SV_GET_UNSIGNED_BITS(0x1ff, 8) == 255 && SV_GET_SIGNED_BITS(0x1ff, 8) == -1);
+    TEST(1, 3);
+    TEST(2, 3, -1);
+    TEST(3, 3, -1, 7);
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_arrays_of_records_use_all_three_indices() {
         let sv = r#"module top;
     typedef struct { string label; int data[2]; } item_t;
