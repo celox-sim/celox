@@ -2123,3 +2123,92 @@ endmodule
     endmodule
   "#)
   (four_state) (top Top) (run_until 0) (assert_eq same 1))
+
+(case record_array_checked_indices
+  (source "record_array_checked_indices.sv" #"
+    module Top(output int calls, from_queue, from_array, after_write, both, conditional, skipped);
+      typedef union tagged packed { void Empty; logic [7:0] Full; } variant_t;
+      typedef struct { variant_t u; logic [7:0] neighbor; } item_t;
+      typedef struct { item_t items[2]; } packet_t;
+      packet_t q[$], blank;
+      item_t standalone[2];
+      function automatic int index_of();
+        calls++;
+        return 1;
+      endfunction
+      function automatic int unexpected_index();
+        calls += 10;
+        return 1;
+      endfunction
+      initial begin
+        q.push_back(blank);
+        q[0].items[0].u = tagged Empty;
+        q[0].items[1].u = tagged Full 31;
+        standalone[1].u = tagged Full 23;
+        from_queue = q[0].items[index_of()].u.Full;
+        from_array = standalone[index_of()].u.Full;
+        q[0].items[index_of()].u.Full += 4;
+        after_write = q[0].items[1].u.Full;
+        both = q[0].items[index_of()].u.Full + q[0].items[index_of()].u.Full;
+        conditional = q[0].items[after_write ? index_of() : unexpected_index()].u.Full;
+        skipped = q[0].items[after_write || unexpected_index()].u.Full;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq from_queue 31) (assert_eq from_array 23)
+  (assert_eq after_write 35) (assert_eq both 70)
+  (assert_eq conditional 35) (assert_eq skipped 35) (assert_eq calls 6))
+
+(case record_array_members_in_containers
+  (source "item_records.sv" #"
+    module Top(output int prev_value, output int cur_value, output int check);
+      typedef struct { byte code; int n; } item_t;
+      typedef struct { item_t items[3:2]; byte tail; } batch_t;
+      batch_t data[], rows[$];
+      initial begin
+        int i;
+        data = new[2];
+        data[1].items[2].code = 7;
+        data[1].items[3].n = 17;
+        data[1].items[2].n = 41;
+        data[1].tail = 3;
+        rows.push_back(data[1]);
+        i = 2;
+        rows[0].items[i].n += 1;
+        rows[0].items[3].n[3:0] = 5;
+        prev_value = data[1].items[i].n;
+        cur_value = rows[0].items[2].n;
+        check = rows[0].items[i].code + rows[0].items[3].n + rows[0].tail;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq prev_value 41) (assert_eq cur_value 42) (assert_eq check 31))
+
+(case record_array_members_in_containers_four_state
+  (source "logic_item_records.sv" #"
+    module Top(output bit same);
+      typedef struct { logic [36:0] n; logic tag; } item_t;
+      typedef struct { item_t items[2]; byte tail; } batch_t;
+      batch_t data[], q[$];
+      initial begin
+        logic [1:0] i;
+        data = new[1];
+        data[0].items[0].n = {5'bx101z, 32'hdeadbeef};
+        data[0].items[0].tag = 1'bx;
+        data[0].items[1].n = 'z;
+        data[0].items[1].tag = 1'b0;
+        data[0].tail = 8;
+        q.push_back(data[0]);
+        q[0].items[1].n[3:0] = 4'b10zx;
+        i = 'x;
+        q[0].items[i].n = '0;
+        same = q[0].items[0].n === {5'bx101z, 32'hdeadbeef} &&
+               q[0].items[1].n === {33'bz, 4'b10zx} &&
+               q[0].items[0].tag === 1'bx && q[0].items[1].tag === 1'b0 &&
+               data[0].items[1].n === 'z && q[0].tail == 8;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq same 1))

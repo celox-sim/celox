@@ -4,7 +4,7 @@ use element_members::{ElementMember, IndexedMember};
 
 /// Bind indices in the caller's scope. A member view changes the layout of
 /// the selected variable, but an index may itself refer to that variable.
-pub(super) fn lvalue(
+pub(in crate::ast::expression_binding) fn lvalue(
     element: ElementMember,
     suffix: &[&DimensionKind],
     native: &Declarations,

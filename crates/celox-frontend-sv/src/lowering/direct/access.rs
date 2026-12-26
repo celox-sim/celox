@@ -355,7 +355,52 @@ impl Context<'_> {
         let mut sites = HashMap::default();
         self.index_sites(&mut bound, &mut sites)?;
         let source = expr_from_const_expr_with_calls(&bound, true)?;
-        let mut value = self.expr(&source, None)?;
+        let value = self.expr(&source, None)?;
+        self.finish_indices(value, sites)
+    }
+
+    /// Bind the selector calls of the tag and payload in one index
+    /// scope. Index operations are lazy, so the payload still runs only
+    /// if the checked access succeeds.
+    pub(super) fn checked_access(&mut self, source: &SourceExpr) -> Option<Expr> {
+        let mut sites = HashMap::default();
+        let mut bound = source.clone();
+        self.address_operand(|this| {
+            procedural::checked_positions(&mut bound, |position, _| {
+                this.index_sites(position, &mut sites).ok_or(())
+            })
+            .ok()
+        })?;
+        let SourceExpr::Call {
+            callee:
+                sv::ir::Callee::Checked {
+                    check,
+                    width,
+                    signed,
+                },
+            args,
+            ..
+        } = &bound
+        else {
+            return None;
+        };
+        let [Some(condition), Some(value)] = args.as_slice() else {
+            return None;
+        };
+        let site = super::super::direct_process::access_check(self, *check);
+        let condition = self.condition(condition)?;
+        let value = self.expr(value, Some(*width))?;
+        self.finish_indices(
+            Expr {
+                width: *width,
+                signed: *signed,
+                op: Op::Checked(site, Box::new(condition), Box::new(value)),
+            },
+            sites,
+        )
+    }
+
+    fn finish_indices(&mut self, mut value: Expr, sites: HashMap<usize, String>) -> Option<Expr> {
         if !sites.is_empty() {
             for (_, name) in sites {
                 let id = self.names.remove(&name)?;
@@ -471,7 +516,9 @@ impl Context<'_> {
         // so short-circuit operators can skip them.
         let mut index =
             if let Some(expr) = expr_from_select_position(lsb, self.constants, self.parameters) {
-                self.expr(&expr, None)?
+                // The checked access may already have replaced a call
+                // by a name local to its index scope.
+                self.address_operand(|ctx| ctx.expr(&expr, None))?
             } else {
                 self.address_operand(|ctx| ctx.index_expression(lsb))?
             };
