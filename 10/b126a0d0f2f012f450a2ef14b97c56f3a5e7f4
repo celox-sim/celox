@@ -1,1 +1,6 @@
-Replay imported clocking calls on the corrected access and delay binding for interface ports.
+Revision history for #7017:
+
+rev 2 (rebase) 2026-12-26 01:33 UTC — Replay imported clocking calls on the corrected access and delay binding for interface ports.
+rev 1 (initial) 2026-12-26 01:33 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7017,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"5ff43a2fa21d761aefc705cc80963740865a1968","timestamp_iso":"2026-12-26T01:33:06Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"5ff43a2fa21d761aefc705cc80963740865a1968","new_sha":"10b126a0d0f2f012f450a2ef14b97c56f3a5e7f4","timestamp_iso":"2026-12-26T01:33:06Z","reason":"Replay imported clocking calls on the corrected access and delay binding for interface ports.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/5ff43a2fa21d761aefc705cc80963740865a1968...10b126a0d0f2f012f450a2ef14b97c56f3a5e7f4"}]} -->
