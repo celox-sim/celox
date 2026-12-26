@@ -449,6 +449,15 @@ impl BodyBuilder<'_, '_, '_> {
             self.session,
             &self.dims,
         )?;
+        // A container member is staged through a typed local. Its place
+        // converts between the real value and the surrounding record bits
+        // when reading or storing the member, after assignment conversion.
+        let flat_member = member_context.as_ref().and_then(|(_, ty)| {
+            (ty.unpacked_ranges().is_empty()
+                && !matches!(&written, LValue::Object { place, .. }
+                    if matches!(place.as_ref(), ObjectPlace::Member { .. })))
+            .then_some(ty.kind())
+        });
         let mut rhs = if chandle {
             expression_binding::bind_chandle_value(
                 right,
@@ -625,14 +634,10 @@ impl BodyBuilder<'_, '_, '_> {
                 read.as_ref().unwrap_or(&written),
                 &self.dims,
             );
-            let kind = member_context
-                .as_ref()
-                .filter(|(_, ty)| ty.unpacked_ranges().is_empty())
-                .map(|(_, ty)| ty.kind());
             statements::assignment_op_value(
                 &self.tree,
                 self.session,
-                unpacked_structs::real_from_bits(kind, lhs),
+                unpacked_structs::real_from_bits(flat_member, lhs),
                 op,
                 value,
                 &self.dims,
@@ -649,11 +654,8 @@ impl BodyBuilder<'_, '_, '_> {
         {
             rhs = expression_binding::string_operand(rhs, &self.dims);
         }
-        if let Some((_, ty)) = &member_context
-            && ty.unpacked_ranges().is_empty()
-            && matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)
-        {
-            rhs = unpacked_structs::real_bits(ty.kind() == TypeKind::Shortreal, rhs);
+        if let Some(kind @ (TypeKind::Real | TypeKind::Shortreal)) = flat_member {
+            rhs = unpacked_structs::real_bits(kind == TypeKind::Shortreal, rhs);
         }
         // Preserve assignment sizing before checked accesses introduce a temporary
         // (IEEE 1800-2023 11.8.2), using the selected destination width.

@@ -1586,6 +1586,39 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq defaults 1) (assert_eq positional 1) (assert_eq named 1) (assert_eq copied 1))
 
+(case real_members_in_containers
+  (source "real_records.sv" #"
+    module Top(output bit [63:0] wide_bits, output bit [31:0] narrow_bits,
+               output int preserved, output bit [31:0] single);
+      typedef struct { real wide; shortreal narrow; int n; } sample_t;
+      typedef struct { shortreal value; } one_t;
+      sample_t data[];
+      sample_t q[$];
+      one_t small_values[];
+      initial begin
+        data = new[1];
+        data[0].wide = 1.5;
+        data[0].narrow = -2.25;
+        data[0].n = 123;
+        q.push_back(data[0]);
+        data[0].wide = 0.0;
+        q[0].wide += 0.25;
+        q[0].narrow = q[0].narrow - 1.0;
+        wide_bits = $realtobits(q[0].wide);
+        narrow_bits = $shortrealtobits(q[0].narrow);
+        preserved = q[0].n;
+        small_values = new[1];
+        small_values[0].value = 16777217.0;
+        single = $shortrealtobits(small_values[0].value);
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq wide_bits 0x3ffc000000000000)
+  (assert_eq narrow_bits 0xc0500000)
+  (assert_eq preserved 123)
+  (assert_eq single 0x4b800000))
+
 (case real_member_nonblocking_copy
   (source "real_nba.sv" #"
     module Top(output bit copied);

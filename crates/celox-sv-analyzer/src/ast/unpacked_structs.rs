@@ -1368,11 +1368,6 @@ pub(in crate::ast) fn record(
         ));
     }
     let leaves = aggregate.leaves();
-    if leaves.iter().any(|leaf| leaf.real_precision().is_some()) {
-        return Err(unsupported(
-            "dynamic container of an unpacked structure with real or shortreal members",
-        ));
-    }
     let two_state = |leaf: &Leaf| {
         matches!(
             leaf.r#type.kind,
@@ -1391,16 +1386,16 @@ pub(in crate::ast) fn record(
             )
     });
     let uniform = leaves.iter().all(two_state) || !leaves.iter().any(two_state);
-    if aggregate.width() <= 64 && !handles && uniform {
+    // Keep real-valued leaves in typed fields even when the structure
+    // fits one word. A plain integral element would lose its precision.
+    let floating = leaves.iter().any(|leaf| leaf.real_precision().is_some());
+    if aggregate.width() <= 64 && !handles && !floating && uniform {
         return Ok(None);
     }
     let mut size = 0;
     let mut fields = Vec::new();
     for leaf in &leaves {
         let mut field = classes::field(functions, &leaf.r#type, env, size)?;
-        if field.real {
-            return Err(unsupported("real member of a structure held in a record"));
-        }
         field.nullable = true;
         size = field.offset + field.storage();
         fields.push(field);
@@ -1490,7 +1485,10 @@ mod shape_struct_tests {
                 "sample a, b; wire equal = a == b;",
                 "whole-structure equality",
             ),
-            ("sample queue[$];", "dynamic container"),
+            (
+                "sample q[$], r[$]; bit equal; initial equal = q === r;",
+                "comparison of dynamic containers",
+            ),
         ] {
             let source =
                 format!("module Top; typedef struct {{real value;}} sample; {use_site} endmodule");
