@@ -357,6 +357,19 @@ pub(in crate::ast) fn native_string(
     if fixed_array_element(tree, session, id, native, dimensions) {
         return true;
     }
+    // A virtual member has the type declared by its interface, even
+    // though its value selects an instance at run time (25.9).
+    if let ExprKind::Member {
+        expression,
+        separator,
+        ..
+    } = &native.expression(ungroup(id, native)).kind
+        && separator == "."
+        && virtual_interfaces::native_type(tree, session, *expression, native, dimensions).is_some()
+    {
+        return expression_types::type_of(tree, session, id, native, dimensions)
+            .is_ok_and(|ty| matches!(session.types.data(ty), semantic_types::TyData::String));
+    }
     // Hierarchical and interface names are bound to typed local aliases,
     // even when their native syntax is a dotted member expression.
     let alias = alias_name(tree, session, id, native, dimensions);
