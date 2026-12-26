@@ -1812,6 +1812,57 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_retries_keep_element_references_across_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int first, second, replaced, resized);
+                mailbox m = new;
+                int q[$], dropped[$], array[];
+                initial begin
+                    q.push_back(1);
+                    q.push_back(2);
+                    q.push_back(3);
+                    m.peek(q[1]);
+                    first = q[0];
+                    second = q[1];
+                end
+                initial begin
+                    dropped.push_back(4);
+                    m.peek(dropped[0]);
+                    replaced = dropped[0];
+                end
+                initial begin
+                    array = new[1];
+                    m.peek(array[0]);
+                    resized = array[0];
+                end
+                initial begin
+                    #1 void'(q.pop_front());
+                    dropped.delete(0);
+                    dropped.push_back(5);
+                    array = new[2];
+                    array[0] = 9;
+                    #2 m.put(int'(42));
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            for (name, expected) in [
+                ("first", 42u8),
+                ("second", 3),
+                ("replaced", 5),
+                ("resized", 9),
+            ] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn recursive_mailbox_retry_keeps_the_evaluated_handle() {
         let source = r#"
             `timescale 1fs/1fs

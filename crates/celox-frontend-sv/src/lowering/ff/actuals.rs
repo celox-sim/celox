@@ -68,12 +68,13 @@ impl Ff<'_, '_> {
         &mut self,
         expr: &sv::ir::Expr,
     ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
-        self.capture_request_actual(expr, None)
+        self.capture_request_actual(expr, false, None)
     }
 
     pub(super) fn capture_request_actual(
         &mut self,
         expr: &sv::ir::Expr,
+        by_ref: bool,
         slots: Option<&mut Vec<SourceVarId>>,
     ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
         use sv::ir::{Callee, Expr, LValue};
@@ -90,7 +91,7 @@ impl Ff<'_, '_> {
             place = value;
         }
         if let Some((actual, read)) =
-            self.capture_place_actual(place, &tagged_actual_guards(expr), slots)?
+            self.capture_place_actual(place, &tagged_actual_guards(expr), by_ref, slots)?
         {
             return Ok((actual, read, Vec::new()));
         }
@@ -166,6 +167,7 @@ impl Ff<'_, '_> {
         &mut self,
         expr: &sv::ir::Expr,
         guards: &[sv::ir::Expr],
+        by_ref: bool,
         slots: Option<&mut Vec<SourceVarId>>,
     ) -> Result<Option<(SystemActual, sv::ir::Expr)>, sv::AnalyzerError> {
         use sv::ir::{Callee, ContainerOp, Expr, LValue, ObjectOp};
@@ -206,10 +208,21 @@ impl Ff<'_, '_> {
                 },
                 [Some(container), Some(index)],
             ) if layout.handle.is_none() || select.is_none() => {
-                let address = self.capture_output_element(container, index, layout, slots)?;
+                let (read, address) = self.capture_output_element(
+                    container,
+                    index,
+                    layout,
+                    by_ref && select.is_none(),
+                    slots,
+                )?;
+                let op = if read == ContainerOp::RefValue {
+                    ContainerOp::RefStore
+                } else {
+                    ContainerOp::Set
+                };
                 (
                     ObjectOp::Container {
-                        op: ContainerOp::Set,
+                        op,
                         layout: layout.clone(),
                     },
                     address,
@@ -234,8 +247,18 @@ impl Ff<'_, '_> {
             ),
             _ => return Ok(None),
         };
+        let load_op = match &store {
+            ObjectOp::Container {
+                op: ContainerOp::RefStore,
+                layout,
+            } => Box::new(ObjectOp::Container {
+                op: ContainerOp::RefValue,
+                layout: layout.clone(),
+            }),
+            _ => op.clone(),
+        };
         let load = Expr::Call {
-            callee: Callee::Object(op.clone()),
+            callee: Callee::Object(load_op),
             args: args.iter().cloned().map(Some).collect(),
             arg_order: Vec::new(),
         };
@@ -335,8 +358,9 @@ impl Ff<'_, '_> {
         receiver: &sv::ir::Expr,
         index: &sv::ir::Expr,
         layout: &sv::ir::ContainerLayout,
+        by_ref: bool,
         mut slots: Option<&mut Vec<SourceVarId>>,
-    ) -> Result<Vec<sv::ir::Expr>, sv::AnalyzerError> {
+    ) -> Result<(sv::ir::ContainerOp, Vec<sv::ir::Expr>), sv::AnalyzerError> {
         use celox_design::ValueKind;
         use sv::ir::{Callee, ContainerKind, ContainerOp, Expr, ObjectOp};
         let receiver = match receiver {
@@ -346,27 +370,44 @@ impl Ff<'_, '_> {
                 args,
                 arg_order,
             } => {
-                let address = match (op.as_ref(), args.as_slice()) {
-                    (ObjectOp::Load(_), [Some(owner)]) => {
-                        vec![self.capture_request_handle(owner, slots.as_deref_mut())?]
-                    }
+                let (op, address) = match (op.as_ref(), args.as_slice()) {
+                    (ObjectOp::Load(_), [Some(owner)]) => (
+                        op.clone(),
+                        vec![self.capture_request_handle(owner, slots.as_deref_mut())?],
+                    ),
                     (
                         ObjectOp::Container {
                             op: ContainerOp::Get,
                             layout,
                         },
                         [Some(outer), Some(key)],
-                    ) => self.capture_output_element(outer, key, layout, slots.as_deref_mut())?,
+                    ) => {
+                        let (read, address) = self.capture_output_element(
+                            outer,
+                            key,
+                            layout,
+                            by_ref,
+                            slots.as_deref_mut(),
+                        )?;
+                        (
+                            Box::new(ObjectOp::Container {
+                                op: read,
+                                layout: layout.clone(),
+                            }),
+                            address,
+                        )
+                    }
                     _ => return Err(unsupported("output actual of a selected container")),
                 };
                 Expr::Call {
-                    callee: Callee::Object(op.clone()),
+                    callee: Callee::Object(op),
                     args: address.into_iter().map(Some).collect(),
                     arg_order: arg_order.clone(),
                 }
             }
             _ => return Err(unsupported("output actual of a selected container")),
         };
+        let bind = by_ref && super::process::mailbox_element_ref(layout, index);
         let index = self.hoist(index)?;
         let context = super::containers::key_context(layout.kind, ContainerOp::Get);
         let (width, signed) = match context {
@@ -393,10 +434,20 @@ impl Ff<'_, '_> {
         // Extend the original expression before storing the typed index.
         let value = self.eval(&index, Some((width, self.expr_signed(&index))))?;
         self.store(id, SIROffset::Static(0), width, value);
-        if let Some(slots) = slots {
+        if let Some(slots) = slots.as_deref_mut() {
             slots.push(id);
         }
-        Ok(vec![receiver, Expr::Ident(name)])
+        // Bind each variable-size dimension. An outer queue can move a
+        // surviving row, or the caller can delete a whole associative row.
+        if bind {
+            let cell = self.capture_element_cell(&receiver, &Expr::Ident(name), layout)?;
+            if let Some(slots) = slots {
+                slots.push(self.m.id(&cell).expect("captured element"));
+            }
+            Ok((ContainerOp::RefValue, vec![receiver, Expr::Ident(cell)]))
+        } else {
+            Ok((ContainerOp::Get, vec![receiver, Expr::Ident(name)]))
+        }
     }
 
     /// A class handle evaluated now into a temporary that keeps its object.
