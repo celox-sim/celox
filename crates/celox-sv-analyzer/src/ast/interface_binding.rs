@@ -373,8 +373,51 @@ pub(super) fn retain_body(
 }
 
 pub(super) fn declaration_view(tree: &SyntaxTree) -> Converted<SyntaxTree> {
+    signature_view(tree, false)
+}
+
+/// Whether a clocking input needs the signals of an interface
+/// instantiated in this scope. An ordinary signature omits instances.
+pub(super) fn reads_inner_interface(tree: &SyntaxTree) -> Converted<bool> {
+    use celox_sv_syntax::BodyItemKind;
+    let native = tree.declarations();
+    let items = tree.body_membership()?;
+    let instances = items
+        .iter()
+        .filter_map(|id| match native.body_item(*id).kind {
+            BodyItemKind::Instance(id) => Some(native.instantiation(id)),
+            _ => None,
+        })
+        .flat_map(|decl| &decl.instances)
+        .map(|inst| instances::normalize_identifier(&inst.name.spelling))
+        .collect::<HashSet<_>>();
+    if instances.is_empty() {
+        return Ok(false);
+    }
+    let references = imports::referenced_names(tree, false);
+    for id in items {
+        if let BodyItemKind::Clocking(id) = native.body_item(id).kind
+            && let Some(block) = clocking::block(native, id)?
+            && block
+                .vars
+                .iter()
+                .filter_map(|var| var.expression)
+                .any(|expr| {
+                    references_deferred(native.expression(expr).tokens, &references, &instances)
+                })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn signature_view(tree: &SyntaxTree, instances: bool) -> Converted<SyntaxTree> {
     retain_body(tree, |id| {
         use celox_sv_syntax::BodyItemKind::*;
+        if instances && matches!(tree.declarations().body_item(id).kind, Instance(_)) {
+            return Ok(true);
+        }
         Ok(matches!(
             tree.declarations().body_item(id).kind,
             Data(_)

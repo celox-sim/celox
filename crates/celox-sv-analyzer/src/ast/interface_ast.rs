@@ -222,8 +222,12 @@ pub(super) struct SignatureMembers {
 
 /// What analyzing the signature of an interface again takes, for a
 /// specialization of it: the interface's declarations and the symbols it
-/// imports, without the packages they came from (see [`specialize`]).
+/// imports. Only signatures borrowing signals from nested instances
+/// retain their source definitions (see [`specialize`]).
 pub(super) struct SignatureSource {
+    // A specialization must rebind inner instances with its own
+    // parameter values when an input expression can name their signals.
+    nested: Option<(std::path::PathBuf, Arc<packages::Packages>)>,
     tree: SyntaxTree,
     /// The types the signature was analyzed in, which the imported symbols
     /// are bound in: a specialization is analyzed in a copy of them, apart
@@ -248,16 +252,27 @@ impl SignatureSource {
     fn new(
         tree: &SyntaxTree,
         path: &Path,
-        packages: &packages::Packages,
+        packages: &Arc<packages::Packages>,
         name: String,
         members: &[String],
         names: &HashSet<String>,
     ) -> Converted<Self> {
-        let tree = interface_binding::declaration_view(tree)?;
+        let nested = tree
+            .body_membership()?
+            .iter()
+            .any(|id| {
+                matches!(
+                    tree.declarations().body_item(*id).kind,
+                    celox_sv_syntax::BodyItemKind::Instance(_)
+                )
+            })
+            .then(|| (path.to_path_buf(), packages.clone()));
+        let tree = tree.clone();
         let context = AnalysisContext::unspecialized(&tree);
         let imported = imports::imported_symbols(&context, packages, packages.unit(path))?;
         let timescale = timescales::for_tree(packages.timescales.clone(), &context)?;
         Ok(Self {
+            nested,
             tree,
             types: semantic_types::TyTable::default(),
             imported,
@@ -291,7 +306,7 @@ pub(super) fn specialize(
 pub(super) fn signature(
     tree: &SyntaxTree,
     path: &Path,
-    packages: &packages::Packages,
+    packages: &Arc<packages::Packages>,
     design: &mut packages::Design,
     name: String,
     members: &[String],
@@ -342,7 +357,7 @@ fn signature_in(
     session: &mut Session,
     tree: &SyntaxTree,
     path: &Path,
-    packages: &packages::Packages,
+    packages: &Arc<packages::Packages>,
     name: String,
     members: &[String],
     names: &HashSet<String>,
@@ -378,14 +393,47 @@ fn signature_from(
         local: &empty,
         extra: &empty,
     };
-    let mut module = Module::from_scope_with_parameter_overrides(
-        tree,
-        session,
-        &interface,
-        overrides,
-        &interfaces,
-        Arc::new(imported.clone()),
-    )?;
+    let nested = if let Some((path, packages)) = &source.nested {
+        let mut symbols = imported.clone();
+        symbols.declarations_only = true;
+        interface_binding::analyze_module(
+            tree,
+            session,
+            path,
+            packages,
+            interface_binding::Bindings {
+                values: overrides,
+                types: &[],
+                export_symbols: true,
+                plan: None,
+            },
+            &interfaces,
+            symbols,
+        )?
+    } else {
+        None
+    };
+    let mut module = if let Some(mut module) = nested {
+        // A clocking expression can name a nested instance's parameters
+        // as well as its signals (14.5). Keep their specialized bindings
+        // when rebuilding the public declarations.
+        let symbols = module.symbols.take().expect("exported interface symbols");
+        imported.interface_members.extend(symbols.interface_members);
+        imported.interface_arrays.extend(symbols.interface_arrays);
+        imported.state_signals.extend(symbols.signals);
+        imported.const_env.extend(symbols.const_env);
+        imported.parameters = module.imported_parameters.clone();
+        module
+    } else {
+        Module::from_scope_with_parameter_overrides(
+            tree,
+            session,
+            &interface,
+            overrides,
+            &interfaces,
+            Arc::new(imported.clone()),
+        )?
+    };
     // Internal signal lowering freezes localparam-dependent dimensions for
     // execution. A public declaration must retain those dependencies so its
     // consumers can specialize the interface with different header values.
