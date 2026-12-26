@@ -15,7 +15,13 @@ impl BodyBuilder<'_, '_, '_> {
         if operator != "=" && !nonblocking {
             return Err(unsupported("compound assignment with a timing control"));
         }
-        let control = control.ok_or_else(|| unsupported("intra-assignment cycle control"))?;
+        let control = control.ok_or_else(crate::ast::timing::disagreement)?;
+        let native = self.syntax().declarations();
+        if native.timing_control(control).cycle_delay(native).is_some() {
+            return Err(AnalyzerError::InvalidClocking(
+                "an intra-assignment cycle delay requires a synchronous drive of a clockvar (IEEE 1800-2023 14.11, 14.16)".into()
+            ));
+        }
         // A nonblocking assignment with an intra-assignment delay evaluates
         // its right-hand side now and schedules the update for later; it
         // does not suspend, so an `always` body may contain it (IEEE
@@ -260,7 +266,6 @@ mod tests {
                 "a = repeat(p) @(posedge clk) b;",
                 "nonnumeric intra-assignment repeat count",
             ),
-            ("bit a,b;", "a = ##1 b;", "intra-assignment cycle control"),
             (
                 "bit a,b;",
                 "a = @* b;",

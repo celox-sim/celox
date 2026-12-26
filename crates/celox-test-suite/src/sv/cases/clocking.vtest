@@ -1,5 +1,172 @@
 (group clocking (category sequential))
 
+(case synchronous_cycle_delay_samples_now
+  ; Between events a drive starts counting at the next event of its
+  ; target block. The output skew follows that delay (14.16).
+  (source "maturity.sv" #"
+module Top(output bit [7:0] first, second, early, late, issued);
+    bit clk;
+    bit [7:0] q, r, data = 42;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output #2 q;
+        output #0 r;
+    endclocking
+    initial begin
+        #1 cb.q <= ##2 data;
+        cb.r <= ##0 data;
+        data = 99;
+        issued = data;
+        #5 first = r;
+        #10 second = q;
+        #10 early = q;
+        #2 late = q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 29)
+  (assert_eq issued 99) (assert_eq first 42)
+  (assert_eq second 0) (assert_eq early 0) (assert_eq late 42))
+
+(case synchronous_cycle_delay_target_clock
+  ; A prefix follows the default event. A drive follows its target,
+  ; with the cycle count and data evaluated when it executes.
+  (source "target.sv" #"
+module Top(output bit [7:0] early, late, launched);
+    bit clk;
+    bit [7:0] data = 42, q;
+    int n = 2;
+    always #5 clk = ~clk;
+    default clocking @(negedge clk); endclocking
+    clocking cb @(posedge clk);
+        output q;
+    endclocking
+    initial begin
+        ##1 cb.q <= ##(n) data;
+        n = 0;
+        data = 7;
+        launched = data;
+    end
+    initial begin
+        #34 early = q;
+        #2 late = q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 37)
+  (assert_eq launched 7) (assert_eq early 0) (assert_eq late 42))
+
+(case synchronous_cycle_delay_execution_order
+  ; Later drives of a single process take precedence only for the same
+  ; Re-NBA update. A later, shorter delay can mature first (14.16.2).
+  (source "order.sv" #"
+module Top(output bit [7:0] a, b, c, d);
+    bit clk;
+    bit [7:0] q;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output q;
+    endclocking
+    initial begin
+        @(cb);
+        cb.q <= ##3 11;
+        cb.q <= ##1 21;
+        cb.q <= ##2 31;
+        cb.q <= ##1 22;
+        cb.q <= ##0 41;
+        #1 a = q;
+        #10 b = q;
+        cb.q <= 32;
+        #10 c = q;
+        #10 d = q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 37)
+  (assert_eq a 41) (assert_eq b 22)
+  (assert_eq c 32) (assert_eq d 11))
+
+(case synchronous_cycle_delay_virtual_target
+  ; Save both the target instance and count in the issuing activation.
+  ; Reusing the handle cannot retarget a pending drive (14.16, 25.9.1).
+  (source "virtual.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] q;
+    clocking cb @(posedge clk); output q; endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [7:0] early, late, other, saved);
+    bit clk;
+    int n = 2;
+    always #5 clk = ~clk;
+    Bus a(clk), b(clk);
+    virtual Bus.driver v;
+    initial begin
+        v = a;
+        @(v.cb);
+        v.cb.q <= ##(n++) 42;
+        saved = n;
+        v = b;
+        v.cb.q <= ##1 77;
+        #11 early = a.q;
+        other = b.q;
+        #10 late = a.q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 27)
+  (assert_eq saved 3) (assert_eq early 0)
+  (assert_eq other 77) (assert_eq late 42))
+
+(case synchronous_cycle_delay_multiple_issues
+  ; Each execution of the same statement owns its pending value. An
+  ; older delayed drive must not override a newer drive (14.16.2).
+  (source "reissue.sv" #"
+module Top(output bit [7:0] first, second, third);
+    bit clk;
+    bit [7:0] q;
+    always #5 clk = ~clk;
+    default clocking cb @(posedge clk); output q; endclocking
+    task automatic send(input int n, input bit [7:0] data);
+        cb.q <= ##n data;
+    endtask
+    initial begin
+        ##1;
+        send(2, 11);
+        send(1, 21);
+        send(3, 31);
+        ##1;
+        send(1, 22);
+        #1 first = q;
+        ##1 cb.q <= 42;
+        #1 second = q;
+        #10 third = q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 37)
+  (assert_eq first 21) (assert_eq second 42) (assert_eq third 31))
+
+(case synchronous_cycle_delay_edge_process
+  ; Issuing a synchronous drive from an edge-triggered process must not
+  ; turn the count into a time delay (14.16).
+  (source "edge.sv" #"
+module Top(output bit [7:0] early, late);
+    bit clk, start;
+    bit [7:0] q;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk); output q; endclocking
+    always @(posedge start) cb.q <= ##1 42;
+    initial begin
+        #1 start = 1;
+        #10 early = q;
+        #5 late = q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq early 0) (assert_eq late 42))
+
 (case cycle_delay_expression_effects
   ; The guard for zero must not re-evaluate the expression (14.11).
   (source "effects.sv" #"

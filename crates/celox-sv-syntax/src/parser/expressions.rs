@@ -369,7 +369,7 @@ impl Parser<'_> {
     /// Finish a numeric primary after its first token. Both a scalar
     /// cycle count and a general expression can contain a split size,
     /// base or digit sequence (IEEE 1800-2023 A.8.7).
-    pub(super) fn finish_numeric_literal(&mut self, value: &mut String) -> Result<()> {
+    fn finish_numeric_literal(&mut self, value: &mut String) -> Result<()> {
         if super::numbers::unsigned(value)
             && self.token().is_some_and(|next| {
                 next.kind == TokenKind::Number
@@ -411,7 +411,34 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// The delay value of a delay control or cycle delay, parenthesized or
+    /// A cycle count can have a split size and base, but a synchronous
+    /// drive still needs an expression after it (A.6.11). In `##1 'h2a;`
+    /// the based literal belongs to the RHS. In `##8 'd2 value;` it is
+    /// part of the count. Prefer the complete count if both parses fit.
+    pub(super) fn cycle_count_literal(&mut self, drive: bool) -> Result<String> {
+        let mut value = self.peek().to_owned();
+        self.at += 1;
+        let after = self.at;
+        let length = value.len();
+        let split = drive && super::numbers::unsigned(&value);
+        let complete = self.finish_numeric_literal(&mut value);
+        let next = self.peek();
+        let continues_rhs = matches!(next, ";" | "?" | "[")
+            || binding_power(next).is_some()
+                && !matches!(next, "+" | "-" | "&" | "|" | "^" | "~^" | "^~");
+        if split && self.at != after && (complete.is_err() || continues_rhs) {
+            self.at = after;
+            value.truncate(length);
+        } else {
+            complete?;
+        }
+        if !super::numbers::integral(&value) {
+            return Err(self.error("expected an integral cycle count"));
+        }
+        Ok(value)
+    }
+
+    /// The delay value of a delay control, parenthesized or
     /// not, or the event name of an event control, without the
     /// parenthesized expression that may follow it.
     pub(super) fn timing_operand(&mut self) -> Result<ExprId> {
