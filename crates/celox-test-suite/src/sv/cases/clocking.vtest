@@ -91,6 +91,269 @@ endmodule
   (top Top) (run_until 8)
   (assert_eq sampled 41) (assert_eq before_drive 0) (assert_eq after_drive 42))
 
+(case static_clocking_modport
+  ; The owning interface samples d. The module sees that sample when it
+  ; wakes up and uses the instance's parameter for the output skew (25.5.5).
+  (source "static_clocking_modport.sv" #"
+interface bus #(parameter int SKEW = 1);
+    bit clk;
+    bit [7:0] d, q;
+    clocking cb @(posedge clk);
+        default input #1step output #SKEW;
+        input d;
+        output q;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module client(bus.driver p, output bit [7:0] sampled);
+    initial begin
+        @(p.cb);
+        sampled = p.cb.d;
+        p.cb.q <= p.cb.d + 1;
+    end
+endmodule
+module Top(output bit [7:0] seen, early, late);
+    bus #(2) b();
+    client c(b, seen);
+    initial begin
+        b.d = 41;
+        #5 b.clk = 1;
+        b.d = 99;
+        #1 early = b.q;
+        #2 late = b.q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 9)
+  (assert_eq seen 41) (assert_eq early 0) (assert_eq late 42))
+
+(case static_clocking_port_zero_skew
+  ; The sampler runs in Observed, before a process waiting on that same
+  ; event reads the sample through an interface array port (14.13).
+  (source "zero.sv" #"
+interface bus(input bit clk);
+    bit [7:0] d;
+    clocking cb @(posedge clk); input #0 d; endclocking
+    modport reader(clocking cb);
+endinterface
+module client(bus.reader p[2], output bit [7:0] seen);
+    initial begin
+        @(p[1].cb);
+        seen = p[1].cb.d;
+    end
+endmodule
+module Top(output bit [7:0] seen);
+    bit clk;
+    bus b[2](clk);
+    client c(b, seen);
+    always @(posedge clk) b[1].d <= 41;
+    initial begin
+        b[0].d = 2;
+        b[1].d = 10;
+        #5 clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq seen 41))
+
+(case static_clocking_real_skew
+  ; Keep real-valued parameters in the interface's delay context.
+  ; The client's drive arrives after the interface skew (14.4, 25.9.1).
+  (source "real_skew.sv" #"
+interface bus #(parameter real SKEW = 1.5);
+    bit clk;
+    bit [7:0] q;
+    clocking cb @(posedge clk);
+        output #SKEW q;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module client(bus.driver p);
+    initial begin
+        @(p.cb);
+        p.cb.q <= 42;
+    end
+endmodule
+module Top(output bit [7:0] early, late);
+    bus b();
+    client c(b);
+    initial begin
+        #5 b.clk = 1;
+        #1 early = b.q;
+        #2 late = b.q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 9)
+  (assert_eq early 0) (assert_eq late 42))
+
+(case static_clocking_function_skew
+  ; Evaluate output delays in the specialized interface's constant
+  ; function environment, including the local function's parameter reads.
+  (source "function_skew.sv" #"
+interface bus #(parameter int N = 1);
+    bit clk;
+    bit [7:0] q;
+    function automatic int skew();
+        return N + 1;
+    endfunction
+    clocking cb @(posedge clk);
+        output #(skew()) q;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module client(bus.driver p);
+    initial begin
+        @(p.cb);
+        p.cb.q <= 42;
+    end
+endmodule
+module Top(output bit [7:0] early, late);
+    bus #(2) b();
+    client c(b);
+    initial begin
+        #5 b.clk = 1;
+        #2 early = b.q;
+        #2 late = b.q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 10)
+  (assert_eq early 0) (assert_eq late 42))
+
+(case static_clocking_distinct_drivers
+  ; Two clients issue drives on separate clockvars of the same block.
+  ; Their shared order counters belong to the instance (14.16.2).
+  (source "distinct_drivers.sv" #"
+interface bus;
+    bit clk;
+    bit [7:0] q, r;
+    clocking cb @(posedge clk);
+        output #1 q, r;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module left(bus.driver p);
+    initial #1 p.cb.q <= 41;
+endmodule
+module right(bus.driver p);
+    initial #2 p.cb.r <= 42;
+endmodule
+module Top(output bit [7:0] a, b);
+    bus link();
+    left l(link);
+    right r(link);
+    initial begin
+        #5 link.clk = 1;
+        #2 a = link.q;
+        b = link.r;
+    end
+endmodule
+"#)
+  (top Top) (run_until 8)
+  (assert_eq a 41) (assert_eq b 42))
+
+(case static_clocking_input_and_output
+  ; The input q can be read directly and the output cb.q can be
+  ; synchronously driven through the same modport (25.5.5).
+  (source "dual.sv" #"
+interface bus;
+    bit clk;
+    bit [7:0] q;
+    clocking cb @(posedge clk);
+        output #1 q;
+    endclocking
+    modport driver(input q, clocking cb);
+endinterface
+module client(bus.driver p, output bit [7:0] seen);
+    initial begin
+        @(p.cb);
+        p.cb.q <= 17;
+        #2 seen = p.q;
+    end
+endmodule
+module Top(output bit [7:0] seen, actual);
+    bus b();
+    client c(b, seen);
+    initial begin
+        #5 b.clk = 1;
+        #3 actual = b.q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 9)
+  (assert_eq seen 17) (assert_eq actual 17))
+
+(case static_clocking_initialized_target
+  ; A clocking drive updates the interface variable after its skew.
+  ; Passing the clocking block through a relay preserves the owner's
+  ; initializer and original storage (14.16, 25.5.5).
+  (source "initialized.sv" #"
+interface bus;
+    bit clk;
+    bit [7:0] q = 41;
+    clocking cb @(posedge clk);
+        output #2 q;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module client(bus.driver p);
+    initial begin
+        @(p.cb);
+        p.cb.q <= 42;
+    end
+endmodule
+module relay(bus.driver p);
+    client c(p);
+endmodule
+module Top(output bit [7:0] early, late);
+    bus b();
+    relay r(b);
+    initial begin
+        #5 b.clk = 1;
+        #1 early = b.q;
+        #2 late = b.q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 9)
+  (assert_eq early 41) (assert_eq late 42))
+
+(case static_clocking_instance
+  ; The drive targets the selected instance, even with a local variable
+  ; hiding the signal's unqualified name (14.16). An inout reads its sample.
+  (source "static_clocking_instance.sv" #"
+interface bus;
+    bit clk;
+    bit [7:0] q;
+    clocking cb @(posedge clk);
+        default input #1step output #1;
+        inout q;
+    endclocking
+endinterface
+module Top(output bit [7:0] q, first, second, other);
+    bus a(), b();
+    initial begin
+        q = 13;
+        b.cb.q <= 22;
+        @(b.cb);
+        first = b.cb.q;
+        @(b.cb);
+        second = b.cb.q;
+        other = a.q;
+    end
+    initial begin
+        #3 b.clk = 1;
+        #3 b.clk = 0;
+        #3 b.clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 10)
+  (assert_eq q 13) (assert_eq first 0)
+  (assert_eq second 22) (assert_eq other 0))
+
 (case interface_clocking_blocks_through_virtual_interfaces
   ; The tasks of an interface instance use its own clocking block when a
   ; class calls them through a virtual interface (IEEE 1800-2023 25.9,

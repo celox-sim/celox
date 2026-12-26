@@ -229,12 +229,13 @@ fn resolve(
     // that binds it rejects it (14.3).
     if let ExprKind::Member { separator, .. } = &native.expression(id).kind
         && separator == "."
-        && let Some((block, var, members)) =
-            clocking::clockvar_path(id, native, tree, session, dims)
-        && members.is_empty()
-        && let Some(shape) = dims
-            .get(&clocking::sampled(&block, &var))
-            .or_else(|| dims.get(&var))
+        && let Some(path) = clocking::clockvar_path(id, native, tree, session, dims)
+        && path.members.is_empty()
+        && let Some(shape) = path
+            .signal(tree, false)
+            .ok()
+            .and_then(|s| dims.get(&s))
+            .or_else(|| path.signal(tree, true).ok().and_then(|s| dims.get(&s)))
     {
         return of_shape(session, shape);
     }

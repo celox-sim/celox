@@ -71,6 +71,18 @@ pub(super) struct Block<'a> {
     pub(super) vars: Vec<Clockvar>,
 }
 
+/// The sampling process publishes these variables and the event together.
+/// Port views must see them in the same scheduler region (14.13).
+pub(super) fn is_sample_or_marker(name: &str) -> bool {
+    name.starts_with("%clocking$")
+}
+
+/// Each port that issues synchronous drives takes its turn from the
+/// same writable pair of counters in the interface instance (14.16.2).
+pub(super) fn is_drive_counter(name: &str) -> bool {
+    name.starts_with("%drives_issued$") || name.starts_with("%drives_matured$")
+}
+
 /// The variable that holds one more than the time of the latest clocking
 /// event of clocking block `block`.
 pub(super) fn marker(block: &str) -> String {
@@ -562,6 +574,100 @@ pub(super) fn is_block(
         })
 }
 
+pub(super) struct ClockvarPath {
+    pub(super) block: String,
+    pub(super) var: String,
+    pub(super) members: Vec<String>,
+    pub(super) interface: Option<String>,
+}
+
+impl ClockvarPath {
+    /// A clockvar has two views (14.16.1). A read uses the sampled signal
+    /// and a synchronous drive targets the original signal in the same scope.
+    pub(super) fn signal(&self, tree: &AnalysisContext<'_>, drive: bool) -> Converted<String> {
+        let name = if drive {
+            self.var.clone()
+        } else {
+            sampled(&self.block, &self.var)
+        };
+        match &self.interface {
+            Some(handle) => interface_signal(&scope::imported(tree), handle, name),
+            None => Ok(name),
+        }
+    }
+
+    pub(super) fn read(
+        &self,
+        tree: &AnalysisContext<'_>,
+        dimensions: &PackedDimensions,
+    ) -> Converted<String> {
+        let name = self
+            .signal(tree, false)
+            .map_err(|_| no_input(&self.block, &self.var))?;
+        if dimensions.get(&name).is_none() {
+            return Err(no_input(&self.block, &self.var));
+        }
+        Ok(name)
+    }
+}
+
+pub(super) fn interface_signal(
+    scope: &scope::ScopeSymbols,
+    handle: &str,
+    name: String,
+) -> Converted<String> {
+    scope
+        .interface_members
+        .get(&format!("{handle}.{name}"))
+        .cloned()
+        .ok_or_else(|| unsupported(format!("clocking signal `{handle}.{name}`")))
+}
+
+/// The statically bound interface instance or port owning `handle.cb`.
+fn interface_block(
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Option<(String, String)> {
+    use celox_sv_syntax::ExprKind;
+    let imported = &tree.imported;
+    if imported.clocking_outputs.is_empty() || !std::ptr::eq(native, tree.declarations()) {
+        return None;
+    }
+    let ExprKind::Member {
+        expression,
+        separator,
+        name,
+    } = &native.expression(id).kind
+    else {
+        return None;
+    };
+    if separator != "." || !interface_binding::is_handle_path(*expression, native) {
+        return None;
+    }
+    let handle = interface_binding::actual_handle_key(
+        *expression,
+        tree,
+        session,
+        &dimensions.const_env,
+        &dimensions.type_aliases,
+    )
+    .ok()?;
+    if dimensions.get(&handle).is_some() {
+        return None;
+    }
+    let block = instances::normalize_identifier(&name.spelling);
+    let event = imported
+        .interface_members
+        .get(&format!("{handle}.{block}"))?;
+    imported
+        .clocking_outputs
+        .contains_key(event)
+        .then_some((handle, block))
+}
+
 /// The clocking block and clockvar that native expression `id` names
 /// through a member, `cb.x`, and the members after it, outermost last.
 pub(super) fn clockvar_path(
@@ -570,7 +676,7 @@ pub(super) fn clockvar_path(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Option<(String, String, Vec<String>)> {
+) -> Option<ClockvarPath> {
     use celox_sv_syntax::ExprKind;
     let mut members = Vec::new();
     let mut root = expression_binding::ungroup(id, native);
@@ -581,6 +687,19 @@ pub(super) fn clockvar_path(
                 separator,
                 name,
             } if separator == "." => {
+                if !members.is_empty()
+                    && let Some((handle, block)) =
+                        interface_block(root, native, tree, session, dimensions)
+                {
+                    let var = members.pop()?;
+                    members.reverse();
+                    return Some(ClockvarPath {
+                        block,
+                        var,
+                        members,
+                        interface: Some(handle),
+                    });
+                }
                 members.push(instances::normalize_identifier(&name.spelling));
                 root = expression_binding::ungroup(*expression, native);
             }
@@ -588,23 +707,16 @@ pub(super) fn clockvar_path(
                 let block = instances::normalize_identifier(&name.spelling);
                 let var = members.pop()?;
                 members.reverse();
-                return is_block(&block, tree, session, dimensions)
-                    .then_some((block, var, members));
+                return is_block(&block, tree, session, dimensions).then_some(ClockvarPath {
+                    block,
+                    var,
+                    members,
+                    interface: None,
+                });
             }
             _ => return None,
         }
     }
-}
-
-/// The variable that a read of clockvar `var` of clocking block `block`
-/// reads: its sampled value (14.13). Reading an output clockvar is illegal
-/// (14.3).
-pub(super) fn read(block: &str, var: &str, dimensions: &PackedDimensions) -> Converted<String> {
-    let name = sampled(block, var);
-    if dimensions.get(&name).is_none() {
-        return Err(no_input(block, var));
-    }
-    Ok(name)
 }
 
 pub(super) fn no_input(block: &str, var: &str) -> AnalyzerError {
@@ -629,14 +741,13 @@ pub(super) fn reject_write(
     if session.clockvar_drive == Some(root) {
         return Ok(());
     }
-    let clockvar =
-        if let Some((block, var, _)) = clockvar_path(root, native, tree, session, dimensions) {
-            Some((block, var))
-        } else {
-            virtual_clockvar(root, native, tree, session, dimensions)
-                .transpose()?
-                .map(|c| (c.block, c.var))
-        };
+    let clockvar = if let Some(path) = clockvar_path(root, native, tree, session, dimensions) {
+        Some((path.block, path.var))
+    } else {
+        virtual_clockvar(root, native, tree, session, dimensions)
+            .transpose()?
+            .map(|c| (c.block, c.var))
+    };
     match clockvar {
         Some((block, var)) => Err(invalid(format!(
             "write to clockvar `{block}.{var}` other than by a synchronous drive (IEEE 1800-2023 14.16)"
@@ -672,7 +783,7 @@ pub(super) fn declared<'a>(
 /// precision ticks of each output and inout clockvar (14.4, 25.9.1).
 pub(super) type InterfaceOutputs = HashMap<String, HashMap<String, u64>>;
 
-/// A virtual interface can drive outputs from another scope. Bind the skew
+/// An interface can have drives from another scope. Bind the skew
 /// where the clocking block is declared, with this specialization's constants
 /// and time unit, before the interface signature renames its parameters.
 pub(super) fn interface_outputs(
@@ -680,6 +791,7 @@ pub(super) fn interface_outputs(
     session: &mut Session,
     env: &ConstEnv,
     aliases: &TypeAliases,
+    mut parameter_values: impl FnMut(&mut Session) -> HashMap<String, Expr>,
 ) -> Converted<InterfaceOutputs> {
     let mut outputs = InterfaceOutputs::default();
     let native = tree.declarations();
@@ -691,8 +803,12 @@ pub(super) fn interface_outputs(
         let Some(block) = block(native, id)? else {
             continue;
         };
-        let dims = dimensions
-            .get_or_insert_with(|| PackedDimensions::new(HashMap::default(), env, aliases));
+        let dims = dimensions.get_or_insert_with(|| {
+            let mut dims = PackedDimensions::new(HashMap::default(), env, aliases);
+            // Real values and four-state literals do not fit in ConstEnv.
+            dims.parameter_values = parameter_values(session).into();
+            dims
+        });
         let vars = outputs.entry(block.name).or_default();
         for var in block.vars {
             if let Some(output) = var.output {
@@ -861,70 +977,15 @@ pub(super) fn reject_block_use(
                         .contains_key(&member)
                         .then_some(member)
                 })
+                .or_else(|| {
+                    interface_block(id, native, tree, session, dimensions).map(|(_, block)| block)
+                })
         }
         _ => None,
     };
     if let Some(name) = block {
         return Err(invalid(format!(
             "clocking block `{name}` is no event variable: it can only be waited for (IEEE 1800-2023 14.10)"
-        )));
-    }
-    Ok(())
-}
-
-/// Reject a clockvar of a clocking block of an interface instance named
-/// through the instance, `bus.cb.x`. A virtual interface instead reaches the
-/// block through the selected instance's placeholders (see [`virtual_clockvar`]).
-pub(super) fn reject_foreign(
-    id: celox_sv_syntax::ExprId,
-    native: &celox_sv_syntax::Declarations,
-    tree: &AnalysisContext<'_>,
-    dimensions: &PackedDimensions,
-) -> Converted<()> {
-    use celox_sv_syntax::ExprKind;
-    let ExprKind::Member {
-        expression: inner,
-        separator,
-        name: var,
-    } = &native
-        .expression(expression_binding::ungroup(id, native))
-        .kind
-    else {
-        return Ok(());
-    };
-    let ExprKind::Member {
-        expression: base,
-        separator: inner_separator,
-        name: block,
-    } = &native
-        .expression(expression_binding::ungroup(*inner, native))
-        .kind
-    else {
-        return Ok(());
-    };
-    if separator != "." || inner_separator != "." {
-        return Ok(());
-    }
-    let block = instances::normalize_identifier(&block.spelling);
-    let foreign = match &native
-        .expression(expression_binding::ungroup(*base, native))
-        .kind
-    {
-        // A variable of that name, such as a structure formal, hides
-        // the interface instance.
-        ExprKind::Name(handle) => {
-            let handle = instances::normalize_identifier(&handle.spelling);
-            dimensions.get(&handle).is_none()
-                && scope::imported(tree)
-                    .interface_members
-                    .contains_key(&format!("{handle}.{}", marker(&block)))
-        }
-        _ => false,
-    };
-    if foreign {
-        return Err(unsupported(format!(
-            "clockvar `{block}.{}` of a clocking block reached through an interface instance",
-            instances::normalize_identifier(&var.spelling)
         )));
     }
     Ok(())

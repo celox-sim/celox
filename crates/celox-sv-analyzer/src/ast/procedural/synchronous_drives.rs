@@ -26,6 +26,7 @@ impl BodyBuilder<'_, '_, '_> {
             root = expression_binding::ungroup(*expression, native);
         }
         let mut virtual_target = None;
+        let mut interface_target = None;
         let (block, var, members) = if let Some(var) =
             clocking::virtual_clockvar(root, native, &self.tree, self.session, &self.dims)
         {
@@ -35,7 +36,8 @@ impl BodyBuilder<'_, '_, '_> {
         } else if let Some(path) =
             clocking::clockvar_path(root, native, &self.tree, self.session, &self.dims)
         {
-            path
+            interface_target = path.interface;
+            (path.block, path.var, path.members)
         } else {
             return Ok(None);
         };
@@ -60,6 +62,15 @@ impl BodyBuilder<'_, '_, '_> {
         };
         let ticks = if let Some((_, output)) = &virtual_target {
             output.ok_or_else(no_output)?
+        } else if let Some(handle) = &interface_target {
+            let imported = scope::imported(&self.tree);
+            let event = clocking::interface_signal(&imported, handle, block.clone())?;
+            imported
+                .clocking_outputs
+                .get(&event)
+                .and_then(|outputs| outputs.get(&var))
+                .copied()
+                .ok_or_else(no_output)?
         } else {
             let declaration = clocking::declared(&self.tree, &block)?
                 .ok_or_else(|| unsupported(format!("clocking block `{block}` of another scope")))?;
@@ -119,12 +130,24 @@ impl BodyBuilder<'_, '_, '_> {
                     ticks,
                     &block,
                     Some(&target),
-                    |name| virtual_interfaces::placeholder(&interface, name),
+                    |name| Ok(virtual_interfaces::placeholder(&interface, name)),
                 )?;
             }
             output.extend(assignment);
         } else {
-            output.extend(self.schedule_drive(assignment, ticks, &block, None, |name| name)?);
+            let imported = scope::imported(&self.tree);
+            output.extend(
+                self.schedule_drive(
+                    assignment,
+                    ticks,
+                    &block,
+                    None,
+                    |name| match &interface_target {
+                        Some(handle) => clocking::interface_signal(&imported, handle, name),
+                        None => Ok(name),
+                    },
+                )?,
+            );
         }
         Ok(Some(output))
     }
@@ -135,7 +158,7 @@ impl BodyBuilder<'_, '_, '_> {
         ticks: u64,
         block: &str,
         target: Option<&Type>,
-        signal: impl Fn(String) -> String,
+        signal: impl Fn(String) -> Converted<String>,
     ) -> Converted<Vec<Stmt>> {
         let Ok([Stmt::Assign { lhs, rhs, .. }]) = <[Stmt; 1]>::try_from(assignment) else {
             return Err(unsupported(
@@ -238,10 +261,10 @@ impl BodyBuilder<'_, '_, '_> {
         ));
         let (_, turn) = self.hidden(count);
         let (issued, matured) = (
-            signal(clocking::drives_issued(block)),
-            signal(clocking::drives_matured(block)),
+            signal(clocking::drives_issued(block))?,
+            signal(clocking::drives_matured(block))?,
         );
-        let marker = signal(clocking::marker(block));
+        let marker = signal(clocking::marker(block))?;
         output.push(Stmt::If {
             condition: clocking::occurred(marker.clone()),
             then_body: vec![drive.clone()],

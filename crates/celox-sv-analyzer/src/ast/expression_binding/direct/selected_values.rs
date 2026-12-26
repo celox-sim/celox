@@ -120,7 +120,6 @@ pub(in crate::ast::expression_binding) fn path(
     dimensions: &PackedDimensions,
 ) -> Converted<(Vec<String>, Option<String>)> {
     let authored = root;
-    clocking::reject_foreign(root, native, tree, dimensions)?;
     // A member through a virtual interface is selected in its template,
     // which the caller applies to the member of each instance.
     if let Some((_, ty, member)) =
@@ -130,15 +129,13 @@ pub(in crate::ast::expression_binding) fn path(
         return Ok((vec![virtual_interfaces::template(&ty.key(), &member)], None));
     }
     // A clockvar reads the value its clocking block sampled (14.13).
-    if let Some((block, var, members)) =
-        clocking::clockvar_path(root, native, tree, session, dimensions)
-    {
+    if let Some(path) = clocking::clockvar_path(root, native, tree, session, dimensions) {
         let mut parts = vec![if session.clockvar_drive == Some(ungroup(root, native)) {
-            var
+            path.signal(tree, true)?
         } else {
-            clocking::read(&block, &var, dimensions)?
+            path.read(tree, dimensions)?
         }];
-        parts.extend(members);
+        parts.extend(path.members);
         return Ok((parts, None));
     }
     // A static class property is a variable of the module.
