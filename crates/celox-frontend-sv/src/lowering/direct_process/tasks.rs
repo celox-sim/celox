@@ -31,6 +31,7 @@ pub(super) fn analyze(
             if !complete {
                 return;
             }
+            features.framed |= positions::assignment(context, s);
             match s {
                 Stmt::Assign { rhs, .. }
                 | Stmt::Wait(rhs)
@@ -355,10 +356,17 @@ pub(super) fn call(
     // see the caller, on initial entry and on every recursive edge.
     let mut captured = Vec::new();
     let mut start = 0;
-    for (end, formal, actual) in args.captures {
+    for (end, formal, mut actual) in args.captures {
         if !shared {
             block(plan, context, &args.inputs[start..end], process, &mut scope)?;
             start = end;
+        }
+        // Capture a reference actual at entry. Output copy-out
+        // assignments resolve their own selects at return (13.5).
+        if matches!(actual, SourceExpr::Select { .. })
+            && requests::host_expression(context, &actual)
+        {
+            positions::read(plan, context, process, &mut actual)?;
         }
         aliases.push(capture_alias(
             plan,
