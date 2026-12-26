@@ -374,6 +374,40 @@ dpi_backends! {
         assert_eq!(sim.get(sim.signal("result")), BigUint::from(411658u32));
     }
 
+    fn open_array_selected_member_row_keeps_the_remaining_dimensions(sim) {
+        // SAFETY: edit_rows accepts an open array handle and returns an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int edit_rows(inout int data[][]);
+                    typedef struct { int tag; int data[-3:-2][2][5:3]; int tail; } block_t;
+                    block_t rows[];
+                    int calls;
+                    function automatic int row();
+                        calls++;
+                        return -2;
+                    endfunction
+                    always_ff @(posedge clk) begin
+                        rows = new[2];
+                        rows[0].tag = 7;
+                        rows[0].data[-2][0][5] = 15;
+                        rows[0].data[-2][1][3] = 41;
+                        rows[0].data[-3][1][3] = 99;
+                        rows[0].tail = 8;
+                        rows[1] = rows[0];
+                        result = edit_rows(rows[1].data[row()]);
+                        if (calls == 1 && rows[1].tag == 7 && rows[1].tail == 8 &&
+                            rows[1].data[-3][1][3] == 99 && rows[0].data[-2][1][3] == 41 &&
+                            rows[1].data[-2][1][3] == 42 && rows[1].data[-2][0][5] == 16)
+                            result += 41;
+                    end
+                endmodule
+            "#).dpi_library(array_library())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(42u32));
+    }
+
     fn dynamic_array_access(sim) {
         @build open_arrays(true);
         sim.tick(sim.event("clk")).unwrap();
