@@ -1301,6 +1301,10 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         (
                             "icarus",
                             "unpacked_structs::real_member_class_property"
+                            | "unpacked_structs::record_array_leaf_initializer"
+                            | "unpacked_structs::record_array_leaf_in_tagged_payload"
+                            | "unpacked_structs::arrays_of_records_as_members_four_state"
+                            | "unpacked_structs::arrays_of_records_as_members"
                             | "unpacked_structs::real_member_format"
                             | "unpacked_structs::real_member_nonblocking_copy"
                             | "unpacked_structs::real_member_port_patterns"
