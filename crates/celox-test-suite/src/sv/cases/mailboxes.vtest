@@ -267,3 +267,43 @@ endmodule"#)
     end
 endmodule"#)
  (top Top) (run_until 0) (assert_eq value 42) (assert_eq ok 7))
+
+(case wide_typed_four_state
+ (source "wide.sv" #"module Top(output bit [3:0] ok);
+    mailbox #(logic [129:0]) m = new(1);
+    logic [129:0] value, result;
+    initial begin
+        value = {2'bxz, 64'h0123456789abcdef, 64'hf0xzff0001234321};
+        m.put(value);
+        ok[0] = !m.try_put('0);
+        m.peek(result);
+        ok[1] = result === value;
+        result = '0;
+        ok[2] = m.try_get(result) > 0 && result === value;
+        ok[3] = m.num() == 0;
+    end
+endmodule"#)
+ (four_state) (top Top) (run_until 0) (assert_eq ok 15))
+
+(case wide_typed_blocking
+ ; A blocked put captures its value, sized to the formal (15.4.3).
+ (source "blocked.sv" #"module Top(output bit [3:0] ok);
+    typedef bit signed [96:0] payload;
+    mailbox #(payload) m = new(1);
+    payload data, stored;
+    initial begin
+        data = 97'h123456789abcdef0001234567;
+        m.put(-1);
+        m.put(data);
+        ok[3] = 1;
+    end
+    initial begin
+        #1 data = '0;
+        ok[0] = !ok[3];
+        m.get(stored);
+        ok[1] = stored == '1;
+        m.get(stored);
+        ok[2] = stored == 97'h123456789abcdef0001234567;
+    end
+endmodule"#)
+ (top Top) (run_until 2) (assert_eq ok 15))
