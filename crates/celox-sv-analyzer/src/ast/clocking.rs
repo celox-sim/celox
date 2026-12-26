@@ -621,7 +621,7 @@ pub(super) struct ClockvarPath {
 impl ClockvarPath {
     /// A clockvar has two views (14.16.1). A read uses the sampled signal
     /// and a synchronous drive targets the original signal in the same scope.
-    pub(super) fn signal(&self, tree: &AnalysisContext<'_>, drive: bool) -> Converted<String> {
+    fn signal(&self, tree: &AnalysisContext<'_>, drive: bool) -> Converted<String> {
         let name = if drive {
             match &self.interface {
                 Some(handle) => {
@@ -650,6 +650,33 @@ impl ClockvarPath {
             Some(handle) => interface_signal(&scope::imported(tree), handle, name),
             None => Ok(name),
         }
+    }
+
+    /// Resolve the output in the scope of the declaration, even when
+    /// the procedure has a local with the same name as the signal.
+    pub(super) fn target(
+        &self,
+        tree: &AnalysisContext<'_>,
+        dimensions: &PackedDimensions,
+    ) -> Converted<String> {
+        let name = self.signal(tree, true)?;
+        let qualified = format!("{}{name}", scope::QUALIFIED_MODULE_SIGNAL);
+        if self.interface.is_none() && dimensions.get(&qualified).is_some() {
+            Ok(qualified)
+        } else {
+            Ok(name)
+        }
+    }
+
+    /// A fixed-size data query only uses the declared type (20.6, 20.7).
+    /// An output has no sample and its value cannot be read (14.3).
+    pub(super) fn type_signal(
+        &self,
+        tree: &AnalysisContext<'_>,
+        dimensions: &PackedDimensions,
+    ) -> Converted<String> {
+        self.read(tree, dimensions)
+            .or_else(|_| self.target(tree, dimensions))
     }
 
     pub(super) fn read(
