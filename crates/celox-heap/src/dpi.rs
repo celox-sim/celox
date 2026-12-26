@@ -11,10 +11,16 @@ use super::*;
 use crate::containers::Element;
 use std::ffi::{CStr, CString, c_char};
 
-// The C query API reads bounds as signed 32-bit indices. Fixed bounds
-// are sign-extended. Mark the zero left bound of a dynamic dimension in
-// the unused high word so [0:0] can still mean a fixed singleton.
-const DYNAMIC_LEFT: u64 = 1 << 32;
+mod sequences;
+
+/// The scalar, packed or record element at the innermost dimension.
+#[derive(Clone, Copy)]
+struct SequenceElement {
+    format: u64,
+    width: usize,
+    stride: usize,
+    fields: usize,
+}
 
 /// The storage one DPI-C call passes pointers into.
 #[derive(Clone, Debug, Default)]
@@ -271,28 +277,52 @@ impl Heap {
         }
     }
 
+    fn dpi_sequence_element(
+        &mut self,
+        store: bool,
+        offset: u64,
+        ty: SequenceElement,
+        mut element: Element,
+        two_state: bool,
+    ) -> Element {
+        if ty.format & ops::DPI_STRUCT != 0 {
+            element = self.dpi_struct_element(store, ty.fields, offset, element);
+        } else if ty.width > 64 {
+            element.value = self
+                .dpi_wide_element(store, offset, ty.width, ty.format, element.value as Handle)
+                .into();
+        } else {
+            element = self.dpi_small(store, offset, ty.format, ty.width, element);
+        }
+        if !store && two_state {
+            element.value &= !element.mask;
+            element.mask = 0;
+        }
+        element
+    }
+
     /// Convert an SV sequence to or from a C array in the same call area
     /// as fixed-size arguments. Pointers are formed only after the final
     /// append, so vector growth here cannot invalidate earlier arguments.
     fn dpi_sequence(&mut self, op: u64, format: u64, slot: usize, handle: Handle) -> u64 {
         use crate::containers::Contents;
-        let mut array = self.container(handle).map(|c| c.into_owned());
-        let layout = array.as_ref().map(|c| c.layout());
-        let values = array.as_mut().and_then(|c| match &mut c.contents {
-            Contents::Sequence(values) => Some(values),
-            _ => None,
-        });
-        let len = values.as_ref().map_or(0, |v| v.len());
+        let fields = if format & ops::DPI_SHAPED != 0 {
+            slot + 1 + 2 * self.dpi.words[slot + 1] as usize
+        } else {
+            slot
+        };
         let vector = format & (1 << 32) != 0;
         let logic = format & (1 << 33) != 0;
         let string = format & (1 << 34) != 0;
         let width = match format as u32 {
-            0 => layout.map_or(1, |l| l.width() as usize),
+            0 => self
+                .container(handle)
+                .map_or(1, |c| c.layout().width() as usize),
             n => n as usize,
         };
         let structure = format & ops::DPI_STRUCT != 0;
         let stride = if structure {
-            self.dpi.words[slot + 1] as usize
+            self.dpi.words[fields + 1] as usize
         } else if string {
             8
         } else if vector {
@@ -301,6 +331,22 @@ impl Heap {
             width.div_ceil(8)
         };
         let store = op == ops::DPI_SEQUENCE;
+        let ty = SequenceElement {
+            format,
+            width,
+            stride,
+            fields,
+        };
+        if fields != slot {
+            return self.dpi_shaped(store, slot, handle, ty);
+        }
+        let mut array = self.container(handle).map(|c| c.into_owned());
+        let layout = array.as_ref().map(|c| c.layout());
+        let values = array.as_mut().and_then(|c| match &mut c.contents {
+            Contents::Sequence(values) => Some(values),
+            _ => None,
+        });
+        let len = values.as_ref().map_or(0, |v| v.len());
         let base = if store {
             let base = self.dpi.words.len();
             self.dpi.words[slot] = (base * 8) as u64;
@@ -309,7 +355,7 @@ impl Heap {
                 if len == 0 { 0 } else { stride as u64 },
                 width as u64 - 1,
                 0,
-                DYNAMIC_LEFT,
+                ops::DPI_DYNAMIC_LEFT,
                 (len as u64).wrapping_sub(1),
             ]);
             self.dpi
@@ -324,19 +370,7 @@ impl Heap {
         };
         for (index, element) in values.iter_mut().enumerate() {
             let offset = (base + 48 + index * stride) as u64;
-            if structure {
-                *element = self.dpi_struct_element(store, slot, offset, *element);
-            } else if width > 64 {
-                element.value = self
-                    .dpi_wide_element(store, offset, width, format, element.value as Handle)
-                    .into();
-            } else {
-                *element = self.dpi_small(store, offset, format, width, *element);
-            }
-            if !store && layout.two_state() {
-                element.value &= !element.mask;
-                element.mask = 0;
-            }
+            *element = self.dpi_sequence_element(store, offset, ty, *element, layout.two_state());
         }
         if store {
             0

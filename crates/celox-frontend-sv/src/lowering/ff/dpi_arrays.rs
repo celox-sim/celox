@@ -165,12 +165,35 @@ impl Ff<'_, '_> {
         let mismatch = || unsupported(format!("DPI-C array shape mismatch for `{name}`"));
         if var.unpacked_ranges.is_empty()
             && var.value_kind == celox_design::ValueKind::ObjRef
-            && formal.dimensions() == [None]
+            && formal.dimensions().first() == Some(&None)
         {
             let element = formal.r#type();
             // An unallocated array has a null heap handle. The declaration
             // supplies the packed width even when there is no container.
-            let actual_type = self.m.dpi_sequence_layouts.get(&id).copied();
+            let mut actual_type = self.m.dpi_sequence_layouts.get(&id).copied();
+            let mut descriptor = Vec::new();
+            if formal.dimensions().len() > 1 {
+                let mut ty = actual_type.ok_or_else(mismatch)?;
+                descriptor.push(formal.dimensions().len() as u64);
+                for (depth, &range) in formal.dimensions().iter().enumerate() {
+                    let (fixed, next) = ty.sequence_dimension().ok_or_else(mismatch)?;
+                    if let Some((left, right)) = fixed {
+                        let left = i32::try_from(left).map_err(|_| mismatch())?;
+                        let right = i32::try_from(right).map_err(|_| mismatch())?;
+                        let (l, r) = range.unwrap_or((left, right));
+                        if l.abs_diff(r) != left.abs_diff(right) {
+                            return Err(mismatch());
+                        }
+                        descriptor.extend([l as u64, r as u64]);
+                    } else if depth == 0 && range.is_none() {
+                        descriptor.extend([ops::DPI_DYNAMIC_LEFT, 0]);
+                    } else {
+                        return Err(mismatch());
+                    }
+                    actual_type = Some(ty);
+                    ty = next;
+                }
+            }
             let declared = actual_type.and_then(|ty| ty.sequence_element_layout());
             let width = if formal.open_packed() {
                 declared.map_or(0, |(width, _)| width)
@@ -185,7 +208,9 @@ impl Ff<'_, '_> {
                 declared.map_or(element.is_4state(), |(_, logic)| logic),
                 self.m.four_state,
             );
-            let mut descriptor = Vec::new();
+            if !descriptor.is_empty() {
+                format |= ops::DPI_SHAPED;
+            }
             if let Some(layout) = formal.structure() {
                 let record = actual_type.ok_or_else(mismatch)?.sequence_record();
                 if record.is_some_and(|r| r.fields.len() != layout.fields.len())
@@ -194,6 +219,7 @@ impl Ff<'_, '_> {
                     return Err(mismatch());
                 }
                 format |= ops::DPI_STRUCT;
+                let count = descriptor.len() + 2;
                 descriptor.extend([
                     layout.bytes as u64,
                     record.map_or(0, |r| r.size as u64),
@@ -223,7 +249,7 @@ impl Ff<'_, '_> {
                             }
                             descriptor.push((u64::from(s.bytes()) << 32) | bit as u64);
                         }
-                        descriptor[2] += 1;
+                        descriptor[count] += 1;
                     }
                 }
             }

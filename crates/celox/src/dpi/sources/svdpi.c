@@ -55,7 +55,7 @@ int svRight(svOpenArrayHandle h, int d) {
 int svIncrement(svOpenArrayHandle h, int d) {
     if (!valid(h,d)) return 0;
     // Dynamic arrays and queues grow from zero, even at size 0 or 1
-    // (IEEE 1800-2023 20.7, H.12.2). See DYNAMIC_LEFT in the heap.
+    // (IEEE 1800-2023 20.7, H.12.2). See DPI_DYNAMIC_LEFT in the heap.
     if (d > 0 && ((uint64_t *)h)[2+2*d] == (UINT64_C(1) << 32)) return -1;
     return svLeft(h,d) >= svRight(h,d) ? 1 : -1;
 }

@@ -681,7 +681,7 @@ impl<'a> ProcModule<'a> {
             import
                 .arguments()
                 .iter()
-                .any(|arg| arg.dimensions() == [None])
+                .any(|arg| arg.is_open() && !arg.dimensions().is_empty())
         });
         let mut fixed_memories = HashMap::default();
         for (name, r#type) in declarations {

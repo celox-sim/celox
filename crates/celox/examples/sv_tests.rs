@@ -1113,6 +1113,67 @@ int bounds(const svOpenArrayHandle h, int n, int step) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_arrays_of_records_use_all_three_indices() {
+        let sv = r#"module top;
+    typedef struct { string label; int data[2]; } item_t;
+    import "DPI-C" context function void edit(inout item_t a[][][]);
+    item_t x[][5:3][-1:0];
+    initial begin
+        x = new[2];
+        x[0][3][-1].label = "first";
+        x[1][5][0].data[1] = 41;
+        edit(x);
+        if (x[1][5][0].data[1] != 42 || x[1][5][0].label != "first" ||
+            x[0][3][-1].label != "edited") $fatal(1, "records");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+void edit(const svOpenArrayHandle a) {
+    item_t *p = svGetArrElemPtr3(a, 0, 3, -1);
+    item_t *q = svGetArrElemPtr(a, 1, 5, 0);
+    if (p && q && q == p + 11 && !strcmp(p->label, "first") && q->data[1] == 41) {
+        q->label = p->label;
+        p->label = "edited";
+        q->data[1]++;
+    }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_arrays_of_fixed_rows_keep_queue_bounds_and_element_width() {
+        let sv = r#"module top;
+    import "DPI-C" context function void edit(inout logic [] data[][4:3]);
+    logic [36:0] q[$][4:3], row[4:3];
+    initial begin
+        row[4] = 37'h1_f000_0001;
+        row[3] = 37'h0_x000_0002;
+        q.push_back(row);
+        edit(q);
+        if (q[0][4] !== 37'h1_f000_0001 || q[0][3] !== 37'h1_z000_0002 ||
+            row[3] !== 37'h0_x000_0002) $fatal(1, "row copy-back");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle a) {
+    svLogicVecVal v[2];
+    if (svDimensions(a)!=2 || svSize(a,0)!=37 || svSize(a,1)!=1 ||
+        svLeft(a,2)!=4 || svRight(a,2)!=3) return;
+    svGetLogicArrElem2VecVal(v,a,0,3);
+    if (v[0].bval!=0xf0000000 || v[0].aval!=0xf0000002) return;
+    v[0].aval = 2;
+    v[1].aval = 1;
+    svPutLogicArrElem2VecVal(a,v,0,3);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_dynamic_struct_array() {
         let sv = r#"module top;
     typedef struct { byte tag; int n; } item_t;
