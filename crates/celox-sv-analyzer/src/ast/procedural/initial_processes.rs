@@ -349,6 +349,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 system_functions::Body::Process,
             );
             let wait = builder.native_timing_control(event)?;
+            let edges = clocking::edge_processes(&block, &wait)?;
             let mut bodies = vec![(
                 "clocking block",
                 vec![Stmt::Loop {
@@ -359,6 +360,9 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     body: clocking::process(&block, wait),
                 }],
             )];
+            for edge in edges {
+                bodies.push(("clocking block output edge", vec![edge]));
+            }
             // The signals that inputs of a delay skew sample, delayed.
             for var in &block.vars {
                 if let Some(clocking::InputSkew::Delay(value)) = var.input {
