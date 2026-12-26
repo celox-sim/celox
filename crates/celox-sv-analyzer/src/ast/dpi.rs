@@ -202,39 +202,39 @@ impl OpenArray {
     /// left bound is zero, losing the actual's dimensions (35.5.6.1).
     pub(super) fn forwarded(
         port: &celox_sv_syntax::SubroutinePort,
-        syntax: &celox_sv_syntax::Declarations,
-    ) -> Option<Self> {
-        use celox_sv_syntax::{DimensionKind, Direction};
-        let direction = port.direction?;
-        if direction == Direction::Ref || !marked(port, syntax, "celox_dpi_open_array") {
-            return None;
-        }
-        let unsized_dim =
-            |dim: &celox_sv_syntax::Dimension| matches!(dim.kind, DimensionKind::Unsized);
-        let packed = &syntax.data_type(port.data_type).packed_dimensions;
-        let open_packed = packed.len() == 1 && unsized_dim(&packed[0]);
-        (open_packed || port.dimensions.iter().any(unsized_dim)).then_some(Self {
-            rank: port.dimensions.len(),
-            open_packed,
-            output_only: direction == Direction::Output,
-        })
-    }
-
-    pub(super) fn element(
-        self,
-        id: celox_sv_syntax::TypeId,
         tree: &AnalysisContext<'_>,
         session: &mut Session,
         context: &PackedDimensions,
-    ) -> Converted<Type> {
-        let ty = native_dpi_type(id, tree, session, context, "argument")?;
-        if !ty.dimensions.is_empty() || ty.open_packed != self.open_packed {
-            return Err(unsupported("DPI-C forwarded array element type"));
+    ) -> Converted<Option<(Self, Type)>> {
+        use celox_sv_syntax::{DimensionKind, Direction};
+        if matches!(port.direction, None | Some(Direction::Ref))
+            || !marked(port, tree.declarations(), "celox_dpi_open_array")
+        {
+            return Ok(None);
         }
-        ty.element
+        let ty = native_dpi_type(port.data_type, tree, session, context, "argument")?;
+        if !ty.open_packed
+            && !port
+                .dimensions
+                .iter()
+                .any(|dim| matches!(dim.kind, DimensionKind::Unsized))
+        {
+            return Ok(None);
+        }
+        // The declaration can hide fixed inner dimensions in a typedef.
+        // Count them in the reference rank, leaving only the scalar or
+        // record element for the helper imports to type-check.
+        let open = Self {
+            rank: port.dimensions.len() + ty.dimensions.len(),
+            open_packed: ty.open_packed,
+            output_only: port.direction == Some(Direction::Output),
+        };
+        let element = ty
+            .element
             .map(|ty| *ty)
             .or_else(|| argument_type(session, ty.abi))
-            .ok_or_else(|| unsupported("DPI-C forwarded array element type"))
+            .ok_or_else(|| unsupported("DPI-C forwarded array element type"))?;
+        Ok(Some((open, element)))
     }
 
     /// Only the open ranges vary (IEEE 1800-2023 35.5.6.1, 7.7). Lowering

@@ -240,8 +240,8 @@ pub(in crate::ast) fn subroutine_argument_names(
         for native_id in subroutine_owners::item(item.id, tree)? {
             let native = tree.declarations().subroutine(native_id);
             let tree = &item.enter(tree);
-            let params =
-                subroutine_param_declarations(native, tree, session, &item.env, &item_aliases)?;
+            let context = PackedDimensions::new(HashMap::default(), &item.env, &item_aliases);
+            let params = type_binding::subroutine_formals(native, tree, session, &context)?;
             let qualified = item.name(&instances::normalize_identifier(&native.name.spelling));
             let mut param_shapes: Vec<VariableDimensions> = params
                 .iter()
@@ -256,7 +256,8 @@ pub(in crate::ast) fn subroutine_argument_names(
                 .collect();
             if let Some(ports) = &native.ports {
                 for (port, shape) in ports.iter().zip(&mut param_shapes) {
-                    shape.dpi_open = dpi::OpenArray::forwarded(port, tree.declarations());
+                    shape.dpi_open = dpi::OpenArray::forwarded(port, tree, session, &context)?
+                        .map(|(open, _)| open);
                     shape.dpi_sized =
                         dpi::marked(port, tree.declarations(), "celox_dpi_sized_array");
                     shape.dpi_scalar_output =
