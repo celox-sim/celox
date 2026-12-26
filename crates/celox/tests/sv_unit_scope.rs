@@ -142,21 +142,52 @@ fn unit_subroutines_name_unit_items_through_unit_scope() {
 }
 
 #[test]
-fn compilation_unit_variables_of_several_files_are_unsupported() {
-    let error = build(&[
-        ("logic [7:0] g;", "a.sv"),
+fn single_stateful_unit_keeps_its_signal_path_across_files() {
+    let mut sim = build(&[
+        ("typedef int unused_t;", "types.sv"),
         (
-            "logic [7:0] h; module Top(output logic [7:0] y); assign y = 0; endmodule",
+            "logic [7:0] g;
+             module Top(output logic [7:0] y);
+                 always_comb g = 8'd7;
+                 assign y = $unit::g;
+             endmodule",
+            "top.sv",
+        ),
+    ])
+    .unwrap();
+    let signal = sim.signal("$unit::g");
+    assert_eq!(u64::try_from(sim.get(signal)).unwrap(), 7);
+}
+
+#[test]
+fn same_named_compilation_unit_variables_use_independent_storage() {
+    let mut sim = build(&[
+        (
+            "logic [7:0] shared;
+             module Writer; always_comb shared = 8'd42; endmodule
+             module Reader(output logic [7:0] value); assign value = $unit::shared; endmodule",
+            "a.sv",
+        ),
+        (
+            "logic [7:0] shared;
+             module Top(output logic [7:0] a, output logic [7:0] b);
+                Writer w(); Reader r(a);
+                always_comb shared = a + 8'd1;
+                assign b = $unit::shared;
+             endmodule",
             "b.sv",
         ),
     ])
-    .expect_err("compilation-unit variables of several files are unsupported");
-    assert!(
-        error
-            .to_string()
-            .contains("compilation-unit variables in more than one source file"),
-        "{error}"
-    );
+    .unwrap();
+    for (name, expected) in [
+        ("a", 42),
+        ("b", 43),
+        ("$unit[0]::shared", 42),
+        ("$unit[1]::shared", 43),
+    ] {
+        let signal = sim.signal(name);
+        assert_eq!(u64::try_from(sim.get(signal)).unwrap(), expected, "{name}");
+    }
 }
 
 /// An item of the unit no module uses is not analyzed for them.

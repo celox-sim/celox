@@ -949,6 +949,19 @@ impl Module {
         self.id
     }
 
+    pub(crate) fn set_unit_owner(&mut self, owner: String) {
+        // The second analysis of a self-qualifying scope can retain
+        // references to its own variables in its initializers.
+        for signal in &mut self.signals {
+            if let Some((package, _)) = &mut signal.package_variable
+                && *package == self.name
+            {
+                package.clone_from(&owner);
+            }
+        }
+        self.name = owner;
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
