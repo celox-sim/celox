@@ -815,6 +815,9 @@ add = ["tiered"]
 [sv.cases."fork_control::process_suspend_and_resume_waits"]
 add = ["tiered"]
 
+[sv.cases."indexed_select::runtime_part_selects_keep_z_and_pad_only_missing_bits"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."latch::same_activation_change_return"]
 add = ["tiered"]
 
