@@ -246,6 +246,43 @@ macro_rules! declaration_backend {
         mod $module {
             use super::*;
 
+            #[test]
+            fn unit_initializers_update_only_their_own_file() {
+                let child = r#"
+                    int value;
+                    function automatic int store(input int n);
+                        $unit::value = n;
+                        return n + 1;
+                    endfunction
+                    int saved = store(10);
+                    module Child(output int y); assign y = saved + value; endmodule
+                "#;
+                let top = r#"
+                    int value;
+                    function automatic int store(input int n);
+                        $unit::value = n;
+                        return n + 1;
+                    endfunction
+                    int saved = store(20);
+                    module Top(output int a, b);
+                        Child c(a);
+                        assign b = saved + value;
+                    endmodule
+                "#;
+                for four_state in [false, true] {
+                    let mut sim = Simulation::from_sv_sources(
+                        vec![(child, Path::new("child.sv")), (top, Path::new("top.sv"))],
+                        "Top",
+                    )
+                    .four_state(four_state)
+                    .$build()
+                    .unwrap();
+                    sim.run_until(0).unwrap();
+                    assert_eq!(sim.get(sim.signal("a")), 21u32.into());
+                    assert_eq!(sim.get(sim.signal("b")), 41u32.into());
+                }
+            }
+
             // IEEE 1800-2023 16.5.1: time-zero samples use declaration values.
             #[test]
             fn deferred_startup_samples_runtime_initializers_and_restore_keeps_samples() {
