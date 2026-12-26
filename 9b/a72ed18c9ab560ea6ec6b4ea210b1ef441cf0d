@@ -1,1 +1,3 @@
 Address #7060 review findings about class property storage and context-dependent array arguments. Preserve elements across flat and heap-backed representations and bind patterns in the declared message type.
+
+Synchronize the remaining changes after #7036, #7039 and #7047 merged. Preserve the captured property receiver across a blocked mailbox read at tier promotion.
