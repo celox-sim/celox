@@ -2657,6 +2657,104 @@ endmodule"#
 
     #[cfg(unix)]
     #[test]
+    fn dpi_timed_inout_keeps_the_original_row_lengths() {
+        let sv = r#"module top;
+    int data[][];
+    import "DPI-C" context task drive(inout int a[][]);
+    export "DPI-C" task wait_three;
+    task automatic wait_three(); #3; endtask
+    initial begin
+        data = new[3];
+        data[0] = new[2];
+        data[1] = new[1];
+        data[0][1] = 41;
+        drive(data);
+        if ($time != 3 || data.size() != 3 || data[0].size() != 2 || data[1].size() != 1 ||
+            data[2].size() != 0 || data[0][1] != 42) $fatal(1, "copy-back");
+    end
+    initial begin
+        #1;
+        data[0] = new[1];
+        data[1] = new[2];
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int drive(const svOpenArrayHandle a) {
+    int *p = svGetArrElemPtr2(a, 0, 1);
+    if (!p || wait_three() || *p != 41) return 1;
+    ++*p;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_parallel_tasks_each_preserve_local_array_dimensions() {
+        let sv = r#"module top;
+    import "DPI-C" context task inc(inout logic [] a[][]);
+    export "DPI-C" task wait_one;
+    task automatic wait_one(); #1; endtask
+    task automatic check(input int value);
+        logic [36:0] x[][];
+        x = new[1];
+        x[0] = new[1];
+        x[0][0] = value;
+        inc(x);
+        if (x[0][0] != value + 1) $fatal(1, "copy");
+    endtask
+    initial begin
+        fork check(1); check(12); join
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inc(const svOpenArrayHandle a) {
+    svLogicVecVal *p = svGetArrElemPtr2(a, 0, 0);
+    if (!p || svSize(a, 0) != 37 || wait_one()) return 1;
+    ++p[0].aval;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_inout_copies_queue_values_while_sv_ref_aliases_the_queue() {
+        let sv = r#"module top;
+    int data[$];
+    import "DPI-C" context task drive(inout int a[]);
+    export "DPI-C" task pause_sv;
+    task automatic pause_sv(); #3; endtask
+    task automatic append(ref int q[$]);
+        #1;
+        q.push_back(6);
+        #1;
+        if (data.size() != 3 || data[2] != 6) $fatal(1, "SV ref");
+    endtask
+    initial begin
+        data.push_back(1);
+        data.push_back(2);
+        fork drive(data); append(data); join
+        if (data.size() != 2 || data[0] != 42 || data[1] != 2)
+            $fatal(1, "queue copy-back");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int drive(const svOpenArrayHandle a) {
+    int *p = svGetArrElemPtr1(a, 0);
+    if (!p || pause_sv() || svSize(a, 1) != 2 || *p != 1) return 1;
+    *p = 42;
+    return 0;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_tasks_copy_fixed_and_dynamic_arrays() {
         let sv = r#"module top;
     typedef int word_t;

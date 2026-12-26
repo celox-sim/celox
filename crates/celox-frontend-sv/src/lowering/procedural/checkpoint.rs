@@ -90,6 +90,8 @@ impl ProcModule<'_> {
             // Filled before any lowering.
             fixed_memories: _,
             queue_events: _,
+            // The declaration layouts are permanent. Temporary copies
+            // are removed along with their variables in discard_variable.
             dpi_sequence_layouts: _,
             warnings,
             calls,

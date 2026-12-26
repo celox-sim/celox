@@ -221,6 +221,17 @@ impl Ff<'_, '_> {
                 .map_err(unsupported)?;
             if param.leaves.is_empty() {
                 if let Some(sv::ir::Expr::Ident(actual)) = &actual {
+                    if let Some(copy) = self.dpi_sequence_copy(param, actual)? {
+                        outputs.push((
+                            copy.output,
+                            vec![sv::ir::LValue::Ident(actual.clone())],
+                            Vec::new(),
+                            false,
+                        ));
+                        actual_names.insert(param.name.clone(), copy.name);
+                        references.push((param.name.clone(), id, copy.id));
+                        continue;
+                    }
                     actual_names.insert(param.name.clone(), actual.clone());
                 }
                 match self.reference(name, param, actual)? {

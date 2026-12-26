@@ -83,7 +83,49 @@ fn fields(layout: &DpiStructure) -> impl Iterator<Item = (DpiType, usize, usize)
     })
 }
 
+pub(super) struct SequenceCopy {
+    pub id: SourceVarId,
+    pub name: String,
+    pub output: Expr,
+}
+
 impl Ff<'_, '_> {
+    /// The DPI adapter forwards the element type by reference to preserve
+    /// the actual bounds. Ordinary refs require equivalent types and cannot
+    /// bind an element to a container. An inout DPI call needs its own value
+    /// even if a callback resizes the original before copy-out (7.7, 13.5).
+    pub(super) fn dpi_sequence_copy(
+        &mut self,
+        param: &sv::ir::SubroutineParam,
+        actual: &str,
+    ) -> Result<Option<SequenceCopy>, sv::AnalyzerError> {
+        if !param.direction.is_written() || param.r#type.container().is_some() {
+            return Ok(None);
+        }
+        let Some(target) = self.m.id(actual) else {
+            return Ok(None);
+        };
+        let Some(&ty) = self.m.dpi_sequence_layouts.get(&self.m.declared(target)) else {
+            return Ok(None);
+        };
+        let (id, name) = self.call_result_temp(target);
+        self.m.dpi_sequence_layouts.insert(id, ty);
+        let value = |name: &str| {
+            let value = Expr::Ident(name.to_owned());
+            if ty.contains_element_references() {
+                value.container_value()
+            } else {
+                value
+            }
+        };
+        self.assign(&LValue::Ident(name.clone()), &value(actual))?;
+        Ok(Some(SequenceCopy {
+            id,
+            output: value(&name),
+            name,
+        }))
+    }
+
     pub(super) fn store_dpi_element(
         &mut self,
         offset: usize,
@@ -171,7 +213,11 @@ impl Ff<'_, '_> {
             let element = formal.r#type();
             // An unallocated array has a null heap handle. The declaration
             // supplies the packed width even when there is no container.
-            let mut actual_type = self.m.dpi_sequence_layouts.get(&id).copied();
+            let mut actual_type = self
+                .m
+                .dpi_sequence_layouts
+                .get(&self.m.declared(id))
+                .copied();
             let mut descriptor = Vec::new();
             if formal.dimensions() != [None] {
                 let mut ty = actual_type.ok_or_else(mismatch)?;
