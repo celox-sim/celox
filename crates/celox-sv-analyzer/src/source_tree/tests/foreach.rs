@@ -62,6 +62,22 @@ fn native_foreach_array_reference_drives_real_iteration_bounds() {
     // both accept the existing compilation-unit receiver spelling.
     parsed("logic[3:0]a[1:3];", "foreach($unit::a[i]) begin end");
 }
+
+#[test]
+fn foreach_uses_the_dimensions_of_the_qualified_array() {
+    let tree = parse_source(
+        "package p; logic [2:4] a[9:8]; endpackage
+         module M; int a[2]; initial foreach (p::a[i,j]) begin end endmodule",
+        Path::new("package-foreach.sv"),
+    )
+    .unwrap();
+    let source = Source::from_syntax(&tree).unwrap();
+    let (_, left, right, op, body) = parts(&source.modules()[0].initial_processes()[0].body()[0]);
+    assert_eq!((left, right, op), ("9", "8", BinaryOp::Ge));
+    let (_, left, right, op, _) = parts(&body[0]);
+    assert_eq!((left, right, op), ("2", "4", BinaryOp::Le));
+}
+
 #[test]
 fn native_foreach_index_names_drive_actual_local_declarations() {
     let mut tree = parsed("logic[3:0]a[1:3];", "foreach(a[i]) begin end");
