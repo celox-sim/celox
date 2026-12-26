@@ -7515,6 +7515,49 @@ endmodule
   (top Top) (run_until 2) (assert_eq done 1)
   (expect_output "11 22\n"))
 
+; A virtual method declared by a module operates on the arrays of the
+; instance that created its receiver, with that instance's element width.
+(case module_class_overrides_access_instance_arrays
+  (source "module_class_arrays.sv" #"
+package history;
+    virtual class writer;
+        pure virtual function int append(int x);
+    endclass
+    writer client[2];
+endpackage
+module store #(int ID = 0, int W = 4);
+    bit [W-1:0] items[$];
+    int values[];
+    class sink extends history::writer;
+        virtual function int append(int x);
+            items.push_back(x);
+            values = new[items.size()](values);
+            values[items.size()-1] = items[$];
+            return values[0] + 100 * items.size();
+        endfunction
+    endclass
+    initial begin
+        sink s = new;
+        history::client[ID] = s;
+    end
+endmodule
+module Top(output bit done);
+    store #(0, 4) a();
+    store #(1, 8) b();
+    initial begin
+        int first, second, last;
+        #1;
+        first = history::client[0].append(23);
+        second = history::client[1].append(23);
+        last = history::client[0].append(42);
+        $display("%0d %0d %0d", first, second, last);
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq done 1)
+  (expect_output "107 123 207\n"))
+
 ; IEEE 1800-2023 8.25: each specialization of a module declares its own
 ; class, whose base is the specialization of the package class its
 ; parameter names. A handle of each converts to that base, is passed as it,
