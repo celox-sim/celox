@@ -1,1 +1,6 @@
-Resolve the #7101 merge queue conflict with the UART cases added in #7052 by placing the clockvar cases before the existing last case. Preserve all test bodies and replay the dependent changes.
+Revision history for #7101:
+
+rev 2 (content) 2026-12-26 13:43 UTC — Resolve the #7101 merge queue conflict with the UART cases added in #7052 by placing the clockvar cases before the existing last case. Preserve all test bodies and replay the dependent changes.
+rev 1 (initial) 2026-12-26 13:43 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7101,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f87a2f96ea6156726eb94d491d0867b481fdda64","timestamp_iso":"2026-12-26T13:43:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f87a2f96ea6156726eb94d491d0867b481fdda64","new_sha":"7f6456be423915d9d0eec77f880c8c095cd3f102","timestamp_iso":"2026-12-26T13:43:30Z","reason":"Resolve the #7101 merge queue conflict with the UART cases added in #7052 by placing the clockvar cases before the existing last case. Preserve all test bodies and replay the dependent changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f87a2f96ea6156726eb94d491d0867b481fdda64...7f6456be423915d9d0eec77f880c8c095cd3f102"}]} -->
