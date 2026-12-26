@@ -11,6 +11,9 @@ pub(super) struct VariableDimensions {
     /// The type of a DPI open array formal describes only its element.
     /// The actual supplies its shape (IEEE 1800-2023 35.5.6.1).
     pub(super) dpi_open: Option<dpi::OpenArray>,
+    /// A fixed-size DPI array can receive a dynamic array or queue
+    /// directly, without a conversion to a bit stream.
+    pub(super) dpi_sized: bool,
     /// Final parameter of a generated context wrapper with caller information.
     pub(super) dpi_caller: bool,
     // Copies share the immutable declaration until the first shape edit.
@@ -48,6 +51,7 @@ impl VariableDimensions {
     pub(super) fn new(shape: VariableShape) -> Self {
         Self {
             dpi_open: None,
+            dpi_sized: false,
             dpi_caller: false,
             shape: Arc::new(shape),
             binding: None,
@@ -63,6 +67,7 @@ impl VariableDimensions {
     pub(super) fn bound_to(shape: VariableShape, ty: &Type) -> Self {
         let mut bound = Self {
             dpi_open: None,
+            dpi_sized: false,
             dpi_caller: false,
             shape: Arc::new(shape),
             binding: ty.binding.retained(),
@@ -463,6 +468,7 @@ impl PartialEq for VariableDimensions {
         // A virtual interface is told by its element type, and an
         // enumerated type by its declaration (see `Type`).
         self.dpi_open == other.dpi_open
+            && self.dpi_sized == other.dpi_sized
             && self.dpi_caller == other.dpi_caller
             && self.shape == other.shape
             && self.element.as_ref().and_then(|element| element.identity())

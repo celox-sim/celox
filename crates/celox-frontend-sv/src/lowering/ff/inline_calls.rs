@@ -159,6 +159,25 @@ impl Ff<'_, '_> {
                 "function call `{name}` with too many arguments"
             )));
         }
+        // A fixed formal normally receives an SV value, including a
+        // pattern or a selected row. A sequence passed to a DPI adapter
+        // needs the original heap layout until its helper import runs.
+        for (param, actual) in subroutine.params.iter_mut().zip(args) {
+            if param.r#type.is_dpi_sized_formal()
+                && let Some(sv::ir::Expr::Ident(name)) = actual
+                && let Some(id) = self.m.id(name)
+                && self
+                    .m
+                    .dpi_sequence_layouts
+                    .contains_key(&self.m.declared(id))
+            {
+                param.direction = if param.direction.is_written() {
+                    sv::ir::ParamDirection::Ref
+                } else {
+                    sv::ir::ParamDirection::ConstRef
+                };
+            }
+        }
         // A default that uses the object reads the receiver as the call
         // evaluated it, kept before the other arguments are evaluated
         // (IEEE 1800-2023 13.5.3).

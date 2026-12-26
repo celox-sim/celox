@@ -677,11 +677,11 @@ impl<'a> ProcModule<'a> {
             );
         let mut queue_events = HashSet::default();
         let mut dpi_sequence_layouts = HashMap::default();
-        let open_arrays = module.dpi_imports().iter().any(|import| {
+        let dpi_arrays = module.dpi_imports().iter().any(|import| {
             import
                 .arguments()
                 .iter()
-                .any(|arg| arg.is_open() && !arg.dimensions().is_empty())
+                .any(|arg| !arg.dimensions().is_empty())
         });
         let mut fixed_memories = HashMap::default();
         for (name, r#type) in declarations {
@@ -695,7 +695,7 @@ impl<'a> ProcModule<'a> {
             {
                 queue_events.insert(id);
             }
-            if open_arrays && let Some(layout) = r#type.container() {
+            if dpi_arrays && let Some(layout) = r#type.container() {
                 dpi_sequence_layouts.insert(id, layout);
             }
             let bounds: Option<Vec<_>> = r#type
