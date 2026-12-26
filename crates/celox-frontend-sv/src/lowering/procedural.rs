@@ -195,7 +195,7 @@ pub(super) struct ProcModule<'a> {
     pub event_assignments: Vec<(SourceVarId, Vec<sv::ir::Stmt>)>,
     pub(super) queue_events: HashSet<SourceVarId>,
     /// Declared element layout for empty arrays and wide packed values.
-    pub(super) dpi_sequence_layouts: HashMap<SourceVarId, (usize, bool)>,
+    pub(super) dpi_sequence_layouts: HashMap<SourceVarId, &'a sv::ast::Type>,
     fixed_memories: HashMap<SourceVarId, FixedMemory<'a>>,
     /// Where the warnings found while lowering go. A process lowered more
     /// than once repeats its warnings; the frontend reports each once.
@@ -695,11 +695,7 @@ impl<'a> ProcModule<'a> {
             {
                 queue_events.insert(id);
             }
-            if open_arrays
-                && let Some(layout) = r#type
-                    .container()
-                    .and_then(|ty| ty.sequence_element_layout())
-            {
+            if open_arrays && let Some(layout) = r#type.container() {
                 dpi_sequence_layouts.insert(id, layout);
             }
             let bounds: Option<Vec<_>> = r#type

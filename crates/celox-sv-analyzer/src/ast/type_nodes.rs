@@ -112,6 +112,11 @@ impl Type {
         matches!(layout.kind, crate::ir::ContainerKind::Queue { .. }).then_some(layout)
     }
 
+    /// Physical layout when sequence elements are held in immutable records.
+    pub fn sequence_record(&self) -> Option<&crate::system_functions::Record> {
+        self.container()?.record.as_ref()
+    }
+
     /// Width and four-state storage of a packed sequence element, even
     /// for an empty array. A wide packed value occupies a one-field record.
     pub fn sequence_element_layout(&self) -> Option<(usize, bool)> {
