@@ -1,1 +1,6 @@
-Preserve state-file identities for urandom and sensed event signals while omitting process scratch from both waveform selection paths. Address the three state round-trip regressions in Rust Tests.
+Revision history for #7005:
+
+rev 2 (content) 2026-12-26 01:23 UTC — Preserve state-file identities for urandom and sensed event signals while omitting process scratch from both waveform selection paths. Address the three state round-trip regressions in Rust Tests.
+rev 1 (initial) 2026-12-26 01:23 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7005,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"2e80fd71ab2fe385400b890dbff3df9c2845cf30","timestamp_iso":"2026-12-26T01:23:29Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"2e80fd71ab2fe385400b890dbff3df9c2845cf30","new_sha":"6d3d6150be7f9b8ee62b925db0c82408f6a82a6e","timestamp_iso":"2026-12-26T01:23:29Z","reason":"Preserve state-file identities for urandom and sensed event signals while omitting process scratch from both waveform selection paths. Address the three state round-trip regressions in Rust Tests.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/2e80fd71ab2fe385400b890dbff3df9c2845cf30...6d3d6150be7f9b8ee62b925db0c82408f6a82a6e"}]} -->
