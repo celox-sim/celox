@@ -104,6 +104,7 @@ fn shared_always_temporaries_exclude_queued_writes() {
                 temporaries: true,
                 foreign_references: &HashSet::default(),
                 no_covergroups: false,
+                no_element_references: false,
                 event_inputs: event_inputs::Shared::Local,
             },
             &mut warnings,

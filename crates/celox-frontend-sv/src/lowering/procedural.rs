@@ -160,6 +160,7 @@ pub(super) struct ProcModule<'a> {
     /// The design is known to construct no covergroup, so `$get_coverage`
     /// is 100 without asking the heap (IEEE 1800-2023 19.11).
     pub no_covergroups: bool,
+    pub no_element_references: bool,
     /// The module is a program (IEEE 1800-2023 24.3): its kernels honour
     /// `$exit` (24.7).
     pub program: bool,
@@ -392,6 +393,7 @@ pub(super) struct ModuleTables {
     constant_functions: sv::RuntimeConstantTable,
     /// See [`ProcModule::no_covergroups`].
     no_covergroups: bool,
+    no_element_references: bool,
 }
 
 impl ModuleTables {
@@ -617,6 +619,7 @@ impl ModuleTables {
         let written_names = super::WrittenNames::of(&calls, subroutines.values().map(Arc::as_ref));
         Self {
             no_covergroups: shared.no_covergroups,
+            no_element_references: shared.no_element_references,
             armed_inputs: Arc::new(inputs),
             written_names: Arc::new(written_names),
             subroutines: Arc::new(subroutines),
@@ -773,6 +776,7 @@ impl<'a> ProcModule<'a> {
             externs: Externs::default(),
             four_state,
             no_covergroups: tables.no_covergroups,
+            no_element_references: tables.no_element_references,
             program: module.is_program(),
             created: Vec::new(),
             initial_strings: Vec::new(),
