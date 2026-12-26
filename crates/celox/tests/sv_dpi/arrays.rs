@@ -55,6 +55,7 @@ fn open_arrays(dynamic: bool) -> SimulatorBuilder<'static> {
             }
             int shape(svOpenArrayHandle bits, int count) {
                 return svSize(bits,0)==39 && svSize(bits,1)==count &&
+                    svIncrement(bits,1)==-1 && svLow(bits,1)==0 && svHigh(bits,1)==count-1 &&
                     svSizeOfArray(bits)==8*count;
             }
             int wide(svOpenArrayHandle bits, svOpenArrayHandle logic) {
@@ -73,6 +74,7 @@ fn open_arrays(dynamic: bool) -> SimulatorBuilder<'static> {
             int fill(svOpenArrayHandle h, svOpenArrayHandle q) {
                 int n = svSize(h,1);
                 if (n != svSize(q,1)) return -1;
+                if (svIncrement(q,1)!=-1 || svHigh(q,1)!=n-1 || svLow(q,1)!=0) return -4;
                 if (!n) return svGetArrayPtr(h) || svSizeOfArray(q) ? -2 : 0;
                 if (svSizeOfArray(h)!=n*4 || svLeft(q,1)!=0 || svRight(q,1)!=n-1) return -3;
                 int *p = svGetArrayPtr(h);

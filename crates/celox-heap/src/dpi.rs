@@ -11,6 +11,11 @@ use super::*;
 use crate::containers::Element;
 use std::ffi::{CStr, CString, c_char};
 
+// The C query API reads bounds as signed 32-bit indices. Fixed bounds
+// are sign-extended. Mark the zero left bound of a dynamic dimension in
+// the unused high word so [0:0] can still mean a fixed singleton.
+const DYNAMIC_LEFT: u64 = 1 << 32;
+
 /// The storage one DPI-C call passes pointers into.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CallArea {
@@ -304,7 +309,7 @@ impl Heap {
                 if len == 0 { 0 } else { stride as u64 },
                 width as u64 - 1,
                 0,
-                0,
+                DYNAMIC_LEFT,
                 (len as u64).wrapping_sub(1),
             ]);
             self.dpi
