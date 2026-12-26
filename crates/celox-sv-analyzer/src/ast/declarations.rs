@@ -565,13 +565,14 @@ pub(super) fn signals_from_body_item(
             return Ok(());
         };
         let inputs = || block.vars.iter().filter(|var| var.input.is_some());
-        let ports = if inputs().any(|var| !signals.iter().any(|signal| signal.name() == var.name)) {
+        let ports = if inputs().any(|var| !signals.iter().any(|signal| signal.name() == var.signal))
+        {
             ports_from_scope(tree, session, env, aliases, None)?
         } else {
             Vec::new()
         };
         let missing =
-            inputs().any(|var| clocking::signal_type(&var.name, &ports, signals).is_none());
+            inputs().any(|var| clocking::signal_type(&var.signal, &ports, signals).is_none());
         // A query of one variable knows no variables declared before.
         let declared = if missing && selected_name.is_some() {
             signals_from_scope(tree, session, env, aliases)?

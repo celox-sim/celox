@@ -1,5 +1,110 @@
 (group clocking (category sequential))
 
+(case clockvar_alias_local
+  (source "local.sv" #"
+module Top(output bit [7:0] out, sampled, prior);
+    bit clk;
+    always #5 clk = ~clk;
+    bit [7:0] data = 8'h24;
+    clocking cb @(posedge clk);
+        input #0 present = data;
+        input #3 earlier = data;
+        output sent = out;
+    endclocking
+    initial begin
+        #3 data = 8'h35;
+        @(cb);
+        sampled = cb.present;
+        prior = cb.earlier;
+        cb.sent <= cb.present + 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq sampled 53) (assert_eq prior 36) (assert_eq out 54))
+
+(case clockvar_alias_port
+  (source "port.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] q = 8'h2a;
+    clocking cb @(posedge clk);
+        inout word = q;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Client(Bus.driver b, output bit [7:0] seen);
+    initial begin
+        @(b.cb);
+        seen = b.cb.word;
+        b.cb.word <= b.cb.word + 1;
+    end
+endmodule
+module Top(output bit [7:0] seen, output wire [7:0] result);
+    bit clk;
+    always #5 clk = ~clk;
+    Bus b(clk);
+    Client c(b, seen);
+    assign result = b.q;
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq seen 42) (assert_eq result 43))
+
+(case clockvar_alias_virtual
+  (source "virtual.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] q;
+    clocking cb @(posedge clk);
+        input received = q;
+        output #2 sent = q;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [7:0] seen, output int width);
+    bit clk;
+    always #5 clk = ~clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    initial begin
+        v = b;
+        #1 v.cb.sent <= 75;
+        width = $bits(v.cb.received);
+        repeat (2) @(v.cb);
+        seen = v.cb.received;
+    end
+endmodule
+"#)
+  (top Top) (run_until 16)
+  (assert_eq seen 75) (assert_eq width 8))
+
+(case clockvar_alias_import
+  (source "import.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] q = 17;
+    clocking cb @(posedge clk);
+        input from_q = q;
+        output to_q = q;
+    endclocking
+    task automatic step();
+        @(cb);
+        cb.to_q <= cb.from_q + 2;
+    endtask
+    modport driver(import step);
+endinterface
+module Client(Bus.driver b);
+    initial b.step();
+endmodule
+module Top(output wire [7:0] result);
+    bit clk;
+    always #5 clk = ~clk;
+    Bus b(clk);
+    Client c(b);
+    assign result = b.q;
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq result 19))
+
 (case dynamic_drive_four_state
   (source "unknown.sv" #"
 module Top(output bit valid, ignored);

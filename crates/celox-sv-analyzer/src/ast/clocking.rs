@@ -60,6 +60,9 @@ pub(super) enum OutputSkew {
 #[derive(Clone, Debug)]
 pub(super) struct Clockvar {
     pub(super) name: String,
+    /// The signal connected to this clockvar, which can have a different
+    /// name in the block (IEEE 1800-2023 14.5).
+    pub(super) signal: String,
     pub(super) input: Option<InputSkew>,
     pub(super) output: Option<OutputSkew>,
 }
@@ -263,12 +266,18 @@ pub(super) fn block(
             ClockingDirection::Inout => (Some(default_input), Some(default_output)),
         };
         for signal in signals {
-            if signal.expression.is_some() {
-                return Err(unsupported(
-                    "clockvar of a hierarchical expression (IEEE 1800-2023 14.5)",
-                ));
-            }
             let var = instances::normalize_identifier(&signal.name.spelling);
+            let target = if let Some(expr) = signal.expression {
+                let root = expression_binding::ungroup(expr, native);
+                let celox_sv_syntax::ExprKind::Name(name) = &native.expression(root).kind else {
+                    return Err(unsupported(
+                        "clockvar of a hierarchical expression other than a signal name (IEEE 1800-2023 14.5)",
+                    ));
+                };
+                instances::normalize_identifier(&name.spelling)
+            } else {
+                var.clone()
+            };
             if vars.iter().any(|known| known.name == var) {
                 return Err(invalid(format!(
                     "clockvar `{var}` declared twice in clocking block `{name}`"
@@ -276,6 +285,7 @@ pub(super) fn block(
             }
             vars.push(Clockvar {
                 name: var,
+                signal: target,
                 input,
                 output,
             });
@@ -442,7 +452,7 @@ pub(super) fn signals(
         if selected.is_some_and(|selected| selected != name && (!delayed || selected != skew)) {
             continue;
         }
-        let ty = signal_type(&var.name, ports, declared).ok_or_else(|| {
+        let ty = signal_type(&var.signal, ports, declared).ok_or_else(|| {
             unsupported(format!(
                 "clockvar `{}` of clocking block `{}` whose signal is not a port or a variable declared before the block",
                 var.name, block.name
@@ -537,7 +547,7 @@ pub(super) fn process(block: &Block<'_>, wait: Stmt) -> Vec<Stmt> {
             .vars
             .iter()
             .filter(move |var| var.input == Some(skew))
-            .map(|var| (sampled(&block.name, &var.name), var.name.clone()))
+            .map(|var| (sampled(&block.name, &var.name), var.signal.clone()))
     };
     // A #1step sample is the previous slot's final value (14.4, 4.4.2.1).
     // Publish it at the clocking event so a process woken by its change
@@ -613,7 +623,26 @@ impl ClockvarPath {
     /// and a synchronous drive targets the original signal in the same scope.
     pub(super) fn signal(&self, tree: &AnalysisContext<'_>, drive: bool) -> Converted<String> {
         let name = if drive {
-            self.var.clone()
+            match &self.interface {
+                Some(handle) => {
+                    let imported = scope::imported(tree);
+                    let event = interface_signal(&imported, handle, self.block.clone())?;
+                    imported
+                        .clocking_outputs
+                        .get(&event)
+                        .and_then(|outputs| outputs.get(&self.var))
+                        .map(|output| output.signal.clone())
+                }
+                None => declared(tree, &self.block)?
+                    .and_then(|block| {
+                        block
+                            .vars
+                            .into_iter()
+                            .find(|var| var.name == self.var && var.output.is_some())
+                    })
+                    .map(|var| var.signal),
+            }
+            .ok_or_else(|| no_output(&self.block, &self.var))?
         } else {
             sampled(&self.block, &self.var)
         };
@@ -752,6 +781,12 @@ pub(super) fn no_input(block: &str, var: &str) -> AnalyzerError {
     ))
 }
 
+pub(super) fn no_output(block: &str, var: &str) -> AnalyzerError {
+    invalid(format!(
+        "`{block}.{var}` is no output clockvar of clocking block `{block}`, which a synchronous drive writes (IEEE 1800-2023 14.3)"
+    ))
+}
+
 /// Reject a write to a clockvar other than a synchronous drive (14.16).
 pub(super) fn reject_write(
     id: celox_sv_syntax::ExprId,
@@ -808,7 +843,13 @@ pub(super) fn declared<'a>(
 
 /// Every clocking block of an interface, with the output skew in global
 /// precision ticks of each output and inout clockvar (14.4, 25.9.1).
-pub(super) type InterfaceOutputs = HashMap<String, HashMap<String, u64>>;
+pub(super) type InterfaceOutputs = HashMap<String, HashMap<String, InterfaceOutput>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct InterfaceOutput {
+    pub(super) signal: String,
+    pub(super) ticks: u64,
+}
 
 /// An interface can have drives from another scope. Bind the skew
 /// where the clocking block is declared, with this specialization's constants
@@ -839,7 +880,13 @@ pub(super) fn interface_outputs(
         let vars = outputs.entry(block.name).or_default();
         for var in block.vars {
             if let Some(output) = var.output {
-                vars.insert(var.name, skew_ticks(output, tree, session, dims)?);
+                vars.insert(
+                    var.name,
+                    InterfaceOutput {
+                        signal: var.signal,
+                        ticks: skew_ticks(output, tree, session, dims)?,
+                    },
+                );
             }
         }
     }
@@ -851,7 +898,7 @@ pub(super) struct VirtualClockvar {
     pub(super) interface: Arc<virtual_interfaces::VirtualInterface>,
     pub(super) block: String,
     pub(super) var: String,
-    pub(super) output: Option<u64>,
+    pub(super) output: Option<InterfaceOutput>,
 }
 
 /// The clockvar in `vif.cb.x`, where `vif` is a virtual interface handle.
@@ -920,7 +967,7 @@ pub(super) fn virtual_clockvar(
         Arc::make_mut(&mut interface).modport = None;
     }
     let var = instances::normalize_identifier(&name.spelling);
-    let output = outputs.get(&var).copied();
+    let output = outputs.get(&var).cloned();
     Some(Ok(VirtualClockvar {
         handle: *handle,
         interface,
@@ -1022,7 +1069,7 @@ pub(super) fn reject_block_use(
 /// of clocking block `block` by its skew of `ticks` global precision ticks
 /// (see the module documentation): its first statement, which assigns the
 /// signal's value at the start, and one round, which the process repeats.
-pub(super) fn skew_process(block: &str, var: &str, ticks: u64) -> (Stmt, Vec<Stmt>) {
+pub(super) fn skew_process(block: &str, var: &Clockvar, ticks: u64) -> (Stmt, Vec<Stmt>) {
     let delayed = || Stmt::DelayedNonblocking {
         control: Box::new(Stmt::Delay {
             amount: Expr::Literal(format!("64'd{ticks}")),
@@ -1031,15 +1078,15 @@ pub(super) fn skew_process(block: &str, var: &str, ticks: u64) -> (Stmt, Vec<Stm
             precision_steps_per_tick: 1,
         }),
         assignment: Box::new(Stmt::Assign {
-            lhs: LValue::Ident(skewed(block, var)),
-            rhs: Expr::Ident(var.to_string()),
+            lhs: LValue::Ident(skewed(block, &var.name)),
+            rhs: Expr::Ident(var.signal.clone()),
             nonblocking: true,
         }),
         drive: None,
     };
     let change = Stmt::WaitEvent(vec![crate::procedural::EventItemBase {
         edge: crate::procedural::EventEdge::Any,
-        expr: Expr::Ident(var.to_string()),
+        expr: Expr::Ident(var.signal.clone()),
         iff: None,
     }]);
     (delayed(), vec![change, delayed()])
