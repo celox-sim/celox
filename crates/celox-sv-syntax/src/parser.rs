@@ -243,8 +243,28 @@ impl Declarations {
         let mut has_primitive = false;
         let input = crate::TokenSlice::for_input(&sources, &tokens);
         let mut indices = Vec::with_capacity(input.len());
-        for (i, token) in input.iter().enumerate() {
-            if !token.is_trivia() {
+        let mut lines = Vec::new();
+        {
+            let mut significant = input.iter().enumerate().filter(|(_, t)| !t.is_trivia());
+            while let Some((i, token)) = significant.next() {
+                // The preprocessor has already applied each `line mapping.
+                // A mapping can occur between any two tokens, including in a
+                // multi-line macro actual. Preserve its spelling and directive
+                // range without presenting its arguments to the grammar.
+                if token.text == "`" && input.get(i + 1).is_some_and(|t| t.text == "line") {
+                    let Some((end, _)) = significant.nth(3) else {
+                        return Err(ParseError {
+                            kind: ParseErrorKind::MalformedHeader,
+                            diagnostic: sources
+                                .error(token.origin, "incomplete compiler directive"),
+                        });
+                    };
+                    lines.push(TokenRange {
+                        start: i,
+                        end: end + 1,
+                    });
+                    continue;
+                }
                 indices.push(i);
                 match token.text {
                     "begin_keywords" => has_keywords = true,
@@ -336,7 +356,11 @@ impl Declarations {
         let type_aliases = parser.type_aliases;
         let time_declarations = parser.time_declarations;
         let time_directives = parser.time_directives;
-        let directives = parser.directives;
+        let mut directives = parser.directives;
+        if !lines.is_empty() {
+            directives.extend(lines);
+            directives.sort_unstable_by_key(|range| range.start);
+        }
         let parameter_declarations = parser.parameter_declarations;
         let assign_statements = parser.assign_statements;
         let data_declarations = parser.data_declarations;
