@@ -142,7 +142,10 @@ fn destination(
     };
 
     let (target, record) = mailbox_target(args.get(1)?.as_ref()?);
-    let bound = mailbox_indices(target, |index| {
+    let mut address = Vec::new();
+    let staged =
+        context.locations.enabled() && matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxPeek);
+    let bound = mailbox_indices(target, staged, |index| {
         if context.constant(index).is_some() {
             return Ok(index.clone());
         }
@@ -153,6 +156,9 @@ fn destination(
             return Ok(index.clone());
         }
         detached::capture(plan, process, &mut value).ok_or(())?;
+        if staged && let Op::Read(id) = value.op {
+            address.push(plan.variables[id].id);
+        }
         context
             .temporary(plan, value, None)
             .and_then(|e| e.to_const())
@@ -161,9 +167,6 @@ fn destination(
     .ok()?;
     let target = bound.as_ref();
     let guards = procedural::tagged_actual_guards(target);
-    let mut address = Vec::new();
-    let staged =
-        context.locations.enabled() && matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxPeek);
     if record.is_none() && !matches!(target, SourceExpr::Concat(_)) && guards.is_empty() {
         let destination = host::capture_destination(
             plan,
