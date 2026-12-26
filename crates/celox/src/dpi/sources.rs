@@ -22,6 +22,12 @@ use celox_sv_syntax::{
 
 mod records;
 
+const PRIVATE_NAMES: &str = "entries entry_count active current serial scopes simulation_unit
+    set_vector get_vector set_array copy_strings get_array
+    dpi_scope dpi_value dpi_buffer dpi_invocation dpi_signature dpi_user_data dpi_process
+    dpi_find_scope dpi_lookup dpi_invoke dpi_scale dpi_handoff dpi_callback dpi_worker
+    dpi_copy_string dpi_copy_buffer dpi_argument dpi_disable dpi_stride dpi_bounds_words
+    dpi_row_table dpi_header_bytes dpi_payload_bytes dpi_payload";
 const RUNTIME: &str = include_str!("sources/runtime.c");
 const SV_HELPERS: &str = r#"
 import "DPI-C" function int celox_dpi_register(int declaration, string path, int units, int prec, int global_prec);
@@ -455,21 +461,23 @@ impl Subroutine {
                 }
                 writeln!(sv, "import \"DPI-C\" function void {name}(input longint h, input int count, {dir} {} data{});", packed.unwrap_or(&ty.sv),ty.dimensions).unwrap();
                 let qualifier = if ty.c.ends_with('*') { "" } else { qualifier };
+                let h = if ty.c == "h" { "h_" } else { "h" };
+                let count = if ty.c == "count" { "count_" } else { "count" };
                 let mut copy_strings = String::new();
                 if op == "set" {
                     let open = u8::from(ty.open);
                     if ty.c == "const char *" {
                         write!(
                             copy_strings,
-                            " copy_strings(h, {i}, count, {open}, sizeof(const char *), 0, 1);"
+                            " copy_strings({h}, {i}, {count}, {open}, sizeof(const char *), 0, 1);"
                         )
                         .unwrap();
                     } else if let Some(record) =
                         ty.shape.as_ref().and_then(|s| s.structure.as_ref())
                     {
-                        write!(
-                            copy_strings,
-                            " _Static_assert(sizeof({}) == {}, \"DPI-C struct size mismatch\");",
+                        writeln!(
+                            c,
+                            "_Static_assert(sizeof({}) == {}, \"DPI-C struct size mismatch\");",
                             ty.c, record.bytes
                         )
                         .unwrap();
@@ -482,7 +490,7 @@ impl Subroutine {
                                     .product();
                                 write!(
                                     copy_strings,
-                                    " copy_strings(h, {i}, count, {open}, {}, {}, {length});",
+                                    " copy_strings({h}, {i}, {count}, {open}, {}, {}, {length});",
                                     record.bytes, field.byte_offset
                                 )
                                 .unwrap();
@@ -491,11 +499,11 @@ impl Subroutine {
                     }
                 }
                 if packed.is_some() {
-                    writeln!(c, "void {name}(long long h, int count, svOpenArrayHandle data) {{ (void)count; {op}_vector(h, {i}, svGetArrayPtr(data), svSizeOfArray(data)); }}").unwrap();
+                    writeln!(c, "void {name}(long long {h}, int {count}, svOpenArrayHandle data) {{ (void){count}; {op}_vector({h}, {i}, svGetArrayPtr(data), svSizeOfArray(data)); }}").unwrap();
                 } else if ty.open {
-                    writeln!(c, "void {name}(long long h, int count, svOpenArrayHandle data) {{ (void)count; {op}_array(h, {i}, data);{copy_strings} }}").unwrap();
+                    writeln!(c, "void {name}(long long {h}, int {count}, svOpenArrayHandle data) {{ (void){count}; {op}_array({h}, {i}, data);{copy_strings} }}").unwrap();
                 } else {
-                    writeln!(c, "void {name}(long long h, int count, {qualifier}{} *data) {{ {op}_vector(h, {i}, data, count*sizeof(*data));{copy_strings} }}", ty.c).unwrap();
+                    writeln!(c, "void {name}(long long {h}, int {count}, {qualifier}{} *data) {{ {op}_vector({h}, {i}, data, {count}*sizeof(*data));{copy_strings} }}", ty.c).unwrap();
                 }
             }
         }
@@ -1194,11 +1202,35 @@ endfunction
         sv
     }
 
+    // The user declarations and the adapter share a translation unit. Private
+    // names must not turn an import into a reference to an adapter variable.
+    fn private_prefix(&self, header: &str) -> String {
+        let mut prefix = String::from("celox_dpi_local_");
+        // The header also contains typedefs nested inside each formal.
+        while header.contains(&prefix) || self.linkage.keys().any(|name| name.starts_with(&prefix))
+        {
+            prefix.push('_');
+        }
+        prefix
+    }
+
     fn glue(&mut self, layouts: &mut RecordLayouts) -> Result<(String, String), String> {
         let mut header = String::from(
             "#pragma once\n#include \"svdpi.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n",
         );
-        let mut c = String::from(RUNTIME);
+        records::declare(self, &mut header)?;
+        let local = self.private_prefix(&header);
+        // Only rename private file-scope symbols that actually conflict.
+        // The public declarations and entry points keep their linkage names.
+        let mut c = String::from("#include \"sv_dpi.h\"\n");
+        let mut restore = String::new();
+        for name in PRIVATE_NAMES.split_ascii_whitespace() {
+            if self.linkage.contains_key(name) {
+                writeln!(c, "#define {name} {local}{name}").unwrap();
+                writeln!(restore, "#undef {name}").unwrap();
+            }
+        }
+        c.push_str(RUNTIME);
         c.push_str("static const dpi_signature entries[] = {\n");
         for sub in &self.imports {
             writeln!(
@@ -1217,8 +1249,6 @@ endfunction
             self.imports.len()
         )
         .unwrap();
-        records::declare(self, &mut header)?;
-
         let mut signatures = BTreeMap::new();
         for sub in self.imports.iter().chain(&self.exports) {
             let signature = sub.signature();
@@ -1252,11 +1282,28 @@ endfunction
                     .1,
             );
         }
+        for (id, sub) in self.imports.iter().enumerate() {
+            c.push_str(&sub.vector_helpers(&format!("import_{id}"), Some(layouts)).1);
+        }
+        c.push_str(&restore);
+        let private = |name: &str| {
+            if self.linkage.contains_key(name) {
+                format!("{local}{name}")
+            } else {
+                name.to_owned()
+            }
+        };
+        let scope = private("dpi_scope");
+        let value = private("dpi_value");
+        let callback = private("dpi_callback");
+        let invoke = private("dpi_invoke");
+        let invocation = private("dpi_invocation");
+        let copy_string = private("dpi_copy_string");
         for variants in exports.into_values() {
             let sub = variants[0].1;
             writeln!(
                 c,
-                "{} {{\n int request = -1;\n dpi_scope *s = svGetScope();",
+                "{} {{\n int request = -1;\n {scope} *s = svGetScope();",
                 sub.signature()
             )
             .unwrap();
@@ -1268,7 +1315,7 @@ endfunction
                 )
                 .unwrap();
             }
-            writeln!(c, " dpi_value values[{}] = {{0}};", sub.count().max(1)).unwrap();
+            writeln!(c, " {value} values[{}] = {{0}};", sub.count().max(1)).unwrap();
             for (i, p) in sub.ports.iter().enumerate() {
                 if p.ty.by_pointer {
                     writeln!(c, " values[{i}].pointer = (void *)a{i};").unwrap();
@@ -1286,7 +1333,7 @@ endfunction
             };
             writeln!(
                 c,
-                " if (dpi_callback(request, {}, values, {})) return{failed};",
+                " if ({callback}(request, {}, values, {})) return{failed};",
                 u8::from(sub.task),
                 sub.count()
             )
@@ -1307,10 +1354,11 @@ endfunction
             }
             c.push_str("}\n");
         }
-        for (id, sub) in self.imports.iter().enumerate() {
-            c.push_str(&sub.vector_helpers(&format!("import_{id}"), Some(layouts)).1);
-        }
-        c.push_str("static int dpi_invoke(dpi_invocation *call) {\n switch (call->entry) {\n");
+        writeln!(
+            c,
+            "static int {invoke}({invocation} *{local}call) {{\n switch ({local}call->entry) {{"
+        )
+        .unwrap();
         for (id, sub) in self.imports.iter().enumerate() {
             writeln!(
                 c,
@@ -1331,7 +1379,7 @@ endfunction
                 };
                 writeln!(
                     c,
-                    " {} {ptr}a{i} = call->arguments[{i}].{};",
+                    " {} {ptr}{local}a{i} = {local}call->arguments[{i}].{};",
                     c_type,
                     p.ty.field()
                 )
@@ -1347,24 +1395,24 @@ endfunction
                     } else {
                         "&"
                     };
-                    format!("{ptr}a{i}")
+                    format!("{ptr}{local}a{i}")
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
             if sub.task {
-                c.push_str(" int status = ");
+                write!(c, " int {local}status = ").unwrap();
             }
             if let Some(ty) = &sub.result {
-                write!(c, " {} result = ", ty.c).unwrap();
+                write!(c, " {} {local}result = ", ty.c).unwrap();
             }
             writeln!(c, "{}({args});", sub.c).unwrap();
             let mut store = |i, ty: &DataType, expr: String| {
                 let expr = if ty.field() == "string" {
-                    format!("dpi_copy_string(call, {expr})")
+                    format!("{copy_string}({local}call, {expr})")
                 } else {
                     expr
                 };
-                writeln!(c, " call->arguments[{i}].{} = {expr};", ty.field()).unwrap();
+                writeln!(c, " {local}call->arguments[{i}].{} = {expr};", ty.field()).unwrap();
             };
             for (i, p) in sub
                 .ports
@@ -1372,16 +1420,17 @@ endfunction
                 .enumerate()
                 .filter(|(_, p)| p.dir != Direction::Input && !p.ty.by_pointer)
             {
-                store(i, &p.ty, format!("a{i}"));
+                store(i, &p.ty, format!("{local}a{i}"));
             }
             if let Some(ty) = &sub.result {
-                store(sub.ports.len(), ty, "result".into());
+                store(sub.ports.len(), ty, format!("{local}result"));
             }
-            c.push_str(if sub.task {
-                " return status;\n }\n"
+            if sub.task {
+                writeln!(c, " return {local}status;").unwrap();
             } else {
-                " return 0;\n }\n"
-            });
+                c.push_str(" return 0;\n");
+            }
+            c.push_str(" }\n");
         }
         c.push_str(" default: return -1;\n }\n}\n");
         Ok((header, c))
