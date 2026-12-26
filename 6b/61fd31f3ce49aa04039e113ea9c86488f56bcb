@@ -1,0 +1,8 @@
+Revision history for #7113:
+
+rev 2 (rebase) 2026-12-26 11:42 UTC — Fix the new Active-region settle for unobserved associative arrays in #7104, reproduced by the default-feature check on #7105. Replay dependent mailbox changes on that correction.
+rev 1 (initial) 2026-12-26 11:42 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7113,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"00c580c9f7eec51a4fa52973ba51ef452928a3f6","timestamp_iso":"2026-12-26T11:42:54Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"00c580c9f7eec51a4fa52973ba51ef452928a3f6","new_sha":"efb76e2189516e67480b3e7f4e71d785ea937419","timestamp_iso":"2026-12-26T11:42:54Z","reason":"Fix the new Active-region settle for unobserved associative arrays in #7104, reproduced by the default-feature check on #7105. Replay dependent mailbox changes on that correction.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/00c580c9f7eec51a4fa52973ba51ef452928a3f6...efb76e2189516e67480b3e7f4e71d785ea937419"}]} -->
+
+Preserve sibling fields and copies when receiving into a structure member of an array or queue element after review on #7107. Replay dependent mailbox changes.
