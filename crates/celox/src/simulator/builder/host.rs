@@ -6,6 +6,7 @@ use crate::ir::LaidOutProgram;
 
 pub use celox_design::DeadStorePolicy;
 
+mod bit_pack;
 mod build;
 mod native_compilation;
 mod options;

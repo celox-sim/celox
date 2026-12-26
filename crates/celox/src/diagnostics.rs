@@ -2,6 +2,8 @@
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeDiagnostics {
     pub phase_timing: bool,
+    /// Opt in to experimental bit packing for two-state native code generation.
+    pub native_bit_pack: bool,
     pub optimizer_timing: bool,
     pub tick_timing_every: Option<u64>,
     pub testbench_progress_every: Option<u64>,
@@ -149,6 +151,7 @@ mod host {
             let phase_timing = enabled("CELOX_PHASE_TIMING");
             let pass_timing = enabled("CELOX_PASS_TIMING");
             let runtime = RuntimeDiagnostics {
+                native_bit_pack: enabled("CELOX_NATIVE_BIT_PACK"),
                 phase_timing,
                 optimizer_timing: enabled("CELOX_OPT_TIMING"),
                 tick_timing_every: unsigned("CELOX_TICK_TIMING"),
