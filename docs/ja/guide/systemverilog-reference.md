@@ -1061,9 +1061,15 @@ let mut sim = unsafe {
 C 本体なしで elaboration されたことを示す実行時エラーになります。
 明示的に要求しない限り無効で、シミュレーションや他の構築ではエラーのままです。
 
-POSIX 環境では、C ソースごとに `celox run --dpi-source FILE.c` を指定できます。
+POSIX 環境では、ソースファイルごとに `--dpi-source FILE` を指定できます。
+たとえば `celox run top.sv --dpi-source model.c --dpi-source driver.cpp`
+では C のコンパイルに `cc` を使い、C++ のコンパイルと最終リンクに
+`c++` を使います。C++ の拡張子は `.cc`、`.cpp`、`.cxx`、`.C` に対応しています。
 Celox は標準の型と API 用に `svdpi.h`、設計固有のコールバック宣言用に
-`sv_dpi.h` を用意し、`cc` でコンパイルします。Linux の `celox run` では
+`sv_dpi.h` を用意します。生成したヘッダーに宣言がない DPI 関数を
+C++ で定義する場合は `extern "C"` を付けてください。
+
+Linux の `celox run` では
 `--dpi-lib` で指定した共有ライブラリもコールバックを利用できます。
 glibc を使う Linux では、シミュレーションごとにコールバック用の共有ライブラリと
 その依存先を別々のローダー名前空間に読み込みます。ほかの Linux 環境では、
