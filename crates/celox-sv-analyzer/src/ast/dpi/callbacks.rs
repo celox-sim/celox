@@ -374,31 +374,104 @@ fn callback_package(unit: Option<&Unit>) -> Option<Arc<str>> {
 }
 
 impl CallbackScope {
+    // Bind ambiguous prototype identifiers in the same environments as
+    // their types, including generate blocks and parameter overrides.
+    fn bind<T>(
+        &mut self,
+        mut bind: impl FnMut(&AnalysisContext<'_>, &mut Session, &PackedDimensions) -> Converted<T>,
+        compatible: impl Fn(&T, &T) -> bool,
+    ) -> Converted<T> {
+        let mut first = None;
+        for instance in &mut self.instances {
+            let mut tree = AnalysisContext::unspecialized(&instance.tree)
+                .importing(instance.imported.clone())
+                .with_functions(instance.functions.clone());
+            tree.package = callback_package(
+                instance
+                    .tree
+                    .scope_handle()
+                    .unit(instance.tree.declarations()),
+            );
+            let mut check = |tree: &AnalysisContext<'_>, dims: &PackedDimensions| {
+                let value = bind(tree, &mut instance.session, dims)?;
+                if let Some(previous) = &first {
+                    if !compatible(previous, &value) {
+                        return Err(unsupported(
+                            "incompatible DPI-C callback layouts across instances",
+                        ));
+                    }
+                } else {
+                    first = Some(value);
+                }
+                Ok(())
+            };
+            if instance.generated.is_empty() {
+                check(&tree, &instance.dimensions)?;
+            } else {
+                for item in &instance.generated {
+                    check(&item.scoped(&tree), &item.dimensions(&instance.dimensions))?;
+                }
+            }
+        }
+        Ok(first.expect("at least one active instance"))
+    }
+
+    /// A lone prototype identifier names a port unless a type is visible.
+    pub fn is_port_name(&mut self, id: TypeId) -> Converted<bool> {
+        self.bind(
+            |tree, session, dims| {
+                Ok(classes::prototype_type_as_name(id, tree, session, dims).is_some())
+            },
+            PartialEq::eq,
+        )
+    }
+
     pub fn resolve(
         &mut self,
         id: TypeId,
         dimensions: &[Dimension],
         result: bool,
     ) -> Converted<CallbackType> {
-        CallbackType::common(
-            self.instances
-                .iter_mut()
-                .map(|instance| instance.resolve(id, dimensions, result)),
+        self.bind(
+            |tree, session, dims| {
+                let native = native_dpi_type(
+                    id,
+                    tree,
+                    session,
+                    dims,
+                    if result { "result" } else { "argument" },
+                )?;
+                let mut bounds = dpi_dimensions(dimensions, tree, session, dims)?;
+                bounds.extend(native.dimensions);
+                let mut ty =
+                    InstanceScope::describe(dims, tree, native.element.as_deref(), native.abi)?;
+                ty.structure = native.structure;
+                ty.unpacked = bounds;
+                ty.open_packed = native.open_packed;
+                Ok(ty)
+            },
+            CallbackType::same_layout,
         )
     }
 }
 
 impl CallbackType {
-    fn common(mut types: impl Iterator<Item = Converted<Self>>) -> Converted<Self> {
-        let first = types.next().expect("at least one active instance")?;
-        for other in types {
-            if !first.same_layout(&other?) {
-                return Err(unsupported(
-                    "incompatible DPI-C callback layouts across instances",
-                ));
-            }
+    /// Default type of a formal without an explicit or inherited data type.
+    pub fn implicit_logic() -> Self {
+        Self::scalar(DpiType::Logic)
+    }
+
+    fn scalar(abi: DpiType) -> Self {
+        Self {
+            abi,
+            structure: None,
+            enumeration: false,
+            packed: Vec::new(),
+            open_packed: false,
+            unpacked: Vec::new(),
+            fields: Vec::new(),
+            record_name: None,
         }
-        Ok(first)
     }
 
     // Vector helpers receive a word count per call. Records have a single
@@ -425,42 +498,6 @@ impl CallbackType {
 }
 
 impl InstanceScope {
-    fn resolve(
-        &mut self,
-        id: TypeId,
-        dimensions: &[Dimension],
-        result: bool,
-    ) -> Converted<CallbackType> {
-        let mut tree = AnalysisContext::unspecialized(&self.tree)
-            .importing(self.imported.clone())
-            .with_functions(self.functions.clone());
-        tree.package = callback_package(self.tree.scope_handle().unit(self.tree.declarations()));
-        let mut resolve = |tree: &AnalysisContext<'_>, dims: &PackedDimensions| {
-            let native = native_dpi_type(
-                id,
-                tree,
-                &mut self.session,
-                dims,
-                if result { "result" } else { "argument" },
-            )?;
-            let mut bounds = dpi_dimensions(dimensions, tree, &mut self.session, dims)?;
-            bounds.extend(native.dimensions);
-            let mut ty = Self::describe(dims, tree, native.element.as_deref(), native.abi)?;
-            ty.structure = native.structure;
-            ty.unpacked = bounds;
-            ty.open_packed = native.open_packed;
-            Ok(ty)
-        };
-        if self.generated.is_empty() {
-            return resolve(&tree, &self.dimensions);
-        }
-        CallbackType::common(
-            self.generated
-                .iter()
-                .map(|item| resolve(&item.scoped(&tree), &item.dimensions(&self.dimensions))),
-        )
-    }
-
     fn describe(
         dims: &PackedDimensions,
         tree: &AnalysisContext<'_>,
@@ -472,16 +509,7 @@ impl InstanceScope {
                 .and_then(|n| i32::try_from(n).ok())
                 .ok_or_else(|| unsupported("DPI-C callback array bound"))
         };
-        let mut output = CallbackType {
-            abi,
-            structure: None,
-            enumeration: false,
-            packed: Vec::new(),
-            open_packed: false,
-            unpacked: Vec::new(),
-            fields: Vec::new(),
-            record_name: None,
-        };
+        let mut output = CallbackType::scalar(abi);
         let Some(ty) = ty else { return Ok(output) };
         output.enumeration = ty.enumeration().is_some();
         output.packed = packed_bounds(ty, tree, dims)?;
