@@ -5457,6 +5457,43 @@ fn keeps_qualified_names_comments_and_preceding_imports() {
 }
 
 #[test]
+fn a_forwarded_clocking_modport_preserves_raw_member_permissions() {
+    for (items, statement, message) in [
+        (
+            "input clk, q, clocking cb",
+            "p.q = 1;",
+            "port `p` of `relay` drives member `q`, an input of port `p` of `client`",
+        ),
+        (
+            "input clk, clocking cb",
+            "p.q = 1;",
+            "port `p` of `relay` needs member `q`, which port `p` of `client` does not expose",
+        ),
+        (
+            "input clk, clocking cb",
+            "$display(p.q);",
+            "port `p` of `relay` needs member `q`, which port `p` of `client` does not expose",
+        ),
+    ] {
+        let source = format!(
+            "interface bus;
+                bit clk, q;
+                clocking cb @(posedge clk); output q; endclocking
+                modport view({items});
+            endinterface
+            module leaf(bus p); initial {statement} endmodule
+            module relay(bus p); leaf u(p); endmodule
+            module client(bus.view p); relay r(p); endmodule"
+        );
+        assert_eq!(
+            elaborate(&source).map_err(AnalyzerError::into_error),
+            Err(AnalyzerError::Unsupported(message.to_string())),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn rejects_unsupported_interface_uses() {
     // A formal or a block declaration shadows an interface variable in its
     // scope (IEEE 1800-2023 23.9).

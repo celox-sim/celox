@@ -67,7 +67,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 | 観点 | 未対応 |
 | --- | --- |
 | **宣言** | interface 内の暗黙ネット・`enum`・モジュールインスタンス・マクロ・コンパイラ指令。再帰的特殊化や64段を超える入れ子。interface 配列のメンバに対する変数宣言初期化子。使用先モジュールと異なる既定寿命（`interface automatic`） |
-| **modport と接続** | `inout`・`ref`・式ポート・`export`。静的な interface ポート経由の clockvar へのアクセス。受け側ポートが modport を宣言していないのに modport を名指す接続。modport 無しポート越しの書き込み。modport 無しポートから non-ANSI モジュールへのメンバ接続 |
+| **modport と接続** | `inout`・`ref`・式ポート・`export`。受け側ポートが modport を宣言していないのに modport を名指す接続。modport 無しポート越しの書き込み。modport 無しポートから non-ANSI モジュールへのメンバ接続 |
 | **依存・名前・識別子** | ポート越しに使う interface のパラメータ・定数・型・メンバ宣言内でのメンバ参照。別ファイルのモジュールや interface より前に出現するモジュールが使う `$unit` 項目への interface からの参照。暗黙の generate 名（`genblk1`）への参照と generate ブロック越しのパス（`g.h.x`）。interface インスタンス名・ポート名の再利用。interface 経由で取り込んだ package 名と他 package 項目・モジュール宣言との衝突。interface を含むデザインでの `$` を含む識別子または単純識別子でないエスケープ識別子（展開が `$` を予約するため） |
 
 複数モジュールから interface の task/関数を呼ぶ際の static 変数の記憶域（[#3739](https://github.com/celox-sim/celox/issues/3739)）については、[標準準拠コードに影響する逸脱](#deviations-standard-code)を参照してください。
@@ -139,8 +139,8 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | 項目 | 未対応 |
 | --- | --- |
 | **宣言（14.3、14.4）** | `##` サイクル遅延とそれが使う default clocking（14.11、14.12）。`$global_clock`（14.14）。エッジ指定のスキュー。unpacked 構造体、unpacked 配列、コンテナの clockvar。階層式の clockvar（14.5）。clocking ブロック内の property、sequence、`let` 宣言。generate ブロック内の clocking ブロック |
-| **イベントとサンプリング（14.10、14.13、14.15）** | interface インスタンス越しの clockvar の読み出し（`bus.cb.x`）。モジュールが interface ポート越しに呼ぶ task・関数（modport の import を含む）が使う clocking ブロック |
-| **同期ドライブ（14.16）** | 実行時インデックスの選択へのドライブ。ドライブ内の `##`。ネットへのドライブ。interface インスタンス越しのドライブ（`bus.cb.x <= e`）。手続き自身の変数が clockvar の信号を隠す場合や、手続き自身の宣言が出力スキューの名前を隠す場合のドライブ |
+| **イベントとサンプリング（14.10、14.13、14.15）** | モジュールが interface ポート越しに呼ぶ task・関数（modport の import を含む）が使う clocking ブロック |
+| **同期ドライブ（14.16）** | 実行時インデックスの選択へのドライブ。ドライブ内の `##`。ネットへのドライブ。手続き自身の変数が clockvar の信号を隠す場合や、手続き自身の宣言が出力スキューの名前を隠す場合のドライブ |
 
 ### named event と mailbox {#named-events}
 

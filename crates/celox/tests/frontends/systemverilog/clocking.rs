@@ -669,36 +669,55 @@ endmodule
 }
 
 #[test]
-fn virtual_clocking_modports_only_expose_listed_blocks() {
+fn clocking_modports_only_expose_listed_blocks() {
     for (view, statement, issue) in [
-        ("driver", "$display(v.d);", "outside modport"),
-        ("driver", "v.q = 1;", "outside modport"),
-        ("driver", "v.cb.d <= 1;", "no output clockvar"),
-        ("driver", "$display(v.cb.q);", "no input clockvar"),
-        ("driver", "->v.cb;", "it can only be waited for"),
-        ("raw", "@(v.cb);", "outside modport"),
-        ("raw", "$display(v.cb.d);", "outside modport"),
-        ("raw", "v.cb.q <= 1;", "outside modport"),
+        ("driver", "$display(v.d);", None),
+        ("driver", "v.q = 1;", None),
+        ("driver", "v.cb.d <= 1;", Some("no output clockvar")),
+        ("driver", "$display(v.cb.q);", Some("no input clockvar")),
+        (
+            "driver",
+            "v.cb.q = 1;",
+            Some("other than by a synchronous drive"),
+        ),
+        ("driver", "->v.cb;", Some("it can only be waited for")),
+        ("dual", "v.q = 1;", Some("an input of")),
+        ("raw", "@(v.cb);", None),
+        ("raw", "$display(v.cb.d);", None),
+        ("raw", "v.cb.q <= 1;", None),
     ] {
-        let source = format!(
-            "interface bus(input bit clk);
-                bit d, q;
-                clocking cb @(posedge clk); input d; output q; endclocking
-                modport driver(clocking cb), raw(input d, output q);
-            endinterface
-            module Top;
-                bit clk;
-                bus b(clk);
-                virtual bus.{view} v = b;
-                initial {statement}
-            endmodule"
-        );
-        let Err(error) = simulation(&source).build_interpreter() else {
-            panic!("accepted {statement} through {view}");
-        };
-        let error = error.to_string().replace('│', " ");
-        let error = error.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(error.contains(issue), "{view}: {statement}: {error}");
+        for (client, access) in [
+            (format!("module client(bus.{view} v);"), "does not list"),
+            (
+                format!("module client(bus p); virtual bus.{view} v = p;"),
+                "outside modport",
+            ),
+        ] {
+            let source = format!(
+                "interface bus(input bit clk);
+                    bit d, q;
+                    clocking cb @(posedge clk); input d; output q; endclocking
+                    modport driver(clocking cb), raw(input d, output q), dual(input q, clocking cb);
+                endinterface
+                {client}
+                    initial {statement}
+                endmodule
+                module Top;
+                    bit clk;
+                    bus b(clk);
+                    client c(b);
+                endmodule"
+            );
+            let Err(error) = simulation(&source).build_interpreter() else {
+                panic!("accepted {statement} through {client}");
+            };
+            let error = error.to_string().replace('│', " ");
+            let error = error.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                error.contains(issue.unwrap_or(access)),
+                "{client}: {statement}: {error}"
+            );
+        }
     }
 }
 

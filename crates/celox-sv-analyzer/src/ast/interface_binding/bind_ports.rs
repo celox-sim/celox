@@ -278,13 +278,25 @@ impl ModuleBinding<'_> {
                         .ok_or_else(|| {
                             unsupported(format!("interface member `{}.{member}`", port.name))
                         })?;
+                    // A wait started at time zero must bind the owner's event
+                    // immediately. A #0 sample must also be visible to the
+                    // woken process before input copies settle (14.10, 14.13).
+                    let sampled = symbols.clocking_outputs.contains_key(member)
+                        || clocking::is_sample_or_marker(member);
+                    // All drivers share the block's turn counters (14.16.2).
+                    let direction = if sampled || clocking::is_drive_counter(member) {
+                        PortDirection::Ref
+                    } else {
+                        *direction
+                    };
                     bound.ports.push(
                         Port::new(
                             signal.name.clone(),
-                            *direction,
+                            direction,
                             signal.r#type.clone(),
                             signal.is_net,
                         )
+                        .with_const(sampled)
                         .with_unresolved_net(signal.unresolved_net)
                         .with_net_resolution(signal.net_resolution),
                     );

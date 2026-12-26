@@ -104,6 +104,9 @@ pub(super) struct ScopeSymbols {
     pub aliases: HashMap<String, String>,
     /// Hierarchical interface member paths bound to semantic signal names.
     pub interface_members: HashMap<String, String>,
+    /// Clocking blocks by bound event name. The clockvar names are local
+    /// to the block, and their output skews are already in precision ticks.
+    pub clocking_outputs: clocking::InterfaceOutputs,
     /// The hierarchical names of parameters of other instances, and the
     /// typed literals of their values (IEEE 1800-2023 23.6).
     pub hierarchical_constants: HashMap<String, (String, Type)>,
@@ -373,6 +376,7 @@ impl ScopeSymbols {
             &*parameter.name
         });
         extend_missing(&mut self.interface_members, &other.interface_members);
+        extend_missing(&mut self.clocking_outputs, &other.clocking_outputs);
         extend_missing(
             &mut self.hierarchical_constants,
             &other.hierarchical_constants,
@@ -723,6 +727,11 @@ impl ScopeSymbols {
                 .instance_items
                 .iter()
                 .map(|name| rename.name(name))
+                .collect(),
+            clocking_outputs: self
+                .clocking_outputs
+                .iter()
+                .map(|(name, outputs)| (rename.name(name), outputs.clone()))
                 .collect(),
             interface_members: self
                 .interface_members
