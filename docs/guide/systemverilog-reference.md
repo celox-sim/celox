@@ -68,7 +68,7 @@ Configurations use only the `work` library. Library maps, nested configurations,
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations** | Implicit nets, `enum`, module instances, macros, and compiler directives inside an interface; recursive specializations or nesting beyond 64 levels; variable declaration initializers on members of an interface array; default lifetime (`interface automatic`) differing from the using module |
-| **Modports and connections** | `inout`, `ref`, expression ports, and `export`; naming a modport in a connection when the receiving port declares none; writes through a port without a modport; member connections from a modport-less port to a non-ANSI module |
+| **Modports and connections** | `inout`, `ref`, expression ports, and `export`; writes through a port without a modport; member connections from a modport-less port to a non-ANSI module |
 | **Dependencies, names, and identifiers** | Member references in parameter, constant, type, or member declarations of an interface used through a port; `$unit` items used by an interface when a module in another file or earlier in the file uses it; references to implicit generate names (`genblk1`) and paths through generate blocks (`g.h.x`); declarations reusing an interface instance or port name; package names imported via an interface colliding with another imported package item or module declaration; user identifiers containing `$` or non-simple escaped identifiers in designs with interfaces (`$` is reserved for interface expansion) |
 
 For static-variable storage of interface tasks and functions called across modules ([#3739](https://github.com/celox-sim/celox/issues/3739)), see [Deviations affecting standard-conforming code](#deviations-standard-code).

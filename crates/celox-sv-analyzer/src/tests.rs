@@ -4537,6 +4537,65 @@ fn leaves_sources_without_interfaces_unchanged() {
     assert_eq!(elaborate(source), Ok(None));
 }
 
+/// A generic module alone cannot supply an actual (25.3.3). A typed
+/// child of such a module is still analyzable in its own right.
+#[test]
+fn typed_interface_port_under_unbound_generic_parents() {
+    let source = r#"
+        interface Bus;
+            logic [7:0] data;
+        endinterface
+        module Reader(Bus p, output logic [7:0] y);
+            assign y = p.data;
+        endmodule
+        module Adapter(interface p);
+            Reader r(.p(p));
+        endmodule
+        module Outer(interface p);
+            Adapter a(.p(p));
+        endmodule
+        "#;
+    let reader = native_interface_module(source, "Reader");
+    assert!(reader.ports().iter().any(|port| port.name() == "p$data"));
+}
+
+/// An explicit binding makes the generic parent reachable. Its child
+/// must be planned with the view the connection selects (25.5).
+#[test]
+fn typed_interface_port_under_bound_generic_parent() {
+    let source = r#"
+        interface Bus;
+            logic [7:0] data;
+            modport writer(output data);
+        endinterface
+        module Writer(Bus p);
+            task automatic put(input logic [7:0] v);
+                p.data = v;
+            endtask
+            initial put(42);
+        endmodule
+        module Adapter(interface p);
+            Writer w(.p(p.writer));
+        endmodule
+        "#;
+    let plan = plan_interfaces(
+        &[(source, Path::new("views.sv"))],
+        &[(
+            "Root".into(),
+            "Adapter".into(),
+            vec![("p".into(), "Bus".into())],
+        )],
+    )
+    .unwrap();
+    let adapter = &plan.modules[&plan.root_names["Root"]];
+    let writer = adapter.children.values().next().unwrap();
+    assert_interface_member(&plan, writer, "p", "data", ir::PortDirection::Output);
+    assert_eq!(
+        plan.modules[writer].ports[0].modport.as_deref(),
+        Some("writer")
+    );
+}
+
 #[test]
 fn expands_interface_instances_ports_and_generic_ports() {
     let source = r#"
@@ -4574,6 +4633,43 @@ fn expands_interface_instances_ports_and_generic_ports() {
     assert_eq!(
         top.instances()[0].port_connections()[0].actual_expr(),
         Some(&ir::Expr::Ident("b$data".into()))
+    );
+}
+
+#[test]
+fn connection_modport_bindings_distinguish_dollars_in_identifiers() {
+    let source = r#"
+        interface bus;
+            bit data;
+            modport from$source(input data), source(input data);
+        endinterface
+        module read(bus p, bus p$from);
+            initial $display(p.data, p$from.data);
+        endmodule
+        module Top;
+            bus a(), b();
+            read x(a.from$source, b);
+            read y(a, b.source);
+            read z(a, b);
+        endmodule
+    "#;
+    let plan = plan_interfaces(&[(source, Path::new("views.sv"))], &[]).unwrap();
+    let mut views: Vec<_> = plan.modules["Top"]
+        .children
+        .values()
+        .map(|alias| {
+            let ports = &plan.modules[alias].ports;
+            (ports[0].modport.as_deref(), ports[1].modport.as_deref())
+        })
+        .collect();
+    views.sort();
+    assert_eq!(
+        views,
+        [
+            (None, None),
+            (None, Some("source")),
+            (Some("from$source"), None)
+        ]
     );
 }
 
@@ -5533,8 +5629,12 @@ fn rejects_unsupported_interface_uses() {
             "port `p` of `W` drives member `x`, an input of port `p` of `M`",
         ),
         (
-            "module M(Bus p, output logic [7:0] o); assign o = p.x; endmodule
+            "module M(Bus p, output logic [7:0] o); assign o = p.y; endmodule
              module Top(output logic [7:0] o); Bus b(); M u(.p(b.r), .o(o)); endmodule",
+            "access of `p.y`, which the modport of port `p` does not list",
+        ),
+        (
+            "module M(Bus.r p); endmodule module Top; Bus b(); M u(.p(b.w)); endmodule",
             "modport mismatch at `M.p`",
         ),
         (
