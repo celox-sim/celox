@@ -1,0 +1,1 @@
+Preserve declared packed dimensions and members of clocking inputs, and allocate temporary locals used in their expressions per the reviews on #7108.
