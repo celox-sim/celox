@@ -12,3 +12,5 @@ rev 1 (initial) 2026-12-26 07:34 UTC
 Include clocking fixes on master before revising reference bounds and real array property arguments per review on 7081.
 
 Replay on the reviewed fix in 63e9f57ec1.
+
+Replay on the reviewed fix in fced2d2b36.
