@@ -1624,10 +1624,9 @@ fn scheduler_call(
     {
         return Ok(Some(Box::new(call)));
     }
-    if let Some(call) =
-        super::super::mailboxes::value(tree, session, id, native, dimensions, false)?
+    if let Some(call) = super::super::mailboxes::call(tree, session, id, native, dimensions, false)?
     {
-        return Ok(Some(Box::new(call)));
+        return Ok(Some(Box::new(call.value(tree, session, dimensions)?)));
     }
     // `e.triggered` (IEEE 1800-2023 15.5.3).
     if let Some(event) = super::super::events::triggered(tree, session, id, native, dimensions)? {
