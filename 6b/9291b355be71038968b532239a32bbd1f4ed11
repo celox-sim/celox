@@ -1,0 +1,6 @@
+Revision history for #7003:
+
+rev 2 (content) 2026-12-26 00:36 UTC — Resolve the multiple-state failure by giving compilation units distinct storage owners. Keep the registration in its lexical scope, including exports, and add the shared state support below #7003.
+rev 1 (initial) 2026-12-26 00:36 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7003,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"fa06b39671f61a0332364fa1f23be68829fbb2dd","timestamp_iso":"2026-12-26T00:36:28Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"fa06b39671f61a0332364fa1f23be68829fbb2dd","new_sha":"15572dd5d07f52b9c4b3933b6cb775a650cfa4e3","timestamp_iso":"2026-12-26T00:36:28Z","reason":"Resolve the multiple-state failure by giving compilation units distinct storage owners. Keep the registration in its lexical scope, including exports, and add the shared state support below #7003.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/fa06b39671f61a0332364fa1f23be68829fbb2dd...15572dd5d07f52b9c4b3933b6cb775a650cfa4e3"}]} -->
