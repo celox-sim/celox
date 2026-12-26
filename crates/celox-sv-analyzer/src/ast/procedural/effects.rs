@@ -1611,7 +1611,7 @@ impl BodyBuilder<'_, '_, '_> {
         // The operand is read and then written: a select of it must not
         // change in between. A member read through a virtual interface checks
         // for `null`, which changes nothing; its handle is pure.
-        if inlining::effectful(&current)
+        if packed_structs::effectful_address(&current)
             && virtual_interfaces::native_member(
                 &self.tree,
                 self.session,

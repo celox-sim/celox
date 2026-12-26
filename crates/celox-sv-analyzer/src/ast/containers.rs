@@ -3217,24 +3217,7 @@ fn compound_value(
     dims: &PackedDimensions,
     target: &ContainerType,
 ) -> Converted<Expr> {
-    // The outer write checks the active tag before evaluating its operands.
-    // A pure tag test does not make a simple member address effectful.
-    let mut place = container;
-    while let Expr::Call {
-        callee:
-            Callee::Checked {
-                check: system_functions::AccessCheck::TaggedMember,
-                ..
-            },
-        args,
-        ..
-    } = place
-        && let [Some(test), Some(member)] = args.as_slice()
-        && !inlining::effectful(test)
-    {
-        place = member;
-    }
-    if inlining::effectful(place) || inlining::effectful(index) {
+    if packed_structs::effectful_address(container) || inlining::effectful(index) {
         return Err(unsupported(
             "compound assignment to a dynamic element selected with a side effect",
         ));
