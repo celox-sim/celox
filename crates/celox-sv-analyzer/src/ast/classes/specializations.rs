@@ -1733,6 +1733,12 @@ pub(in crate::ast) fn type_argument(
                         let name = specialize(tree, session, &name, &[], context)?;
                         Some(super::handle(&mut session.types, &name))
                     }
+                    // A mailbox without an explicit type argument has
+                    // the default dynamic message type (15.4.9).
+                    None if name == "mailbox" => Some(super::handle(
+                        &mut session.types,
+                        super::super::mailboxes::UNTYPED,
+                    )),
                     None => None,
                 },
             }
@@ -1820,6 +1826,10 @@ pub(in crate::ast) fn scoped_type(
                         "std::process" => Some(super::handle(
                             &mut session.types,
                             super::super::processes::CLASS,
+                        )),
+                        "std::mailbox" => Some(super::handle(
+                            &mut session.types,
+                            super::super::mailboxes::UNTYPED,
                         )),
                         "std::semaphore" => Some(super::handle(
                             &mut session.types,
