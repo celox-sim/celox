@@ -5293,5 +5293,21 @@
         "concurrent_assertions::global_clock_future_samples"
       ]
     }
+  },
+  {
+    "id": "sv_verilator_void_tag_in_record_array",
+    "category": "simulator_compile_limitation",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 rejects the void Empty member with “Unsupported: void (for tagged unions)”. IEEE 1800-2023 7.3.2 permits a tagged union member with no payload. The rejection prevents checking access to the array of records.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/unpacked_structs.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "unpacked_structs::record_array_leaf_in_tagged_payload"
+      ]
+    }
   }
 ]

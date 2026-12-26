@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn inactive_payload_is_checked_before_indexing_a_record_array() {
+    for statement in [
+        "y = u.Payload.items[i].value;",
+        "u.Payload.items[i].value = 41;",
+        "u.Payload.items[i].value[3:0] = 3;",
+        "u.Payload.items[i].value++;",
+    ] {
+        let source = format!(
+            r#"
+            module Top(output int y);
+                typedef struct {{ int value; }} item_t;
+                typedef struct {{ item_t items[2]; }} data_t;
+                typedef union tagged {{ void Empty; data_t Payload; int Other[]; }} variant_t;
+                variant_t u;
+                int i;
+                initial begin
+                    i = 1;
+                    u = tagged Empty;
+                    {statement}
+                end
+            endmodule
+            "#
+        );
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(&source, std::path::Path::new("inactive_payload.sv"))],
+            "Top",
+        )
+        .build()
+        .unwrap();
+        let error = sim.step().unwrap_err();
+        assert!(error.to_string().contains("tagged union member"), "{error}");
+    }
+}
+
+#[test]
 fn inactive_member_read_and_write_report_runtime_errors() {
     for statement in [
         "y = item.Full;",

@@ -227,6 +227,27 @@ pub(in crate::ast) fn checked_real(guards: Vec<Expr>, value: Expr, short: bool) 
     )
 }
 
+/// A read-modify-write may evaluate its address twice. A tag test can
+/// stop the simulation but does not change that address if the test and
+/// member expression are both pure. Keep the checks on the actual read.
+pub(in crate::ast) fn effectful_address(mut place: &Expr) -> bool {
+    while let Expr::Call {
+        callee:
+            Callee::Checked {
+                check: crate::system_functions::AccessCheck::TaggedMember,
+                ..
+            },
+        args,
+        ..
+    } = place
+        && let [Some(test), Some(member)] = args.as_slice()
+        && !inlining::effectful(test)
+    {
+        place = member;
+    }
+    inlining::effectful(place)
+}
+
 pub(in crate::ast) fn checked_value(
     guards: Vec<Expr>,
     value: Expr,
