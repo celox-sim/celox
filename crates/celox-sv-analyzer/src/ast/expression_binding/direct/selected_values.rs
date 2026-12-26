@@ -132,7 +132,15 @@ pub(in crate::ast::expression_binding) fn path(
     // A clockvar reads the value its clocking block sampled (14.13).
     if let Some(path) = clocking::clockvar_path(root, native, tree, session, dimensions) {
         let mut parts = vec![if session.clockvar_drive == Some(ungroup(root, native)) {
-            path.signal(tree, true)?
+            let name = path.signal(tree, true)?;
+            // The clockvar selects the signal of its declaration even
+            // when this procedure has a local with the same name.
+            let qualified = format!("{}{name}", scope::QUALIFIED_MODULE_SIGNAL);
+            if path.interface.is_none() && dimensions.get(&qualified).is_some() {
+                qualified
+            } else {
+                name
+            }
         } else {
             path.read(tree, dimensions)?
         }];
