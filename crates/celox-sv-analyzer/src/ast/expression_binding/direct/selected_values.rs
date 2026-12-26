@@ -482,6 +482,10 @@ pub(super) fn selected_value(
         )
     {
         let expr = match element_member {
+            Some((ty, value)) if !ty.unpacked_ranges().is_empty() => {
+                let steps = value_selects::steps(root, base, native).ok_or_else(disagreement)?;
+                return value_selects::read(value, &ty, &steps, native, tree, session, dimensions);
+            }
             Some((ty, value)) => {
                 // The select indices are offsets from bit 0, which only a
                 // `[N-1:0]` range declares.

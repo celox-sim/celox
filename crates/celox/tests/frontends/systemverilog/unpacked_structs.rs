@@ -834,10 +834,6 @@ fn integral_array_member_boundaries_are_explicit() {
             "array members in subroutine interfaces",
         ),
         (
-            "module Top; t q[$]; endmodule",
-            "dynamic container of an unpacked structure with array members",
-        ),
-        (
             "module Top; class C; t value; endclass C c; endmodule",
             "class property type",
         ),
@@ -873,19 +869,21 @@ fn integral_array_members_require_compatible_array_values() {
         "bit [6:0] bad[2]; initial rows[0].values = bad;",
         "typedef struct { bit [7:0] values[3]; } other_t; other_t other[2]; initial rows[0].values = other[1].values;",
     ] {
-        let source = format!(
-            "module Top; typedef struct {{ bit [7:0] values[2]; }} t; t rows[2]; {body} endmodule"
-        );
-        let Err(error) =
-            Simulator::from_sv_sources(vec![(&source, Path::new("array_members.sv"))], "Top")
-                .build_cranelift()
-        else {
-            panic!("incompatible member array accepted: {source}")
-        };
-        assert!(
-            error.to_string().contains("unpacked array"),
-            "{source}: {error}"
-        );
+        for dimension in ["[2]", "[]", "[$]"] {
+            let source = format!(
+                "module Top; typedef struct {{ bit [7:0] values[2]; }} t; t rows{dimension}; {body} endmodule"
+            );
+            let Err(error) =
+                Simulator::from_sv_sources(vec![(&source, Path::new("array_members.sv"))], "Top")
+                    .build_cranelift()
+            else {
+                panic!("incompatible member array accepted: {source}")
+            };
+            assert!(
+                error.to_string().contains("unpacked array"),
+                "{source}: {error}"
+            );
+        }
     }
 }
 
