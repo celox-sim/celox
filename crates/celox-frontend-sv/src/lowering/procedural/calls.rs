@@ -149,7 +149,10 @@ pub(in crate::lowering) fn const_calls(
 }
 
 /// Whether `expr` has `part` as a subexpression.
-pub(super) fn const_contains(expr: &sv::ir::ConstExpr, part: &sv::ir::ConstExpr) -> bool {
+pub(in crate::lowering) fn const_contains(
+    expr: &sv::ir::ConstExpr,
+    part: &sv::ir::ConstExpr,
+) -> bool {
     use sv::ir::ConstExpr;
     expr == part
         || match expr {
