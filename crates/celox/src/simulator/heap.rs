@@ -160,6 +160,34 @@ impl<B: SimBackend> Simulator<B> {
         point
     }
 
+    /// Validate the continuations of interrupted calls against the enclosing
+    /// compiled frames. Several inlined callers can share the same frame.
+    pub(super) fn valid_block_calls(
+        &self,
+        kernel: usize,
+        calls: &[celox_runtime::BlockCall],
+        saved: Option<&celox_runtime::SavedCalls>,
+    ) -> bool {
+        let mut units = calls.iter().filter(|call| call.unit.is_some()).peekable();
+        if units.peek().is_none() {
+            return true;
+        }
+        let Some(saved) = saved else { return false };
+        let mut valid = true;
+        let visited = self.visit_saved_frames(kernel, saved, |base, frame| {
+            while let Some(call) = units.next_if(|call| call.top == base + frame.size) {
+                let (offset, point) = call.unit.expect("a watched unit");
+                valid &= saved.resume == call.resume
+                    && u16::try_from(point).is_ok()
+                    && frame.resume.is_some_and(|(slot, width)| {
+                        offset == base + slot && width == celox_design::PROCESS_RESUME_WIDTH
+                    })
+                    && frame.calls.iter().all(|c| u64::from(c.point) != point);
+            }
+        });
+        visited.is_some() && valid && units.next().is_none()
+    }
+
     fn visit_saved_frames(
         &self,
         kernel: usize,
