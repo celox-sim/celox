@@ -977,6 +977,9 @@ add = ["interpreter", "tiered"]
 [sv.cases."unpacked_structs::selected_array_member_rows_real"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."unpacked_structs::negative_bounds_on_array_members"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."unpacked_structs::selected_array_member_rows"]
 add = ["interpreter", "tiered"]
 

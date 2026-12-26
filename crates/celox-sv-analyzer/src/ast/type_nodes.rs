@@ -297,7 +297,7 @@ impl Type {
         packed: &[(i128, i128)],
         unpacked: &[(i128, i128)],
     ) -> Self {
-        let literal = |value: i128| ConstExpr::Literal(value.to_string());
+        let literal = types::bound_literal;
         Self::from(TypeShape {
             is_signed,
             signed_element_depth,
@@ -332,7 +332,7 @@ impl Type {
         &self,
         eval: &dyn Fn(&crate::ir::ConstExpr) -> Option<i128>,
     ) -> Option<Self> {
-        let literal = |value: i128| ConstExpr::Literal(value.to_string());
+        let literal = types::bound_literal;
         let mut resolved = self.clone();
         // The bounds take their values in the declaring scope, so the type
         // keeps its semantic type.

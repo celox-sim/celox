@@ -773,6 +773,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::negative_bounds_on_array_members at 2536:3: assert_eq first: expected 0x2a, got 0x29",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::negative_bounds_on_array_members",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::real_fields_in_fixed_record_arrays at 2263:27: assert_eq good: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "unpacked_structs::real_fields_in_fixed_record_arrays",

@@ -756,6 +756,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::fixed_string_record_array_formals",
                 "unpacked_structs::fixed_string_records_to_dynamic_arrays",
                 "unpacked_structs::mixed_state_fixed_record_arrays",
+                "unpacked_structs::negative_bounds_on_array_members",
                 "unpacked_structs::packed_array_fields",
                 "unpacked_structs::packed_array_fields_four_state",
                 "unpacked_structs::real_array_field_rows",

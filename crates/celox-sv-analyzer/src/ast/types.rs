@@ -1002,7 +1002,10 @@ pub(super) fn bind_local_alias(
     Ok(Some(ty))
 }
 
-fn bound_literal(value: i128) -> ConstExpr {
+/// The minus sign in a decimal expression is a unary operator (5.7.1).
+/// Preserve a negative bound as one signed literal for run-time index
+/// arithmetic, including the minimum i128.
+pub(super) fn bound_literal(value: i128) -> ConstExpr {
     if value >= 0 {
         ConstExpr::Literal(value.to_string())
     } else {
