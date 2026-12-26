@@ -1105,7 +1105,9 @@ program、interface、generate ブロックを検索できます。通常の Sys
 `sv_scaled_real_time` を指定して `t.real` から取得できます。
 
 コールバックではローカルやパッケージの typedef、列挙型、packed 構造体・共用体、
-固定長配列を使えます。unpacked 構造体には名前付きの typedef を使ってください。
+固定長配列を使えます。unpacked 構造体の C 型には、SV の typedef 名があればその名前を使います。
+例えば C 名が `total` のコールバックの先頭引数で無名の unpacked 構造体を宣言すると、
+C の型名は `celox_dpi_total_0_t` になります。番号は型を宣言した引数の位置を 0 から数えたものです。
 `sv_dpi.h` に生成される C の型は、入れ子の構造体、文字列、packed ベクター、
 整数型の固定長配列メンバに対応します。同じ C 名の宣言では、型、引数の方向、
 配列の境界を一致させてください。

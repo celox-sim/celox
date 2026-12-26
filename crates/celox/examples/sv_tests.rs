@@ -2158,6 +2158,59 @@ int edit(svLogicVecVal *value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callbacks_share_anonymous_record_formals() {
+        let sv = r#"module top;
+    import "DPI-C" context function int start(input struct { int x; byte tag; } data);
+    function automatic int total(input struct {
+        int n;
+        byte bias;
+    }item, other);
+        return item.n + other.bias;
+    endfunction
+    export "DPI-C" sum = function total;
+    initial begin
+        if (start('{40, 2}) != 42) $fatal(1, "anonymous records");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int start(const celox_dpi_start_0_t *data) {
+    celox_dpi_sum_0_t left = {data->x, 0};
+    celox_dpi_sum_0_t right = {0, data->tag};
+    return sum(&left, &right);
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_exported_task_copies_back_an_anonymous_record() {
+        let sv = r#"module top;
+    import "DPI-C" context task start(output int result);
+    export "DPI-C" task add;
+    task automatic add(inout struct { int n; byte bias; } item);
+        #1;
+        item.n += item.bias;
+    endtask
+    initial begin
+        int result;
+        start(result);
+        if ($time != 1 || result != 42) $fatal(1, "record copyback");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int start(int *result) {
+    celox_dpi_add_0_t item = {41, 1};
+    if (add(&item)) return 1;
+    *result = item.n;
+    return 0;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callbacks_marshal_nested_records_vectors_and_fixed_fields() {
         let sv = r#"module top;
     typedef struct { int x; byte tag; } nested_t;
