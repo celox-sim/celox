@@ -366,13 +366,14 @@ impl BodyBuilder<'_, '_, '_> {
                 &self.dims,
             )
         {
-            let (_, count) = StringOp::method(&op.to_string()).expect("a method name");
-            let args = arguments
-                .iter()
-                .map(|arg| arg.value.filter(|_| arg.name.is_none()))
-                .collect::<Option<Vec<_>>>()
-                .filter(|args| args.len() == count)
-                .ok_or_else(|| unsupported(format!("arguments of string method `{op}`")))?;
+            let args = expression_binding::string_method_arguments(
+                &op,
+                arguments,
+                native,
+                &self.tree,
+                self.session,
+                &self.dims,
+            )?;
             let args = args
                 .into_iter()
                 .map(|arg| {

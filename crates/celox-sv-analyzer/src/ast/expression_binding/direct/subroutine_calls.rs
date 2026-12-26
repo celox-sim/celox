@@ -111,13 +111,7 @@ pub(super) fn enter_string_method(
     if op.updates_receiver() {
         return Err(unsupported(format!("string method `{op}` used as a value")));
     }
-    let (_, count) = StringOp::method(&op.to_string()).expect("a method name");
-    let values = args
-        .iter()
-        .map(|arg| arg.value.filter(|_| arg.name.is_none()))
-        .collect::<Option<Vec<_>>>()
-        .filter(|values| values.len() == count)
-        .ok_or_else(|| unsupported(format!("arguments of string method `{op}`")))?;
+    let values = strings::method_arguments(&op, args, native, tree, session, dimensions)?;
     Ok((
         Finish::StringCall(op),
         std::iter::once(base)
