@@ -1092,6 +1092,48 @@ void edit(svOpenArrayHandle h) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_fixed_records_keep_mixed_state_real_and_chandle_members() {
+        let sv = r#"module top;
+    typedef struct {
+        int id;
+        logic [36:0] state;
+        real gain;
+        shortreal bias;
+        chandle token;
+    } item_t;
+    item_t items[5:3], saved[5:3];
+    import "DPI-C" context function void edit(inout item_t p[]);
+    initial begin
+        items[4].id = 17;
+        items[4].gain = 2.25;
+        items[4].bias = -3.5;
+        items[4].state = {5'bx1z01, 32'h1234_5678};
+        saved = items;
+        edit(items);
+        if (items[4].id != 42 || items[4].gain != 4.5 || items[4].bias != 1.5 ||
+            items[4].token == null || items[4].state !== {5'b0xx01, 32'd44} ||
+            saved[4].id != 17 || saved[4].token != null || items[3].state !== 'x)
+            $fatal(1, "typed fields");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(svOpenArrayHandle h) {
+    static int token;
+    item_t *p = svGetArrElemPtr1(h, 4);
+    if (!p || svLeft(h, 1) != 5 || p->id != 17 || p->gain != 2.25 ||
+        p->bias != -3.5f || p->token || (p->state[1].bval & 31) != 20) return;
+    p->id = 42;
+    p->gain *= 2;
+    p->bias += 5;
+    p->token = &token;
+    p->state[0] = (svLogicVecVal){44, 0};
+    p->state[1] = (svLogicVecVal){13, 12};
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_fixed_struct_array() {
         let sv = r#"module top;
     typedef struct { byte tag; int n; } item_t;

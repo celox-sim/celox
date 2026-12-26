@@ -920,6 +920,12 @@ add = ["interpreter", "tiered"]
 [sv.cases."unpacked_structs::record_array_leaf_in_tagged_payload"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."unpacked_structs::mixed_state_fixed_record_arrays"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::real_fields_in_fixed_record_arrays"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."unpacked_structs::arrays_of_records_as_members"]
 add = ["interpreter", "tiered"]
 

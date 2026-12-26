@@ -1726,6 +1726,10 @@
     "sv_record_array_index_x": {
       "title": "Unknown index of a record array in a queue writes element zero",
       "standard": "IEEE 1800-2023 7.4.5"
+    },
+    "sv_records_real_function_result": {
+      "title": "A function returning a fixed array of unpacked structures with real fields returns zeros",
+      "standard": "IEEE 1800-2023 7.6, 13.4.1, 13.5.1"
     }
   },
   "cases": [
@@ -8047,6 +8051,14 @@
       "classification": "xezim_bug",
       "bug": "sv_record_array_index_x",
       "note": "The first item retains its mixed X/Z value through the write to item 1. After q[0].items[i].n = '0 with i = 'x, xezim 0.11.7 reports all zeros for item 0. The write through an invalid index should leave it unchanged."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::real_fields_in_fixed_record_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_records_real_function_result",
+      "note": "The input retains scale 1.25 and n = 41. In xezim 0.11.7 the returned array has 0.0 and 0 for the two updated fields, where the function body computes 2.5 and 42."
     }
   ]
 }
