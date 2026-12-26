@@ -315,10 +315,18 @@ impl Ff<'_, '_> {
                     results.push(value(id, width, kind));
                     let (message, record) = mailbox_target(message);
                     let message_value = mailbox_value(record, Expr::Ident(name));
+                    let mut address = Vec::new();
+                    let staged = self.sites.locations.enabled()
+                        && matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxPeek);
                     destination = Some(
                         if let Some(properties) = mailbox_properties(message, args) {
                             Destination::Properties {
-                                fields: properties.capture(|object| self.capture_handle(object))?,
+                                fields: properties.capture(|object| {
+                                    self.capture_request_handle(
+                                        object,
+                                        staged.then_some(&mut address),
+                                    )
+                                })?,
                                 message: message_value,
                                 signed,
                             }
@@ -329,12 +337,15 @@ impl Ff<'_, '_> {
                                 let index = self.hoist_const(index, &mut Vec::new())?;
                                 self.freeze_const(&index, &mut HashMap::default())
                             })
-                            .and_then(|target| self.capture_system_actual(&target));
+                            .and_then(|target| {
+                                self.capture_request_actual(&target, staged.then_some(&mut address))
+                            });
                             self.activation.frame_positions = saved;
                             let (lvalues, _, guards) = target?;
                             Destination::Variable(Box::new(lvalues), message_value, guards)
                         },
                     );
+                    self.sites.locations.mailbox_destination(op, address);
                 }
             }
         }
