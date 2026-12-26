@@ -112,6 +112,18 @@ impl Type {
         matches!(layout.kind, crate::ir::ContainerKind::Queue { .. }).then_some(layout)
     }
 
+    /// An unpacked dimension stored as a sequence, its fixed bounds (if
+    /// any), and the type one index selects, including any inner dimensions.
+    pub fn sequence_dimension(&self) -> Option<(Option<(i128, i128)>, &Self)> {
+        use crate::ir::ContainerKind;
+        let container = self.container()?;
+        matches!(
+            container.layout.kind,
+            ContainerKind::Dynamic | ContainerKind::Queue { .. }
+        )
+        .then_some((container.fixed, &container.element))
+    }
+
     /// Physical layout when sequence elements are held in immutable records.
     pub fn sequence_record(&self) -> Option<&crate::system_functions::Record> {
         self.container()?.record.as_ref()

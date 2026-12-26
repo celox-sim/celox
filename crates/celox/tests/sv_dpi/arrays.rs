@@ -37,7 +37,7 @@ dpi_backends! {
 }
 
 #[cfg(target_os = "linux")]
-fn open_arrays(dynamic: bool) -> SimulatorBuilder<'static> {
+fn array_library() -> std::path::PathBuf {
     use std::sync::LazyLock;
     static LIB: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
         let dir = tempfile::tempdir().unwrap();
@@ -47,6 +47,19 @@ fn open_arrays(dynamic: bool) -> SimulatorBuilder<'static> {
             r#"
             #include "svdpi.h"
             #include <string.h>
+            int edit_rows(svOpenArrayHandle a) {
+                if (svDimensions(a)!=2 || svLeft(a,2)!=5 || svRight(a,2)!=3 ||
+                    svSize(a,2)!=3 || svIncrement(a,2)!=1) return 0;
+                if (!svSize(a,1)) return !svGetArrayPtr(a) && !svSizeOfArray(a);
+                int *p = svGetArrElemPtr2(a,1,3);
+                int *q = svGetArrElemPtr(a,0,5);
+                int *all = svGetArrayPtr(a);
+                if (!p || !q || !all || svSizeOfArray(a)!=24 || p!=all+3 || q!=all+2 ||
+                    *p!=41 || *q!=15) return 0;
+                ++*p;
+                ++*q;
+                return 1;
+            }
             int packed_value(svOpenArrayHandle bits) {
                 if (svDimensions(bits) || svLeft(bits,0)!=40 || svSizeOfArray(bits)!=8) return 0;
                 svBitVecVal part;
@@ -121,6 +134,11 @@ fn open_arrays(dynamic: bool) -> SimulatorBuilder<'static> {
         );
         dir
     });
+    LIB.path().join("test.so")
+}
+
+#[cfg(target_os = "linux")]
+fn open_arrays(dynamic: bool) -> SimulatorBuilder<'static> {
     // SAFETY: inspect takes two svOpenArrayHandles and returns an int.
     unsafe {
         builder(if dynamic {
@@ -175,7 +193,7 @@ fn open_arrays(dynamic: bool) -> SimulatorBuilder<'static> {
             endmodule
         "#
         })
-        .dpi_library(LIB.path().join("test.so"))
+        .dpi_library(array_library())
         .four_state(true)
     }
 }
@@ -192,6 +210,31 @@ dpi_backends! {
         @build open_arrays(true);
         sim.tick(sim.event("clk")).unwrap();
         assert_eq!(sim.get(sim.signal("result")), BigUint::from(157u32));
+    }
+
+    fn dynamic_array_fixed_rows(sim) {
+        // SAFETY: edit_rows takes one svOpenArrayHandle and returns an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int edit_rows(inout int a[][]);
+                    int x[][5:3], saved[][5:3];
+                    always_ff @(posedge clk) begin
+                        result = edit_rows(x);
+                        x = new[2];
+                        x[0][5] = 15;
+                        x[1][3] = 41;
+                        saved = x;
+                        result += edit_rows(x);
+                        if (x[1][3] == 42 && x[0][5] == 16 &&
+                            saved[1][3] == 41 && saved[0][5] == 15)
+                            result += 40;
+                    end
+                endmodule
+            "#).dpi_library(array_library())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(42u32));
     }
 }
 

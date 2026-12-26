@@ -237,7 +237,7 @@ impl OpenArray {
         } else {
             self.rank
         };
-        for _ in 0..rank {
+        for depth in 0..rank {
             let TyData::Array { kind, element } = session.types.data(ty) else {
                 return Err(mismatch());
             };
@@ -250,8 +250,11 @@ impl OpenArray {
                             "dynamic array or queue passed to an output DPI-C open array",
                         ));
                     }
-                    // Each element must have a fixed C representation.
-                    // Nested dynamic containers carry no element stride.
+                    // A sequence may have fixed-size unpacked rows. The
+                    // leaf type is checked after all dimensions are bound.
+                    if depth != 0 {
+                        return Err(mismatch());
+                    }
                     let simple = matches!(
                         session.types.data(*element),
                         TyData::Packed(_)
@@ -259,8 +262,12 @@ impl OpenArray {
                             | TyData::Chandle
                             | TyData::Real
                             | TyData::Shortreal
+                            | TyData::Array {
+                                kind: ArrayKind::Fixed(_),
+                                ..
+                            }
                     );
-                    if self.rank != 1 || !(simple || session.types.is_unpacked_struct(*element)) {
+                    if !(simple || session.types.is_unpacked_struct(*element)) {
                         return Err(mismatch());
                     }
                 }
