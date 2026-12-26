@@ -271,13 +271,7 @@ impl<'m> Ff<'_, 'm> {
         actual: &Expr,
     ) -> Result<(SystemActual, Expr, Vec<Expr>), sv::AnalyzerError> {
         let (source, _) = array_payload(actual);
-        let Expr::Select {
-            expr,
-            msb,
-            lsb,
-            signed,
-        } = source
-        else {
+        let Expr::Select { expr, signed, .. } = source else {
             return self.capture_system_actual(actual);
         };
         // Ordinary output arguments use the same array target. A DPI
@@ -301,15 +295,57 @@ impl<'m> Ff<'_, 'm> {
         let Some((_, width)) = self.dpi_member_layout(expr) else {
             return self.capture_system_actual(actual);
         };
+        self.capture_dpi_member_actual(source, width, &[])
+    }
+
+    /// The inner selection is relative to the field. Capture its outer
+    /// element once and use the field within that element for any checks.
+    pub(super) fn capture_dpi_member_actual(
+        &mut self,
+        source: &Expr,
+        width: usize,
+        checks: &[Expr],
+    ) -> Result<(SystemActual, Expr, Vec<Expr>), sv::AnalyzerError> {
+        let Expr::Select {
+            expr,
+            msb,
+            lsb,
+            signed,
+        } = source
+        else {
+            unreachable!()
+        };
         let (mut target, member, guards) = self.capture_system_actual(expr)?;
         let [
             LValue::Select {
-                name, lsb: base, ..
+                name,
+                lsb: base,
+                msb: top,
+                ..
             },
         ] = target.parts.as_slice()
         else {
             return Err(unsupported("DPI-C record member target"));
         };
+        if !checks.is_empty() {
+            let place = target
+                .place
+                .as_mut()
+                .ok_or_else(|| unsupported("DPI-C checked record member"))?;
+            let field = Expr::Select {
+                expr: Box::new(Expr::Ident(name.clone())),
+                msb: top.clone(),
+                lsb: base.clone(),
+                signed: false,
+            };
+            for guard in checks {
+                place.guards.push(
+                    guard
+                        .substitute(sv::ir::PLACE_VALUE, &field)
+                        .ok_or_else(|| unsupported("DPI-C checked field"))?,
+                );
+            }
+        }
         let relative = LValue::Select {
             name: name.clone(),
             msb: msb.clone(),

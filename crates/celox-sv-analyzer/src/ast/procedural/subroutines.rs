@@ -259,6 +259,8 @@ pub(in crate::ast) fn subroutine_argument_names(
                     shape.dpi_open = dpi::OpenArray::forwarded(port, tree.declarations());
                     shape.dpi_sized =
                         dpi::marked(port, tree.declarations(), "celox_dpi_sized_array");
+                    shape.dpi_scalar_output =
+                        dpi::marked(port, tree.declarations(), "celox_dpi_scalar_output");
                     shape.dpi_caller = dpi::marked(port, tree.declarations(), "celox_dpi_caller");
                 }
             }
@@ -1226,6 +1228,7 @@ pub(in crate::ast) fn lower_subroutine(
                     dpi_shape
                         .and_then(|shape| shape.dpi_open)
                         .map(|open| open.rank),
+                    dpi_shape.is_some_and(|shape| shape.dpi_scalar_output),
                 ),
             default,
             leaves: Vec::new(),

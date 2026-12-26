@@ -100,7 +100,8 @@ impl Ff<'_, '_> {
                 continue;
             }
             let read = if argument.is_output() {
-                let (target, read, guards) = self.capture_system_actual(actual)?;
+                let (target, read, guards) =
+                    self.capture_dpi_value_actual(actual, argument.is_input())?;
                 targets[position] = Some((target, guards));
                 read
             } else {

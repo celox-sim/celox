@@ -1798,6 +1798,7 @@ impl From<ast::PortDirection> for PortDirection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DpiFormal {
     Ordinary,
+    ScalarOutput,
     Sized,
     Open(usize),
 }
@@ -1899,10 +1900,16 @@ impl Type {
         self.chandle
     }
 
-    pub(crate) fn with_dpi_formal(mut self, sized: bool, open_rank: Option<usize>) -> Self {
+    pub(crate) fn with_dpi_formal(
+        mut self,
+        sized: bool,
+        open_rank: Option<usize>,
+        scalar_output: bool,
+    ) -> Self {
         self.dpi_formal = match open_rank {
             Some(rank) => DpiFormal::Open(rank),
             None if sized => DpiFormal::Sized,
+            None if scalar_output => DpiFormal::ScalarOutput,
             None => DpiFormal::Ordinary,
         };
         self
@@ -1912,6 +1919,11 @@ impl Type {
     /// directly to a helper import for conversion to C layout.
     pub fn is_dpi_sized_formal(&self) -> bool {
         self.dpi_formal == DpiFormal::Sized
+    }
+
+    /// An output or inout value of a generated DPI wrapper.
+    pub fn is_dpi_scalar_output(&self) -> bool {
+        self.dpi_formal == DpiFormal::ScalarOutput
     }
 
     /// The number of unpacked dimensions forwarded by a DPI wrapper.
