@@ -42,6 +42,77 @@ fn zero_tests_reuse_only_full_register_results_in_the_same_block() {
 }
 
 #[test]
+fn zero_flag_survives_independent_moves_and_selects() {
+    let mut asm = EmitAssembler::new(64).unwrap();
+    asm.and(eax, 7).unwrap();
+    asm.mov(qword_ptr(rdi), rax).unwrap();
+    asm.movzx(ecx, al).unwrap();
+    asm.cmovne(rdx, rcx).unwrap();
+    asm.sete(cl).unwrap();
+    let before = asm.instructions().len();
+    asm.test_zero(PhysReg::RAX).unwrap();
+    assert_eq!(asm.instructions().len(), before);
+
+    asm.test(r8, r8).unwrap();
+    asm.cmove(rcx, rax).unwrap();
+    let before = asm.instructions().len();
+    asm.test_zero(PhysReg::R8).unwrap();
+    assert_eq!(asm.instructions().len(), before);
+}
+
+#[test]
+fn zero_flag_reuse_requires_the_same_value_and_a_full_width_test() {
+    fn check(barrier: impl FnOnce(&mut EmitAssembler)) {
+        let mut asm = EmitAssembler::new(64).unwrap();
+        asm.test(rax, rax).unwrap();
+        barrier(&mut asm);
+        let before = asm.instructions().len();
+        asm.test_zero(PhysReg::RAX).unwrap();
+        assert_eq!(asm.instructions().len(), before + 1);
+        let test = asm.instructions().last().unwrap();
+        assert_eq!(test.mnemonic(), Mnemonic::Test);
+        assert_eq!(test.op0_register(), Register::RAX);
+        assert_eq!(test.op1_register(), Register::RAX);
+    }
+    check(|a| a.test(eax, eax).unwrap());
+    check(|a| a.test(rax, rcx).unwrap());
+    check(|a| a.test(rax, 1).unwrap());
+    check(|a| a.cmp(rcx, rdx).unwrap());
+    check(|a| a.add(rcx, 1).unwrap());
+    check(|a| a.mov(eax, 1).unwrap());
+    check(|a| a.mov(ax, cx).unwrap());
+    check(|a| a.setne(al).unwrap());
+    check(|a| a.mov(ah, 0).unwrap());
+    check(|a| a.cmovne(rax, rdx).unwrap());
+    check(|a| a.call(rdx).unwrap());
+}
+
+#[test]
+fn zero_flag_select_checks_the_high_half_after_a_narrow_test() {
+    for value in [0u64, 1, 1 << 32] {
+        for narrow in [false, true] {
+            let mut asm = EmitAssembler::new(64).unwrap();
+            asm.mov(rcx, value).unwrap();
+            if narrow {
+                asm.test(ecx, ecx).unwrap();
+            } else {
+                asm.test(rcx, rcx).unwrap();
+            }
+            asm.mov(eax, 0).unwrap();
+            asm.mov(edx, 1).unwrap();
+            let before = asm.instructions().len();
+            asm.test_zero(PhysReg::RCX).unwrap();
+            assert_eq!(asm.instructions().len(), before + usize::from(narrow));
+            asm.cmovne(rax, rdx).unwrap();
+            asm.ret().unwrap();
+            let jit = JitCode::new(&asm.assemble(0).unwrap()).unwrap();
+            // SAFETY: the leaf uses only caller-saved registers and returns in RAX.
+            assert_eq!(unsafe { jit.call(&mut [0; 8]) }, i64::from(value != 0));
+        }
+    }
+}
+
+#[test]
 fn error_returns_preserve_the_full_signed_status() {
     for code in [
         1,

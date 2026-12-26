@@ -502,30 +502,86 @@ impl EmitAssembler {
         Ok(())
     }
 
-    /// Establish ZF for a consumer that tests only zero/nonzero. A 32-bit
-    /// result zero-extends in x86-64, so its ZF also describes the full GPR.
+    /// Establish ZF for a consumer that tests only zero/nonzero.
     fn test_zero(&mut self, reg: PhysReg) -> Result<(), IcedError> {
-        use iced_x86::{Mnemonic, OpKind, Register};
-        let wide = preg_to_reg64(reg);
-        if let Some(prev) = self.instructions()[self.label_start..].last()
-            && matches!(
-                prev.mnemonic(),
-                Mnemonic::And
-                    | Mnemonic::Or
-                    | Mnemonic::Xor
-                    | Mnemonic::Add
-                    | Mnemonic::Sub
-                    | Mnemonic::Inc
-                    | Mnemonic::Dec
-                    | Mnemonic::Neg
-            )
-            && prev.op0_kind() == OpKind::Register
-            && (prev.op0_register() == Register::from(wide)
-                || prev.op0_register() == Register::from(preg_to_reg32(reg)))
-        {
+        if self.has_zero_flag(reg) {
             return Ok(());
         }
+        let wide = preg_to_reg64(reg);
         self.test(wide, wide)
+    }
+
+    fn has_zero_flag(&self, reg: PhysReg) -> bool {
+        use iced_x86::{Mnemonic as M, OpKind, Register};
+
+        let wide = Register::from(preg_to_reg64(reg));
+        let dword = Register::from(preg_to_reg32(reg));
+        // Look back through a short run of selects, never across a label.
+        for inst in self.instructions()[self.label_start..]
+            .iter()
+            .rev()
+            .take(12)
+        {
+            let dst = inst.op0_register();
+            let register_operand = inst.op0_kind() == OpKind::Register;
+            match inst.mnemonic() {
+                // TEST doesn't write its operands. A 32-bit TEST cannot
+                // establish that the high half of the GPR is zero.
+                M::Test => {
+                    return register_operand
+                        && dst == wide
+                        && inst.op1_kind() == OpKind::Register
+                        && inst.op1_register() == wide;
+                }
+                // A 32-bit result, in contrast, zero-extends to the full GPR.
+                M::And | M::Or | M::Xor | M::Add | M::Sub | M::Inc | M::Dec | M::Neg => {
+                    return register_operand && (dst == wide || dst == dword);
+                }
+                // These preserve flags and can only write operand 0. A
+                // conditional write to any alias also invalidates the proof.
+                M::Mov
+                | M::Movzx
+                | M::Movsx
+                | M::Movsxd
+                | M::Movq
+                | M::Lea
+                | M::Cmove
+                | M::Cmovne
+                | M::Cmovb
+                | M::Cmovbe
+                | M::Cmova
+                | M::Cmovae
+                | M::Cmovl
+                | M::Cmovle
+                | M::Cmovg
+                | M::Cmovge
+                | M::Sete
+                | M::Setne
+                | M::Setb
+                | M::Setbe
+                | M::Seta
+                | M::Setae
+                | M::Setl
+                | M::Setle
+                | M::Setg
+                | M::Setge => {
+                    if register_operand
+                        && (dst == wide
+                            || dst == dword
+                            || dst == Register::from(preg_to_reg16(reg))
+                            || dst == Register::from(preg_to_reg8(reg))
+                            || matches!(
+                                dst,
+                                Register::AH | Register::BH | Register::CH | Register::DH
+                            ))
+                    {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     fn new(bitness: u32) -> Result<Self, IcedError> {
