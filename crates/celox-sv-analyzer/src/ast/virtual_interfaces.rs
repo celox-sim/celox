@@ -480,6 +480,17 @@ impl VirtualInterfaces {
 /// `r#type` of a member of a non-parameterized interface, whose bounds are
 /// constants, possibly the interface's `constants`.
 pub(crate) fn resolved_type(r#type: &crate::ir::Type, constants: &ConstEnv) -> Option<MemberType> {
+    // A module's override (including a DPI callback) can read and write
+    // an array or queue declared by that instance. Keep the container
+    // type, including the element bounds in its declaring scope.
+    if let Some(container) = r#type.container() {
+        let types = Default::default();
+        return container
+            .with_resolved_container_bounds(&|expr| {
+                typecheck::eval_const_expr_with_types(expr, constants, &types)
+            })
+            .map(MemberType::Value);
+    }
     // A handle of a class object, such as the proxy through which a bus
     // functional model calls back the class that drives it (8.4).
     if r#type.kind() == crate::ir::TypeKind::Object
