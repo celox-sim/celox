@@ -1874,6 +1874,21 @@ endmodule"#
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dpi_export_takes_precedence_over_a_host_symbol() {
+        let sv = r#"module top;
+    export "DPI-C" getppid = function identity;
+    function automatic int identity(); return -42; endfunction
+    import "DPI-C" context function int get_identity();
+    initial if (get_identity() != -42) $fatal(1, "host symbol selected");
+endmodule"#;
+        // The host's getppid has the same ABI and cannot return -42.
+        let c = r#"#include "sv_dpi.h"
+int get_identity(void) { return getppid(); }"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn context_dpi_functions_have_instance_scopes_time_and_user_data() {
