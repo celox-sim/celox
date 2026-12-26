@@ -651,8 +651,7 @@ pub(super) fn emit_select_memory(
         return Ok(true);
     }
 
-    let c = preg_to_reg64(resolve(assignment, cond));
-    asm.test(c, c)?;
+    asm.test_zero(resolve(assignment, cond))?;
     if true_val == memory_vreg {
         let fv = preg_to_reg64(resolve(assignment, false_val));
         if d != fv {
