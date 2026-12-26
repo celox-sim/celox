@@ -1,0 +1,1 @@
+Retain standalone plans for typed interface children of generic parents that have no binding. Reproduce the regression with ParsedSource::analyze_module.
