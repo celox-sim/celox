@@ -415,7 +415,9 @@ impl BodyBuilder<'_, '_, '_> {
                 item.expression,
                 native,
                 &self.dims,
-            ) {
+            )
+            .transpose()?
+            {
                 Some((handle, ty, member)) => {
                     if virtual_interfaces::is_event_member(self.session, &ty, &member)? {
                         if item.edge != TimingEdge::Any {

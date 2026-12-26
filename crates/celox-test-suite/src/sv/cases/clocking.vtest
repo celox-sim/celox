@@ -56,6 +56,41 @@ endmodule
   (assert_eq early 0) (assert_eq middle 0x0700)
   (assert_eq late 0x070a) (assert_eq samples 10))
 
+(case virtual_clocking_modport
+  ; The block grants access to its clockvars without exposing d or q
+  ; directly. Read the pre-edge value before driving q (14.13, 25.5.5).
+  (source "virtual_clocking_modport.sv" #"
+interface bus(input bit clk);
+    bit [7:0] d, q;
+    clocking cb @(posedge clk);
+        default input #1step output #1;
+        input d;
+        output q;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [7:0] sampled, before_drive, after_drive);
+    bit clk;
+    bus b(clk);
+    virtual bus.driver vif;
+    initial begin
+        vif = b;
+        @(vif.cb);
+        sampled = vif.cb.d;
+        vif.cb.q <= vif.cb.d + 1;
+        before_drive = b.q;
+    end
+    initial begin
+        b.d = 41;
+        #5 clk = 1;
+        b.d = 99;
+        #2 after_drive = b.q;
+    end
+endmodule
+"#)
+  (top Top) (run_until 8)
+  (assert_eq sampled 41) (assert_eq before_drive 0) (assert_eq after_drive 42))
+
 (case interface_clocking_blocks_through_virtual_interfaces
   ; The tasks of an interface instance use its own clocking block when a
   ; class calls them through a virtual interface (IEEE 1800-2023 25.9,
