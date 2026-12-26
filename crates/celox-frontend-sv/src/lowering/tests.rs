@@ -104,6 +104,7 @@ fn shared_always_temporaries_exclude_queued_writes() {
                 temporaries: true,
                 foreign_references: &HashSet::default(),
                 no_covergroups: false,
+                no_element_references: false,
                 event_inputs: event_inputs::Shared::Local,
             },
             &mut warnings,
@@ -339,6 +340,15 @@ fn bit_select_width_does_not_evaluate_a_runtime_zero_sample() {
     assert_eq!(
         runtime_select_width(&high, &index, &names, &constants, &types),
         Some(8)
+    );
+    let column = |n: usize| sv::ir::ConstExpr::Binary {
+        left: Box::new(bound.clone()),
+        op: sv::ir::BinaryOp::Add,
+        right: Box::new(sv::ir::ConstExpr::Literal(n.to_string())),
+    };
+    assert_eq!(
+        runtime_select_width(&column(31), &column(8), &names, &constants, &types),
+        Some(24)
     );
     let constant = sv::ir::ConstExpr::Literal("3".into());
     assert_eq!(

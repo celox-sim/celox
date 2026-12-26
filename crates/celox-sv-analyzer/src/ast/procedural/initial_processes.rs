@@ -349,6 +349,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 system_functions::Body::Process,
             );
             let wait = builder.native_timing_control(event)?;
+            let edges = clocking::edge_processes(&block, &wait)?;
             let mut bodies = vec![(
                 "clocking block",
                 vec![Stmt::Loop {
@@ -359,12 +360,15 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     body: clocking::process(&block, wait),
                 }],
             )];
+            for edge in edges {
+                bodies.push(("clocking block skew edge", vec![edge]));
+            }
             // The signals that inputs of a delay skew sample, delayed.
             for var in &block.vars {
-                if let Some(clocking::InputSkew::Delay(value)) = var.input {
+                if let Some(value) = var.input.and_then(clocking::InputSkew::delay) {
                     let ticks =
                         clocking::delay_ticks(value, tree, builder.session, item_dimensions)?;
-                    let (first, round) = clocking::skew_process(&block.name, &var.name, ticks);
+                    let (first, round) = clocking::skew_process(&block.name, var, ticks);
                     bodies.push((
                         "clocking block input skew",
                         vec![
@@ -385,6 +389,15 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 rhs: events::new_event(),
                 nonblocking: false,
             }];
+            // A clockvar driving a net contributes Z until the first
+            // synchronous drive (IEEE 1800-2023 14.16).
+            for driver in block.vars.iter().filter_map(|var| var.driver.as_ref()) {
+                init.push(Stmt::Assign {
+                    lhs: LValue::Ident(driver.clone()),
+                    rhs: Expr::Literal("'z".into()),
+                    nonblocking: false,
+                });
+            }
             for stmt in bodies
                 .iter_mut()
                 .flat_map(|(_, body)| body.iter_mut())

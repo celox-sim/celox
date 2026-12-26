@@ -24,6 +24,83 @@
     },
     {
       "category": "Operators",
+      "detail": "floating_point::floating_array_arguments at 712:3: assert_eq good: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_arguments",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "floating_point::floating_array_forwarded_references at 799:3: assert_eq good: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_forwarded_references",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "floating_point::floating_array_property_references at 916:3: assert_eq good: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_property_references",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "floating_point::floating_array_property_rows at 956:3: assert_eq good: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_property_rows",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "floating_point::floating_array_queue_actuals at 874:3: assert_eq good: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_queue_actuals",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "floating_point::floating_array_reference_bounds at 832:3: assert_eq good: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_reference_bounds",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "floating_point::floating_array_row_references at 763:3: assert_eq good: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_row_references",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
       "name": "floating_point::ranged_and_signed_parameters_take_their_declared_type",

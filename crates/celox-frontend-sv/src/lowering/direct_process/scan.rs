@@ -68,7 +68,25 @@ pub(super) fn lower(
     let mut results = vec![count];
     let mut writes = Vec::with_capacity(targets.len());
     for target in targets {
-        let (output, write) = host::destination(plan, context, process, target.as_ref()?, None)?;
+        let target = target.as_ref()?;
+        let (output, write) = if matches!(target, SourceExpr::Call { .. })
+            && matches!(ff::element_place(target), SourceExpr::Select { .. })
+        {
+            // The scanner writes a scalar. Merge its encoding into the
+            // current field only when the conversion succeeds.
+            let precision = context.precision(target)?;
+            let mut actual = target.clone();
+            requests::capture_float_selection(plan, context, process, &mut actual)?;
+            let shape = control::integer(precision.width(), 0);
+            let (mut output, read) = cell(plan, process, "scan_value", &shape, ValueKind::Bits)?;
+            output.float_precision = Some(precision);
+            plan.variables[output.id].metadata.is_4state = false;
+            let value = context.temporary(plan, read, Some(precision))?;
+            let store = context.place_output(&actual, &value)?;
+            (output, DirectStmt::Eval(context.expr(&store, None)?))
+        } else {
+            host::destination(plan, context, process, target, None)?
+        };
         results.push(output);
         writes.push(write);
     }

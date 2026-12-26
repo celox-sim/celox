@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state \
-//!     [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--plusarg ARG] [--simvariant ARG] [--dpi-source FILE.c] -- FILE...
+//!     [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--plusarg ARG] [--simvariant ARG] [--dpi-source FILE] -- FILE...
 //! ```
 
 #![allow(clippy::disallowed_methods)] // This binary is the process environment boundary.
@@ -651,7 +651,7 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(error) => {
             eprintln!(
-                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--plusarg ARG] [--simvariant ARG] [--dpi-source FILE.c] -- FILE..."
+                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--plusarg ARG] [--simvariant ARG] [--dpi-source FILE] -- FILE..."
             );
             return ExitCode::from(2);
         }
@@ -1065,6 +1065,167 @@ endmodule"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_strings_in_fixed_array_elements_keep_their_indices() {
+        let sv = r#"module top;
+    typedef struct { string name; int code; } label_t;
+    label_t labels[-4:-2];
+    import "DPI-C" context function void edit(inout label_t p[]);
+    initial begin
+        labels[-4].name = "low";
+        labels[-2].code = 41;
+        edit(labels);
+        if (labels[-4].name != "new" || labels[-2].code != 42) $fatal(1, "record bounds");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+void edit(svOpenArrayHandle h) {
+    if (svLeft(h, 1) != -4 || svRight(h, 1) != -2) return;
+    label_t *p = svGetArrElemPtr1(h, -4);
+    label_t *q = svGetArrElemPtr1(h, -2);
+    if (p && q && !strcmp(p->name, "low")) { p->name = "new"; ++q->code; }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_record_array_members_keep_enum_packed_and_chandle_layouts() {
+        let sv = r#"module top;
+    typedef enum int { IDLE, ACTIVE, DONE } state_t;
+    typedef struct packed { bit [2:0] tag; bit [8:0] n; } word_t;
+    typedef union packed { bit [7:0] bits; byte unsigned n; } octet_t;
+    typedef struct {
+        state_t state[2];
+        word_t words[5:4];
+        octet_t bytes[2];
+        chandle tokens[2];
+        int tail;
+    } item_t;
+    item_t data[];
+    import "DPI-C" context function void edit(inout item_t items[]);
+    initial begin
+        data = new[2];
+        data[1].state[0] = ACTIVE;
+        data[1].words[4].n = 41;
+        data[1].words[5].tag = 5;
+        data[1].bytes[1].n = 99;
+        data[1].tokens[0] = null;
+        data[1].tail = 13;
+        edit(data);
+        if (data[1].state[0] != DONE || data[1].words[4].n != 42 ||
+            data[1].words[5].tag != 5 || data[1].bytes[1].bits != 100 ||
+            data[1].tokens[0] == null || data[1].tokens[1] != null ||
+            data[1].tail != 13 || data[0].tokens[0] != null)
+            $fatal(1, "packed record members");
+        data[1].tokens[1] = data[1].tokens[0];
+        if (data[1].tokens[1] != data[1].tokens[0]) $fatal(1, "copy chandle");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(svOpenArrayHandle h) {
+    static int token;
+    item_t *p = svGetArrElemPtr1(h, 1);
+    if (!p || p->state[0] != 1 || p->words[0][0] != 41 ||
+        p->words[1][0] != (5 << 9) || p->bytes[1][0] != 99 ||
+        p->tokens[0] || p->tail != 13) return;
+    p->state[0] = 2;
+    ++p->words[0][0];
+    ++p->bytes[1][0];
+    p->tokens[0] = &token;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_record_fields_keep_the_precision_of_floating_array_elements() {
+        let sv = r#"module top;
+    typedef struct {
+        int id;
+        real gain[5:4];
+        shortreal bias[2];
+        logic [2:0] flags;
+    } item_t;
+    item_t values[], original;
+    import "DPI-C" context function void edit(inout item_t data[]);
+    initial begin
+        values = new[2];
+        values[1].id = 13;
+        values[1].gain[4] = 1.25;
+        values[1].gain[5] = -3.75;
+        values[1].bias[0] = -0.5;
+        values[1].bias[1] = 1.5;
+        values[1].flags = 3'bx0z;
+        original = values[1];
+        edit(values);
+        if (values[1].id != 13 || values[1].gain[4] != 2.5 ||
+            values[1].gain[5] != -3.75 || values[1].bias[0] != -0.5 ||
+            values[1].bias[1] != 2.75 || values[1].flags !== 3'bx0z ||
+            original.gain[4] != 1.25 || original.bias[1] != 1.5)
+            $fatal(1, "floating array members");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(svOpenArrayHandle h) {
+    item_t *p = svGetArrElemPtr1(h, 1);
+    if (!p || p->id != 13 || p->gain[0] != 1.25 || p->gain[1] != -3.75 ||
+        p->bias[0] != -0.5f || p->bias[1] != 1.5f || (p->flags[0].bval & 7) != 5)
+        return;
+    p->gain[0] *= 2.0;
+    p->bias[1] += 1.25f;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_fixed_records_keep_mixed_state_real_and_chandle_members() {
+        let sv = r#"module top;
+    typedef struct {
+        int id;
+        logic [36:0] state;
+        real gain;
+        shortreal bias;
+        chandle token;
+    } item_t;
+    item_t items[5:3], saved[5:3];
+    import "DPI-C" context function void edit(inout item_t p[]);
+    initial begin
+        items[4].id = 17;
+        items[4].gain = 2.25;
+        items[4].bias = -3.5;
+        items[4].state = {5'bx1z01, 32'h1234_5678};
+        saved = items;
+        edit(items);
+        if (items[4].id != 42 || items[4].gain != 4.5 || items[4].bias != 1.5 ||
+            items[4].token == null || items[4].state !== {5'b0xx01, 32'd44} ||
+            saved[4].id != 17 || saved[4].token != null || items[3].state !== 'x)
+            $fatal(1, "typed fields");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(svOpenArrayHandle h) {
+    static int token;
+    item_t *p = svGetArrElemPtr1(h, 4);
+    if (!p || svLeft(h, 1) != 5 || p->id != 17 || p->gain != 2.25 ||
+        p->bias != -3.5f || p->token || (p->state[1].bval & 31) != 20) return;
+    p->id = 42;
+    p->gain *= 2;
+    p->bias += 5;
+    p->token = &token;
+    p->state[0] = (svLogicVecVal){44, 0};
+    p->state[1] = (svLogicVecVal){13, 12};
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_fixed_struct_array() {
         let sv = r#"module top;
     typedef struct { byte tag; int n; } item_t;
@@ -1109,6 +1270,84 @@ int bounds(const svOpenArrayHandle h, int n, int step) {
         svSize(h,1) == n && svSizeOfArray(h) == 4*n && !!svGetArrayPtr(h) == !!n;
 }"#;
         run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_ranked_accessors_agree_across_packed_word_boundaries() {
+        let sv = r#"module top;
+    import "DPI-C" context function int check_access(
+        inout bit a1[], inout logic b1[], inout bit [64:0] c1[], inout logic [64:0] d1[],
+        inout bit a2[][], inout logic b2[][], inout bit [64:0] c2[][], inout logic [64:0] d2[][],
+        inout bit a3[][][], inout logic b3[][][], inout bit [64:0] c3[][][], inout logic [64:0] d3[][][]);
+    bit a[2:3];
+    logic b[2:3];
+    bit [64:0] c[2:3];
+    logic [64:0] d[2:3];
+    bit e[2:3][0:-1];
+    logic f[2:3][0:-1];
+    bit [64:0] g[2:3][0:-1];
+    logic [64:0] h[2:3][0:-1];
+    bit i[2:3][0:-1][6:7];
+    logic j[2:3][0:-1][6:7];
+    bit [64:0] k[2:3][0:-1][6:7];
+    logic [64:0] l[2:3][0:-1][6:7];
+    initial begin
+        int status;
+        status = check_access(a,b,c,d,e,f,g,h,i,j,k,l);
+        if (status != 0) $fatal(1, "accessor at C line %0d", status);
+        if (!a[3] || b[3] !== 1'bz || c[3][63:32] != 32'h80abcdef || d[3][64] !== 1'bx ||
+            !e[3][-1] || f[3][-1] !== 1'bz || g[3][-1][63:32] != 32'h80abcdef || h[3][-1][64] !== 1'bx ||
+            !i[3][-1][7] || j[3][-1][7] !== 1'bz || k[3][-1][7][63:32] != 32'h80abcdef ||
+            l[3][-1][7][64] !== 1'bx || l[3][-1][7][30] !== 1'bz ||
+            i[2][-1][7] || i[3][0][7] || i[3][-1][6]) $fatal(1, "array copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+#define CHECK(expr) do { if (!(expr)) return __LINE__; } while (0)
+#define ARRAY(n) svOpenArrayHandle a##n, svOpenArrayHandle b##n, \
+                 svOpenArrayHandle c##n, svOpenArrayHandle d##n
+#define TEST(n, ...) do { \
+    CHECK(svDimensions(a##n) == n && svSize(c##n, 0) == 65); \
+    CHECK(svGetArrElemPtr##n(a##n, __VA_ARGS__) == svGetArrElemPtr(a##n, __VA_ARGS__)); \
+    svPutBitArrElem(a##n, sv_0, __VA_ARGS__); \
+    svPutLogicArrElem(b##n, sv_x, __VA_ARGS__); \
+    CHECK(svGetBitArrElem##n(a##n, __VA_ARGS__) == sv_0); \
+    CHECK(svGetLogicArrElem##n(b##n, __VA_ARGS__) == sv_x); \
+    svPutBitArrElem##n(a##n, sv_1, __VA_ARGS__); \
+    svPutLogicArrElem##n(b##n, sv_z, __VA_ARGS__); \
+    CHECK(svGetBitArrElem(a##n, __VA_ARGS__) == sv_1); \
+    CHECK(svGetLogicArrElem(b##n, __VA_ARGS__) == sv_z); \
+    CHECK(svGetBitArrElem##n(a##n, __VA_ARGS__) == sv_1); \
+    CHECK(svGetLogicArrElem##n(b##n, __VA_ARGS__) == sv_z); \
+    svBitVecVal bits[3] = {0}, out[3] = {0}; \
+    svLogicVecVal logic[3] = {0}, result[3] = {0}; \
+    svPutPartselBit(bits, 0xabcdef13u, 24, 32); \
+    svPutPartselLogic(logic, ((svLogicVecVal){1, 2}), 29, 2); \
+    svPutLogicArrElem##n##VecVal(d##n, logic, __VA_ARGS__); \
+    svPutBitArrElem##n##VecVal(c##n, bits, __VA_ARGS__); \
+    svGetLogicArrElemVecVal(result, d##n, __VA_ARGS__); \
+    svGetBitArrElemVecVal(out, c##n, __VA_ARGS__); \
+    CHECK(svGetBitselBit(out, 55) == sv_1 && svGetBitselLogic(result, 30) == sv_z); \
+    svPutBitselBit(out, 63, sv_1); \
+    svPutBitselLogic(result, 64, sv_x); \
+    svPutLogicArrElemVecVal(d##n, result, __VA_ARGS__); \
+    svPutBitArrElemVecVal(c##n, out, __VA_ARGS__); \
+    svGetLogicArrElem##n##VecVal(logic, d##n, __VA_ARGS__); \
+    svGetBitArrElem##n##VecVal(bits, c##n, __VA_ARGS__); \
+    CHECK(svGetBitselLogic(logic, 64) == sv_x && svGetBitselBit(bits, 63) == sv_1); \
+} while (0)
+int check_access(ARRAY(1), ARRAY(2), ARRAY(3)) {
+    CHECK(strcmp(svDpiVersion(), "1800-2005") == 0);
+    CHECK(SV_PACKED_DATA_NELEMS(65) == 3 && SV_MASK(32) == 0xffffffffu);
+    CHECK(SV_GET_UNSIGNED_BITS(0x1ff, 8) == 255 && SV_GET_SIGNED_BITS(0x1ff, 8) == -1);
+    TEST(1, 3);
+    TEST(2, 3, -1);
+    TEST(3, 3, -1, 7);
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
     }
 
     #[cfg(unix)]
@@ -1201,6 +1440,89 @@ void edit(const svOpenArrayHandle a) {
         ++*p;
         *q += 2;
     }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_string_array_fields_rebase_only_slice_bounds() {
+        let sv = r#"module top;
+    typedef struct { string names[5:4]; string code[7:7]; } row_t;
+    row_t rows[];
+    import "DPI-C" context function int inspect(
+        input string names[], input string code[], input bit slice
+    );
+    initial begin
+        rows = new[1];
+        rows[0].names[5] = "red";
+        rows[0].names[4] = "blue";
+        rows[0].code[7] = "A1";
+        if (!inspect(rows[0].names, rows[0].code, 0) ||
+            !inspect(rows[0].names[5:4], rows[0].code[7:7], 1))
+            $fatal(1, "unexpected string array bounds or element value");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int inspect(const svOpenArrayHandle names, const svOpenArrayHandle code, svBit slice) {
+    if (svLeft(names, 1) != (slice ? 0 : 5) || svRight(names, 1) != (slice ? 1 : 4) ||
+        svLeft(code, 1) != (slice ? 0 : 7) || svRight(code, 1) != (slice ? 0 : 7))
+        return 0;
+    const char **a = svGetArrElemPtr1(names, slice ? 0 : 5);
+    const char **b = svGetArrElemPtr1(names, slice ? 1 : 4);
+    const char **c = svGetArrElemPtr1(code, slice ? 0 : 7);
+    return a && b && c && !strcmp(*a, "red") && !strcmp(*b, "blue") && !strcmp(*c, "A1");
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_record_strings_survive_timed_callback() {
+        let sv = r#"module top;
+    typedef struct { int id; string names[7:5]; shortint count; } packet_t;
+    packet_t q[$], saved[$], empty;
+    import "DPI-C" context task rename_items(inout packet_t values[]);
+    export "DPI-C" task replace_input;
+    task automatic replace_input();
+        q.delete();
+        #1;
+    endtask
+    initial begin
+        q.push_back(empty);
+        q.push_back(empty);
+        q[1].id = 31;
+        q[1].names[7] = "highest";
+        q[1].names[6] = "middle";
+        q[1].names[5] = "lowest";
+        q[1].count = 17;
+        saved = q;
+        rename_items(q);
+        if ($time != 1 || q.size() != 2 || q[0].names[6] != "highest" ||
+            q[1].names[7] != "middle" || q[1].names[6] != "after" ||
+            q[1].names[5] != "lowest" || q[1].count != 18 ||
+            q[1].id != 31 || saved[1].names[7] != "highest")
+            $fatal(1, "string member copy");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int rename_items(const svOpenArrayHandle values) {
+    packet_t *a = svGetArrElemPtr1(values, 0);
+    packet_t *b = svGetArrElemPtr1(values, 1);
+    if (!a || !b || replace_input()) return 1;
+    if (strcmp(b->names[0], "lowest") || strcmp(b->names[1], "middle") ||
+        strcmp(b->names[2], "highest")) return 1;
+    a->names[1] = b->names[2];
+    b->names[2] = b->names[1];
+    b->names[1] = "after";
+    ++b->count;
+    return 0;
 }"#;
         for four_state in [false, true] {
             run_dpi(sv, c, four_state).unwrap();
@@ -2266,6 +2588,41 @@ int check(svBit first, svBit second) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_caller_info_survives_a_line_mapping_inside_an_exported_record() {
+        let sv = r#"module top;
+    import "DPI-C" context function int launch();
+    import "DPI-C" context function int check_call(input int n);
+    export "DPI-C" function drive;
+    function automatic int drive(input struct {
+        int n;
+`line 87 "new.svh" 1
+        byte bias;
+    } item);
+        return item.n + item.bias + check_call(89);
+    endfunction
+    initial begin
+        if (launch() != 42) $fatal(1, "location");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int launch(void) {
+    celox_dpi_drive_0_t d = {40, 2};
+    return drive(&d);
+}
+int check_call(int n) {
+    const char *file = 0;
+    int line = 0;
+    if (!svGetCallerInfo(&file, &line) || !file) return 1;
+    return strcmp(file, "new.svh") || line != n;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callbacks_share_anonymous_record_formals() {
         let sv = r#"module top;
     import "DPI-C" context function int start(input struct { int x; byte tag; } data);
@@ -2312,6 +2669,124 @@ int start(int *result) {
     celox_dpi_add_0_t item = {41, 1};
     if (add(&item)) return 1;
     *result = item.n;
+    return 0;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_record_arrays_keep_c_padding_and_numeric_index_order() {
+        let sv = r#"module top;
+    typedef struct { byte tag; int value; byte kind; } item_t;
+    typedef struct { item_t items[5:4]; byte tail; } batch_t;
+    import "DPI-C" context function void edit(inout batch_t b);
+    batch_t b;
+    initial begin
+        b.items[5].tag = 7;
+        b.items[4].value = 11;
+        b.items[5].kind = 15;
+        b.tail = 3;
+        edit(b);
+        if (b.items[5].tag != 9 || b.items[4].value != 14 ||
+            b.items[4].kind != 15 || b.tail != 4)
+            $fatal(1, "record stride");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(batch_t *b) {
+    if (b->items[1].tag != 7 || b->items[0].value != 11) return;
+    b->items[1].tag += 2;
+    b->items[0].value += b->tail;
+    b->items[0].kind = b->items[1].kind;
+    ++b->tail;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_record_arrays_preserve_both_logic_planes() {
+        let sv = r#"module top;
+    typedef struct { logic [4:0] tag; logic [36:0] n; } item_t;
+    typedef struct { item_t items[2:1]; logic tail; } batch_t;
+    import "DPI-C" context function void edit(inout batch_t b);
+    batch_t b;
+    initial begin
+        b.items[2].tag = 5'b1xz01;
+        b.items[2].n = 37'h1_1234_5678;
+        b.items[1].n = 'z;
+        b.tail = 1'bx;
+        edit(b);
+        if (b.items[2].tag !== 5'b1xz01 || b.items[2].n !== 37'h1_1234_5678 ||
+            b.items[1].n !== {5'b0xx01, 32'd42} || b.tail !== 1'bx)
+            $fatal(1, "record planes");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(batch_t *b) {
+    if ((b->items[1].tag[0].bval & 31) != 12 || (b->items[0].n[1].bval & 31) != 31) return;
+    b->items[0].n[0] = (svLogicVecVal){42, 0};
+    b->items[0].n[1] = (svLogicVecVal){13, 12};
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_nested_arrays_use_each_record_and_field_stride() {
+        let sv = r#"module top;
+    typedef struct { byte mark; int lanes[5:4]; byte flags[2]; } item_t;
+    typedef struct { item_t items[2][7:6]; int code; } batch_t;
+    import "DPI-C" context function void edit(inout batch_t b);
+    batch_t b;
+    initial begin
+        b.items[1][7].lanes[4] = 40;
+        b.items[0][6].flags[1] = 2;
+        b.code = 3;
+        edit(b);
+        if (b.items[1][7].lanes[4] != 42 || b.items[1][7].lanes[5] != 0 ||
+            b.items[0][6].flags[1] != 2 || b.code != 5) $fatal(1, "strides");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(batch_t *b) {
+    b->items[1][1].lanes[0] += b->items[0][0].flags[1];
+    b->code += 2;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_exported_tasks_update_repeated_records_after_a_delay() {
+        let sv = r#"module top;
+    typedef struct { byte tag; int n; } item_t;
+    typedef struct { item_t items[2:1]; byte tail; } batch_t;
+    import "DPI-C" context task start(output int result);
+    export "DPI-C" task add;
+    task automatic add(inout batch_t b);
+        #3;
+        b.items[2].n += b.items[1].tag;
+        b.tail = 7;
+    endtask
+    initial begin
+        int result;
+        start(result);
+        if ($time != 3 || result != 42) $fatal(1, "timed callback");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int start(int *result) {
+    batch_t b = {0};
+    b.items[0].tag = 2;
+    b.items[1].n = 40;
+    if (add(&b)) return 1;
+    *result = b.tail == 7 ? b.items[1].n : 0;
     return 0;
 }"#;
         run_dpi(sv, c, false).unwrap();
@@ -2795,6 +3270,154 @@ int edit(svOpenArrayHandle values) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_array_expressions_preserve_class_and_row_bounds() {
+        let sv = r#"module top;
+    typedef int row_t[5:3];
+    typedef int seq_t[];
+    class packet;
+        row_t words;
+    endclass
+    function automatic seq_t make_values();
+        seq_t data;
+        data = new[2];
+        data[1] = 41;
+        return data;
+    endfunction
+    import "DPI-C" context function int read_seq(input int data[]);
+    import "DPI-C" context function int edit(inout int data[]);
+    int rows[][5:3];
+    int calls;
+    function automatic int index();
+        calls++;
+        return 1;
+    endfunction
+    initial begin
+        packet p;
+        p = new();
+        p.words[4] = 41;
+        rows = new[2];
+        rows[1][4] = 41;
+        if (edit(p.words) != 42 || p.words[4] != 42) $fatal(1, "property");
+        if (edit(rows[index()]) != 42 || calls != 1 || rows[1][4] != 42)
+            $fatal(1, "selected row");
+        if (read_seq(make_values()) != 41) $fatal(1, "function result");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_seq(const svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 1);
+    return p && svLeft(h, 1) == 0 && svRight(h, 1) == 1 ? *p : -1;
+}
+int edit(svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 4);
+    return p && svLeft(h, 1) == 5 && svRight(h, 1) == 3 ? ++*p : -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_arrays_distinguish_slices_and_part_selects() {
+        let sv = r#"module top;
+    import "DPI-C" context function int edit(inout bit [] bits);
+    import "DPI-C" context function int read_row(input int data[]);
+    import "DPI-C" function int bump(inout int data[]);
+    import "DPI-C" context function void bump_fixed(inout int data[1:0]);
+    bit [79:0] x;
+    int bank[2][5:3];
+    int calls;
+    function automatic int row();
+        calls++;
+        return 1;
+    endfunction
+    initial begin
+        x = '1;
+        bank[1][4] = 41;
+        bank[1][3] = 99;
+        if (!edit(x[59:20]) || x != {20'hfffff, 40'd17, 20'hfffff})
+            $fatal(1, "part-select");
+        if (!read_row(bank[1][5:3])) $fatal(1, "full slice");
+        if (!bump(bank[1][5:4]) || bank[1][4] != 42 || bank[1][3] != 99)
+            $fatal(1, "slice");
+        if (!bump(bank[row()][5:4]) || bank[1][4] != 43 || calls != 1)
+            $fatal(1, "selected slice");
+        bump_fixed(bank[row()][4:3]);
+        if (calls != 2 || bank[1][4] != 44 || bank[1][3] != 100 || bank[1][5] != 0)
+            $fatal(1, "selected slice with fixed bounds");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(svOpenArrayHandle h) {
+    svBitVecVal *p = svGetArrayPtr(h);
+    if (!p || svDimensions(h) || svLeft(h, 0) != 39 || svRight(h, 0) != 0 ||
+        p[0] != ~0U || (p[1] & 255) != 255) return 0;
+    p[0] = 17;
+    p[1] = 0;
+    return 1;
+}
+int bump(svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 1);
+    if (!p || svLeft(h, 1) != 0 || svRight(h, 1) != 1) return 0;
+    ++*p;
+    return 1;
+}
+void bump_fixed(int *data) {
+    ++data[0];
+    ++data[1];
+}
+int read_row(const svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 1);
+    return p && *p == 41 && svLeft(h, 1) == 0 && svRight(h, 1) == 2;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_array_task_captures_selected_logic_row_before_callback() {
+        let sv = r#"module top;
+    logic [36:0] rows[2][5:3];
+    int sel, calls;
+    function automatic int index();
+        ++calls;
+        return sel;
+    endfunction
+    import "DPI-C" context task edit(inout logic [] v[]);
+    export "DPI-C" task later;
+    task automatic later();
+        #2;
+        sel = 0;
+        rows[0][4] = 77;
+        rows[1][4] = 88;
+    endtask
+    initial begin
+        sel = 1;
+        rows[1][4] = {5'b1x10z, 32'd41};
+        edit(rows[index()]);
+        if ($time != 2 || sel != 0 || calls != 1 || rows[0][4] !== 77 ||
+            rows[1][4] !== {5'bx0z11, 32'd42} || rows[1][5] !== 'x)
+            $fatal(1, "late select");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(svOpenArrayHandle h) {
+    svLogicVecVal *p = svGetArrElemPtr1(h, 4);
+    if (!p || svLeft(h, 1) != 5 || svRight(h, 1) != 3 || svSize(h, 0) != 37 ||
+        p[0].aval != 41 || (p[1].bval & 31) != 9) return 0;
+    if (later()) return 1;
+    ++p[0].aval;
+    p[1] = (svLogicVecVal){19, 20};
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_array_wrappers_check_rank_and_element_type() {
         let c = r#"#include "sv_dpi.h"
 void inspect(svOpenArrayHandle values) { (void)values; }"#;
@@ -2916,6 +3539,287 @@ int drive(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_array_members_preserve_bounds_and_neighboring_fields() {
+        let sv = r#"module top;
+    typedef struct { int first; int data[5:4]; int tail; } block_t;
+    typedef struct { shortreal factor[2]; logic [8:0] tag; } sample_t;
+    block_t bank[2];
+    sample_t queue[$], blank;
+    import "DPI-C" context function int inspect(input int data[]);
+    import "DPI-C" context function int inspect_slice(input int data[]);
+    import "DPI-C" function void update(inout int data[]);
+    import "DPI-C" context function void scale(inout shortreal factors[2]);
+    initial begin
+        bank[1].first = 33;
+        bank[1].data[5] = 41;
+        bank[1].data[4] = -7;
+        bank[1].tail = 18;
+        if (!inspect(bank[1].data)) $fatal(1, "member bounds");
+        if (!inspect_slice(bank[1].data[5:4])) $fatal(1, "full member slice bounds");
+        update(bank[1].data);
+        if (bank[1].data[5] != 42 || bank[1].data[4] != -7 ||
+            bank[1].first != 33 || bank[1].tail != 18)
+            $fatal(1, "fixed record array");
+        queue.push_back(blank);
+        queue[0].factor[0] = -1.5;
+        queue[0].factor[1] = 3.25;
+        queue[0].tag = 9'b1x1z0z010;
+        scale(queue[0].factor);
+        if (queue[0].factor[0] != -3.0 || queue[0].factor[1] != 3.25 ||
+            queue[0].tag !== 9'b1x1z0z010)
+            $fatal(1, "queue member");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 4);
+    return p && svLeft(h, 1) == 5 && svRight(h, 1) == 4 && p[0] == -7 && p[1] == 41;
+}
+int inspect_slice(const svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 0);
+    return p && svLeft(h, 1) == 0 && svRight(h, 1) == 1 && p[0] == 41 && p[1] == -7;
+}
+void update(svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 5);
+    if (p) ++*p;
+}
+void scale(float *p) { p[0] *= 2.0f; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_floating_point_rows_and_slices_keep_array_storage() {
+        let sv = r#"module top;
+    real samples[7:6][5:3];
+    shortreal weight[7:6][5:3];
+    int calls;
+    function automatic int row();
+        calls++;
+        return 6;
+    endfunction
+    import "DPI-C" function int adjust(inout real values[]);
+    import "DPI-C" context function int shift(inout shortreal values[]);
+    initial begin
+        samples[7][5] = 3.75;
+        samples[6][5] = 1.5;
+        samples[6][3] = -0.25;
+        weight[6][5] = 0.75;
+        weight[6][4] = -1.25;
+        weight[6][3] = 2.5;
+        if (!adjust(samples[row()]) || !shift(weight[row()][5:4]))
+            $fatal(1, "array bounds or storage");
+        if (calls != 2 || samples[7][5] != 3.75 || samples[6][5] != 2.5 ||
+            samples[6][3] != -0.25 || weight[6][5] != -0.5 ||
+            weight[6][4] != -1.25 || weight[6][3] != 2.5)
+            $fatal(1, "floating-point array copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int adjust(const svOpenArrayHandle h) {
+    double *p = svGetArrayPtr(h);
+    if (!p || svLeft(h, 1) != 5 || svRight(h, 1) != 3 ||
+        p[0] != -0.25 || p[2] != 1.5) return 0;
+    p[2] += 1.0;
+    return 1;
+}
+int shift(const svOpenArrayHandle h) {
+    float *p = svGetArrayPtr(h);
+    if (!p || svLeft(h, 1) != 0 || svRight(h, 1) != 1 ||
+        p[0] != 0.75f || p[1] != -1.25f) return 0;
+    p[0] += p[1];
+    return 1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_timed_record_member_slice_captures_each_index_once() {
+        let sv = r#"module top;
+    typedef struct { int tag; int data[7:6][5:3]; int count; } row_t;
+    row_t q[$], empty, saved;
+    int calls, rows;
+    function automatic int row_index();
+        rows++;
+        return 6;
+    endfunction
+    function automatic int index();
+        return calls++;
+    endfunction
+    import "DPI-C" context task adjust(inout int items[]);
+    export "DPI-C" task update_neighbor;
+    task automatic update_neighbor();
+        #1;
+        q[0].tag = 7;
+        q[0].data[7][5] = 23;
+        q[0].data[6][3] = -3;
+        q[0].count = 31;
+        q[1].data[6][5] = 99;
+    endtask
+    initial begin
+        q.push_back(empty);
+        q.push_back(empty);
+        q[0].tag = 3;
+        q[0].data[6][5] = 41;
+        q[0].data[6][4] = -11;
+        saved = q[0];
+        adjust(q[index()].data[row_index()][5:4]);
+        if (calls != 1 || rows != 1 || q[0].data[7][5] != 23 ||
+            q[0].data[6][3] != -3 || q[0].tag != 7 || q[0].count != 31 ||
+            q[0].data[6][5] != 42 || q[0].data[6][4] != -11 ||
+            q[1].data[6][5] != 99 || saved.tag != 3 || saved.data[6][5] != 41)
+            $fatal(1, "member copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int adjust(svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 0);
+    if (!p || svLeft(h, 1) != 0 || svRight(h, 1) != 1 || *p != 41) return 1;
+    if (update_neighbor()) return 1;
+    ++*p;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_selected_record_row_preserves_wide_logic_and_declared_bounds() {
+        let sv = r#"module top;
+    typedef struct { int tag; logic [36:0] data[7:6][5:3]; int extra; } packet_t;
+    packet_t q[$], empty;
+    int calls, rows;
+    function automatic int idx(); return calls++; endfunction
+    function automatic int row(); rows++; return 7; endfunction
+    import "DPI-C" function int transfer(inout logic [36:0] p[]);
+    initial begin
+        q.push_back(empty);
+        q.push_back(empty);
+        q[0].tag = 12;
+        q[0].extra = -13;
+        q[0].data[7][5] = {1'bz, 4'b00x1, 32'd41};
+        q[0].data[7][4] = 7;
+        q[0].data[7][3] = 14;
+        if (!transfer(q[idx()].data[row()])) $fatal(1, "C layout");
+        if (calls != 1 || rows != 1 ||
+            q[0].tag != 12 || q[0].extra != -13 ||
+            q[0].data[7][5] !== {1'bx, 4'b001z, 32'd42} || q[0].data[7][4] != 8 ||
+            q[0].data[7][3] != 14)
+            $fatal(1, "member selection");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int transfer(const svOpenArrayHandle a) {
+    if (svDimensions(a) != 1 || svLeft(a, 1) != 5 || svRight(a, 1) != 3) return 0;
+    // C starts at index 3. Each 37-bit value takes two words.
+    svLogicVecVal *p = svGetArrayPtr(a);
+    if (!p || p[4].aval != 41 || p[2].aval != 7 ||
+        (p[5].aval & 31) != 3 || (p[5].bval & 31) != 18) return 0;
+    ++p[4].aval;
+    ++p[2].aval;
+    p[5] = (svLogicVecVal){18, 17};
+    return 1;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_timed_array_member_replaces_only_the_captured_field() {
+        let sv = r#"module top;
+    typedef struct { int tag; int data[5:4]; int count; } row_t;
+    row_t q[$], empty, saved;
+    int calls;
+    function automatic int index();
+        return calls++;
+    endfunction
+    import "DPI-C" context task adjust(inout int items[]);
+    export "DPI-C" task update_neighbor;
+    task automatic update_neighbor();
+        #1;
+        q[0].tag = 7;
+        q[0].count = 31;
+        q[1].data[5] = 99;
+    endtask
+    initial begin
+        q.push_back(empty);
+        q.push_back(empty);
+        q[0].tag = 3;
+        q[0].data[5] = 41;
+        q[0].data[4] = -11;
+        saved = q[0];
+        adjust(q[index()].data);
+        if (calls != 1 || q[0].tag != 7 || q[0].count != 31 ||
+            q[0].data[5] != 42 || q[0].data[4] != -11 ||
+            q[1].data[5] != 99 || saved.tag != 3 || saved.data[5] != 41)
+            $fatal(1, "member copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int adjust(svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 5);
+    if (!p || svLeft(h,1) != 5 || svRight(h,1) != 4 || *p != 41) return 0;
+    if (update_neighbor()) return 1;
+    ++*p;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_inout_captures_properties_and_selection_once() {
+        let sv = r#"module top;
+    typedef int row_t[5:3];
+    class packet;
+        row_t fixed;
+        int data[];
+    endclass
+    import "DPI-C" context function void edit(inout int dst[3], output int result[3]);
+    int bank[2][5:3], calls;
+    packet pkt;
+    function automatic int index();
+        return calls++;
+    endfunction
+    initial begin
+        int sink[3];
+        pkt = new();
+        bank[0][5] = 41;
+        bank[1][5] = 88;
+        edit(bank[index()], sink);
+        if (calls != 1 || bank[0][5] != 42 || bank[1][5] != 88 || sink[2] != 42)
+            $fatal(1, "selection evaluated %0d times", calls);
+        pkt.fixed[5] = 41;
+        edit(pkt.fixed, pkt.data);
+        if (pkt.fixed[5] != 42 || pkt.data.size() != 3 || pkt.data[2] != 42)
+            $fatal(1, "property output");
+        pkt.data[0] = 41;
+        edit(pkt.data, pkt.fixed);
+        if (pkt.data[0] != 42 || pkt.fixed[5] != 11 || pkt.fixed[3] != 42)
+            $fatal(1, "property inout");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(int *dst, int *result) {
+    result[0] = 11;
+    result[1] = 12;
+    result[2] = ++dst[0];
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+            run_dpi(&sv.replace("context function", "function"), c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_sized_imports_keep_array_expression_context() {
         let sv = r#"module top;
     typedef int triple[3:1];
@@ -2945,6 +3849,91 @@ void fill(int *x) { x[0] = 42; }"#;
         for four_state in [false, true] {
             run_dpi(sv, c, four_state).unwrap();
             run_dpi(&sv.replace("context function", "function"), c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_context_import_writes_back_a_selected_real_row() {
+        let sv = r#"module top;
+    real samples[2][4:3];
+    import "DPI-C" context function void edit(inout real values[]);
+    initial begin
+        samples[0][4] = 1.5;
+        samples[0][3] = -2.25;
+        samples[1][4] = 9.5;
+        edit(samples[0]);
+        if (samples[0][4] != 2.0 || samples[0][3] != -4.5 || samples[1][4] != 9.5)
+            $fatal(1, "real row copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle values) {
+    double *p = svGetArrayPtr(values);
+    if (p && svLeft(values, 1) == 4 && svRight(values, 1) == 3) {
+        p[0] *= 2.0;
+        p[1] += 0.5;
+    }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+            run_dpi(&sv.replace("context function", "function"), c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_import_writes_back_a_flat_queue_member() {
+        let sv = r#"module top;
+    typedef struct { byte lanes[2]; byte tag; } row_t;
+    row_t q[$], r;
+    import "DPI-C" context function void edit(inout byte values[2]);
+    initial begin
+        r.lanes[0] = 7;
+        r.lanes[1] = -4;
+        r.tag = 42;
+        q.push_back(r);
+        edit(q[0].lanes);
+        if (q[0].lanes[0] != 9 || q[0].lanes[1] != -5 ||
+            q[0].tag != 42 || r.lanes[0] != 7)
+            $fatal(1, "flat queue member copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(signed char *values) {
+    values[0] += 2;
+    values[1] -= 1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+            run_dpi(&sv.replace("context function", "function"), c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_real_arrays_keep_each_element_in_a_context_call() {
+        let sv = r#"module top;
+    import "DPI-C" context function void scale(input real src[4:5], inout shortreal dst[2]);
+    real readings[5:4];
+    shortreal factors[2];
+    initial begin
+        readings[5] = 1.25;
+        readings[4] = -2.5;
+        factors[0] = 1.5;
+        factors[1] = -1.25;
+        scale(readings, factors);
+        if (factors[0] != 1.875 || factors[1] != 3.125)
+            $fatal(1, "precision lost during array argument conversion");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void scale(const double *src, float *dst) {
+    dst[0] *= src[0];
+    dst[1] *= src[1];
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
         }
     }
 
@@ -3276,7 +4265,6 @@ int exercise(int *y) {
         fork work(); join_none
         #1;
         disable fork;
-        #1;
         if (status() != 1) $fatal(1, "worker not notified");
         $finish;
     end
@@ -3291,6 +4279,222 @@ int status(void) { return observed; }"#;
         run_dpi(sv, c, false).unwrap();
         let error = run_dpi(sv, &c.replace("return observed;", "return 0;"), false).unwrap_err();
         assert!(error.contains("did not acknowledge disable"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_exported_task_disables_its_callers_named_block() {
+        let sv = r#"module top;
+    import "DPI-C" context task launch();
+    import "DPI-C" function int status();
+    export "DPI-C" task stop;
+    task automatic stop();
+        disable top.worker;
+        $fatal(1, "returned past disable");
+    endtask
+    initial begin
+        repeat (2) begin : worker
+            launch();
+            $fatal(1, "not disabled");
+        end
+        if (status() != 2) $fatal(1,"missing disable acknowledgement");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int observed;
+int launch(void) {
+    int rc = stop();
+    observed += rc && svIsDisabledState();
+    return rc;
+}
+int status(void) { return observed; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+        let error = run_dpi(sv, &c.replace("return rc;", "return 0;"), false).unwrap_err();
+        assert!(error.contains("did not acknowledge disable"), "{error}");
+        let error = run_dpi(sv, &c.replace("return rc;", "stop(); return rc;"), false).unwrap_err();
+        assert!(error.contains("called an export after disable"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disable_unwinds_nested_imports_and_checks_function_acknowledgement() {
+        let sv = r#"module top;
+    import "DPI-C" context task outer();
+    import "DPI-C" context function int inner();
+    import "DPI-C" function int status();
+    export "DPI-C" task bounce;
+    export "DPI-C" function stop;
+    task automatic bounce();
+        #1;
+        void'(inner());
+        $fatal(1, "returned from inner");
+    endtask
+    function automatic void stop();
+        process p;
+        p = process::self();
+        p.kill();
+        $fatal(1, "returned from kill");
+    endfunction
+    initial begin
+        fork begin
+            outer();
+            $fatal(1, "returned from outer");
+        end join
+        if (status() != 12) $fatal(1, "unwind order %0d", status());
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int outer(void) {
+    int rc = bounce();
+    svTimeVal t = { .type = sv_sim_time };
+    if (rc && svIsDisabledState() && !svGetTime(svGetScope(), &t) && t.low == 1)
+        seen = 10 * seen + 2;
+    return rc;
+}
+int inner(void) {
+    stop();
+    if (svIsDisabledState()) {
+        seen = 10 * seen + 1;
+        svAckDisabledState();
+    }
+    return 0;
+}
+int status(void) { return seen; }"#;
+        run_dpi(sv, c, true).unwrap();
+        for (invalid, message) in [
+            ("", "did not acknowledge disable"),
+            (
+                "svAckDisabledState(); stop();",
+                "called an export after disable",
+            ),
+        ] {
+            let error =
+                run_dpi(sv, &c.replace("svAckDisabledState();", invalid), true).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_exported_task_updates_an_indexed_class_member() {
+        let sv = r#"module top;
+    class state_t; int data; endclass
+    state_t pool[2];
+    import "DPI-C" context task drive();
+    export "DPI-C" task capture;
+    task automatic capture(input int id);
+        pool[id].data++;
+    endtask
+    initial begin
+        pool[0] = new; pool[1] = new;
+        drive();
+        #1;
+        if (pool[1].data != 1 || pool[0].data != 0) $fatal(1, "wrong handle");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int drive(void) { return capture(1); }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_exported_task_records_the_calling_process_by_index() {
+        let sv = r#"module top;
+    import "DPI-C" context task work(input int id);
+    import "DPI-C" function int status();
+    export "DPI-C" task pause_here;
+    process p[2];
+    task automatic pause_here(input int id);
+        p[id] = process::self();
+        #4;
+    endtask
+    initial begin
+        for (int i = 0; i < 2; i++) fork
+            automatic int j = i;
+            work(j);
+        join_none
+        #1;
+        p[0].kill();
+        if (status() != 1) $fatal(1,"immediate %0d", status());
+        wait fork;
+        if (status() != 3) $fatal(1,"final %0d", status());
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int work(int id) {
+    int rc = pause_here(id);
+    if (rc == svIsDisabledState() && rc == (id == 0)) seen |= 1 << id;
+    return rc;
+}
+int status(void) { return seen; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disable_distinguishes_activations_of_the_same_call_site() {
+        let sv = r#"module top;
+    import "DPI-C" context task work(input int id);
+    import "DPI-C" function int status();
+    export "DPI-C" task pause_here;
+    process p[2];
+    task automatic pause_here(input int id); #4; endtask
+    initial begin
+        for (int i = 0; i < 2; i++) fork
+            automatic int j = i;
+            begin
+                p[j] = process::self();
+                work(j);
+            end
+        join_none
+        #1;
+        p[0].kill();
+        if (status() != 1) $fatal(1, "wrong worker stopped");
+        wait fork;
+        if (status() != 3) $fatal(1, "second worker did not finish");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int work(int id) {
+    int rc = pause_here(id);
+    if (rc == svIsDisabledState() && rc == (id == 0)) seen |= 1 << id;
+    return rc;
+}
+int status(void) { return seen; }"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_preserves_caller_random_state() {
+        let sv = r#"module top;
+    import "DPI-C" context task work();
+    export "DPI-C" task tick;
+    task automatic tick(); #1; endtask
+    initial begin
+        process p;
+        int expected;
+        p = process::self();
+        p.srandom(1111);
+        expected = $urandom;
+        p.srandom(1111);
+        work();
+        if (expected != $urandom) $fatal(1, "random state changed");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int work(void) { return tick(); }"#;
+        run_dpi(sv, c, false).unwrap();
     }
 
     #[cfg(unix)]

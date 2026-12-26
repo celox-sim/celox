@@ -47,6 +47,13 @@ fn clocking_blocks_are_analyzed() {
         &"default clocking @(posedge clk); default input #10ns output #5ns; endclocking"
             .to_string(),
         &format!("{BLOCK} default clocking cb;"),
+        &format!("{BLOCK} int i; initial cb.q[i] <= 1;"),
+        &format!("{BLOCK} initial begin logic [7:0] q; cb.q <= 1; end"),
+        &"parameter D = 2; clocking cb @(posedge clk); output #D q; endclocking initial begin localparam D = 4; cb.q <= 1; end".to_string(),
+        &"clocking cb @(posedge clk); output negedge q; endclocking".to_string(),
+        &"clocking cb @(clk); default output negedge; output q; endclocking".to_string(),
+        &"clocking cb @(posedge clk); input negedge d; endclocking".to_string(),
+        &"clocking cb @(clk); default input negedge #1; input d; endclocking".to_string(),
         &format!("{BLOCK} initial cb.q <= ##2 1;"),
         &"default clocking dc @(posedge clk); input d; endclocking initial @(dc) q = dc.d;"
             .to_string(),
@@ -70,23 +77,18 @@ fn clocking_blocks_are_analyzed() {
 fn unsupported_clocking_constructs_name_themselves() {
     for (items, construct) in [
         (
-            &"clocking cb @(posedge clk); input negedge d; endclocking".to_string(),
+            &"clocking cb @(posedge clk or negedge d); input negedge d; endclocking".to_string(),
             "edge",
         ),
         (
-            &"clocking cb @(posedge clk); output negedge q; endclocking".to_string(),
+            &"clocking cb @(posedge clk or negedge d); output negedge q; endclocking".to_string(),
             "edge",
-        ),
-        (
-            &"clocking cb @(posedge clk); input e = d[3:0]; endclocking".to_string(),
-            "hierarchical expression",
         ),
         (
             &"clocking cb @(posedge clk); input d; property p; d; endproperty endclocking"
                 .to_string(),
             "clocking block",
         ),
-        (&format!("{BLOCK} initial cb.q[i] <= 1;"), "run-time index"),
         (
             &"if (1) begin : g clocking cb @(posedge clk); input d; endclocking end".to_string(),
             "generate block",
@@ -96,16 +98,6 @@ fn unsupported_clocking_constructs_name_themselves() {
                 .to_string(),
             "unpacked structure",
         ),
-        (
-            &format!("{BLOCK} initial begin logic [7:0] q; cb.q <= 1; end"),
-            "hides the clocking signal",
-        ),
-        (
-            &"parameter D = 2; clocking cb @(posedge clk); output #D q; endclocking \
-              initial begin localparam D = 4; cb.q <= 1; end"
-                .to_string(),
-            "hides a name of its output skew",
-        ),
     ] {
         assert_unsupported(items, construct);
     }
@@ -114,6 +106,14 @@ fn unsupported_clocking_constructs_name_themselves() {
 #[test]
 fn illegal_clockvar_uses_are_errors() {
     for (items, rule) in [
+        (
+            &"clocking cb @(posedge clk); output e = q + 1; endclocking".to_string(),
+            "writable signal",
+        ),
+        (
+            &"clocking cb @(posedge clk); inout e = {d, 1'b1}; endclocking".to_string(),
+            "writable signal",
+        ),
         (&format!("{BLOCK} initial q <= ##2 1;"), "requires a synchronous drive"),
         (&format!("{BLOCK} initial q = ##2 1;"), "requires a synchronous drive"),
         (&format!("{BLOCK} initial cb.q <= ##(-1) 1;"), "non-negative"),
@@ -164,6 +164,25 @@ fn illegal_clockvar_uses_are_errors() {
     ] {
         assert_invalid(items, rule);
     }
+}
+
+#[test]
+fn a_generate_region_cannot_declare_a_modport() {
+    let source = "`timescale 1ns/1ns
+        interface Bus(input bit clk);
+            bit s;
+            clocking cb @(posedge clk); input s; endclocking
+            generate modport driver(clocking cb); endgenerate
+        endinterface
+        module Driver(Bus.driver b); endmodule
+        module Top; bit clk; Bus b(clk); Driver d(b); endmodule";
+    let error = analyze(source)
+        .expect_err("modport inside generate region")
+        .into_error();
+    assert!(
+        matches!(&error, AnalyzerError::Parse(message) if message.contains("modport")),
+        "{error:?}"
+    );
 }
 
 /// A variable that hides an interface instance of the same name is no

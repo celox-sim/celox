@@ -67,7 +67,8 @@ typedef struct dpi_invocation {
     pthread_mutex_t lock;
     pthread_cond_t turn;
     int running, stop, started, request, entry;
-    int disabled, acknowledged, failed;
+    int disabled, acknowledged, failed, called_after_disable;
+    size_t process;
     dpi_scope *scope;
     uint64_t ticks;
     const char *caller_file;
@@ -80,6 +81,10 @@ typedef struct dpi_invocation {
 // The scheduler thread owns the list. A worker only touches its own call.
 static _Thread_local dpi_invocation *active;
 static _Thread_local unsigned long long serial;
+static _Thread_local size_t dpi_process = SIZE_MAX;
+
+void celox_dpi_set_process(size_t process) { dpi_process = process; }
+
 typedef struct { int scope; size_t count; int context, task; } dpi_signature;
 static const dpi_signature entries[];
 static const size_t entry_count;
@@ -178,6 +183,7 @@ static void dpi_handoff(dpi_invocation *call, int request) {
 static int dpi_callback(int request, int task, dpi_value *values, size_t count) {
     dpi_invocation *call = current;
     if (!call) return 1;
+    if (call->disabled) call->called_after_disable = 1;
     if (call->disabled || !entries[call->entry].context || request <= 0 ||
         (task && !entries[call->entry].task)) {
         call->failed = 1;
@@ -232,6 +238,7 @@ long long celox_dpi_begin(int entry, int instance, const char *file, int line) {
     }
     call->callback = call->arguments;
     call->entry = entry;
+    call->process = dpi_process;
     call->scope = entries[entry].context ? s : NULL;
     // The call area for this string is reused before the worker starts.
     if (entries[entry].context && file && *file && line > 0) {
@@ -395,17 +402,30 @@ void celox_dpi_end(long long handle) {
     free(call);
 }
 
-int celox_dpi_disable(long long handle) {
-    dpi_invocation *call = dpi_lookup(handle);
-    if (!call || call->request <= 0) return 0;
+static int dpi_disable(dpi_invocation *call, uint64_t ticks) {
     pthread_mutex_lock(&call->lock);
+    call->ticks = ticks;
     call->disabled = call->running = 1;
     pthread_cond_signal(&call->turn);
     while (call->running) pthread_cond_wait(&call->turn, &call->lock);
-    int status = call->request;
+    int status = call->called_after_disable ? 2 : call->request != 0;
     pthread_mutex_unlock(&call->lock);
-    celox_dpi_end(handle);
+    celox_dpi_end(call->handle);
     return status;
+}
+
+// A disable unwinds every import waiting on an export of this dynamic
+// process, innermost first (35.9). Each worker gets its chance to
+// acknowledge the disable even if a nested import already failed.
+int celox_dpi_disable_process(size_t process, uint64_t ticks) {
+    int failed = 0;
+    for (dpi_invocation *call = active, *next; call; call = next) {
+        next = call->next;
+        if (call->process != process || call->request <= 0) continue;
+        int status = dpi_disable(call, ticks);
+        if (!failed) failed = status;
+    }
+    return failed;
 }
 
 void celox_dpi_cleanup(void) {

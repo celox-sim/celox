@@ -2412,6 +2412,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid class item.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Invalid module instantiation\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:27: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:28: Syntax in assignment statement l-value.\n<case>/source_0.sv:29: syntax error\n<case>/source_0.sv:29: error: Invalid module instantiation\n<case>/source_0.sv:30: error: Invalid module instantiation\n<case>/source_0.sv:31: error: Invalid module instantiation\n<case>/source_0.sv:32: error: Invalid module item.\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:33: error: Invalid module instantiation\n<case>/source_0.sv:40: error: Invalid module item.\n<case>/source_0.sv:44: syntax error\n<case>/source_0.sv:44: error: Malformed statement\n<case>/source_0.sv:9: assert: pform.cc:1478: failed assertion lexical_scope == cur_module\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "class::module_class_overrides_access_instance_handles",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

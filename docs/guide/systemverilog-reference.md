@@ -101,10 +101,10 @@ A bind directive binds once however many instances of the module holding it the 
 | Aspect | Not supported |
 | --- | --- |
 | **Storage and contexts** | Nets, parameters, and `static`, `rand`, or `const` class properties |
-| **Scalar and nested members** | Whole-struct equality on structs containing `real` or `shortreal` members. Fixed-size arrays of such structs. Equality comparisons between dynamic containers of such structs. |
-| **Fixed-size array members** | Fixed-size arrays of enums, packed aggregates, strings, handles or unpacked structs. Initial values on array members. Structs with array members used as ports, class properties, reference arguments or subroutine results. |
+| **Scalar and nested members** | Whole-struct equality on structs containing `real` or `shortreal` members. Equality comparisons between dynamic containers of such structs. |
+| **Fixed-size array members** | Arrays of tagged unions or class handles. For arrays of unpacked structs, elements with non-integral fields, mixed two-state and four-state fields or member initializers. Initial values on array members. Structs with array members used as ports, class properties, reference arguments or subroutine results. |
 | **Dynamic container members (7.2.1)** | Declared initial values on container members; fixed-size arrays of dynamic containers (`int a[2][$]`); `%p` of a struct with a container member; fixed-size arrays of such structs; mutating a container member of a struct stored inside another container (`q[i].m.push_back(x)`, `q[i].m[j] = x`, `q[i].m = x` — read-only there) |
-| **Fixed-size arrays of structs** | Module ports, member initializers, and multidimensional arrays of structs with strings. Arrays of structs with only handles, dynamic containers, or mixed-state integral leaves |
+| **Fixed-size arrays of structs** | Module ports, member initializers and arrays of structs with dynamic containers or class handles |
 | **Member initial values (7.2.2)** | Typedef member initializers that depend on a real parameter. Initializers on enum, array, container or other nonnumeric members. Whole nested-struct member initializers. Defaulted struct types in module ports, subroutine arguments/results or dynamic containers. |
 
 ### Procedural `force`/`release` and `assign`/`deassign` {#procedural-force-and-assign}
@@ -139,8 +139,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 
 | Aspect | Not supported |
 | --- | --- |
-| **Declarations (14.3, 14.4)** | `$global_clock` (14.14); edge skews; clockvars of unpacked structures, unpacked arrays and containers; clockvars of hierarchical expressions (14.5); property, sequence and `let` declarations in a clocking block; clocking blocks in generate blocks |
-| **Synchronous drives (14.16)** | Drives of selects with run-time indices; drives of nets; drives in a procedure whose own variable hides the clockvar's signal, or whose own declaration hides a name of the output skew |
+| **Declarations (14.3, 14.4)** | `$global_clock` (14.14); edge skews on complex clocking events; clockvars of unpacked structures, unpacked arrays and containers; output or inout clockvars connected to nonconstant selects, net selects or hierarchical lvalues (14.5); property, sequence and `let` declarations in a clocking block; clocking blocks in generate blocks |
 
 ### Named events and mailboxes {#named-events}
 
@@ -188,7 +187,7 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | Aspect | Not supported |
 | --- | --- |
 | **Qualifiers (13.5.2)** | `ref static` |
-| **Actual arguments** | Elements of dynamic arrays, queues, or associative arrays; elements of class properties |
+| **Actual arguments** | Elements of nested containers or fixed-size array class properties, and elements stored as unpacked aggregates or wide records |
 | **Operations on `ref` formals** | Partial (bit/part-select) writes to a formal bound to a class property or its member; selects on a formal bound to an array element at a run-time-only position |
 
 ### Deferred assertions, assertion controls, and sampled values {#sampled-values}
@@ -1216,9 +1215,14 @@ such an import is a run-time error that names the import and says it was
 elaborated without its C body. It is off unless requested; simulation and
 every other build keep the error.
 
-On POSIX hosts, pass each C source file to `celox run --dpi-source FILE.c`.
+On POSIX hosts, repeat `--dpi-source FILE` for each source file. For
+example, `celox run top.sv --dpi-source model.c --dpi-source driver.cpp`
+compiles the C code with `cc` and uses `c++` for the C++ code and final link.
+C++ sources can use the extensions `.cc`, `.cpp`, `.cxx` and `.C`.
 Celox provides `svdpi.h` for the standard types and APIs and `sv_dpi.h` for
-design-specific callback prototypes. It compiles the sources with `cc`.
+design-specific callback prototypes. Use `extern "C"` for DPI entry points
+defined in C++ when the generated header does not declare them.
+
 On Linux, libraries passed to `celox run --dpi-lib` can also call back into SV.
 On Linux with glibc, each simulation loads its precompiled callback libraries
 and their dependencies in a separate loader namespace. On other Linux systems,
@@ -1228,7 +1232,7 @@ run simulations that use the same callback library in separate processes.
 | --- | --- |
 | Declarations and call sites | Function imports in a module, package or `$unit`. Calls in procedural statements, continuous assignments, `always_comb` and subroutines. Positional, named and default arguments |
 | Function types | `bit`, `logic`, integer types, `real`, `shortreal`, `chandle`, `string`, packed arrays, typedefs, enums, packed structs and unions, and fixed-layout unpacked structs. Results are small types or `void` under 35.5.5 |
-| Array arguments | Fixed-size unpacked arrays and open arrays (35.5.6.1). Fixed-size inputs can also take array expressions. One-dimensional dynamic arrays and queues can hold wide packed vectors |
+| Array arguments | Fixed-size unpacked arrays and open arrays (35.5.6.1). Inputs can take array expressions, including selected rows and function results. Dynamic arrays and queues can hold wide packed vectors |
 | Callbacks | A `context` import can call an exported function or task. Functions can call only functions. Tasks can wait for simulation time to advance in SV before returning to C |
 
 For tasks and callbacks from Rust, pass preprocessed SV sources to
@@ -1252,8 +1256,16 @@ without a DPI export.
 If several files register compilation-unit scopes, look them up by
 `$unit[i]`, where `i` is the zero-based source file index.
 Use `svPutUserData` and `svGetUserData` to store data per scope.
-When `disable fork` kills the caller, the suspended C task receives a
-disable notification.
+
+An exported task can use `disable top.worker` to stop the named block
+that called the import. If a named block disable, `disable fork` or
+`p.kill()` ends the caller while C is waiting for an export, the suspended
+imports resume from the innermost call outwards. Check
+`svIsDisabledState()` when the export returns. A
+disabled C task must return 1. A disabled C function must call
+`svAckDisabledState()` before returning. Calling another export after
+the disable or missing the acknowledgement ends the simulation with
+an error (35.9).
 
 For the exact 64-bit tick count, set `t.type = sv_sim_time` and call
 `svGetTime(NULL, &t)`. Combine `t.high` and `t.low` as unsigned words.
@@ -1268,13 +1280,19 @@ For example, an unpacked struct on the first argument of a callback with the C n
 `total` gets the C type `celox_dpi_total_0_t`. The suffix uses the zero-based
 position where the type was first declared.
 The generated `sv_dpi.h` declares the C layout, including nested structs,
-strings, packed vectors and fixed-size integral array members. Declarations
-sharing a C name must agree on types, directions and array bounds.
+strings, packed vectors and fixed-size array members. For a member
+declared as `item_t items[5:4]`, C accesses
+`items[4]` as `items[0]` and `items[5]` as `items[1]`. Each element
+includes the padding in `sizeof(item_t)`. Declarations sharing a C name
+must agree on types, directions and array bounds.
 
 Open arrays are permitted on imports. Dynamic arrays and queues can be
 passed to `input` and `inout` open arrays, including arrays of fixed-size
 rows such as `int data[][5:3]`. Elements can be unpacked structs with
-integral, string, `real`, `shortreal` or fixed-size integral array fields.
+integral, string, `real` or `shortreal` fields. A fixed-size array field may
+contain integers, enums, packed structs, untagged packed unions,
+`real`, `shortreal`, `string` or `chandle` values. It may also contain records whose fields are all
+two-state integers or all four-state integers.
 Inner dimensions can also have variable length. When rows differ in length,
 `svGetArrayPtr` returns null and `svSizeOfArray` returns zero. Access each
 element by its indices, for example with `svGetArrElemPtr2`. An index
@@ -1302,7 +1320,9 @@ host C compiler (`cl` on MSVC, otherwise `cc`) during simulator construction.
 On Linux, precompiled libraries referencing the array API also need `cc`.
 
 Fixed-size unpacked arrays use C layout, with the lowest index first along
-each dimension. A dynamic array or queue can be passed to a fixed-size
+each dimension. An array element can be an unpacked struct that combines
+two-state and four-state fields, floating-point values or `chandle` fields.
+A dynamic array or queue can be passed to a fixed-size
 formal with an equivalent element type. The length must match on entry
 for `input` and `inout`. An `output` replaces the contents on return.
 If a bounded queue is too small, it keeps the first elements and Celox
@@ -1314,6 +1334,11 @@ the packed part and dimension 1 selects the outermost unpacked dimension.
 For example, passing `int a[3:1]` to `input int a[]` gives `svLeft(a, 1)`
 equal to 3 and `svRight(a, 1)` equal to 1. The first element in memory is
 at `svGetArrElemPtr1(a, 1)`.
+
+Passing `bank[i]` from `int bank[2][5:3]` preserves the row's bounds
+`[5:3]`. Passing a slice such as `bank[i][5:4]` gives a new range
+`[0:1]`. For a writable selection, Celox evaluates the index once
+and writes the result back to that selection when the call returns.
 
 A scalar `output` or `inout` argument is a pointer to its C type (a pointer
 to `const char *` for `string`). A string or packed array passed to the

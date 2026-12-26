@@ -39,6 +39,10 @@ MODULES = {
         "parity_sound",
         "field_sound",
     ],
+    "X86Predicate": [
+        "low_byte_sound", "movzx_sound", "full_test_counterexample",
+        "clean_setcc", "masked_byte", "extended_byte",
+    ],
     "MirIdentity": ["identities_sound", "mov32_required"],
     "MirDce": ["mark_least", "mark_sound", "dce_sound", "dce_fixed"],
     "MirPipeline": ["pipeline_sound"],

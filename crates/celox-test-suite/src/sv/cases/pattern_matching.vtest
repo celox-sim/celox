@@ -566,3 +566,51 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "returned x=41\nconditional x=41\nget=42\nget=0\nnamed h=3\npacked array ok\nfive\n"))
+
+(case fixed_real_array_pattern
+  (source "fixed_real_array_pattern.sv" #"
+module Top(output bit good);
+    typedef union tagged { int Words[]; real Samples[2]; } packet_t;
+    packet_t packet;
+    real samples[2], saved[2];
+    initial begin
+        samples[0] = -1.25;
+        samples[1] = 3.5;
+        packet = tagged Samples samples;
+        if (packet matches tagged Samples .v) begin
+            saved = v;
+            good = v[0] == -1.25 && v[1] == 3.5;
+        end
+        packet.Samples[0] = 2.0;
+        good &= saved[0] == -1.25 && saved[1] == 3.5;
+        saved[1] = 0.0;
+        wait (packet matches tagged Samples .row &&& (row[1] == 3.5))
+            saved = row;
+        good &= saved[0] == 2.0 && saved[1] == 3.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))
+
+(case floating_array_struct_pattern
+  (source "floating_array_struct_pattern.sv" #"
+module Top(output bit good);
+    typedef struct { int id; shortreal bias[2]; real gain[2]; int tag; } entry_t;
+    entry_t data;
+    initial begin
+        data.id = 17;
+        data.bias[0] = -1.25;
+        data.bias[1] = 0.5;
+        data.gain[0] = -3.5;
+        data.gain[1] = 2.25;
+        data.tag = 42;
+        if (data matches '{17, .offsets, .values, 42}) begin
+            good = offsets[0] == -1.25 && offsets[1] == 0.5 &&
+                   values[0] == -3.5 && values[1] == 2.25;
+        end
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))

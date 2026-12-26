@@ -143,6 +143,52 @@
       "detail": "Verilator 5.054 reports tagged unions, void tagged members, pattern variables and &&& expressions as unsupported, which IEEE 1800-2023 7.3.2 and 12.6 require. Celox executes the unchanged cases on every backend.",
       "expectation": "Simulation",
       "known_issue": {
+        "id": "sv_verilator_pattern_matching",
+        "category": "simulator_compile_limitation",
+        "phase": "compile",
+        "observed_version": "Verilator 5.054",
+        "reason": "Verilator 5.054 reports tagged unions, void tagged members, pattern variables and &&& expressions as unsupported, which IEEE 1800-2023 7.3.2 and 12.6 require. Celox executes the unchanged cases on every backend.",
+        "upstream": [],
+        "evidence": [
+          "verification/repros/sv_pattern_matching_verilator.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ]
+      },
+      "name": "pattern_matching::fixed_real_array_pattern",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "Verilator 5.054 reports tagged unions, void tagged members, pattern variables and &&& expressions as unsupported, which IEEE 1800-2023 7.3.2 and 12.6 require. Celox executes the unchanged cases on every backend.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "id": "sv_verilator_pattern_matching",
+        "category": "simulator_compile_limitation",
+        "phase": "compile",
+        "observed_version": "Verilator 5.054",
+        "reason": "Verilator 5.054 reports tagged unions, void tagged members, pattern variables and &&& expressions as unsupported, which IEEE 1800-2023 7.3.2 and 12.6 require. Celox executes the unchanged cases on every backend.",
+        "upstream": [],
+        "evidence": [
+          "verification/repros/sv_pattern_matching_verilator.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ]
+      },
+      "name": "pattern_matching::floating_array_struct_pattern",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "Verilator 5.054 reports tagged unions, void tagged members, pattern variables and &&& expressions as unsupported, which IEEE 1800-2023 7.3.2 and 12.6 require. Celox executes the unchanged cases on every backend.",
+      "expectation": "Simulation",
+      "known_issue": {
         "category": "simulator_compile_limitation",
         "evidence": [
           "verification/repros/sv_pattern_matching_verilator.json",

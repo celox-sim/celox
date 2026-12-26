@@ -1722,6 +1722,50 @@
     "sv_conditional_known_one": {
       "title": "A multi-bit condition with a known one and an X merges the arms of an integral conditional",
       "standard": "IEEE 1800-2023 11.4.7, 11.4.11"
+    },
+    "sv_record_array_index_x": {
+      "title": "Unknown index of a record array in a queue writes element zero",
+      "standard": "IEEE 1800-2023 7.4.5"
+    },
+    "sv_records_real_function_result": {
+      "title": "A function returning a fixed array of unpacked structures with real fields returns zeros",
+      "standard": "IEEE 1800-2023 7.6, 13.4.1, 13.5.1"
+    },
+    "sv_invalid_row_slice_read": {
+      "title": "An invalid row index leaves the previous slice value intact on read",
+      "standard": "IEEE 1800-2023 7.4.5, 7.4.6"
+    },
+    "sv_array_argument_order": {
+      "title": "Unpacked array arguments with opposite ranges copy by numeric index",
+      "standard": "IEEE 1800-2023 7.6, 13.5.1"
+    },
+    "sv_queue_member_output_index": {
+      "title": "A single output argument evaluates the index selecting a queue record multiple times",
+      "standard": "IEEE 1800-2023 13.5, 10.4"
+    },
+    "sv_property_array_ref_assignment": {
+      "title": "A whole-array assignment from a reference to a class property loses the elements of a real array",
+      "standard": "IEEE 1800-2023 7.6, 13.5.2"
+    },
+    "sv_pattern_array_bindings": {
+      "title": "Structure pattern variables lose the elements of fixed real and shortreal array members",
+      "standard": "IEEE 1800-2023 12.6"
+    },
+    "sv_property_array_row_copy_out": {
+      "title": "A row of a class property remains unchanged after an output or inout call",
+      "standard": "IEEE 1800-2023 7.6, 13.5"
+    },
+    "sv_queue_string_array_comparison": {
+      "title": "Equality of an unpacked string array in a queue element gives inconsistent results",
+      "standard": "IEEE 1800-2023 7.4.6, 11.2.2, 11.4.5"
+    },
+    "sv_row_selector_per_element": {
+      "title": "A read of an unpacked row evaluates the row selector once per element",
+      "standard": "IEEE 1800-2023 7.4.6, 7.6, 13.4.1"
+    },
+    "sv_negative_member_row_store": {
+      "title": "A row written through a negative index into an array field of a queue element keeps its old value",
+      "standard": "IEEE 1800-2023 7.4.5, 7.6"
     }
   },
   "cases": [
@@ -8019,6 +8063,190 @@
       "classification": "xezim_bug",
       "bug": "sv_global_clock_future_sample",
       "note": "The next samples after the first four attempts are 3, 4, 4 and 0. The first three are true; xezim 0.11.7 executes none of the three pass actions."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::record_array_leaf_in_tagged_payload",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "xezim 0.11.7 parses tagged Payload as a complete expression and rejects the following identifier x. The Payload member has a data_t payload."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::record_array_checked_indices",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "xezim 0.11.7 expects a semicolon before the literal 31 in tagged Full 31, so the tag and index checks never run."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::record_array_members_in_containers_four_state",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_array_index_x",
+      "note": "The first item retains its mixed X/Z value through the write to item 1. After q[0].items[i].n = '0 with i = 'x, xezim 0.11.7 reports all zeros for item 0. The write through an invalid index should leave it unchanged."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::real_fields_in_fixed_record_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_records_real_function_result",
+      "note": "The input retains scale 1.25 and n = 41. In xezim 0.11.7 the returned array has 0.0 and 0 for the two updated fields, where the function body computes 2.5 and 42."
+    },
+    {
+      "suite": "sv",
+      "name": "types::selected_row_slices_four_state",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_invalid_row_slice_read",
+      "note": "Reading a[row(2)][6:4] from a two-row array should yield three unknown four-state elements. In xezim 0.11.7 items still contains 1xz0, z010 and 0101 from the previous valid read. The writes through invalid row indices leave row 0 unchanged."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_arguments",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_array_argument_order",
+      "note": "In xezim 0.11.7 the function sees values[4] = -2.5 and factors[1] = -1.25. The leftmost actual elements are 1.25 and 1.5, respectively. The inout write doubles scales[0] to 3.0 while scales[1] stays -1.25. With declaration-order correspondence, scales[1] becomes -2.5."
+    },
+    {
+      "suite": "sv",
+      "name": "tagged_unions::fixed_real_array_payload",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "Xezim 0.11.7 rejects the identifier payload in the constructor tagged Samples samples with \"expected Semicolon, found Identifier 'samples'\" before it can check the two real elements."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_row_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_copy_semantics",
+      "note": "In xezim 0.11.7, snapshot receives the original row, but the writes through row leave data[1] at {2.75, -0.5}. Both row and view alias data[1] across the delay, so view[1] must see 2.25 and row[0] must become 2.5. Verilator 5.054 produces those results."
+    },
+    {
+      "suite": "sv",
+      "name": "tagged_unions::fixed_real_array_equality",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "Xezim 0.11.7 rejects tagged Samples samples with \"expected Semicolon, found Identifier 'samples'\" before it can compare the two real elements, signed zeros or NaNs."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_forwarded_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_copy_semantics",
+      "note": "Xezim 0.11.7 changes both indices to zero but leaves data[1][1] at {2.75, -0.5} and snapshot at {0.0, 0.0}. The inner call binds the same row twice through a matrix ref before either index changes. Its writes must reach the saved row and snapshot across the delay. Verilator 5.054 produces {2.5, 2.25} and {2.75, -0.5}."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_reference_bounds",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_copy_semantics",
+      "note": "Xezim 0.11.7 leaves copy[0] at 1.0 and snapshot[1] at 2.0 after outer and inner assign to the ref formals. The invalid row at index 3 of a three-row matrix reads as two 0.0 values and ignores writes (IEEE 1800-2023 7.4.5, Table 7-1). Verilator 5.054 instead copies the first row into copy. Celox overwrites both destinations with zeros and preserves the neighboring matrix."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_queue_actuals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_queue_member_output_index",
+      "note": "The output actual q[pick()].gain[1] selects a single destination at return. xezim 0.11.7 calls pick four times. Both updated array elements and the untouched fields have the expected values."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_property_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_property_array_ref_assignment",
+      "note": "After writing through the reference to h.entry.gain, xezim 0.11.7 reads 1.75 and 0.375 from row inside the task. Immediately after snapshot = row both snapshot elements are zero, and the caller receives those zeros."
+    },
+    {
+      "suite": "sv",
+      "name": "pattern_matching::fixed_real_array_pattern",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "xezim 0.11.7 rejects the payload identifier in tagged Samples samples before evaluating the pattern."
+    },
+    {
+      "suite": "sv",
+      "name": "pattern_matching::floating_array_struct_pattern",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_pattern_array_bindings",
+      "note": "The condition matches both integer fields. xezim 0.11.7 reads -1.25 and 0.5 from bias and -3.5 and 2.25 from gain before the match, then reads zero from all four elements of the bound arrays."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_property_rows",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_property_array_row_copy_out",
+      "note": "xezim 0.11.7 reads zeros from both rows selected for output immediately after fill. The following inout call also leaves them at zero. The unselected rows and the integer properties retain their original values."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::string_array_fields_bit_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_string_array_bit_stream_size",
+      "note": "xezim 0.11.7 reports 2048 bits for both a field with two empty strings and the field holding one and Second. Their contents require 0 and 72 bits. Including the int fields, the two records together occupy 136 bits in the bit stream."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::string_array_field_equality",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_queue_string_array_comparison",
+      "note": "In xezim 0.11.7 the queue contains red and blue. expected === q[0].names returns 0 with the same two strings. After changing expected[1] to green, q[0].names != expected also returns 0. The equivalent dynamic array comparison passes."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::selected_array_member_rows_four_state",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_row_selector_per_element",
+      "note": "Reading one row of three four-state elements calls the selector three times in xezim 0.11.7. The write calls it once, leaving calls = 4 instead of 2."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::selected_array_member_rows_real",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_row_selector_per_element",
+      "note": "The single select_row() on the read side runs three times in xezim 0.11.7. The write adds one more call, so the final count is 4."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::selected_array_member_rows",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_row_selector_per_element",
+      "note": "The selector function in the string row read increments calls three times in xezim 0.11.7, once per element. The write increments it once more. There is one index expression on each side of the copy."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::negative_bounds_on_array_members",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_negative_member_row_store",
+      "note": "xezim 0.11.7 reads 41, -9, 14 for the row at index -2. Incrementing row[1] gives 42. Writing the row back leaves the first element of packets[0].data[-2] at 41."
+    },
+    {
+      "suite": "sv",
+      "name": "fork_control::subroutines_disable_named_blocks",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_disable_module_qualified_block",
+      "note": "At time 1 the function disables Top.first in a different process. In xezim 0.11.7 that block remains suspended until time 4 and adds 10. The observed count at time 5 is 12 instead of 3."
     }
   ]
 }

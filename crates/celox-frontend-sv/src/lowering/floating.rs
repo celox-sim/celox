@@ -125,6 +125,68 @@ pub(super) fn precision_with(
     }
 }
 
+/// A real heap element is decoded on read. Recover its storage and the
+/// inverse conversion for copy-out without changing the whole field's type.
+pub(super) fn decoded_element(
+    expr: &sv::ir::Expr,
+) -> Option<(&sv::ir::Expr, sv::ir::SystemFunction)> {
+    use sv::ir::{Callee, Expr, SystemFunction as F};
+    let Expr::Call {
+        callee: Callee::System(decode),
+        args,
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    let encode = match decode {
+        F::Bitstoreal => F::Realtobits,
+        F::Bitstoshortreal => F::Shortrealtobits,
+        _ => return None,
+    };
+    Some((args.first()?.as_ref()?, encode))
+}
+
+/// The formal retains the precision of an array whose heap field holds bits.
+pub(super) fn array_precision(var: &SvVariable) -> Option<FP> {
+    var.float.filter(|_| !var.array_dims.is_empty())
+}
+
+/// Preserve the array marker when a row is captured for a later write.
+pub(super) fn array_element_width(var: &SvVariable) -> Option<Box<sv::ir::ConstExpr>> {
+    Some(Box::new(sv::ir::ConstExpr::Literal(
+        array_precision(var)?.width().to_string(),
+    )))
+}
+
+/// Recover the array storage wrapped by `expr_from_selection`. A one-element
+/// row and a scalar have the same width but only the scalar converts on write.
+pub(super) fn array_target(
+    actual: &sv::ir::Expr,
+    variables: &HashMap<SourceVarId, SvVariable>,
+    names: &VariableNames,
+) -> Option<sv::ir::LValue> {
+    use sv::ir::{Expr, LValue};
+    let Expr::Select { expr, msb, lsb, .. } = actual else {
+        return None;
+    };
+    let Expr::Concat(storage) = &**expr else {
+        return None;
+    };
+    let [Expr::Ident(name)] = storage.as_slice() else {
+        return None;
+    };
+    let var = variables.get(names.get(name)?)?;
+    Some(LValue::Select {
+        name: name.clone(),
+        msb: msb.clone(),
+        lsb: lsb.clone(),
+        array_slice_width: Some(array_element_width(var)?),
+        array_slice_reversed: false,
+        window: None,
+    })
+}
+
 /// The storage of a whole unpacked array contains the payloads of all
 /// its elements. Only a scalar real target needs a numeric conversion.
 pub(super) fn target_precision(

@@ -117,7 +117,7 @@ pub(super) fn try_emit_load_fold(
             CmpKind::GeS => CmpKind::GeU,
             other => other,
         };
-        emit_setcc(asm, resolve(assignment, result), kind)?;
+        asm.predicate_value(assignment, result, kind)?;
         return Ok(true);
     }
     Ok(false)
@@ -348,7 +348,7 @@ fn emit_inst_with_memory(
                 let l = preg_to_reg64(resolve(assignment, *lhs));
                 asm.cmp(l, mem)?;
             }
-            emit_setcc(asm, resolve(assignment, *dst), *kind)?;
+            asm.predicate_value(assignment, *dst, *kind)?;
             Ok(true)
         }
         MInst::CmpImm {
@@ -358,7 +358,7 @@ fn emit_inst_with_memory(
             kind,
         } if *lhs == memory_vreg => {
             asm.cmp(qword_ptr(memory), *imm)?;
-            emit_setcc(asm, resolve(assignment, *dst), *kind)?;
+            asm.predicate_value(assignment, *dst, *kind)?;
             Ok(true)
         }
         MInst::BitNot { dst, src } if *src == memory_vreg => {

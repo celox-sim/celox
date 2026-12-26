@@ -19,8 +19,53 @@ fn array_offset(bounds: &[(i32, i32)], mut stride: usize, mut slot: usize) -> us
     offset
 }
 
+/// Both slices and string arrays can have an aggregate wrapper. Loading
+/// a whole field retains its bounds even if the field holds one string.
+fn array_payload(actual: &Expr) -> (&Expr, bool) {
+    if let Expr::Concat(parts) = actual
+        && let [value] = parts.as_slice()
+    {
+        let field = matches!(value, Expr::Call {
+            callee: sv::ir::Callee::Object(op), ..
+        } if matches!(&**op, sv::ir::ObjectOp::Load(_)));
+        (value, !field)
+    } else {
+        (actual, false)
+    }
+}
+
+/// A row keeps the trailing dimensions of its declaration. A slice
+/// renumbers only its outermost remaining dimension from zero.
+fn array_bounds(
+    declared: &[(i128, i128)],
+    width: usize,
+    selected: usize,
+    rank: usize,
+    slice: bool,
+) -> Result<Vec<(i128, i128)>, sv::AnalyzerError> {
+    let start = declared
+        .len()
+        .checked_sub(rank)
+        .ok_or_else(|| unsupported("DPI-C array rank"))?;
+    let mut bounds = declared[start..].to_vec();
+    if slice {
+        let stride = declared[..=start]
+            .iter()
+            .try_fold(width, |width, &(left, right)| {
+                let count = usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)?;
+                width.is_multiple_of(count).then(|| width / count)
+            })
+            .ok_or_else(|| unsupported("DPI-C array slice bounds"))?;
+        if stride == 0 || selected == 0 || !selected.is_multiple_of(stride) {
+            return Err(unsupported("DPI-C array slice width"));
+        }
+        bounds[0] = (0, (selected / stride - 1) as i128);
+    }
+    Ok(bounds)
+}
+
 pub(super) struct Array<'a> {
-    structure: Option<&'a DpiStructure>,
+    formal: &'a DpiArgument,
     pub(super) target: LValue,
     element: DpiType,
     bounds: Vec<(i32, i32)>,
@@ -35,7 +80,8 @@ pub(super) struct Array<'a> {
 
 impl Array<'_> {
     fn stride(&self) -> usize {
-        self.structure
+        self.formal
+            .structure()
             .map_or_else(|| self.element.c_bytes(), |s| s.bytes)
     }
 
@@ -66,22 +112,45 @@ impl Array<'_> {
 /// Bit position in this SV field and byte offset in its C structure.
 /// A record keeps the entire array in one field, even when successive
 /// elements share a byte. C gives each element its own storage.
-fn field_elements(field: &DpiField) -> impl Iterator<Item = (usize, usize)> + '_ {
-    let count = field
-        .bounds
-        .iter()
-        .map(|(l, r)| l.abs_diff(*r) as usize + 1)
-        .product::<usize>();
-    (0..count).map(move |slot| {
-        let byte = field.byte_offset + array_offset(&field.bounds, field.ty.c_bytes(), slot);
-        (slot * field.ty.width(), byte)
+fn field_elements<'a>(
+    field: &'a DpiField,
+    arrays: &'a [sv::ir::DpiRecordArray],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let size = |bounds: &[(i32, i32)]| {
+        bounds
+            .iter()
+            .map(|(l, r)| l.abs_diff(*r) as usize + 1)
+            .product::<usize>()
+    };
+    let rank = arrays.iter().map(|array| array.rank).sum();
+    let (outer, leaf) = field.bounds.split_at(rank);
+    let count = size(leaf);
+    (0..size(&field.bounds)).map(move |index| {
+        let slot = index % count;
+        let mut bit = slot * field.ty.width();
+        let mut byte = field.byte_offset + array_offset(leaf, field.ty.c_bytes(), slot);
+        let mut index = index / count;
+        let mut end = outer.len();
+        for array in arrays {
+            let bounds = &outer[end - array.rank..end];
+            let n = size(bounds);
+            bit += array.member_bit + (index % n) * array.bits;
+            byte += array_offset(bounds, array.bytes, index % n);
+            index /= n;
+            end -= array.rank;
+        }
+        (bit, byte)
     })
 }
 
 /// Relate bit ranges in the flat SV structure to C byte offsets.
-fn fields(layout: &DpiStructure) -> impl Iterator<Item = (DpiType, usize, usize)> + '_ {
-    layout.fields.iter().flat_map(|field| {
-        field_elements(field).map(move |(bit, byte)| (field.ty, field.bit_offset + bit, byte))
+fn fields<'a>(
+    layout: &'a DpiStructure,
+    formal: &'a DpiArgument,
+) -> impl Iterator<Item = (DpiType, usize, usize)> + 'a {
+    layout.fields.iter().enumerate().flat_map(|(i, field)| {
+        field_elements(field, formal.record_arrays(i))
+            .map(move |(bit, byte)| (field.ty, field.bit_offset + bit, byte))
     })
 }
 
@@ -91,7 +160,22 @@ pub(super) struct SequenceCopy {
     pub output: Expr,
 }
 
-impl Ff<'_, '_> {
+// The C adapter uses the declared ranges. Assignment and floating-point
+// conversion need the dimensions too, including for a one-element row.
+fn set_array_bounds(
+    var: &mut SvVariable,
+    bounds: Vec<(i128, i128)>,
+) -> Result<(), sv::AnalyzerError> {
+    var.array_dims = bounds
+        .iter()
+        .map(|&(left, right)| usize::try_from(left.abs_diff(right)).ok()?.checked_add(1))
+        .collect::<Option<_>>()
+        .ok_or_else(|| unsupported("DPI-C array dimension"))?;
+    var.unpacked_ranges = bounds;
+    Ok(())
+}
+
+impl<'m> Ff<'_, 'm> {
     /// The DPI adapter forwards the element type by reference to preserve
     /// the actual bounds. Ordinary refs require equivalent types and cannot
     /// bind an element to a container. An inout DPI call needs its own value
@@ -132,13 +216,13 @@ impl Ff<'_, '_> {
         &mut self,
         offset: usize,
         ty: DpiType,
-        structure: Option<&DpiStructure>,
+        formal: &DpiArgument,
         input: &Expr,
     ) -> Result<(), sv::AnalyzerError> {
-        let Some(layout) = structure else {
+        let Some(layout) = formal.structure() else {
             return self.store_area(offset, ty, input);
         };
-        for (member, bit, byte) in fields(layout) {
+        for (member, bit, byte) in fields(layout, formal) {
             let slice = Expr::Select {
                 expr: Box::new(input.clone()),
                 msb: ConstExpr::Literal((bit + member.width() - 1).to_string()),
@@ -154,9 +238,9 @@ impl Ff<'_, '_> {
         &mut self,
         offset: usize,
         ty: DpiType,
-        structure: Option<&DpiStructure>,
+        formal: &DpiArgument,
     ) -> Result<String, sv::AnalyzerError> {
-        let Some(layout) = structure else {
+        let Some(layout) = formal.structure() else {
             return Ok(self.load_area(offset, ty));
         };
         // A single scalar member has a scalar assignment target. Keep its
@@ -172,12 +256,332 @@ impl Ff<'_, '_> {
             false,
             ty.is_4state() && self.m.four_state,
         );
-        for (member, bit, byte) in fields(layout) {
+        for (member, bit, byte) in fields(layout, formal) {
             let value = self.load_area(offset + byte, member);
             let value = self.eval(&Expr::Ident(value), Some((member.width(), false)))?;
             self.store(temp, SIROffset::Static(bit), member.width(), value);
         }
         Ok(name)
+    }
+
+    /// Capture an array selection before a later argument or an exported
+    /// callback can change its index (13.5).
+    pub(super) fn capture_dpi_array_actual(
+        &mut self,
+        actual: &Expr,
+    ) -> Result<(SystemActual, Expr, Vec<Expr>), sv::AnalyzerError> {
+        let (source, _) = array_payload(actual);
+        let Expr::Select {
+            expr,
+            msb,
+            lsb,
+            signed,
+        } = source
+        else {
+            return self.capture_system_actual(actual);
+        };
+        // Ordinary output arguments use the same array target. A DPI
+        // call additionally captures its position before entering C.
+        if let Some(target) = floating::array_target(source, self.m.variables, self.m.name_to_id) {
+            let target = self.hoist_lvalue(&target)?;
+            let target = self.freeze_lvalue(target)?;
+            let LValue::Select { msb, lsb, .. } = &target else {
+                unreachable!()
+            };
+            let read = Expr::Select {
+                expr: expr.clone(),
+                msb: msb.clone(),
+                lsb: lsb.clone(),
+                signed: *signed,
+            };
+            return Ok((SystemActual::variables(vec![target]), read, Vec::new()));
+        }
+        // Capture the enclosing record before the row index. A write to
+        // an invalid row must stay within this member's clipping window.
+        let Some((_, width)) = self.dpi_member_layout(expr) else {
+            return self.capture_system_actual(actual);
+        };
+        let (mut target, member, guards) = self.capture_system_actual(expr)?;
+        let [
+            LValue::Select {
+                name, lsb: base, ..
+            },
+        ] = target.parts.as_slice()
+        else {
+            return Err(unsupported("DPI-C record member target"));
+        };
+        let relative = LValue::Select {
+            name: name.clone(),
+            msb: msb.clone(),
+            lsb: lsb.clone(),
+            array_slice_width: None,
+            array_slice_reversed: false,
+            window: None,
+        };
+        let relative = self.hoist_lvalue(&relative)?;
+        let LValue::Select { msb, lsb, .. } = self.freeze_lvalue(relative)? else {
+            unreachable!()
+        };
+        let absolute = |bound: &ConstExpr| ConstExpr::Binary {
+            left: Box::new(base.clone()),
+            op: sv::ir::BinaryOp::Add,
+            right: Box::new(bound.clone()),
+        };
+        target.parts[0] = LValue::Select {
+            name: name.clone(),
+            msb: absolute(&msb),
+            lsb: absolute(&lsb),
+            array_slice_width: None,
+            array_slice_reversed: false,
+            window: Some(sv::ir::SelectWindow {
+                lsb: 0,
+                msb: u32::try_from(width - 1)
+                    .map_err(|_| unsupported("DPI-C record member width"))?,
+                at: Some(Box::new(base.clone())),
+            }),
+        };
+        let read = Expr::Select {
+            expr: Box::new(member),
+            msb,
+            lsb,
+            signed: *signed,
+        };
+        Ok((target, read, guards))
+    }
+
+    /// Follow the original declaration before capture replaces an array
+    /// or the object holding it by a temporary. Each container get steps
+    /// into a separate heap sequence, unlike indexing a flat SV array.
+    pub(super) fn dpi_array_source(
+        &self,
+        mut source: &Expr,
+    ) -> Result<(Option<SourceVarId>, Option<&'m sv::ast::Type>), sv::AnalyzerError> {
+        use sv::ir::{Callee, ContainerOp, ObjectOp};
+        let mut levels = 0;
+        let (id, property) = loop {
+            match source {
+                Expr::Ident(name) => break (self.m.id(name), None),
+                Expr::Select { expr, .. } | Expr::Resize { expr, .. } => source = expr,
+                Expr::Concat(parts) if parts.len() == 1 => source = &parts[0],
+                Expr::Mux { then_expr, .. } => source = then_expr,
+                Expr::Call {
+                    callee: Callee::Subroutine(name),
+                    ..
+                } => {
+                    let id = self
+                        .m
+                        .subroutines
+                        .resolve(name)
+                        .and_then(|(_, sub)| sub.return_var.as_deref())
+                        .and_then(|name| self.m.id(name));
+                    break (id, None);
+                }
+                Expr::Call {
+                    callee: Callee::Object(op),
+                    args,
+                    ..
+                } => match (&**op, args.as_slice()) {
+                    (ObjectOp::Load(field), _) => {
+                        let ty = self
+                            .m
+                            .dpi_properties
+                            .get(field)
+                            .ok_or_else(|| unsupported("DPI-C array property layout"))?;
+                        break (None, Some(ty));
+                    }
+                    (
+                        ObjectOp::Container {
+                            op: ContainerOp::Get | ContainerOp::RefValue,
+                            ..
+                        },
+                        [Some(base), ..],
+                    ) => {
+                        levels += 1;
+                        source = base;
+                    }
+                    _ => break (None, None),
+                },
+                _ => break (None, None),
+            }
+        };
+        let layout = property.or_else(|| self.m.dpi_sequence_layouts.get(&self.m.declared(id?)));
+        let layout = layout.and_then(|&ty| {
+            (0..levels).try_fold(ty, |ty, _| ty.sequence_dimension().map(|(_, row)| row))
+        });
+        Ok((id, layout))
+    }
+
+    /// An array member may be loaded as a field, or selected from the
+    /// flattened value of a container element for a writable argument.
+    /// Recover the declaration from the receiver, since distinct records
+    /// can have the same field offset and width but different bounds.
+    fn dpi_member_layout(&self, mut expr: &Expr) -> Option<(sv::ast::Type, usize)> {
+        while let Expr::Resize { expr: inner, .. }
+        | Expr::Unary {
+            op: sv::ir::UnaryOp::ToTwoState,
+            expr: inner,
+        } = expr
+        {
+            expr = inner;
+        }
+        let (expr, _) = array_payload(expr);
+        use sv::ir::{Callee, ContainerOp, ObjectOp};
+        fn object(value: &Expr) -> Option<(&ObjectOp, &[Option<Expr>])> {
+            match value {
+                Expr::Call {
+                    callee: Callee::Object(op),
+                    args,
+                    ..
+                } => Some((op.as_ref(), args.as_slice())),
+                _ => None,
+            }
+        }
+        let get_type = |value: &Expr| self.dpi_array_source(value).ok()?.1;
+        if let Some((ObjectOp::Load(field), [Some(get)])) = object(expr)
+            && field.nullable
+        {
+            let (
+                ObjectOp::Container {
+                    op: ContainerOp::Get,
+                    ..
+                },
+                [Some(base), ..],
+            ) = object(get)?
+            else {
+                return None;
+            };
+            let sequence = get_type(base)?;
+            let fields = &sequence.sequence_record()?.fields;
+            let index = fields.iter().position(|f| f == field)?;
+            let offset = fields[index + 1..].iter().map(|f| f.width as usize).sum();
+            let width = field.width as usize;
+            let ty = sequence
+                .sequence_dimension()?
+                .1
+                .fixed_array_member(offset, width)?;
+            return Some((ty, width));
+        }
+        let Expr::Select { expr, msb, lsb, .. } = expr else {
+            return None;
+        };
+        let ty = match &**expr {
+            Expr::Ident(name) => self.m.fixed_structure(self.m.id(name)?)?,
+            expr => match object(expr)? {
+                (ObjectOp::Unbox(_), [Some(get)]) => get_type(get)?,
+                (
+                    ObjectOp::Container {
+                        op: ContainerOp::Get,
+                        ..
+                    },
+                    _,
+                ) => get_type(expr)?,
+                _ => return None,
+            },
+        };
+        let constant = |value| {
+            sv::typecheck::eval_const_expr_with_types(
+                value,
+                self.m.constants,
+                self.m.parameter_types,
+            )
+        };
+        let (low, width) = if let (Some(high), Some(low)) = (constant(msb), constant(lsb)) {
+            (
+                low,
+                usize::try_from(high.abs_diff(low)).ok()?.checked_add(1)?,
+            )
+        } else {
+            let (constants, types) = (self.m.constants, self.m.parameter_types);
+            let (_, low) = split_dynamic_array_offset(lsb, constants, types)?;
+            (
+                low,
+                runtime_select_width(msb, lsb, self.m.name_to_id, constants, types)?,
+            )
+        };
+        Some((
+            ty.fixed_array_member(usize::try_from(low).ok()?, width)?,
+            width,
+        ))
+    }
+
+    /// Keep the unpacked dimensions of a row or function result while
+    /// evaluating the expression exactly once. Open formals use the
+    /// actual bounds and sized formals map the positions to their own
+    /// bounds (IEEE 1800-2023 7.7, 35.5.6.1).
+    pub(super) fn selected_dpi_array_value(
+        &mut self,
+        rank: usize,
+        actual: &Expr,
+        read: &Expr,
+        sized_formal: Option<SourceVarId>,
+    ) -> Result<Expr, sv::AnalyzerError> {
+        use celox_design::ValueKind;
+        if rank == 0 {
+            // The C range of an unsized packed expression uses its own width.
+            return self.heap_operand(read, None, None);
+        }
+        let (source, slice) = array_payload(actual);
+        let field = match source {
+            Expr::Select { expr, .. } => self.dpi_member_layout(expr),
+            _ => None,
+        };
+        if let Some((ty, width)) = field.or_else(|| self.dpi_member_layout(source)) {
+            let bound = |expr| {
+                sv::typecheck::eval_const_expr_with_types(
+                    expr,
+                    self.m.constants,
+                    self.m.parameter_types,
+                )
+            };
+            let bounds = ty
+                .unpacked_ranges()
+                .iter()
+                .map(|range| Some((bound(range.left())?, bound(range.right())?)))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| unsupported("DPI-C record array bounds"))?;
+            let kind = if ty.kind() == sv::ast::TypeKind::String {
+                ValueKind::StrRef
+            } else {
+                ValueKind::Bits
+            };
+            let (id, name, value) = self.prepare_heap_operand(read, None, Some(kind))?;
+            let bounds = array_bounds(&bounds, width, self.m.var(id).width, rank, slice)?;
+            set_array_bounds(self.m.variables.get_mut(&id).unwrap(), bounds)?;
+            self.store_dpi_array_value(id, value);
+            return Ok(Expr::Ident(name));
+        }
+        let (id, layout) = self.dpi_array_source(source)?;
+        // A container get can end at a flat record. Its selected field is
+        // an SV value, even though the enclosing queue has a heap handle.
+        let layout = layout.filter(|ty| ty.sequence_dimension().is_some());
+        let id = sized_formal.or(id);
+        let kind = if layout.is_some() {
+            Some(ValueKind::ObjRef)
+        } else {
+            id.map(|id| self.m.var(id).value_kind)
+        };
+        let (result, name, value) = self.prepare_heap_operand(read, None, kind)?;
+        if let Some(ty) = layout {
+            self.m.dpi_sequence_layouts.insert(result, ty);
+        } else if let Some(id) = id {
+            let var = self.m.var(id);
+            let bounds = array_bounds(
+                &var.unpacked_ranges,
+                var.width,
+                self.m.var(result).width,
+                rank,
+                slice,
+            )?;
+            set_array_bounds(self.m.variables.get_mut(&result).unwrap(), bounds)?;
+        }
+        self.store_dpi_array_value(result, value);
+        Ok(Expr::Ident(name))
+    }
+
+    fn store_dpi_array_value(&mut self, id: SourceVarId, value: RegisterId) {
+        self.record_element_width(id);
+        let var = self.m.var(id);
+        self.store(id, sv_memory_offset(var, 0, var.width), var.width, value);
     }
 
     /// Give a computed array its formal's shape, before the ordinary
@@ -203,13 +607,14 @@ impl Ff<'_, '_> {
             ty.is_4state() && self.m.four_state,
         );
         let var = self.m.variables.get_mut(&id).unwrap();
-        var.unpacked_ranges = bounds;
+        set_array_bounds(var, bounds)?;
         if ty == DpiType::String {
             var.value_kind = celox_design::ValueKind::StrRef;
         }
+        self.record_element_width(id);
         if formal.is_input() {
             let value = self.eval(read, Some((width, false)))?;
-            self.store(id, SIROffset::Static(0), width, value);
+            self.store(id, sv_memory_offset(self.m.var(id), 0, width), width, value);
         }
         Ok(Expr::Ident(name))
     }
@@ -219,19 +624,6 @@ impl Ff<'_, '_> {
         formal: &'a DpiArgument,
         actual: &Expr,
     ) -> Result<Array<'a>, sv::AnalyzerError> {
-        // An unsized packed input can be any integral expression. Materialize
-        // it once in its own width before constructing the normalized range.
-        let packed;
-        let actual = if formal.open_packed()
-            && formal.dimensions().is_empty()
-            && !formal.is_output()
-            && !matches!(actual, Expr::Ident(name) if self.m.id(name).is_some())
-        {
-            packed = self.heap_operand(actual, None, None)?;
-            &packed
-        } else {
-            actual
-        };
         let Expr::Ident(name) = actual else {
             return Err(unsupported("DPI-C array requires an array variable"));
         };
@@ -253,8 +645,13 @@ impl Ff<'_, '_> {
                 .dpi_sequence_layouts
                 .get(&self.m.declared(id))
                 .copied();
+            // A fixed array can use a heap sequence to trace its record
+            // fields. Its bounds still come from the SV declaration.
+            let fixed = actual_type
+                .and_then(|ty| ty.sequence_dimension())
+                .is_some_and(|(bounds, _)| bounds.is_some());
             let mut output_bound = None;
-            let output = if !formal.is_input() {
+            let output = if !formal.is_input() && !fixed {
                 // A sized output is assigned to the caller on return. Its
                 // old length and contents do not enter the call (7.6).
                 let (left, right) = formal.dimensions()[0].ok_or_else(mismatch)?;
@@ -286,7 +683,7 @@ impl Ff<'_, '_> {
                 None
             };
             let mut descriptor = Vec::new();
-            if formal.dimensions() != [None] {
+            if fixed || formal.dimensions() != [None] {
                 let mut ty = actual_type.ok_or_else(mismatch)?;
                 descriptor.push(formal.dimensions().len() as u64);
                 for &range in formal.dimensions() {
@@ -326,13 +723,18 @@ impl Ff<'_, '_> {
             );
             if !descriptor.is_empty() {
                 format |= ops::DPI_SHAPED;
+                if !formal.is_input() {
+                    format |= ops::DPI_OUTPUT;
+                }
             }
             if !formal.is_open() {
                 format |= ops::DPI_SIZED;
             }
             if let Some(layout) = formal.structure() {
                 let record = actual_type.ok_or_else(mismatch)?.sequence_record();
-                if record.is_some_and(|r| r.fields.len() != layout.fields.len())
+                // Members of a repeated record share one SV leaf.
+                let groups = || layout.fields.chunk_by(|a, b| a.bit_offset == b.bit_offset);
+                if record.is_some_and(|r| r.fields.len() != groups().count())
                     || (record.is_none() && width > 64)
                 {
                     return Err(mismatch());
@@ -344,7 +746,10 @@ impl Ff<'_, '_> {
                     record.map_or(0, |r| r.size as u64),
                     0, // number of scalar or packed elements, filled below
                 ]);
-                for (i, field) in layout.fields.iter().enumerate() {
+                let members = groups()
+                    .enumerate()
+                    .flat_map(|(i, group)| group.iter().map(move |field| (i, field)));
+                for (ordinal, (i, field)) in members.enumerate() {
                     let ty = field.ty;
                     let storage = record.map(|r| r.fields[i]);
                     let mut element = ops::dpi_element(
@@ -359,7 +764,7 @@ impl Ff<'_, '_> {
                     if slice.is_some() {
                         element |= ops::DPI_FIELD_SLICE;
                     }
-                    for (bit, byte) in field_elements(field) {
+                    for (bit, byte) in field_elements(field, formal.record_arrays(ordinal)) {
                         let offset = storage.map_or(field.bit_offset + bit, |s| s.offset as usize);
                         descriptor.extend([offset as u64, byte as u64, element]);
                         if let Some(s) = slice {
@@ -378,7 +783,7 @@ impl Ff<'_, '_> {
                 Some(celox_design::ValueKind::ObjRef),
             )?;
             return Ok(Array {
-                structure: None,
+                formal,
                 target: LValue::Ident(name.clone()),
                 element,
                 bounds: Vec::new(),
@@ -408,6 +813,9 @@ impl Ff<'_, '_> {
             count = count
                 .checked_mul(l.abs_diff(r) as usize + 1)
                 .ok_or_else(mismatch)?;
+        }
+        if !var.width.is_multiple_of(count) {
+            return Err(mismatch());
         }
         let width = var.width / count;
         let element = match formal.r#type() {
@@ -443,7 +851,7 @@ impl Ff<'_, '_> {
             }
         }
         Ok(Array {
-            structure: formal.structure(),
+            formal,
             target: LValue::Ident(name.clone()),
             element,
             bounds,
@@ -500,7 +908,7 @@ impl Ff<'_, '_> {
             self.store_dpi_element(
                 array.byte_offset(offset, slot),
                 array.element,
-                array.structure,
+                array.formal,
                 value,
             )?;
         }
@@ -556,7 +964,7 @@ impl Ff<'_, '_> {
             let value = self.load_dpi_element(
                 array.byte_offset(offset, slot),
                 array.element,
-                array.structure,
+                array.formal,
             )?;
             let value = self.eval(&Expr::Ident(value), Some((width, false)))?;
             self.store(temp, SIROffset::Static(slot * width), width, value);

@@ -131,6 +131,7 @@ pub(super) fn unsupported(construct: impl Into<String>) -> sv::AnalyzerError {
 struct FixedMemory<'a> {
     bounds: Vec<(i128, i128)>,
     enumeration: Option<&'a sv::ast::Type>,
+    structure: Option<&'a sv::ast::Type>,
 }
 
 /// The variables and subroutines of the module being lowered.
@@ -160,6 +161,7 @@ pub(super) struct ProcModule<'a> {
     /// The design is known to construct no covergroup, so `$get_coverage`
     /// is 100 without asking the heap (IEEE 1800-2023 19.11).
     pub no_covergroups: bool,
+    pub no_element_references: bool,
     /// The module is a program (IEEE 1800-2023 24.3): its kernels honour
     /// `$exit` (24.7).
     pub program: bool,
@@ -196,6 +198,7 @@ pub(super) struct ProcModule<'a> {
     pub(super) queue_events: HashSet<SourceVarId>,
     /// Declared element layout for empty arrays and wide packed values.
     pub(super) dpi_sequence_layouts: HashMap<SourceVarId, &'a sv::ast::Type>,
+    pub(super) dpi_properties: HashMap<sv::ir::ObjectField, &'a sv::ast::Type>,
     fixed_memories: HashMap<SourceVarId, FixedMemory<'a>>,
     /// Where the warnings found while lowering go. A process lowered more
     /// than once repeats its warnings; the frontend reports each once.
@@ -392,6 +395,7 @@ pub(super) struct ModuleTables {
     constant_functions: sv::RuntimeConstantTable,
     /// See [`ProcModule::no_covergroups`].
     no_covergroups: bool,
+    no_element_references: bool,
 }
 
 impl ModuleTables {
@@ -617,6 +621,7 @@ impl ModuleTables {
         let written_names = super::WrittenNames::of(&calls, subroutines.values().map(Arc::as_ref));
         Self {
             no_covergroups: shared.no_covergroups,
+            no_element_references: shared.no_element_references,
             armed_inputs: Arc::new(inputs),
             written_names: Arc::new(written_names),
             subroutines: Arc::new(subroutines),
@@ -643,6 +648,10 @@ impl super::CallDefinitions for TableCalls<'_> {
 }
 
 impl<'a> ProcModule<'a> {
+    pub(super) fn fixed_structure(&self, id: SourceVarId) -> Option<&'a sv::ast::Type> {
+        self.fixed_memories.get(&self.declared(id))?.structure
+    }
+
     /// The lowering state of `module`, whose tables `tables` are.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -717,6 +726,7 @@ impl<'a> ProcModule<'a> {
                     FixedMemory {
                         bounds,
                         enumeration: r#type.enumeration(),
+                        structure: r#type.packed_structure(),
                     },
                 );
             }
@@ -773,6 +783,7 @@ impl<'a> ProcModule<'a> {
             externs: Externs::default(),
             four_state,
             no_covergroups: tables.no_covergroups,
+            no_element_references: tables.no_element_references,
             program: module.is_program(),
             created: Vec::new(),
             initial_strings: Vec::new(),
@@ -787,6 +798,7 @@ impl<'a> ProcModule<'a> {
             fixed_memories,
             queue_events,
             dpi_sequence_layouts,
+            dpi_properties: module.dpi_properties().collect(),
             warnings,
             calls: None,
             suspending_subroutines: Default::default(),

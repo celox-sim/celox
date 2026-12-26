@@ -163,6 +163,34 @@ pub(super) fn read(
     Positions::default().select(plan, context, process, expr)
 }
 
+/// Stage calls common to an element's tag and payload before asking
+/// whether the payload has a separate, conditional scheduler request.
+pub(super) fn checked_read(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    expr: &mut SourceExpr,
+) -> Option<()> {
+    let mut positions = Positions::default();
+    procedural::checked_positions(expr, |position, guard| {
+        if guard {
+            positions
+                .bound(plan, context, process, position)
+                .ok_or(())?;
+        } else {
+            position.rewrite(&mut |part| {
+                let Some(saved) = positions.saved.get(part) else {
+                    return false;
+                };
+                *part = saved.clone();
+                true
+            });
+        }
+        Ok::<_, ()>(())
+    })
+    .ok()
+}
+
 fn target(lhs: &LValue) -> bool {
     procedural::lvalue_calls(lhs, &mut needed)
 }

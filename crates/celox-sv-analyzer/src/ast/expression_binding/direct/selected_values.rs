@@ -19,7 +19,7 @@ pub(super) fn index_value(
 /// The value of select operand `id` that is evaluated at run time, an index
 /// or the start of an indexed select (11.5.1): a call of a function that
 /// runs a system task runs it, and is not folded to its value.
-pub(super) fn runtime_index_value(
+pub(in crate::ast::expression_binding) fn runtime_index_value(
     id: ExprId,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
@@ -111,8 +111,58 @@ pub(super) fn read_runtime_index_value(
     runtime_index_value(id, native, tree, session, dimensions)
 }
 
-/// Whether native expression `id` is the element of a dynamic container
-/// whose select is being bound against a local.
+/// The local signal or template of an interface member or a clockvar,
+/// followed by any field names in its packed value.
+pub(in crate::ast::expression_binding) fn interface_path(
+    root: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Option<Vec<String>>> {
+    // A member through a virtual interface is selected in its template,
+    // which the caller applies to the member of each instance.
+    if virtual_interfaces::declarations(session).is_some() {
+        let mut id = ungroup(root, native);
+        let mut fields = Vec::new();
+        while let ExprKind::Member {
+            expression,
+            separator,
+            name,
+        } = &native.expression(id).kind
+        {
+            if separator != "." {
+                break;
+            }
+            if let Some((_, ty, member)) =
+                virtual_interfaces::native_member(tree, session, id, native, dimensions)
+                    .transpose()?
+            {
+                virtual_interfaces::member(session, &ty, &member)?;
+                fields.push(virtual_interfaces::template(&ty.key(), &member));
+                fields.reverse();
+                return Ok(Some(fields));
+            }
+            fields.push(instances::normalize_identifier(&name.spelling));
+            id = ungroup(*expression, native);
+        }
+    }
+    // A clockvar reads the value its clocking block sampled (14.13).
+    if let Some(path) = clocking::clockvar_path(root, native, tree, session, dimensions) {
+        let mut parts = vec![if session.clockvar_drive == Some(ungroup(root, native)) {
+            path.target(tree, dimensions)?
+        } else if dimensions.type_query {
+            path.type_signal(tree, dimensions)?
+        } else {
+            path.read(tree, dimensions)?
+        }];
+        parts.extend(path.members);
+        return Ok(Some(parts));
+    }
+    Ok(None)
+}
+
+/// The components of a selected path and its qualified name, if any.
 pub(in crate::ast::expression_binding) fn path(
     mut root: ExprId,
     native: &Declarations,
@@ -121,22 +171,7 @@ pub(in crate::ast::expression_binding) fn path(
     dimensions: &PackedDimensions,
 ) -> Converted<(Vec<String>, Option<String>)> {
     let authored = root;
-    // A member through a virtual interface is selected in its template,
-    // which the caller applies to the member of each instance.
-    if let Some((_, ty, member)) =
-        virtual_interfaces::native_member(tree, session, root, native, dimensions).transpose()?
-    {
-        virtual_interfaces::member(session, &ty, &member)?;
-        return Ok((vec![virtual_interfaces::template(&ty.key(), &member)], None));
-    }
-    // A clockvar reads the value its clocking block sampled (14.13).
-    if let Some(path) = clocking::clockvar_path(root, native, tree, session, dimensions) {
-        let mut parts = vec![if session.clockvar_drive == Some(ungroup(root, native)) {
-            path.signal(tree, true)?
-        } else {
-            path.read(tree, dimensions)?
-        }];
-        parts.extend(path.members);
+    if let Some(parts) = interface_path(root, native, tree, session, dimensions)? {
         return Ok((parts, None));
     }
     // A static class property is a variable of the module.
@@ -601,8 +636,7 @@ pub(super) fn selected_value(
         return packed_structs::checked_value(storage_guards, value, tree, dimensions);
     }
     if !storage_guards.is_empty()
-        && let Expr::Ident(name) = &value
-        && let Some(shape) = dimensions.get(name).filter(|shape| shape.real)
+        && let Some(shape) = packed_structs::real_leaf(&lvalue, dimensions)
     {
         return Ok(packed_structs::checked_real(
             storage_guards,
@@ -689,22 +723,37 @@ pub(in crate::ast) fn place_output(
         unreachable!("a place is an object place");
     };
     let load = object.load();
-    // The bits the place's selection names, as a variable's are named.
+    let ty = object.value_type();
+    // Keep the same singleton concatenation that expr_from_selection
+    // uses for a whole real row, even when it holds only one element.
     let value = match &**select {
         LValue::Ident(_) => load,
-        // A member keeps its signedness, as a select of a variable does.
         LValue::Select {
             msb,
             lsb,
             signed,
-            array_slice_width: None,
+            array_slice_width,
+            array_slice_reversed: false,
             ..
-        } => Expr::Select {
-            expr: Box::new(load),
-            msb: msb.clone(),
-            lsb: lsb.clone(),
-            signed: *signed,
-        },
+        } => {
+            let row = array_slice_width.is_some();
+            if row && !matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
+                return Err(unsupported("output actual of a slice of a place"));
+            }
+            let selected = Expr::Select {
+                expr: Box::new(if row { Expr::Concat(vec![load]) } else { load }),
+                msb: msb.clone(),
+                lsb: lsb.clone(),
+                signed: *signed,
+            };
+            // Value-result transfers the full row as bits but converts
+            // individual elements at their declared precision (13.5).
+            if !row && !ty.unpacked_ranges().is_empty() {
+                unpacked_structs::real_from_bits(Some(ty.kind()), selected)
+            } else {
+                selected
+            }
+        }
         _ => return Err(unsupported("output actual of a slice of a place")),
     };
     packed_structs::checked_value(guards.clone(), value, tree, dimensions)
@@ -728,7 +777,7 @@ pub(super) fn writable_string_place(
         return Ok(false);
     };
     match op.as_ref() {
-        ObjectOp::Load(field) if field.handle == Some(system_functions::HandleProperty::String) => {
+        ObjectOp::Load(field) if field.single_string_handle() => {
             let Some((property, _)) = objects::property(tree, session, id, native, dimensions)?
             else {
                 return Ok(false);

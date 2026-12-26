@@ -729,11 +729,10 @@ fn enter_kind(
             );
             return Ok(());
         }
-        ExprKind::Select { .. }
+        ExprKind::Member { .. } | ExprKind::Select { .. }
             if let Some((handle, ty, member)) = virtual_interfaces::native_selected_member(
                 tree, session, id, native, dimensions,
-            )
-            .transpose()? =>
+            )? =>
         {
             let selected = selected_value(id, native, tree, session, dimensions)?;
             let handle = bind_value(handle, native, tree, session, dimensions, None)?;

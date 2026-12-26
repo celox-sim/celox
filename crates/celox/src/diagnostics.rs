@@ -106,6 +106,13 @@ mod host {
     }
 
     impl DiagnosticsOptions {
+        /// The builder and the CLI image cache must agree on this experimental switch.
+        #[doc(hidden)]
+        #[allow(clippy::disallowed_methods)]
+        pub fn native_word_pack_from_env() -> bool {
+            std::env::var_os("CELOX_NATIVE_WORD_PACK").is_some_and(|value| value != "0")
+        }
+
         /// Read legacy `CELOX_*` switches once at the application boundary.
         ///
         /// Prefer constructing this type explicitly in reusable library code. This
@@ -114,6 +121,13 @@ mod host {
         #[allow(clippy::disallowed_methods)]
         pub fn from_env() -> Self {
             Self::from_env_iter(std::env::vars_os())
+        }
+
+        /// The builder and the CLI image cache must agree on this experimental switch.
+        #[doc(hidden)]
+        #[allow(clippy::disallowed_methods)]
+        pub fn native_bit_pack_from_env() -> bool {
+            std::env::var_os("CELOX_NATIVE_BIT_PACK").is_some_and(|value| value != "0")
         }
 
         /// Parse diagnostics from an environment-like iterator without mutating

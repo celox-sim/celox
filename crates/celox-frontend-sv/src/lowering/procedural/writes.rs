@@ -370,6 +370,52 @@ pub(in crate::lowering) fn written_object_arguments(
         .collect()
 }
 
+/// Visit the positions of a checked member, guard first, then payload.
+/// A flattened selection repeats the element index in both. Pass whole
+/// bounds to preserve short-circuiting within the original subscript.
+pub(in crate::lowering) fn checked_positions<E>(
+    expr: &mut sv::ir::Expr,
+    mut visit: impl FnMut(&mut sv::ir::ConstExpr, bool) -> Result<(), E>,
+) -> Result<(), E> {
+    use sv::ir::{Callee, Expr};
+    let Expr::Call {
+        callee: Callee::Checked { .. },
+        args,
+        ..
+    } = expr
+    else {
+        return Ok(());
+    };
+    let [Some(condition), Some(value)] = args.as_mut_slice() else {
+        return Ok(());
+    };
+    let mut pending = vec![(value, false), (condition, true)];
+    while let Some((expr, guard)) = pending.pop() {
+        match expr {
+            Expr::Concat(parts) => pending.extend(parts.iter_mut().rev().map(|p| (p, guard))),
+            Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => pending.push((expr, guard)),
+            Expr::Call {
+                callee: Callee::Checked { .. },
+                args,
+                ..
+            } => {
+                pending.extend(args.iter_mut().rev().flatten().map(|a| (a, guard)));
+            }
+            Expr::Binary { left, right, .. } => {
+                pending.push((right, guard));
+                pending.push((left, guard));
+            }
+            Expr::Select { expr, lsb, msb, .. } => {
+                visit(lsb, guard)?;
+                visit(msb, guard)?;
+                pending.push((expr, guard));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Keep checked member references writable while carrying their live tag checks
 /// separately. Callers that perform stores must execute these checks.
 pub(in crate::lowering) fn tagged_actual_guards(expr: &sv::ir::Expr) -> Vec<sv::ir::Expr> {

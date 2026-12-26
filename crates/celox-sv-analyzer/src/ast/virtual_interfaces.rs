@@ -328,10 +328,10 @@ pub struct VirtualInterfaceMember {
 pub(crate) enum MemberType {
     /// A type that names no class.
     Value(Type),
-    /// A handle of class `0` (IEEE 1800-2023 8.4). A handle type names its
-    /// class by its semantic type, which each reader binds in its own table:
-    /// the declarations are made before any table.
-    Handle(String),
+    /// A handle or fixed array of handles (IEEE 1800-2023 8.4, 9.7).
+    /// Each reader binds the class in its own table. Each dimension
+    /// has already been resolved in the declaring scope.
+    Handle(String, Vec<UnpackedRange>),
 }
 
 impl VirtualInterfaceMember {
@@ -345,7 +345,11 @@ impl VirtualInterfaceMember {
     pub(super) fn type_in(&self, table: &mut semantic_types::TyTable) -> Type {
         match &self.r#type {
             MemberType::Value(ty) => ty.clone(),
-            MemberType::Handle(class) => classes::handle(table, class),
+            MemberType::Handle(class, ranges) => {
+                let mut ty = classes::handle(table, class);
+                ty.unpacked_ranges_mut().clone_from(ranges);
+                ty
+            }
         }
     }
 }
@@ -491,28 +495,40 @@ pub(crate) fn resolved_type(r#type: &crate::ir::Type, constants: &ConstEnv) -> O
             })
             .map(MemberType::Value);
     }
-    // A handle of a class object, such as the proxy through which a bus
-    // functional model calls back the class that drives it (8.4).
-    if r#type.kind() == crate::ir::TypeKind::Object
-        && let Some(class) = r#type.class()
-        && r#type.unpacked_ranges().is_empty()
-        && r#type.container().is_none()
-    {
-        return Some(MemberType::Handle(class.to_owned()));
-    }
-    // A named event, the handle of a synchronization object (15.5).
-    if r#type.kind() == crate::ir::TypeKind::Event
-        && r#type.unpacked_ranges().is_empty()
-        && r#type.container().is_none()
-    {
-        return Some(MemberType::Handle(events::CLASS.to_owned()));
+    let types = Default::default();
+    let eval = |expr| typecheck::eval_const_expr_with_types(expr, constants, &types);
+    let unpacked = r#type
+        .unpacked_ranges()
+        .iter()
+        .map(|range| {
+            range
+                .resolved_bounds()
+                .or_else(|| Some((eval(range.left())?, eval(range.right())?)))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // Bind the handle in the receiving scope, but resolve any array
+    // bounds in the scope that declared the member.
+    let class = match r#type.kind() {
+        crate::ir::TypeKind::Object => Some(r#type.class()?),
+        crate::ir::TypeKind::Process => Some(processes::CLASS),
+        crate::ir::TypeKind::Event if unpacked.is_empty() => Some(events::CLASS),
+        _ => None,
+    };
+    let ranges = || {
+        let literal = types::bound_literal;
+        unpacked
+            .iter()
+            .map(|&(left, right)| UnpackedRange::new(literal(left), literal(right)))
+            .collect()
+    };
+    if let Some(class) = class {
+        return Some(MemberType::Handle(class.to_owned(), ranges()));
     }
     // A string variable, a value of its own type (6.16).
-    if r#type.kind() == crate::ir::TypeKind::String
-        && r#type.unpacked_ranges().is_empty()
-        && r#type.container().is_none()
-    {
-        return super::type_binding::builtin_type("string", None).map(MemberType::Value);
+    if r#type.kind() == crate::ir::TypeKind::String {
+        let mut ty = super::type_binding::builtin_type("string", None)?;
+        *ty.unpacked_ranges_mut() = ranges();
+        return Some(MemberType::Value(ty));
     }
     let kind = match r#type.kind() {
         crate::ir::TypeKind::Real => TypeKind::Real,
@@ -523,34 +539,23 @@ pub(crate) fn resolved_type(r#type: &crate::ir::Type, constants: &ConstEnv) -> O
         crate::ir::TypeKind::Implicit => TypeKind::Implicit,
         _ => return None,
     };
-    let types = Default::default();
-    let eval = |expr| typecheck::eval_const_expr_with_types(expr, constants, &types);
     let packed = r#type
         .packed_ranges()
         .iter()
         .map(|range| Some((eval(range.left())?, eval(range.right())?)))
         .collect::<Option<Vec<_>>>()?;
-    // A fixed-size unpacked array, such as a bus functional model's memory,
-    // is a member whose elements the accesses select (7.4).
-    let unpacked = r#type
-        .unpacked_ranges()
-        .iter()
-        .map(|range| {
-            range
-                .resolved_bounds()
-                .or_else(|| Some((eval(range.left())?, eval(range.right())?)))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(MemberType::Value(
-        Type::resolved(
-            kind,
-            r#type.is_signed(),
-            r#type.signed_element_depth(),
-            &packed,
-            &unpacked,
-        )
-        .with_chandle(r#type.is_chandle()),
-    ))
+    let mut ty = Type::resolved(
+        kind,
+        r#type.is_signed(),
+        r#type.signed_element_depth(),
+        &packed,
+        &unpacked,
+    )
+    .with_chandle(r#type.is_chandle());
+    if let Some(structure) = r#type.packed_structure() {
+        ty = ty.with_members_of(structure);
+    }
+    Some(MemberType::Value(ty))
 }
 
 /// The definition whose instances a placeholder selects among: an interface,
@@ -1218,24 +1223,48 @@ pub(super) fn template(interface: &str, member: &str) -> String {
 
 type NativeMember = (celox_sv_syntax::ExprId, Arc<VirtualInterface>, String);
 
-/// The member access `h.m` that native expression `id` selects into, as
-/// `h.m[i]` or `h.m[i][j:k]`, with the access's handle, type and member.
+/// The interface member an expression selects into, as `h.m[i]`,
+/// `h.m.f` or `h.cb.words[i].data`.
 pub(super) fn native_selected_member(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     id: celox_sv_syntax::ExprId,
     native: &celox_sv_syntax::Declarations,
     dimensions: &PackedDimensions,
-) -> Option<Converted<NativeMember>> {
-    let mut base = expression_binding::ungroup(id, native);
-    let mut selected = false;
-    while let celox_sv_syntax::ExprKind::Select { expression, .. } = &native.expression(base).kind {
-        selected = true;
-        base = expression_binding::ungroup(*expression, native);
+) -> Converted<Option<NativeMember>> {
+    use celox_sv_syntax::ExprKind;
+    if declarations(session).is_none() {
+        return Ok(None);
     }
-    selected
-        .then(|| native_member(tree, session, base, native, dimensions))
-        .flatten()
+    let mut base = expression_binding::ungroup(id, native);
+    let mut field = false;
+    loop {
+        let inner = match &native.expression(base).kind {
+            ExprKind::Select { expression, .. } => *expression,
+            ExprKind::Member {
+                expression,
+                separator,
+                ..
+            } if separator == "." => {
+                field = true;
+                *expression
+            }
+            _ => return Ok(None),
+        };
+        base = expression_binding::ungroup(inner, native);
+        if let Some(access) = native_member(tree, session, base, native, dimensions) {
+            let access = access?;
+            if field {
+                // A class handle, for instance, does not select a field
+                // of the member. Its properties are bound as usual.
+                let found = member(session, &access.1, &access.2)?.0;
+                if !matches!(&found.r#type, MemberType::Value(ty) if ty.has_packed_members()) {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(access));
+        }
+    }
 }
 
 /// `selected`, a select bound against the [`template`] of member `member`,
@@ -1481,14 +1510,18 @@ pub(super) fn native_member(
     // Reads reach the sample. A drive reaches the corresponding signal,
     // even for an inout clockvar (IEEE 1800-2023 14.16.1, 25.9.1).
     clocking::virtual_clockvar(id, native, tree, session, dimensions).map(|result| {
-        result.map(|clockvar| {
+        result.and_then(|clockvar| {
             let member = if session.clockvar_drive == Some(expression_binding::ungroup(id, native))
+                || (dimensions.type_query && clockvar.output.is_some())
             {
-                clockvar.var
+                clockvar
+                    .output
+                    .map(|output| output.signal)
+                    .ok_or_else(|| clocking::no_output(&clockvar.block, &clockvar.var))?
             } else {
                 clocking::sampled(&clockvar.block, &clockvar.var)
             };
-            (clockvar.handle, clockvar.interface, member)
+            Ok((clockvar.handle, clockvar.interface, member))
         })
     })
 }
@@ -2467,7 +2500,9 @@ pub(super) fn is_event_member(
     member: &str,
 ) -> Converted<bool> {
     let (found, _) = self::member(state, ty, member)?;
-    Ok(matches!(&found.r#type, MemberType::Handle(class) if class == events::CLASS))
+    Ok(
+        matches!(&found.r#type, MemberType::Handle(class, ranges) if class == events::CLASS && ranges.is_empty()),
+    )
 }
 
 /// The member signals that a watched member `handle.member` may be, each

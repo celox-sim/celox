@@ -1,0 +1,163 @@
+//! Physical register facts for the append-only instruction stream. Process
+//! each instruction at most once, on demand, and forget everything at labels.
+//! Keep the effects conservative even for instructions the MIR rarely emits.
+use super::*;
+use iced_x86::{Instruction, Mnemonic as M, Register};
+
+#[derive(Clone, Copy, Default)]
+enum Flags {
+    #[default]
+    Unknown,
+    /// SETcc captured this comparison, and both the flags and value survive.
+    Comparison(VReg, Register, CmpKind),
+    /// Only ZF describes the full register. Other flags are unconstrained.
+    Zero(Register),
+}
+
+#[derive(Default)]
+pub(super) struct MachineFacts {
+    next: usize,
+    flags: Flags,
+    // One bit per physical GPR. Set iff we know bits 8..63 are all zero.
+    known_byte: u16,
+}
+
+struct Effect {
+    /// Enclosing register even for a partial or conditional write (including AH).
+    write: Register,
+    flags: FlagEffect,
+}
+
+enum FlagEffect {
+    Preserve,
+    Zero(Register),
+    Clobber,
+}
+
+/// Only classify instructions whose sole possible GPR write is operand 0.
+/// Unknown effects are a barrier, including calls and control transfers.
+fn effect(i: &Instruction) -> Option<Effect> {
+    let dst = if i.op0_kind() == iced_x86::OpKind::Register {
+        i.op0_register()
+    } else {
+        Register::None
+    };
+    let flags = match i.mnemonic() {
+        M::Mov | M::Movzx | M::Movsx | M::Movsxd | M::Movq | M::Lea => {
+            debug_assert_eq!(i.rflags_modified(), 0);
+            FlagEffect::Preserve
+        }
+        M::And | M::Or | M::Xor | M::Add | M::Sub | M::Inc | M::Dec | M::Neg
+            if dst.is_gpr32() || dst.is_gpr64() =>
+        {
+            // A 32-bit write also clears the high half, so ZF is valid for all 64 bits.
+            FlagEffect::Zero(dst.full_register())
+        }
+        M::Cmp | M::Test => {
+            return Some(Effect {
+                write: Register::None,
+                flags: FlagEffect::Clobber,
+            });
+        }
+        M::Shr | M::Shl | M::Not => FlagEffect::Clobber,
+        _ => return None,
+    };
+    Some(Effect {
+        write: dst.full_register(),
+        flags,
+    })
+}
+
+fn establishes_byte(i: &Instruction) -> bool {
+    use iced_x86::{Code, OpKind as K};
+    let dst = i.op0_register();
+    if !dst.is_gpr32() && !dst.is_gpr64() {
+        return false;
+    }
+    match i.mnemonic() {
+        M::Movzx => matches!(i.code(), Code::Movzx_r32_rm8 | Code::Movzx_r64_rm8),
+        M::Xor => i.op1_kind() == K::Register && i.op1_register() == dst,
+        M::And | M::Mov => {
+            // immediate() includes sign extension for the short encodings.
+            matches!(
+                i.op1_kind(),
+                K::Immediate8to32
+                    | K::Immediate8to64
+                    | K::Immediate32
+                    | K::Immediate32to64
+                    | K::Immediate64
+            ) && i.immediate(1) <= u8::MAX as u64
+        }
+        _ => false,
+    }
+}
+
+fn wide(reg: PhysReg) -> Register {
+    preg_to_reg64(reg).into()
+}
+
+impl MachineFacts {
+    pub(super) fn at(next: usize) -> Self {
+        Self {
+            next,
+            ..Self::default()
+        }
+    }
+
+    fn advance(&mut self, instructions: &[Instruction]) {
+        for i in &instructions[self.next..] {
+            let Some(Effect { write, flags }) = effect(i) else {
+                self.flags = Flags::Unknown;
+                self.known_byte = 0;
+                continue;
+            };
+            if write.is_gpr64() {
+                let bit = 1 << write.number();
+                // Any partial or conditional write kills the old fact.
+                self.known_byte &= !bit;
+                if establishes_byte(i) {
+                    self.known_byte |= bit;
+                }
+            }
+            self.flags = match flags {
+                FlagEffect::Preserve => match self.flags {
+                    Flags::Comparison(_, reg, _) if reg != write => self.flags,
+                    _ => Flags::Unknown,
+                },
+                FlagEffect::Zero(reg) => Flags::Zero(reg),
+                FlagEffect::Clobber => Flags::Unknown,
+            };
+        }
+        self.next = instructions.len();
+    }
+
+    pub(super) fn zero_above_byte(&self, reg: PhysReg) -> bool {
+        self.known_byte & (1 << wide(reg).number()) != 0
+    }
+
+    pub(super) fn record_comparison(&mut self, value: VReg, reg: PhysReg, kind: CmpKind) {
+        self.flags = Flags::Comparison(value, wide(reg), kind);
+    }
+
+    pub(super) fn comparison(&self, value: VReg, reg: PhysReg) -> Option<CmpKind> {
+        match self.flags {
+            Flags::Comparison(v, r, kind) if v == value && r == wide(reg) => Some(kind),
+            _ => None,
+        }
+    }
+}
+
+impl EmitAssembler {
+    pub(super) fn machine_facts(&mut self) -> &mut MachineFacts {
+        self.facts.advance(self.assembler.instructions());
+        &mut self.facts
+    }
+
+    pub(super) fn test_zero(&mut self, reg: PhysReg) -> Result<(), IcedError> {
+        if matches!(self.machine_facts().flags, Flags::Zero(r) if r == wide(reg)) {
+            return Ok(());
+        }
+        let r = preg_to_reg64(reg);
+        self.test(r, r)
+    }
+}

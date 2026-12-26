@@ -383,6 +383,26 @@ int visit(void) {
     check_callback_isolation(&[native], &[]);
 }
 
+#[cfg(unix)]
+#[test]
+fn prepared_cpp_sources_give_each_simulation_its_own_callbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let native = dir.path().join("model.cpp");
+    std::fs::write(
+        &native,
+        r#"#include "sv_dpi.h"
+template<class T> struct Counter { static T count; };
+template<class T> T Counter<T>::count;
+inline int next_count() {
+    static int local;
+    return ++local == ++Counter<int>::count ? local : -1;
+}
+extern "C" int visit(void) { return add(next_count()); }"#,
+    )
+    .unwrap();
+    check_callback_isolation(&[native], &[]);
+}
+
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[test]
 fn prepared_dpi_library_gives_each_simulation_its_own_callbacks() {
@@ -435,7 +455,7 @@ fn check_callback_isolation(native: &[std::path::PathBuf], libraries: &[std::pat
     let build = || {
         let (sv, path) = &sources[0];
         let builder = Simulation::from_sv_sources(vec![(sv, path)], "Top");
-        // SAFETY: model.c implements visit and only calls the declared add.
+        // SAFETY: Each model implements visit and only calls the declared add.
         unsafe { builder.dpi_sources(&model) }
             .unwrap()
             .build_interpreter()

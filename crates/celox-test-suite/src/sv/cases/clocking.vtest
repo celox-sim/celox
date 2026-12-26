@@ -1,5 +1,1310 @@
 (group clocking (category sequential))
 
+(case output_connection_slice
+  ; Select in the declaring scope. An overlapping name in the module
+  ; using the modport does not affect this connection (14.5, 25.5).
+  (source "slice.sv" #"
+interface Bus(input bit clk);
+    localparam int START = 2;
+    bit [0:7] data = 8'ha5;
+    clocking cb @(posedge clk);
+        output nibble = data[START +: 4];
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Send(Bus.driver bus);
+    localparam int START = 3;
+    initial #1 bus.cb.nibble <= 4'h1;
+endmodule
+module Top(output bit [7:0] result);
+    bit clk;
+    Bus bus(clk);
+    Send tx(bus.driver);
+    initial begin
+        #3 clk = 1;
+        #1 result = bus.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq result 133))
+
+(case output_connection_concat
+  ; A drive may straddle two leaves of an output connection. Keep the
+  ; unselected bits, including changes after the drive was issued.
+  (source "concat.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] data = 8'ha4, flag_bits = 8'h5a;
+    clocking cb @(posedge clk);
+        output #1 split = {data[1:0], flag_bits[5:4]};
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [7:0] data, flag_bits);
+    bit clk;
+    Bus bus(clk);
+    virtual Bus.driver tx;
+    initial begin
+        tx = bus;
+        #1 tx.cb.split[2:1] <= 2'b11;
+        #1 bus.data[7:4] = 4'hb;
+        #1 clk = 1;
+        #2;
+        data = bus.data;
+        flag_bits = bus.flag_bits;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq data 181) (assert_eq flag_bits 122))
+
+(case output_connection_variable_part
+  ; A saved indexed selection crosses the concatenation boundary.
+  ; Translate each part into the declared coordinates of its signal.
+  (source "variable.sv" #"
+interface Bus(input bit clk);
+    logic [-2:-9] data = 8'ha5;
+    logic [3:0] tail = 4'ha;
+    clocking cb @(posedge clk);
+        output tx = {data[-3:-5], tail[2:0]};
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [11:0] result);
+    bit clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    bit [2:0] k = 2;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 v.cb.tx[k +: 3] <= 3'b011;
+        k = 0;
+        #5 result = {b.data, b.tail};
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 7) (assert_eq result 0x95e))
+
+(case output_connection_member_range
+  ; Each clockvar keeps its member's declared bounds. Select its
+  ; least significant bit, then drive a part of the ascending member.
+  (source "member_range.sv" #"
+interface Bus(input bit clk);
+    struct packed { logic [7:4] hi; logic [2:5] lo; } s = '0;
+    clocking cb @(posedge clk);
+        output high = s.hi, low = s.lo;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [7:0] first, second);
+    bit clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    int i = 3;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 b.cb.high[4] <= 1'b1;
+        v.cb.low[5] <= 1'b1;
+        #5 first = b.s;
+        v.cb.low[i+:2] <= 2'b10;
+        i = 2;
+        #10 second = b.s;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq first 17) (assert_eq second 21))
+
+(case output_connection_overlap
+  ; Compare the order of overlapping writes with the same concatenation
+  ; as an ordinary nonblocking assignment.
+  (source "overlap.sv" #"
+module Top(output bit [3:0] driven, ordinary);
+    bit clk;
+    logic [3:0] pins, reference;
+    clocking cb @(posedge clk);
+        output tx = {pins[3:1], pins[2:0]};
+    endclocking
+    always #5 clk = ~clk;
+    initial begin
+        #1 cb.tx <= 6'b111001;
+        {reference[3:1], reference[2:0]} <= 6'b111001;
+        #5 driven = pins;
+        ordinary = reference;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq ordinary 9) (assert_eq driven 9))
+
+(case output_connection_element_window
+  ; Only bits within the selected lane may change (11.5.1).
+  ; The clockvar itself connects to the middle of a packed object.
+  (source "element_window.sv" #"
+interface Bus(input bit clk);
+    struct packed {
+        bit head;
+        logic [1:0][3:0] lane;
+        bit tail;
+    } s = '0;
+    clocking cb @(posedge clk);
+        output tx = s.lane;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [9:0] first, second);
+    bit clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    int i = 1;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 b.cb.tx[0][4:3] <= 2'b11;
+        #5 first = b.s;
+        v.cb.tx[i][0:-1] <= 2'b10;
+        i = 0;
+        #10 second = b.s;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq first 16) (assert_eq second 48))
+
+(case output_connection_leaf_window
+  ; Clip each connected part to its lane. The clipped bits still
+  ; occupy their original positions in the concatenated payload.
+  (source "leaf_window.sv" #"
+module Top(output bit [7:0] result, output bit [3:0] tail);
+    bit clk;
+    logic [1:0][3:0] m = '0;
+    logic [3:0] t = '0;
+    clocking cb @(posedge clk);
+        output tx = {m[0][4:3], t[3:2], m[1][0:-1], t[1:0]};
+    endclocking
+    always #5 clk = ~clk;
+    initial begin
+        #1 cb.tx <= 8'b1101_0010;
+        #5 result = m;
+        tail = t;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq result 8) (assert_eq tail 6))
+
+(case output_connection_mixed_state
+  ; When a packed structure has both kinds of members, read the
+  ; entire structure to observe the bits stored by the drive (7.2.1).
+  (source "mixed.sv" #"
+interface Bus(input bit clk);
+    struct packed { bit b; logic l; } s;
+    clocking cb @(posedge clk);
+        output tx = {s.b, s.l};
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit first, second);
+    bit clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 v.cb.tx <= 2'bxx;
+        #5 first = b.s === 2'b0x;
+        v.cb.tx <= 2'bzz;
+        #10 second = b.s === 2'b0z;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17)
+  (assert_eq first 1) (assert_eq second 1))
+
+(case output_connection_inout
+  ; An inout clockvar samples the expression and independently drives
+  ; the same connection as an output (14.5).
+  (source "inout.sv" #"
+module Top(output bit [3:0] old_value, new_value, output bit [7:0] contents);
+    bit clk;
+    bit [7:0] word_value = 8'hac;
+    clocking cb @(posedge clk);
+        inout parts = {word_value[7:6], word_value[1:0]};
+    endclocking
+    initial begin
+        #1 cb.parts <= 4'h7;
+        @(cb);
+        old_value = cb.parts;
+        @(cb);
+        new_value = cb.parts;
+        contents = word_value;
+    end
+    always #2 clk = !clk;
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq old_value 8) (assert_eq new_value 7) (assert_eq contents 111))
+
+(case net_drive_resolution
+  ; Each clockvar targeting a net has an independent strong driver,
+  ; initially high impedance (14.16 and 14.16.2).
+  (source "resolve.sv" #"
+module Top(output bit [3:0] ok);
+    bit clk;
+    wire [3:0] q;
+    always #5 clk = ~clk;
+    clocking first @(posedge clk);
+        output q;
+    endclocking
+    clocking second @(posedge clk);
+        output q;
+    endclocking
+    initial begin
+        #1 ok[0] = q === 4'bzzzz;
+        first.q <= 4'b1010;
+        #5 ok[1] = q === 4'b1010;
+        second.q <= 4'b1000;
+        #10 ok[2] = q === 4'b10x0;
+        first.q <= 'z;
+        #10 ok[3] = q === 4'b1000;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 27)
+  (assert_eq ok 15))
+
+(case net_drive_parts
+  (source "parts.sv" #"
+module Top(output bit [3:0] ok);
+    bit clk;
+    wire [3:0] q;
+    assign (weak1, weak0) q = 4'b0101;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output tx = q;
+    endclocking
+    initial begin
+        #1 ok[0] = q === 4'b0101;
+        cb.tx[1:0] <= 2'b10;
+        #5 ok[1] = q === 4'b0110;
+        cb.tx[3:2] <= 2'b10;
+        #10 ok[2] = q === 4'b1010;
+        cb.tx <= 'z;
+        #10 ok[3] = q === 4'b0101;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 27)
+  (assert_eq ok 15))
+
+(case net_drive_port
+  ; Implicitly typed output ports inherit net kind, even with a packed
+  ; range (23.2.2.3). The inout clockvar samples the resolved net.
+  (source "net_port.sv" #"
+module Top(output bit [4:0] ok, output [3:0] a, b);
+    bit clk;
+    always #5 clk = ~clk;
+    assign a = b;
+    assign (weak0, weak1) b = 4'h5;
+    clocking cb @(posedge clk);
+        inout data = b;
+    endclocking
+    initial begin
+        #1 ok[0] = a === 4'h5;
+        cb.data <= 4'hc;
+        #5 ok[1] = cb.data === 4'h5;
+        ok[2] = a === 4'hc;
+        cb.data <= 'z;
+        #10 ok[3] = cb.data === 4'hc;
+        ok[4] = a === 4'h5;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17)
+  (assert_eq ok 31))
+
+(case net_drive_region_declarations
+  ; An explicit generate region belongs to the enclosing scope (27.3).
+  ; Check both a clocking declaration and a net declared in the region.
+  (source "region.sv" #"
+module Top(output bit [2:0] ok);
+    bit clk;
+    wire a;
+    generate
+        wire b;
+        clocking ca @(posedge clk);
+            output a;
+        endclocking
+    endgenerate
+    clocking cb @(posedge clk);
+        output b;
+    endclocking
+    assign (weak0, weak1) a = 1'b1;
+    assign (weak0, weak1) b = 1'b0;
+    always #5 clk = ~clk;
+    initial begin
+        #1 ok[0] = {a, b} === 2'b10;
+        ca.a <= 1'b0;
+        cb.b <= 1'b1;
+        #5 ok[1] = {a, b} === 2'b01;
+        ca.a <= 'z;
+        cb.b <= 'z;
+        #10 ok[2] = {a, b} === 2'b10;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17) (assert_eq ok 7))
+
+(case net_drive_region_modport
+  (source "region_if.sv" #"
+interface Bus(input bit clk);
+    generate
+        wire [3:0] data;
+        clocking cb @(posedge clk);
+            output data;
+        endclocking
+    endgenerate
+    modport driver(clocking cb);
+endinterface
+module Driver(Bus.driver b);
+    initial #1 b.cb.data <= 4'h5;
+endmodule
+module Top(output bit [2:0] ok);
+    bit clk;
+    Bus b(clk);
+    Driver d(b);
+    virtual Bus.driver v;
+    always #5 clk = ~clk;
+    initial begin
+        v = b;
+        #1 ok[0] = b.data === 4'hz;
+        #5 ok[1] = b.data === 4'h5;
+        v.cb.data <= 'z;
+        #10 ok[2] = b.data === 4'hz;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17) (assert_eq ok 7))
+
+(case net_drive_region_default
+  (source "default.sv" #"
+module Top(output bit [2:0] ok);
+    bit clk;
+    wire pin;
+    generate
+        default clocking cb @(posedge clk);
+            output pin;
+        endclocking
+    endgenerate
+    always #5 clk = ~clk;
+    initial begin
+        #1 ok[0] = pin === 1'bz;
+        ##1 cb.pin <= 1;
+        ##1 cb.pin <= 'z;
+    end
+    initial begin
+        #6 ok[1] = pin === 1'b1;
+        #10 ok[2] = pin === 1'bz;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 17) (assert_eq ok 7))
+
+(case net_drive_modport
+  (source "wire.sv" #"
+interface Bus(input bit clk);
+    wire [7:0] data;
+    clocking cb @(posedge clk);
+        output data;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Producer(Bus.driver b);
+    initial begin
+        #1 b.cb.data <= 8'ha5;
+        #5 b.cb.data <= 'z;
+    end
+endmodule
+module Top(output bit [3:0] ok);
+    bit clk;
+    Bus a(clk);
+    Producer send(a);
+    virtual Bus.driver v;
+    always #5 clk = ~clk;
+    initial begin
+        v = a;
+        #1 ok[0] = a.data === 8'hzz;
+        #5 ok[1] = a.data === 8'ha5;
+        #10 ok[2] = a.data === 8'hzz;
+        v.cb.data <= 8'h3c;
+        #10 ok[3] = a.data === 8'h3c;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 27)
+  (assert_eq ok 15))
+
+(case edge_input_preceding_edge
+  ; An input skew denotes a time before the clocking event (14.3).
+  (source "previous.sv" #"
+module Top(output int seen, at_clock, earlier);
+    bit clk;
+    int d;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        input negedge last = d;
+        input negedge #2 two_before = d;
+        input #1step d;
+    endclocking
+    initial begin
+        #2 d = 1;
+        #5 d = 2;
+        #2 d = 3;
+        #3 d = 4;
+    end
+    initial begin
+        repeat (2) @(cb);
+        seen = cb.last;
+        earlier = cb.two_before;
+        at_clock = cb.d;
+    end
+endmodule
+"#)
+  (top Top) (run_until 16)
+  (assert_eq seen 3) (assert_eq earlier 2) (assert_eq at_clock 4))
+
+(case edge_input_same_edge
+  (source "same.sv" #"
+module Top(output int a, b);
+    bit clk;
+    int d;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        default input posedge;
+        input d;
+    endclocking
+    initial begin
+        #2 d = 3;
+        #5 d = 7;
+        #9 d = 8;
+    end
+    initial begin
+        repeat (2) @(cb);
+        a = cb.d;
+        @(cb);
+        b = cb.d;
+    end
+endmodule
+"#)
+  (top Top) (run_until 26)
+  (assert_eq a 3) (assert_eq b 7))
+
+(case edge_input_virtual_modport
+  (source "monitor.sv" #"
+interface bus(input bit clk);
+    int data;
+    clocking cb @(negedge clk);
+        input posedge sample = data;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int first, second);
+    bit clk;
+    always #5 clk = ~clk;
+    bus a(clk), b(clk);
+    virtual bus.monitor v;
+    initial begin
+        #2 a.data = 11;
+        #5 a.data = 12;
+        #5 b.data = 21;
+        #5 b.data = 22;
+    end
+    initial begin
+        v = a;
+        @(v.cb);
+        first = v.cb.sample;
+        v = b;
+        @(v.cb);
+        second = v.cb.sample;
+    end
+endmodule
+"#)
+  (top Top) (run_until 21)
+  (assert_eq first 11) (assert_eq second 21))
+
+(case edge_input_after_drive
+  ; The previous edge's Postponed value includes drives from
+  ; Re-NBA. The #1step input still sees the preceding slot (14.13).
+  (source "drive.sv" #"
+module Top(output int first, early, second, late);
+    bit clk;
+    int q;
+    always #5 clk = ~clk;
+    clocking rx @(posedge clk);
+        input negedge last = q;
+        input negedge #1step prior = q;
+    endclocking
+    clocking tx @(posedge clk);
+        output negedge q;
+    endclocking
+    initial begin
+        @(tx);
+        tx.q <= 9;
+        @(tx);
+        tx.q <= 17;
+    end
+    initial begin
+        repeat (2) @(rx);
+        first = rx.last;
+        early = rx.prior;
+        @(rx);
+        second = rx.last;
+        late = rx.prior;
+    end
+endmodule
+"#)
+  (top Top) (run_until 26)
+  (assert_eq first 9) (assert_eq early 0)
+  (assert_eq second 17) (assert_eq late 9))
+
+(case edge_output_basic
+  ; The clocking event determines the cycle. Its output skew chooses
+  ; a subsequent edge of the clock signal (14.3, 14.4, 14.16).
+  (source "output.sv" #"
+module Top(output int q, r, issued);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        default output negedge;
+        output q;
+        output negedge #2 r;
+    endclocking
+    initial begin
+        #1 cb.q <= 7;
+        @(cb);
+        cb.r <= 9;
+        issued = 1;
+        #2 cb.q <= 42;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 6) (assert_eq issued 1) (assert_eq q 0) (assert_eq r 0)
+  (run_until 11) (assert_eq q 7) (assert_eq r 0)
+  (run_until 13) (assert_eq r 9)
+  (run_until 19) (assert_eq q 7)
+  (run_until 21) (assert_eq q 42))
+
+(case edge_output_cycle_delay
+  (source "cycles.sv" #"
+module Top(output int q, r);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(negedge clk);
+        output posedge q;
+        output r;
+    endclocking
+    initial begin
+        @(cb);
+        cb.q <= ##1 21;
+        cb.q <= 14;
+        cb.r <= ##1 12;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 14) (assert_eq q 0)
+  (run_until 16) (assert_eq q 14)
+  (run_until 21) (assert_eq q 14) (assert_eq r 12)
+  (run_until 26) (assert_eq q 21))
+
+(case edge_output_virtual_modport
+  (source "virtual.sv" #"
+interface bus(input bit clk);
+    int data;
+    clocking cb @(posedge clk);
+        output negedge data;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output int first, second);
+    bit clk, other;
+    bus a(clk), b(other);
+    virtual bus.driver v;
+    always #5 clk = ~clk;
+    always #3 other = ~other;
+    initial begin
+        int payload;
+        payload = 19;
+        v = a;
+        @(v.cb);
+        v.cb.data <= payload;
+        payload = 81;
+        v = b;
+        v.cb.data <= payload;
+        #6 first = a.data;
+        second = b.data;
+        #2 second = b.data;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 12) (assert_eq first 19) (assert_eq second 0)
+  (run_until 14) (assert_eq second 81))
+
+(case edge_output_later_delta
+  ; The falling edge follows the clocking event without advancing
+  ; simulation time. A posedge skew still needs another rising edge.
+  (source "delta.sv" #"
+module Top(output int q, r, observed);
+    bit clk;
+    clocking cb @(posedge clk);
+        output negedge q;
+        output posedge r;
+    endclocking
+    initial begin
+        #1 cb.q <= 7;
+        cb.r <= 8;
+        #4 clk = 1;
+        @(cb);
+        clk <= 0;
+        @(negedge clk);
+        observed = 1;
+        #4 clk = 1;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 6) (assert_eq observed 1) (assert_eq q 7) (assert_eq r 0)
+  (run_until 10) (assert_eq r 8))
+
+(case edge_output_same_edge
+  ; An output skew denotes a time after the clocking event.
+  (source "same.sv" #"
+module Top(output int q);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output posedge q;
+    endclocking
+    initial begin
+        #1 cb.q <= 1;
+        @(cb);
+        cb.q <= 2;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 6) (assert_eq q 0)
+  (run_until 16) (assert_eq q 2))
+
+(case clockvar_nested_interface_member
+  ; The clocking block exposes the sampled value of its internal
+  ; interface instance without exposing that instance to the reader.
+  (source "nested.sv" #"
+interface Pins(input bit [7:0] data);
+endinterface
+interface Reader(input bit clk, input bit [7:0] data);
+    Pins p(data);
+    clocking cb @(posedge clk);
+        input #0 code = {p.data[7:6], p.data[3:2]};
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int first, second, width);
+    bit clk;
+    bit [7:0] data = 8'h8c;
+    Reader bus(clk, data);
+    virtual Reader.monitor reader;
+    initial begin
+        reader = bus;
+        @(reader.cb);
+        first = reader.cb.code;
+        width = $bits(reader.cb.code);
+        @(reader.cb);
+        second = reader.cb.code;
+    end
+    initial begin
+        #2 clk = 1;
+        #1 clk = 0;
+        data = 8'h44;
+        #2 clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq first 11) (assert_eq second 5) (assert_eq width 4))
+
+(case clockvar_nested_declarations
+  ; Resolve the leaf's types in its own compilation unit, and the
+  ; parameter in each specialization of the enclosing interface.
+  (source "pins.sv" #"
+package Types;
+    typedef bit [3:0] nibble_t;
+endpackage
+typedef bit [1:0] prefix_t;
+interface Pins #(parameter int W = 3);
+    prefix_t tag_bits = 2'b10;
+    Types::nibble_t code = 4'h9;
+    bit [W-1:0] data = '1;
+endinterface
+"#)
+  (source "reader.sv" #"
+interface Reader #(parameter int W = 3) (input bit clk);
+    Pins #(.W(W)) p();
+    clocking cb @(posedge clk);
+        input #0 value = {p.tag_bits, p.code, p.data};
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int small_word, large_word, width);
+    bit clk;
+    Reader a(clk);
+    Reader #(6) b(clk);
+    virtual Reader.monitor x;
+    virtual Reader #(6).monitor y;
+    initial begin
+        x = a;
+        y = b;
+        #3;
+        small_word = x.cb.value;
+        large_word = y.cb.value;
+        width = $bits(y.cb.value);
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq small_word 335) (assert_eq large_word 2687) (assert_eq width 12))
+
+(case clockvar_nested_parameter
+  ; Type the nested parameter in each specialization. The indexed
+  ; part-select has a constant width and an expression for its base.
+  (source "nested_parameter.sv" #"
+interface Pins #(parameter bit [3:0] W = 2);
+    bit [7:0] data = 8'ha5;
+endinterface
+interface Reader #(parameter int W = 3) (input bit clk);
+    Pins #(.W(W+1)) p();
+    clocking cb @(posedge clk);
+        input #0 code = {p.W, p.data[p.W-1 -: 2]};
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int first, second, width);
+    bit clk;
+    Reader a(clk);
+    Reader #(6) b(clk);
+    virtual Reader.monitor x;
+    virtual Reader #(6).monitor y;
+    initial begin
+        x = a;
+        y = b;
+        #3;
+        first = x.cb.code;
+        second = y.cb.code;
+        width = $bits(y.cb.code);
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq first 17) (assert_eq second 29) (assert_eq width 6))
+
+(case identifier_boundaries
+  ; '$' is a character of a simple identifier (5.6). None of the
+  ; sampled values or event markers share storage.
+  (source "identifiers.sv" #"
+interface Link(input bit clk);
+    bit [7:0] left = 12, right = 31;
+    clocking cb @(posedge clk);
+        input #0 a = left, a$b = left + 1;
+    endclocking
+    clocking cb$a @(posedge clk);
+        input #0 b = right + 1;
+    endclocking
+    modport watch(clocking cb, clocking cb$a);
+endinterface
+module Top(output int a, first, second);
+    bit clk;
+    Link d(clk);
+    virtual Link.watch v;
+    initial begin
+        v = d;
+        #3;
+        a = v.cb.a;
+        first = v.cb.a$b;
+        second = v.cb$a.b;
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq a 12) (assert_eq first 13) (assert_eq second 32))
+
+(case identifier_skew_suffix
+  (source "skew.sv" #"
+module Top(output int earlier, current);
+    bit clk;
+    bit [7:0] data = 7, flag = 21;
+    clocking cb @(posedge clk);
+        input #2 a = data;
+        input #0 a$skew = flag;
+    endclocking
+    initial begin
+        #3 data = 19;
+        #1 clk = 1;
+        @(cb);
+        earlier = cb.a;
+        current = cb.a$skew;
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq earlier 7) (assert_eq current 21))
+
+(case clockvar_expression_history
+  ; The input connection is live between edges. Each skew uses
+  ; the value of the expression at its own sampling time (14.4, 14.5).
+  (source "expr.sv" #"
+module Top(output bit [7:0] early, previous, current);
+    bit clk;
+    bit [7:0] a = 8'h42, b = 8'hc5;
+    clocking cb @(posedge clk);
+        input #2 old_pair = {a[7:4], b[3:0]};
+        input prior_pair = {a[7:4], b[3:0]};
+        input #0 pair = {a[7:4], b[3:0]};
+    endclocking
+    initial begin
+        #4 a = 8'he0;
+        #1 b <= 8'h79;
+        clk = 1;
+        @(cb);
+        early = cb.old_pair;
+        previous = cb.prior_pair;
+        current = cb.pair;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq early 69) (assert_eq previous 229) (assert_eq current 233))
+
+(case clockvar_expression_modport
+  (source "modport.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] a = 8'h35;
+    bit [2:0] pos = 2;
+    clocking cb @(posedge clk);
+        input #0 field = a[pos +: 3], sum = a + 8'd5;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Client(Bus.monitor mon, output bit [2:0] field, output bit [7:0] total);
+    initial begin
+        @(mon.cb);
+        field = mon.cb.field;
+        total = mon.cb.sum;
+    end
+endmodule
+module Top(output bit [2:0] field, output bit [7:0] total);
+    bit clk;
+    Bus b(clk);
+    Client c(b.monitor, field, total);
+    initial #5 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq field 5) (assert_eq total 58))
+
+(case clockvar_expression_function
+  ; Resolve the return type before the clocking block's sampled
+  ; variable is allocated. Preserve the sign of the result.
+  (source "signed.sv" #"
+interface Monitor(input bit clk);
+    bit [7:0] code = 8'hfe;
+    function automatic bit signed [7:0] decode(input bit [7:0] value);
+        return value - 1;
+    endfunction
+    clocking cb @(posedge clk);
+        input #0 sample = decode(code);
+    endclocking
+    modport reader(clocking cb);
+endinterface
+module Top(output int sample, width);
+    bit clk;
+    Monitor bus(clk);
+    virtual Monitor.reader m;
+    initial begin
+        m = bus;
+        @(m.cb);
+        sample = m.cb.sample;
+        width = $bits(m.cb.sample);
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq sample 4294967293) (assert_eq width 8))
+
+(case clockvar_expression_instance
+  (source "hierarchy.sv" #"
+module Child;
+    bit [7:0] data = 8'h2c;
+endmodule
+module Top(output bit [3:0] piece, output int width);
+    bit clk;
+    Child dut();
+    clocking cb @(posedge clk);
+        input #0 value = dut.data[5:2];
+    endclocking
+    initial begin
+        @(cb);
+        piece = cb.value;
+        width = $bits(cb.value);
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq piece 11) (assert_eq width 4))
+
+(case clockvar_expression_dimensions
+  ; Preserve all dimensions and the declared range of member expressions.
+  (source "dimensions.sv" #"
+module Child;
+    bit [1:0][3:0] data = 8'hab;
+    bit [11:4] shifted = 8'h73;
+endmodule
+module Top(output bit [3:0] upper, output int width, left_bound);
+    bit clk;
+    Child dut();
+    clocking cb @(posedge clk);
+        input #0 sample = dut.data, word_value = dut.shifted;
+    endclocking
+    initial begin
+        @(cb);
+        upper = cb.sample[1];
+        width = $bits(cb.sample[1]);
+        left_bound = $left(cb.word_value);
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq upper 10) (assert_eq width 4) (assert_eq left_bound 11))
+
+(case clockvar_expression_temporaries
+  (source "temporaries.sv" #"
+module Top(output int total);
+    bit clk;
+    int a[2];
+    clocking cb @(posedge clk);
+        input #0 sample = a.sum() with (item + 1);
+    endclocking
+    initial begin
+        a[0] = 8;
+        a[1] = 12;
+        #2 clk = 1;
+        @(cb);
+        total = cb.sample;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq total 22))
+
+(case clockvar_expression_named_results
+  (source "members.sv" #"
+module Child;
+    typedef struct packed { bit [2:0] tag_bits; bit [4:0] data; } packet_t;
+    packet_t packet = packet_t'(8'hab);
+endmodule
+module Top(output bit [2:0] tag_bits, output bit active);
+    bit clk;
+    Child dut();
+    typedef enum bit [1:0] {IDLE, BUSY} state_t;
+    function automatic state_t status();
+        return BUSY;
+    endfunction
+    clocking cb @(posedge clk);
+        input #0 frame = dut.packet, state = status();
+    endclocking
+    initial begin
+        @(cb);
+        tag_bits = cb.frame.tag_bits;
+        active = cb.state == BUSY;
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq tag_bits 5) (assert_eq active 1))
+
+(case clockvar_alias_local
+  (source "local.sv" #"
+module Top(output bit [7:0] out, sampled, prior);
+    bit clk;
+    always #5 clk = ~clk;
+    bit [7:0] data = 8'h24;
+    clocking cb @(posedge clk);
+        input #0 present = data;
+        input #3 earlier = data;
+        output sent = out;
+    endclocking
+    initial begin
+        #3 data = 8'h35;
+        @(cb);
+        sampled = cb.present;
+        prior = cb.earlier;
+        cb.sent <= cb.present + 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq sampled 53) (assert_eq prior 36) (assert_eq out 54))
+
+(case clockvar_alias_port
+  (source "port.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] q = 8'h2a;
+    clocking cb @(posedge clk);
+        inout word = q;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Client(Bus.driver b, output bit [7:0] seen);
+    initial begin
+        @(b.cb);
+        seen = b.cb.word;
+        b.cb.word <= b.cb.word + 1;
+    end
+endmodule
+module Top(output bit [7:0] seen, output wire [7:0] result);
+    bit clk;
+    always #5 clk = ~clk;
+    Bus b(clk);
+    Client c(b, seen);
+    assign result = b.q;
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq seen 42) (assert_eq result 43))
+
+(case clockvar_alias_virtual
+  (source "virtual.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] q;
+    clocking cb @(posedge clk);
+        input received = q;
+        output #2 sent = q;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [7:0] seen, output int width);
+    bit clk;
+    always #5 clk = ~clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    initial begin
+        v = b;
+        #1 v.cb.sent <= 75;
+        width = $bits(v.cb.received);
+        repeat (2) @(v.cb);
+        seen = v.cb.received;
+    end
+endmodule
+"#)
+  (top Top) (run_until 16)
+  (assert_eq seen 75) (assert_eq width 8))
+
+(case clockvar_alias_import
+  (source "import.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] q = 17;
+    clocking cb @(posedge clk);
+        input from_q = q;
+        output to_q = q;
+    endclocking
+    task automatic step();
+        @(cb);
+        cb.to_q <= cb.from_q + 2;
+    endtask
+    modport driver(import step);
+endinterface
+module Client(Bus.driver b);
+    initial b.step();
+endmodule
+module Top(output wire [7:0] result);
+    bit clk;
+    always #5 clk = ~clk;
+    Bus b(clk);
+    Client c(b);
+    assign result = b.q;
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq result 19))
+
+(case dynamic_drive_four_state
+  (source "unknown.sv" #"
+module Top(output bit valid, ignored);
+    bit clk;
+    logic [7:0] q, r;
+    logic [3:0] idx;
+    int bitno;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output q, r;
+    endclocking
+    initial begin
+        q = 0;
+        r = 0;
+        #1 bitno = 3;
+        cb.q[bitno +: 3] <= 3'b1xz;
+        cb.r[idx] <= 1'b1;
+        bitno = 0;
+        idx = 2;
+        #5 valid = q === 8'b001xz000;
+        ignored = r === 8'b0;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 7)
+  (assert_eq valid 1) (assert_eq ignored 1))
+
+(case clocking_scope_local_signal
+  (source "hidden.sv" #"
+module Top(output bit [7:0] q, output bit local_value);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output q;
+    endclocking
+    initial begin
+        bit q;
+        q = 1;
+        #1 cb.q <= {q,7'h25};
+        #6 local_value = q;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 8)
+  (assert_eq local_value 1) (assert_eq q 165))
+
+(case clocking_scope_formal_select
+  (source "formal.sv" #"
+module Top(output bit [7:0] q);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output q;
+    endclocking
+    task automatic drive(input int q);
+        cb.q[q +: 2] <= 3;
+    endtask
+    initial begin
+        #1 drive(5);
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 6)
+  (assert_eq q 96))
+
+(case clocking_scope_skew
+  (source "skew.sv" #"
+module Top(output bit [7:0] q, output int local_value);
+    parameter int DELAY = 2;
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output #DELAY q;
+    endclocking
+    initial begin
+        localparam int DELAY = 4;
+        #1 cb.q <= DELAY + 7;
+        local_value = DELAY;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 6) (assert_eq q 0)
+  (run_until 8) (assert_eq q 11) (assert_eq local_value 4))
+
+(case dynamic_drive_selects
+  ; A clocking drive can select a bit or a slice (14.16). Remember
+  ; the target as well as the data, even with a positive output skew.
+  (source "select.sv" #"
+module Top(output bit [7:0] q, r);
+    bit clk;
+    int i = 2;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        default output #1;
+        output q, r;
+    endclocking
+    initial begin
+        #1 cb.q[i] <= 1;
+        cb.r[i +: 3] <= 3'b101;
+        i = 4;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq q 4) (assert_eq r 20))
+
+(case dynamic_drive_separate_indices
+  ; Each pending drive of the same clockvar retains its own index.
+  (source "loop.sv" #"
+module Top(output bit [7:0] q, output int index);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output q;
+    endclocking
+    initial begin
+        index = 1;
+        @(cb);
+        repeat (3) cb.q[index++] <= ##1 1'b1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 16)
+  (assert_eq index 4) (assert_eq q 14))
+
+(case dynamic_drive_virtual_modport
+  (source "virtual.sv" #"
+interface bus(input bit clk);
+    bit [7:0] data;
+    clocking cb @(posedge clk);
+        output data;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [7:0] first, second);
+    bit clk;
+    bus a(clk), b(clk);
+    virtual bus.driver v;
+    always #5 clk = ~clk;
+    initial begin
+        int i;
+        v = a;
+        @(v.cb);
+        i = 6;
+        v.cb.data[i -: 3] <= ##1 3'b110;
+        v = b;
+        i = 3;
+        #11 first = a.data;
+        second = b.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq first 96) (assert_eq second 0))
+
 (case synchronous_cycle_delay_samples_now
   ; Between events a drive starts counting at the next event of its
   ; target block. The output skew follows that delay (14.16).
@@ -904,6 +2209,165 @@ endmodule
   (top Top) (run_until 40)
   (assert_eq n 7) (assert_eq q6 5) (assert_eq a6 0) (assert_eq a16 5)
   (assert_eq q16 10) (assert_eq a26 10))
+
+; IEEE 1800-2023 14.3, 20.6, 20.7. Querying a width or bound does not read the output.
+(case clockvar_query_output
+  (source "output.sv" #"
+module Top(output bit [11:2] result, output int width, bound);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output tx = result;
+    endclocking
+    initial begin
+        bit result;
+        @(cb);
+        width = $bits(cb.tx);
+        bound = $left(cb.tx);
+        cb.tx <= $bits(cb.tx[6:3]);
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq width 10) (assert_eq bound 11) (assert_eq result 4))
+
+(case clockvar_query_modport
+  (source "modport.sv" #"
+interface Bus(input bit clk);
+    bit [0:6] payload;
+    clocking cb @(posedge clk);
+        output data = payload;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Driver(Bus.driver b, output int width);
+    initial begin
+        @(b.cb);
+        width = $bits(b.cb.data);
+        b.cb.data <= $right(b.cb.data);
+    end
+endmodule
+module Top(output int width, bits, output wire [6:0] result);
+    bit clk;
+    always #5 clk = ~clk;
+    Bus b(clk);
+    Driver d(b, width);
+    virtual Bus.driver v;
+    initial begin
+        v = b;
+        bits = $bits(v.cb.data);
+    end
+    assign result = b.payload;
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq width 7) (assert_eq bits 7) (assert_eq result 6))
+
+(case clockvar_packed_fields
+  ; Read fields of the sampled word, including with a select and a
+  ; signed field. The source has already changed at the time of the read.
+  (source "fields.sv" #"
+interface Reader(input bit clk);
+    typedef struct packed {
+        bit signed [2:0] code;
+        bit [4:0] payload;
+    } packet_t;
+    packet_t packet = packet_t'(8'hab);
+    clocking cb @(posedge clk);
+        input #0 word = packet;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int code, bits_read, width);
+    bit clk;
+    Reader bus(clk);
+    virtual Reader.monitor v;
+    initial begin
+        v = bus;
+        @(v.cb);
+        #2;
+        code = v.cb.word.code;
+        bits_read = v.cb.word.payload[3:1];
+        width = $bits(v.cb.word.payload);
+    end
+    initial begin
+        #2 clk = 1;
+        #1 bus.packet = '0;
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq code 4294967293) (assert_eq bits_read 5) (assert_eq width 5))
+
+(case clockvar_packed_index
+  ; A dynamic index selects a packed element before the field.
+  (source "index.sv" #"
+package Types;
+    typedef struct packed { bit [1:0] tag_bits; bit [5:0] data; } word_t;
+endpackage
+interface Bus(input bit clk);
+    Types::word_t [1:0] words = 16'h923f;
+    clocking cb @(posedge clk);
+        input words;
+    endclocking
+    modport observer(clocking cb);
+endinterface
+module Top(output int first, second);
+    bit clk;
+    Bus bus(clk);
+    virtual Bus.observer reader;
+    int i;
+    initial begin
+        reader = bus;
+        @(reader.cb);
+        first = reader.cb.words[i].data;
+        i = 1;
+        second = reader.cb.words[i].tag_bits;
+    end
+    initial #1 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq first 63) (assert_eq second 2))
+
+(case clockvar_packed_mailbox
+  ; A typeless mailbox must see the signed type of the field. A
+  ; non-equivalent variable cannot remove the message (6.22.2, 15.4).
+  (source "messages.sv" #"
+interface Link(input bit clk);
+    typedef struct packed {
+        bit [3:0] address;
+        bit signed [3:0] delta;
+    } word_t;
+    word_t word = word_t'(8'h49);
+    clocking cb @(posedge clk);
+        input word;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int mismatch, remaining, value, count);
+    bit clk;
+    Link bus(clk);
+    virtual Link.monitor v;
+    mailbox box = new;
+    bit [3:0] unsigned_value;
+    bit signed [3:0] signed_value;
+    initial begin
+        v = bus;
+        @(v.cb);
+        box.put(v.cb.word.delta);
+        mismatch = box.try_get(unsigned_value) < 0;
+        remaining = box.num();
+        box.get(signed_value);
+        value = signed_value + 10;
+        count = box.num();
+    end
+    initial #1 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq mismatch 1) (assert_eq remaining 1)
+  (assert_eq value 3) (assert_eq count 0))
 
 (case real_constant_skews
   ; 14.4: the input sample precedes the change at 9, and the drive follows time 12.

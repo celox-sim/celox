@@ -730,7 +730,7 @@ pub(super) fn emit_inst(
             let l = preg_to_reg64(resolve(assignment, *lhs));
             let r = preg_to_reg64(resolve(assignment, *rhs));
             asm.cmp(l, r)?;
-            emit_setcc(asm, resolve(assignment, *dst), *kind)?;
+            asm.predicate_value(assignment, *dst, *kind)?;
         }
         MInst::CmpImm {
             dst,
@@ -745,7 +745,7 @@ pub(super) fn emit_inst(
             } else {
                 asm.cmp(l, *imm)?;
             }
-            emit_setcc(asm, resolve(assignment, *dst), *kind)?;
+            asm.predicate_value(assignment, *dst, *kind)?;
         }
 
         MInst::BitNot { dst, src } => {
@@ -826,19 +826,8 @@ pub(super) fn emit_inst(
             true_val,
             false_val,
         } => {
-            let d = preg_to_reg64(resolve(assignment, *dst));
-            let tv = preg_to_reg64(resolve(assignment, *true_val));
-            let fv = preg_to_reg64(resolve(assignment, *false_val));
-            asm.test_zero(resolve(assignment, *cond))?;
-            if d == tv {
-                // dst already holds true_val; conditionally overwrite with false_val
-                asm.cmove(d, fv)?;
-            } else {
-                if d != fv {
-                    asm.mov(d, fv)?;
-                }
-                asm.cmovne(d, tv)?;
-            }
+            let kind = asm.predicate_flags(assignment, *cond)?;
+            asm.select_flags(assignment, *dst, *true_val, *false_val, kind)?;
         }
 
         MInst::CmpSelect {

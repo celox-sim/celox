@@ -59,6 +59,7 @@ impl ProcModule<'_> {
                 },
             four_state: _,
             no_covergroups: _,
+            no_element_references: _,
             program: _,
             forceable: _,
             procedurally_forced: _,
@@ -93,6 +94,7 @@ impl ProcModule<'_> {
             // The declaration layouts are permanent. Temporary copies
             // are removed along with their variables in discard_variable.
             dpi_sequence_layouts: _,
+            dpi_properties: _,
             warnings,
             calls,
             // Facts of subroutines, the same whatever was lowered.

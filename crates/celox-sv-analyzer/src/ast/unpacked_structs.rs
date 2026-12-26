@@ -71,10 +71,24 @@ impl Leaf {
         }
     }
 
+    /// Store a fixed array in one field. Only a selected element can be
+    /// treated as a scalar real or a signed value.
+    pub(in crate::ast) fn set_array_layout(
+        &self,
+        field: &mut crate::system_functions::ObjectField,
+    ) -> Converted<()> {
+        field.width = u32::try_from(self.width)
+            .map_err(|_| unsupported("array member too large for a record"))?;
+        field.signed = false;
+        field.real = false;
+        Ok(())
+    }
+
     /// The typed leaf value represented by a part of a flat structure value.
     pub(in crate::ast) fn typed_value(&self, bits: Expr) -> Expr {
         // Variables and object properties carry their leaf type, including real precision.
-        if matches!(&bits, Expr::Ident(_))
+        if !self.r#type.unpacked_ranges.is_empty()
+            || matches!(&bits, Expr::Ident(_))
             || matches!(&bits, Expr::Call { callee: Callee::Object(op), .. }
                 if matches!(op.as_ref(), ObjectOp::Load(field) if field.real))
         {
@@ -169,6 +183,17 @@ impl UnpackedStruct {
             .any(|leaf| !leaf.r#type.unpacked_ranges.is_empty())
     }
 
+    /// Arrays are stored as raw bits, even when their elements are reals.
+    pub(in crate::ast) fn has_real_members(&self) -> bool {
+        self.members.iter().any(|member| {
+            matches!(member.r#type.kind, TypeKind::Real | TypeKind::Shortreal)
+                || member
+                    .r#type
+                    .unpacked_struct()
+                    .is_some_and(|ty| ty.has_real_members())
+        })
+    }
+
     /// Bits of a flat value.
     pub(in crate::ast) fn width(&self) -> usize {
         self.members.iter().map(|member| member.width).sum()
@@ -193,7 +218,11 @@ impl UnpackedStruct {
         let mut stack = Vec::new();
         push(&mut stack, &[], &self.members);
         while let Some((path, member)) = stack.pop() {
-            if let Some(inner) = member.r#type.unpacked_struct() {
+            // An array of records is a single leaf with a flat value
+            // at each index. Only a scalar record splits into leaves.
+            if member.r#type.unpacked_ranges.is_empty()
+                && let Some(inner) = member.r#type.unpacked_struct()
+            {
                 push(&mut stack, &path, &inner.members);
                 continue;
             }
@@ -327,8 +356,10 @@ fn storage_type(
                 })
                 .filter(|member| member.default.is_none());
             }
-            if matches!(ty.kind, TypeKind::Real | TypeKind::Shortreal) {
-                return ty.unpacked_ranges.is_empty().then(|| Member {
+            if matches!(ty.kind, TypeKind::Real | TypeKind::Shortreal)
+                && ty.unpacked_ranges.is_empty()
+            {
+                return Some(Member {
                     width: if ty.kind == TypeKind::Real { 64 } else { 32 },
                     name,
                     r#type: ty,
@@ -354,15 +385,16 @@ fn storage_type(
                 };
                 (ty, width)
             } else {
-                if ty.unpacked_struct().is_some()
-                    || !ty.members.is_empty()
-                    || ty.enumeration().is_some()
+                if expression_binding::holds_tagged(&ty)
                     || !matches!(
                         ty.kind,
                         TypeKind::Bit
                             | TypeKind::Chandle
                             | TypeKind::Logic
                             | TypeKind::Reg
+                            | TypeKind::Real
+                            | TypeKind::Shortreal
+                            | TypeKind::String
                             | TypeKind::Implicit
                     )
                     || default.is_some()
@@ -375,6 +407,16 @@ fn storage_type(
                     constants: env,
                     functions,
                 })?;
+                let ty = if let Some(aggregate) = ty.unpacked_struct() {
+                    // Use the same flat cell as a standalone array of
+                    // structures. It must have one uniform state layout.
+                    if !flat_array_elements(&aggregate.leaves()) {
+                        return None;
+                    }
+                    flat_structure_storage(ty)
+                } else {
+                    ty
+                };
                 let mut element = ty.clone();
                 element.unpacked_ranges_mut().clear();
                 let width = ty.unpacked_ranges.iter().try_fold(
@@ -460,14 +502,10 @@ pub(in crate::ast) fn member_tag_checks(
     native: &celox_sv_syntax::Declarations,
     dims: &PackedDimensions,
 ) -> Vec<Expr> {
-    let mut base = expression_binding::ungroup(id, native);
-    while let ExprKind::Select { expression, .. } = native.expression(base).kind {
-        base = expression_binding::ungroup(expression, native);
-    }
-    if !matches!(native.expression(base).kind, ExprKind::Member { .. }) {
-        return Vec::new();
-    }
-    let Some(parts) = member_path(base, native) else {
+    // A separately stored discriminant precedes the first subscript.
+    // In u.Payload.rows[i].field it guards u.Payload.rows. Fields
+    // below the subscript use the selected element's own layout.
+    let Some(parts) = member_path_to_leaf(id, native, true) else {
         return Vec::new();
     };
     let mut path = parts[0].clone();
@@ -493,24 +531,37 @@ pub(in crate::ast) fn member_tag_checks(
     checks
 }
 
-/// A stored string handle must stay reachable for the lifetime of its array.
-fn holds_strings(ty: &Type) -> bool {
-    !ty.unpacked_ranges.is_empty()
-        && ty.unpacked_struct().is_some_and(|aggregate| {
-            aggregate
-                .leaves()
-                .iter()
-                .any(|leaf| leaf.r#type.kind() == TypeKind::String)
-        })
-}
-
-pub(in crate::ast) fn string_array_storage(
+/// One bit vector per element only works when all members share a
+/// state representation. Keep other records in typed fields, just
+/// like the elements of a dynamic array. This also keeps strings live.
+pub(in crate::ast) fn record_array_storage(
     ty: Type,
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
     dims: &PackedDimensions,
 ) -> Converted<Type> {
-    if !holds_strings(&ty) {
+    let Some(aggregate) = ty
+        .unpacked_struct()
+        .filter(|_| !ty.unpacked_ranges.is_empty())
+    else {
+        return Ok(ty);
+    };
+    let leaves = aggregate.leaves();
+    if flat_array_elements(&leaves) {
+        return Ok(ty);
+    }
+    let strings = leaves
+        .iter()
+        .any(|leaf| leaf.r#type.kind() == TypeKind::String);
+    let basic = leaves.iter().all(|leaf| {
+        leaf.default.is_none()
+            && leaf.r#type.container().is_none()
+            && !matches!(
+                leaf.r#type.kind(),
+                TypeKind::Object | TypeKind::Process | TypeKind::Event
+            )
+    });
+    if !strings && !basic {
         return Ok(ty);
     }
     let mut storage =
@@ -519,24 +570,31 @@ pub(in crate::ast) fn string_array_storage(
     Ok(containers::of(storage))
 }
 
-/// Integral records occupy a flat cell per element. Records with strings
-/// live in a container that traces the handles in its elements.
+/// Uniform integral records occupy a flat cell per element.
 pub(in crate::ast) fn array_storage(
     ty: Type,
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
     dims: &PackedDimensions,
 ) -> Converted<Type> {
-    let ty = string_array_storage(ty, tree, table, dims)?;
-    if ty.container().is_some() {
-        return Ok(ty);
-    }
     let aggregate = ty.unpacked_struct().expect("an unpacked structure");
-    let leaves = aggregate.leaves();
+    if flat_array_elements(&aggregate.leaves()) {
+        return Ok(flat_structure_storage(ty));
+    }
+    let ty = record_array_storage(ty, tree, table, dims)?;
+    if ty.container().is_none() {
+        return Err(unsupported(
+            "array of unpacked structures with unsupported handles or defaulted members",
+        ));
+    }
+    Ok(ty)
+}
+
+fn flat_array_elements(leaves: &[Leaf]) -> bool {
     let two_state = leaves
         .first()
         .is_some_and(|leaf| matches!(leaf.r#type.kind, TypeKind::Bit | TypeKind::Chandle));
-    if leaves.iter().any(|leaf| {
+    !leaves.iter().any(|leaf| {
         leaf.default.is_some()
             || !matches!(
                 leaf.r#type.kind,
@@ -548,12 +606,7 @@ pub(in crate::ast) fn array_storage(
             )
             || leaf.r#type.is_chandle()
             || (matches!(leaf.r#type.kind, TypeKind::Bit | TypeKind::Chandle)) != two_state
-    }) {
-        return Err(unsupported(
-            "array of unpacked structures with non-integral, mixed-state or defaulted members",
-        ));
-    }
-    Ok(flat_structure_storage(ty))
+    })
 }
 
 /// Describe each field as a selection of the same flat structure value.
@@ -696,6 +749,11 @@ pub(in crate::ast) fn aggregates(base: &str, r#type: &Type) -> Vec<(String, Type
     while let Some((name, ty)) = jobs.pop() {
         if let Some(aggregate) = ty.unpacked_struct() {
             for member in aggregate.members.iter().rev() {
+                // Array-valued members already have their own storage
+                // in leaves(), including arrays of unpacked records.
+                if !member.r#type.unpacked_ranges.is_empty() {
+                    continue;
+                }
                 jobs.push((format!("{name}.{}", member.name), member.r#type.clone()));
             }
             found.push((name, ty));
@@ -846,10 +904,19 @@ pub(in crate::ast) fn value_struct(
 }
 
 /// The names of a native `a.b.c` path, or `None` for another expression.
-fn member_path(mut id: ExprId, native: &celox_sv_syntax::Declarations) -> Option<Vec<String>> {
+fn member_path(id: ExprId, native: &celox_sv_syntax::Declarations) -> Option<Vec<String>> {
+    member_path_to_leaf(id, native, false)
+}
+
+fn member_path_to_leaf(
+    mut id: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    before_index: bool,
+) -> Option<Vec<String>> {
     let mut parts = Vec::new();
     loop {
         match &native.expression(id).kind {
+            ExprKind::Name(_) if before_index && parts.is_empty() => return None,
             ExprKind::Name(name) => {
                 parts.push(instances::normalize_identifier(&name.spelling));
                 break;
@@ -860,6 +927,10 @@ fn member_path(mut id: ExprId, native: &celox_sv_syntax::Declarations) -> Option
                 name,
             } if separator == "." => {
                 parts.push(instances::normalize_identifier(&name.spelling));
+                id = *expression;
+            }
+            ExprKind::Select { expression, .. } if before_index => {
+                parts.clear();
                 id = *expression;
             }
             ExprKind::Group(inner) => id = *inner,
@@ -1267,12 +1338,7 @@ pub(in crate::ast) fn check_operands(
                         if session
                             .types
                             .unpacked_struct(left)
-                            .is_some_and(|aggregate| {
-                                aggregate
-                                    .leaves()
-                                    .iter()
-                                    .any(|leaf| leaf.real_precision().is_some())
-                            })
+                            .is_some_and(|aggregate| aggregate.has_real_members())
                         {
                             return Err(unsupported(
                                 "whole-structure equality with real or shortreal members",
@@ -1332,7 +1398,11 @@ fn flat_leaf_parts(aggregate: &UnpackedStruct, value: &Expr) -> Option<Vec<Expr>
     if parts.len() == aggregate.members.len() {
         let mut leaves = Vec::new();
         for (member, part) in aggregate.members.iter().zip(parts) {
-            match member.r#type.unpacked_struct() {
+            match member
+                .r#type
+                .unpacked_struct()
+                .filter(|_| member.r#type.unpacked_ranges.is_empty())
+            {
                 Some(inner) => match flat_leaf_parts(inner, part) {
                     Some(inner_parts) => leaves.extend(inner_parts),
                     // A whole variable member with one leaf is that leaf.
@@ -1397,10 +1467,11 @@ pub(in crate::ast) fn record(
             // its state planes, and the first declared index starts at bit 0.
             let mut element = leaf.r#type.clone();
             element.unpacked_ranges_mut().clear();
+            // The layout stores the flat bits of each element, including
+            // any integral record that passed flat_array_elements.
+            element.forget_structure();
             let mut field = classes::field(functions, &element, env, size)?;
-            field.width = u32::try_from(leaf.width)
-                .map_err(|_| unsupported("array member too large for a record"))?;
-            field.signed = false;
+            leaf.set_array_layout(&mut field)?;
             field
         };
         field.nullable = true;
@@ -1425,6 +1496,9 @@ pub(in crate::ast) fn member_leaves(
         let member = current.member(name)?;
         ty = Some(&member.r#type);
         if index + 1 < path.len() {
+            if !member.r#type.unpacked_ranges.is_empty() {
+                return None;
+            }
             current = member.r#type.unpacked_struct()?;
         }
     }
@@ -1484,6 +1558,49 @@ pub(super) fn declaration_of<'a>(
 #[cfg(test)]
 mod shape_struct_tests {
     use super::*;
+
+    #[test]
+    fn a_record_array_member_must_be_indexed_before_a_field_select() {
+        for statement in [
+            "q[0].items.tag = 5;",
+            "result = q[0].items.tag;",
+            "q[0].items[0].rows.tag = 5;",
+            "result = q[0].items[0].rows.tag;",
+        ] {
+            let source = format!(
+                "module Top; typedef struct {{ byte tag; int n; }} row_t;
+                 typedef struct {{ byte tag; row_t rows[2]; }} item_t;
+                 typedef struct {{ item_t items[2]; }} batch_t;
+                 batch_t q[$]; int result; initial {statement} endmodule"
+            );
+            let error =
+                crate::analyze_source(&source, std::path::Path::new("records.sv")).unwrap_err();
+            assert!(
+                matches!(error.source_error(), AnalyzerError::Unsupported(reason) if reason.contains("array")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn array_member_elements_retain_their_assignment_rules() {
+        for (target, reason) in [
+            ("items[0].state[1] = 3;", "enum Top::kind_t"),
+            ("items[0].ptr[1] = 42;", "chandle"),
+            ("items[0].words.tag = 5;", "unindexed array"),
+        ] {
+            let source = format!(
+                "module Top;
+                 typedef enum int {{ IDLE, ACTIVE }} kind_t;
+                 typedef struct packed {{ bit [2:0] tag; }} word_t;
+                 typedef struct {{ kind_t state[2]; chandle ptr[2]; word_t words[2]; }} item_t;
+                 item_t items[]; initial {target} endmodule"
+            );
+            let error =
+                crate::analyze_source(&source, std::path::Path::new("fields.sv")).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
 
     #[test]
     fn real_structure_diagnostics_preserve_numeric_semantics() {

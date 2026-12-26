@@ -1906,7 +1906,7 @@ impl Eval<'_> {
                 celox_frontend_core::direct::ContainerMethod::Element { fixed_row },
                 layout,
                 args,
-            ) => self.capture_element(place.width, *layout, *fixed_row, &args[0], &args[1]),
+            ) => self.capture_element(place.width, *layout, *fixed_row, args),
             Op::Slice(base, _) | Op::Select(base, _) => {
                 let Op::Read(array) = base.op else {
                     return Err(SimulatorErrorCode::InternalError);

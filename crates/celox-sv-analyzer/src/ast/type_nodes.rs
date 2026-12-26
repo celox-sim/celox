@@ -27,6 +27,32 @@ impl Type {
         })
     }
 
+    /// The bits of a packed value with its self-determined dimensions.
+    /// A named element also needs the members or enumeration of its declaration.
+    pub(super) fn packed_bits(bits: &semantic_types::Packed) -> Self {
+        let mut ty = Type::new(if bits.four_state {
+            TypeKind::Logic
+        } else {
+            TypeKind::Bit
+        });
+        ty.is_signed = bits.signed;
+        ty.packed_ranges = bits
+            .dims
+            .iter()
+            .map(|range| {
+                PackedRange::new(
+                    ConstExpr::Literal(range.left.to_string()),
+                    ConstExpr::Literal(range.right.to_string()),
+                )
+            })
+            .collect();
+        ty.signed_element_depth = bits.signed_element_depth;
+        if let Some(keyword) = bits.keyword {
+            ty.keyword = type_names::Keyword::new(keyword);
+        }
+        ty
+    }
+
     /// Name an enumeration, struct or union type after typedef `name`,
     /// unless an earlier typedef already named it (`typedef A B` names the
     /// type of `A`). `typename` is how `$typename` writes the name.
@@ -133,6 +159,22 @@ impl Type {
     /// Physical layout when sequence elements are held in immutable records.
     pub fn sequence_record(&self) -> Option<&crate::system_functions::Record> {
         self.container()?.record.as_ref()
+    }
+
+    /// An unpacked array occupying a whole leaf of a flattened structure
+    /// element. Its declared range remains visible through DPI open arrays.
+    pub fn fixed_array_member(&self, offset: usize, width: usize) -> Option<Self> {
+        let record = self.unpacked_struct()?;
+        let bit = offset.checked_rem(record.width())?;
+        record
+            .leaves()
+            .into_iter()
+            .find(|leaf| {
+                leaf.offset == bit
+                    && leaf.width == width
+                    && !leaf.r#type.unpacked_ranges().is_empty()
+            })
+            .map(|leaf| leaf.r#type)
     }
 
     /// Width and four-state storage of a packed sequence element, even
@@ -281,7 +323,7 @@ impl Type {
         packed: &[(i128, i128)],
         unpacked: &[(i128, i128)],
     ) -> Self {
-        let literal = |value: i128| ConstExpr::Literal(value.to_string());
+        let literal = types::bound_literal;
         Self::from(TypeShape {
             is_signed,
             signed_element_depth,
@@ -316,7 +358,7 @@ impl Type {
         &self,
         eval: &dyn Fn(&crate::ir::ConstExpr) -> Option<i128>,
     ) -> Option<Self> {
-        let literal = |value: i128| ConstExpr::Literal(value.to_string());
+        let literal = types::bound_literal;
         let mut resolved = self.clone();
         // The bounds take their values in the declaring scope, so the type
         // keeps its semantic type.

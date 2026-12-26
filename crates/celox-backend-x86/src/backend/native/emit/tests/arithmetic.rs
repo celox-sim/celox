@@ -1,12 +1,18 @@
 use super::*;
 
+fn materialize_rax(asm: &mut EmitAssembler, kind: CmpKind) {
+    let mut assignment = AssignmentMap::default();
+    assignment.set(VReg(0), PhysReg::RAX);
+    asm.predicate_value(&assignment, VReg(0), kind).unwrap();
+}
+
 #[test]
 fn setcc_omits_movzx_only_with_known_zero_upper_bits() {
     fn check(setup: impl FnOnce(&mut EmitAssembler), omit: bool) {
         let mut asm = EmitAssembler::new(64).unwrap();
         setup(&mut asm);
         asm.cmp(rcx, rdx).unwrap();
-        emit_setcc(&mut asm, PhysReg::RAX, CmpKind::LtU).unwrap();
+        materialize_rax(&mut asm, CmpKind::LtU);
         let last = asm.instructions().last().unwrap().mnemonic();
         assert_eq!(
             last,
@@ -23,6 +29,24 @@ fn setcc_omits_movzx_only_with_known_zero_upper_bits() {
     check(|a| a.and(rax, 255).unwrap(), true);
     check(|a| a.mov(eax, 255).unwrap(), true);
     check(|a| a.xor(eax, eax).unwrap(), true);
+    check(
+        |a| {
+            a.and(eax, 7).unwrap();
+            for _ in 0..16 {
+                a.mov(rcx, rax).unwrap();
+            }
+            a.mov(byte_ptr(rdi), al).unwrap();
+        },
+        true,
+    );
+    check(
+        |a| {
+            a.and(eax, 7).unwrap();
+            a.test(rax, rax).unwrap();
+        },
+        true,
+    );
+    check(|a| a.and(eax, -128).unwrap(), false);
     check(|a| a.movzx(eax, cx).unwrap(), false);
     check(|a| a.and(rax, -1).unwrap(), false);
     check(|a| a.mov(eax, 256).unwrap(), false);
@@ -68,7 +92,7 @@ fn setcc_returns_a_full_width_boolean_with_or_without_movzx() {
             asm.and(rax, mask).unwrap();
             asm.mov(ecx, input).unwrap();
             asm.test(ecx, ecx).unwrap();
-            emit_setcc(&mut asm, PhysReg::RAX, CmpKind::Ne).unwrap();
+            materialize_rax(&mut asm, CmpKind::Ne);
             let last = asm.instructions().last().unwrap().mnemonic();
             assert_eq!(
                 last,

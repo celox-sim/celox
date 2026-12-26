@@ -281,13 +281,20 @@ Path('log/results').touch()
                 self.assertEqual("--single-unit" in args, group != "main")
                 self.assertEqual(args[-3:], ["--", str(first), str(self.tests / "fixture.sv")])
 
-    def test_c_source_reaches_the_simulator_with_its_own_option(self):
-        c_file = self.tests / "stimulus.c"
-        c_file.write_text("int stimulus(void) { return 0; }")
-        row = self.case(":type: simulation\n:files: tests/stimulus.c tests/fixture.sv\n")
-        log = Path(row["log"]).read_text()
-        args = json.loads(next(line[6:] for line in log.splitlines() if line.startswith("ARGS: ")))
-        self.assertEqual(args[-4:], ["--dpi-source", str(c_file), "--", str(self.tests / "fixture.sv")])
+    def test_native_sources_only_reach_simulation_and_each_has_its_own_option(self):
+        names = ["stimulus.c", "model.cc", "task.cpp", "driver.cxx", "scope.C"]
+        for name in names:
+            (self.tests / name).write_text("")
+        files = " ".join("tests/" + name for name in names)
+        for mode in ("simulation", "elaboration"):
+            with self.subTest(mode=mode):
+                row = self.case(f":type: {mode}\n:files: {files} tests/fixture.sv\n")
+                log = Path(row["log"]).read_text()
+                args = json.loads(next(line[6:] for line in log.splitlines() if line.startswith("ARGS: ")))
+                self.assertEqual(args[args.index("--"):], ["--", str(self.tests / "fixture.sv")])
+                native = [args[i + 1] for i, arg in enumerate(args) if arg == "--dpi-source"]
+                expected = [str(self.tests / name) for name in names] if mode == "simulation" else []
+                self.assertEqual(native, expected)
 
     def test_missing_environment_is_not_a_negative_pass(self):
         with self.assertRaisesRegex(ValueError, "infrastructure"):

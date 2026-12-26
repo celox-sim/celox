@@ -930,7 +930,7 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
     fn in_declaration_scope<T>(&mut self, bind: impl FnOnce(&mut Self) -> T) -> T {
         let dims = self.dims.clone();
         let type_aliases = self.type_aliases.clone();
-        let scopes = self.names.scopes.clone();
+        let names = self.names.clone();
         let tree = self.tree.clone();
         let outer_contexts = self.outer_contexts.clone();
         while !self.names.scopes.is_empty() {
@@ -939,7 +939,7 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
         let result = bind(self);
         self.dims = dims;
         self.type_aliases = type_aliases;
-        self.names.scopes = scopes;
+        self.names = names;
         self.tree = tree;
         self.outer_contexts = outer_contexts;
         result
@@ -1308,7 +1308,8 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
     ) -> ScopeEntry {
         // A qualified reference can still select the enclosing module signal
         // after this declaration hides its simple name (IEEE 1800-2023 23.6).
-        if !self.tree.imported.local_aliases.is_empty()
+        if (!self.tree.imported.local_aliases.is_empty()
+            || !self.syntax().declarations().clockings.is_empty())
             && let Some(shape) = self.dims.get(source)
             && !self.names.binds(source)
         {

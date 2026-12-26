@@ -84,7 +84,7 @@ pub(super) fn request(
                 kind,
                 four_state,
             };
-            let (dest, write) = destination(plan, context, process, args, message)?;
+            let (dest, write) = destination(plan, context, process, op, args, message)?;
             outputs.push(dest);
             commit = Some(write);
         }
@@ -133,6 +133,7 @@ fn destination(
     plan: &mut Plan,
     context: &mut Context<'_>,
     process: &mut Process,
+    op: ProcessOp,
     args: &[Option<SourceExpr>],
     message: host::Message,
 ) -> Option<(HostRequestValue<usize>, DirectStmt)> {
@@ -141,7 +142,10 @@ fn destination(
     };
 
     let (target, record) = mailbox_target(args.get(1)?.as_ref()?);
-    let bound = mailbox_indices(target, |index| {
+    let mut address = Vec::new();
+    let staged =
+        context.locations.enabled() && matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxPeek);
+    let bound = mailbox_indices(target, staged, |index| {
         if context.constant(index).is_some() {
             return Ok(index.clone());
         }
@@ -152,6 +156,9 @@ fn destination(
             return Ok(index.clone());
         }
         detached::capture(plan, process, &mut value).ok_or(())?;
+        if staged && let Op::Read(id) = value.op {
+            address.push(plan.variables[id].id);
+        }
         context
             .temporary(plan, value, None)
             .and_then(|e| e.to_const())
@@ -161,7 +168,17 @@ fn destination(
     let target = bound.as_ref();
     let guards = procedural::tagged_actual_guards(target);
     if record.is_none() && !matches!(target, SourceExpr::Concat(_)) && guards.is_empty() {
-        return host::destination(plan, context, process, target, Some(message));
+        let destination = host::capture_destination(
+            plan,
+            context,
+            process,
+            target,
+            Some(message),
+            true,
+            staged.then_some(&mut address),
+        )?;
+        context.locations.mailbox_destination(op, address);
+        return Some(destination);
     }
 
     let mut shape = control::integer(message.width, 0);
@@ -188,6 +205,9 @@ fn destination(
                 let (owner, read) =
                     host::cell(plan, process, "mailbox_owner", &receiver, ValueKind::ObjRef)
                         .ok_or(())?;
+                if staged {
+                    address.push(plan.variables[owner.id].id);
+                }
                 process.actions.push(Action::Assign(owner.id, receiver));
                 context.temporary(plan, read, None).ok_or(())
             })
@@ -223,5 +243,6 @@ fn destination(
             })
         })?);
     }
+    context.locations.mailbox_destination(op, address);
     Some((output, DirectStmt::Block(writes)))
 }

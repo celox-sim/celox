@@ -124,6 +124,29 @@ fn array_library() -> std::path::PathBuf {
             r#"
             #include "svdpi.h"
             #include <string.h>
+            typedef struct { const char *name; int code; } label_t;
+            int fill_labels(svOpenArrayHandle a) {
+                if (svLeft(a,1)!=5 || svRight(a,1)!=3 ||
+                    svSizeOfArray(a)!=3*sizeof(label_t)) return 0;
+                label_t *data = svGetArrayPtr(a);
+                if (!data || svGetArrElemPtr1(a,5)!=data+2) return 0;
+                data[0] = (label_t){"low", 1};
+                data[1] = (label_t){"middle", 2};
+                data[2] = (label_t){"high", 39};
+                return 1;
+            }
+            typedef struct { signed char tag; int n; } item_t;
+            typedef struct { item_t items[2]; signed char tail; } batch_t;
+            int edit_batches(svOpenArrayHandle a) {
+                batch_t *b = svGetArrElemPtr1(a, 1);
+                if (!b || svSizeOfArray(a) != 2 * sizeof(batch_t) ||
+                    b->items[1].tag != 7 || b->items[0].n != 11 || b->tail != 3)
+                    return 0;
+                b->items[1].tag += 2;
+                b->items[0].n += b->tail;
+                ++b->tail;
+                return 1;
+            }
             int edit_rows(svOpenArrayHandle a) {
                 if (svDimensions(a)!=2 || svLeft(a,2)!=5 || svRight(a,2)!=3 ||
                     svSize(a,2)!=3 || svIncrement(a,2)!=1) return 0;
@@ -301,6 +324,90 @@ dpi_backends! {
         assert_eq!(sim.get(sim.signal("result")), BigUint::from(205u32 + 0xabc));
     }
 
+    fn open_array_selected_rows_keep_their_bounds_and_capture_indices_once(sim) {
+        // SAFETY: edit_rows accepts one open-array handle and returns an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int edit_rows(inout int data[][]);
+                    int bank[2][2][5:3], calls;
+                    function automatic int index();
+                        calls++;
+                        return 1;
+                    endfunction
+                    always_ff @(posedge clk) begin
+                        bank[1][0][5] = 15;
+                        bank[1][1][3] = 41;
+                        result = edit_rows(bank[index()]);
+                        result += bank[1][1][3] + 100 * bank[1][0][5] + 10000 * calls;
+                    end
+                endmodule
+            "#).dpi_library(array_library())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(11643u32));
+    }
+
+    fn open_array_record_member_preserves_dimensions_and_copies(sim) {
+        // SAFETY: edit_rows takes one open array handle and returns an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int edit_rows(inout int data[][]);
+                    typedef struct { int tag; int data[2][5:3]; int tail; } block_t;
+                    block_t rows[];
+                    always_ff @(posedge clk) begin
+                        rows = new[2];
+                        rows[0].tag = 7;
+                        rows[0].data[0][5] = 15;
+                        rows[0].data[1][3] = 41;
+                        rows[0].tail = 8;
+                        rows[1] = rows[0];
+                        result = edit_rows(rows[1].data);
+                        result += rows[1].tag + rows[1].tail + rows[1].data[1][3]
+                            + 100 * rows[1].data[0][5] + 10000 * rows[0].data[1][3];
+                    end
+                endmodule
+            "#).dpi_library(array_library())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(411658u32));
+    }
+
+    fn open_array_selected_member_row_keeps_the_remaining_dimensions(sim) {
+        // SAFETY: edit_rows accepts an open array handle and returns an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int edit_rows(inout int data[][]);
+                    typedef struct { int tag; int data[-3:-2][2][5:3]; int tail; } block_t;
+                    block_t rows[];
+                    int calls;
+                    function automatic int row();
+                        calls++;
+                        return -2;
+                    endfunction
+                    always_ff @(posedge clk) begin
+                        rows = new[2];
+                        rows[0].tag = 7;
+                        rows[0].data[-2][0][5] = 15;
+                        rows[0].data[-2][1][3] = 41;
+                        rows[0].data[-3][1][3] = 99;
+                        rows[0].tail = 8;
+                        rows[1] = rows[0];
+                        result = edit_rows(rows[1].data[row()]);
+                        if (calls == 1 && rows[1].tag == 7 && rows[1].tail == 8 &&
+                            rows[1].data[-3][1][3] == 99 && rows[0].data[-2][1][3] == 41 &&
+                            rows[1].data[-2][1][3] == 42 && rows[1].data[-2][0][5] == 16)
+                            result += 41;
+                    end
+                endmodule
+            "#).dpi_library(array_library())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(42u32));
+    }
+
     fn dynamic_array_access(sim) {
         @build open_arrays(true);
         sim.tick(sim.event("clk")).unwrap();
@@ -327,6 +434,52 @@ dpi_backends! {
                         if (x[0][1] == 37'h11_0000_002a && saved[0][1] == 37'h11_0000_0029 &&
                             x[2].size() == 1 && x[1].size() == 0 && x[0].size() == 2)
                             result += 40;
+                    end
+                endmodule
+            "#).dpi_library(array_library())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(42u32));
+    }
+
+    fn output_open_array_keeps_fixed_record_bounds(sim) {
+        // SAFETY: fill_labels accepts one open array of label_t and returns an int.
+        @build unsafe {
+            celox::Simulation::from_sv_sources(vec![(r#"
+                module Top(output int result);
+                    typedef struct { string name; int code; } label_t;
+                    import "DPI-C" function int fill_labels(output label_t labels[]);
+                    label_t data[5:3];
+                    initial begin
+                        result = fill_labels(data);
+                        if (data[3].name == "low" && data[5].name == "high")
+                            result += data[4].code + data[5].code;
+                    end
+                endmodule
+            "#, Path::new("dpi-output.sv"))], "Top").dpi_library(array_library())
+        };
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(42u32));
+    }
+
+    fn open_arrays_with_repeated_padded_records(sim) {
+        // SAFETY: edit_batches takes one open array of batch_t and returns an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    typedef struct { byte tag; int n; } item_t;
+                    typedef struct { item_t items[2:1]; byte tail; } batch_t;
+                    import "DPI-C" function int edit_batches(inout batch_t a[]);
+                    batch_t b[];
+                    always_ff @(posedge clk) begin
+                        b = new[2];
+                        b[1].items[2].tag = 7;
+                        b[1].items[1].n = 11;
+                        b[1].tail = 3;
+                        result = edit_batches(b);
+                        if (b[1].items[2].tag == 9 && b[1].items[1].n == 14 &&
+                            b[1].tail == 4 && b[0].items[2].tag == 0)
+                            result += 41;
                     end
                 endmodule
             "#).dpi_library(array_library())

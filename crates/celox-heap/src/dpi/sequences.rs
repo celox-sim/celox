@@ -137,6 +137,9 @@ impl Heap {
             }
             let start = self.dpi.words.len();
             self.dpi.words.resize(start + bytes.div_ceil(8), 0);
+            if ty.format & ops::DPI_OUTPUT != 0 {
+                return 0;
+            }
             start * 8
         } else if sized {
             self.dpi.words[slot] as usize
@@ -188,6 +191,27 @@ impl Heap {
 mod tests {
     use super::*;
     use crate::containers::parameter;
+
+    #[test]
+    fn output_keeps_declared_indices_without_copying_in_the_old_values() {
+        let mut heap = Heap::new();
+        let bytes = parameter(8, true, 0, 0, 0, false, false, false);
+        let array = heap.random_sequence(0, bytes, vec![11, 22, 33]);
+        let format = ops::DPI_SHAPED
+            | ops::DPI_OUTPUT
+            | ops::dpi_element(8, false, false, false, false, false);
+        heap.dpi.words = vec![0, 1, 5, 3];
+        assert_eq!(heap.dpi_sequence(ops::DPI_SEQUENCE, format, 0, array), 0);
+        let start = heap.dpi.words[0];
+        assert_eq!(&heap.dpi.words[8..10], &[5, 3]);
+        let data = start + 6 * 8;
+        assert_eq!(heap.dpi_call(ops::DPI_LOAD, 4, data, 0), 0);
+        heap.dpi_call(ops::DPI_STORE, 1, data, 42);
+        let result = heap.dpi_sequence(ops::DPI_COPY_BACK, format, 0, array) as Handle;
+        assert_eq!(heap.sequence_bytes(result), [0, 0, 42]);
+        assert_eq!(heap.sequence_bytes(array), [11, 22, 33]);
+        assert_eq!(heap.take_fault(), None);
+    }
 
     #[test]
     fn sized_dimensions_check_every_row_before_exposing_data() {

@@ -16,6 +16,7 @@ mod control_flow;
 mod diagnostics;
 mod dual_path;
 mod extern_call;
+mod facts;
 mod floating;
 mod folded_operands;
 mod frame;
@@ -24,6 +25,10 @@ mod memory;
 mod operands;
 mod packed_compare;
 mod pipeline;
+#[cfg(test)]
+#[path = "../../../../../conformance/optimizer/x86_predicates.rs"]
+mod predicate_proofs;
+mod predicates;
 mod settle_layout;
 mod simd;
 
@@ -472,7 +477,8 @@ fn select_spill_register_cache(
 
 /// Per-function emission state, owned alongside the instruction assembler.
 struct EmitAssembler {
-    label_start: usize,
+    predicates: predicates::Predicates,
+    facts: facts::MachineFacts,
     assembler: iced_x86::code_asm::CodeAssembler,
     sparse_writes: Vec<memory::SparseWrite>,
     context: EmissionContext,
@@ -498,39 +504,14 @@ struct EmissionContext {
 impl EmitAssembler {
     fn set_label(&mut self, label: &mut CodeLabel) -> Result<(), IcedError> {
         self.assembler.set_label(label)?;
-        self.label_start = self.instructions().len();
+        self.facts = facts::MachineFacts::at(self.instructions().len());
         Ok(())
-    }
-
-    /// Establish ZF for a consumer that tests only zero/nonzero. A 32-bit
-    /// result zero-extends in x86-64, so its ZF also describes the full GPR.
-    fn test_zero(&mut self, reg: PhysReg) -> Result<(), IcedError> {
-        use iced_x86::{Mnemonic, OpKind, Register};
-        let wide = preg_to_reg64(reg);
-        if let Some(prev) = self.instructions()[self.label_start..].last()
-            && matches!(
-                prev.mnemonic(),
-                Mnemonic::And
-                    | Mnemonic::Or
-                    | Mnemonic::Xor
-                    | Mnemonic::Add
-                    | Mnemonic::Sub
-                    | Mnemonic::Inc
-                    | Mnemonic::Dec
-                    | Mnemonic::Neg
-            )
-            && prev.op0_kind() == OpKind::Register
-            && (prev.op0_register() == Register::from(wide)
-                || prev.op0_register() == Register::from(preg_to_reg32(reg)))
-        {
-            return Ok(());
-        }
-        self.test(wide, wide)
     }
 
     fn new(bitness: u32) -> Result<Self, IcedError> {
         Ok(Self {
-            label_start: 0,
+            predicates: predicates::Predicates::default(),
+            facts: facts::MachineFacts::default(),
             assembler: iced_x86::code_asm::CodeAssembler::new(bitness)?,
             sparse_writes: Vec::new(),
             context: EmissionContext {
@@ -1426,6 +1407,7 @@ fn emit_planned_with_callees(
     let mut epilogue_label = asm.create_label();
     let mut tick_loop_success_label = tick_loop.then(|| asm.create_label());
     let use_counts = count_vreg_uses(func, plan);
+    asm.predicates.prepare(func, &use_counts);
     let spill_register_cache = select_spill_register_cache(func, plan, assignment, tick_loop);
     let tick_loop_entry = tick_loop
         .then(|| branch_label(&block_labels, func.blocks[0].id))

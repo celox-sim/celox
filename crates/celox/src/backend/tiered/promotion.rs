@@ -462,6 +462,7 @@ impl Image {
             Vec::new(),
         );
         simulator.diagnostics = old.simulator.diagnostics.clone();
+        simulator.dpi = old.simulator.dpi.clone();
         simulator.plusargs = old.simulator.plusargs.clone();
         let mut next = Simulation::try_new_with_initialization(simulator, false)?;
         next.state.set_scheduler_mode(self.options.scheduler);
@@ -1712,6 +1713,195 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_selects_keep_the_call_time_index_across_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int first, second, calls);
+                mailbox #(int) m = new;
+                int i = 1;
+                int array[2];
+                int words[2][3];
+                function automatic int idx();
+                    calls++;
+                    return i;
+                endfunction
+                initial begin
+                    m.peek(array[idx()]);
+                    first = array[1];
+                end
+                initial begin
+                    m.peek(words[i][idx() + 1]);
+                    second = words[1][2];
+                end
+                initial begin
+                    #1 i = 0;
+                    #2 m.put(int'(42));
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            for (name, expected) in [("first", 42u8), ("second", 42), ("calls", 2)] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn mailbox_destinations_keep_owners_and_keys_across_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int got, neighbor, other, nested, calls);
+                class Row;
+                    int data[2];
+                endclass
+                Row row, original;
+                int values[string][int];
+                string key = "live";
+                int index = 1;
+                mailbox m = new;
+                function automatic int position();
+                    calls++;
+                    return index;
+                endfunction
+                initial begin
+                    row = new;
+                    original = row;
+                    m.peek(row.data[position()]);
+                    got = original.data[1];
+                    neighbor = original.data[0];
+                    other = row.data[1];
+                end
+                initial begin
+                    values["live"][4] = 0;
+                    m.peek(values[key][4]);
+                    nested = values["live"][4];
+                end
+                initial begin
+                    #1 original.data[0] = 87;
+                    row = new;
+                    index = 0;
+                    key = "other";
+                    #2 m.put(int'(42));
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            for (name, expected) in [
+                ("got", 42u8),
+                ("neighbor", 87),
+                ("other", 0),
+                ("nested", 42),
+                ("calls", 1),
+            ] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn mailbox_destination_keeps_the_original_wide_key_across_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int entered, other, calls, old);
+                typedef bit [128:0] Index;
+                class C;
+                    int values[Index];
+                endclass
+                C obj, original;
+                int i = -3;
+                mailbox m = new;
+                function automatic int index();
+                    calls++;
+                    return i;
+                endfunction
+                initial begin
+                    obj = new;
+                    original = obj;
+                    obj.values[Index'(-3)] = 1;
+                    obj.values[1] = 23;
+                    m.get(obj.values[index()]);
+                    entered = original.values[129'h1_ffff_ffff_ffff_ffff_ffff_ffff_ffff_fffd];
+                    old = original.values[1];
+                    other = obj.values.num();
+                end
+                initial begin
+                    #1 i = 1;
+                    obj = new;
+                    #1 m.put(int'(42));
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            for (name, expected) in [("entered", 42u8), ("old", 23), ("calls", 1), ("other", 0)] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn mailbox_retries_keep_element_references_across_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int first, second, replaced, resized);
+                mailbox m = new;
+                int q[$], dropped[$], array[];
+                initial begin
+                    q.push_back(1);
+                    q.push_back(2);
+                    q.push_back(3);
+                    m.peek(q[1]);
+                    first = q[0];
+                    second = q[1];
+                end
+                initial begin
+                    dropped.push_back(4);
+                    m.peek(dropped[0]);
+                    replaced = dropped[0];
+                end
+                initial begin
+                    array = new[1];
+                    m.peek(array[0]);
+                    resized = array[0];
+                end
+                initial begin
+                    #1 void'(q.pop_front());
+                    dropped.delete(0);
+                    dropped.push_back(5);
+                    array = new[2];
+                    array[0] = 9;
+                    #2 m.put(int'(42));
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            for (name, expected) in [
+                ("first", 42u8),
+                ("second", 3),
+                ("replaced", 5),
+                ("resized", 9),
+            ] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn recursive_mailbox_retry_keeps_the_evaluated_handle() {
         let source = r#"
             `timescale 1fs/1fs
@@ -1815,6 +2005,58 @@ mod tests {
                 }
                 sim.run_until(10).unwrap();
                 assert_eq!(sim.get(sim.signal("ans")), 10u8.into());
+            }
+        }
+    }
+
+    #[test]
+    fn suspended_references_keep_their_container_cells_and_owners() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int moved, neighbor, original, replaced);
+                class Data;
+                    int a[];
+                endclass
+                Data d, saved;
+                int q[$];
+                task automatic update(ref int v, ref int prop);
+                    #3 v += 7;
+                    prop += 9;
+                endtask
+                initial begin
+                    q.push_back(1);
+                    q.push_back(2);
+                    q.push_back(3);
+                    d = new;
+                    saved = d;
+                    d.a = new[1];
+                    d.a[0] = 5;
+                    update(q[1], d.a[0]);
+                    moved = q[0];
+                    neighbor = q[1];
+                    original = saved.a[0];
+                    replaced = d.a[0];
+                end
+                initial begin
+                    #1 void'(q.pop_front());
+                    d = new;
+                    d.a = new[1];
+                    d.a[0] = 17;
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            for (name, expected) in [
+                ("moved", 9u8),
+                ("neighbor", 3),
+                ("original", 14),
+                ("replaced", 17),
+            ] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
             }
         }
     }

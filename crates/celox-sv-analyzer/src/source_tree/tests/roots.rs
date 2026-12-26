@@ -280,6 +280,33 @@ mod tests {
     }
 
     #[test]
+    fn interface_signature_selects_declarations_inside_a_generate_region() {
+        let tree = parse_source(
+            "interface I; bit a; generate wire b; initial a=1; endgenerate bit c; endinterface",
+            Path::new("interface-region.sv"),
+        )
+        .unwrap();
+        let mut scope = tree.scoped(tree.root_scopes().unwrap()[0]).unwrap();
+        let unit = scope.root_unit().unwrap();
+        let [first, region, last] = unit.items[..] else {
+            panic!()
+        };
+        let BodyItemKind::Region(items) = &scope.declarations().body_item(region).kind else {
+            panic!()
+        };
+        let [net, process] = items[..] else { panic!() };
+        assert_eq!(
+            scope.body_membership().unwrap(),
+            [first, net, process, last]
+        );
+        let signature = scope.with_body_membership(vec![last, net, first]).unwrap();
+        assert_eq!(signature.body_membership().unwrap(), [first, net, last]);
+        assert!(scope.with_body_membership(vec![region, net]).is_err());
+        scope.declarations.units[0].items.push(net);
+        assert!(scope.body_membership().is_err());
+    }
+
+    #[test]
     fn authored_items_validate_ignored_directives_before_filtering() {
         let tree = parse_source(
             "module A;timeunit 1ns;logic a;endmodule",

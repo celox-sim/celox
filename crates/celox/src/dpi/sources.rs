@@ -37,43 +37,6 @@ import "DPI-C" function void celox_dpi_set_chandle(longint handle, int index, ch
 import "DPI-C" function void celox_dpi_end(longint handle);
 "#;
 
-// A disable of the importing process skips the remainder of the SV wrapper.
-// Observe it from a separate process so the suspended C worker can unwind
-// and acknowledge the disable (IEEE 1800-2023 35.9).
-const SV_MONITOR: &str = r#"
-import "DPI-C" function int celox_dpi_disable(longint handle);
-class invocation;
-    process owner;
-    longint handle;
-    bit done;
-    function new(process p, longint h);
-        owner = p;
-        handle = h;
-    endfunction
-    task observe();
-        process p = owner;
-        fork p.await(); wait (done); join_any
-        disable fork;
-        if (!done && celox_dpi_disable(handle) != 0)
-            $fatal(1, "DPI-C import did not acknowledge disable");
-    endtask
-endclass
-mailbox #(invocation) active = new();
-bit monitoring;
-task automatic monitor();
-    if (monitoring) return;
-    monitoring = 1;
-    forever begin
-        invocation w;
-        active.get(w);
-        fork
-            automatic invocation copy = w;
-            copy.observe();
-        join_none
-    end
-endtask
-"#;
-
 #[derive(Default)]
 struct DataType {
     // Unpacked structs require a C declaration in sv_dpi.h.
@@ -145,7 +108,6 @@ struct Bindings {
     receiver_sites: Vec<(usize, usize, usize)>,
     // Insert the dispatcher in the same time scope as the first bound unit.
     dispatcher_site: Option<(usize, usize, String)>,
-    monitor_sites: Vec<(usize, usize)>,
     // An insertion point, or the item to enclose for a single-item body.
     unbound_sites: Vec<(usize, Range<usize>)>,
 }
@@ -606,10 +568,6 @@ fn declaration_groups(syntax: &Declarations, items: &[BodyItemId]) -> Vec<Declar
 }
 
 impl Bindings {
-    fn monitors_tasks(&self) -> bool {
-        self.imports.iter().any(|s| s.task && s.context) && self.exports.iter().any(|s| s.task)
-    }
-
     fn collect(
         &mut self,
         file: usize,
@@ -628,13 +586,6 @@ impl Bindings {
         for unit in std::iter::once(None).chain(syntax.units.iter().map(Some)) {
             let unit_name = unit.map_or("$unit", |unit| unit.name.spelling.as_str());
             let items = unit.map_or(compilation.as_slice(), |unit| unit.items.as_slice());
-            if let Some(unit) = unit
-                && unit.kind.is_module_like()
-                && !unit.external
-            {
-                self.monitor_sites
-                    .push((file, syntax.tokens[unit.body.end].origin.spelling.start));
-            }
             let src = Source {
                 syntax,
                 text: source,
@@ -988,7 +939,6 @@ impl Bindings {
         let handle = local("handle");
         let request = local("request");
         let result = local("celox$result");
-        let watch = local("celox$watch");
         let caller = if sub.context {
             let file = local("celox$file");
             let line = local("celox$line");
@@ -1004,7 +954,6 @@ impl Bindings {
         } else {
             r#""", 0"#.to_owned()
         };
-        let monitor = sub.task && sub.context && self.monitors_tasks();
         let key = format!("import_{index}");
         let (mut sv, _) = sub.vector_helpers(&key, None);
         self.specialized_prototype(sub, &key, &mut sv);
@@ -1024,9 +973,6 @@ impl Bindings {
         .unwrap();
         if let Some(ty) = &sub.result {
             writeln!(sv, "{} {result};", ty.sv).unwrap();
-        }
-        if monitor {
-            writeln!(sv, "celox$dpi::invocation {watch};").unwrap();
         }
         let mut setters = String::new();
         for (i, p) in sub.ports.iter().enumerate() {
@@ -1055,9 +1001,6 @@ impl Bindings {
         sv.push_str(&setters);
         let step = format!("{request} = celox$dpi::celox_dpi_step({handle}, $celox_dpi_ticks);");
         writeln!(sv, "{step}").unwrap();
-        if monitor {
-            writeln!(sv, "if ({request} > 0) begin\n{watch} = new(process::self(), {handle});\ncelox$dpi::active.put({watch});\nend").unwrap();
-        }
         if sub.context && !self.exports.is_empty() {
             writeln!(sv, "while ({request} > 0) begin\ncase ({request})").unwrap();
             for (i, export) in self.exports.iter().enumerate() {
@@ -1077,9 +1020,6 @@ impl Bindings {
                 "default: $fatal(1, \"invalid DPI-C callback scope\");\nendcase\n{step}\nend"
             )
             .unwrap();
-        }
-        if monitor {
-            writeln!(sv, "if ({watch} != null) {watch}.done = 1;").unwrap();
         }
         writeln!(sv, "if ({request} < 0) begin\ncelox$dpi::celox_dpi_end({handle});\n$fatal(1, \"DPI-C import {} failed\");\nend", sub.c).unwrap();
         for (i, p) in sub
@@ -1106,9 +1046,6 @@ impl Bindings {
         // and export number identify it even when svSetScope selects a
         // different instance or another export with the same C name.
         let mut sv = format!("package celox$dpi;\n{timing}\n{SV_HELPERS}\n");
-        if self.monitors_tasks() {
-            sv.push_str(SV_MONITOR);
-        }
         for task in [false, true] {
             if !self.exports.iter().any(|e| e.task == task) {
                 continue;
@@ -1448,6 +1385,20 @@ endfunction
     }
 }
 
+fn run_compiler(command: &mut Command) -> Result<(), String> {
+    let output = command.output().map_err(|err| {
+        format!(
+            "cannot run {}: {err}",
+            command.get_program().to_string_lossy()
+        )
+    })?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
+}
+
 /// Prepared DPI-C sources and callbacks for a SystemVerilog design.
 /// Use [`crate::SimulatorBuilder::dpi_sources`] to link each simulation.
 #[derive(Debug, Default)]
@@ -1459,7 +1410,8 @@ pub struct DpiSources {
 
 impl DpiSources {
     /// Generate wrappers in the supplied preprocessed SV sources and compile
-    /// trusted C sources with the host C compiler. Pass the rewritten SV to
+    /// trusted C and C++ sources with the host compilers. C++ implementations
+    /// must use C linkage for the DPI entry points. Pass the rewritten SV to
     /// [`crate::Simulation::from_sv_sources`]. Compilation needs POSIX threads.
     /// On Linux, precompiled shared libraries can also call exported SV code.
     pub fn prepare(
@@ -1517,27 +1469,66 @@ impl DpiSources {
         write("svdpi.c", include_str!("sources/svdpi.c").to_owned())?;
         write("sv_dpi.h", header)?;
         write("celox_dpi.c", c)?;
-        let mut cc = Command::new("cc");
-        cc.args(["-std=gnu11", "-shared", "-fPIC", "-pthread", "-I"])
-            .arg(dir.path());
+        let inputs = [dir.path().join("celox_dpi.c"), dir.path().join("svdpi.c")]
+            .into_iter()
+            .map(Ok)
+            .chain(native.iter().map(std::fs::canonicalize))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?;
+        let cxx = inputs.iter().any(|path| {
+            matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("cc" | "cpp" | "cxx" | "C")
+            )
+        });
+        let compiler = |driver| {
+            let mut command = Command::new(driver);
+            command.args(["-fPIC", "-pthread", "-I"]).arg(dir.path());
+            for inc in includes {
+                command.arg("-I").arg(inc);
+            }
+            command
+        };
+        // The C++ driver supplies the appropriate standard library. It
+        // can also treat .c inputs as C++, so compile the C glue and any
+        // user C files separately in a mixed-language build.
+        let mut cc = compiler(if cxx { "c++" } else { "cc" });
+        if !cxx {
+            cc.arg("-std=gnu11");
+        }
+        cc.arg("-shared");
         // The process can already export an unrelated function with the
         // same C name (for example glibc's step). Calls from the model to
         // functions defined in this shared object must stay in this instance.
         if cfg!(target_os = "linux") {
             cc.arg("-Wl,-Bsymbolic-functions");
+            // GCC can give template statics and inline locals GNU unique
+            // linkage, which joins their storage across RTLD_LOCAL copies
+            // of the model. Clang does not need or accept this option.
+            if cxx
+                && compiler("c++")
+                    .args(["-fno-gnu-unique", "-x", "c++", "-fsyntax-only", "-"])
+                    .output()
+                    .is_ok_and(|probe| probe.status.success())
+            {
+                cc.arg("-fno-gnu-unique");
+            }
         }
-        for inc in includes {
-            cc.arg("-I").arg(inc);
+        for (index, path) in inputs.into_iter().enumerate() {
+            if cxx && path.extension().is_some_and(|ext| ext == "c") {
+                let object = dir.path().join(format!("source_{index}.o"));
+                run_compiler(
+                    compiler("cc")
+                        .args(["-std=gnu11", "-c"])
+                        .arg(path)
+                        .arg("-o")
+                        .arg(&object),
+                )?;
+                cc.arg(object);
+            } else {
+                cc.arg(path);
+            }
         }
-        cc.arg(dir.path().join("celox_dpi.c"))
-            .arg(dir.path().join("svdpi.c"))
-            .args(
-                native
-                    .iter()
-                    .map(std::fs::canonicalize)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|err| err.to_string())?,
-            );
         // On ELF systems the model and generated exports must be in a
         // common loader group. Keep even weakly referenced task imports.
         if cfg!(target_os = "linux") && !libraries.is_empty() {
@@ -1552,24 +1543,8 @@ impl DpiSources {
                 cc.arg(path);
             }
         }
-        let output = cc
-            .arg("-o")
-            .arg(dir.path().join("dpi.so"))
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-        }
+        run_compiler(cc.arg("-o").arg(dir.path().join("dpi.so")))?;
         let mut edits = Vec::new();
-        if bindings.monitors_tasks() {
-            for &(file, offset) in &bindings.monitor_sites {
-                edits.push((
-                    file,
-                    offset..offset,
-                    "\ninitial celox$dpi::monitor();\n".to_owned(),
-                ));
-            }
-        }
         for (id, (file, range)) in bindings.sites.iter().enumerate() {
             let mut wrapper = bindings.wrapper(id);
             if bindings.scopes[bindings.imports[id].scope].implicit {
@@ -1634,18 +1609,14 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
             );
             edits.push((file, offset..offset, registration));
         }
-        let mut inline = Vec::new();
         for ((file, start), record) in bindings.anonymous {
             let original = &sources[file].0[start..record.end];
             let declaration = format!("typedef {original} {};\n", record.sv);
             edits.push((file, record.site..record.site, declaration));
             if record.exported {
-                // Imports have already been replaced as a whole. A `line
-                // directive cannot appear inside an export's port list.
-                let mut alias = record.sv;
-                alias.push(' ');
-                alias.extend(original.matches('\n'));
-                inline.push((file, start..record.end, alias));
+                // The removed type may itself contain a line mapping. Restore
+                // the logical location at the next token, as for other edits.
+                edits.push((file, start..record.end, record.sv));
             }
         }
         if let Some(scopes) = &scopes {
@@ -1660,7 +1631,6 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
                 writeln!(replacement, "\n`line {line} {:?} 0", path.to_string_lossy()).unwrap();
             }
         }
-        edits.extend(inline);
         edits.sort_by_key(|(file, range, _)| (*file, range.start, range.end));
         for (file, range, replacement) in edits.into_iter().rev() {
             sources[file].0.replace_range(range, &replacement);
@@ -1683,7 +1653,19 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
         // SAFETY: runtime.c defines this function with this signature.
         let cleanup = *unsafe { library.get::<unsafe extern "C" fn()>(b"celox_dpi_cleanup") }
             .map_err(|e| super::DpiError::Sources(e.to_string()))?;
+        // SAFETY: the private runtime takes a size_t process ID.
+        let set_process =
+            *unsafe { library.get::<unsafe extern "C" fn(usize)>(b"celox_dpi_set_process") }
+                .map_err(|e| super::DpiError::Sources(e.to_string()))?;
+        // SAFETY: runtime.c takes a size_t ID and uint64_t tick count,
+        // returning an int cancellation status.
+        let disable_process = *unsafe {
+            library.get::<unsafe extern "C" fn(usize, u64) -> i32>(b"celox_dpi_disable_process")
+        }
+        .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         Ok(Some(Instance {
+            set_process,
+            disable_process,
             record_layouts: self.record_layouts.clone(),
             library,
             _dir: dir,
@@ -1732,7 +1714,9 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
 }
 
 #[derive(Debug)]
-pub(super) struct Instance {
+pub(crate) struct Instance {
+    set_process: unsafe extern "C" fn(usize),
+    disable_process: unsafe extern "C" fn(usize, u64) -> i32,
     record_layouts: Arc<RecordLayouts>,
     library: libloading::Library,
     _dir: tempfile::TempDir,
@@ -1740,6 +1724,21 @@ pub(super) struct Instance {
 }
 
 impl Instance {
+    pub(crate) fn set_process(&self, process: Option<usize>) {
+        // SAFETY: the hook belongs to this live runtime. SIZE_MAX marks
+        // execution outside a process kernel.
+        unsafe { (self.set_process)(process.unwrap_or(usize::MAX)) }
+    }
+
+    pub(crate) fn disable_process(&self, process: usize, now: u64) -> Result<(), &'static str> {
+        // SAFETY: as above. Only the scheduler cancels suspended calls.
+        match unsafe { (self.disable_process)(process, now) } {
+            0 => Ok(()),
+            2 => Err("DPI-C import called an export after disable"),
+            _ => Err("DPI-C import did not acknowledge disable"),
+        }
+    }
+
     pub(super) fn check_layout(
         &self,
         function: &celox_design::ExternFunction,

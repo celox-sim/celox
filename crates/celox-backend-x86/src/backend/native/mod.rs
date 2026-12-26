@@ -24,6 +24,9 @@ pub mod regalloc;
 #[doc(hidden)]
 pub mod scalar_driver;
 pub mod scalar_pipeline;
+#[cfg(test)]
+#[path = "../../../../../conformance/optimizer/smt.rs"]
+mod smt;
 mod sparse_write_state;
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub mod ssa_destroy;

@@ -131,6 +131,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator 5.054 diagnoses disable Top.first in a function as a call to a task (FUNCTIMECTL). The target is a named block in another process. IEEE 1800-2023 9.6.2 permits this use of disable, which consumes no simulation time.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "id": "sv_verilator_disable_external_named_block",
+        "category": "simulator_compile_limitation",
+        "phase": "compile",
+        "observed_version": "Verilator 5.054",
+        "reason": "Verilator 5.054 diagnoses disable Top.first in a function as a call to a task (FUNCTIMECTL). The target is a named block in another process. IEEE 1800-2023 9.6.2 permits this use of disable, which consumes no simulation time.",
+        "upstream": [],
+        "evidence": [
+          "src/sv/cases/fork_control.vtest"
+        ]
+      },
+      "name": "fork_control::subroutines_disable_named_blocks",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

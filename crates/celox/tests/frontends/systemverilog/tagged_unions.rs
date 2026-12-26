@@ -1,6 +1,74 @@
 use super::*;
 
 #[test]
+fn container_record_arrays_check_the_indexed_elements_tag() {
+    for statement in ["y = q[0].items[i].u.Full;", "q[0].items[i].u.Full = 42;"] {
+        let source = format!(
+            r#"
+            module Top(output logic [7:0] y);
+                typedef union tagged packed {{ void Empty; logic [7:0] Full; }} variant_t;
+                typedef struct {{ variant_t u; logic [7:0] neighbor; }} item_t;
+                typedef struct {{ item_t items[2]; }} packet_t;
+                packet_t q[$], blank;
+                int i;
+                initial begin
+                    q.push_back(blank);
+                    i = 1;
+                    q[0].items[0].u = tagged Full 31;
+                    q[0].items[i].u = tagged Empty;
+                    if (q[0].items[0].u.Full != 31) $fatal;
+                    {statement}
+                end
+            endmodule
+            "#
+        );
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(&source, std::path::Path::new("tagged_record.sv"))],
+            "Top",
+        )
+        .build()
+        .unwrap();
+        let error = sim.step().unwrap_err();
+        assert!(error.to_string().contains("tagged union member"), "{error}");
+    }
+}
+
+#[test]
+fn inactive_payload_is_checked_before_indexing_a_record_array() {
+    for statement in [
+        "y = u.Payload.items[i].value;",
+        "u.Payload.items[i].value = 41;",
+        "u.Payload.items[i].value[3:0] = 3;",
+        "u.Payload.items[i].value++;",
+    ] {
+        let source = format!(
+            r#"
+            module Top(output int y);
+                typedef struct {{ int value; }} item_t;
+                typedef struct {{ item_t items[2]; }} data_t;
+                typedef union tagged {{ void Empty; data_t Payload; int Other[]; }} variant_t;
+                variant_t u;
+                int i;
+                initial begin
+                    i = 1;
+                    u = tagged Empty;
+                    {statement}
+                end
+            endmodule
+            "#
+        );
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(&source, std::path::Path::new("inactive_payload.sv"))],
+            "Top",
+        )
+        .build()
+        .unwrap();
+        let error = sim.step().unwrap_err();
+        assert!(error.to_string().contains("tagged union member"), "{error}");
+    }
+}
+
+#[test]
 fn inactive_member_read_and_write_report_runtime_errors() {
     for statement in [
         "y = item.Full;",
@@ -32,6 +100,89 @@ fn inactive_member_read_and_write_report_runtime_errors() {
         .unwrap();
         let error = sim.step().unwrap_err();
         assert!(error.to_string().contains("tagged union member"), "{error}");
+    }
+}
+
+#[test]
+fn virtual_interface_fields_reject_integral_updates_to_tagged_unions() {
+    for update in [
+        "v.rec.item += 1;",
+        "v.items[i].item |= 1;",
+        "v.item -= 1;",
+        "v.options[i] <<= 1;",
+        "v.item++;",
+    ] {
+        let source = format!(
+            "interface Bus;
+                typedef union tagged packed {{ void Empty; bit [7:0] Full; }} item_t;
+                typedef struct packed {{ item_t item; bit [3:0] n; }} record_t;
+                record_t rec;
+                record_t [1:0] items;
+                item_t item;
+                item_t [1:0] options;
+            endinterface
+            module Top;
+                Bus bus();
+                virtual Bus v = bus;
+                int i;
+                initial {update}
+            endmodule"
+        );
+        let Err(error) = celox::Simulation::from_sv_sources(
+            vec![(&source, std::path::Path::new("tagged_virtual.sv"))],
+            "Top",
+        )
+        .build_interpreter() else {
+            panic!("accepted {update}");
+        };
+        assert!(
+            error.to_string().contains("tagged union"),
+            "{update}: {error}"
+        );
+    }
+}
+
+#[test]
+fn virtual_interface_fields_check_the_selected_instances_tag() {
+    for statement in [
+        "y = v.item.Full;",
+        "v.item.Full = 1;",
+        "v.item.Full[2:1] <= 3;",
+        "v.item.Full += 1;",
+    ] {
+        let source = format!(
+            r#"`timescale 1ns/1ns
+            interface Bus;
+                typedef union tagged packed {{ void Empty; bit [7:0] Full; }} option_t;
+                option_t item;
+            endinterface
+            module Top(output bit [7:0] y);
+                Bus a(), b();
+                virtual Bus v;
+                initial begin
+                    a.item = tagged Full 8'h55;
+                    b.item = tagged Empty;
+                    v = a;
+                    {statement}
+                    #1;
+                    v = b;
+                    {statement}
+                end
+            endmodule
+            "#
+        );
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(&source, std::path::Path::new("tagged_virtual.sv"))],
+            "Top",
+        )
+        .build()
+        .unwrap();
+        sim.run_until(0).unwrap();
+        let error = sim.run_until(2).expect_err(statement);
+        assert!(
+            error.to_string().contains("tagged union member"),
+            "{statement}: {error}"
+        );
     }
 }
 

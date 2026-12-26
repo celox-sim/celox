@@ -83,8 +83,8 @@ struct RunArgs {
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     max_steps: Option<u64>,
 
-    /// Compile a C source that provides DPI imports (repeatable).
-    #[arg(long = "dpi-source", value_name = "FILE.c")]
+    /// Compile a C or C++ source that provides DPI imports (repeatable).
+    #[arg(long = "dpi-source", value_name = "FILE")]
     dpi_sources: Vec<PathBuf>,
 
     #[command(flatten)]

@@ -357,6 +357,48 @@ pub(super) fn capture_receiver(
     }
 }
 
+/// Capture an element or row before constructing its read-modify-write.
+/// Both the receiver and the offset can be used more than once by the store.
+pub(super) fn capture_float_selection(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    actual: &mut SourceExpr,
+) -> Option<()> {
+    let selected = match actual {
+        SourceExpr::Call { args, .. } => args.first_mut()?.as_mut()?,
+        row => row,
+    };
+    let SourceExpr::Select { expr, .. } = selected else {
+        return None;
+    };
+    // A record member is a selection of the unboxed element.
+    let field = match expr.as_mut() {
+        SourceExpr::Concat(parts) if parts.len() == 1 => &mut parts[0],
+        field => field,
+    };
+    let receiver = match field {
+        SourceExpr::Select { expr, .. } => {
+            let SourceExpr::Call { args, .. } = expr.as_mut() else {
+                return None;
+            };
+            args.first_mut()?.as_mut()?
+        }
+        property => property,
+    };
+    capture_receiver(plan, context, process, receiver)?;
+    positions::read(plan, context, process, selected)?;
+    // Scan results commit in order. An earlier result can overwrite
+    // the variable that selected this element before the request.
+    let SourceExpr::Select { lsb, .. } = selected else {
+        return None;
+    };
+    let mut offset = expr_from_const_expr(lsb)?;
+    snapshot(plan, context, process, &mut offset)?;
+    *lsb = offset.to_const()?;
+    Some(())
+}
+
 pub(super) fn needs_stage(context: &Context<'_>, arg: &SystemTaskArg<SourceExpr>) -> bool {
     matches!(arg, SystemTaskArg::Expr(e) if host_expression(context, e))
 }
@@ -459,6 +501,15 @@ pub(super) fn stage_in_scope(
     scope: Option<&mut Scope>,
 ) -> Option<()> {
     use sv::ir::BinaryOp as Binary;
+    if matches!(
+        expr,
+        SourceExpr::Call {
+            callee: Callee::Checked { .. },
+            ..
+        }
+    ) {
+        positions::checked_read(plan, context, process, expr)?;
+    }
     match expr {
         SourceExpr::Call {
             callee: Callee::System(SystemFunction::Sampled),

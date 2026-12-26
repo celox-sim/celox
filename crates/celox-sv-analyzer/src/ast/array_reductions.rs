@@ -159,25 +159,7 @@ pub(super) fn projection_scope(
 
 fn numeric_type(data: &semantic_types::TyData) -> Converted<Type> {
     Ok(match data {
-        semantic_types::TyData::Packed(bits) => {
-            let mut ty = Type::new(if bits.four_state {
-                TypeKind::Logic
-            } else {
-                TypeKind::Bit
-            });
-            ty.is_signed = bits.signed;
-            ty.packed_ranges = bits
-                .dims
-                .iter()
-                .map(|range| {
-                    PackedRange::new(
-                        ConstExpr::Literal(range.left.to_string()),
-                        ConstExpr::Literal(range.right.to_string()),
-                    )
-                })
-                .collect();
-            ty
-        }
+        semantic_types::TyData::Packed(bits) => Type::packed_bits(bits),
         semantic_types::TyData::Real => type_binding::builtin_type("real", None).unwrap(),
         semantic_types::TyData::Shortreal => type_binding::builtin_type("shortreal", None).unwrap(),
         _ => {

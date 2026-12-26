@@ -6,6 +6,14 @@
 //!   block event that `@(cb)` waits for (14.10);
 //! - [`marker`], one more than the time of the latest clocking event, 0
 //!   before the first; it also tells that `cb` names a clocking block;
+//! - [`edge_marker`] for each distinct output skew edge, toggled
+//!   on every occurrence, including later edges in the same time slot.
+//! - [`input_edge_stamp`] for each distinct input skew edge,
+//!   indicating the time slot in which to capture its value.
+//! - [`edge_sample`] for each input with an edge skew, holding
+//!   the value at the last such edge for the next clocking event.
+//! - A private variable for each output of a net, driving it
+//!   continuously and initially contributing high impedance (14.16);
 //! - [`sampled`] for each input or inout clockvar: the value the block
 //!   sampled at its latest clocking event (14.13);
 //! - [`skewed`] for each input of a delay skew: the signal delayed by the
@@ -26,6 +34,7 @@
 //! An unnamed global block identifies the clock for sampled-value functions
 //! (16.9.4).
 use super::*;
+use crate::procedural::{EventEdge, EventItemBase, LoopKind};
 use celox_sv_syntax::{
     ClockingDeclaration, ClockingDirection, ClockingId, ClockingItem, ClockingKind, ClockingSkew,
     SkewDelay,
@@ -41,27 +50,98 @@ pub(super) enum InputSkew {
     /// A delay, in the time unit of the clocking block's scope: the value at
     /// the end of the time slot the delay before the clocking event.
     Delay(celox_sv_syntax::ExprId),
+    /// Sample at a designated edge preceding the clocking event,
+    /// optionally skewed even earlier by a delay.
+    Edge {
+        edge: EventEdge,
+        delay: Option<SkewDelay>,
+    },
 }
 
-/// When an output clockvar drives its signal after the clocking event
-/// (14.4, 14.16).
+impl InputSkew {
+    pub(super) fn delay(self) -> Option<celox_sv_syntax::ExprId> {
+        match self {
+            Self::Delay(value)
+            | Self::Edge {
+                delay: Some(SkewDelay::Value(value)),
+                ..
+            } => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// The edge, if any, and the delay after it that specify the output
+/// time of a clockvar (14.3, 14.4, 14.16). An omitted skew is #0.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct OutputSkew {
+    edge: Option<EventEdge>,
+    pub(super) delay: Option<SkewDelay>,
+}
+
+/// A skew evaluated in the scope of the clocking declaration, before
+/// a port or a virtual interface imports it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum OutputSkew {
-    /// `#1step`, one step of the global time precision (3.14.3).
-    Step,
-    /// A delay, in the time unit of the clocking block's scope; `#0`
-    /// included.
-    Delay(celox_sv_syntax::ExprId),
-    /// No skew: `#0`.
-    Zero,
+pub(super) struct OutputTiming {
+    pub(super) edge: Option<EventEdge>,
+    pub(super) ticks: u64,
 }
 
 /// A clockvar of a clocking block.
 #[derive(Clone, Debug)]
 pub(super) struct Clockvar {
     pub(super) name: String,
+    /// The signal connected to this clockvar, which can have a different
+    /// name in the block (IEEE 1800-2023 14.5).
+    pub(super) signal: String,
+    /// The independent variable that drives an output net (14.16).
+    pub(super) driver: Option<String>,
+    pub(super) expression: Option<celox_sv_syntax::ExprId>,
     pub(super) input: Option<InputSkew>,
     pub(super) output: Option<OutputSkew>,
+}
+
+impl Clockvar {
+    pub(super) fn driven_signal(&self) -> &str {
+        self.driver.as_deref().unwrap_or(&self.signal)
+    }
+}
+
+/// Find the nets of the scope before binding the clocking declaration.
+/// Both the module and its interface signature need the driver's name.
+fn output_nets(native: &celox_sv_syntax::Declarations, id: ClockingId) -> HashSet<String> {
+    use celox_sv_syntax::{BodyItemKind, PortKind};
+    let mut nets = HashSet::default();
+    let Some(unit) = native.all_units().find(|unit| {
+        crate::source_tree::unit_items(unit, native).any(|item| {
+            matches!(native.body_item(item).kind, BodyItemKind::Clocking(block) if block == id)
+        })
+    }) else {
+        return nets;
+    };
+    let mut direction = PortDirection::Unspecified;
+    let mut variable = false;
+    for port in &unit.ports {
+        if let Some(dir) = port.direction {
+            direction = type_binding::port_direction(dir);
+        }
+        variable = declarations::port_variable(native, port, direction, variable);
+        if !variable && let PortKind::Named(name) = &port.kind {
+            nets.insert(instances::normalize_identifier(&name.spelling));
+        }
+    }
+    for item in crate::source_tree::unit_items(unit, native) {
+        if let BodyItemKind::Net(net) = native.body_item(item).kind {
+            nets.extend(
+                native
+                    .net_declaration(net)
+                    .variables
+                    .iter()
+                    .map(|var| instances::normalize_identifier(&var.name.spelling)),
+            );
+        }
+    }
+    nets
 }
 
 /// A clocking block, as far as Celox supports one.
@@ -84,11 +164,22 @@ pub(super) fn is_drive_counter(name: &str) -> bool {
     name.starts_with("%drives_issued$") || name.starts_with("%drives_matured$")
 }
 
+/// Keep identifier boundaries in private names. A simple identifier
+/// can contain `$` and an escaped one can also contain `%` (5.6.1).
+/// Keep the common case unchanged, including in waveform dumps.
+fn component(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.contains(['$', '%']) {
+        std::borrow::Cow::Owned(name.replace('%', "%25").replace('$', "%24"))
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    }
+}
+
 /// The variable that holds one more than the time of the latest clocking
 /// event of clocking block `block`.
 pub(super) fn marker(block: &str) -> String {
     // `%` starts no identifier of the source (see `continuous_delays`).
-    format!("%clocking${block}")
+    format!("%clocking${}", component(block))
 }
 
 /// The count of the synchronous drives through clocking block `block` that
@@ -106,13 +197,13 @@ pub(super) fn drives_matured(block: &str) -> String {
 /// The variable that holds the sampled value of input clockvar `var` of
 /// clocking block `block`.
 pub(super) fn sampled(block: &str, var: &str) -> String {
-    format!("%clocking${block}${var}")
+    format!("%clocking${}${}", component(block), component(var))
 }
 
 /// The variable that holds the signal of input clockvar `var` of clocking
 /// block `block` delayed by its input skew.
 pub(super) fn skewed(block: &str, var: &str) -> String {
-    format!("%clocking${block}${var}$skew")
+    format!("%clocking${}${}$skew", component(block), component(var))
 }
 
 fn invalid(text: impl Into<String>) -> AnalyzerError {
@@ -121,15 +212,31 @@ fn invalid(text: impl Into<String>) -> AnalyzerError {
 
 /// The skew `skew` as an input skew.
 fn input_skew(skew: &ClockingSkew, native: &celox_sv_syntax::Declarations) -> Converted<InputSkew> {
-    if skew.edge.is_some() {
-        return Err(unsupported("clocking input skew with an edge"));
+    if let Some(edge) = skew_edge(skew)? {
+        return Ok(InputSkew::Edge {
+            edge,
+            delay: skew
+                .delay
+                .filter(|delay| !matches!(delay, SkewDelay::Value(value) if zero(*value, native))),
+        });
     }
     match skew.delay {
         Some(SkewDelay::Step) => Ok(InputSkew::Step),
         Some(SkewDelay::Value(value)) if zero(value, native) => Ok(InputSkew::Zero),
         Some(SkewDelay::Value(value)) => Ok(InputSkew::Delay(value)),
-        None => Err(unsupported("clocking input skew with an edge")),
+        None => Err(unsupported("clocking input skew without a delay or edge")),
     }
+}
+
+fn skew_edge(skew: &ClockingSkew) -> Converted<Option<EventEdge>> {
+    use celox_sv_syntax::TimingEdge;
+    Ok(match skew.edge {
+        Some(TimingEdge::Pos) => Some(EventEdge::Pos),
+        Some(TimingEdge::Neg) => Some(EventEdge::Neg),
+        Some(TimingEdge::Both) => Some(EventEdge::Both),
+        Some(TimingEdge::Any) => return Err(unsupported("clocking skew without an edge")),
+        None => None,
+    })
 }
 
 /// The skew `skew` as an output skew.
@@ -137,15 +244,12 @@ fn output_skew(
     skew: &ClockingSkew,
     native: &celox_sv_syntax::Declarations,
 ) -> Converted<OutputSkew> {
-    if skew.edge.is_some() {
-        return Err(unsupported("clocking output skew with an edge"));
-    }
-    match skew.delay {
-        Some(SkewDelay::Step) => Ok(OutputSkew::Step),
-        Some(SkewDelay::Value(value)) if zero(value, native) => Ok(OutputSkew::Zero),
-        Some(SkewDelay::Value(value)) => Ok(OutputSkew::Delay(value)),
-        None => Err(unsupported("clocking output skew with an edge")),
-    }
+    let edge = skew_edge(skew)?;
+    let delay = match skew.delay {
+        Some(SkewDelay::Value(value)) if zero(value, native) => None,
+        other => other,
+    };
+    Ok(OutputSkew { edge, delay })
 }
 
 /// Whether expression `value` is the literal 0.
@@ -168,7 +272,7 @@ fn block_name(declaration: &ClockingDeclaration) -> Option<String> {
 /// the same event (14.12).
 pub(super) fn default_event(tree: &AnalysisContext<'_>) -> Converted<String> {
     let native = tree.declarations();
-    for &item in &tree.root_unit()?.items {
+    for item in crate::source_tree::unit_items(tree.root_unit()?, native) {
         if let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind {
             let declaration = native.clocking(id);
             if matches!(
@@ -222,7 +326,7 @@ pub(super) fn block(
     // Unless specified, inputs sample at #1step and outputs drive at #0
     // (14.3).
     let mut default_input = InputSkew::Step;
-    let mut default_output = OutputSkew::Zero;
+    let mut default_output = OutputSkew::default();
     for item in &declaration.items {
         if let ClockingItem::DefaultSkew { input, output, .. } = item {
             if let Some(input) = input {
@@ -234,6 +338,11 @@ pub(super) fn block(
         }
     }
     let mut vars: Vec<Clockvar> = Vec::new();
+    let mut nets = None;
+    let mut is_net = |name: &str| {
+        nets.get_or_insert_with(|| output_nets(native, id))
+            .contains(name)
+    };
     for item in &declaration.items {
         let (direction, signals) = match item {
             ClockingItem::DefaultSkew { .. } => continue,
@@ -263,22 +372,48 @@ pub(super) fn block(
             ClockingDirection::Inout => (Some(default_input), Some(default_output)),
         };
         for signal in signals {
-            if signal.expression.is_some() {
-                return Err(unsupported(
-                    "clockvar of a hierarchical expression (IEEE 1800-2023 14.5)",
-                ));
-            }
             let var = instances::normalize_identifier(&signal.name.spelling);
+            let mut expression = None;
+            let target = if let Some(expr) = signal.expression {
+                let root = expression_binding::ungroup(expr, native);
+                if let celox_sv_syntax::ExprKind::Name(id) = &native.expression(root).kind {
+                    instances::normalize_identifier(&id.spelling)
+                } else {
+                    // The connection gives the clockvar its type. An input
+                    // samples the live expression. An output distributes its
+                    // saved drive across the corresponding leaves (14.5).
+                    expression = Some(expr);
+                    format!("%clockexpr${}${}", component(&name), component(&var))
+                }
+            } else {
+                var.clone()
+            };
             if vars.iter().any(|known| known.name == var) {
                 return Err(invalid(format!(
                     "clockvar `{var}` declared twice in clocking block `{name}`"
                 )));
             }
-            vars.push(Clockvar {
+            let driver = (output.is_some() && is_net(&target))
+                .then(|| format!("%netdrive${}${}", component(&name), component(&var)));
+            let clockvar = Clockvar {
+                driver,
                 name: var,
+                signal: target,
+                expression,
                 input,
                 output,
-            });
+            };
+            if clockvar.output.is_some()
+                && clockvar.expression.is_some()
+                && output_members(&clockvar, native)?
+                    .iter()
+                    .any(|name| is_net(name))
+            {
+                return Err(unsupported(
+                    "clocking output connection containing a net select",
+                ));
+            }
+            vars.push(clockvar);
         }
     }
     Ok(Some(Block {
@@ -315,7 +450,7 @@ pub(super) fn is_global_event(
     {
         return Ok(false);
     }
-    Ok(unit.items.iter().any(|&item| {
+    Ok(crate::source_tree::unit_items(unit, native).any(|item| {
         let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind else {
             return false;
         };
@@ -386,6 +521,53 @@ pub(super) fn check_scope(tree: &AnalysisContext<'_>, id: ClockingId) -> Convert
     Ok(())
 }
 
+/// A clockvar associated with an expression has the expression's type
+/// (14.5). Keep its resolved ranges, including after a select, and the
+/// declaration that gives names to the members of a packed result.
+pub(super) fn expression_type(
+    id: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Option<Type> {
+    use semantic_types::{PackedElement, TyData};
+
+    let native = tree.declarations();
+    let result = expression_types::type_of(tree, session, id, native, context).ok()?;
+    let bits = match session.types.data(result) {
+        TyData::Packed(bits) => bits,
+        TyData::Real => return type_binding::builtin_type("real", None),
+        TyData::Shortreal => return type_binding::builtin_type("shortreal", None),
+        TyData::String => return type_binding::builtin_type("string", None),
+        _ => return None,
+    };
+    let mut ty = Type::packed_bits(bits);
+    if matches!(bits.element, PackedElement::Bits) {
+        return Some(ty);
+    }
+    if let Some(enumeration) = semantic_types::EnumBinding::of(&session.types, result) {
+        ty.keep_enumeration(enumeration);
+        return Some(ty);
+    }
+
+    let id = expression_binding::ungroup(id, native);
+    let shape = match native.expression(id).kind {
+        celox_sv_syntax::ExprKind::Call { expression, .. } => {
+            let name = expression_binding::callable_name(tree, expression, native)?;
+            let declared = context
+                .function_return_types
+                .get(&name)?
+                .pattern_type
+                .as_ref()?;
+            procedural::dimensions_from_type(declared)
+        }
+        _ => dimensions::operand_shape(id, tree, session, context).ok()??,
+    };
+    ty.members = shape.members.clone();
+    ty.keep_enumeration(shape.retained_enumeration());
+    Some(ty)
+}
+
 /// The type of the variable that holds the sampled values of a clockvar
 /// whose signal has type `ty`.
 fn sample_type(ty: &Type) -> Type {
@@ -396,35 +578,177 @@ fn sample_type(ty: &Type) -> Type {
     ty
 }
 
-/// The variables of clocking declaration `id` (see the module
-/// documentation), or the one `selected` names. Each clockvar names a port
-/// of the scope, in `ports`, or a variable declared before the clocking
-/// block, in `declared`.
-pub(super) fn signals(
-    native: &celox_sv_syntax::Declarations,
-    id: ClockingId,
-    selected: Option<&str>,
-    ports: &[Port],
-    declared: &[Signal],
-    table: &mut semantic_types::TyTable,
-) -> Converted<Vec<Signal>> {
-    let Some(block) = block(native, id)? else {
-        return Ok(Vec::new());
+/// One toggle per distinct output edge, shared by all the block's
+/// ports. The client need not have access to the raw clock signal.
+pub(super) fn edge_marker(block: &str, edge: EventEdge) -> String {
+    format!("%clocking${}%edge{edge:?}", component(block))
+}
+
+fn output_edges(block: &Block<'_>) -> impl Iterator<Item = EventEdge> {
+    [EventEdge::Pos, EventEdge::Neg, EventEdge::Both]
+        .into_iter()
+        .filter(|&edge| {
+            block
+                .vars
+                .iter()
+                .any(|var| var.output.and_then(|s| s.edge) == Some(edge))
+        })
+}
+
+/// Input sampling needs the whole time slot of an edge (14.13).
+/// An output waiting on that same edge uses the toggle above.
+fn input_edge_stamp(block: &str, edge: EventEdge) -> String {
+    format!("%clocking${}%inputEdge{edge:?}", component(block))
+}
+
+/// Capture kept independently of the block's published inputs.
+fn edge_sample(block: &str, var: &str) -> String {
+    format!("%clocking${}%input${}", component(block), component(var))
+}
+
+fn input_edges(block: &Block<'_>) -> impl Iterator<Item = EventEdge> {
+    [EventEdge::Pos, EventEdge::Neg, EventEdge::Both]
+        .into_iter()
+        .filter(|&edge| {
+            block
+                .vars
+                .iter()
+                .any(|var| matches!(var.input, Some(InputSkew::Edge { edge: e, .. }) if e == edge))
+        })
+}
+
+fn edge_process(events: Vec<EventItemBase<Expr>>, action: Stmt) -> Stmt {
+    Stmt::Loop {
+        kind: LoopKind::Forever,
+        init: Vec::new(),
+        condition: None,
+        step: Vec::new(),
+        body: vec![Stmt::WaitEvent(events), action],
+    }
+}
+
+/// An edge skew may differ from the clocking event that publishes
+/// samples and counts cycles.
+pub(super) fn edge_processes(block: &Block<'_>, wait: &Stmt) -> Converted<Vec<Stmt>> {
+    let mut processes = Vec::new();
+    let event = |edge| {
+        let unsupported_clock =
+            || unsupported("edge skew requires a simple clock signal (IEEE 1800-2023 14.3)");
+        let Stmt::WaitEvent(items) = wait else {
+            return Err(unsupported_clock());
+        };
+        let [item] = items.as_slice() else {
+            return Err(unsupported_clock());
+        };
+        if !matches!(item.expr, Expr::Ident(_)) || item.iff.is_some() {
+            return Err(unsupported_clock());
+        }
+        Ok(vec![EventItemBase {
+            edge,
+            expr: item.expr.clone(),
+            iff: None,
+        }])
     };
-    let event = classes::handle(table, events::CLASS);
-    let mut signals = Vec::new();
+    for edge in output_edges(block) {
+        let marker = edge_marker(&block.name, edge);
+        processes.push(edge_process(
+            event(edge)?,
+            assign(
+                marker.clone(),
+                Expr::Unary {
+                    op: UnaryOp::LogicNot,
+                    expr: Box::new(Expr::Ident(marker)),
+                },
+            ),
+        ));
+    }
+    for edge in input_edges(block) {
+        let stamp = input_edge_stamp(&block.name, edge);
+        processes.push(edge_process(
+            event(edge)?,
+            assign(stamp.clone(), timestamp()),
+        ));
+        // The preceding edge's Postponed value includes changes
+        // later in its time slot, even Re-NBA drives (14.13). A change
+        // outside that slot leaves this capture undisturbed.
+        let changed = |name| EventItemBase {
+            edge: EventEdge::Any,
+            expr: Expr::Ident(name),
+            iff: None,
+        };
+        let mut events = vec![changed(stamp.clone())];
+        let mut samples = Vec::new();
+        let mut watched = HashSet::default();
+        for var in &block.vars {
+            if let Some(InputSkew::Edge {
+                edge: selected,
+                delay,
+            }) = var.input
+                && selected == edge
+            {
+                let value = match delay {
+                    Some(SkewDelay::Step) => prior_sample(var.signal.clone()),
+                    Some(SkewDelay::Value(_)) => Expr::Ident(skewed(&block.name, &var.name)),
+                    None => Expr::Ident(var.signal.clone()),
+                };
+                if let Expr::Ident(name) = &value
+                    && watched.insert(name.clone())
+                {
+                    events.push(changed(name.clone()));
+                }
+                samples.push(assign(edge_sample(&block.name, &var.name), value));
+            }
+        }
+        if !samples.is_empty() {
+            processes.push(edge_process(
+                events,
+                Stmt::If {
+                    condition: occurred(stamp),
+                    then_body: samples,
+                    else_body: Vec::new(),
+                },
+            ));
+        }
+    }
+    Ok(processes)
+}
+
+fn timestamp_type() -> Type {
     let mut time = Type::new(TypeKind::Bit);
     time.packed_ranges.push(PackedRange::new(
         ConstExpr::Literal("64".into()),
         ConstExpr::Literal("0".into()),
     ));
+    time
+}
+
+/// The variables of clocking declaration `block` (see the module
+/// documentation), or the one `selected` names. Each clockvar names a port
+/// of the scope, in `ports`, or a variable declared before the clocking
+/// block, in `declared`.
+pub(super) fn signals(
+    block: &Block<'_>,
+    selected: Option<&str>,
+    ports: &[Port],
+    declared: &[Signal],
+    expressions: &HashMap<String, Type>,
+    table: &mut semantic_types::TyTable,
+) -> Converted<Vec<Signal>> {
+    let event = classes::handle(table, events::CLASS);
+    let mut signals = Vec::new();
     let mut push = |name: String, ty: Type| {
         if selected.is_none_or(|selected| selected == name) {
             signals.push(Signal::new(name, ty));
         }
     };
     push(block.name.clone(), event);
-    push(marker(&block.name), time);
+    push(marker(&block.name), timestamp_type());
+    for edge in output_edges(block) {
+        push(edge_marker(&block.name, edge), Type::new(TypeKind::Bit));
+    }
+    for edge in input_edges(block) {
+        push(input_edge_stamp(&block.name, edge), timestamp_type());
+    }
     let mut count = Type::new(TypeKind::Bit);
     count.packed_ranges.push(PackedRange::new(
         ConstExpr::Literal("63".into()),
@@ -433,16 +757,34 @@ pub(super) fn signals(
     push(drives_issued(&block.name), count.clone());
     push(drives_matured(&block.name), count);
     for var in &block.vars {
+        if let Some(driver) = &var.driver {
+            let ty = signal_type(&var.signal, ports, declared)
+                .ok_or_else(|| unsupported("clocking output net declaration"))?;
+            push(driver.clone(), sample_type(ty));
+        }
+        if var.expression.is_some() {
+            // The declarations-only pass discovers the child instances
+            // needed to resolve a hierarchical input. Only its private
+            // sampling variables depend on that input's type.
+            let Some(ty) = expressions.get(&var.signal) else {
+                continue;
+            };
+            push(var.signal.clone(), ty.clone());
+        }
         if var.input.is_none() {
             continue;
         }
         let name = sampled(&block.name, &var.name);
         let skew = skewed(&block.name, &var.name);
-        let delayed = matches!(var.input, Some(InputSkew::Delay(_)));
-        if selected.is_some_and(|selected| selected != name && (!delayed || selected != skew)) {
+        let delayed = var.input.and_then(InputSkew::delay).is_some();
+        let captured = edge_sample(&block.name, &var.name);
+        let edge = matches!(var.input, Some(InputSkew::Edge { .. }));
+        if selected.is_some_and(|selected| {
+            selected != name && (!delayed || selected != skew) && (!edge || selected != captured)
+        }) {
             continue;
         }
-        let ty = signal_type(&var.name, ports, declared).ok_or_else(|| {
+        let ty = expressions.get(&var.signal).or_else(|| signal_type(&var.signal, ports, declared)).ok_or_else(|| {
             unsupported(format!(
                 "clockvar `{}` of clocking block `{}` whose signal is not a port or a variable declared before the block",
                 var.name, block.name
@@ -461,6 +803,9 @@ pub(super) fn signals(
         }
         if delayed {
             push(skew, sample_type(ty));
+        }
+        if edge {
+            push(captured, sample_type(ty));
         }
         push(name, sample_type(ty));
     }
@@ -495,17 +840,23 @@ pub(super) fn now() -> Expr {
     }
 }
 
+/// Use one more than the tick number so time zero also has a
+/// distinct value from a clock or an edge that has never occurred.
+fn timestamp() -> Expr {
+    Expr::Binary {
+        left: Box::new(now()),
+        op: BinaryOp::Add,
+        right: Box::new(Expr::Literal("65'd1".into())),
+    }
+}
+
 /// Whether the latest clocking event recorded by `marker` occurred in
 /// the current time slot.
 pub(super) fn occurred(marker: String) -> Expr {
     Expr::Binary {
         left: Box::new(Expr::Ident(marker)),
         op: BinaryOp::Eq,
-        right: Box::new(Expr::Binary {
-            left: Box::new(now()),
-            op: BinaryOp::Add,
-            right: Box::new(Expr::Literal("65'd1".into())),
-        }),
+        right: Box::new(timestamp()),
     }
 }
 
@@ -517,27 +868,25 @@ fn assign(name: String, rhs: Expr) -> Stmt {
     }
 }
 
+fn prior_sample(signal: String) -> Expr {
+    Expr::Call {
+        callee: system_functions::Callee::System(system_functions::SystemFunction::Sampled),
+        args: vec![Some(Expr::Ident(signal))],
+        arg_order: Vec::new(),
+    }
+}
+
 /// The body of the process of clocking block `block`, which `wait` waits
 /// for the clocking event of (see the module documentation): one round,
 /// which the process repeats.
 pub(super) fn process(block: &Block<'_>, wait: Stmt) -> Vec<Stmt> {
-    let mut body = vec![
-        wait,
-        assign(
-            marker(&block.name),
-            Expr::Binary {
-                left: Box::new(now()),
-                op: BinaryOp::Add,
-                right: Box::new(Expr::Literal("65'd1".into())),
-            },
-        ),
-    ];
+    let mut body = vec![wait, assign(marker(&block.name), timestamp())];
     let inputs = |skew: InputSkew| {
         block
             .vars
             .iter()
             .filter(move |var| var.input == Some(skew))
-            .map(|var| (sampled(&block.name, &var.name), var.name.clone()))
+            .map(|var| (sampled(&block.name, &var.name), var.signal.clone()))
     };
     // A #1step sample is the previous slot's final value (14.4, 4.4.2.1).
     // Publish it at the clocking event so a process woken by its change
@@ -551,16 +900,19 @@ pub(super) fn process(block: &Block<'_>, wait: Stmt) -> Vec<Stmt> {
     if wait_for_samples {
         body.push(Stmt::AssertionRegion { reactive: false });
     }
-    body.extend(inputs(InputSkew::Step).map(|(target, signal)| {
-        assign(
-            target,
-            Expr::Call {
-                callee: system_functions::Callee::System(system_functions::SystemFunction::Sampled),
-                args: vec![Some(Expr::Ident(signal))],
-                arg_order: Vec::new(),
-            },
-        )
-    }));
+    body.extend(
+        inputs(InputSkew::Step).map(|(target, signal)| assign(target, prior_sample(signal))),
+    );
+    // If this clocking event is also the selected edge, publish the
+    // preceding capture regardless of which process runs first (14.3).
+    for var in &block.vars {
+        if matches!(var.input, Some(InputSkew::Edge { .. })) {
+            body.push(assign(
+                sampled(&block.name, &var.name),
+                prior_sample(edge_sample(&block.name, &var.name)),
+            ));
+        }
+    }
     body.extend(
         inputs(InputSkew::Zero).map(|(target, signal)| assign(target, Expr::Ident(signal))),
     );
@@ -611,9 +963,28 @@ pub(super) struct ClockvarPath {
 impl ClockvarPath {
     /// A clockvar has two views (14.16.1). A read uses the sampled signal
     /// and a synchronous drive targets the original signal in the same scope.
-    pub(super) fn signal(&self, tree: &AnalysisContext<'_>, drive: bool) -> Converted<String> {
+    fn signal(&self, tree: &AnalysisContext<'_>, drive: bool) -> Converted<String> {
         let name = if drive {
-            self.var.clone()
+            match &self.interface {
+                Some(handle) => {
+                    let imported = scope::imported(tree);
+                    let event = interface_signal(&imported, handle, self.block.clone())?;
+                    imported
+                        .clocking_outputs
+                        .get(&event)
+                        .and_then(|outputs| outputs.get(&self.var))
+                        .map(|output| output.signal.clone())
+                }
+                None => declared(tree, &self.block)?
+                    .and_then(|block| {
+                        block
+                            .vars
+                            .into_iter()
+                            .find(|var| var.name == self.var && var.output.is_some())
+                    })
+                    .map(|var| var.driven_signal().to_owned()),
+            }
+            .ok_or_else(|| no_output(&self.block, &self.var))?
         } else {
             sampled(&self.block, &self.var)
         };
@@ -621,6 +992,33 @@ impl ClockvarPath {
             Some(handle) => interface_signal(&scope::imported(tree), handle, name),
             None => Ok(name),
         }
+    }
+
+    /// Resolve the output in the scope of the declaration, even when
+    /// the procedure has a local with the same name as the signal.
+    pub(super) fn target(
+        &self,
+        tree: &AnalysisContext<'_>,
+        dimensions: &PackedDimensions,
+    ) -> Converted<String> {
+        let name = self.signal(tree, true)?;
+        let qualified = format!("{}{name}", scope::QUALIFIED_MODULE_SIGNAL);
+        if self.interface.is_none() && dimensions.get(&qualified).is_some() {
+            Ok(qualified)
+        } else {
+            Ok(name)
+        }
+    }
+
+    /// A fixed-size data query only uses the declared type (20.6, 20.7).
+    /// An output has no sample and its value cannot be read (14.3).
+    pub(super) fn type_signal(
+        &self,
+        tree: &AnalysisContext<'_>,
+        dimensions: &PackedDimensions,
+    ) -> Converted<String> {
+        self.read(tree, dimensions)
+            .or_else(|_| self.target(tree, dimensions))
     }
 
     pub(super) fn read(
@@ -752,6 +1150,12 @@ pub(super) fn no_input(block: &str, var: &str) -> AnalyzerError {
     ))
 }
 
+pub(super) fn no_output(block: &str, var: &str) -> AnalyzerError {
+    invalid(format!(
+        "`{block}.{var}` is no output clockvar of clocking block `{block}`, which a synchronous drive writes (IEEE 1800-2023 14.3)"
+    ))
+}
+
 /// Reject a write to a clockvar other than a synchronous drive (14.16).
 pub(super) fn reject_write(
     id: celox_sv_syntax::ExprId,
@@ -760,26 +1164,39 @@ pub(super) fn reject_write(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<()> {
+    use celox_sv_syntax::ExprKind;
     let mut root = expression_binding::ungroup(id, native);
-    while let celox_sv_syntax::ExprKind::Select { expression, .. } = &native.expression(root).kind {
-        root = expression_binding::ungroup(*expression, native);
+    while let ExprKind::Select { expression, .. } = native.expression(root).kind {
+        root = expression_binding::ungroup(expression, native);
     }
     reject_block_use(root, native, tree, session, dimensions)?;
     if session.clockvar_drive == Some(root) {
         return Ok(());
     }
-    let clockvar = if let Some(path) = clockvar_path(root, native, tree, session, dimensions) {
-        Some((path.block, path.var))
-    } else {
-        virtual_clockvar(root, native, tree, session, dimensions)
-            .transpose()?
-            .map(|c| (c.block, c.var))
-    };
-    match clockvar {
-        Some((block, var)) => Err(invalid(format!(
-            "write to clockvar `{block}.{var}` other than by a synchronous drive (IEEE 1800-2023 14.16)"
-        ))),
-        None => Ok(()),
+    // A field can follow an index into a packed array of structures.
+    // Check the clockvar that owns the selected field as well (14.16).
+    loop {
+        let clockvar = if let Some(path) = clockvar_path(root, native, tree, session, dimensions) {
+            Some((path.block, path.var))
+        } else {
+            virtual_clockvar(root, native, tree, session, dimensions)
+                .transpose()?
+                .map(|c| (c.block, c.var))
+        };
+        if let Some((block, var)) = clockvar {
+            return Err(invalid(format!(
+                "write to clockvar `{block}.{var}` other than by a synchronous drive (IEEE 1800-2023 14.16)"
+            )));
+        }
+        root = match &native.expression(root).kind {
+            ExprKind::Member {
+                expression,
+                separator,
+                ..
+            } if separator == "." => expression_binding::ungroup(*expression, native),
+            ExprKind::Select { expression, .. } => expression_binding::ungroup(*expression, native),
+            _ => return Ok(()),
+        };
     }
 }
 
@@ -808,7 +1225,14 @@ pub(super) fn declared<'a>(
 
 /// Every clocking block of an interface, with the output skew in global
 /// precision ticks of each output and inout clockvar (14.4, 25.9.1).
-pub(super) type InterfaceOutputs = HashMap<String, HashMap<String, u64>>;
+pub(super) type InterfaceOutputs = HashMap<String, HashMap<String, InterfaceOutput>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct InterfaceOutput {
+    pub(super) signal: String,
+    pub(super) timing: OutputTiming,
+    pub(super) parts: Vec<OutputPart>,
+}
 
 /// An interface can have drives from another scope. Bind the skew
 /// where the clocking block is declared, with this specialization's constants
@@ -818,12 +1242,14 @@ pub(super) fn interface_outputs(
     session: &mut Session,
     env: &ConstEnv,
     aliases: &TypeAliases,
+    signals: &[Signal],
+    ports: &[Port],
     mut parameter_values: impl FnMut(&mut Session) -> HashMap<String, Expr>,
 ) -> Converted<InterfaceOutputs> {
     let mut outputs = InterfaceOutputs::default();
     let native = tree.declarations();
     let mut dimensions = None;
-    for &item in &tree.root_unit()?.items {
+    for item in crate::source_tree::unit_items(tree.root_unit()?, native) {
         let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind else {
             continue;
         };
@@ -831,7 +1257,16 @@ pub(super) fn interface_outputs(
             continue;
         };
         let dims = dimensions.get_or_insert_with(|| {
-            let mut dims = PackedDimensions::new(HashMap::default(), env, aliases);
+            let mut dims = declarations::declared_scope(tree, session, env, aliases, signals);
+            for port in ports {
+                let dimensions = procedural::bound_dimensions_from_type(
+                    port.r#type(),
+                    &tree.functions,
+                    &mut session.types,
+                    env,
+                );
+                dims.insert(port.name().to_owned(), dimensions);
+            }
             // Real values and four-state literals do not fit in ConstEnv.
             dims.parameter_values = parameter_values(session).into();
             dims
@@ -839,7 +1274,16 @@ pub(super) fn interface_outputs(
         let vars = outputs.entry(block.name).or_default();
         for var in block.vars {
             if let Some(output) = var.output {
-                vars.insert(var.name, skew_ticks(output, tree, session, dims)?);
+                let signal = var.driven_signal().to_owned();
+                let parts = output_parts(&var, tree, session, dims)?;
+                vars.insert(
+                    var.name,
+                    InterfaceOutput {
+                        signal,
+                        timing: output_timing(output, tree, session, dims)?,
+                        parts,
+                    },
+                );
             }
         }
     }
@@ -851,7 +1295,7 @@ pub(super) struct VirtualClockvar {
     pub(super) interface: Arc<virtual_interfaces::VirtualInterface>,
     pub(super) block: String,
     pub(super) var: String,
-    pub(super) output: Option<u64>,
+    pub(super) output: Option<InterfaceOutput>,
 }
 
 /// The clockvar in `vif.cb.x`, where `vif` is a virtual interface handle.
@@ -920,7 +1364,7 @@ pub(super) fn virtual_clockvar(
         Arc::make_mut(&mut interface).modport = None;
     }
     let var = instances::normalize_identifier(&name.spelling);
-    let output = outputs.get(&var).copied();
+    let output = outputs.get(&var).cloned();
     Some(Ok(VirtualClockvar {
         handle: *handle,
         interface,
@@ -930,18 +1374,22 @@ pub(super) fn virtual_clockvar(
     }))
 }
 
-/// The global precision ticks of output skew `skew` (3.14.3, 14.4).
-pub(super) fn skew_ticks(
+/// Resolve the delay component of an output skew to global precision ticks.
+pub(super) fn output_timing(
     skew: OutputSkew,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Converted<u64> {
-    match skew {
-        OutputSkew::Zero => Ok(0),
-        OutputSkew::Step => Ok(1),
-        OutputSkew::Delay(value) => delay_ticks(value, tree, session, dimensions),
-    }
+) -> Converted<OutputTiming> {
+    let ticks = match skew.delay {
+        None => 0,
+        Some(SkewDelay::Step) => 1,
+        Some(SkewDelay::Value(value)) => delay_ticks(value, tree, session, dimensions)?,
+    };
+    Ok(OutputTiming {
+        edge: skew.edge,
+        ticks,
+    })
 }
 
 /// The global precision ticks of skew delay `value` (14.4).
@@ -965,11 +1413,22 @@ pub(super) fn variables(block: &Block<'_>) -> Vec<String> {
         drives_issued(&block.name),
         drives_matured(&block.name),
     ];
+    names.extend(output_edges(block).map(|edge| edge_marker(&block.name, edge)));
+    names.extend(input_edges(block).map(|edge| input_edge_stamp(&block.name, edge)));
     for var in &block.vars {
+        if var.expression.is_some() {
+            names.push(var.signal.clone());
+        }
+        if let Some(driver) = &var.driver {
+            names.push(driver.clone());
+        }
         if var.input.is_some() {
             names.push(sampled(&block.name, &var.name));
         }
-        if matches!(var.input, Some(InputSkew::Delay(_))) {
+        if matches!(var.input, Some(InputSkew::Edge { .. })) {
+            names.push(edge_sample(&block.name, &var.name));
+        }
+        if var.input.and_then(InputSkew::delay).is_some() {
             names.push(skewed(&block.name, &var.name));
         }
     }
@@ -1022,7 +1481,7 @@ pub(super) fn reject_block_use(
 /// of clocking block `block` by its skew of `ticks` global precision ticks
 /// (see the module documentation): its first statement, which assigns the
 /// signal's value at the start, and one round, which the process repeats.
-pub(super) fn skew_process(block: &str, var: &str, ticks: u64) -> (Stmt, Vec<Stmt>) {
+pub(super) fn skew_process(block: &str, var: &Clockvar, ticks: u64) -> (Stmt, Vec<Stmt>) {
     let delayed = || Stmt::DelayedNonblocking {
         control: Box::new(Stmt::Delay {
             amount: Expr::Literal(format!("64'd{ticks}")),
@@ -1031,16 +1490,194 @@ pub(super) fn skew_process(block: &str, var: &str, ticks: u64) -> (Stmt, Vec<Stm
             precision_steps_per_tick: 1,
         }),
         assignment: Box::new(Stmt::Assign {
-            lhs: LValue::Ident(skewed(block, var)),
-            rhs: Expr::Ident(var.to_string()),
+            lhs: LValue::Ident(skewed(block, &var.name)),
+            rhs: Expr::Ident(var.signal.clone()),
             nonblocking: true,
         }),
         drive: None,
     };
     let change = Stmt::WaitEvent(vec![crate::procedural::EventItemBase {
         edge: crate::procedural::EventEdge::Any,
-        expr: Expr::Ident(var.to_string()),
+        expr: Expr::Ident(var.signal.clone()),
         iff: None,
     }]);
     (delayed(), vec![change, delayed()])
+}
+
+/// A part of a packed connection in the clocking declaration (14.5).
+/// Keep the coordinates of the underlying lvalue. The rightmost
+/// member of a concatenation comes first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct OutputPart {
+    pub(super) name: String,
+    pub(super) right: i128,
+    pub(super) ascending: bool,
+    /// Position of the first writable bit in the clockvar's payload.
+    pub(super) offset: i128,
+    /// Physical bits inside the selected element (11.5.1). Even a
+    /// wholly out-of-range operand consumes its full payload width.
+    pub(super) window: Option<SelectWindow>,
+    pub(super) is_2state: bool,
+}
+
+/// Select coordinates for either side of a clocking connection. As in
+/// selects::flatten_select_range, a single packed range retains its
+/// declared bounds. Other shapes already use flat bit positions.
+pub(super) fn select_origin(
+    shape: &VariableDimensions,
+    tree: &AnalysisContext<'_>,
+    dims: &PackedDimensions,
+) -> Converted<(i128, bool)> {
+    if let [dim] = shape.packed.as_slice()
+        && shape.unpacked.is_empty()
+        && !dim.normalize_single
+    {
+        let bound = |expr| {
+            eval_ast_const_expr(&tree.functions, expr, &dims.const_env)
+                .ok_or_else(|| unsupported("clocking output range"))
+        };
+        let right = bound(&dim.right)?;
+        return Ok((right, bound(&dim.left)? < right));
+    }
+    Ok((0, false))
+}
+
+/// Resolve a packed output connection in the declaration's scope. An
+/// imported modport sees these same bits even with different local
+/// parameters, array ranges or names.
+pub(super) fn output_parts(
+    var: &Clockvar,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Vec<OutputPart>> {
+    let Some(id) = var.expression.filter(|_| var.output.is_some()) else {
+        return Ok(Vec::new());
+    };
+    let native = tree.declarations();
+    let mut pending = vec![id];
+    let mut parts = Vec::new();
+    let mut offset = 0i128;
+    while let Some(id) = pending.pop() {
+        let id = expression_binding::ungroup(id, native);
+        if let celox_sv_syntax::ExprKind::Concatenation(children) = &native.expression(id).kind {
+            pending.extend(children.iter().copied());
+            continue;
+        }
+        let lhs = expression_binding::variable_lvalue(id, native, tree, session, dims, false)?;
+        let unsupported_part =
+            || unsupported("nonconstant or unpacked clocking output connection (14.5)");
+        let name = lhs.name().to_owned();
+        let shape = dims.get(&name).ok_or_else(unsupported_part)?;
+        let value = |expr: &ConstExpr| {
+            eval_ast_const_expr(&tree.functions, expr, &dims.const_env).ok_or_else(unsupported_part)
+        };
+        let (origin, ascending) = select_origin(shape, tree, dims)?;
+        let (right, is_2state, window) = match &lhs {
+            LValue::Ident(_) if shape.unpacked.is_empty() => (origin, false, None),
+            LValue::Select {
+                lsb,
+                array_slice_width: None,
+                is_2state,
+                window,
+                ..
+            } => (value(lsb)?, *is_2state, window.as_ref()),
+            _ => return Err(unsupported_part()),
+        };
+        let width = lvalue_expr_type(&tree.functions, &lhs, dims)
+            .ok_or_else(unsupported_part)?
+            .width;
+        let full = lvalue_expr_type(&tree.functions, &LValue::Ident(name.clone()), dims)
+            .ok_or_else(unsupported_part)?
+            .width;
+        let bottom = if ascending {
+            origin.checked_sub(right)
+        } else {
+            right.checked_sub(origin)
+        }
+        .ok_or_else(unsupported_part)?;
+        let top = bottom
+            .checked_add(width as i128 - 1)
+            .ok_or_else(unsupported_part)?;
+        let mut low = bottom.max(0);
+        let mut high = top.min(full as i128 - 1);
+        // A range may cross the boundary of its element even when
+        // both ends are inside the packed variable (11.5.1).
+        if let Some(window) = window {
+            let at = window.at.as_deref().map(value).transpose()?.unwrap_or(0);
+            low = low.max(
+                at.checked_add(window.lsb.into())
+                    .ok_or_else(unsupported_part)?,
+            );
+            high = high.min(
+                at.checked_add(window.msb.into())
+                    .ok_or_else(unsupported_part)?,
+            );
+        }
+        let window = if low <= high {
+            Some(SelectWindow::bits(
+                u32::try_from(low).map_err(|_| unsupported_part())?,
+                u32::try_from(high).map_err(|_| unsupported_part())?,
+            ))
+        } else {
+            None
+        };
+        // Advance both coordinate systems past any clipped low bits.
+        // The next operand still starts after the entire original range.
+        let skip = if window.is_some() { low - bottom } else { 0 };
+        let right = if ascending {
+            right.checked_sub(skip)
+        } else {
+            right.checked_add(skip)
+        }
+        .ok_or_else(unsupported_part)?;
+        parts.push(OutputPart {
+            name,
+            right,
+            ascending,
+            offset: offset + skip,
+            window,
+            is_2state: is_2state || shape.is_2state,
+        });
+        offset += width as i128;
+    }
+    Ok(parts)
+}
+
+/// The members to expose for a synchronous drive. The expression
+/// itself supplies the type of the clockvar. Only the leaves are driven.
+pub(super) fn output_members(
+    var: &Clockvar,
+    native: &celox_sv_syntax::Declarations,
+) -> Converted<Vec<String>> {
+    use celox_sv_syntax::ExprKind;
+    let Some(expr) = var.expression else {
+        return Ok(vec![var.driven_signal().to_owned()]);
+    };
+    let mut names = Vec::new();
+    let mut pending = vec![expr];
+    while let Some(id) = pending.pop() {
+        match &native
+            .expression(expression_binding::ungroup(id, native))
+            .kind
+        {
+            ExprKind::Concatenation(parts) => pending.extend(parts.iter().copied()),
+            ExprKind::Select { expression, .. } => pending.push(*expression),
+            ExprKind::Member {
+                expression,
+                separator,
+                ..
+            } if separator == "." => pending.push(*expression),
+            ExprKind::Name(name) => {
+                names.push(instances::normalize_identifier(&name.spelling));
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "clocking output `{}` requires a writable signal, select or concatenation (IEEE 1800-2023 14.5)",
+                    var.name
+                )));
+            }
+        }
+    }
+    Ok(names)
 }
