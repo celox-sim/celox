@@ -17,7 +17,7 @@ use celox_sv_analyzer::{
 };
 use celox_sv_syntax::{
     BodyItemId, BodyItemKind, DataTypeKind, Declarations, Dimension, Direction, DpiKind,
-    DpiProperty, TokenRange, TypeId, UnitKind,
+    DpiProperty, SourceItemKind, TokenRange, TypeId, UnitKind,
 };
 
 const RUNTIME: &str = include_str!("sources/runtime.c");
@@ -569,8 +569,21 @@ impl Bindings {
         source: &str,
     ) -> Result<(), String> {
         let syntax = scopes.declarations(file);
-        for unit in &syntax.units {
-            if unit.kind.is_module_like() && !unit.external {
+        let compilation: Vec<_> = syntax
+            .source_items
+            .iter()
+            .filter_map(|item| match item.kind {
+                SourceItemKind::Declaration(id) => Some(id),
+                SourceItemKind::Unit(_) => None,
+            })
+            .collect();
+        for unit in std::iter::once(None).chain(syntax.units.iter().map(Some)) {
+            let unit_name = unit.map_or("$unit", |unit| unit.name.spelling.as_str());
+            let items = unit.map_or(compilation.as_slice(), |unit| unit.items.as_slice());
+            if let Some(unit) = unit
+                && unit.kind.is_module_like()
+                && !unit.external
+            {
                 self.monitor_sites
                     .push((file, syntax.tokens[unit.body.end].origin.spelling.start));
             }
@@ -578,10 +591,7 @@ impl Bindings {
                 syntax,
                 text: source,
             };
-            for (group_index, group) in declaration_groups(syntax, &unit.items)
-                .into_iter()
-                .enumerate()
-            {
+            for (group_index, group) in declaration_groups(syntax, items).into_iter().enumerate() {
                 let DeclarationGroup {
                     items: group,
                     implicit,
@@ -595,17 +605,21 @@ impl Bindings {
                     let decl = syntax.dpi_declaration(id);
                     let task = decl.kind == DpiKind::Task;
                     let context = decl.property == Some(DpiProperty::Context);
-                    let name = &decl.name.spelling;
-                    if decl.specifier != "\"DPI-C\"" || (!task && unit.name.spelling == "uvm_pkg") {
+                    if decl.specifier != "\"DPI-C\"" || (!task && unit_name == "uvm_pkg") {
                         continue;
                     }
+                    let name = &decl.name.spelling;
                     // Check generate membership before recording any linkage or
                     // inserting a registration for this group.
                     let direct = !task && decl.import && !context;
                     if types.is_none() && (group_index != 0 || !direct) {
-                        types = scopes
-                            .scope(file, unit, (group_index != 0).then_some(*item))
-                            .map_err(|e| e.to_string())?;
+                        types = match unit {
+                            Some(unit) => {
+                                scopes.scope(file, unit, (group_index != 0).then_some(*item))
+                            }
+                            None => scopes.compilation_scope(file).map(Some),
+                        }
+                        .map_err(|e| e.to_string())?;
                         if types.is_none() {
                             break;
                         }
@@ -625,20 +639,24 @@ impl Bindings {
                     if direct {
                         continue;
                     }
-                    if unit.overridable_parameters().next().is_some() {
+                    if unit.is_some_and(|u| u.overridable_parameters().next().is_some()) {
                         self.specialized.insert(c.clone());
                     }
                     let range = src.range(decl.tokens);
                     if scope == self.scopes.len() {
                         self.scopes.push(Scope {
-                            name: unit.name.spelling.clone(),
-                            package: unit.kind == UnitKind::Package,
+                            name: unit_name.to_owned(),
+                            package: unit.is_none_or(|u| u.kind == UnitKind::Package),
                             implicit,
-                            local_dispatch: group_index != 0 || unit.kind == UnitKind::Interface,
+                            local_dispatch: group_index != 0
+                                || unit.is_some_and(|u| u.kind == UnitKind::Interface),
                             site: (file, range.start),
                         });
                     }
                     self.dispatcher_site.get_or_insert_with(|| {
+                        let Some(unit) = unit else {
+                            return (file, range.start, String::new());
+                        };
                         let start = syntax.tokens[unit.tokens.start].origin.spelling.start;
                         let timing = unit
                             .time_declarations
@@ -770,6 +788,7 @@ impl Bindings {
                 }
                 if group_index == 0
                     && scope == self.scopes.len()
+                    && let Some(unit) = unit
                     && !unit.external
                     && unit.kind != UnitKind::Package
                 {
@@ -1385,9 +1404,22 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
 "#.to_owned()));
             }
         }
+        // For a compilation-unit declaration these insertions can share
+        // an offset. Place the helper package before its first use.
+        if let Some((file, offset, ref timing)) = bindings.dispatcher_site {
+            edits.push((file, offset..offset, bindings.dispatcher(timing)));
+        }
+        let multiple_units = bindings
+            .scopes
+            .iter()
+            .filter(|s| s.name == "$unit")
+            .nth(1)
+            .is_some();
         for (index, scope) in bindings.scopes.iter().enumerate() {
             let (file, offset) = scope.site;
-            let name = if scope.package {
+            let name = if multiple_units && scope.name == "$unit" {
+                format!(r#""$unit[{file}]""#)
+            } else if scope.package {
                 format!("{:?}", scope.name)
             } else {
                 r#"$sformatf("%m")"#.to_owned()
@@ -1399,9 +1431,6 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
                 "{begin}int celox$scope = celox$dpi::celox_dpi_register({index}, {name}, $timeunit(), $timeprecision(), $timeprecision($root));\n"
             );
             edits.push((file, offset..offset, registration));
-        }
-        if let Some((file, offset, ref timing)) = bindings.dispatcher_site {
-            edits.push((file, offset..offset, bindings.dispatcher(timing)));
         }
         edits.sort_by_key(|(file, range, _)| (*file, range.start, range.end));
         for (file, range, replacement) in edits.into_iter().rev() {

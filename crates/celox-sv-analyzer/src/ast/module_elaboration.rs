@@ -162,7 +162,10 @@ pub(super) fn callback_declarations(
         local: &modules,
         extra: &modules,
     };
-    let name = tree.root_unit()?.name.value();
+    let name = tree
+        .scope_handle()
+        .unit(tree.declarations())
+        .map_or(packages::UNIT, |unit| unit.name.value());
     let tree = tree.child(tree.syntax_tree, overrides);
     let mut scope = ScopeElaboration::new(
         &tree,
