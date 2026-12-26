@@ -792,3 +792,97 @@ fn wide_sar_uses_the_lhs_width_for_sign_fill() {
         );
     }
 }
+
+// These shifts occur on both the data and the X/Z plane when selecting
+// a run-time row of a wide structure. Compare each plane to integer shifts,
+// including narrowed results, partial words and counts past the last word.
+#[test]
+fn wide_logical_shifts_preserve_both_planes() {
+    let ones = |width: usize| (BigUint::from(1u8) << width) - 1u8;
+    for (src, dest) in [(65, 129), (137, 65), (197, 197), (2049, 2049)] {
+        let input = &ones(src)
+            & BigUint::from_bytes_le(&[0xa9, 0xd2, 0x33, 0x68, 0xe5].repeat(src.div_ceil(40)));
+        let mask =
+            &ones(src) & BigUint::from_bytes_le(&[0x3a, 0x95, 0x12].repeat(src.div_ceil(24)));
+        let shifts: &[u128] = if src > 1000 {
+            &[64, 1027, 2048]
+        } else {
+            &[0, 1, 63, 64, 65, 127, 128, 192, 197, 256, 1u128 << 68]
+        };
+        for &amount in shifts {
+            for op in [BinaryOp::Shl, BinaryOp::Shr] {
+                let expected = |n: &BigUint| {
+                    if amount >= src.max(dest) as u128 {
+                        return BigUint::default();
+                    }
+                    let shifted = if op == BinaryOp::Shl {
+                        n << amount as usize
+                    } else {
+                        n >> amount as usize
+                    };
+                    shifted & ones(dest)
+                };
+                let lhs = RegisterId(0);
+                let rhs = RegisterId(1);
+                let dst = RegisterId(2);
+                let mut register_map = HashMap::default();
+                for (reg, width) in [(lhs, src), (rhs, 70), (dst, dest)] {
+                    register_map.insert(reg, RegisterType::Logic { width });
+                }
+                let block = BasicBlock {
+                    id: BlockId(0),
+                    params: Vec::new(),
+                    instructions: vec![
+                        SIRInstruction::Imm(
+                            lhs,
+                            SIRValue::new_four_state(input.clone(), mask.clone()),
+                        ),
+                        SIRInstruction::Imm(rhs, SIRValue::new(BigUint::from(amount))),
+                        SIRInstruction::Binary(dst, lhs, op, rhs),
+                        SIRInstruction::Store(
+                            RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address()),
+                            SIROffset::Static(0),
+                            dest,
+                            dst,
+                            Vec::new(),
+                            Vec::new(),
+                        ),
+                    ],
+                    terminator: SIRTerminator::Return,
+                };
+                let unit = ExecutionUnit {
+                    entry_block_id: BlockId(0),
+                    blocks: std::iter::once((BlockId(0), block)).collect(),
+                    register_map,
+                };
+                let result = run_wasm(&unit, &layout(dest, true), true);
+                assert_eq!(
+                    read_bits(&result, 0, dest),
+                    expected(&input),
+                    "{src} {op:?} {amount} -> {dest}"
+                );
+                assert_eq!(
+                    read_bits_at(&result, OUTPUT_OFFSET + get_byte_size(dest), 0, dest),
+                    expected(&mask),
+                    "mask {src} {op:?} {amount} -> {dest}"
+                );
+            }
+        }
+    }
+}
+
+// More than doubling code size is expected from one extra stage.
+// A comparison for every pair of words would nearly quadruple it.
+#[test]
+fn doubling_a_wide_logical_shift_adds_one_stage() {
+    let instructions = |words| {
+        let mut locals = LocalAllocator::new();
+        let l = locals.alloc_reg(RegisterId(0), words * 64, false);
+        let r = locals.alloc_reg(RegisterId(1), 32, false);
+        let d = locals.alloc_reg(RegisterId(2), words * 64, false);
+        let mut instrs = Vec::new();
+        emit_wide_shift(&BinaryOp::Shr, &l, &r, &d, words, &mut locals, &mut instrs);
+        instrs.len()
+    };
+    assert!(instructions(64) < 3 * instructions(32));
+}

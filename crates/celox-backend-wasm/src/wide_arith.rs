@@ -90,7 +90,9 @@ pub(super) fn emit_u64_mul_hi(
     instrs.push(Instruction::LocalSet(dst_local));
 }
 
-/// Wide shift left/right using word-offset + bit-shift decomposition.
+/// Shift whole words in powers of two, then combine adjacent words for
+/// the remaining bits. A branch for every source/destination pair made
+/// wide indexed accesses generate quadratic numbers of basic blocks.
 pub(super) fn emit_wide_shift(
     op: &BinaryOp,
     l: &RegLocal,
@@ -100,101 +102,102 @@ pub(super) fn emit_wide_shift(
     locals: &mut LocalAllocator,
     instrs: &mut Vec<Instruction<'static>>,
 ) {
-    // shift_amt = r[0]
-    // word_off = shift_amt >> 6
-    // bit_off = shift_amt & 63
-    let word_off = locals.alloc(1);
-    let bit_off = locals.alloc(1);
-    let inv_bit = locals.alloc(1);
-    let acc = locals.alloc(1);
-
-    instrs.push(Instruction::LocalGet(r.value_idx));
-    instrs.push(Instruction::I64Const(6));
-    instrs.push(Instruction::I64ShrU);
-    instrs.push(Instruction::LocalSet(word_off));
-
-    instrs.push(Instruction::LocalGet(r.value_idx));
-    instrs.push(Instruction::I64Const(63));
-    instrs.push(Instruction::I64And);
-    instrs.push(Instruction::LocalSet(bit_off));
-
-    instrs.push(Instruction::I64Const(64));
-    instrs.push(Instruction::LocalGet(bit_off));
-    instrs.push(Instruction::I64Sub);
-    instrs.push(Instruction::LocalSet(inv_bit));
-
-    // For each result chunk, find the source chunks and combine.
-    // Shr: d[i] = (l[i+word_off] >> bit_off) | (l[i+word_off+1] << inv_bit)
-    // Shl: d[i] = (l[i-word_off] << bit_off) | (l[i-word_off-1] >> inv_bit)
-    // Use a local accumulator to keep the WASM stack shape trivial.
-    for i in 0..d_chunks {
-        instrs.push(Instruction::I64Const(0));
-        instrs.push(Instruction::LocalSet(acc));
-        for j in 0..l.num_chunks {
-            let src_idx = j as i64;
-            let target_idx = i as i64;
-
-            instrs.push(Instruction::I64Const(target_idx));
-            if matches!(op, BinaryOp::Shr) {
-                instrs.push(Instruction::LocalGet(word_off));
-                instrs.push(Instruction::I64Add);
-            } else {
-                instrs.push(Instruction::LocalGet(word_off));
-                instrs.push(Instruction::I64Sub);
-            }
-            instrs.push(Instruction::I64Const(src_idx));
-            instrs.push(Instruction::I64Eq);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::LocalGet(acc));
-            instrs.push(Instruction::LocalGet(l.value_idx + j as u32));
-            if matches!(op, BinaryOp::Shr) {
-                instrs.push(Instruction::LocalGet(bit_off));
-                instrs.push(Instruction::I64ShrU);
-            } else {
-                instrs.push(Instruction::LocalGet(bit_off));
-                instrs.push(Instruction::I64Shl);
-            }
-            instrs.push(Instruction::I64Or);
-            instrs.push(Instruction::LocalSet(acc));
-            instrs.push(Instruction::End);
-
-            let next_src = if matches!(op, BinaryOp::Shr) {
-                i as i64 + 1
-            } else {
-                i as i64 - 1
-            };
-            instrs.push(Instruction::I64Const(next_src));
-            if matches!(op, BinaryOp::Shr) {
-                instrs.push(Instruction::LocalGet(word_off));
-                instrs.push(Instruction::I64Add);
-            } else {
-                instrs.push(Instruction::LocalGet(word_off));
-                instrs.push(Instruction::I64Sub);
-            }
-            instrs.push(Instruction::I64Const(src_idx));
-            instrs.push(Instruction::I64Eq);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::LocalGet(bit_off));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::I64Ne);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::LocalGet(acc));
-            instrs.push(Instruction::LocalGet(l.value_idx + j as u32));
-            if matches!(op, BinaryOp::Shr) {
-                instrs.push(Instruction::LocalGet(inv_bit));
-                instrs.push(Instruction::I64Shl);
-            } else {
-                instrs.push(Instruction::LocalGet(inv_bit));
-                instrs.push(Instruction::I64ShrU);
-            }
-            instrs.push(Instruction::I64Or);
-            instrs.push(Instruction::LocalSet(acc));
-            instrs.push(Instruction::End);
-            instrs.push(Instruction::End);
+    use Instruction::*;
+    let right = matches!(op, BinaryOp::Shr);
+    // A narrowing right shift may bring any high source word into the
+    // result. A left shift never needs words above the destination.
+    let count = if right {
+        l.num_chunks.max(d_chunks)
+    } else {
+        d_chunks
+    };
+    let start = if count == d_chunks {
+        d.value_idx
+    } else {
+        locals.alloc(count)
+    };
+    let word = |i: usize| start + i as u32;
+    // Update in place, reading each contributor before overwriting it.
+    let order = |i: usize| if right { i } else { count - 1 - i };
+    let neighbor = |i: usize, step: usize| {
+        if right {
+            (i + step < count).then_some(i + step)
+        } else {
+            i.checked_sub(step)
         }
-        instrs.push(Instruction::LocalGet(acc));
-        instrs.push(Instruction::LocalSet(d.value_idx + i as u32));
+    };
+
+    // WebAssembly shifts mask their count. A larger SV count must shift
+    // every bit out, including when a high word of the count is set.
+    instrs.push(LocalGet(r.value_idx));
+    instrs.push(I64Const((count * 64) as i64));
+    instrs.push(I64LtU);
+    for i in 1..r.num_chunks {
+        instrs.push(LocalGet(r.value_idx + i as u32));
+        instrs.push(I64Eqz);
+        instrs.push(I32And);
     }
+    instrs.push(If(wasm_encoder::BlockType::Empty));
+    for i in 0..count {
+        emit_wide_get_chunk(instrs, l, i);
+        instrs.push(LocalSet(word(i)));
+    }
+    let mut step = 1;
+    while step < count {
+        instrs.push(LocalGet(r.value_idx));
+        instrs.push(I64Const((step * 64) as i64));
+        instrs.push(I64And);
+        instrs.push(I64Eqz);
+        instrs.push(I32Eqz);
+        instrs.push(If(wasm_encoder::BlockType::Empty));
+        for i in (0..count).map(order) {
+            match neighbor(i, step) {
+                Some(other) => instrs.push(LocalGet(word(other))),
+                None => instrs.push(I64Const(0)),
+            }
+            instrs.push(LocalSet(word(i)));
+        }
+        instrs.push(End);
+        step *= 2;
+    }
+
+    // A zero remainder needs no cross-word carry. Avoid shifting a
+    // neighbor by 64, which would contribute its entire value.
+    let bits = locals.alloc(1);
+    instrs.push(LocalGet(r.value_idx));
+    instrs.push(I64Const(63));
+    instrs.push(I64And);
+    instrs.push(LocalTee(bits));
+    instrs.push(I64Eqz);
+    instrs.push(I32Eqz);
+    instrs.push(If(wasm_encoder::BlockType::Empty));
+    for i in (0..count).map(order).filter(|&i| i < d_chunks) {
+        instrs.push(LocalGet(word(i)));
+        instrs.push(LocalGet(bits));
+        instrs.push(if right { I64ShrU } else { I64Shl });
+        if let Some(other) = neighbor(i, 1) {
+            instrs.push(LocalGet(word(other)));
+            instrs.push(I64Const(64));
+            instrs.push(LocalGet(bits));
+            instrs.push(I64Sub);
+            instrs.push(if right { I64Shl } else { I64ShrU });
+            instrs.push(I64Or);
+        }
+        instrs.push(LocalSet(word(i)));
+    }
+    instrs.push(End);
+    if start != d.value_idx {
+        for i in 0..d_chunks {
+            instrs.push(LocalGet(word(i)));
+            instrs.push(LocalSet(d.value_idx + i as u32));
+        }
+    }
+    instrs.push(Else);
+    for i in 0..d_chunks {
+        instrs.push(I64Const(0));
+        instrs.push(LocalSet(d.value_idx + i as u32));
+    }
+    instrs.push(End);
 }
 
 /// Wide arithmetic right shift (sign-extending).
