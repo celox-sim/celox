@@ -1,4 +1,4 @@
-// IEEE 1800-2023 H.11 and H.12. No global simulator state is needed here.
+// IEEE 1800-2023 H.11, H.12 and H.14. No global simulator state is needed here.
 #include "svdpi.h"
 #include "celox_dpi_array.h"
 #include <limits.h>
@@ -38,6 +38,74 @@ void svPutPartsel##K(T *out, T in, int i, int w) { \
 }
 PART_SELECT(Bit, svBitVecVal)
 PART_SELECT(Logic, svLogicVecVal)
+
+// For an SV3.1a application the opaque packed representation is the
+// same sequence of 32-bit words as DPI-C uses. The legacy canonical
+// logic type gives the two planes different names. Copy whole objects
+// as bytes without aliasing a svLogicVec32 as a svLogicVecVal.
+_Static_assert(sizeof(svLogicVec32) == sizeof(svLogicVecVal), "logic word size");
+_Static_assert(offsetof(svLogicVec32, d) == offsetof(svLogicVecVal, bval), "logic planes");
+
+#define PACKED_ACCESS(K, T) \
+int svSizeOf##K##PackedArr(int width) { \
+    return width > 0 ? (int)(SV_CANONICAL_SIZE((size_t)width) * sizeof(T)) : 0; \
+} \
+void svPut##K##Vec32(sv##K##PackedArrRef out, const T *in, int width) { \
+    if (width > 0) memmove(out, in, svSizeOf##K##PackedArr(width)); \
+} \
+void svGet##K##Vec32(T *out, const sv##K##PackedArrRef in, int width) { \
+    if (width > 0) memmove(out, in, svSizeOf##K##PackedArr(width)); \
+} \
+sv##K svGetSelect##K(const sv##K##PackedArrRef in, int i) { \
+    sv##K##VecVal word; \
+    memcpy(&word, (const unsigned char *)in + (i / 32) * sizeof(T), sizeof(T)); \
+    return svGetBitsel##K(&word, i % 32); \
+} \
+void svPutSelect##K(sv##K##PackedArrRef out, int i, sv##K v) { \
+    sv##K##VecVal word; \
+    unsigned char *dest = (unsigned char *)out + (i / 32) * sizeof(T); \
+    memcpy(&word, dest, sizeof(T)); \
+    svPutBitsel##K(&word, i % 32, v); \
+    memcpy(dest, &word, sizeof(T)); \
+} \
+void svGetPartSelect##K(T *out, const sv##K##PackedArrRef in, int i, int w) { \
+    sv##K##VecVal words[2], result; \
+    size_t bytes = (i % 32 + w > 32 ? 2 : 1) * sizeof(T); \
+    memcpy(words, (const unsigned char *)in + (i / 32) * sizeof(T), bytes); \
+    svGetPartsel##K(&result, words, i % 32, w); \
+    memcpy(out, &result, sizeof(T)); \
+} \
+static void putPartSelect##K(sv##K##PackedArrRef out, const T *value, int i, int w) { \
+    sv##K##VecVal words[2], v; \
+    unsigned char *dest = (unsigned char *)out + (i / 32) * sizeof(T); \
+    size_t bytes = (i % 32 + w > 32 ? 2 : 1) * sizeof(T); \
+    memcpy(words, dest, bytes); \
+    memcpy(&v, value, sizeof(T)); \
+    svPutPartsel##K(words, v, i % 32, w); \
+    memcpy(dest, words, bytes); \
+}
+PACKED_ACCESS(Bit, svBitVec32)
+PACKED_ACCESS(Logic, svLogicVec32)
+
+void svPutPartSelectBit(svBitPackedArrRef out, svBitVec32 value, int i, int w) {
+    putPartSelectBit(out, &value, i, w);
+}
+#undef svPutPartSelectLogic
+void svPutPartSelectLogic(svLogicPackedArrRef out, const svLogicVec32 *value, int i, int w) {
+    putPartSelectLogic(out, value, i, w);
+}
+
+svBitVec32 svGetBits(const svBitPackedArrRef in, int i, int w) {
+    svBitVec32 result;
+    svGetPartSelectBit(&result, in, i, w);
+    return result;
+}
+svBitVec32 svGet32Bits(const svBitPackedArrRef in, int i) {
+    return svGetBits(in, i, 32);
+}
+uint64_t svGet64Bits(const svBitPackedArrRef in, int i) {
+    return svGet32Bits(in, i) | ((uint64_t)svGet32Bits(in, i + 32) << 32);
+}
 
 // The heap lays out [rank, element bytes, left0, right0, ..., data...].
 // Each entry before the C-layout data occupies one 64-bit word. Dimension
@@ -103,7 +171,16 @@ void *svGetArrElemPtr(svOpenArrayHandle h, int i, ...) {
     LOCATE();
     return ptr;
 }
-#define ARRAY_ACCESS(K, T, V) \
+#define ARRAY_VECTORS(K, S) \
+void svGet##K##ArrElem##S(sv##K##S *out, svOpenArrayHandle h, int i, ...) { \
+    LOCATE(); \
+    if (ptr) memmove(out, ptr, dpi_stride(h)); \
+} \
+void svPut##K##ArrElem##S(svOpenArrayHandle h, const sv##K##S *in, int i, ...) { \
+    LOCATE(); \
+    if (ptr) memmove(ptr, in, dpi_stride(h)); \
+}
+#define ARRAY_ACCESS(K, T) \
 T svGet##K##ArrElem(svOpenArrayHandle h, int i, ...) { \
     LOCATE(); \
     return ptr ? *(T *)ptr : 0; \
@@ -112,16 +189,10 @@ void svPut##K##ArrElem(svOpenArrayHandle h, T value, int i, ...) { \
     LOCATE(); \
     if (ptr) *(T *)ptr = value; \
 } \
-void svGet##K##ArrElemVecVal(V *out, svOpenArrayHandle h, int i, ...) { \
-    LOCATE(); \
-    if (ptr) memmove(out, ptr, dpi_stride(h)); \
-} \
-void svPut##K##ArrElemVecVal(svOpenArrayHandle h, const V *in, int i, ...) { \
-    LOCATE(); \
-    if (ptr) memmove(ptr, in, dpi_stride(h)); \
-}
-ARRAY_ACCESS(Bit, svBit, svBitVecVal)
-ARRAY_ACCESS(Logic, svLogic, svLogicVecVal)
+ARRAY_VECTORS(K, VecVal) \
+ARRAY_VECTORS(K, Vec32)
+ARRAY_ACCESS(Bit, svBit)
+ARRAY_ACCESS(Logic, svLogic)
 
 #define PARAMS1 int a
 #define PARAMS2 int a, int b
@@ -129,25 +200,28 @@ ARRAY_ACCESS(Logic, svLogic, svLogicVecVal)
 #define ARGS1 a
 #define ARGS2 a, b
 #define ARGS3 a, b, c
-#define FIXED_ACCESS(N, K, T, V) \
+#define FIXED_VECTORS(N, K, S) \
+void svGet##K##ArrElem##N##S(sv##K##S *out, svOpenArrayHandle h, PARAMS##N) { \
+    if (svDimensions(h) == N) svGet##K##ArrElem##S(out, h, ARGS##N); \
+} \
+void svPut##K##ArrElem##N##S(svOpenArrayHandle h, const sv##K##S *in, PARAMS##N) { \
+    if (svDimensions(h) == N) svPut##K##ArrElem##S(h, in, ARGS##N); \
+}
+#define FIXED_ACCESS(N, K, T) \
 T svGet##K##ArrElem##N(svOpenArrayHandle h, PARAMS##N) { \
     return svDimensions(h) == N ? svGet##K##ArrElem(h, ARGS##N) : 0; \
 } \
 void svPut##K##ArrElem##N(svOpenArrayHandle h, T v, PARAMS##N) { \
     if (svDimensions(h) == N) svPut##K##ArrElem(h, v, ARGS##N); \
 } \
-void svGet##K##ArrElem##N##VecVal(V *out, svOpenArrayHandle h, PARAMS##N) { \
-    if (svDimensions(h) == N) svGet##K##ArrElemVecVal(out, h, ARGS##N); \
-} \
-void svPut##K##ArrElem##N##VecVal(svOpenArrayHandle h, const V *in, PARAMS##N) { \
-    if (svDimensions(h) == N) svPut##K##ArrElemVecVal(h, in, ARGS##N); \
-}
+FIXED_VECTORS(N, K, VecVal) \
+FIXED_VECTORS(N, K, Vec32)
 #define FIXED(N) \
 void *svGetArrElemPtr##N(svOpenArrayHandle h, PARAMS##N) { \
     return svDimensions(h) == N ? svGetArrElemPtr(h, ARGS##N) : NULL; \
 } \
-FIXED_ACCESS(N, Bit, svBit, svBitVecVal) \
-FIXED_ACCESS(N, Logic, svLogic, svLogicVecVal)
+FIXED_ACCESS(N, Bit, svBit) \
+FIXED_ACCESS(N, Logic, svLogic)
 FIXED(1)
 FIXED(2)
 FIXED(3)

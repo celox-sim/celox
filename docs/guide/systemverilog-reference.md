@@ -1228,6 +1228,13 @@ On Linux with glibc, each simulation loads its precompiled callback libraries
 and their dependencies in a separate loader namespace. On other Linux systems,
 run simulations that use the same callback library in separate processes.
 
+For SV3.1a, the binary symbol `svPutPartSelectLogic` takes a
+`const svLogicVec32 *` as its second argument, matching Verilator's
+`svdpi.h`. Celox's header also accepts the by-value form from IEEE 1800-2023
+H.14.2 in C11 and C++. Recompile models that pass this word by value with
+the Celox header, for example using `--dpi-source`. The bit variant
+`svPutPartSelectBit` always takes a word by value.
+
 | Aspect | Support |
 | --- | --- |
 | Declarations and call sites | Function imports in a module, package or `$unit`. Calls in procedural statements, continuous assignments, `always_comb` and subroutines. Positional, named and default arguments |

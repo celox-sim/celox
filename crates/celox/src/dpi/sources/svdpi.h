@@ -55,6 +55,55 @@ typedef s_vpi_time svTimeVal;
 typedef void *svScope;
 typedef void *svOpenArrayHandle;
 XXTERN const char *svDpiVersion(void);
+
+// SV3.1a packed-data compatibility (IEEE 1800-2023 H.14).
+#define SV_CANONICAL_SIZE(width) SV_PACKED_DATA_NELEMS(width)
+typedef uint32_t svBitVec32;
+typedef struct { uint32_t c, d; } svLogicVec32;
+typedef void *svBitPackedArrRef;
+typedef void *svLogicPackedArrRef;
+XXTERN int svSizeOfBitPackedArr(int);
+XXTERN int svSizeOfLogicPackedArr(int);
+XXTERN void svPutBitVec32(svBitPackedArrRef, const svBitVec32 *, int);
+XXTERN void svPutLogicVec32(svLogicPackedArrRef, const svLogicVec32 *, int);
+XXTERN void svGetBitVec32(svBitVec32 *, const svBitPackedArrRef, int);
+XXTERN void svGetLogicVec32(svLogicVec32 *, const svLogicPackedArrRef, int);
+XXTERN svBit svGetSelectBit(const svBitPackedArrRef, int);
+XXTERN svLogic svGetSelectLogic(const svLogicPackedArrRef, int);
+XXTERN void svPutSelectBit(svBitPackedArrRef, int, svBit);
+XXTERN void svPutSelectLogic(svLogicPackedArrRef, int, svLogic);
+XXTERN void svGetPartSelectBit(svBitVec32 *, const svBitPackedArrRef, int, int);
+XXTERN void svGetPartSelectLogic(svLogicVec32 *, const svLogicPackedArrRef, int, int);
+XXTERN void svPutPartSelectBit(svBitPackedArrRef, svBitVec32, int, int);
+// Verilator's SV3.1a header passes a pointer at the binary interface.
+// IEEE 1800-2023 H.14.2 also specifies calls with a word by value.
+XXTERN void svPutPartSelectLogic(svLogicPackedArrRef, const svLogicVec32 *, int, int);
+#ifdef __cplusplus
+extern "C++" inline void svPutPartSelectLogic(svLogicPackedArrRef out, svLogicVec32 v,
+                                              int i, int w) {
+    svPutPartSelectLogic(out, &v, i, w);
+}
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+static inline void celox_put_part_logic_value(svLogicPackedArrRef out, svLogicVec32 v,
+                                               int i, int w) {
+    svPutPartSelectLogic(out, &v, i, w);
+}
+// The preprocessor can split (svLogicVec32){c, d} at its comma.
+// Reassemble the source only for the unevaluated type selection.
+#define CELOX_DPI_WORD4(out, v, i, w) (v)
+#define CELOX_DPI_WORD5(out, c, d, i, w) (c, d)
+#define CELOX_DPI_WORD6(out, c, d, end, i, w) (c, d, end)
+#define CELOX_DPI_WORD_PICK(a,b,c,d,e,f,word,...) word
+#define svPutPartSelectLogic(...) \
+    _Generic(CELOX_DPI_WORD_PICK(__VA_ARGS__, CELOX_DPI_WORD6, CELOX_DPI_WORD5, \
+                                 CELOX_DPI_WORD4, unused)(__VA_ARGS__), \
+             svLogicVec32: celox_put_part_logic_value, \
+             default: svPutPartSelectLogic)(__VA_ARGS__)
+#endif
+XXTERN svBitVec32 svGetBits(const svBitPackedArrRef, int, int);
+XXTERN svBitVec32 svGet32Bits(const svBitPackedArrRef, int);
+XXTERN uint64_t svGet64Bits(const svBitPackedArrRef, int);
+
 XXTERN svScope svGetScope(void);
 XXTERN svScope svSetScope(svScope);
 XXTERN const char *svGetNameFromScope(svScope);
@@ -87,21 +136,25 @@ XXTERN int svIncrement(svOpenArrayHandle, int);
 XXTERN int svSizeOfArray(svOpenArrayHandle);
 XXTERN void *svGetArrayPtr(svOpenArrayHandle);
 
+#define CELOX_SV_VECTORS(N, S, ...) \
+    XXTERN void svGetBitArrElem##N##S(svBit##S *, svOpenArrayHandle, __VA_ARGS__); \
+    XXTERN void svGetLogicArrElem##N##S(svLogic##S *, svOpenArrayHandle, __VA_ARGS__); \
+    XXTERN void svPutBitArrElem##N##S(svOpenArrayHandle, const svBit##S *, __VA_ARGS__); \
+    XXTERN void svPutLogicArrElem##N##S(svOpenArrayHandle, const svLogic##S *, __VA_ARGS__)
 #define CELOX_SV_ACCESS(N, ...) \
     XXTERN void *svGetArrElemPtr##N(svOpenArrayHandle, __VA_ARGS__); \
     XXTERN svBit svGetBitArrElem##N(svOpenArrayHandle, __VA_ARGS__); \
     XXTERN svLogic svGetLogicArrElem##N(svOpenArrayHandle, __VA_ARGS__); \
     XXTERN void svPutBitArrElem##N(svOpenArrayHandle, svBit, __VA_ARGS__); \
     XXTERN void svPutLogicArrElem##N(svOpenArrayHandle, svLogic, __VA_ARGS__); \
-    XXTERN void svGetBitArrElem##N##VecVal(svBitVecVal *, svOpenArrayHandle, __VA_ARGS__); \
-    XXTERN void svGetLogicArrElem##N##VecVal(svLogicVecVal *, svOpenArrayHandle, __VA_ARGS__); \
-    XXTERN void svPutBitArrElem##N##VecVal(svOpenArrayHandle, const svBitVecVal *, __VA_ARGS__); \
-    XXTERN void svPutLogicArrElem##N##VecVal(svOpenArrayHandle, const svLogicVecVal *, __VA_ARGS__)
+    CELOX_SV_VECTORS(N, VecVal, __VA_ARGS__); \
+    CELOX_SV_VECTORS(N, Vec32, __VA_ARGS__)
 CELOX_SV_ACCESS(, int, ...);
 CELOX_SV_ACCESS(1, int);
 CELOX_SV_ACCESS(2, int, int);
 CELOX_SV_ACCESS(3, int, int, int);
 #undef CELOX_SV_ACCESS
+#undef CELOX_SV_VECTORS
 #ifdef __cplusplus
 }
 #endif

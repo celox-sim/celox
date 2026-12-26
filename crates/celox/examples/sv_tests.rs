@@ -1274,6 +1274,108 @@ int bounds(const svOpenArrayHandle h, int n, int step) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_sv31a_packed_accessors() {
+        let sv = r#"module top;
+    import "DPI-C" function int compatibility();
+    initial begin
+        int rc;
+        rc = compatibility();
+        if (rc) $fatal(1, "packed array access %0d", rc);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include "svdpi_src.h"
+#include <stdint.h>
+#include <string.h>
+
+static int exercise(void) {
+    SV_BIT_PACKED_ARRAY(97, bits)[2];
+    SV_LOGIC_PACKED_ARRAY(97, four);
+    svBitVec32 payload[] = {0x89abcdefu, 0x76543210u, 0x98765432u, 1};
+    svLogicVec32 logic[] = {{1, 0}, {2, 3}, {4, 5}, {0, 1}};
+    svBitVec32 copy[SV_CANONICAL_SIZE(97)], chunk;
+    svLogicVec32 planes[SV_CANONICAL_SIZE(97)], part;
+    if (svSizeOfBitPackedArr(97) != (int)sizeof(bits[0]) ||
+        svSizeOfLogicPackedArr(97) != (int)sizeof(four) ||
+        svSizeOfBitPackedArr(32) != 4 || svSizeOfLogicPackedArr(33) != 16)
+        return 1;
+    svPutBitVec32(&bits[1], payload, 97);
+    bits[0] = bits[1];
+    svGetBitVec32(copy, &bits[0], 97);
+    if (memcmp(copy, payload, sizeof(copy)) || !svGetSelectBit(&bits[1], 96))
+        return 2;
+    if (svGet64Bits(&bits[1], 4) != UINT64_C(0x27654321089abcde) ||
+        svGet32Bits(&bits[1], 28) != 0x65432108u || svGetBits(&bits[1], 63, 5) != 4)
+        return 3;
+    svPutSelectBit(&bits[1], 96, 0);
+    svPutPartSelectBit(&bits[1], 0xace, 25, 12);
+    svGetPartSelectBit(&chunk, &bits[1], 25, 12);
+    if (chunk != 0xace || svGetSelectBit(&bits[1], 96) || !svGetSelectBit(&bits[0], 96))
+        return 4;
+    svPutLogicVec32(&four, logic, 97);
+    svGetLogicVec32(planes, &four, 97);
+    if (memcmp(planes, logic, sizeof(planes)) ||
+        svGetSelectLogic(&four, 32) != sv_z || svGetSelectLogic(&four, 33) != sv_x)
+        return 5;
+    svPutSelectLogic(&four, 96, sv_x);
+    part.c = 0x65;
+    part.d = 0xa6;
+    svPutPartSelectLogic(&four, part, 61, 8);
+    svGetPartSelectLogic(&part, &four, 61, 8);
+    if (part.c != 0x65 || part.d != 0xa6 || svGetSelectLogic(&four, 96) != sv_x)
+        return 6;
+    // The source can alias the destination. Use all the original bits.
+    svPutPartSelectLogic(planes, &planes[1], 36, 32);
+    svGetPartSelectLogic(&part, planes, 36, 32);
+    if (part.c != 2 || part.d != 3) return 7;
+    svPutPartSelectLogic(&four, (svLogicVec32){0x81, 0x39}, 29, 8);
+    svGetPartSelectLogic(&part, &four, 29, 8);
+    if (part.c != 0x81 || part.d != 0x39) return 8;
+    return 0;
+}
+int compatibility(void) { return exercise(); }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sv31a_vectors_share_open_array_storage() {
+        let sv = r#"module top;
+    import "DPI-C" function int change(inout bit [66:0] a[][][], inout logic [66:0] b[][][]);
+    bit [66:0] a[3:2][-2:-1][5:4];
+    logic [66:0] b[3:2][-2:-1][5:4];
+    initial begin
+        a[3][-1][4] = 67'h5_12345678_abcdef00;
+        b[3][-1][4] = {3'bz1x, 64'h01234567_89abcdef};
+        if (change(a, b)) $fatal(1, "read");
+        if (a[3][-1][4] != 67'h2_12345678_89abcdef ||
+            b[3][-1][4] !== {3'bx0z, 64'h01234567_abcdef00})
+            $fatal(1, "write");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int change(svOpenArrayHandle a, svOpenArrayHandle b) {
+    svBitVec32 x[3] = {0};
+    svLogicVec32 y[3] = {{0}};
+    svGetBitArrElem3Vec32(x, a, 3, -1, 4);
+    svGetLogicArrElem3Vec32(y, b, 3, -1, 4);
+    if (x[0] != 0xabcdef00u || (x[2] & 7) != 5 ||
+        y[0].c != 0x89abcdefu || (y[2].c & 7) != 3 || (y[2].d & 7) != 5)
+        return 1;
+    svBitVec32 low = x[0];
+    x[0] = y[0].c;
+    y[0].c = low;
+    x[2] = 2;
+    y[2].c = 4;
+    svPutBitArrElem3Vec32(a, x, 3, -1, 4);
+    svPutLogicArrElem3Vec32(b, y, 3, -1, 4);
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_ranked_accessors_agree_across_packed_word_boundaries() {
         let sv = r#"module top;
     import "DPI-C" context function int check_access(
@@ -1337,6 +1439,23 @@ endmodule"#;
     svGetLogicArrElem##n##VecVal(logic, d##n, __VA_ARGS__); \
     svGetBitArrElem##n##VecVal(bits, c##n, __VA_ARGS__); \
     CHECK(svGetBitselLogic(logic, 64) == sv_x && svGetBitselBit(bits, 63) == sv_1); \
+    svLogicVec32 legacy[3] = {0}; \
+    svGetLogicArrElem##n##Vec32(legacy, d##n, __VA_ARGS__); \
+    svGetBitArrElem##n##Vec32(bits, c##n, __VA_ARGS__); \
+    CHECK(legacy[2].d == 1 && legacy[2].c == 1 && bits[1] == out[1]); \
+    legacy[0].c = bits[0] = 17; \
+    svPutBitArrElemVec32(c##n, bits, __VA_ARGS__); \
+    svPutLogicArrElemVec32(d##n, legacy, __VA_ARGS__); \
+    legacy[0].c = bits[0] = 0; \
+    svGetLogicArrElemVec32(legacy, d##n, __VA_ARGS__); \
+    svGetBitArrElemVec32(bits, c##n, __VA_ARGS__); \
+    CHECK(legacy[0].c == 17 && bits[0] == 17); \
+    legacy[0].c = result[0].aval; \
+    svPutLogicArrElem##n##Vec32(d##n, legacy, __VA_ARGS__); \
+    svPutBitArrElem##n##Vec32(c##n, out, __VA_ARGS__); \
+    svGetLogicArrElemVecVal(logic, d##n, __VA_ARGS__); \
+    svGetBitArrElemVecVal(bits, c##n, __VA_ARGS__); \
+    CHECK(logic[0].aval == result[0].aval && bits[0] == out[0]); \
 } while (0)
 int check_access(ARRAY(1), ARRAY(2), ARRAY(3)) {
     CHECK(strcmp(svDpiVersion(), "1800-2005") == 0);
