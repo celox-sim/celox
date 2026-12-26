@@ -171,6 +171,7 @@ fn destination(
             process,
             target,
             Some(message),
+            true,
             staged.then_some(&mut address),
         )?;
         context.locations.mailbox_destination(op, address);

@@ -806,6 +806,27 @@ add = ["tiered"]
 [sv.cases."latch::same_activation_change_return"]
 add = ["tiered"]
 
+[sv.cases."mailboxes::reference_map_allocated_at_entry"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::reference_map_removed_while_waiting"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::reference_outer_map_delete"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::reference_outer_queue_shift"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::reference_outdated_after_queue_delete"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::reference_outdated_after_resize"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::reference_survives_queue_shift"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."operators::signing_functions_preserve_operand_evaluation"]
 add = ["interpreter", "tiered"]
 

@@ -338,7 +338,11 @@ impl Ff<'_, '_> {
                                 self.freeze_const(&index, &mut HashMap::default())
                             })
                             .and_then(|target| {
-                                self.capture_request_actual(&target, staged.then_some(&mut address))
+                                self.capture_request_actual(
+                                    &target,
+                                    true,
+                                    staged.then_some(&mut address),
+                                )
                             });
                             self.activation.frame_positions = saved;
                             let (lvalues, _, guards) = target?;
@@ -475,6 +479,21 @@ pub(in crate::lowering) fn mailbox_payload(
         float,
         tag,
     })
+}
+
+/// Preserve element identity when a mailbox reader blocks, and bind
+/// missing associative entries even for a nonblocking try_get or try_peek
+/// (7.8.7, 7.10.3, 13.5.2 and 15.4). A fixed array stored as a heap
+/// sequence has stable positions instead.
+pub(in crate::lowering) fn mailbox_element_ref(
+    layout: &sv::ir::ContainerLayout,
+    index: &sv::ir::Expr,
+) -> bool {
+    use sv::ir::ContainerKind;
+    match layout.kind {
+        ContainerKind::Queue { .. } | ContainerKind::Associative { .. } => true,
+        ContainerKind::Dynamic => !super::fixed_row_position(index),
+    }
 }
 
 /// Where a mailbox method copies a message out to.
