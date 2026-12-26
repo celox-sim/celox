@@ -1,0 +1,1 @@
+Bind synchronous drive targets to owner storage to preserve declaration initializers, including through forwarded modports.
