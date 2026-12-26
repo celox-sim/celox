@@ -251,8 +251,7 @@ impl Type {
         constants: &dyn typecheck::ConstantEnvironment,
     ) -> Option<Self> {
         let literal = |expr: &ConstExpr| {
-            typecheck::eval_const_expr_in_env(expr, constants)
-                .map(|value| ConstExpr::Literal(value.to_string()))
+            typecheck::eval_const_expr_in_env(expr, constants).map(types::bound_literal)
         };
         let mut ty = self.clone();
         // The values of the bounds are those the type was bound with, so it
