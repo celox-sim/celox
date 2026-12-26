@@ -54,13 +54,9 @@ impl BodyBuilder<'_, '_, '_> {
                 "intra-assignment delay in the synchronous drive of `{block}.{var}` (IEEE 1800-2023 14.16)"
             )));
         }
-        let no_output = || {
-            invalid(format!(
-                "`{block}.{var}` is no output clockvar of clocking block `{block}`, which a synchronous drive writes (IEEE 1800-2023 14.3)"
-            ))
-        };
+        let no_output = || clocking::no_output(&block, &var);
         let ticks = if let Some((_, output)) = &virtual_target {
-            output.ok_or_else(no_output)?
+            output.as_ref().ok_or_else(no_output)?.ticks
         } else if let Some(handle) = &interface_target {
             let imported = scope::imported(&self.tree);
             let event = clocking::interface_signal(&imported, handle, block.clone())?;
@@ -68,7 +64,7 @@ impl BodyBuilder<'_, '_, '_> {
                 .clocking_outputs
                 .get(&event)
                 .and_then(|outputs| outputs.get(&var))
-                .copied()
+                .map(|output| output.ticks)
                 .ok_or_else(no_output)?
         } else {
             let declaration = clocking::declared(&self.tree, &block)?
@@ -119,7 +115,7 @@ impl BodyBuilder<'_, '_, '_> {
         let assignment = self.assignment_value("=", true, (left, right));
         self.session.clockvar_drive = None;
         let mut assignment = assignment?;
-        if let Some((interface, _)) = virtual_target {
+        if let Some((interface, connection)) = virtual_target {
             // Choose the instance now, before waiting for the event. The
             // dispatch arm and its detached drive then refer only to that
             // instance's signal, marker and counters, even if the handle
@@ -127,7 +123,8 @@ impl BodyBuilder<'_, '_, '_> {
             let [Stmt::Case { items, .. }] = assignment.as_mut_slice() else {
                 return Err(unsupported("synchronous drive through a virtual interface"));
             };
-            let (member, _) = virtual_interfaces::member(self.session, &interface, &var)?;
+            let signal = connection.ok_or_else(no_output)?.signal;
+            let (member, _) = virtual_interfaces::member(self.session, &interface, &signal)?;
             let target = member.clone().type_in(&mut self.session.types);
             for item in items {
                 item.body = self.schedule_drive(
