@@ -1,0 +1,3 @@
+Rebase on master at #7059 to integrate event cancellation when disabling a suspended DPI call.
+
+Sync the remaining stack after #7067–#7069 landed on master.
