@@ -1092,6 +1092,57 @@ void edit(svOpenArrayHandle h) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_record_array_members_keep_enum_packed_and_chandle_layouts() {
+        let sv = r#"module top;
+    typedef enum int { IDLE, ACTIVE, DONE } state_t;
+    typedef struct packed { bit [2:0] tag; bit [8:0] n; } word_t;
+    typedef union packed { bit [7:0] bits; byte unsigned n; } octet_t;
+    typedef struct {
+        state_t state[2];
+        word_t words[5:4];
+        octet_t bytes[2];
+        chandle tokens[2];
+        int tail;
+    } item_t;
+    item_t data[];
+    import "DPI-C" context function void edit(inout item_t items[]);
+    initial begin
+        data = new[2];
+        data[1].state[0] = ACTIVE;
+        data[1].words[4].n = 41;
+        data[1].words[5].tag = 5;
+        data[1].bytes[1].n = 99;
+        data[1].tokens[0] = null;
+        data[1].tail = 13;
+        edit(data);
+        if (data[1].state[0] != DONE || data[1].words[4].n != 42 ||
+            data[1].words[5].tag != 5 || data[1].bytes[1].bits != 100 ||
+            data[1].tokens[0] == null || data[1].tokens[1] != null ||
+            data[1].tail != 13 || data[0].tokens[0] != null)
+            $fatal(1, "packed record members");
+        data[1].tokens[1] = data[1].tokens[0];
+        if (data[1].tokens[1] != data[1].tokens[0]) $fatal(1, "copy chandle");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(svOpenArrayHandle h) {
+    static int token;
+    item_t *p = svGetArrElemPtr1(h, 1);
+    if (!p || p->state[0] != 1 || p->words[0][0] != 41 ||
+        p->words[1][0] != (5 << 9) || p->bytes[1][0] != 99 ||
+        p->tokens[0] || p->tail != 13) return;
+    p->state[0] = 2;
+    ++p->words[0][0];
+    ++p->bytes[1][0];
+    p->tokens[0] = &token;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_fixed_records_keep_mixed_state_real_and_chandle_members() {
         let sv = r#"module top;
     typedef struct {
