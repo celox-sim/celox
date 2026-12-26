@@ -2755,7 +2755,7 @@ int drive(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
-    fn dpi_sized_wrappers_keep_array_expression_context() {
+    fn dpi_sized_imports_keep_array_expression_context() {
         let sv = r#"module top;
     typedef int triple[3:1];
     import "DPI-C" context function int last(input int x[3:1]);
@@ -2783,7 +2783,31 @@ int last(const int *x) { return x[0]; }
 void fill(int *x) { x[0] = 42; }"#;
         for four_state in [false, true] {
             run_dpi(sv, c, four_state).unwrap();
+            run_dpi(&sv.replace("context function", "function"), c, four_state).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_logic_rows_preserve_both_planes() {
+        let sv = r#"module top;
+    import "DPI-C" function void set_word(inout logic [35:0] x[1:0]);
+    logic [35:0] m[2][2];
+    initial begin
+        m[1][1] = 36'hx_1234_5678;
+        m[1][0] = 36'h1_0000_0000;
+        set_word(m[1]);
+        if (m[1][0] !== 36'h1_0000_0001 || m[1][1] !== 36'hz_1234_5678) $fatal(1,"4state");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void set_word(svLogicVecVal *x) {
+    if ((x[1].bval & 15) == 15 && (x[1].aval & 15) == 15 && x[0].aval == 0x12345678) {
+        x[1].aval = 0;
+        x[2].aval++;
+    }
+}"#;
+        run_dpi(sv, c, true).unwrap();
     }
 
     #[cfg(unix)]
