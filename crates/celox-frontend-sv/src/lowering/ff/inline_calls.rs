@@ -258,7 +258,8 @@ impl Ff<'_, '_> {
                     } else {
                         (expr.clone(), None)
                     };
-                    let value = self.selected_dpi_array_value(rank, expr, &read)?;
+                    let sized = param.r#type.is_dpi_sized_formal().then_some(id);
+                    let value = self.selected_dpi_array_value(rank, expr, &read, sized)?;
                     let sv::ir::Expr::Ident(temp) = &value else {
                         unreachable!()
                     };
@@ -571,8 +572,19 @@ impl Ff<'_, '_> {
                 };
                 let width = self.m.var(id).width;
                 let signed = self.expr_signed(&actual);
-                let from = floating::precision(&actual, self.m.variables, self.m.name_to_id);
-                let to = self.m.var(id).float;
+                // Only scalar arguments undergo numeric conversion. In an
+                // unpacked array the precision describes each element and
+                // the whole value already holds their IEEE 754 payloads,
+                // even when the actual selects a row of another array.
+                let formal = self.m.var(id);
+                let (from, to) = if formal.array_dims.is_empty() {
+                    (
+                        floating::precision(&actual, self.m.variables, self.m.name_to_id),
+                        formal.float,
+                    )
+                } else {
+                    (None, None)
+                };
                 let mut arena = SLTNodeArena::new();
                 let node = self.expr_slt(
                     &actual,

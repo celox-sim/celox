@@ -1717,7 +1717,9 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ),
                         (
                             "icarus",
-                            "types::unpacked_array_assignments_through_selects_and_calls",
+                            "floating_point::floating_array_arguments"
+                            | "floating_point::floating_array_row_arguments"
+                            | "types::unpacked_array_assignments_through_selects_and_calls",
                         ) => (
                             "compile_error",
                             "compile",

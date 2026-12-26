@@ -767,6 +767,12 @@ add = ["native-image"]
 [sv.cases."concurrent_assertions::sampled_predicate_live_action"]
 add = ["native-image"]
 
+[sv.cases."floating_point::floating_array_row_arguments"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."floating_point::floating_array_arguments"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."fork::compound_event_activations_outlive_parent"]
 add = ["interpreter"]
 

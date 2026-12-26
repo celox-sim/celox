@@ -669,3 +669,44 @@ endmodule
   (assert_eq u 0) (assert_eq s 0x2_ffffffff_fffff000_00000000_00000000)
   (modify (set bits 0))
   (assert_eq u 0) (assert_eq s 0))
+
+(case floating_array_row_arguments
+  (source "row_arguments.sv" #"
+module Top(output bit good);
+    real samples[2][2];
+    shortreal scales[2][1];
+    function automatic bit check_row(input real values[2], input shortreal factors[1]);
+        return values[0] == 1.5 && values[1] == -2.25 && factors[0] == 0.75;
+    endfunction
+    initial begin
+        samples[0][0] = 1.5;
+        samples[0][1] = -2.25;
+        scales[1][0] = 0.75;
+        good = check_row(samples[0], scales[1]);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))
+
+(case floating_array_arguments
+  (source "array_arguments.sv" #"
+module Top(output bit good);
+    real input_values[5:4];
+    shortreal scales[2];
+    function automatic bit adjust(input real values[4:5], inout shortreal factors[1:0]);
+        factors[0] *= 2.0;
+        return values[4] == 1.25 && values[5] == -2.5 && factors[1] == 1.5;
+    endfunction
+    initial begin
+        input_values[5] = 1.25;
+        input_values[4] = -2.5;
+        scales[0] = 1.5;
+        scales[1] = -1.25;
+        good = adjust(input_values, scales);
+        good = good && scales[0] == 1.5 && scales[1] == -2.5 && input_values[4] == -2.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))
