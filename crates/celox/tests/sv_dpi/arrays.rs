@@ -84,6 +84,33 @@ dpi_backends! {
         sim.tick(sim.event("clk")).unwrap();
         assert_eq!(sim.get(sim.signal("result")), BigUint::from(2087u32));
     }
+
+    fn sized_array_selection_evaluates_its_output_index_once(sim) {
+        // SAFETY: both selections cover exactly the six elements used by transpose.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int transpose(
+                        input int src[2:1][-1:1], output byte unsigned dst[3][2]);
+                    int a[2][2:1][-1:1], calls;
+                    byte unsigned b[2][3][2];
+                    function automatic int select_row();
+                        calls++;
+                        return 1;
+                    endfunction
+                    always_ff @(posedge clk) begin
+                        a[0][1][-1] = 20;
+                        a[0][2][1] = 8;
+                        a[0][2][0] = 7;
+                        result = transpose(a[0], b[select_row()]);
+                        result += 100*b[1][0][0] + 10*b[1][1][1] + calls;
+                    end
+                endmodule
+            "#).dpi_function("transpose", transpose as *const ())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(2083u32));
+    }
 }
 
 #[cfg(target_os = "linux")]

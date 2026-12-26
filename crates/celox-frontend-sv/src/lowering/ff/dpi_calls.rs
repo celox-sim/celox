@@ -64,6 +64,25 @@ impl Ff<'_, '_> {
                 unsupported(format!("omitted argument of DPI-C function `{name}`"))
             })?;
             if argument.is_array() {
+                // A sized formal supplies all the bounds for a selected
+                // row, a function result or an assignment pattern. Freeze
+                // a writable selector once, before evaluating later args.
+                let value;
+                let actual = if !argument.is_open()
+                    && !matches!(actual, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
+                {
+                    let read = if argument.is_output() {
+                        let (target, read, guards) = self.capture_system_actual(actual)?;
+                        targets[position] = Some((target, guards));
+                        read
+                    } else {
+                        actual.clone()
+                    };
+                    value = self.sized_dpi_array_value(argument, &read)?;
+                    &value
+                } else {
+                    actual
+                };
                 arrays[position] = Some(self.capture_dpi_array(argument, actual)?);
                 continue;
             }
@@ -202,7 +221,9 @@ impl Ff<'_, '_> {
             }
         }
         for (position, value) in outputs {
-            if let Some(array) = &arrays[position] {
+            if let Some(array) = &arrays[position]
+                && targets[position].is_none()
+            {
                 self.assign(&array.target, &sv::ir::Expr::Ident(value))?;
                 self.observe_assignment(std::slice::from_ref(&array.target))?;
                 continue;
