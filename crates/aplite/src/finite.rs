@@ -288,6 +288,10 @@ enum Op {
     Add,
     Sub,
     Mul,
+    UDiv,
+    SDiv,
+    URem,
+    SRem,
     Shl,
     LShr,
     Ult,
@@ -352,7 +356,8 @@ fn operation(t: &Term) -> Res<Op> {
             Op::Ite
         }
         "bvnot" if a.len() == 1 && words() && t.0.sort == a[0].0.sort => Op::BNot,
-        "bvand" | "bvor" | "bvxor" | "bvadd" | "bvsub" | "bvmul" | "bvshl" | "bvlshr"
+        "bvand" | "bvor" | "bvxor" | "bvadd" | "bvsub" | "bvmul" | "bvudiv" | "bvsdiv"
+        | "bvurem" | "bvsrem" | "bvshl" | "bvlshr"
             if a.len() == 2 && words() && t.0.sort == a[0].0.sort =>
         {
             match name {
@@ -362,6 +367,10 @@ fn operation(t: &Term) -> Res<Op> {
                 "bvadd" => Op::Add,
                 "bvsub" => Op::Sub,
                 "bvmul" => Op::Mul,
+                "bvudiv" => Op::UDiv,
+                "bvsdiv" => Op::SDiv,
+                "bvurem" => Op::URem,
+                "bvsrem" => Op::SRem,
                 "bvshl" => Op::Shl,
                 _ => Op::LShr,
             }
@@ -851,6 +860,23 @@ impl Blast {
         };
         Ok(if negate { -z } else { z })
     }
+    fn add_with_carry(
+        &mut self,
+        x: &[Lit],
+        y: &[Lit],
+        mut carry: Lit,
+        b: &mut Budget,
+    ) -> Res<(Vec<Lit>, Lit)> {
+        let mut out = Vec::with_capacity(x.len());
+        for (&a, &c) in x.iter().zip(y) {
+            let pair = self.xor(a, c, b)?;
+            out.push(self.xor(pair, carry, b)?);
+            let ac = self.and(a, c, b)?;
+            let pc = self.and(pair, carry, b)?;
+            carry = self.or(ac, pc, b)?;
+        }
+        Ok((out, carry))
+    }
     fn add(&mut self, x: &[Lit], y: &[Lit], mut carry: Lit, b: &mut Budget) -> Res<Vec<Lit>> {
         let mut out = Vec::new();
         for (i, (&a, &c)) in x.iter().zip(y).enumerate() {
@@ -863,6 +889,117 @@ impl Blast {
             }
         }
         Ok(out)
+    }
+    fn negate(&mut self, x: &[Lit], b: &mut Budget) -> Res<Vec<Lit>> {
+        let inv: Vec<Lit> = x.iter().map(|&lit| -lit).collect();
+        let zeros = vec![FALSE; x.len()];
+        self.add(&inv, &zeros, TRUE, b)
+    }
+    fn mux_vec(&mut self, g: Lit, x: &[Lit], y: &[Lit], b: &mut Budget) -> Res<Vec<Lit>> {
+        x.iter()
+            .zip(y)
+            .map(|(&a, &c)| self.mux(g, a, c, b))
+            .collect()
+    }
+    // Unsigned restoring division with SMT-LIB2 div-by-zero semantics:
+    // bvudiv(x, 0) = all 1s, bvurem(x, 0) = x. Trims leading FALSE bits of both
+    // operands so narrow/constant divisors stay compact.
+    fn udivrem(&mut self, x: &[Lit], y: &[Lit], b: &mut Budget) -> Res<(Vec<Lit>, Vec<Lit>)> {
+        let w = x.len();
+        if y.iter().all(|&lit| lit == TRUE || lit == FALSE) {
+            let mut yv = 0u64;
+            for (i, &lit) in y.iter().enumerate() {
+                if lit == TRUE {
+                    yv |= 1u64 << i;
+                }
+            }
+            if yv == 0 {
+                return Ok((vec![TRUE; w], x.to_vec()));
+            }
+            if yv == 1 {
+                return Ok((x.to_vec(), vec![FALSE; w]));
+            }
+            if yv.is_power_of_two() {
+                let shift = yv.trailing_zeros() as usize;
+                let mut quot = vec![FALSE; w];
+                let mut rem = vec![FALSE; w];
+                for i in 0..w {
+                    if i + shift < w {
+                        quot[i] = x[i + shift];
+                    }
+                    if i < shift {
+                        rem[i] = x[i];
+                    }
+                }
+                return Ok((quot, rem));
+            }
+        }
+        let y_active = y
+            .iter()
+            .rposition(|&lit| lit != FALSE)
+            .map_or(0, |idx| idx + 1);
+        if y_active == 0 {
+            return Ok((vec![TRUE; w], x.to_vec()));
+        }
+        let x_active = x
+            .iter()
+            .rposition(|&lit| lit != FALSE)
+            .map_or(0, |idx| idx + 1);
+        let any_y = if y[..y_active].contains(&TRUE) {
+            TRUE
+        } else {
+            let mut acc = FALSE;
+            for &lit in &y[..y_active] {
+                acc = self.or(acc, lit, b)?;
+            }
+            acc
+        };
+        let mut quot = vec![-any_y; w];
+        let mut rem = vec![FALSE; y_active];
+        let mut neg_y = Vec::with_capacity(y_active + 1);
+        for &lit in &y[..y_active] {
+            neg_y.push(-lit);
+        }
+        neg_y.push(TRUE);
+        for i in (0..x_active).rev() {
+            let mut cand = Vec::with_capacity(y_active + 1);
+            cand.push(x[i]);
+            cand.extend_from_slice(&rem);
+            let (diff, ge) = self.add_with_carry(&cand, &neg_y, TRUE, b)?;
+            quot[i] = ge;
+            for j in 0..y_active {
+                rem[j] = self.mux(ge, diff[j], cand[j], b)?;
+            }
+        }
+        let final_rem = if any_y == TRUE {
+            rem.resize(w, FALSE);
+            rem
+        } else {
+            let mut out = Vec::with_capacity(w);
+            for j in 0..w {
+                let rj = if j < y_active { rem[j] } else { FALSE };
+                out.push(self.mux(any_y, rj, x[j], b)?);
+            }
+            out
+        };
+        Ok((quot, final_rem))
+    }
+    // Signed division/remainder (truncate toward zero), matching SMT-LIB2
+    // bvsdiv/bvsrem and IEEE 1800-2023 signed `/` and `%`.
+    fn sdivrem(&mut self, x: &[Lit], y: &[Lit], b: &mut Budget) -> Res<(Vec<Lit>, Vec<Lit>)> {
+        let neg_x = *x.last().unwrap();
+        let neg_y = *y.last().unwrap();
+        let nx = self.negate(x, b)?;
+        let ny = self.negate(y, b)?;
+        let ux = self.mux_vec(neg_x, &nx, x, b)?;
+        let uy = self.mux_vec(neg_y, &ny, y, b)?;
+        let (uq, ur) = self.udivrem(&ux, &uy, b)?;
+        let neg_q = self.xor(neg_x, neg_y, b)?;
+        let nq = self.negate(&uq, b)?;
+        let nr = self.negate(&ur, b)?;
+        let sq = self.mux_vec(neg_q, &nq, &uq, b)?;
+        let sr = self.mux_vec(neg_x, &nr, &ur, b)?;
+        Ok((sq, sr))
     }
     fn lt(&mut self, x: &[Lit], y: &[Lit], b: &mut Budget) -> Res<Lit> {
         let mut less = FALSE;
@@ -985,6 +1122,16 @@ impl Blast {
             yes,
             t.0.args[2].clone(),
         )))
+    }
+    #[inline(never)]
+    fn blast_divrem(&mut self, op: &Op, x: &[Lit], y: &[Lit], b: &mut Budget) -> Res<Vec<Lit>> {
+        match op {
+            Op::UDiv => Ok(self.udivrem(x, y, b)?.0),
+            Op::URem => Ok(self.udivrem(x, y, b)?.1),
+            Op::SDiv => Ok(self.sdivrem(x, y, b)?.0),
+            Op::SRem => Ok(self.sdivrem(x, y, b)?.1),
+            _ => unreachable!(),
+        }
     }
     fn term(&mut self, t: &Term, b: &mut Budget, depth: usize) -> Res<Bits> {
         b.tick(1)?;
@@ -1111,6 +1258,9 @@ impl Blast {
                     sum = self.add(&sum, &row, FALSE, b)?;
                 }
                 sum
+            }
+            Op::UDiv | Op::URem | Op::SDiv | Op::SRem => {
+                self.blast_divrem(&op, &args[0].bits, &args[1].bits, b)?
             }
             Op::Shl | Op::LShr => {
                 let mut value = args[0].bits.clone();
@@ -1247,6 +1397,35 @@ fn evaluate(
         Op::Add => word(a[0].word().wrapping_add(a[1].word())),
         Op::Sub => word(a[0].word().wrapping_sub(a[1].word())),
         Op::Mul => word(a[0].word().wrapping_mul(a[1].word())),
+        Op::UDiv => {
+            let Sort::Bv(w) = t.0.sort else {
+                unreachable!()
+            };
+            let (x, y) = (a[0].word(), a[1].word());
+            word(x.checked_div(y).unwrap_or_else(|| mask(w)))
+        }
+        Op::URem => {
+            let (x, y) = (a[0].word(), a[1].word());
+            word(x.checked_rem(y).unwrap_or(x))
+        }
+        Op::SDiv | Op::SRem => {
+            let Sort::Bv(w) = t.0.sort else {
+                unreachable!()
+            };
+            let (x, y) = (a[0].word(), a[1].word());
+            let sign = 1u64 << (w - 1);
+            let neg_x = x & sign != 0;
+            let neg_y = y & sign != 0;
+            let ux = if neg_x { x.wrapping_neg() & mask(w) } else { x };
+            let uy = if neg_y { y.wrapping_neg() & mask(w) } else { y };
+            if matches!(op, Op::SDiv) {
+                let uq = ux.checked_div(uy).unwrap_or_else(|| mask(w));
+                word(if neg_x ^ neg_y { uq.wrapping_neg() } else { uq })
+            } else {
+                let ur = ux.checked_rem(uy).unwrap_or(ux);
+                word(if neg_x { ur.wrapping_neg() } else { ur })
+            }
+        }
         Op::Shl => word(if a[1].word() >= 64 {
             0
         } else {

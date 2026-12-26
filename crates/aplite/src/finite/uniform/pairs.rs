@@ -75,14 +75,17 @@ impl Pairs {
         let max = i128::from(mask(width));
         while let Some(t) = pending.pop() {
             b.tick(1)?;
-            if !seen.insert(t) || t.0.op == "true" {
+            if !seen.insert(t) {
+                continue;
+            }
+            let t = functional::predicate(t, b)?;
+            if t.0.op == "true" {
                 continue;
             }
             if t.0.op == "and" {
                 pending.extend(&t.0.args);
                 continue;
             }
-            let t = functional::predicate(t, b)?;
             let [lhs, rhs] = t.0.args.as_slice() else {
                 return Ok(None);
             };

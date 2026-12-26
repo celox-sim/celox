@@ -11,7 +11,7 @@ struct Part {
 // A Boolean carried through a one-bit value and tested for nonzero is
 // still the original predicate. Expose the conjunction underneath for
 // partitioning. The caller already validated the source DAG.
-fn predicate(t: &Term) -> &Term {
+pub(super) fn predicate(t: &Term) -> &Term {
     if t.0.op == "not"
         && let [test] = t.0.args.as_slice()
         && test.0.op == "="

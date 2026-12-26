@@ -857,3 +857,177 @@ fn cdcl_agrees_with_exhaustive_small_cnf() {
         }
     }
 }
+
+#[test]
+fn division_and_remainder_match_smtlib_and_uniform_counts() {
+    use num_bigint::BigUint;
+    // Exhaustively check 1-bit and 4-bit unsigned & signed div/rem against
+    // SMT-LIB2 semantics, including division by zero and MIN / -1.
+    for w in [1u32, 4] {
+        let m = mask(w);
+        let sign = 1u64 << (w - 1);
+        let x = var("x".into(), Sort::Bv(w));
+        let y = var("y".into(), Sort::Bv(w));
+        let q = var("q".into(), Sort::Bv(w));
+        let r = var("r".into(), Sort::Bv(w));
+        let u_formula = and(
+            eq(
+                q.clone(),
+                node(Sort::Bv(w), "bvudiv", vec![x.clone(), y.clone()]),
+            ),
+            eq(
+                r.clone(),
+                node(Sort::Bv(w), "bvurem", vec![x.clone(), y.clone()]),
+            ),
+        );
+        let proj = Env::from([
+            ("x".into(), x.clone()),
+            ("y".into(), y.clone()),
+            ("q".into(), q.clone()),
+            ("r".into(), r.clone()),
+        ]);
+        let sampler = UniformSampler::new(&u_formula, &proj, Limits::default()).unwrap();
+        let total = 1u64 << (2 * w);
+        assert_eq!(sampler.count(), &BigUint::from(total));
+        for rank in 0..total {
+            let out = sampler.model_at(&BigUint::from(rank)).unwrap();
+            let Scalar::Bv { value: xv, .. } = out.context_values["x"] else {
+                unreachable!()
+            };
+            let Scalar::Bv { value: yv, .. } = out.context_values["y"] else {
+                unreachable!()
+            };
+            let Scalar::Bv { value: qv, .. } = out.context_values["q"] else {
+                unreachable!()
+            };
+            let Scalar::Bv { value: rv, .. } = out.context_values["r"] else {
+                unreachable!()
+            };
+            assert_eq!(qv, xv.checked_div(yv).unwrap_or(m));
+            assert_eq!(rv, xv.checked_rem(yv).unwrap_or(xv));
+        }
+
+        let s_formula = and(
+            eq(
+                q.clone(),
+                node(Sort::Bv(w), "bvsdiv", vec![x.clone(), y.clone()]),
+            ),
+            eq(
+                r.clone(),
+                node(Sort::Bv(w), "bvsrem", vec![x.clone(), y.clone()]),
+            ),
+        );
+        let s_sampler = UniformSampler::new(&s_formula, &proj, Limits::default()).unwrap();
+        assert_eq!(s_sampler.count(), &BigUint::from(total));
+        for rank in 0..total {
+            let out = s_sampler.model_at(&BigUint::from(rank)).unwrap();
+            let Scalar::Bv { value: xv, .. } = out.context_values["x"] else {
+                unreachable!()
+            };
+            let Scalar::Bv { value: yv, .. } = out.context_values["y"] else {
+                unreachable!()
+            };
+            let Scalar::Bv { value: qv, .. } = out.context_values["q"] else {
+                unreachable!()
+            };
+            let Scalar::Bv { value: rv, .. } = out.context_values["r"] else {
+                unreachable!()
+            };
+            let nx = xv & sign != 0;
+            let ny = yv & sign != 0;
+            let ux = if nx { xv.wrapping_neg() & m } else { xv };
+            let uy = if ny { yv.wrapping_neg() & m } else { yv };
+            let eq_q = {
+                let uq = ux.checked_div(uy).unwrap_or(m);
+                if nx ^ ny { uq.wrapping_neg() & m } else { uq }
+            };
+            let eq_r = {
+                let ur = ux.checked_rem(uy).unwrap_or(ux);
+                if nx { ur.wrapping_neg() & m } else { ur }
+            };
+            assert_eq!(qv, eq_q, "w={w} x={xv} y={yv}");
+            assert_eq!(rv, eq_r, "w={w} x={xv} y={yv}");
+        }
+    }
+
+    // 64-bit signed MIN / -1 and MIN % -1 must not overflow.
+    let x64 = var("x".into(), Sort::Bv(64));
+    let y64 = var("y".into(), Sort::Bv(64));
+    let q64 = var("q".into(), Sort::Bv(64));
+    let r64 = var("r".into(), Sort::Bv(64));
+    let min_i64 = 1u64 << 63;
+    let formula64 = and(
+        and(
+            eq(x64.clone(), bv(64, min_i64)),
+            eq(y64.clone(), bv(64, u64::MAX)),
+        ),
+        and(
+            eq(
+                q64.clone(),
+                node(Sort::Bv(64), "bvsdiv", vec![x64.clone(), y64.clone()]),
+            ),
+            eq(r64.clone(), node(Sort::Bv(64), "bvsrem", vec![x64, y64])),
+        ),
+    );
+    let res = solve(
+        &formula64,
+        &Env::from([("q".into(), q64), ("r".into(), r64)]),
+        Limits::default(),
+    );
+    assert_eq!(res.verdict, Verdict::Sat);
+    assert_eq!(
+        res.context_values["q"],
+        Scalar::Bv {
+            width: 64,
+            value: min_i64
+        }
+    );
+    assert_eq!(
+        res.context_values["r"],
+        Scalar::Bv {
+            width: 64,
+            value: 0
+        }
+    );
+
+    // Verald-style direct bvudiv and bvurem uniform counts.
+    let x = var("x".into(), Sort::Bv(32));
+    let y = var("y".into(), Sort::Bv(32));
+    let q = var("q".into(), Sort::Bv(32));
+    let div_formula = and(
+        and(
+            node(Sort::Bool, "bvult", vec![x.clone(), bv(32, 4096)]),
+            and(
+                node(Sort::Bool, "bvule", vec![bv(32, 1), y.clone()]),
+                node(Sort::Bool, "bvule", vec![y.clone(), bv(32, 16)]),
+            ),
+        ),
+        eq(
+            q.clone(),
+            node(Sort::Bv(32), "bvudiv", vec![x.clone(), y.clone()]),
+        ),
+    );
+    let div_sampler = UniformSampler::new(
+        &div_formula,
+        &Env::from([("x".into(), x), ("y".into(), y), ("q".into(), q)]),
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(div_sampler.count(), &BigUint::from(65_536u64));
+
+    let a = var("a".into(), Sort::Bv(16));
+    let mod_formula = and(
+        eq(
+            node(Sort::Bv(16), "bvurem", vec![a.clone(), bv(16, 3)]),
+            bv(16, 1),
+        ),
+        node(Sort::Bool, "bvule", vec![bv(16, 100), a.clone()]),
+    );
+    let mod_sampler = UniformSampler::new(
+        &mod_formula,
+        &Env::from([("a".into(), a)]),
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(mod_sampler.count(), &BigUint::from(21_812u64));
+}

@@ -134,6 +134,26 @@ fn expr_bounds(
                 (0, full)
             }
         }
+        Op::UDiv => {
+            let (la, ha) = expr_bounds(&t.0.args[0], intervals, memo, b, depth + 1)?;
+            let (lb, hb) = expr_bounds(&t.0.args[1], intervals, memo, b, depth + 1)?;
+            if lb >= 1 {
+                (la / hb, ha / lb)
+            } else if hb == 0 {
+                (full, full)
+            } else {
+                (0, full)
+            }
+        }
+        Op::URem => {
+            let (_, ha) = expr_bounds(&t.0.args[0], intervals, memo, b, depth + 1)?;
+            let (lb, hb) = expr_bounds(&t.0.args[1], intervals, memo, b, depth + 1)?;
+            if lb >= 1 {
+                (0, ha.min(hb - 1))
+            } else {
+                (0, ha)
+            }
+        }
         Op::Shl => {
             if let Op::Word(s) = operation(&t.0.args[1])? {
                 if s >= u64::from(w) {
@@ -169,10 +189,51 @@ fn expr_bounds(
             let (_, hb) = expr_bounds(&t.0.args[1], intervals, memo, b, depth + 1)?;
             (0, ha.min(hb))
         }
+        Op::Ite => {
+            if let Some(known) = known_bool_by_bounds(&t.0.args[0], intervals, memo, b, depth + 1)?
+            {
+                let branch = if known { &t.0.args[1] } else { &t.0.args[2] };
+                expr_bounds(branch, intervals, memo, b, depth + 1)?
+            } else {
+                let (la, ha) = expr_bounds(&t.0.args[1], intervals, memo, b, depth + 1)?;
+                let (lb, hb) = expr_bounds(&t.0.args[2], intervals, memo, b, depth + 1)?;
+                (la.min(lb), ha.max(hb))
+            }
+        }
         _ => (0, full),
     };
     memo.insert(ptr, res);
     Ok(res)
+}
+
+fn known_bool_by_bounds(
+    cond: &Term,
+    intervals: &HashMap<&str, (u32, u64, u64)>,
+    memo: &mut HashMap<*const crate::Node, (u128, u128)>,
+    b: &mut Budget,
+    depth: usize,
+) -> Res<Option<bool>> {
+    if depth > b.limits.max_depth {
+        return Ok(None);
+    }
+    match operation(cond)? {
+        Op::Bool(v) => Ok(Some(v)),
+        Op::Not => {
+            Ok(known_bool_by_bounds(&cond.0.args[0], intervals, memo, b, depth + 1)?.map(|v| !v))
+        }
+        Op::Eq if matches!(cond.0.args[0].0.sort, Sort::Bv(_)) => {
+            let (la, ha) = expr_bounds(&cond.0.args[0], intervals, memo, b, depth + 1)?;
+            let (lb, hb) = expr_bounds(&cond.0.args[1], intervals, memo, b, depth + 1)?;
+            if ha < lb || hb < la {
+                Ok(Some(false))
+            } else if la == ha && lb == hb && la == lb {
+                Ok(Some(true))
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Ok(None),
+    }
 }
 
 fn tighten_upper<'a>(
@@ -273,6 +334,23 @@ fn tighten_upper<'a>(
                 }
             }
         }
+        Op::UDiv => {
+            let mut memo = HashMap::new();
+            let (lb, hb) = expr_bounds(&t.0.args[1], intervals, &mut memo, b, 0)?;
+            if lb >= 1
+                && let Some(prod) = limit.checked_add(1).and_then(|x| x.checked_mul(hb))
+            {
+                tighten_upper(
+                    &t.0.args[0],
+                    prod - 1,
+                    intervals,
+                    changed,
+                    unsat,
+                    b,
+                    depth + 1,
+                )?;
+            }
+        }
         Op::Shl => {
             if let Op::Word(s) = operation(&t.0.args[1])?
                 && s < u64::from(w)
@@ -330,6 +408,13 @@ fn tighten_upper<'a>(
                     b,
                     depth + 1,
                 )?;
+            }
+        }
+        Op::Ite => {
+            let mut memo = HashMap::new();
+            if let Some(known) = known_bool_by_bounds(&t.0.args[0], intervals, &mut memo, b, 0)? {
+                let branch = if known { &t.0.args[1] } else { &t.0.args[2] };
+                tighten_upper(branch, limit, intervals, changed, unsat, b, depth + 1)?;
             }
         }
         _ => {}
@@ -434,6 +519,24 @@ fn tighten_lower<'a>(
                         depth + 1,
                     )?;
                 }
+            }
+        }
+        Op::UDiv => {
+            let mut memo = HashMap::new();
+            let (lb, _) = expr_bounds(&t.0.args[1], intervals, &mut memo, b, 0)?;
+            if lb >= 1 {
+                if let Some(prod) = limit.checked_mul(lb) {
+                    tighten_lower(&t.0.args[0], prod, intervals, changed, unsat, b, depth + 1)?;
+                } else {
+                    *unsat = true;
+                }
+            }
+        }
+        Op::Ite => {
+            let mut memo = HashMap::new();
+            if let Some(known) = known_bool_by_bounds(&t.0.args[0], intervals, &mut memo, b, 0)? {
+                let branch = if known { &t.0.args[1] } else { &t.0.args[2] };
+                tighten_lower(branch, limit, intervals, changed, unsat, b, depth + 1)?;
             }
         }
         _ => {}
