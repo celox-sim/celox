@@ -76,7 +76,7 @@ endtask
 
 #[derive(Default)]
 struct DataType {
-    // Named unpacked structs require a C declaration in sv_dpi.h.
+    // Unpacked structs require a C declaration in sv_dpi.h.
     records: Vec<(String, String)>,
     shape: Option<CallbackType>,
     enumeration: bool,
@@ -94,6 +94,16 @@ struct Port {
     ty: DataType,
     dir: Direction,
     default: String,
+}
+
+// All the helper formals and the original exported subroutine must use
+// the same anonymous record declaration (IEEE 1800-2023 6.22.1).
+struct AnonymousRecord {
+    sv: String,
+    c: String,
+    site: usize,
+    end: usize,
+    exported: bool,
 }
 
 // The C compiler fixes each record layout before the builder applies any
@@ -121,6 +131,9 @@ struct Scope {
 
 #[derive(Default)]
 struct Bindings {
+    // Keyed by file and start of the type so ports inheriting an omitted
+    // type share its typedef, including non-ANSI port declarations.
+    anonymous: BTreeMap<(usize, usize), AnonymousRecord>,
     scopes: Vec<Scope>,
     specialized: BTreeSet<String>,
     linkage: BTreeMap<String, (bool, DpiKind, Option<DpiProperty>)>,
@@ -167,9 +180,12 @@ impl Source<'_> {
         id: TypeId,
         dimensions: &[Dimension],
         result: bool,
+        anonymous: Option<&AnonymousRecord>,
     ) -> Result<DataType, String> {
         let ty = self.syntax.data_type(id);
-        let sv = if ty.tokens.start == ty.tokens.end {
+        let sv = if let Some(record) = anonymous {
+            record.sv.clone()
+        } else if ty.tokens.start == ty.tokens.end {
             "logic".to_owned()
         } else {
             self.text[self.range(ty.tokens)].to_owned()
@@ -180,7 +196,10 @@ impl Source<'_> {
         let mut records = Vec::new();
         let record = !shape.fields.is_empty();
         let c = if record {
-            let name = c_identifier(sv.trim().rsplit("::").next().unwrap())?;
+            let name = match anonymous {
+                Some(record) => &record.c,
+                None => c_identifier(sv.trim().rsplit("::").next().unwrap())?,
+            };
             declare_record(&mut records, name, &shape)?;
             name.to_owned()
         } else {
@@ -672,13 +691,15 @@ impl Bindings {
                     let mut ports = Vec::new();
                     let mut direction = Direction::Input;
                     let mut previous = None;
+                    let mut type_site = range.start;
                     let types = types.as_mut().unwrap();
                     let mut add_port = |name: Option<&celox_sv_syntax::Name>,
                                         ty: TypeId,
                                         declared: Option<Direction>,
                                         dimensions: &[Dimension],
                                         constant: bool,
-                                        default: Option<celox_sv_syntax::ExprId>|
+                                        default: Option<celox_sv_syntax::ExprId>,
+                                        site: usize|
                      -> Result<(), String> {
                         let data = syntax.data_type(ty);
                         let omitted = matches!(data.kind, DataTypeKind::Implicit)
@@ -698,7 +719,32 @@ impl Bindings {
                         if constant || direction == Direction::Ref {
                             return Err(format!("unsupported DPI-C callback formal {name}"));
                         }
-                        let ty = src.data_type(types, ty, dimensions, false)?;
+                        let data = syntax.data_type(ty);
+                        let anonymous = if matches!(
+                            data.kind,
+                            DataTypeKind::Struct {
+                                packed: false,
+                                union: false,
+                                ..
+                            }
+                        ) {
+                            let ty_range = src.range(data.tokens);
+                            let record = self
+                                .anonymous
+                                .entry((file, ty_range.start))
+                                .or_insert_with(|| AnonymousRecord {
+                                    sv: format!("celox$dpi$record_{file}_{}", ty_range.start),
+                                    c: format!("celox_dpi_{c}_{}_t", ports.len()),
+                                    site,
+                                    end: ty_range.end,
+                                    exported: !decl.import,
+                                });
+                            record.site = record.site.min(site);
+                            Some(&*record)
+                        } else {
+                            None
+                        };
+                        let ty = src.data_type(types, ty, dimensions, false, anonymous)?;
                         if ty.open && !decl.import {
                             return Err(format!("unsupported DPI-C callback array {name}"));
                         }
@@ -725,6 +771,7 @@ impl Bindings {
                                 &p.dimensions,
                                 p.constant,
                                 p.default,
+                                type_site,
                             )?;
                         }
                         decl.return_type
@@ -739,6 +786,7 @@ impl Bindings {
                                 sub.name.spelling == *name && sub.scope.is_empty() && !sub.prototype
                             })
                             .ok_or_else(|| format!("unknown DPI-C export {name}"))?;
+                        type_site = type_site.min(src.range(sub.tokens).start);
                         for p in sub
                             .ports
                             .iter()
@@ -752,6 +800,7 @@ impl Bindings {
                                 &p.dimensions,
                                 p.constant,
                                 None,
+                                type_site,
                             )?;
                         }
                         sub.return_type
@@ -760,7 +809,7 @@ impl Bindings {
                         Some(id) if matches!(&syntax.data_type(id).kind, DataTypeKind::Builtin(name) if name == "void") => {
                             None
                         }
-                        Some(id) => Some(src.data_type(types, id, &[], true)?),
+                        Some(id) => Some(src.data_type(types, id, &[], true, None)?),
                         None if task => None,
                         None => Some(DataType {
                             sv: "logic".into(),
@@ -1541,18 +1590,35 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
             );
             edits.push((file, offset..offset, registration));
         }
-        edits.sort_by_key(|(file, range, _)| (*file, range.start, range.end));
-        for (file, range, mut replacement) in edits.into_iter().rev() {
+        let mut inline = Vec::new();
+        for ((file, start), record) in bindings.anonymous {
+            let original = &sources[file].0[start..record.end];
+            let declaration = format!("typedef {original} {};\n", record.sv);
+            edits.push((file, record.site..record.site, declaration));
+            if record.exported {
+                // Imports have already been replaced as a whole. A `line
+                // directive cannot appear inside an export's port list.
+                let mut alias = record.sv;
+                alias.push(' ');
+                alias.extend(original.matches('\n'));
+                inline.push((file, start..record.end, alias));
+            }
+        }
+        if let Some(scopes) = &scopes {
             // Resume the original logical location after each insertion,
             // including edits inside a file remapped by a `line directive.
-            if let Some(scopes) = &scopes {
-                let syntax = scopes.declarations(file);
+            for (file, range, replacement) in &mut edits {
+                let syntax = scopes.declarations(*file);
                 let mut after = syntax.tokens[0].origin.spelling;
                 after.start = range.end;
                 after.end = range.end;
                 let (path, line, _) = syntax.sources.logical_location(after);
                 writeln!(replacement, "\n`line {line} {:?} 0", path.to_string_lossy()).unwrap();
             }
+        }
+        edits.extend(inline);
+        edits.sort_by_key(|(file, range, _)| (*file, range.start, range.end));
+        for (file, range, replacement) in edits.into_iter().rev() {
             sources[file].0.replace_range(range, &replacement);
         }
         Ok(Some(dir))
