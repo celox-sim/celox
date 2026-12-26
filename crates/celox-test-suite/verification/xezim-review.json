@@ -1754,6 +1754,10 @@
     "sv_property_array_row_copy_out": {
       "title": "A row of a class property remains unchanged after an output or inout call",
       "standard": "IEEE 1800-2023 7.6, 13.5"
+    },
+    "sv_queue_string_array_comparison": {
+      "title": "Equality of an unpacked string array in a queue element gives inconsistent results",
+      "standard": "IEEE 1800-2023 7.4.6, 11.2.2, 11.4.5"
     }
   },
   "cases": [
@@ -8179,6 +8183,22 @@
       "classification": "xezim_bug",
       "bug": "sv_property_array_row_copy_out",
       "note": "xezim 0.11.7 reads zeros from both rows selected for output immediately after fill. The following inout call also leaves them at zero. The unselected rows and the integer properties retain their original values."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::string_array_fields_bit_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_string_array_bit_stream_size",
+      "note": "xezim 0.11.7 reports 2048 bits for both a field with two empty strings and the field holding one and Second. Their contents require 0 and 72 bits. Including the int fields, the two records together occupy 136 bits in the bit stream."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::string_array_field_equality",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_queue_string_array_comparison",
+      "note": "In xezim 0.11.7 the queue contains red and blue. expected === q[0].names returns 0 with the same two strings. After changing expected[1] to green, q[0].names != expected also returns 0. The equivalent dynamic array comparison passes."
     }
   ]
 }

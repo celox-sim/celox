@@ -309,12 +309,16 @@ impl Ff<'_, '_> {
                 );
                 for field in &record.fields {
                     if let Some(kind) = field.handle {
-                        let offset = self.constant64(u64::from(field.offset));
                         let kind = self.constant64(match kind {
                             HandleProperty::String => 0,
                             HandleProperty::Object => 1,
                         });
-                        self.heap_call(ops::OBJECT_HANDLE, &[object, offset, kind]);
+                        // A fixed array of strings occupies a single field.
+                        // The collector must visit each handle in the array.
+                        for slot in field.handle_slots() {
+                            let offset = self.constant64(u64::from(slot.offset));
+                            self.heap_call(ops::OBJECT_HANDLE, &[object, offset, kind]);
+                        }
                     }
                 }
                 let mut lsb = width;
