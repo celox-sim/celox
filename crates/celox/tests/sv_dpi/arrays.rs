@@ -124,6 +124,17 @@ fn array_library() -> std::path::PathBuf {
             r#"
             #include "svdpi.h"
             #include <string.h>
+            typedef struct { const char *name; int code; } label_t;
+            int fill_labels(svOpenArrayHandle a) {
+                if (svLeft(a,1)!=5 || svRight(a,1)!=3 ||
+                    svSizeOfArray(a)!=3*sizeof(label_t)) return 0;
+                label_t *data = svGetArrayPtr(a);
+                if (!data || svGetArrElemPtr1(a,5)!=data+2) return 0;
+                data[0] = (label_t){"low", 1};
+                data[1] = (label_t){"middle", 2};
+                data[2] = (label_t){"high", 39};
+                return 1;
+            }
             typedef struct { signed char tag; int n; } item_t;
             typedef struct { item_t items[2]; signed char tail; } batch_t;
             int edit_batches(svOpenArrayHandle a) {
@@ -344,6 +355,26 @@ dpi_backends! {
             "#).dpi_library(array_library())
         };
         sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(42u32));
+    }
+
+    fn output_open_array_keeps_fixed_record_bounds(sim) {
+        // SAFETY: fill_labels accepts one open array of label_t and returns an int.
+        @build unsafe {
+            celox::Simulation::from_sv_sources(vec![(r#"
+                module Top(output int result);
+                    typedef struct { string name; int code; } label_t;
+                    import "DPI-C" function int fill_labels(output label_t labels[]);
+                    label_t data[5:3];
+                    initial begin
+                        result = fill_labels(data);
+                        if (data[3].name == "low" && data[5].name == "high")
+                            result += data[4].code + data[5].code;
+                    end
+                endmodule
+            "#, Path::new("dpi-output.sv"))], "Top").dpi_library(array_library())
+        };
+        sim.run_until(0).unwrap();
         assert_eq!(sim.get(sim.signal("result")), BigUint::from(42u32));
     }
 

@@ -277,8 +277,13 @@ impl Ff<'_, '_> {
                 .dpi_sequence_layouts
                 .get(&self.m.declared(id))
                 .copied();
+            // A fixed array can use a heap sequence to trace its record
+            // fields. Its bounds still come from the SV declaration.
+            let fixed = actual_type
+                .and_then(|ty| ty.sequence_dimension())
+                .is_some_and(|(bounds, _)| bounds.is_some());
             let mut output_bound = None;
-            let output = if !formal.is_input() {
+            let output = if !formal.is_input() && !fixed {
                 // A sized output is assigned to the caller on return. Its
                 // old length and contents do not enter the call (7.6).
                 let (left, right) = formal.dimensions()[0].ok_or_else(mismatch)?;
@@ -310,7 +315,7 @@ impl Ff<'_, '_> {
                 None
             };
             let mut descriptor = Vec::new();
-            if formal.dimensions() != [None] {
+            if fixed || formal.dimensions() != [None] {
                 let mut ty = actual_type.ok_or_else(mismatch)?;
                 descriptor.push(formal.dimensions().len() as u64);
                 for &range in formal.dimensions() {
@@ -350,6 +355,9 @@ impl Ff<'_, '_> {
             );
             if !descriptor.is_empty() {
                 format |= ops::DPI_SHAPED;
+                if !formal.is_input() {
+                    format |= ops::DPI_OUTPUT;
+                }
             }
             if !formal.is_open() {
                 format |= ops::DPI_SIZED;
