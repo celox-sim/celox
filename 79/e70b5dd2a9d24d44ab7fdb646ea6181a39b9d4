@@ -3,3 +3,5 @@ Address #7060 review findings about class property storage and context-dependent
 Synchronize the remaining changes after #7036, #7039 and #7047 merged. Preserve the captured property receiver across a blocked mailbox read at tier promotion.
 
 Update #7060 validation notes after checking all eight shared cases and confirming that the two property regressions cover the review findings.
+
+Keep the fixed-array change on master after #7056 and #7059 have landed.
