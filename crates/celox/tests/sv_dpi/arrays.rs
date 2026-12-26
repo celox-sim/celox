@@ -124,6 +124,18 @@ fn array_library() -> std::path::PathBuf {
             r#"
             #include "svdpi.h"
             #include <string.h>
+            typedef struct { signed char tag; int n; } item_t;
+            typedef struct { item_t items[2]; signed char tail; } batch_t;
+            int edit_batches(svOpenArrayHandle a) {
+                batch_t *b = svGetArrElemPtr1(a, 1);
+                if (!b || svSizeOfArray(a) != 2 * sizeof(batch_t) ||
+                    b->items[1].tag != 7 || b->items[0].n != 11 || b->tail != 3)
+                    return 0;
+                b->items[1].tag += 2;
+                b->items[0].n += b->tail;
+                ++b->tail;
+                return 1;
+            }
             int edit_rows(svOpenArrayHandle a) {
                 if (svDimensions(a)!=2 || svLeft(a,2)!=5 || svRight(a,2)!=3 ||
                     svSize(a,2)!=3 || svIncrement(a,2)!=1) return 0;
@@ -327,6 +339,32 @@ dpi_backends! {
                         if (x[0][1] == 37'h11_0000_002a && saved[0][1] == 37'h11_0000_0029 &&
                             x[2].size() == 1 && x[1].size() == 0 && x[0].size() == 2)
                             result += 40;
+                    end
+                endmodule
+            "#).dpi_library(array_library())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(42u32));
+    }
+
+    fn open_arrays_with_repeated_padded_records(sim) {
+        // SAFETY: edit_batches takes one open array of batch_t and returns an int.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    typedef struct { byte tag; int n; } item_t;
+                    typedef struct { item_t items[2:1]; byte tail; } batch_t;
+                    import "DPI-C" function int edit_batches(inout batch_t a[]);
+                    batch_t b[];
+                    always_ff @(posedge clk) begin
+                        b = new[2];
+                        b[1].items[2].tag = 7;
+                        b[1].items[1].n = 11;
+                        b[1].tail = 3;
+                        result = edit_batches(b);
+                        if (b[1].items[2].tag == 9 && b[1].items[1].n == 14 &&
+                            b[1].tail == 4 && b[0].items[2].tag == 0)
+                            result += 41;
                     end
                 endmodule
             "#).dpi_library(array_library())

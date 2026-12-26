@@ -2319,6 +2319,124 @@ int start(int *result) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_record_arrays_keep_c_padding_and_numeric_index_order() {
+        let sv = r#"module top;
+    typedef struct { byte tag; int value; byte kind; } item_t;
+    typedef struct { item_t items[5:4]; byte tail; } batch_t;
+    import "DPI-C" context function void edit(inout batch_t b);
+    batch_t b;
+    initial begin
+        b.items[5].tag = 7;
+        b.items[4].value = 11;
+        b.items[5].kind = 15;
+        b.tail = 3;
+        edit(b);
+        if (b.items[5].tag != 9 || b.items[4].value != 14 ||
+            b.items[4].kind != 15 || b.tail != 4)
+            $fatal(1, "record stride");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(batch_t *b) {
+    if (b->items[1].tag != 7 || b->items[0].value != 11) return;
+    b->items[1].tag += 2;
+    b->items[0].value += b->tail;
+    b->items[0].kind = b->items[1].kind;
+    ++b->tail;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_record_arrays_preserve_both_logic_planes() {
+        let sv = r#"module top;
+    typedef struct { logic [4:0] tag; logic [36:0] n; } item_t;
+    typedef struct { item_t items[2:1]; logic tail; } batch_t;
+    import "DPI-C" context function void edit(inout batch_t b);
+    batch_t b;
+    initial begin
+        b.items[2].tag = 5'b1xz01;
+        b.items[2].n = 37'h1_1234_5678;
+        b.items[1].n = 'z;
+        b.tail = 1'bx;
+        edit(b);
+        if (b.items[2].tag !== 5'b1xz01 || b.items[2].n !== 37'h1_1234_5678 ||
+            b.items[1].n !== {5'b0xx01, 32'd42} || b.tail !== 1'bx)
+            $fatal(1, "record planes");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(batch_t *b) {
+    if ((b->items[1].tag[0].bval & 31) != 12 || (b->items[0].n[1].bval & 31) != 31) return;
+    b->items[0].n[0] = (svLogicVecVal){42, 0};
+    b->items[0].n[1] = (svLogicVecVal){13, 12};
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_nested_arrays_use_each_record_and_field_stride() {
+        let sv = r#"module top;
+    typedef struct { byte mark; int lanes[5:4]; byte flags[2]; } item_t;
+    typedef struct { item_t items[2][7:6]; int code; } batch_t;
+    import "DPI-C" context function void edit(inout batch_t b);
+    batch_t b;
+    initial begin
+        b.items[1][7].lanes[4] = 40;
+        b.items[0][6].flags[1] = 2;
+        b.code = 3;
+        edit(b);
+        if (b.items[1][7].lanes[4] != 42 || b.items[1][7].lanes[5] != 0 ||
+            b.items[0][6].flags[1] != 2 || b.code != 5) $fatal(1, "strides");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(batch_t *b) {
+    b->items[1][1].lanes[0] += b->items[0][0].flags[1];
+    b->code += 2;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_exported_tasks_update_repeated_records_after_a_delay() {
+        let sv = r#"module top;
+    typedef struct { byte tag; int n; } item_t;
+    typedef struct { item_t items[2:1]; byte tail; } batch_t;
+    import "DPI-C" context task start(output int result);
+    export "DPI-C" task add;
+    task automatic add(inout batch_t b);
+        #3;
+        b.items[2].n += b.items[1].tag;
+        b.tail = 7;
+    endtask
+    initial begin
+        int result;
+        start(result);
+        if ($time != 3 || result != 42) $fatal(1, "timed callback");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int start(int *result) {
+    batch_t b = {0};
+    b.items[0].tag = 2;
+    b.items[1].n = 40;
+    if (add(&b)) return 1;
+    *result = b.tail == 7 ? b.items[1].n : 0;
+    return 0;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callbacks_marshal_nested_records_vectors_and_fixed_fields() {
         let sv = r#"module top;
     typedef struct { int x; byte tag; } nested_t;

@@ -138,7 +138,7 @@ impl Ff<'_, '_> {
                     registers[position] = Some(self.dpi_register(value, r#type));
                 }
                 (Some(offset), Some(input)) => {
-                    self.store_dpi_element(offset * 8, r#type, argument.structure(), input)?
+                    self.store_dpi_element(offset * 8, r#type, argument, input)?
                 }
                 (Some(_), None) => {}
                 (None, None) => unreachable!("an argument passed by value is an input"),
@@ -215,7 +215,7 @@ impl Ff<'_, '_> {
                 let value = if let Some(array) = &arrays[position] {
                     self.load_dpi_array(offset, array)?
                 } else {
-                    self.load_dpi_element(offset * 8, argument.r#type(), argument.structure())?
+                    self.load_dpi_element(offset * 8, argument.r#type(), argument)?
                 };
                 outputs.push((position, value));
             }
