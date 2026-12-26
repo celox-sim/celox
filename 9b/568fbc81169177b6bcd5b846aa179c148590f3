@@ -1,0 +1,8 @@
+Revision history for #7116:
+
+rev 2 (rebase) 2026-12-26 13:43 UTC — Resolve the #7101 merge queue conflict with the UART cases added in #7052 by placing the clockvar cases before the existing last case. Preserve all test bodies and replay the dependent changes.
+rev 1 (initial) 2026-12-26 13:43 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7116,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"99b2c0838c10c17233bcf3c08b63d5be4905d6f3","timestamp_iso":"2026-12-26T13:43:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"99b2c0838c10c17233bcf3c08b63d5be4905d6f3","new_sha":"7bd9b737387a3b2af1e9afa91fd90f7bbb0a335f","timestamp_iso":"2026-12-26T13:43:30Z","reason":"Resolve the #7101 merge queue conflict with the UART cases added in #7052 by placing the clockvar cases before the existing last case. Preserve all test bodies and replay the dependent changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/99b2c0838c10c17233bcf3c08b63d5be4905d6f3...7bd9b737387a3b2af1e9afa91fd90f7bbb0a335f"}]} -->
+
+Carry nested interface parameter bindings into declaration typing in response to review on #7110. Replay the dependent clocking changes.
