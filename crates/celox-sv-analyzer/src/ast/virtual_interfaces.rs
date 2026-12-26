@@ -1723,6 +1723,13 @@ pub(super) fn dispatch(
     })
 }
 
+pub(super) fn identity_name(handle: &str) -> String {
+    VirtualInterfaceSignal::Identity {
+        handle: handle.to_owned(),
+    }
+    .name()
+}
+
 /// The signal that holds the id of the interface instance that interface
 /// instance or port `handle` of interface `interface` denotes, if a virtual
 /// interface may denote it.
@@ -1734,10 +1741,7 @@ pub(super) fn identity_signal(
 ) -> Option<Signal> {
     declarations(state)?.interfaces.get(interface)?;
     Some(Signal {
-        name: VirtualInterfaceSignal::Identity {
-            handle: handle.to_owned(),
-        }
-        .name(),
+        name: identity_name(handle),
         r#type: value_type(
             &mut state.types,
             VirtualInterface::new(interface.to_owned(), None, arguments.clone()),
@@ -1805,18 +1809,17 @@ pub(super) fn identity(
     if declarations(session).is_none() || dimensions.get(name).is_some() {
         return Ok(None);
     }
-    let signal = VirtualInterfaceSignal::Identity {
-        handle: name.to_owned(),
+    let imported = &tree.imported;
+    let signal = identity_name(name);
+    let signal = imported.aliases.get(&signal).unwrap_or(&signal);
+    if dimensions.get(signal).is_some() {
+        return Ok(Some(Expr::Ident(signal.clone())));
     }
-    .name();
-    if dimensions.get(&signal).is_some() {
-        return Ok(Some(Expr::Ident(signal)));
-    }
-    let Some(interface) = scope::imported(tree).interface_types.get(name).cloned() else {
+    let Some(interface) = imported.interface_types.get(name) else {
         return Ok(None);
     };
     let members = declarations(session)
-        .and_then(|declarations| declarations.interfaces.get(&interface))
+        .and_then(|declarations| declarations.interfaces.get(interface))
         .is_some_and(|declaration| !declaration.members.is_empty());
     if !members {
         // A port of an interface without members has no connection the
@@ -1826,11 +1829,8 @@ pub(super) fn identity(
             "virtual interface value of port `{name}` of interface `{interface}`, which declares no members"
         )));
     }
-    // Every other port and instance has an identity signal under its own
-    // name, but the one of an instance in a generate block is named by its
-    // hierarchical name (#4266).
     Err(unsupported(format!(
-        "virtual interface value of `{name}`, an instance of interface `{interface}` named by its simple name inside the generate block that declares it"
+        "virtual interface value of `{name}`, whose identity is not available in this scope"
     )))
 }
 

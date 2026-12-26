@@ -375,7 +375,26 @@ impl Item {
             return None;
         }
         let mut local = (**imported).clone();
-        for (_, bindings) in scopes {
+        for (scope, bindings) in scopes {
+            // A simple name denotes the nearest enclosing declaration
+            // (27.4). Its identity signal and parameter values live under
+            // the qualified instance name, even when it hides an outer
+            // instance or a port with the same name (25.9).
+            for handle in bindings.types.keys() {
+                let qualified = format!("{scope}.{}", scope_component(handle));
+                local.aliases.insert(
+                    virtual_interfaces::identity_name(handle),
+                    virtual_interfaces::identity_name(&qualified),
+                );
+                local.interface_modports.remove(handle);
+                if let Some(arguments) = imported.interface_arguments.get(&qualified) {
+                    local
+                        .interface_arguments
+                        .insert(handle.clone(), arguments.clone());
+                } else {
+                    local.interface_arguments.remove(handle);
+                }
+            }
             local.interface_members.extend(bindings.members.clone());
             local.interface_types.extend(bindings.types.clone());
             local.interface_arrays.extend(bindings.arrays.clone());

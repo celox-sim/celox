@@ -1,5 +1,81 @@
 (group virtual_interfaces (category hierarchy))
 
+(case generated_interface_values
+  ; Every generate iteration has a different instance despite the common
+  ; spelling of the local handle (IEEE 1800-2023 25.9, 27.4).
+  (source "generated_values.sv" #"
+interface Drv;
+    bit [7:0] data;
+    task automatic put(bit [7:0] v);
+        data = v;
+    endtask
+endinterface
+package cfg;
+    virtual Drv vs[2];
+endpackage
+module Top(output bit [7:0] a, b);
+    for (genvar i = 0; i < 2; i++) begin : g
+        Drv d();
+        initial cfg::vs[i] = d;
+    end
+    initial begin
+        #1 cfg::vs[0].put(8'h11);
+        cfg::vs[1].put(8'h22);
+        a = g[0].d.data;
+        b = g[1].d.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq a 0x11) (assert_eq b 0x22))
+
+(case generated_interface_values_shadow_outer_instances
+  ; The nearest declaration supplies both the identity and the parameters.
+  (source "shadow.sv" #"
+interface channel #(parameter W = 8)(input bit clk);
+    bit [W-1:0] data;
+endinterface
+module Top(output bit [11:0] a, b, output bit [7:0] other);
+    bit clk;
+    channel d(clk);
+    virtual channel #(12) v[2];
+    for (genvar i = 0; i < 2; i++) begin : lane
+        channel #(12) d(clk);
+        if (1) begin : inner
+            initial v[i] = d;
+        end
+    end
+    initial begin
+        d.data = 3;
+        #1 v[0].data = 12'h123;
+        v[1].data = 12'habc;
+        a = lane[0].d.data;
+        b = lane[1].d.data;
+        other = d.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq a 0x123) (assert_eq b 0xabc) (assert_eq other 3))
+
+(case generated_interface_values_reject_wrong_local_specialization
+  ; The matching module-level name is hidden by the local instance.
+  (source "shadow_type.sv" #"
+interface bus #(parameter int W = 8);
+    bit [W-1:0] data;
+endinterface
+module Top;
+    bus b();
+    virtual bus v;
+    if (1) begin : inner
+        bus #(12) b();
+        initial v = b;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
 (case properties_arguments_and_member_writes
   ; A class reaches an interface instance through a virtual interface
   ; property set by its constructor (IEEE 1800-2023 25.9).
