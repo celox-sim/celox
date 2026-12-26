@@ -115,6 +115,21 @@ pub(super) struct SequenceCopy {
     pub output: Expr,
 }
 
+// The C adapter uses the declared ranges. Assignment and floating-point
+// conversion need the dimensions too, including for a one-element row.
+fn set_array_bounds(
+    var: &mut SvVariable,
+    bounds: Vec<(i128, i128)>,
+) -> Result<(), sv::AnalyzerError> {
+    var.array_dims = bounds
+        .iter()
+        .map(|&(left, right)| usize::try_from(left.abs_diff(right)).ok()?.checked_add(1))
+        .collect::<Option<_>>()
+        .ok_or_else(|| unsupported("DPI-C array dimension"))?;
+    var.unpacked_ranges = bounds;
+    Ok(())
+}
+
 impl<'m> Ff<'_, 'm> {
     /// The DPI adapter forwards the element type by reference to preserve
     /// the actual bounds. Ordinary refs require equivalent types and cannot
@@ -274,6 +289,7 @@ impl<'m> Ff<'_, 'm> {
         rank: usize,
         actual: &Expr,
         read: &Expr,
+        sized_formal: Option<SourceVarId>,
     ) -> Result<Expr, sv::AnalyzerError> {
         use celox_design::ValueKind;
         if rank == 0 {
@@ -285,16 +301,16 @@ impl<'m> Ff<'_, 'm> {
             _ => (actual, false),
         };
         let (id, layout) = self.dpi_array_source(source)?;
+        // A container get can end at a flat record. Its selected field is
+        // an SV value, even though the enclosing queue has a heap handle.
+        let layout = layout.filter(|ty| ty.sequence_dimension().is_some());
+        let id = sized_formal.or(id);
         let kind = if layout.is_some() {
             Some(ValueKind::ObjRef)
         } else {
             id.map(|id| self.m.var(id).value_kind)
         };
-        let value = self.heap_operand(read, None, kind)?;
-        let Expr::Ident(name) = &value else {
-            unreachable!()
-        };
-        let result = self.m.id(name).unwrap();
+        let (result, name, value) = self.prepare_heap_operand(read, None, kind)?;
         if let Some(ty) = layout {
             self.m.dpi_sequence_layouts.insert(result, ty);
         } else if let Some(id) = id {
@@ -321,9 +337,17 @@ impl<'m> Ff<'_, 'm> {
                 }
                 bounds[0] = (0, (selected / stride - 1) as i128);
             }
-            self.m.variables.get_mut(&result).unwrap().unpacked_ranges = bounds;
+            set_array_bounds(self.m.variables.get_mut(&result).unwrap(), bounds)?;
         }
-        Ok(value)
+        self.record_element_width(result);
+        let var = self.m.var(result);
+        self.store(
+            result,
+            sv_memory_offset(var, 0, var.width),
+            var.width,
+            value,
+        );
+        Ok(Expr::Ident(name))
     }
 
     /// Give a computed array its formal's shape, before the ordinary
@@ -349,13 +373,14 @@ impl<'m> Ff<'_, 'm> {
             ty.is_4state() && self.m.four_state,
         );
         let var = self.m.variables.get_mut(&id).unwrap();
-        var.unpacked_ranges = bounds;
+        set_array_bounds(var, bounds)?;
         if ty == DpiType::String {
             var.value_kind = celox_design::ValueKind::StrRef;
         }
+        self.record_element_width(id);
         if formal.is_input() {
             let value = self.eval(read, Some((width, false)))?;
-            self.store(id, SIROffset::Static(0), width, value);
+            self.store(id, sv_memory_offset(self.m.var(id), 0, width), width, value);
         }
         Ok(Expr::Ident(name))
     }

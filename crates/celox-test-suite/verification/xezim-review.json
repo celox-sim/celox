@@ -1734,6 +1734,10 @@
     "sv_invalid_row_slice_read": {
       "title": "An invalid row index leaves the previous slice value intact on read",
       "standard": "IEEE 1800-2023 7.4.5, 7.4.6"
+    },
+    "sv_array_argument_order": {
+      "title": "Unpacked array arguments with opposite ranges copy by numeric index",
+      "standard": "IEEE 1800-2023 7.6, 13.5.1"
     }
   },
   "cases": [
@@ -8071,6 +8075,14 @@
       "classification": "xezim_bug",
       "bug": "sv_invalid_row_slice_read",
       "note": "Reading a[row(2)][6:4] from a two-row array should yield three unknown four-state elements. In xezim 0.11.7 items still contains 1xz0, z010 and 0101 from the previous valid read. The writes through invalid row indices leave row 0 unchanged."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_arguments",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_array_argument_order",
+      "note": "In xezim 0.11.7 the function sees values[4] = -2.5 and factors[1] = -1.25. The leftmost actual elements are 1.25 and 1.5, respectively. The inout write doubles scales[0] to 3.0 while scales[1] stays -1.25. With declaration-order correspondence, scales[1] becomes -2.5."
     }
   ]
 }
