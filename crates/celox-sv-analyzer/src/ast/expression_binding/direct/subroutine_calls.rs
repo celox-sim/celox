@@ -600,6 +600,7 @@ fn enter_subroutine_call(
     dimensions: &PackedDimensions,
 ) -> Converted<Operands> {
     let (actuals, order) = arguments(&name, args, dimensions)?;
+    let mut sequences = Vec::new();
     for (position, id) in actuals.iter().enumerate() {
         if let Some(id) = id {
             if dimensions.type_query {
@@ -611,10 +612,38 @@ fn enter_subroutine_call(
                 .subroutine_param_shapes
                 .get(&name)
                 .and_then(|shapes| shapes.get(position))
-                && let Some(open) = shape.dpi_open
             {
-                open.check(shape, *id, native, tree, session, dimensions)?;
-                continue;
+                if let Some(open) = shape.dpi_open {
+                    open.check(shape, *id, native, tree, session, dimensions)?;
+                    continue;
+                }
+                // Only a sequence variable is forwarded to the sized DPI
+                // adapter. Expressions such as assignment patterns still
+                // need the fixed formal as their destination (10.9).
+                if shape.dpi_sized
+                    && let Some(actual) =
+                        call_name(tree, *id, native).and_then(|name| dimensions.get(&name))
+                    && containers::holds_container(actual, tree, session, dimensions)
+                {
+                    let mismatch = || {
+                        unsupported(format!(
+                            "DPI-C sized array shape mismatch for argument {} of `{name}`",
+                            position + 1
+                        ))
+                    };
+                    let from = actual
+                        .type_id(&mut session.types, &tree.functions, &dimensions.const_env)
+                        .ok_or_else(mismatch)?;
+                    let to = shape
+                        .type_id(&mut session.types, &tree.functions, &dimensions.const_env)
+                        .ok_or_else(mismatch)?;
+                    session
+                        .types
+                        .assignable_array(from, to)
+                        .map_err(|_| mismatch())?;
+                    sequences.push(position);
+                    continue;
+                }
             }
             references::check_actual(&name, position, *id, native, tree, session, dimensions)?;
             check_argument(
@@ -666,7 +695,7 @@ fn enter_subroutine_call(
                         .subroutine_param_shapes
                         .get(&name)
                         .and_then(|shapes| shapes.get(position))
-                        .filter(|shape| shape.dpi_open.is_none())
+                        .filter(|shape| shape.dpi_open.is_none() && !sequences.contains(&position))
                         .filter(|shape| {
                             !containers::holds_container(shape, tree, session, dimensions)
                                 || copied_in(dimensions, &name, position)

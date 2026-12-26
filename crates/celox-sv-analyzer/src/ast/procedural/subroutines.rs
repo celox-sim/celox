@@ -257,6 +257,8 @@ pub(in crate::ast) fn subroutine_argument_names(
             if let Some(ports) = &native.ports {
                 for (port, shape) in ports.iter().zip(&mut param_shapes) {
                     shape.dpi_open = dpi::OpenArray::forwarded(port, tree.declarations());
+                    shape.dpi_sized =
+                        dpi::marked(port, tree.declarations(), "celox_dpi_sized_array");
                     shape.dpi_caller = dpi::marked(port, tree.declarations(), "celox_dpi_caller");
                 }
             }
@@ -1209,11 +1211,18 @@ pub(in crate::ast) fn lower_subroutine(
             aggregate_formals.push((lowered_params.len(), r#type.clone()));
         }
         formal_types.insert(name.clone(), scoped_type(r#type.clone(), declaration_env));
+        let dpi_sized = builder
+            .dims
+            .subroutine_param_shapes
+            .get(&qualified_name)
+            .and_then(|params| params.get(lowered_params.len()))
+            .is_some_and(|shape| shape.dpi_sized);
         lowered_params.push(SubroutineParam {
             name,
             source_name: source,
             direction,
-            r#type: interface_type(builder.session, tree, r#type, declaration_env, item),
+            r#type: interface_type(builder.session, tree, r#type, declaration_env, item)
+                .with_dpi_sized_formal(dpi_sized),
             default,
             leaves: Vec::new(),
         });

@@ -236,6 +236,9 @@ pub const DPI_FIELD_SLICE: u64 = 1 << 38;
 /// follow the pointer slot and precede any structure layout.
 pub const DPI_SHAPED: u64 = 1 << 39;
 
+/// A sized array argument points at the C data without a query header.
+pub const DPI_SIZED: u64 = 1 << 40;
+
 /// Fixed bounds are sign-extended signed 32-bit indices. The unused high
 /// word distinguishes the zero left bound of a dynamic dimension from
 /// the left bound of a fixed singleton in the C query API.

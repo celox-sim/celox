@@ -60,6 +60,30 @@ dpi_backends! {
         sim.tick(sim.event("clk")).unwrap();
         assert_eq!(sim.get(sim.signal("result")), BigUint::from(2087u32));
     }
+
+    fn sized_multidimensional_with_variable_rows(sim) {
+        // SAFETY: transpose reads six ints and writes six unsigned bytes.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int transpose(
+                        input int src[2:1][-1:1], output byte unsigned dst[3][2]);
+                    int a[][-1:1];
+                    byte unsigned b[$][2];
+                    always_ff @(posedge clk) begin
+                        a = new[2];
+                        a[1][-1] = 20; a[1][0] = 3; a[1][1] = 5;
+                        a[0][-1] = 6; a[0][0] = 7; a[0][1] = 8;
+                        result = transpose(a,b);
+                        if (b.size() == 3)
+                            result += 100*b[0][0] + 10*b[1][1] + b[2][0];
+                    end
+                endmodule
+            "#).dpi_function("transpose", transpose as *const ())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(2087u32));
+    }
 }
 
 #[cfg(target_os = "linux")]

@@ -869,11 +869,12 @@ impl Bindings {
                     Direction::Inout => "inout",
                     _ => "input",
                 };
-                // An ordinary SV [] formal would make a dynamic array copy
-                // indexed from zero. Forward the original bounds to the
-                // DPI get/set helpers, which perform the actual copy.
+                // Forward arrays to the DPI get/set helpers. They check
+                // fixed lengths before calling C and preserve open bounds.
                 let attr = if p.ty.open {
                     "(* celox_dpi_open_array *) "
+                } else if p.ty.rank != 0 {
+                    "(* celox_dpi_sized_array *) "
                 } else {
                     ""
                 };
@@ -934,6 +935,19 @@ impl Bindings {
         if monitor {
             writeln!(sv, "celox$dpi::invocation {watch};").unwrap();
         }
+        let mut setters = String::new();
+        for (i, p) in sub.ports.iter().enumerate() {
+            if p.dir == Direction::Output && p.ty.rank != 0 && !p.ty.open {
+                // An output actual need not have the formal's initial size.
+                // Give C a default-initialized array of the declared size.
+                let name = local(&format!("celox$default_{i}"));
+                writeln!(sv, "{} {name}{};", p.ty.sv, p.ty.dimensions).unwrap();
+                p.ty.set(&mut setters, &handle, i, &name, &key);
+            } else if p.dir != Direction::Output || p.ty.by_pointer {
+                // An output vector needs an allocated C buffer as well.
+                p.ty.set(&mut setters, &handle, i, &p.name, &key);
+            }
+        }
         writeln!(
             sv,
             "{handle} = celox$dpi::celox_dpi_begin({index}, celox$scope, {caller});"
@@ -945,12 +959,7 @@ impl Bindings {
             sub.c
         )
         .unwrap();
-        for (i, p) in sub.ports.iter().enumerate() {
-            // An output vector needs an allocated C buffer as well.
-            if p.dir != Direction::Output || p.ty.by_pointer {
-                p.ty.set(&mut sv, &handle, i, &p.name, &key);
-            }
-        }
+        sv.push_str(&setters);
         let step = format!("{request} = celox$dpi::celox_dpi_step({handle}, $celox_dpi_ticks);");
         writeln!(sv, "{step}").unwrap();
         if monitor {

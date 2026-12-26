@@ -28,6 +28,8 @@ pub(super) struct Array<'a> {
     count: usize,
     inputs: Vec<Expr>,
     sequence: Option<(Expr, u64)>,
+    /// Restore this queue layout after the fixed-size C output is filled.
+    output_bound: Option<(u64, u32)>,
     descriptor: Vec<u64>,
 }
 
@@ -207,7 +209,6 @@ impl Ff<'_, '_> {
         let mismatch = || unsupported(format!("DPI-C array shape mismatch for `{name}`"));
         if var.unpacked_ranges.is_empty()
             && var.value_kind == celox_design::ValueKind::ObjRef
-            && formal.is_open()
             && !formal.dimensions().is_empty()
         {
             let element = formal.r#type();
@@ -218,6 +219,38 @@ impl Ff<'_, '_> {
                 .dpi_sequence_layouts
                 .get(&self.m.declared(id))
                 .copied();
+            let mut output_bound = None;
+            let output = if !formal.is_input() {
+                // A sized output is assigned to the caller on return. Its
+                // old length and contents do not enter the call (7.6).
+                let (left, right) = formal.dimensions()[0].ok_or_else(mismatch)?;
+                let mut layout = actual_type
+                    .and_then(|ty| ty.sequence_layout())
+                    .ok_or_else(mismatch)?
+                    .clone();
+                // C must be able to write all the elements. Apply a queue
+                // bound only on assignment to the actual (7.10.5).
+                if let sv::ir::ContainerKind::Queue { capacity } = layout.kind
+                    && capacity != 0
+                    && left.abs_diff(right) >= capacity
+                {
+                    output_bound = Some((self.container_parameter(&layout), capacity));
+                    layout.kind = sv::ir::ContainerKind::Queue { capacity: 0 };
+                }
+                Some(Expr::Call {
+                    callee: sv::ir::Callee::Object(Box::new(sv::ir::ObjectOp::Container {
+                        op: sv::ir::ContainerOp::New,
+                        layout,
+                    })),
+                    args: vec![
+                        Some(Expr::Literal((left.abs_diff(right) as u64 + 1).to_string())),
+                        Some(Expr::Literal("0".into())),
+                    ],
+                    arg_order: Vec::new(),
+                })
+            } else {
+                None
+            };
             let mut descriptor = Vec::new();
             if formal.dimensions() != [None] {
                 let mut ty = actual_type.ok_or_else(mismatch)?;
@@ -259,6 +292,9 @@ impl Ff<'_, '_> {
             );
             if !descriptor.is_empty() {
                 format |= ops::DPI_SHAPED;
+            }
+            if !formal.is_open() {
+                format |= ops::DPI_SIZED;
             }
             if let Some(layout) = formal.structure() {
                 let record = actual_type.ok_or_else(mismatch)?.sequence_record();
@@ -302,17 +338,21 @@ impl Ff<'_, '_> {
                     }
                 }
             }
-            let snapshot =
-                self.heap_operand(actual, None, Some(celox_design::ValueKind::ObjRef))?;
+            let snapshot = self.heap_operand(
+                output.as_ref().unwrap_or(actual),
+                None,
+                Some(celox_design::ValueKind::ObjRef),
+            )?;
             return Ok(Array {
                 structure: None,
                 target: LValue::Ident(name.clone()),
                 element,
                 bounds: Vec::new(),
-                open: true,
+                open: formal.is_open(),
                 count: 0,
                 inputs: Vec::new(),
                 sequence: Some((snapshot, format)),
+                output_bound,
                 descriptor,
             });
         }
@@ -377,6 +417,7 @@ impl Ff<'_, '_> {
             count,
             inputs,
             sequence: None,
+            output_bound: None,
             descriptor: Vec::new(),
         })
     }
@@ -440,13 +481,31 @@ impl Ff<'_, '_> {
         if let Some((sequence, format)) = &array.sequence {
             let slot = self.constant64(offset as u64);
             let handle = self.handle(sequence)?;
-            let result = self.heap_call(ops::encode(ops::DPI_COPY_BACK, *format), &[slot, handle]);
+            let mut result =
+                self.heap_call(ops::encode(ops::DPI_COPY_BACK, *format), &[slot, handle]);
+            if let Some((parameter, _)) = array.output_bound {
+                let depth = self.constant64(0);
+                result = self.heap_call(
+                    ops::encode(celox_heap::containers::BOUND, parameter),
+                    &[result, depth],
+                );
+            }
             let width = celox_design::HANDLE_WIDTH;
             let (temp, name) = self.m.temp("dpi_sequence", width, false, false);
             self.m.variables.get_mut(&temp).unwrap().value_kind = celox_design::ValueKind::ObjRef;
             let narrow = self.b.alloc_bit(width, false);
             self.b.emit(SIRInstruction::Slice(narrow, result, 0, width));
             self.store(temp, SIROffset::Static(0), width, narrow);
+            if let Some((_, capacity)) = array.output_bound {
+                self.system_task(
+                    sv::ir::SystemTask::Severity(sv::ir::Severity::Warning),
+                    &[sv::ir::SystemTaskArg::Str(format!(
+                        "DPI-C output truncated to bounded queue capacity {capacity}"
+                    ))],
+                    None,
+                    None,
+                )?;
+            }
             return Ok(name);
         }
         let width = array.element.width();

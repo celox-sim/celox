@@ -124,6 +124,12 @@ impl Type {
         .then_some((container.fixed, &container.element))
     }
 
+    /// The heap layout used to allocate a new sequence for copy-out.
+    pub fn sequence_layout(&self) -> Option<&crate::ir::ContainerLayout> {
+        self.sequence_dimension()?;
+        Some(&self.container()?.layout)
+    }
+
     /// Physical layout when sequence elements are held in immutable records.
     pub fn sequence_record(&self) -> Option<&crate::system_functions::Record> {
         self.container()?.record.as_ref()

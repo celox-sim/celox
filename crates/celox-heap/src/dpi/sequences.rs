@@ -115,26 +115,31 @@ impl Heap {
             }
         };
         let extra = if ragged { 2 + 2 * rows.len() } else { 0 };
+        let sized = ty.format & ops::DPI_SIZED != 0;
         let data = if store {
             self.dpi.words[slot] = (self.dpi.words.len() * 8) as u64;
-            let stride = if bytes == 0 { 0 } else { ty.stride as u64 };
-            self.dpi.words.extend([
-                bounds.len() as u64,
-                if ragged { stride | RAGGED } else { stride },
-                ty.width as u64 - 1,
-                0,
-            ]);
-            self.dpi.words.extend(bounds.into_iter().flatten());
-            if ragged {
-                self.dpi.words.extend([rows.len() as u64, bytes as u64]);
-                self.dpi.words.extend(
-                    rows.iter()
-                        .flat_map(|row| [row.first as u64, row.len as u64]),
-                );
+            if !sized {
+                let stride = if bytes == 0 { 0 } else { ty.stride as u64 };
+                self.dpi.words.extend([
+                    bounds.len() as u64,
+                    if ragged { stride | RAGGED } else { stride },
+                    ty.width as u64 - 1,
+                    0,
+                ]);
+                self.dpi.words.extend(bounds.into_iter().flatten());
+                if ragged {
+                    self.dpi.words.extend([rows.len() as u64, bytes as u64]);
+                    self.dpi.words.extend(
+                        rows.iter()
+                            .flat_map(|row| [row.first as u64, row.len as u64]),
+                    );
+                }
             }
             let start = self.dpi.words.len();
             self.dpi.words.resize(start + bytes.div_ceil(8), 0);
             start * 8
+        } else if sized {
+            self.dpi.words[slot] as usize
         } else {
             self.dpi.words[slot] as usize + (4 + 2 * bounds.len() + extra) * 8
         };
