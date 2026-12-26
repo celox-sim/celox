@@ -938,6 +938,9 @@ add = ["interpreter", "tiered"]
 [sv.cases."unpacked_structs::record_array_leaf_initializer"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."unpacked_structs::string_array_field_equality"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."unpacked_structs::record_array_leaf_in_tagged_payload"]
 add = ["interpreter", "tiered"]
 
@@ -972,6 +975,12 @@ add = ["interpreter", "tiered"]
 add = ["interpreter", "tiered"]
 
 [sv.cases."unpacked_structs::real_array_field_rows"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::string_array_fields_bit_size"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::string_array_fields"]
 add = ["interpreter", "tiered"]
 
 [sv.cases."unpacked_structs::fixed_array_members_in_containers"]

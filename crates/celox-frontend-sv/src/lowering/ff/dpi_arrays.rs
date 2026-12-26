@@ -19,6 +19,21 @@ fn array_offset(bounds: &[(i32, i32)], mut stride: usize, mut slot: usize) -> us
     offset
 }
 
+/// Both slices and string arrays can have an aggregate wrapper. Loading
+/// a whole field retains its bounds even if the field holds one string.
+fn array_payload(actual: &Expr) -> (&Expr, bool) {
+    if let Expr::Concat(parts) = actual
+        && let [value] = parts.as_slice()
+    {
+        let field = matches!(value, Expr::Call {
+            callee: sv::ir::Callee::Object(op), ..
+        } if matches!(&**op, sv::ir::ObjectOp::Load(_)));
+        (value, !field)
+    } else {
+        (actual, false)
+    }
+}
+
 /// A row keeps the trailing dimensions of its declaration. A slice
 /// renumbers only its outermost remaining dimension from zero.
 fn array_bounds(
@@ -158,14 +173,6 @@ fn set_array_bounds(
         .ok_or_else(|| unsupported("DPI-C array dimension"))?;
     var.unpacked_ranges = bounds;
     Ok(())
-}
-
-/// A slice carries a singleton concatenation around the selected payload.
-fn array_payload(actual: &Expr) -> (&Expr, bool) {
-    match actual {
-        Expr::Concat(parts) if parts.len() == 1 => (&parts[0], true),
-        _ => (actual, false),
-    }
 }
 
 impl<'m> Ff<'_, 'm> {
@@ -361,6 +368,7 @@ impl<'m> Ff<'_, 'm> {
         {
             expr = inner;
         }
+        let (expr, _) = array_payload(expr);
         use sv::ir::{Callee, ContainerOp, ObjectOp};
         fn object(value: &Expr) -> Option<(&ObjectOp, &[Option<Expr>])> {
             match value {

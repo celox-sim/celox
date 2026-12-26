@@ -727,7 +727,7 @@ pub(super) fn writable_string_place(
         return Ok(false);
     };
     match op.as_ref() {
-        ObjectOp::Load(field) if field.handle == Some(system_functions::HandleProperty::String) => {
+        ObjectOp::Load(field) if field.single_string_handle() => {
             let Some((property, _)) = objects::property(tree, session, id, native, dimensions)?
             else {
                 return Ok(false);

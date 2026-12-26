@@ -1370,6 +1370,89 @@ void edit(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_string_array_fields_rebase_only_slice_bounds() {
+        let sv = r#"module top;
+    typedef struct { string names[5:4]; string code[7:7]; } row_t;
+    row_t rows[];
+    import "DPI-C" context function int inspect(
+        input string names[], input string code[], input bit slice
+    );
+    initial begin
+        rows = new[1];
+        rows[0].names[5] = "red";
+        rows[0].names[4] = "blue";
+        rows[0].code[7] = "A1";
+        if (!inspect(rows[0].names, rows[0].code, 0) ||
+            !inspect(rows[0].names[5:4], rows[0].code[7:7], 1))
+            $fatal(1, "unexpected string array bounds or element value");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int inspect(const svOpenArrayHandle names, const svOpenArrayHandle code, svBit slice) {
+    if (svLeft(names, 1) != (slice ? 0 : 5) || svRight(names, 1) != (slice ? 1 : 4) ||
+        svLeft(code, 1) != (slice ? 0 : 7) || svRight(code, 1) != (slice ? 0 : 7))
+        return 0;
+    const char **a = svGetArrElemPtr1(names, slice ? 0 : 5);
+    const char **b = svGetArrElemPtr1(names, slice ? 1 : 4);
+    const char **c = svGetArrElemPtr1(code, slice ? 0 : 7);
+    return a && b && c && !strcmp(*a, "red") && !strcmp(*b, "blue") && !strcmp(*c, "A1");
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_record_strings_survive_timed_callback() {
+        let sv = r#"module top;
+    typedef struct { int id; string names[7:5]; shortint count; } packet_t;
+    packet_t q[$], saved[$], empty;
+    import "DPI-C" context task rename_items(inout packet_t values[]);
+    export "DPI-C" task replace_input;
+    task automatic replace_input();
+        q.delete();
+        #1;
+    endtask
+    initial begin
+        q.push_back(empty);
+        q.push_back(empty);
+        q[1].id = 31;
+        q[1].names[7] = "highest";
+        q[1].names[6] = "middle";
+        q[1].names[5] = "lowest";
+        q[1].count = 17;
+        saved = q;
+        rename_items(q);
+        if ($time != 1 || q.size() != 2 || q[0].names[6] != "highest" ||
+            q[1].names[7] != "middle" || q[1].names[6] != "after" ||
+            q[1].names[5] != "lowest" || q[1].count != 18 ||
+            q[1].id != 31 || saved[1].names[7] != "highest")
+            $fatal(1, "string member copy");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int rename_items(const svOpenArrayHandle values) {
+    packet_t *a = svGetArrElemPtr1(values, 0);
+    packet_t *b = svGetArrElemPtr1(values, 1);
+    if (!a || !b || replace_input()) return 1;
+    if (strcmp(b->names[0], "lowest") || strcmp(b->names[1], "middle") ||
+        strcmp(b->names[2], "highest")) return 1;
+    a->names[1] = b->names[2];
+    b->names[2] = b->names[1];
+    b->names[1] = "after";
+    ++b->count;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_ragged_strings_survive_timed_callbacks() {
         let sv = r#"module top;
     string data[][];

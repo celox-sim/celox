@@ -37,8 +37,7 @@ impl ProcModule<'_> {
                 callee: sv::ir::Callee::Object(op),
                 ..
             } => {
-                matches!(**op, sv::ir::ObjectOp::Load(field)
-                if field.handle == Some(sv::ir::HandleProperty::String))
+                matches!(**op, sv::ir::ObjectOp::Load(field) if field.single_string_handle())
                     || matches!(**op, sv::ir::ObjectOp::Container { op: sv::ir::ContainerOp::Get | sv::ir::ContainerOp::RefValue | sv::ir::ContainerOp::PopFront | sv::ir::ContainerOp::PopBack, ref layout } if layout.handle == Some(sv::ir::HandleProperty::String))
                     || matches!(
                         **op,

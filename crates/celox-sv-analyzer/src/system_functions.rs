@@ -1248,6 +1248,24 @@ impl ObjectField {
     pub fn storage(self) -> u32 {
         self.bytes() << u32::from(self.four_state)
     }
+
+    /// A load of multiple string handles is an array value. A one-element
+    /// array retains its array type in the enclosing expression.
+    pub fn single_string_handle(self) -> bool {
+        self.handle == Some(HandleProperty::String)
+            && self.width == celox_design::HANDLE_WIDTH as u32
+    }
+
+    /// One handle per element of a fixed array field, or the scalar itself.
+    pub fn handle_slots(self) -> impl Iterator<Item = Self> {
+        let width = celox_design::HANDLE_WIDTH as u32;
+        debug_assert!(self.handle.is_some() && self.width.is_multiple_of(width));
+        (0..self.width / width).map(move |index| Self {
+            offset: self.offset + index * (width / 8),
+            width,
+            ..self
+        })
+    }
 }
 
 /// Storage and conversion contract for a one-dimensional value container.

@@ -852,7 +852,7 @@ fn integral_array_member_boundaries_are_explicit() {
         assert!(error.to_string().contains(expected), "{source}: {error}");
     }
     for fields in [
-        "string values[2];",
+        "string values[0];",
         "int values[0];",
         "int values[2] = '{1, 2};",
     ] {
