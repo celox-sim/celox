@@ -1174,6 +1174,78 @@ void edit(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_ragged_three_dimensions() {
+        let sv = r#"module top;
+    import "DPI-C" context function void edit(inout int data[][][]);
+    int x[4:2][][];
+    initial begin
+        x[2] = new[2];
+        x[4] = new[1];
+        x[2][1] = new[2];
+        x[4][0] = new[1];
+        x[2][1][1] = 19;
+        x[4][0][0] = 20;
+        edit(x);
+        if (x[2][1][1] != 20 || x[4][0][0] != 22 ||
+            x[2][0].size() != 0 || x[3].size() != 0)
+            $fatal(1, "ragged");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle a) {
+    int *p = svGetArrElemPtr3(a, 2, 1, 1);
+    int *q = svGetArrElemPtr(a, 4, 0, 0);
+    if (p && q && *p == 19 && *q == 20 && !svGetArrayPtr(a) && !svSizeOfArray(a) &&
+        svLeft(a, 1) == 4 && svRight(a, 1) == 2 && !svGetArrElemPtr3(a, 3, 0, 0) &&
+        !svGetArrElemPtr3(a, 2, 0, 0) && !svGetArrElemPtr3(a, 4, 0, 1)) {
+        ++*p;
+        *q += 2;
+    }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_ragged_strings_survive_timed_callbacks() {
+        let sv = r#"module top;
+    string data[][];
+    import "DPI-C" context task move_labels(inout string rows[][]);
+    export "DPI-C" task wait_one;
+    task automatic wait_one();
+        #1;
+    endtask
+    initial begin
+        data = new[3];
+        data[0] = new[1];
+        data[2] = new[2];
+        data[0][0] = "from SV";
+        data[2][1] = "other";
+        move_labels(data);
+        if ($time != 1 || data[0][0] != "changed" || data[2][1] != "from SV" ||
+            data[1].size() != 0 || data[2].size() != 2) $fatal(1, "string rows");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int move_labels(const svOpenArrayHandle rows) {
+    const char **a = svGetArrElemPtr2(rows, 0, 0);
+    const char **b = svGetArrElemPtr2(rows, 2, 1);
+    if (!a || !b || svGetArrElemPtr2(rows, 1, 0) || wait_one()) return 1;
+    if (strcmp(*a, "from SV") || strcmp(*b, "other")) return 1;
+    *b = *a;
+    *a = "changed";
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_dynamic_struct_array() {
         let sv = r#"module top;
     typedef struct { byte tag; int n; } item_t;

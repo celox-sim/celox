@@ -214,8 +214,9 @@ pub const DPI_C_STRING: u64 = 148;
 /// `dpi_from_c_string(pointer)`: the string holding the NUL-terminated C
 /// string at `pointer`, or `""` for a null pointer.
 pub const DPI_FROM_C_STRING: u64 = 149;
-/// Append a sequence as a one-dimensional open array. Store its byte
-/// offset in word a of the call area. The sequence handle is b.
+/// Append a sequence as an open array. Store its byte offset in word a
+/// of the call area. The sequence handle is b. With DPI_SHAPED, return
+/// one on failure so the caller can stop before invoking foreign code.
 pub const DPI_SEQUENCE: u64 = 186;
 /// Copy a sequence back into a new container of the original layout.
 pub const DPI_COPY_BACK: u64 = 187;
