@@ -9,3 +9,5 @@ rev 1 (initial) 2026-12-26 07:34 UTC
 Rebase after 7072 and 7073 merged. Keep promoted element and mailbox references while capturing DPI rows and record fields.
 
 Drop 7074 to 7076 after merge and keep the two reviewed argument paths in sync with master.
+
+Sync after 7077 through 7079 landed without changing the tested sources.
