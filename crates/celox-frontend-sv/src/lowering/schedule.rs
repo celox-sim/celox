@@ -1298,11 +1298,30 @@ fn schedule_sources_collecting(
         };
         if let Some(elaborated) = elaborated.get_mut(&module_id) {
             for handle in module.interface_handles() {
-                if handle.handle == sv::ir::MODULE_HANDLE
-                    && !elaborated
-                        .interface_handles
-                        .iter()
-                        .any(|known| known.handle == handle.handle)
+                if handle.handle != sv::ir::MODULE_HANDLE {
+                    continue;
+                }
+                // Keep hierarchical aliases rooted at the declaring instance
+                // when a method (including a DPI export) is dispatched elsewhere.
+                for (member, _) in &handle.members {
+                    if let Some(reference) = references[&module_id].iter().find(|reference| {
+                        !reference.signal.local
+                            && reference.signal.name == *member
+                            && !reference.targets.is_empty()
+                    }) {
+                        outward
+                            .entry((module_id, handle.handle.clone()))
+                            .or_default()
+                            .push((
+                                member.clone(),
+                                hierarchy::OutwardObject::from_reference(reference),
+                            ));
+                    }
+                }
+                if !elaborated
+                    .interface_handles
+                    .iter()
+                    .any(|known| known.handle == handle.handle)
                 {
                     elaborated.interface_handles.push(handle.clone());
                 }

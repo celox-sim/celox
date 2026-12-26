@@ -1325,6 +1325,18 @@ pub(super) struct OutwardObject {
 }
 
 impl OutwardObject {
+    /// A module class method may be called from another instance. Resolve
+    /// its hierarchical operands relative to the instance owning the object.
+    pub(super) fn from_reference(reference: &HierarchicalReference) -> Self {
+        Self {
+            r#type: reference.signal.r#type.clone(),
+            is_net: reference.signal.is_net,
+            start: reference.start,
+            path: reference.path.clone(),
+            targets: reference.targets.clone(),
+        }
+    }
+
     /// The path from the top instance of the instance that holds the object,
     /// for the instance of `module` at `instance`.
     pub(super) fn rooted(&self, instance: &[(String, usize)]) -> Option<Vec<(String, usize)>> {
