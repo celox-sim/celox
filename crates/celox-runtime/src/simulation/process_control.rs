@@ -1333,10 +1333,11 @@ struct MailboxQueues<'a> {
 }
 
 impl MailboxQueues<'_> {
-    /// A typed queue holds words directly. A typeless queue holds a
-    /// reference to a box containing both planes of the expression's value
-    /// and its type (15.4.9). Keep a handle at offset zero so the collector
-    /// traces it, including while a message is held or handed to a waiter.
+    /// A typed message that fits in a queue word is stored directly.
+    /// Wider or typeless messages hold a reference to a box containing
+    /// both planes of the value and a type tag (empty for typed messages).
+    /// Keep a handle at offset zero so the collector traces it, including
+    /// while a message is held or handed to a waiter.
     fn pack(
         &mut self,
         request: &HostRequestSite<SignalSlot>,

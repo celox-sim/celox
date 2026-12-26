@@ -147,7 +147,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | 機能 | 未対応 |
 | --- | --- |
 | **named `event`（15.5）** | event の配列。event ポート。unpacked 構造体の event メンバ。event を返す関数。他被演算子と混ぜた `triggered` の `wait` や関数越し読み取り |
-| **mailbox（15.4）** | 型付き mailbox の要素には 64 ビット以下の整数、`string`、キューの要素にできる unpacked 構造体、クラス、`mailbox`、`semaphore`、`process`、`event` のハンドルを使えます。型なし mailbox はさらに 64 ビットを超える packed 値、`real`、`shortreal`、`chandle`、virtual interface に対応します。unpacked 配列と unpacked 共用体には未対応です。 |
+| **mailbox（15.4）** | 型付き mailbox の要素には整数、`string`、キューの要素にできる unpacked 構造体、クラス、`mailbox`、`semaphore`、`process`、`event` のハンドルを使えます。型なし mailbox はさらに `real`、`shortreal`、`chandle`、virtual interface に対応します。unpacked 配列と unpacked 共用体には未対応です。 |
 
 ### クラス {#classes}
 

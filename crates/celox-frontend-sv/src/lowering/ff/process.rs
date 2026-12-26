@@ -421,7 +421,7 @@ impl Ff<'_, '_> {
 }
 
 /// The shape of the message slot is shared by direct processes and
-/// process kernels. The tag is present only for run-time type checks.
+/// process kernels. Boxed messages carry a tag, empty when statically typed.
 pub(in crate::lowering) struct MailboxPayload<'a> {
     pub width: usize,
     pub signed: bool,
