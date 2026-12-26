@@ -102,7 +102,7 @@ A bind directive binds once however many instances of the module holding it the 
 | --- | --- |
 | **Storage and contexts** | Nets, parameters, and `static`, `rand`, or `const` class properties |
 | **Scalar and nested members** | Whole-struct equality on structs containing `real` or `shortreal` members. Equality comparisons between dynamic containers of such structs. |
-| **Fixed-size array members** | Arrays of tagged unions, strings or class handles. For arrays of unpacked structs, elements with non-integral fields, mixed two-state and four-state fields or member initializers. Initial values on array members. Structs with array members used as ports, class properties, reference arguments or subroutine results. |
+| **Fixed-size array members** | Arrays of tagged unions or class handles. For arrays of unpacked structs, elements with non-integral fields, mixed two-state and four-state fields or member initializers. Initial values on array members. Structs with array members used as ports, class properties, reference arguments or subroutine results. |
 | **Dynamic container members (7.2.1)** | Declared initial values on container members; fixed-size arrays of dynamic containers (`int a[2][$]`); `%p` of a struct with a container member; fixed-size arrays of such structs; mutating a container member of a struct stored inside another container (`q[i].m.push_back(x)`, `q[i].m[j] = x`, `q[i].m = x` — read-only there) |
 | **Fixed-size arrays of structs** | Module ports, member initializers and arrays of structs with dynamic containers or class handles |
 | **Member initial values (7.2.2)** | Typedef member initializers that depend on a real parameter. Initializers on enum, array, container or other nonnumeric members. Whole nested-struct member initializers. Defaulted struct types in module ports, subroutine arguments/results or dynamic containers. |
@@ -1279,7 +1279,7 @@ passed to `input` and `inout` open arrays, including arrays of fixed-size
 rows such as `int data[][5:3]`. Elements can be unpacked structs with
 integral, string, `real` or `shortreal` fields. A fixed-size array field may
 contain integers, enums, packed structs, untagged packed unions,
-`real`, `shortreal` or `chandle` values. It may also contain records whose fields are all
+`real`, `shortreal`, `string` or `chandle` values. It may also contain records whose fields are all
 two-state integers or all four-state integers.
 Inner dimensions can also have variable length. When rows differ in length,
 `svGetArrayPtr` returns null and `svSizeOfArray` returns zero. Access each

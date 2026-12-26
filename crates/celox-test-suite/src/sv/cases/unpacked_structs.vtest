@@ -2358,3 +2358,69 @@ endmodule
     endmodule
   "#)
   (top Top) (run_until 0) (assert_eq good 1))
+
+(case string_array_fields_bit_size
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef struct { int tag; string names[5:4]; } item_t;
+      item_t rows[];
+      initial begin
+        rows = new[2];
+        rows[1].names[5] = "one";
+        rows[1].names[4] = "second";
+        rows[1].names[4][0] = "S";
+        good = rows[1].names[4] == "Second" &&
+               $bits(rows[1].names) == 72 && $bits(rows[1]) == 104 &&
+               $bits(rows) == 136 && $bits(rows[0].names) == 0;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case string_array_fields
+  (source "fields.sv" #"
+    module Top(output bit good);
+      typedef struct { string names[5:4]; int tail; } data_t;
+      data_t a, rows[], q[$];
+      initial begin
+        a.names[4] = "low";
+        a.names[5] = "high";
+        a.tail = 17;
+        rows = new[2];
+        rows[1] = a;
+        q.push_back(rows[1]);
+        q[0].names[4] = {q[0].names[4], "!"};
+        good = q[0].names[4] == "low!" && q[0].names[5] == "high" &&
+               q[0].tail == 17 && rows[0].names[4] == "" &&
+               rows[1].names[4] == "low" && a.names[5] == "high";
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))
+
+(case string_array_field_equality
+  (source "string_arrays.sv" #"
+    module Top(output bit good);
+      typedef struct { string names[2]; string code[5:5]; string label; } row_t;
+      row_t rows[], q[$];
+      string expected[2], one[1];
+      initial begin
+        rows = new[1];
+        rows[0].names[0] = "red";
+        rows[0].names[1] = "blue";
+        rows[0].code[5] = "A1";
+        rows[0].label = "ready";
+        q.push_back(rows[0]);
+        expected[0] = "red";
+        expected[1] = "blue";
+        one[0] = "A1";
+        good = rows[0].names == expected && expected === q[0].names &&
+               q[0].code == one && one == rows[0].code && rows[0].label == "ready";
+        expected[1] = "green";
+        one[0] = "B2";
+        good = good && q[0].names != expected && one !== rows[0].code &&
+               q[0].names[1] == "blue" && q[0].code[5] == "A1";
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 1))

@@ -599,6 +599,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator 5.054 rejects $bits(rows) with “Unsupported: $bits for dynamic array”. IEEE 1800-2023 20.6.2 measures the current bit-stream size of this dynamic array of records, including its string elements.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "id": "sv_verilator_bits_dynamic_string_records",
+        "category": "simulator_compile_limitation",
+        "phase": "compile",
+        "observed_version": "Verilator 5.054",
+        "reason": "Verilator 5.054 rejects $bits(rows) with “Unsupported: $bits for dynamic array”. IEEE 1800-2023 20.6.2 measures the current bit-stream size of this dynamic array of records, including its string elements.",
+        "upstream": [],
+        "evidence": [
+          "src/sv/cases/unpacked_structs.vtest"
+        ]
+      },
+      "name": "unpacked_structs::string_array_fields_bit_size",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
