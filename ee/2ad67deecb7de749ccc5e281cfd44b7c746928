@@ -1,0 +1,1 @@
+Coerce each two-state leaf of a mixed packed clocking connection before scheduling the write, as raised in review on #7125.
