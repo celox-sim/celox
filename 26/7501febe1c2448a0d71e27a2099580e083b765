@@ -12,3 +12,5 @@ Address review of floating and string array row copies, comparison and ordinary 
 Apply the subroutine conversion fix before introducing real array row markers so that input, output and inout arguments keep their payload throughout the stack.
 
 Preserve diagnostic locations of existing cases and retain only the reviewed failures introduced by the DPI regressions for the external comparison gate.
+
+Sync the remaining stack after #7067–#7069 landed on master.
