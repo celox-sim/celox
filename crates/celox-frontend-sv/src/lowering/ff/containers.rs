@@ -3,6 +3,55 @@ use super::*;
 use celox_heap::{containers as heap, ops::encode};
 use sv::ir::{ContainerKind, ContainerLayout, ContainerOp, HandleProperty};
 
+/// A subroutine taking a reference can read an updated cell without
+/// an event control, e.g. after a delay. Mailbox receive methods also
+/// bind their destinations by reference (IEEE 1800-2023 15.4).
+pub(in crate::lowering) fn binds_element(module: &sv::ir::Module) -> bool {
+    fn receives(callee: &sv::ir::Callee) -> bool {
+        use celox_design::ProcessOp::*;
+        matches!(
+            callee,
+            sv::ir::Callee::System(sv::ir::SystemFunction::Process(
+                MailboxGet | MailboxTryGet | MailboxPeek | MailboxTryPeek
+            ))
+        )
+    }
+    let subroutines = || {
+        module
+            .subroutines()
+            .iter()
+            .map(AsRef::as_ref)
+            .chain(module.declaration_subroutines())
+    };
+    if subroutines().any(|sub| {
+        sub.params.iter().any(|p| {
+            p.direction.is_reference()
+                || p.default
+                    .as_ref()
+                    .is_some_and(|expr| procedural::expr_calls(expr, &mut receives))
+        })
+    }) {
+        return true;
+    }
+    module
+        .initial_processes()
+        .iter()
+        .flat_map(|p| p.body())
+        .chain(module.ff_processes().iter().flat_map(|p| p.body()))
+        .chain(module.comb_processes().iter().flat_map(|p| p.body()))
+        .chain(subroutines().flat_map(|sub| &sub.body))
+        .any(|stmt| {
+            let mut value = false;
+            let mut position = false;
+            stmt.visit(
+                &mut |expr| value = value || procedural::expr_calls(expr, &mut receives),
+                &mut |lhs| position = position || procedural::lvalue_calls(lhs, &mut receives),
+                &mut |_| {},
+            );
+            value || position
+        })
+}
+
 pub(in crate::lowering) fn cell_field(layout: &ContainerLayout) -> sv::ir::ObjectField {
     sv::ir::ObjectField {
         offset: 0,
@@ -49,7 +98,7 @@ pub(in crate::lowering) fn parameter(layout: &ContainerLayout, four_state: bool)
 }
 
 impl Ff<'_, '_> {
-    pub(super) fn capture_queue_cell(
+    pub(super) fn capture_element_cell(
         &mut self,
         queue: &sv::ir::Expr,
         index: &sv::ir::Expr,
@@ -77,23 +126,32 @@ impl Ff<'_, '_> {
         self.when(valid, |this| {
             let updated =
                 this.heap_call(encode(heap::REF_ATTACH, parameter), &[source, index, cell]);
-            let narrow = this.b.alloc_bit(32, false);
-            this.b.emit(SIRInstruction::Slice(narrow, updated, 0, 32));
-            if let sv::ir::Expr::Ident(name) = queue {
-                let id = this
-                    .m
-                    .id(name)
-                    .ok_or_else(|| unsupported("queue reference receiver"))?;
-                this.store(id, SIROffset::Static(0), 32, narrow);
-            } else {
-                let (id, name) = this.m.temp("attached_queue", 32, false, false);
-                this.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::ObjRef;
-                this.store(id, SIROffset::Static(0), 32, narrow);
-                this.container_write_back(queue, sv::ir::Expr::Ident(name))?;
-            }
+            this.store_referenced_container(queue, updated)?;
             Ok(())
         })?;
         Ok(name)
+    }
+
+    fn store_referenced_container(
+        &mut self,
+        queue: &sv::ir::Expr,
+        updated: RegisterId,
+    ) -> Result<(), sv::AnalyzerError> {
+        let narrow = self.b.alloc_bit(32, false);
+        self.b.emit(SIRInstruction::Slice(narrow, updated, 0, 32));
+        if let sv::ir::Expr::Ident(name) = queue {
+            let id = self
+                .m
+                .id(name)
+                .ok_or_else(|| unsupported("container reference receiver"))?;
+            self.store(id, SIROffset::Static(0), 32, narrow);
+        } else {
+            let (id, name) = self.m.temp("referenced_container", 32, false, false);
+            self.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::ObjRef;
+            self.store(id, SIROffset::Static(0), 32, narrow);
+            self.container_write_back(queue, sv::ir::Expr::Ident(name))?;
+        }
+        Ok(())
     }
 
     /// The heap's parameter for a container of `layout`.
@@ -228,6 +286,14 @@ impl Ff<'_, '_> {
             )?;
             let current = self.handle(queue)?;
             let handle = self.handle(cell)?;
+            if matches!(layout.kind, ContainerKind::Associative { .. }) {
+                let updated = self.heap_call(
+                    encode(heap::REF_COMMIT, self.container_parameter(&layout)),
+                    &[current, handle],
+                );
+                self.store_referenced_container(queue, updated)?;
+                return Ok(sv::ir::Expr::Literal("0".into()));
+            }
             let index = self.heap_call(
                 encode(heap::REF_INDEX, self.container_parameter(&layout)),
                 &[current, handle],
@@ -741,11 +807,13 @@ impl Ff<'_, '_> {
                                 updated =
                                     this.heap_call(code(heap::SET_MASK), &[updated, index, mask]);
                             }
+                            // REF_REFRESH can mutate a cell independently of
+                            // the stored handle. With no possible aliases, keep
+                            // ordinary memory writes visible as value operations
+                            // to the scheduler (no extra Active-region settle).
                             if op == Set
-                                && matches!(
-                                    layout.kind,
-                                    ContainerKind::Queue { .. } | ContainerKind::Dynamic
-                                )
+                                && (!this.m.no_element_references
+                                    || !matches!(layout.kind, ContainerKind::Associative { .. }))
                             {
                                 updated =
                                     this.heap_call(code(heap::REF_REFRESH), &[updated, index]);

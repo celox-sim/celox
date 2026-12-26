@@ -830,6 +830,15 @@ add = ["native-image", "interpreter"]
 [sv.cases."program::exited_mailbox_getters_leave_nothing_to_their_reused_activation"]
 add = ["tiered"]
 
+[sv.cases."references::ref_associative_delete"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."references::ref_associative_entry"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."references::ref_associative_forwarded"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."references::ref_dynamic_array_property_element"]
 add = ["interpreter", "tiered"]
 

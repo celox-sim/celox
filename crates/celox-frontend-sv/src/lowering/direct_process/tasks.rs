@@ -725,7 +725,7 @@ fn capture_alias(
             ..
         } => {
             use celox_frontend_core::direct::ContainerMethod;
-            use sv::ir::{ContainerKind, ContainerOp};
+            use sv::ir::ContainerOp;
             match *op {
                 ObjectOp::Load(field) => {
                     let [Some(receiver)] = args.as_slice() else {
@@ -742,11 +742,7 @@ fn capture_alias(
                 ObjectOp::Container {
                     op: method @ (ContainerOp::Get | ContainerOp::RefValue),
                     layout,
-                } if matches!(
-                    layout.kind,
-                    ContainerKind::Queue { .. } | ContainerKind::Dynamic
-                ) =>
-                {
+                } => {
                     let [Some(receiver), Some(index)] = args.as_slice() else {
                         return None;
                     };
