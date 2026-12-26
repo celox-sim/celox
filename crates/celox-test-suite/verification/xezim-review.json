@@ -1746,6 +1746,10 @@
     "sv_row_selector_per_element": {
       "title": "A read of an unpacked row evaluates the row selector once per element",
       "standard": "IEEE 1800-2023 7.4.6, 7.6, 13.4.1"
+    },
+    "sv_negative_member_row_store": {
+      "title": "A row written through a negative index into an array field of a queue element keeps its old value",
+      "standard": "IEEE 1800-2023 7.4.5, 7.6"
     }
   },
   "cases": [
@@ -8147,6 +8151,14 @@
       "classification": "xezim_bug",
       "bug": "sv_row_selector_per_element",
       "note": "The selector function in the string row read increments calls three times in xezim 0.11.7, once per element. The write increments it once more. There is one index expression on each side of the copy."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::negative_bounds_on_array_members",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_negative_member_row_store",
+      "note": "xezim 0.11.7 reads 41, -9, 14 for the row at index -2. Incrementing row[1] gives 42. Writing the row back leaves the first element of packets[0].data[-2] at 41."
     }
   ]
 }
