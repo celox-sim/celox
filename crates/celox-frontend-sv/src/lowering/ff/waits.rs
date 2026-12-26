@@ -15,9 +15,8 @@ impl Ff<'_, '_> {
                 .collect(),
             Vec::new(),
         );
-        // A predicate that reads the status of a process or the trigger
-        // state of an event observes them, which it tells the host, and its
-        // site is a level wait's, which those wake.
+        // Tell the host which processes, events and mailboxes the predicate
+        // observes, so a change to any of them can wake this level wait.
         let observe = if self.kernel.is_some() {
             self.activation.process_control
         } else {
@@ -333,7 +332,18 @@ pub(in crate::lowering) fn property_wait_terms<T>(
     // value, or a `randomize` checks the condition again: it must be a
     // value of what it reads, so that an extra evaluation is invisible.
     if !reads.is_empty()
-        && let Some(name) = impure_call_reading(definitions, condition, hidden, property_read)
+        && let Some(name) =
+            impure_call_except(definitions, condition, hidden, property_read, |function| {
+                // These are read-only, and a change of the observed state
+                // wakes the process even when the property handle is unchanged.
+                // A try operation may change the queue or its output argument.
+                matches!(
+                    function,
+                    sv::ir::SystemFunction::Process(
+                        celox_design::ProcessOp::MailboxNum | celox_design::ProcessOp::Status
+                    )
+                )
+            })
     {
         return Err(unsupported(format!(
             "{name} in a wait condition that reads a class property"
@@ -538,8 +548,8 @@ pub(super) enum WaitPoint {
 
 /// Whether `condition` reads, also through the subroutines it calls, the
 /// state of a process or of an event that only the host knows, such as a
-/// process's `status()` or an event's `triggered` (IEEE 1800-2023 9.7,
-/// 15.5.3).
+/// process's `status()`, a mailbox or an event's `triggered` (IEEE
+/// 1800-2023 9.7, 15.4, 15.5.3).
 pub(super) fn reads_process_state(pm: &ProcModule<'_>, condition: &sv::ir::Expr) -> bool {
     let mut calls = Vec::new();
     collect_calls(condition, &mut calls);

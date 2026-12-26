@@ -1399,6 +1399,18 @@ pub(in crate::lowering) fn impure_call_reading(
     hidden: impl Fn(&str) -> bool,
     reads: impl Fn(&sv::ir::ObjectOp) -> bool,
 ) -> Option<String> {
+    impure_call_except(pm, expr, hidden, reads, |_| false)
+}
+
+/// Level waits can also observe some read-only system calls. Event
+/// expressions have no subscription to those changes.
+pub(super) fn impure_call_except(
+    pm: &impl CallDefinitions,
+    expr: &sv::ir::Expr,
+    hidden: impl Fn(&str) -> bool,
+    reads: impl Fn(&sv::ir::ObjectOp) -> bool,
+    observed: impl Fn(&sv::ir::SystemFunction) -> bool,
+) -> Option<String> {
     let mut pending = vec![expr.clone()];
     let mut visited = HashSet::default();
     while let Some(expr) = pending.pop() {
@@ -1410,7 +1422,7 @@ pub(in crate::lowering) fn impure_call_reading(
         for callee in callees {
             let name = match callee {
                 sv::ir::Callee::System(function) => {
-                    if function.reads_simulation_state() {
+                    if function.reads_simulation_state() && !observed(&function) {
                         return Some(function.name().to_string());
                     }
                     continue;
