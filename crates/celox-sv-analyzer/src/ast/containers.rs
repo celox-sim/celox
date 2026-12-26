@@ -2628,12 +2628,10 @@ fn record_array_size(
                         .try_fold(id, |ty, name| table.member(ty, name))?;
                     if let Some(width) = table.bit_stream(member)? {
                         fixed = fixed.wrapping_add(width as u32);
+                    } else if field.handle == Some(HandleProperty::String) {
+                        fields.extend(field.handle_slots().map(|slot| (slot, Size::String)));
                     } else {
-                        let size = if matches!(table.data(member), semantic_types::TyData::String) {
-                            Size::String
-                        } else {
-                            record_array_size(leaf.r#type.container()?, table)?
-                        };
+                        let size = record_array_size(leaf.r#type.container()?, table)?;
                         fields.push((*field, size));
                     }
                 }
@@ -3870,7 +3868,12 @@ pub(super) fn element_member(
             "structure member with several members of an element read with a side effect",
         ));
     }
-    let value = if member_type.is_unpacked_struct_in(&session.types) {
+    // A one-element string array has the width of a scalar handle. Keep
+    // the aggregate wrapper so equality compares arrays of handles (11.2.2)
+    // without converting the other operand to a string.
+    let string_array =
+        member_type.kind() == TypeKind::String && !member_type.unpacked_ranges().is_empty();
+    let value = if member_type.is_unpacked_struct_in(&session.types) || string_array {
         Expr::Concat(parts)
     } else {
         parts.into_iter().next().expect("one leaf")

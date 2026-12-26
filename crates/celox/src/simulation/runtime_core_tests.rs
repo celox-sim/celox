@@ -2693,6 +2693,57 @@ fn public_time_setter_publishes_time_before_design_evaluation() {
 }
 
 #[test]
+fn direct_interpreter_traces_each_string_in_a_boxed_array_field() {
+    // The queue is the only owner of these runtime strings during collection.
+    let source = r#"`timescale 1ns/1ns
+module Top(output int first, middle, last, tag);
+    typedef struct { int id; string names[3]; int tail; } record_t;
+    record_t item, q[$];
+    string text;
+    initial begin
+        item.id = 31;
+        item.tail = 11;
+        for (int i = 0; i < 3; i++) begin
+            text.itoa(12340 + i);
+            item.names[i] = text;
+        end
+        q.push_back(item);
+        text = "";
+        for (int i = 0; i < 3; i++) item.names[i] = "";
+        #1;
+        tag = q[0].id + q[0].tail;
+        #1;
+        text = q[0].names[0];
+        first = text.atoi();
+        text = q[0].names[1];
+        middle = text.atoi();
+        text = q[0].names[2];
+        last = text.atoi();
+    end
+endmodule"#;
+    let mut sim = Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("record_strings.sv"))],
+        "Top",
+    )
+    .build_interpreter()
+    .unwrap();
+    sim.run_until(0).unwrap();
+    let heap = sim.simulator.backend.heap_mut();
+    let before = heap.collections();
+    for i in 0..1100 {
+        heap.intern(format!("host-{i}").as_bytes());
+    }
+    assert!(heap.should_collect());
+    sim.run_until(1).unwrap();
+    assert!(sim.simulator.backend.heap().collections() > before);
+    sim.run_until(2).unwrap();
+    assert_eq!(value(&mut sim, "tag"), 42);
+    assert_eq!(value(&mut sim, "first"), 12340);
+    assert_eq!(value(&mut sim, "middle"), 12341);
+    assert_eq!(value(&mut sim, "last"), 12342);
+}
+
+#[test]
 fn portable_fork_strings_include_roots_absent_from_backend_memory() {
     // Explicitly erase stale backend scratch references: the portable table
     // must discover the child's value through its shared lexical cell alone.

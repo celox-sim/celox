@@ -358,9 +358,14 @@ impl Eval<'_> {
                 let mut shift = 0;
                 for (f, h) in fields.iter().rev() {
                     if let Some(kind) = h {
-                        self.backend
-                            .heap
-                            .declare_handle(object, f.offset as u32, *kind);
+                        // An array of strings occupies one field, but each
+                        // handle in its payload is a separate edge for GC.
+                        for bit in (0..f.width).step_by(celox_design::HANDLE_WIDTH) {
+                            let offset = f.offset + bit / 8;
+                            self.backend
+                                .heap
+                                .declare_handle(object, offset as u32, *kind);
+                        }
                     }
                     let part = SIRValue::new_four_state(&a.payload >> shift, &a.mask >> shift);
                     self.store_field(object, f, &part);
