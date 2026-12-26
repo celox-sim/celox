@@ -4090,3 +4090,29 @@ endmodule
     endmodule
   "#)
   (top Top) (expect reject))
+
+(case scope_randomize_enum_with_constraints
+  (source "scope_randomize_enum.sv" #"
+    module Top(output bit ok);
+      typedef enum bit [3:0] { IDLE = 4'd0, READ = 4'd3, WRITE = 4'd7, DONE = 4'd12 } op_e;
+      op_e op;
+      int seen_read, seen_write, seen_done;
+      initial begin
+        ok = 1'b1;
+        seen_read = 0;
+        seen_write = 0;
+        seen_done = 0;
+        repeat (40) begin
+          ok &= std::randomize(op) with { op != IDLE; } == 1;
+          ok &= op inside {READ, WRITE, DONE};
+          if (op == READ) seen_read = 1;
+          if (op == WRITE) seen_write = 1;
+          if (op == DONE) seen_done = 1;
+        end
+        ok &= seen_read && seen_write && seen_done;
+        ok &= std::randomize(op) with { op == 4'd5; } == 0;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq ok 1))

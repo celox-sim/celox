@@ -1981,7 +1981,7 @@ fn scope_randomize_with(
         // of its scope, or else a property of the class of its method,
         // inherited ones included, which the call writes through `this`.
         let ty = expression_types::type_of(tree, session, id, native, dimensions).ok();
-        let (width, signed) = match dimensions.get(&name) {
+        let (width, signed, domain) = match dimensions.get(&name) {
             Some(variable) => {
                 if variable.real
                     || variable.string
@@ -1990,10 +1990,15 @@ fn scope_randomize_with(
                     || variable.class_in(&session.types).is_some()
                     || variable.container().is_some()
                     || !variable.unpacked.is_empty()
-                    || variable.enumeration_in(&session.types).enumeration
                 {
                     return Err(unsupported(
                         "scope randomize with constraints of other than an integral variable",
+                    ));
+                }
+                let enumeration = variable.enumeration_in(&session.types);
+                if enumeration.unresolved() {
+                    return Err(unsupported(
+                        "scope randomize of an enumeration with unresolved or unknown values",
                     ));
                 }
                 if !crate::ast::expressions::query_actual_is_writable(
@@ -2004,8 +2009,21 @@ fn scope_randomize_with(
                 }
                 let width = expr_static_width(tree, &Expr::Ident(name.clone()), dimensions)
                     .filter(|width| (1..=64).contains(width))
-                    .ok_or_else(|| unsupported("scope randomize variable wider than 64 bits"))?;
-                (width as u32, variable.signed)
+                    .ok_or_else(|| unsupported("scope randomize variable wider than 64 bits"))?
+                    as u32;
+                let mask = u64::MAX >> (64 - width);
+                let domain = enumeration
+                    .domain
+                    .as_ref()
+                    .map(|domain| {
+                        domain
+                            .values()
+                            .into_iter()
+                            .map(|value| value.bits() as u64 & mask)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (width, variable.signed, domain)
             }
             None => {
                 let class = match scope_class(dimensions) {
@@ -2021,14 +2039,7 @@ fn scope_randomize_with(
                     return Err(unsupported(format!("scope randomize variable `{name}`")));
                 }
                 let packed = match ty.map(|ty| session.types.data(ty)) {
-                    Some(semantic_types::TyData::Packed(packed))
-                        if !matches!(
-                            packed.element,
-                            semantic_types::PackedElement::Enum { .. }
-                        ) =>
-                    {
-                        packed
-                    }
+                    Some(semantic_types::TyData::Packed(packed)) => packed,
                     _ => {
                         return Err(unsupported(
                             "scope randomize with constraints of other than an integral variable",
@@ -2043,7 +2054,35 @@ fn scope_randomize_with(
                 // `this.m` names the same variable in the constraints, as
                 // does `super.m` for an inherited property.
                 let class = class.expect("a class with the member");
-                let offset = class.property(&name).map(|property| property.field.offset);
+                let property = class.property(&name);
+                let member_ty = match class.member(&name) {
+                    Some(classes::Member::Instance(idx)) => Some(&class.properties[idx].r#type),
+                    Some(classes::Member::Static(idx)) => Some(&class.statics[idx].r#type),
+                    _ => None,
+                };
+                let domain = if let Some(member_ty) = member_ty {
+                    let enumeration = member_ty.enumeration_in(&session.types);
+                    if enumeration.unresolved() {
+                        return Err(unsupported(
+                            "scope randomize of an enumeration with unresolved or unknown values",
+                        ));
+                    }
+                    let mask = u64::MAX >> (64 - width);
+                    enumeration
+                        .domain
+                        .as_ref()
+                        .map(|domain| {
+                            domain
+                                .values()
+                                .into_iter()
+                                .map(|value| value.bits() as u64 & mask)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let offset = property.map(|property| property.field.offset);
                 let inherited = offset.is_some()
                     && class.base.as_ref().is_some_and(|base| {
                         self::class(tree, session, dimensions, base).is_ok_and(|base| {
@@ -2063,7 +2102,7 @@ fn scope_randomize_with(
                         );
                     }
                 }
-                (width, signed)
+                (width, signed, domain)
             }
         };
         inputs.insert(
@@ -2079,7 +2118,7 @@ fn scope_randomize_with(
             offset: 8 * fields.len() as u32,
             width,
             random: true,
-            domain: Vec::new(),
+            domain,
             cyclic: false,
             four_state: false,
         });
@@ -2458,24 +2497,109 @@ fn caller_inputs(
                 pending.push((*body, inner));
                 None
             }
+            // Array reduction `with (predicate)` introduces an iterator variable
+            // (`item` by default, or the first positional identifier argument).
+            ExprKind::ArrayMethodWith {
+                expression,
+                predicate,
+            } => {
+                let mut inner = loops;
+                let item = match &native.expression(*expression).kind {
+                    ExprKind::Call { arguments, .. } => arguments
+                        .first()
+                        .and_then(|arg| arg.value)
+                        .and_then(|v| match &native.expression(v).kind {
+                            ExprKind::Name(n) => Some(instances::normalize_identifier(&n.spelling)),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| "item".to_owned()),
+                    _ => "item".to_owned(),
+                };
+                inner.push(item);
+                pending.push((*predicate, inner));
+                None
+            }
+            // A select of a class property, loop variable, or caller packed
+            // scalar may read caller variables in its base or index/bounds
+            // (e.g. `data[caller_i]`, `caller_mask[i]`). Do not descend into
+            // an uncapturable caller array base such as `memory[rand_idx]`.
+            ExprKind::Select {
+                expression,
+                dimension,
+            } => {
+                let mut root = ungroup(*expression, native);
+                while let ExprKind::Select {
+                    expression: inner, ..
+                } = &native.expression(root).kind
+                {
+                    root = ungroup(*inner, native);
+                }
+                let uncapturable_caller_array = match &native.expression(root).kind {
+                    ExprKind::Name(name) => {
+                        let norm = instances::normalize_identifier(&name.spelling);
+                        !loops.contains(&norm)
+                            && !owned(&norm)
+                            && !is_receiver(root)
+                            && dimensions
+                                .get(&norm)
+                                .is_some_and(|v| !v.unpacked.is_empty() || v.container().is_some())
+                    }
+                    _ => false,
+                };
+                if !uncapturable_caller_array {
+                    match dimension.kind {
+                        celox_sv_syntax::DimensionKind::Index(index) => {
+                            pending.push((index, loops.clone()));
+                        }
+                        celox_sv_syntax::DimensionKind::Range { left, right } => {
+                            pending.extend([(right, loops.clone()), (left, loops.clone())]);
+                        }
+                        celox_sv_syntax::DimensionKind::Indexed { base, width, .. } => {
+                            pending.extend([(width, loops.clone()), (base, loops.clone())]);
+                        }
+                        _ => {}
+                    }
+                    pending.push((*expression, loops));
+                }
+                None
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expression,
+                else_expression,
+            } => {
+                pending.extend([
+                    (*else_expression, loops.clone()),
+                    (*then_expression, loops.clone()),
+                    (*condition, loops),
+                ]);
+                None
+            }
+            ExprKind::Concatenation(items) => {
+                for &item in items.iter().rev() {
+                    pending.push((item, loops.clone()));
+                }
+                None
+            }
+            ExprKind::Replication { expressions, .. } => {
+                for &item in expressions.iter().rev() {
+                    pending.push((item, loops.clone()));
+                }
+                None
+            }
             // An element of a loop's array, a member of it or an array size
             // names properties; the forms constraints do not take name
             // nothing the call supplies, and their binding rejects them.
             ExprKind::Member { .. }
-            | ExprKind::Select { .. }
             | ExprKind::Call { .. }
             | ExprKind::Literal(_)
             | ExprKind::MinTypMax { .. }
             | ExprKind::Type(_)
-            | ExprKind::Conditional { .. }
             | ExprKind::Assignment { .. }
             | ExprKind::Tagged { .. }
             | ExprKind::Copy(_)
-            | ExprKind::ArrayMethodWith { .. }
             | ExprKind::RandomizeWith { .. }
             | ExprKind::Parameterized { .. }
-            | ExprKind::Concatenation(_)
-            | ExprKind::Replication { .. }
             | ExprKind::Pattern { .. }
             | ExprKind::PatternMatch { .. }
             | ExprKind::Streaming { .. }

@@ -938,8 +938,11 @@ pub(in crate::lowering) fn two_state_program<'p>(
             .chain(program.argument_guards.iter().flatten())
             .any(needs_two_state)
     };
-    if four_state
-        || !(program
+    if four_state {
+        return std::borrow::Cow::Borrowed(program);
+    }
+    if program.two_state
+        && !(program
             .fields
             .iter()
             .chain(&program.wide_fields)
@@ -953,6 +956,7 @@ pub(in crate::lowering) fn two_state_program<'p>(
         return std::borrow::Cow::Borrowed(program);
     }
     let mut program = program.clone();
+    program.two_state = true;
     for field in program.fields.iter_mut().chain(&mut program.wide_fields) {
         field.four_state = false;
     }

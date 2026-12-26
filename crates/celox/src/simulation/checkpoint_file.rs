@@ -36,7 +36,9 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // creation order of live child processes.
 // Version 24 retains captured triggers for suspended mixed event controls.
 // Version 25 records the blocks watched by each waiting activation.
-const VERSION: u32 = 25;
+// Version 26 updates registered constraint program schemas (two_state flag and
+// expanded constraint expression variants).
+const VERSION: u32 = 26;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

@@ -28,6 +28,16 @@ pub struct Field {
     pub four_state: bool,
 }
 
+impl Field {
+    fn words(&self) -> usize {
+        self.width.div_ceil(64).max(1) as usize
+    }
+
+    fn word_width(&self, word: usize) -> u32 {
+        (self.width - word as u32 * 64).min(64)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     /// Top-level named block predicate; inline predicates remain unconditional.
@@ -231,6 +241,87 @@ pub enum Expr {
     /// A side-effect-free function of its arguments alone. Its fields are
     /// argument variables, solved before this value participates (18.5.11).
     Function(Box<Expr>),
+    /// Uniqueness constraint (IEEE 1800-2023 18.5.4): every expanded scalar
+    /// and array/slice element takes a pairwise distinct value.
+    Unique(Vec<UniqueItem>),
+    /// `body` for each coordinate in the inclusive range `start..=end` (or
+    /// descending `start` down to `end`), used for packed-dimension `foreach`
+    /// loops (IEEE 1800-2023 12.7.3, 18.5.8.1).
+    RangeForeach {
+        start: i64,
+        end: i64,
+        body: Box<Expr>,
+    },
+    /// Bit/part select of `value` starting at bit `offset` of `width` bits,
+    /// guarded by `in_bounds` (IEEE 1800-2023 11.5.1): out-of-bounds reads
+    /// 0 in 2-state simulation and X in 4-state simulation.
+    DynamicSelect {
+        value: Box<Expr>,
+        offset: Box<Expr>,
+        width: u32,
+        in_bounds: Box<Expr>,
+    },
+    /// Array reduction method (`sum`, `product`, `and`, `or`, `xor`) over
+    /// `array`, combining `body` for each element at `width` bits (IEEE
+    /// 1800-2023 7.12.3, 18.5.8.2).
+    Reduce {
+        array: usize,
+        op: ReduceOp,
+        body: Box<Expr>,
+        width: u32,
+        signed: bool,
+    },
+    /// A packed integral property wider than 64 bits, indexing
+    /// [`Program::wide_fields`].
+    WideField(usize),
+    /// A wide (>64-bit) value backed by `width.div_ceil(64)` consecutive
+    /// solver variables starting at `start`. Only created during unrolling.
+    WideSolved {
+        start: usize,
+        width: u32,
+    },
+    /// A packed integral constant wider than 64 bits (little-endian 64-bit
+    /// limbs).
+    WideLiteral(u32, Vec<u64>),
+    /// A four-state wide (>64-bit) value after unrolling: width, value limbs,
+    /// and X/Z mask limbs.
+    WideMaskedLiteral(u32, Vec<u64>, Vec<u64>),
+    /// Ternary conditional `condition ? yes : no` (IEEE 1800-2023 11.4.11).
+    Ite {
+        condition: Box<Expr>,
+        yes: Box<Expr>,
+        no: Box<Expr>,
+    },
+    /// Bit-vector concatenation `{parts[0], parts[1], ...}` (MSB-first, total
+    /// `width` bits, IEEE 1800-2023 11.4.12).
+    Concat {
+        parts: Vec<Expr>,
+        width: u32,
+    },
+}
+
+/// Array reduction operator for [`Expr::Reduce`] (IEEE 1800-2023 7.12.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ReduceOp {
+    Sum,
+    Product,
+    And,
+    Or,
+    Xor,
+}
+
+/// One member of an [`Expr::Unique`] constraint.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum UniqueItem {
+    /// A single scalar variable, member, or array element.
+    Scalar(Expr),
+    /// All elements (or an inclusive storage-index slice) of array `array`.
+    Array {
+        array: usize,
+        width: u32,
+        #[serde(default)]
+        range: Option<(u64, u64)>,
+    },
 }
 
 /// An item of a distribution, by its membership and its weight: an
@@ -335,6 +426,10 @@ pub struct Program {
     /// may read only its other bits (IEEE 1800-2023 18.3).
     #[serde(default)]
     pub unknown_inputs: Vec<(usize, usize)>,
+    /// True in 2-state simulation, where operations such as division by zero
+    /// produce 0 instead of X (IEEE 1800-2023 11.4.3).
+    #[serde(default)]
+    pub two_state: bool,
 }
 
 /// The solution of a solve of arguments (see [`Heap::solve_arguments`]):
@@ -600,6 +695,9 @@ fn shifted(op: &str, a: Term, b: Term, signed: bool) -> Term {
 struct Arrays {
     elements: fxhash::FxHashMap<(Handle, usize), (usize, usize)>,
     sizes: fxhash::FxHashMap<(Handle, usize), usize>,
+    /// Starting solver variable index in `terms` for each constrained random
+    /// wide property `(object, wide_field_index)`.
+    wide_fields: fxhash::FxHashMap<(Handle, usize), usize>,
 }
 
 /// A soft constraint a call takes (IEEE 1800-2023 18.5.13): its rank, its
@@ -685,6 +783,13 @@ fn truth(value: Term) -> Term {
     let Sort::Bv(width) = value.0.sort else {
         unreachable!()
     };
+    if value.0.args.is_empty()
+        && let Some(rest) = value.0.op.strip_prefix("(_ bv")
+        && let Some((digits, _)) = rest.split_once(' ')
+        && let Ok(n) = digits.parse::<u64>()
+    {
+        return boolv(n != 0);
+    }
     not(eq(value, bv(width, 0)))
 }
 fn boolean(value: Term) -> Term {
@@ -705,6 +810,9 @@ impl Expr {
     /// subexpression alike goes through, so that none misses a variant.
     pub fn children(&self) -> impl Iterator<Item = &Expr> {
         let mut ordered = None;
+        let mut unique = None;
+        let mut concat: Option<&[Expr]> = None;
+        let mut third = None;
         let (first, second, choices): (Option<&Expr>, Option<&Expr>, &[DistChoice]) = match self {
             Self::Enabled { value, .. }
             | Self::Function(value)
@@ -712,7 +820,27 @@ impl Expr {
             | Self::Resize { value, .. }
             | Self::Unary { value, .. }
             | Self::CountBits { value, .. } => (Some(value), None, &[]),
-            Self::Foreach { body, .. } | Self::Any { body, .. } => (Some(body), None, &[]),
+            Self::Foreach { body, .. }
+            | Self::Any { body, .. }
+            | Self::RangeForeach { body, .. }
+            | Self::Reduce { body, .. } => (Some(body), None, &[]),
+            Self::DynamicSelect {
+                value,
+                offset,
+                in_bounds,
+                ..
+            } => {
+                third = Some(in_bounds.as_ref());
+                (Some(value), Some(offset), &[])
+            }
+            Self::Ite { condition, yes, no } => {
+                third = Some(no.as_ref());
+                (Some(condition), Some(yes), &[])
+            }
+            Self::Concat { parts, .. } => {
+                concat = Some(parts.as_slice());
+                (None, None, &[])
+            }
             Self::DisableSoft {
                 variable,
                 condition,
@@ -736,15 +864,26 @@ impl Expr {
                 ordered = Some(before.iter().chain(after));
                 (None, None, &[])
             }
+            Self::Unique(items) => {
+                unique = Some(items.iter().filter_map(|item| match item {
+                    UniqueItem::Scalar(expr) => Some(expr),
+                    UniqueItem::Array { .. } => None,
+                }));
+                (None, None, &[])
+            }
             Self::MaskedLiteral(..)
             | Self::Literal(..)
+            | Self::WideLiteral(..)
+            | Self::WideMaskedLiteral(..)
             | Self::Field(_)
+            | Self::WideField(_)
             | Self::Handle(_)
             | Self::OrderedElements(_)
             | Self::Size(_)
             | Self::Index { .. }
             | Self::Static(_)
             | Self::Solved(_)
+            | Self::WideSolved { .. }
             | Self::Element { .. }
             | Self::ElementAt { .. }
             | Self::Sum(_)
@@ -755,6 +894,7 @@ impl Expr {
         first
             .into_iter()
             .chain(second)
+            .chain(third)
             .chain(choices.iter().flat_map(|choice| {
                 std::iter::once(&choice.predicate).chain(
                     choice
@@ -764,12 +904,17 @@ impl Expr {
                 )
             }))
             .chain(ordered.into_iter().flatten())
+            .chain(unique.into_iter().flatten())
+            .chain(concat.into_iter().flatten())
     }
 
     /// The expressions directly under this one, in order, to change (see
     /// [`Expr::children`]).
     pub fn children_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
         let mut ordered = None;
+        let mut unique = None;
+        let mut concat: Option<&mut [Expr]> = None;
+        let mut third = None;
         let (first, second, choices): (Option<&mut Expr>, Option<&mut Expr>, &mut [DistChoice]) =
             match self {
                 Self::Enabled { value, .. }
@@ -778,7 +923,27 @@ impl Expr {
                 | Self::Resize { value, .. }
                 | Self::Unary { value, .. }
                 | Self::CountBits { value, .. } => (Some(value), None, &mut []),
-                Self::Foreach { body, .. } | Self::Any { body, .. } => (Some(body), None, &mut []),
+                Self::Foreach { body, .. }
+                | Self::Any { body, .. }
+                | Self::RangeForeach { body, .. }
+                | Self::Reduce { body, .. } => (Some(body), None, &mut []),
+                Self::DynamicSelect {
+                    value,
+                    offset,
+                    in_bounds,
+                    ..
+                } => {
+                    third = Some(in_bounds.as_mut());
+                    (Some(value), Some(offset), &mut [])
+                }
+                Self::Ite { condition, yes, no } => {
+                    third = Some(no.as_mut());
+                    (Some(condition), Some(yes), &mut [])
+                }
+                Self::Concat { parts, .. } => {
+                    concat = Some(parts.as_mut_slice());
+                    (None, None, &mut [])
+                }
                 Self::DisableSoft {
                     variable,
                     condition,
@@ -802,15 +967,26 @@ impl Expr {
                     ordered = Some(before.iter_mut().chain(after));
                     (None, None, &mut [])
                 }
+                Self::Unique(items) => {
+                    unique = Some(items.iter_mut().filter_map(|item| match item {
+                        UniqueItem::Scalar(expr) => Some(expr),
+                        UniqueItem::Array { .. } => None,
+                    }));
+                    (None, None, &mut [])
+                }
                 Self::MaskedLiteral(..)
                 | Self::Literal(..)
+                | Self::WideLiteral(..)
+                | Self::WideMaskedLiteral(..)
                 | Self::Field(_)
+                | Self::WideField(_)
                 | Self::Handle(_)
                 | Self::OrderedElements(_)
                 | Self::Size(_)
                 | Self::Index { .. }
                 | Self::Static(_)
                 | Self::Solved(_)
+                | Self::WideSolved { .. }
                 | Self::Element { .. }
                 | Self::ElementAt { .. }
                 | Self::Sum(_)
@@ -821,6 +997,7 @@ impl Expr {
         first
             .into_iter()
             .chain(second)
+            .chain(third)
             .chain(choices.iter_mut().flat_map(|choice| {
                 std::iter::once(&mut choice.predicate).chain(choice.state.iter_mut().flat_map(
                     |state| {
@@ -832,26 +1009,76 @@ impl Expr {
                 ))
             }))
             .chain(ordered.into_iter().flatten())
+            .chain(unique.into_iter().flatten())
+            .chain(concat.into_iter().flatten())
     }
 
     /// Whether this expression or one under it satisfies `test`.
     pub fn any(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {
-        test(self) || self.children().any(|child| child.any(test))
+        let mut stack = vec![self];
+        while let Some(expr) = stack.pop() {
+            if test(expr) {
+                return true;
+            }
+            stack.extend(expr.children());
+        }
+        false
     }
 
     /// Apply `change` to this expression and then to each under what it
     /// leaves.
     pub fn rewrite(&mut self, change: &mut impl FnMut(&mut Expr)) {
-        change(self);
-        for child in self.children_mut() {
-            child.rewrite(change);
+        let mut stack = vec![self];
+        while let Some(expr) = stack.pop() {
+            change(expr);
+            stack.extend(expr.children_mut());
         }
     }
 
     /// Whether the expression reads the solver variable of an object the
     /// call solves.
     fn mentions_solved(&self) -> bool {
-        self.any(&mut |expr| matches!(expr, Self::Solved(_)))
+        self.any(&mut |expr| matches!(expr, Self::Solved(_) | Self::WideSolved { .. }))
+    }
+
+    /// Whether the expression reads `Program::wide_fields[index]`.
+    fn names_wide(&self, index: usize) -> bool {
+        self.any(&mut |expr| matches!(expr, Self::WideField(i) if *i == index))
+    }
+
+    /// If this unrolled expression produces a packed value wider than 64 bits,
+    /// return its bit width.
+    fn wide_width(&self) -> Option<u32> {
+        match self {
+            Self::WideSolved { width, .. }
+            | Self::WideLiteral(width, _)
+            | Self::WideMaskedLiteral(width, _, _) => (*width > 64).then_some(*width),
+            Self::Resize { width, .. }
+            | Self::DynamicSelect { width, .. }
+            | Self::Concat { width, .. } => (*width > 64).then_some(*width),
+            Self::Ite { yes, no, .. } => yes.wide_width().or_else(|| no.wide_width()),
+            Self::Unary { op, value } => {
+                if matches!(op.as_str(), "~" | "-" | "two_state") {
+                    value.wide_width()
+                } else {
+                    None
+                }
+            }
+            Self::Binary {
+                op, left, right, ..
+            } => {
+                if matches!(
+                    op.as_str(),
+                    "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "<->"
+                ) {
+                    None
+                } else {
+                    left.wide_width().or_else(|| right.wide_width())
+                }
+            }
+            Self::Function(inner) => inner.wide_width(),
+            _ => None,
+        }
     }
 
     /// Recover the separate preferences of a foreach after unrolling.
@@ -893,9 +1120,18 @@ impl Expr {
     /// Whether the expression names the elements of array `index`: a loop
     /// over it or its sum.
     fn names_elements(&self, index: usize) -> bool {
-        self.any(&mut |expr| {
-            matches!(expr, Self::OrderedElements(array) | Self::Sum(array) | Self::ElementAt { array, .. } | Self::ElementOf { array, .. } | Self::Foreach { array, .. } | Self::Any { array, .. }
-                if *array == index)
+        self.any(&mut |expr| match expr {
+            Self::OrderedElements(array)
+            | Self::Sum(array)
+            | Self::Reduce { array, .. }
+            | Self::ElementAt { array, .. }
+            | Self::ElementOf { array, .. }
+            | Self::Foreach { array, .. }
+            | Self::Any { array, .. } => *array == index,
+            Self::Unique(items) => items
+                .iter()
+                .any(|item| matches!(item, UniqueItem::Array { array, .. } if *array == index)),
+            _ => false,
         })
     }
 
@@ -950,50 +1186,25 @@ impl Expr {
     /// object whose fields are the variables from `base` on and whose array
     /// sizes are those from `size_base` on, by name.
     fn variables(&self, base: usize, size_base: usize, names: &mut Vec<String>) {
-        match self {
-            Self::Field(index) => names.push((base + index).to_string()),
-            Self::Solved(index) => names.push(index.to_string()),
-            Self::OrderedElements(_) => (),
-            Self::Size(index) => names.push(format!("s{}", size_base + index)),
-            Self::Enabled { value, .. }
-            | Self::Function(value)
-            | Self::Soft { value, .. }
-            | Self::DisableSoft {
-                variable: value, ..
-            }
-            | Self::Resize { value, .. }
-            | Self::Unary { value, .. }
-            | Self::CountBits { value, .. } => value.variables(base, size_base, names),
-            Self::Binary { left, right, .. }
-            | Self::Power {
-                base: left,
-                exponent: right,
-                ..
-            } => {
-                left.variables(base, size_base, names);
-                right.variables(base, size_base, names);
-            }
-            Self::ElementOf { index, .. } => index.variables(base, size_base, names),
-            Self::Foreach { body, .. } | Self::Any { body, .. } => {
-                body.variables(base, size_base, names)
-            }
-            Self::Dist { membership, .. } => membership.variables(base, size_base, names),
-            Self::SolveBefore { .. } | Self::IndexedMember { .. } => {
-                for operand in self.children() {
-                    operand.variables(base, size_base, names);
+        let mut stack = vec![self];
+        while let Some(expr) = stack.pop() {
+            match expr {
+                Self::Field(index) => names.push((base + index).to_string()),
+                Self::Solved(index) => names.push(index.to_string()),
+                Self::WideSolved { start, width } => {
+                    for word in 0..width.div_ceil(64) as usize {
+                        names.push((start + word).to_string());
+                    }
+                }
+                Self::Size(index) => names.push(format!("s{}", size_base + index)),
+                Self::DisableSoft { variable, .. } => stack.push(variable),
+                Self::Dist { membership, .. } => stack.push(membership),
+                _ => {
+                    let start = stack.len();
+                    stack.extend(expr.children());
+                    stack[start..].reverse();
                 }
             }
-            Self::MaskedLiteral(..)
-            | Self::Literal(..)
-            | Self::Sum(_)
-            | Self::Static(_)
-            | Self::Handle(_)
-            | Self::Input { .. }
-            | Self::Index { .. }
-            | Self::Member { .. }
-            | Self::ChainedMember { .. }
-            | Self::Element { .. }
-            | Self::ElementAt { .. } => {}
         }
     }
 
@@ -1021,6 +1232,1137 @@ impl Expr {
     ) -> Result<Term, String> {
         self.four_state(terms, base, sizes, inputs, &Unknown::default())
             .map(|(value, _)| value)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_dynamic_select(
+        value: &Expr,
+        offset: &Expr,
+        width: u32,
+        in_bounds: &Expr,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<(Term, Option<Term>), String> {
+        let (v, mv) = value.four_state(terms, base, sizes, inputs, unknown)?;
+        let (off, moff) = offset.four_state(terms, base, sizes, inputs, unknown)?;
+        let (ib, mib) = in_bounds.four_state(terms, base, sizes, inputs, unknown)?;
+        let src_w = width_of(&v);
+        let off_w = width_of(&off);
+        let off_sized = if off_w == src_w {
+            off
+        } else if off_w > src_w {
+            node(
+                Sort::Bv(src_w),
+                format!("(_ extract {} 0)", src_w - 1),
+                vec![off],
+            )
+        } else {
+            node(
+                Sort::Bv(src_w),
+                format!("(_ zero_extend {})", src_w - off_w),
+                vec![off],
+            )
+        };
+        let extract_low = |t: Term| {
+            if src_w == width {
+                t
+            } else if src_w > width {
+                node(
+                    Sort::Bv(width),
+                    format!("(_ extract {} 0)", width - 1),
+                    vec![t],
+                )
+            } else {
+                node(
+                    Sort::Bv(width),
+                    format!("(_ zero_extend {})", width - src_w),
+                    vec![t],
+                )
+            }
+        };
+        let shifted_v = extract_low(node(Sort::Bv(src_w), "bvlshr", vec![v, off_sized.clone()]));
+        let ok = truth(ib);
+        let out_v = ite(ok.clone(), shifted_v, bv(width, 0));
+        let out_mask = if unknown.two_state && mv.is_none() && moff.is_none() && mib.is_none() {
+            None
+        } else {
+            let all_x = bv(width, low(width));
+            let zero_m = bv(width, 0);
+            let mut m = mv
+                .map(|vm| extract_low(node(Sort::Bv(src_w), "bvlshr", vec![vm, off_sized])))
+                .unwrap_or_else(|| zero_m.clone());
+            if !unknown.two_state {
+                m = ite(ok, m, all_x.clone());
+            }
+            if let Some(om) = moff {
+                m = node(Sort::Bv(width), "bvor", vec![m, any_x(&om, width)]);
+            }
+            if let Some(ibm) = mib {
+                m = node(Sort::Bv(width), "bvor", vec![m, any_x(&ibm, width)]);
+            }
+            Some(m)
+        };
+        Ok((out_v, out_mask))
+    }
+
+    #[inline(never)]
+    fn four_state_unary_reduction(
+        op: &str,
+        value: Term,
+        mask: Option<Term>,
+    ) -> Result<(Term, Option<Term>), String> {
+        let width = width_of(&value);
+        let invert_bv = |t: Term| node(t.0.sort.clone(), "bvnot", vec![t]);
+        let band_bv = |a: Term, b: Term| node(a.0.sort.clone(), "bvand", vec![a, b]);
+        Ok(match op {
+            "&" | "~&" => {
+                let all_ones = eq(value.clone(), bv(width, low(width)));
+                let res = boolean(if op == "&" { all_ones } else { not(all_ones) });
+                let out_mask = mask.map(|m| {
+                    let known_zero = not_zero(&band_bv(invert_bv(value), invert_bv(m.clone())));
+                    boolean(and(not(known_zero), not_zero(&m)))
+                });
+                (res, out_mask)
+            }
+            "|" | "~|" => {
+                let any_one = not_zero(&value);
+                let res = boolean(if op == "|" { any_one } else { not(any_one) });
+                let out_mask = mask.map(|m| {
+                    let known_one = not_zero(&band_bv(value, invert_bv(m.clone())));
+                    boolean(and(not(known_one), not_zero(&m)))
+                });
+                (res, out_mask)
+            }
+            "^" | "~^" | "^~" => {
+                let mut bits: Vec<Term> = (0..width)
+                    .map(|i| {
+                        if width == 1 {
+                            value.clone()
+                        } else {
+                            node(
+                                Sort::Bv(1),
+                                format!("(_ extract {i} {i})"),
+                                vec![value.clone()],
+                            )
+                        }
+                    })
+                    .collect();
+                while bits.len() > 1 {
+                    let mut next = Vec::with_capacity(bits.len().div_ceil(2));
+                    let mut iter = bits.into_iter();
+                    while let Some(a) = iter.next() {
+                        next.push(match iter.next() {
+                            Some(b) => node(Sort::Bv(1), "bvxor", vec![a, b]),
+                            None => a,
+                        });
+                    }
+                    bits = next;
+                }
+                let parity = bits.pop().unwrap_or_else(|| bv(1, 0));
+                let res = if op == "^" { parity } else { invert_bv(parity) };
+                (res, mask.map(|m| boolean(not_zero(&m))))
+            }
+            _ => return Err("invalid constraint unary operation".into()),
+        })
+    }
+
+    #[inline(never)]
+    fn four_state_divrem(
+        op: &str,
+        a: Term,
+        b: Term,
+        right: &Expr,
+        signed: bool,
+        mask: &mut Option<Term>,
+        two_state: bool,
+    ) -> Term {
+        let width = width_of(&a);
+        let const_divisor = const_expr_bits(right).and_then(|(cw, cv)| (cw == width).then_some(cv));
+        if let Some(n) = const_divisor {
+            if n == 0 {
+                if !two_state {
+                    *mask = Some(bv(width, low(width)));
+                }
+                bv(width, 0)
+            } else if n.is_power_of_two() && (!signed || n.trailing_zeros() + 1 < width) {
+                if op == "/" {
+                    let shift = |a| {
+                        node(
+                            Sort::Bv(width),
+                            "bvlshr",
+                            vec![a, bv(width, n.trailing_zeros() as u64)],
+                        )
+                    };
+                    if signed {
+                        let negate = |a| node(Sort::Bv(width), "bvsub", vec![bv(width, 0), a]);
+                        ite(
+                            node(Sort::Bool, "bvslt", vec![a.clone(), bv(width, 0)]),
+                            negate(shift(negate(a.clone()))),
+                            shift(a),
+                        )
+                    } else {
+                        shift(a)
+                    }
+                } else {
+                    let rem_mask = bv(width, n - 1);
+                    let low_bits = |a| node(Sort::Bv(width), "bvand", vec![a, rem_mask.clone()]);
+                    if signed {
+                        let negate = |a| node(Sort::Bv(width), "bvsub", vec![bv(width, 0), a]);
+                        ite(
+                            node(Sort::Bool, "bvslt", vec![a.clone(), bv(width, 0)]),
+                            negate(low_bits(negate(a.clone()))),
+                            low_bits(a),
+                        )
+                    } else {
+                        low_bits(a)
+                    }
+                }
+            } else {
+                let smt_op = match (op, signed) {
+                    ("/", false) => "bvudiv",
+                    ("/", true) => "bvsdiv",
+                    ("%", false) => "bvurem",
+                    _ => "bvsrem",
+                };
+                node(Sort::Bv(width), smt_op, vec![a, bv(width, n)])
+            }
+        } else {
+            let is_zero = eq(b.clone(), bv(width, 0));
+            let smt_op = match (op, signed) {
+                ("/", false) => "bvudiv",
+                ("/", true) => "bvsdiv",
+                ("%", false) => "bvurem",
+                _ => "bvsrem",
+            };
+            let raw = node(Sort::Bv(width), smt_op, vec![a, b]);
+            if !two_state {
+                let zero_mask = ite(is_zero.clone(), bv(width, low(width)), bv(width, 0));
+                *mask = Some(match mask.take() {
+                    Some(existing) => node(Sort::Bv(width), "bvor", vec![existing, zero_mask]),
+                    None => zero_mask,
+                });
+            }
+            ite(is_zero, bv(width, 0), raw)
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_resize(
+        value: &Expr,
+        width: u32,
+        signed: bool,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<(Term, Option<Term>), String> {
+        // Fold constant unsigned right-shift + truncation directly into
+        // `(_ extract hi lo)` so Aplite's affine / offset / quota fast
+        // paths see extracted bit slices instead of barrel shifts.
+        if let Self::Binary {
+            op,
+            left,
+            right,
+            signed: false,
+        } = value
+            && op == ">>"
+            && let Some((_, shift)) = const_expr_bits(right)
+        {
+            let (lv, lm) = left.four_state(terms, base, sizes, inputs, unknown)?;
+            let src_w = width_of(&lv);
+            if shift < u64::from(src_w) && shift + u64::from(width) <= u64::from(src_w) {
+                let lo = shift as u32;
+                let hi = lo + width - 1;
+                let extract = |t: Term| {
+                    if lo == 0 && width == src_w {
+                        t
+                    } else {
+                        node(Sort::Bv(width), format!("(_ extract {hi} {lo})"), vec![t])
+                    }
+                };
+                return Ok((extract(lv), lm.map(extract)));
+            }
+        }
+        let (value, mask) = value.four_state(terms, base, sizes, inputs, unknown)?;
+        let old = width_of(&value);
+        // A sign extension extends an X sign bit too.
+        let resize = |value: Term| {
+            if old == width {
+                value
+            } else {
+                let op = if old > width {
+                    format!("(_ extract {} 0)", width - 1)
+                } else {
+                    format!(
+                        "(_ {}_extend {})",
+                        if signed { "sign" } else { "zero" },
+                        width - old
+                    )
+                };
+                node(Sort::Bv(width), op, vec![value])
+            }
+        };
+        Ok((resize(value), mask.map(resize)))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_power(
+        operand: &Expr,
+        exponent: &Expr,
+        signed: bool,
+        exponent_signed: bool,
+        two_state: bool,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<(Term, Option<Term>), String> {
+        let (a, ma) = operand.four_state(terms, base, sizes, inputs, unknown)?;
+        let (e, me) = exponent.four_state(terms, base, sizes, inputs, unknown)?;
+        let literal = match exponent {
+            Self::Literal(_, value) => Some(*value),
+            _ => None,
+        };
+        Ok(power(
+            (a, ma),
+            (e, me),
+            literal,
+            signed,
+            exponent_signed && !two_state,
+            exponent_signed,
+        ))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_countbits(
+        value: &Expr,
+        ones: bool,
+        zeros: bool,
+        count_unknown: bool,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<(Term, Option<Term>), String> {
+        let (value, mask) = value.four_state(terms, base, sizes, inputs, unknown)?;
+        let width = width_of(&value);
+        let op2 = |op: &str, x: Term, y: Term| node(Sort::Bv(width), op, vec![x, y]);
+        let invert = |x: Term| node(Sort::Bv(width), "bvnot", vec![x]);
+        // The known bits of a plane, which a value bit under the
+        // mask is not.
+        let known = |plane: Term| match &mask {
+            Some(mask) => op2("bvand", plane, invert(mask.clone())),
+            None => plane,
+        };
+        let mut counted = Vec::new();
+        if ones {
+            counted.push(known(value.clone()));
+        }
+        if zeros {
+            counted.push(known(invert(value.clone())));
+        }
+        if count_unknown && let Some(mask) = &mask {
+            counted.push(mask.clone());
+        }
+        let counted = counted
+            .into_iter()
+            .reduce(|x, y| op2("bvor", x, y))
+            .unwrap_or_else(|| bv(width, 0));
+        Ok((popcount(&counted), None))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_binary_finish(
+        op: &str,
+        a: Term,
+        ma: Option<Term>,
+        b: Term,
+        mb: Option<Term>,
+        right: &Expr,
+        signed: bool,
+        two_state: bool,
+    ) -> Result<(Term, Option<Term>), String> {
+        let relation = match op {
+            "==" => Some(eq(a.clone(), b.clone())),
+            "!=" => Some(not(eq(a.clone(), b.clone()))),
+            "&&" => Some(and(truth(a.clone()), truth(b.clone()))),
+            "||" => Some(node(
+                Sort::Bool,
+                "or",
+                vec![truth(a.clone()), truth(b.clone())],
+            )),
+            "<->" => Some(eq(truth(a.clone()), truth(b.clone()))),
+            "<" | "<=" | ">" | ">=" => {
+                let suffix = if op.ends_with('=') { "le" } else { "lt" };
+                let operands = if op.starts_with('>') {
+                    vec![b.clone(), a.clone()]
+                } else {
+                    vec![a.clone(), b.clone()]
+                };
+                Some(node(
+                    Sort::Bool,
+                    format!("bv{}{suffix}", if signed { "s" } else { "u" }),
+                    operands,
+                ))
+            }
+            _ => None,
+        };
+        let mut mask = if ma.is_none() && mb.is_none() {
+            None
+        } else {
+            let (wa, wb) = (width_of(&a), width_of(&b));
+            let ma = ma.unwrap_or_else(|| bv(wa, 0));
+            let mb = mb.unwrap_or_else(|| bv(wb, 0));
+            Some(binary_mask(op, (&a, &ma), (&b, &mb), signed)?)
+        };
+        let value = if let Some(relation) = relation {
+            boolean(relation)
+        } else if matches!(op, "/" | "%") {
+            Self::four_state_divrem(op, a, b, right, signed, &mut mask, two_state)
+        } else if matches!(op, "<<" | "<<<" | ">>" | ">>>") {
+            shifted(op, a, b, signed)
+        } else if matches!(op, "~^" | "^~") {
+            let xored = node(a.0.sort.clone(), "bvxor", vec![a, b]);
+            node(xored.0.sort.clone(), "bvnot", vec![xored])
+        } else {
+            let smt_op = match op {
+                "+" => "bvadd",
+                "-" => "bvsub",
+                "*" => "bvmul",
+                "&" => "bvand",
+                "|" => "bvor",
+                "^" => "bvxor",
+                _ => return Err("invalid constraint binary operation".into()),
+            };
+            node(a.0.sort.clone(), smt_op, vec![a, b])
+        };
+        Ok((value, mask))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn wide_four_state(
+        &self,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<WideTerm, String> {
+        let masked = |width: u32, bits: Option<&u64>| {
+            bits.map(|bits| bits & low(width))
+                .filter(|bits| *bits != 0)
+                .map(|bits| bv(width, bits))
+        };
+        if self.wide_width().is_none() {
+            let (v, m) = self.four_state(terms, base, sizes, inputs, unknown)?;
+            let w = width_of(&v);
+            return Ok(WideTerm {
+                width: w,
+                limbs: vec![v],
+                masks: m.map(|m| vec![m]),
+            });
+        }
+        match self {
+            Self::Function(inner) => inner.wide_four_state(terms, base, sizes, inputs, unknown),
+            Self::WideSolved { start, width } => {
+                if *width == 0 || *width > 65_536 {
+                    return Err("invalid wide constraint width".into());
+                }
+                let words = width.div_ceil(64) as usize;
+                let mut limbs = Vec::with_capacity(words);
+                let mut masks = Vec::with_capacity(words);
+                let mut any_mask = false;
+                for i in 0..words {
+                    let idx = start + i;
+                    let term = terms
+                        .get(idx)
+                        .ok_or("invalid wide constraint field")?
+                        .clone();
+                    let w = width_of(&term);
+                    let m = masked(w, unknown.fields.get(&idx));
+                    any_mask |= m.is_some();
+                    masks.push(m.unwrap_or_else(|| bv(w, 0)));
+                    limbs.push(term);
+                }
+                Ok(WideTerm {
+                    width: *width,
+                    limbs,
+                    masks: any_mask.then_some(masks),
+                })
+            }
+            Self::WideLiteral(width, words) => {
+                let count = width.div_ceil(64) as usize;
+                let limbs = (0..count)
+                    .map(|i| {
+                        let w = (*width - i as u32 * 64).min(64);
+                        bv(w, words.get(i).copied().unwrap_or(0) & low(w))
+                    })
+                    .collect();
+                Ok(WideTerm {
+                    width: *width,
+                    limbs,
+                    masks: None,
+                })
+            }
+            Self::WideMaskedLiteral(width, words, mask_words) => {
+                let count = width.div_ceil(64) as usize;
+                let limbs = (0..count)
+                    .map(|i| {
+                        let w = (*width - i as u32 * 64).min(64);
+                        bv(w, words.get(i).copied().unwrap_or(0) & low(w))
+                    })
+                    .collect();
+                let mut any_mask = false;
+                let masks: Vec<Term> = (0..count)
+                    .map(|i| {
+                        let w = (*width - i as u32 * 64).min(64);
+                        let mv = mask_words.get(i).copied().unwrap_or(0) & low(w);
+                        any_mask |= mv != 0;
+                        bv(w, mv)
+                    })
+                    .collect();
+                Ok(WideTerm {
+                    width: *width,
+                    limbs,
+                    masks: any_mask.then_some(masks),
+                })
+            }
+            Self::Resize {
+                value,
+                width,
+                signed,
+            } => {
+                if let Self::Binary {
+                    op,
+                    left,
+                    right,
+                    signed: false,
+                } = value.as_ref()
+                    && op == ">>"
+                    && let Some((_, shift)) = const_expr_bits(right)
+                {
+                    let src = left.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                    let off = shift.min(u64::from(src.width)) as u32;
+                    return Ok(extract_wide_slice(&src, off, *width));
+                }
+                let src = value.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                Ok(resize_wide(&src, *width, *signed))
+            }
+            Self::Unary { op, value } => {
+                let src = value.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                match op.as_str() {
+                    "two_state" => {
+                        let limbs = match &src.masks {
+                            Some(masks) => src
+                                .limbs
+                                .iter()
+                                .zip(masks)
+                                .map(|(v, m)| known_bits(v, m))
+                                .collect(),
+                            None => src.limbs,
+                        };
+                        Ok(WideTerm {
+                            width: src.width,
+                            limbs,
+                            masks: None,
+                        })
+                    }
+                    "~" => Ok(WideTerm {
+                        width: src.width,
+                        limbs: src
+                            .limbs
+                            .into_iter()
+                            .map(|l| node(l.0.sort.clone(), "bvnot", vec![l]))
+                            .collect(),
+                        masks: src.masks,
+                    }),
+                    "-" => {
+                        let zero = WideTerm::zero(src.width);
+                        Ok(wide_add_sub(&zero, &src, true))
+                    }
+                    _ => Err("unsupported wide constraint unary operation".into()),
+                }
+            }
+            Self::Binary {
+                op,
+                left,
+                right,
+                signed,
+            } => match op.as_str() {
+                "&" | "|" | "^" | "~^" | "^~" => {
+                    let a = left.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                    let b = right.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                    if a.width != b.width {
+                        return Err("mismatched wide constraint operand widths".into());
+                    }
+                    let has_mask = a.masks.is_some() || b.masks.is_some();
+                    let mut limbs = Vec::with_capacity(a.limbs.len());
+                    let mut masks = has_mask.then(|| Vec::with_capacity(a.limbs.len()));
+                    for i in 0..a.limbs.len() {
+                        let al = &a.limbs[i];
+                        let bl = &b.limbs[i];
+                        let w = width_of(al);
+                        if let Some(out_m) = &mut masks {
+                            let am = a
+                                .masks
+                                .as_ref()
+                                .map(|ms| ms[i].clone())
+                                .unwrap_or_else(|| bv(w, 0));
+                            let bm = b
+                                .masks
+                                .as_ref()
+                                .map(|ms| ms[i].clone())
+                                .unwrap_or_else(|| bv(w, 0));
+                            out_m.push(binary_mask(op, (al, &am), (bl, &bm), *signed)?);
+                        }
+                        let val = match op.as_str() {
+                            "&" => node(Sort::Bv(w), "bvand", vec![al.clone(), bl.clone()]),
+                            "|" => node(Sort::Bv(w), "bvor", vec![al.clone(), bl.clone()]),
+                            "^" => node(Sort::Bv(w), "bvxor", vec![al.clone(), bl.clone()]),
+                            _ => {
+                                let x = node(Sort::Bv(w), "bvxor", vec![al.clone(), bl.clone()]);
+                                node(Sort::Bv(w), "bvnot", vec![x])
+                            }
+                        };
+                        limbs.push(val);
+                    }
+                    Ok(WideTerm {
+                        width: a.width,
+                        limbs,
+                        masks,
+                    })
+                }
+                "+" | "-" => {
+                    let a = left.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                    let b = right.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                    if a.width != b.width {
+                        return Err("mismatched wide constraint operand widths".into());
+                    }
+                    Ok(wide_add_sub(&a, &b, op == "-"))
+                }
+                "<<" | "<<<" | ">>" | ">>>" => {
+                    let a = left.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                    let Some((_, count)) = const_expr_bits(right) else {
+                        return Err("non-constant shift of a wide constraint value".into());
+                    };
+                    let count = count.min(u64::from(a.width)) as u32;
+                    Ok(match op.as_str() {
+                        "<<" | "<<<" => shift_left_wide(&a, count),
+                        ">>>" if *signed => shift_right_arith_wide(&a, count),
+                        _ => extract_wide_slice(&a, count, a.width),
+                    })
+                }
+                _ => Err("unsupported wide constraint binary operation".into()),
+            },
+            Self::DynamicSelect {
+                value,
+                offset,
+                width,
+                in_bounds,
+            } => {
+                let Some((_, ib)) = const_expr_bits(in_bounds) else {
+                    return Err("dynamic select of a wide constraint value".into());
+                };
+                if ib == 0 {
+                    return Ok(if unknown.two_state {
+                        WideTerm::zero(*width)
+                    } else {
+                        WideTerm::all_unknown(*width)
+                    });
+                }
+                let Some((_, off)) = const_expr_bits(offset) else {
+                    return Err("dynamic select of a wide constraint value".into());
+                };
+                let src = value.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                Ok(extract_wide_slice(
+                    &src,
+                    off.min(u64::from(src.width)) as u32,
+                    *width,
+                ))
+            }
+            Self::Ite { condition, yes, no } => {
+                let (c, mc) = condition.four_state(terms, base, sizes, inputs, unknown)?;
+                let y = yes.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                let n = no.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                if y.width != n.width || y.limbs.len() != n.limbs.len() {
+                    return Err("mismatched wide conditional operand widths".into());
+                }
+                let cond_t = truth(c.clone());
+                let x_cond = mc.as_ref().map(|mc| x_truth(&c, mc));
+                let has_mask = x_cond.is_some() || y.masks.is_some() || n.masks.is_some();
+                let mut limbs = Vec::with_capacity(y.limbs.len());
+                let mut masks = has_mask.then(|| Vec::with_capacity(y.limbs.len()));
+                for i in 0..y.limbs.len() {
+                    let yl = &y.limbs[i];
+                    let nl = &n.limbs[i];
+                    let w = width_of(yl);
+                    limbs.push(ite(cond_t.clone(), yl.clone(), nl.clone()));
+                    if let Some(out_m) = &mut masks {
+                        let ym = y
+                            .masks
+                            .as_ref()
+                            .map(|m| m[i].clone())
+                            .unwrap_or_else(|| bv(w, 0));
+                        let nm = n
+                            .masks
+                            .as_ref()
+                            .map(|m| m[i].clone())
+                            .unwrap_or_else(|| bv(w, 0));
+                        let chosen = ite(cond_t.clone(), ym.clone(), nm.clone());
+                        let m = match &x_cond {
+                            None => chosen,
+                            Some(xc) => {
+                                let diff = node(Sort::Bv(w), "bvxor", vec![yl.clone(), nl.clone()]);
+                                let either = node(Sort::Bv(w), "bvor", vec![ym, nm]);
+                                let ambig = node(Sort::Bv(w), "bvor", vec![diff, either]);
+                                ite(xc.clone(), ambig, chosen)
+                            }
+                        };
+                        out_m.push(m);
+                    }
+                }
+                Ok(WideTerm {
+                    width: y.width,
+                    limbs,
+                    masks,
+                })
+            }
+            Self::Concat { parts, width } => {
+                if *width == 0 || *width > 65_536 || parts.is_empty() {
+                    return Err("invalid wide concatenation width".into());
+                }
+                let mut evals = Vec::with_capacity(parts.len());
+                let mut sum_w = 0u32;
+                let mut any_mask = false;
+                for part in parts {
+                    let wt = part.wide_four_state(terms, base, sizes, inputs, unknown)?;
+                    any_mask |= wt.masks.is_some();
+                    sum_w = sum_w.saturating_add(wt.width);
+                    evals.push(wt);
+                }
+                if sum_w != *width {
+                    return Err("mismatched wide concatenation width".into());
+                }
+                // Place parts LSB-first into output limbs by slicing and or-ing.
+                let mut acc_val = WideTerm::zero(*width);
+                let mut acc_mask = any_mask.then(|| WideTerm::zero(*width));
+                let mut bit_pos = 0u32;
+                for wt in evals.into_iter().rev() {
+                    let widened_val = shift_left_limbs(
+                        &resize_limbs(&wt.limbs, wt.width, *width, false),
+                        *width,
+                        bit_pos,
+                    );
+                    for (dst, src) in acc_val.limbs.iter_mut().zip(widened_val) {
+                        let w = width_of(dst);
+                        *dst = node(Sort::Bv(w), "bvor", vec![dst.clone(), src]);
+                    }
+                    if let (Some(dst_m), Some(src_m)) = (&mut acc_mask, wt.masks) {
+                        let widened_m = shift_left_limbs(
+                            &resize_limbs(&src_m, wt.width, *width, false),
+                            *width,
+                            bit_pos,
+                        );
+                        for (dst, src) in dst_m.limbs.iter_mut().zip(widened_m) {
+                            let w = width_of(dst);
+                            *dst = node(Sort::Bv(w), "bvor", vec![dst.clone(), src]);
+                        }
+                    }
+                    bit_pos += wt.width;
+                }
+                Ok(WideTerm {
+                    width: *width,
+                    limbs: acc_val.limbs,
+                    masks: acc_mask.map(|m| m.limbs),
+                })
+            }
+            _ => Err("unsupported wide constraint expression".into()),
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_wide_comparison(
+        op: &str,
+        left: &Expr,
+        right: &Expr,
+        signed: bool,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<(Term, Option<Term>), String> {
+        let a = left.wide_four_state(terms, base, sizes, inputs, unknown)?;
+        let b = right.wide_four_state(terms, base, sizes, inputs, unknown)?;
+        if a.width != b.width || a.limbs.len() != b.limbs.len() {
+            return Err("mismatched wide constraint comparison widths".into());
+        }
+        let n = a.limbs.len();
+        let pred = match op {
+            "==" => {
+                let mut parts = Vec::with_capacity(n);
+                for i in 0..n {
+                    parts.push(eq(a.limbs[i].clone(), b.limbs[i].clone()));
+                }
+                conjunction(&parts)
+            }
+            "!=" => {
+                let mut acc = not(eq(a.limbs[0].clone(), b.limbs[0].clone()));
+                for i in 1..n {
+                    acc = node(
+                        Sort::Bool,
+                        "or",
+                        vec![acc, not(eq(a.limbs[i].clone(), b.limbs[i].clone()))],
+                    );
+                }
+                acc
+            }
+            "<" | "<=" | ">" | ">=" => {
+                let (lhs, rhs) = if op.starts_with('>') {
+                    (&b.limbs, &a.limbs)
+                } else {
+                    (&a.limbs, &b.limbs)
+                };
+                let inclusive = op.ends_with('=');
+                let mut acc = boolv(inclusive);
+                for i in 0..n {
+                    let lt_op = if signed && i + 1 == n {
+                        "bvslt"
+                    } else {
+                        "bvult"
+                    };
+                    let lt = node(Sort::Bool, lt_op, vec![lhs[i].clone(), rhs[i].clone()]);
+                    acc = if i == 0 && !inclusive {
+                        lt
+                    } else if i == 0 && inclusive {
+                        let le_op = if signed && n == 1 { "bvsle" } else { "bvule" };
+                        node(Sort::Bool, le_op, vec![lhs[0].clone(), rhs[0].clone()])
+                    } else {
+                        node(
+                            Sort::Bool,
+                            "or",
+                            vec![lt, and(eq(lhs[i].clone(), rhs[i].clone()), acc)],
+                        )
+                    };
+                }
+                acc
+            }
+            _ => return Err("unsupported wide comparison operator".into()),
+        };
+        let mask = if a.masks.is_none() && b.masks.is_none() {
+            None
+        } else if matches!(op, "==" | "!=") {
+            // Known differing bit in any limb decides == / != even if other bits are X.
+            let mut known_diff = boolv(false);
+            let mut any_unk = boolv(false);
+            for i in 0..n {
+                let w = width_of(&a.limbs[i]);
+                let am = a
+                    .masks
+                    .as_ref()
+                    .map(|m| m[i].clone())
+                    .unwrap_or_else(|| bv(w, 0));
+                let bm = b
+                    .masks
+                    .as_ref()
+                    .map(|m| m[i].clone())
+                    .unwrap_or_else(|| bv(w, 0));
+                let both_unk = node(Sort::Bv(w), "bvor", vec![am, bm]);
+                let diff = node(
+                    Sort::Bv(w),
+                    "bvand",
+                    vec![
+                        node(
+                            Sort::Bv(w),
+                            "bvxor",
+                            vec![a.limbs[i].clone(), b.limbs[i].clone()],
+                        ),
+                        node(Sort::Bv(w), "bvnot", vec![both_unk.clone()]),
+                    ],
+                );
+                known_diff = node(Sort::Bool, "or", vec![known_diff, not_zero(&diff)]);
+                any_unk = node(Sort::Bool, "or", vec![any_unk, not_zero(&both_unk)]);
+            }
+            Some(boolean(and(not(known_diff), any_unk)))
+        } else {
+            Some(boolean(wide_any_unknown(&a, Some(&b))))
+        };
+        Ok((boolean(pred), mask))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_wide_unary_scalar(
+        op: &str,
+        value: &Expr,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<(Term, Option<Term>), String> {
+        let src = value.wide_four_state(terms, base, sizes, inputs, unknown)?;
+        let n = src.limbs.len();
+        match op {
+            "!" | "|" | "~|" => {
+                let mut any_one = not_zero(&src.limbs[0]);
+                for limb in &src.limbs[1..] {
+                    any_one = node(Sort::Bool, "or", vec![any_one, not_zero(limb)]);
+                }
+                let pred = if op == "|" { any_one } else { not(any_one) };
+                let out_mask = src.masks.as_ref().map(|masks| {
+                    let mut known_one = boolv(false);
+                    let mut any_unk = boolv(false);
+                    for (v, m) in src.limbs.iter().zip(masks) {
+                        let w = width_of(v);
+                        let ko = node(
+                            Sort::Bv(w),
+                            "bvand",
+                            vec![v.clone(), node(Sort::Bv(w), "bvnot", vec![m.clone()])],
+                        );
+                        known_one = node(Sort::Bool, "or", vec![known_one, not_zero(&ko)]);
+                        any_unk = node(Sort::Bool, "or", vec![any_unk, not_zero(m)]);
+                    }
+                    boolean(and(not(known_one), any_unk))
+                });
+                Ok((boolean(pred), out_mask))
+            }
+            "&" | "~&" => {
+                let parts: Vec<Term> = src
+                    .limbs
+                    .iter()
+                    .map(|l| eq(l.clone(), bv(width_of(l), low(width_of(l)))))
+                    .collect();
+                let all_ones = conjunction(&parts);
+                let pred = if op == "&" { all_ones } else { not(all_ones) };
+                let out_mask = src.masks.as_ref().map(|masks| {
+                    let mut known_zero = boolv(false);
+                    let mut any_unk = boolv(false);
+                    for (v, m) in src.limbs.iter().zip(masks) {
+                        let w = width_of(v);
+                        let kz = node(
+                            Sort::Bv(w),
+                            "bvand",
+                            vec![
+                                node(Sort::Bv(w), "bvnot", vec![v.clone()]),
+                                node(Sort::Bv(w), "bvnot", vec![m.clone()]),
+                            ],
+                        );
+                        known_zero = node(Sort::Bool, "or", vec![known_zero, not_zero(&kz)]);
+                        any_unk = node(Sort::Bool, "or", vec![any_unk, not_zero(m)]);
+                    }
+                    boolean(and(not(known_zero), any_unk))
+                });
+                Ok((boolean(pred), out_mask))
+            }
+            "^" | "~^" | "^~" => {
+                let mut parities = Vec::with_capacity(n);
+                for limb in &src.limbs {
+                    let (p, _) = Self::four_state_unary_reduction("^", limb.clone(), None)?;
+                    parities.push(p);
+                }
+                while parities.len() > 1 {
+                    let mut next = Vec::with_capacity(parities.len().div_ceil(2));
+                    let mut it = parities.into_iter();
+                    while let Some(a) = it.next() {
+                        next.push(match it.next() {
+                            Some(b) => node(Sort::Bv(1), "bvxor", vec![a, b]),
+                            None => a,
+                        });
+                    }
+                    parities = next;
+                }
+                let parity = parities.pop().unwrap_or_else(|| bv(1, 0));
+                let res = if op == "^" {
+                    parity
+                } else {
+                    node(Sort::Bv(1), "bvnot", vec![parity])
+                };
+                let out_mask = src
+                    .masks
+                    .as_ref()
+                    .map(|_| boolean(wide_any_unknown(&src, None)));
+                Ok((res, out_mask))
+            }
+            _ => Err("unsupported wide unary reduction".into()),
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_wide_narrow(
+        value: &Expr,
+        width: u32,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<(Term, Option<Term>), String> {
+        let sliced = if let Self::Binary {
+            op,
+            left,
+            right,
+            signed: false,
+        } = value
+            && op == ">>"
+            && let Some((_, shift)) = const_expr_bits(right)
+        {
+            let src = left.wide_four_state(terms, base, sizes, inputs, unknown)?;
+            extract_wide_slice(&src, shift.min(u64::from(src.width)) as u32, width)
+        } else {
+            let src = value.wide_four_state(terms, base, sizes, inputs, unknown)?;
+            extract_wide_slice(&src, 0, width)
+        };
+        Ok((
+            sliced
+                .limbs
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| bv(width, 0)),
+            sliced.masks.and_then(|m| m.into_iter().next()),
+        ))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_wide_countbits(
+        value: &Expr,
+        ones: bool,
+        zeros: bool,
+        count_unknown: bool,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<(Term, Option<Term>), String> {
+        let src = value.wide_four_state(terms, base, sizes, inputs, unknown)?;
+        let mut counts = Vec::with_capacity(src.limbs.len());
+        for (i, v) in src.limbs.iter().enumerate() {
+            let w = width_of(v);
+            let mask = src.masks.as_ref().map(|m| &m[i]);
+            let op2 = |op: &str, x: Term, y: Term| node(Sort::Bv(w), op, vec![x, y]);
+            let invert = |x: Term| node(Sort::Bv(w), "bvnot", vec![x]);
+            let known = |plane: Term| match mask {
+                Some(mask) => op2("bvand", plane, invert(mask.clone())),
+                None => plane,
+            };
+            let mut counted = Vec::new();
+            if ones {
+                counted.push(known(v.clone()));
+            }
+            if zeros {
+                counted.push(known(invert(v.clone())));
+            }
+            if count_unknown && let Some(mask) = mask {
+                counted.push(mask.clone());
+            }
+            let counted = counted
+                .into_iter()
+                .reduce(|x, y| op2("bvor", x, y))
+                .unwrap_or_else(|| bv(w, 0));
+            counts.push(popcount(&counted));
+        }
+        while counts.len() > 1 {
+            let mut next = Vec::with_capacity(counts.len().div_ceil(2));
+            let mut it = counts.into_iter();
+            while let Some(a) = it.next() {
+                next.push(match it.next() {
+                    Some(b) => node(Sort::Bv(32), "bvadd", vec![a, b]),
+                    None => a,
+                });
+            }
+            counts = next;
+        }
+        Ok((counts.pop().unwrap_or_else(|| bv(32, 0)), None))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_ite(
+        condition: &Expr,
+        yes: &Expr,
+        no: &Expr,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<(Term, Option<Term>), String> {
+        let (c, mc) = condition.four_state(terms, base, sizes, inputs, unknown)?;
+        let (y, my) = yes.four_state(terms, base, sizes, inputs, unknown)?;
+        let (n, mn) = no.four_state(terms, base, sizes, inputs, unknown)?;
+        let cond_t = truth(c.clone());
+        let value = ite(cond_t.clone(), y.clone(), n.clone());
+        let mask = if mc.is_none() && my.is_none() && mn.is_none() {
+            None
+        } else {
+            let w = width_of(&y);
+            let ym = my.unwrap_or_else(|| bv(w, 0));
+            let nm = mn.unwrap_or_else(|| bv(w, 0));
+            let chosen = ite(cond_t, ym.clone(), nm.clone());
+            Some(match mc {
+                None => chosen,
+                Some(mc) => {
+                    let diff = node(Sort::Bv(w), "bvxor", vec![y, n]);
+                    let either = node(Sort::Bv(w), "bvor", vec![ym, nm]);
+                    let ambig = node(Sort::Bv(w), "bvor", vec![diff, either]);
+                    ite(x_truth(&c, &mc), ambig, chosen)
+                }
+            })
+        };
+        Ok((value, mask))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn four_state_concat(
+        parts: &[Expr],
+        width: u32,
+        terms: &[Term],
+        base: usize,
+        sizes: &[Term],
+        inputs: &[u64],
+        unknown: &Unknown,
+    ) -> Result<(Term, Option<Term>), String> {
+        if !(1..=64).contains(&width) || parts.is_empty() {
+            return Err("invalid concatenation width".into());
+        }
+        let mut vals = Vec::with_capacity(parts.len());
+        let mut masks = Vec::with_capacity(parts.len());
+        let mut any_mask = false;
+        for part in parts {
+            let (v, m) = part.four_state(terms, base, sizes, inputs, unknown)?;
+            any_mask |= m.is_some();
+            let pw = width_of(&v);
+            vals.push(v);
+            masks.push(m.unwrap_or_else(|| bv(pw, 0)));
+        }
+        let join = |mut items: Vec<Term>| -> Term {
+            let mut acc = items.remove(0);
+            for item in items {
+                let w = width_of(&acc) + width_of(&item);
+                acc = node(Sort::Bv(w), "concat", vec![acc, item]);
+            }
+            acc
+        };
+        let value = join(vals);
+        let mask = any_mask.then(|| join(masks));
+        Ok((value, mask))
     }
 
     /// [`Self::term`] of the expression with the mask of its X and Z bits,
@@ -1056,6 +2398,12 @@ impl Expr {
             Self::MaskedLiteral(width, value, mask) => {
                 (bv(*width, *value), Some(bv(*width, *mask)))
             }
+            Self::WideField(_)
+            | Self::WideSolved { .. }
+            | Self::WideLiteral(..)
+            | Self::WideMaskedLiteral(..) => {
+                return Err("wide constraint value in narrow context".into());
+            }
             Self::Input { index, width } => {
                 if !(1..=64).contains(width) {
                     return Err("invalid constraint input width".into());
@@ -1087,61 +2435,77 @@ impl Expr {
             Self::Member { .. } | Self::ChainedMember { .. } | Self::IndexedMember { .. } => {
                 return Err("constraint member of an unread handle".into());
             }
-            Self::Foreach { .. } | Self::Any { .. } | Self::Index { .. } | Self::Element { .. } => {
+            Self::Foreach { .. }
+            | Self::Any { .. }
+            | Self::RangeForeach { .. }
+            | Self::Index { .. }
+            | Self::Element { .. } => {
                 return Err("constraint loop outside its array".into());
             }
             Self::ElementAt { .. } | Self::ElementOf { .. } => {
                 return Err("constraint element of an unread array".into());
             }
-            Self::Sum(_) => return Err("constraint sum of an unread array".into()),
+            Self::Sum(_) | Self::Reduce { .. } => {
+                return Err("constraint sum of an unread array".into());
+            }
+            Self::Unique(_) => return Err("unrolled uniqueness constraint".into()),
             Self::Handle(_) => return Err("a handle the call did not read".into()),
             Self::Resize {
                 value,
                 width,
                 signed,
             } => {
-                let (value, mask) = value.four_state(terms, base, sizes, inputs, unknown)?;
-                let old = width_of(&value);
-                // A sign extension extends an X sign bit too.
-                let resize = |value: Term| {
-                    if old == *width {
-                        value
-                    } else {
-                        let op = if old > *width {
-                            format!("(_ extract {} 0)", width - 1)
-                        } else {
-                            format!(
-                                "(_ {}_extend {})",
-                                if *signed { "sign" } else { "zero" },
-                                width - old
-                            )
-                        };
-                        node(Sort::Bv(*width), op, vec![value])
-                    }
-                };
-                (resize(value), mask.map(resize))
+                if *width <= 64 && value.wide_width().is_some() {
+                    Self::four_state_wide_narrow(
+                        value, *width, terms, base, sizes, inputs, unknown,
+                    )?
+                } else {
+                    Self::four_state_resize(
+                        value, *width, *signed, terms, base, sizes, inputs, unknown,
+                    )?
+                }
+            }
+            Self::DynamicSelect {
+                value,
+                offset,
+                width,
+                in_bounds,
+            } => Self::four_state_dynamic_select(
+                value, offset, *width, in_bounds, terms, base, sizes, inputs, unknown,
+            )?,
+            Self::Ite { condition, yes, no } => {
+                Self::four_state_ite(condition, yes, no, terms, base, sizes, inputs, unknown)?
+            }
+            Self::Concat { parts, width } => {
+                Self::four_state_concat(parts, *width, terms, base, sizes, inputs, unknown)?
             }
             Self::Unary { op, value } => {
-                let (value, mask) = value.four_state(terms, base, sizes, inputs, unknown)?;
-                let width = width_of(&value);
-                match op.as_str() {
-                    "two_state" => (
-                        match mask {
-                            Some(mask) => known_bits(&value, &mask),
-                            None => value,
-                        },
-                        None,
-                    ),
-                    "!" => {
-                        let mask = mask.map(|mask| boolean(x_truth(&value, &mask)));
-                        (boolean(not(truth(value))), mask)
+                if value.wide_width().is_some() {
+                    Self::four_state_wide_unary_scalar(
+                        op, value, terms, base, sizes, inputs, unknown,
+                    )?
+                } else {
+                    let (value, mask) = value.four_state(terms, base, sizes, inputs, unknown)?;
+                    let width = width_of(&value);
+                    match op.as_str() {
+                        "two_state" => (
+                            match mask {
+                                Some(mask) => known_bits(&value, &mask),
+                                None => value,
+                            },
+                            None,
+                        ),
+                        "!" => {
+                            let mask = mask.map(|mask| boolean(x_truth(&value, &mask)));
+                            (boolean(not(truth(value))), mask)
+                        }
+                        "~" => (node(Sort::Bv(width), "bvnot", vec![value]), mask),
+                        "-" => (
+                            node(Sort::Bv(width), "bvsub", vec![bv(width, 0), value]),
+                            mask.map(|mask| any_x(&mask, width)),
+                        ),
+                        _ => Self::four_state_unary_reduction(op, value, mask)?,
                     }
-                    "~" => (node(Sort::Bv(width), "bvnot", vec![value]), mask),
-                    "-" => (
-                        node(Sort::Bv(width), "bvsub", vec![bv(width, 0), value]),
-                        mask.map(|mask| any_x(&mask, width)),
-                    ),
-                    _ => return Err("invalid constraint unary operation".into()),
                 }
             }
             Self::Power {
@@ -1150,53 +2514,49 @@ impl Expr {
                 signed,
                 exponent_signed,
                 two_state,
-            } => {
-                let (a, ma) = operand.four_state(terms, base, sizes, inputs, unknown)?;
-                let (e, me) = exponent.four_state(terms, base, sizes, inputs, unknown)?;
-                let literal = match exponent.as_ref() {
-                    Self::Literal(_, value) => Some(*value),
-                    _ => None,
-                };
-                power(
-                    (a, ma),
-                    (e, me),
-                    literal,
-                    *signed,
-                    *exponent_signed && !*two_state,
-                    *exponent_signed,
-                )
-            }
+            } => Self::four_state_power(
+                operand,
+                exponent,
+                *signed,
+                *exponent_signed,
+                *two_state,
+                terms,
+                base,
+                sizes,
+                inputs,
+                unknown,
+            )?,
             Self::CountBits {
                 value,
                 ones,
                 zeros,
                 unknown: count_unknown,
             } => {
-                let (value, mask) = value.four_state(terms, base, sizes, inputs, unknown)?;
-                let width = width_of(&value);
-                let op2 = |op: &str, x: Term, y: Term| node(Sort::Bv(width), op, vec![x, y]);
-                let invert = |x: Term| node(Sort::Bv(width), "bvnot", vec![x]);
-                // The known bits of a plane, which a value bit under the
-                // mask is not.
-                let known = |plane: Term| match &mask {
-                    Some(mask) => op2("bvand", plane, invert(mask.clone())),
-                    None => plane,
-                };
-                let mut counted = Vec::new();
-                if *ones {
-                    counted.push(known(value.clone()));
+                if value.wide_width().is_some() {
+                    Self::four_state_wide_countbits(
+                        value,
+                        *ones,
+                        *zeros,
+                        *count_unknown,
+                        terms,
+                        base,
+                        sizes,
+                        inputs,
+                        unknown,
+                    )?
+                } else {
+                    Self::four_state_countbits(
+                        value,
+                        *ones,
+                        *zeros,
+                        *count_unknown,
+                        terms,
+                        base,
+                        sizes,
+                        inputs,
+                        unknown,
+                    )?
                 }
-                if *zeros {
-                    counted.push(known(invert(value.clone())));
-                }
-                if *count_unknown && let Some(mask) = &mask {
-                    counted.push(mask.clone());
-                }
-                let counted = counted
-                    .into_iter()
-                    .reduce(|x, y| op2("bvor", x, y))
-                    .unwrap_or_else(|| bv(width, 0));
-                (popcount(&counted), None)
             }
             Self::Binary {
                 op,
@@ -1204,91 +2564,332 @@ impl Expr {
                 right,
                 signed,
             } => {
-                let (a, ma) = left.four_state(terms, base, sizes, inputs, unknown)?;
-                let (b, mb) = right.four_state(terms, base, sizes, inputs, unknown)?;
-                let relation = match op.as_str() {
-                    "==" => Some(eq(a.clone(), b.clone())),
-                    "!=" => Some(not(eq(a.clone(), b.clone()))),
-                    "&&" => Some(and(truth(a.clone()), truth(b.clone()))),
-                    "||" => Some(node(
-                        Sort::Bool,
-                        "or",
-                        vec![truth(a.clone()), truth(b.clone())],
-                    )),
-                    "<" | "<=" | ">" | ">=" => {
-                        let suffix = if op.ends_with('=') { "le" } else { "lt" };
-                        let operands = if op.starts_with('>') {
-                            vec![b.clone(), a.clone()]
-                        } else {
-                            vec![a.clone(), b.clone()]
-                        };
-                        Some(node(
-                            Sort::Bool,
-                            format!("bv{}{suffix}", if *signed { "s" } else { "u" }),
-                            operands,
-                        ))
-                    }
-                    _ => None,
-                };
-                let mask = if ma.is_none() && mb.is_none() {
-                    None
+                if left.wide_width().is_some() || right.wide_width().is_some() {
+                    Self::four_state_wide_comparison(
+                        op, left, right, *signed, terms, base, sizes, inputs, unknown,
+                    )?
                 } else {
-                    let (wa, wb) = (width_of(&a), width_of(&b));
-                    let ma = ma.unwrap_or_else(|| bv(wa, 0));
-                    let mb = mb.unwrap_or_else(|| bv(wb, 0));
-                    Some(binary_mask(op, (&a, &ma), (&b, &mb), *signed)?)
-                };
-                let value = if let Some(relation) = relation {
-                    boolean(relation)
-                } else if op == "/" {
-                    // Integral division truncates towards zero (11.4.3).
-                    // Shift the unsigned magnitude, then restore its sign,
-                    // including when the dividend is the most negative value.
-                    let mut divisor = right.as_ref();
-                    while let Self::Resize { value, .. } = divisor {
-                        divisor = value;
-                    }
-                    let Self::Literal(_, n) = divisor else {
-                        return Err("nonconstant constraint divisor".into());
-                    };
-                    let width = width_of(&a);
-                    if !n.is_power_of_two() || n.trailing_zeros() + u32::from(*signed) >= width {
-                        return Err("invalid constraint divisor".into());
-                    }
-                    let shift = |a| {
-                        node(
-                            Sort::Bv(width),
-                            "bvlshr",
-                            vec![a, bv(width, n.trailing_zeros() as u64)],
-                        )
-                    };
-                    if *signed {
-                        let negate = |a| node(Sort::Bv(width), "bvsub", vec![bv(width, 0), a]);
-                        ite(
-                            node(Sort::Bool, "bvslt", vec![a.clone(), bv(width, 0)]),
-                            negate(shift(negate(a.clone()))),
-                            shift(a),
-                        )
-                    } else {
-                        shift(a)
-                    }
-                } else if matches!(op.as_str(), "<<" | "<<<" | ">>" | ">>>") {
-                    shifted(op, a, b, *signed)
-                } else {
-                    let op = match op.as_str() {
-                        "+" => "bvadd",
-                        "-" => "bvsub",
-                        "*" => "bvmul",
-                        "&" => "bvand",
-                        "|" => "bvor",
-                        "^" => "bvxor",
-                        _ => return Err("invalid constraint binary operation".into()),
-                    };
-                    node(a.0.sort.clone(), op, vec![a, b])
-                };
-                (value, mask)
+                    let (a, ma) = left.four_state(terms, base, sizes, inputs, unknown)?;
+                    let (b, mb) = right.four_state(terms, base, sizes, inputs, unknown)?;
+                    Self::four_state_binary_finish(
+                        op,
+                        a,
+                        ma,
+                        b,
+                        mb,
+                        right,
+                        *signed,
+                        unknown.two_state,
+                    )?
+                }
             }
         })
+    }
+}
+
+/// Multi-limb representation of a >64-bit value (little-endian 64-bit limbs,
+/// top limb width in `1..=64`) with optional per-limb X/Z mask terms.
+struct WideTerm {
+    width: u32,
+    limbs: Vec<Term>,
+    masks: Option<Vec<Term>>,
+}
+
+impl WideTerm {
+    fn zero(width: u32) -> Self {
+        let count = width.div_ceil(64) as usize;
+        let limbs = (0..count)
+            .map(|i| bv((width - i as u32 * 64).min(64), 0))
+            .collect();
+        Self {
+            width,
+            limbs,
+            masks: None,
+        }
+    }
+
+    fn all_unknown(width: u32) -> Self {
+        let count = width.div_ceil(64) as usize;
+        let limbs = (0..count)
+            .map(|i| bv((width - i as u32 * 64).min(64), 0))
+            .collect();
+        let masks = (0..count)
+            .map(|i| {
+                let w = (width - i as u32 * 64).min(64);
+                bv(w, low(w))
+            })
+            .collect();
+        Self {
+            width,
+            limbs,
+            masks: Some(masks),
+        }
+    }
+}
+
+fn wide_any_unknown(a: &WideTerm, b: Option<&WideTerm>) -> Term {
+    let mut acc = boolv(false);
+    if let Some(masks) = &a.masks {
+        for m in masks {
+            acc = node(Sort::Bool, "or", vec![acc, not_zero(m)]);
+        }
+    }
+    if let Some(other) = b
+        && let Some(masks) = &other.masks
+    {
+        for m in masks {
+            acc = node(Sort::Bool, "or", vec![acc, not_zero(m)]);
+        }
+    }
+    acc
+}
+
+fn wide_all_unknown_if(cond: &Term, width: u32) -> Vec<Term> {
+    let count = width.div_ceil(64) as usize;
+    (0..count)
+        .map(|i| {
+            let w = (width - i as u32 * 64).min(64);
+            ite(cond.clone(), bv(w, low(w)), bv(w, 0))
+        })
+        .collect()
+}
+
+fn extract_bits_term(t: &Term, lo: u32, width: u32) -> Term {
+    let src_w = width_of(t);
+    if lo == 0 && width == src_w {
+        t.clone()
+    } else {
+        node(
+            Sort::Bv(width),
+            format!("(_ extract {} {lo})", lo + width - 1),
+            vec![t.clone()],
+        )
+    }
+}
+
+fn extract_limbs_slice(src: &[Term], src_width: u32, bit_offset: u32, out_width: u32) -> Vec<Term> {
+    let out_words = out_width.div_ceil(64) as usize;
+    let mut out = Vec::with_capacity(out_words);
+    for k in 0..out_words {
+        let w = (out_width - k as u32 * 64).min(64);
+        let src_lo = bit_offset.saturating_add(k as u32 * 64);
+        if src_lo >= src_width {
+            out.push(bv(w, 0));
+            continue;
+        }
+        let limb_idx = (src_lo / 64) as usize;
+        let bit_in = src_lo % 64;
+        let limb_w = width_of(&src[limb_idx]);
+        let avail = limb_w - bit_in;
+        let take_lo = w.min(avail);
+        let lo_part = extract_bits_term(&src[limb_idx], bit_in, take_lo);
+        if take_lo == w {
+            out.push(lo_part);
+        } else {
+            let take_hi = w - take_lo;
+            if limb_idx + 1 < src.len() {
+                let next_w = width_of(&src[limb_idx + 1]);
+                let from_next = take_hi.min(next_w);
+                let mut hi_part = extract_bits_term(&src[limb_idx + 1], 0, from_next);
+                if from_next < take_hi {
+                    hi_part = node(
+                        Sort::Bv(take_hi),
+                        format!("(_ zero_extend {})", take_hi - from_next),
+                        vec![hi_part],
+                    );
+                }
+                out.push(node(Sort::Bv(w), "concat", vec![hi_part, lo_part]));
+            } else {
+                out.push(node(
+                    Sort::Bv(w),
+                    format!("(_ zero_extend {take_hi})"),
+                    vec![lo_part],
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn extract_wide_slice(src: &WideTerm, bit_offset: u32, out_width: u32) -> WideTerm {
+    WideTerm {
+        width: out_width,
+        limbs: extract_limbs_slice(&src.limbs, src.width, bit_offset, out_width),
+        masks: src
+            .masks
+            .as_ref()
+            .map(|m| extract_limbs_slice(m, src.width, bit_offset, out_width)),
+    }
+}
+
+fn resize_limbs(src: &[Term], src_width: u32, out_width: u32, signed: bool) -> Vec<Term> {
+    if out_width == src_width {
+        return src.to_vec();
+    }
+    if out_width < src_width {
+        return extract_limbs_slice(src, src_width, 0, out_width);
+    }
+    let out_words = out_width.div_ceil(64) as usize;
+    let mut out = Vec::with_capacity(out_words);
+    let last_src = src.len() - 1;
+    let last_w = width_of(&src[last_src]);
+    let sign_bit = signed.then(|| extract_bits_term(&src[last_src], last_w - 1, 1));
+    for k in 0..out_words {
+        let w = (out_width - k as u32 * 64).min(64);
+        match src.get(k) {
+            Some(limb) if k < last_src || w == last_w => out.push(limb.clone()),
+            Some(limb) => {
+                let kind = if signed { "sign" } else { "zero" };
+                out.push(node(
+                    Sort::Bv(w),
+                    format!("(_ {kind}_extend {})", w - last_w),
+                    vec![limb.clone()],
+                ));
+            }
+            None => {
+                if let Some(sb) = &sign_bit {
+                    out.push(ite(eq(sb.clone(), bv(1, 1)), bv(w, low(w)), bv(w, 0)));
+                } else {
+                    out.push(bv(w, 0));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn resize_wide(src: &WideTerm, out_width: u32, signed: bool) -> WideTerm {
+    WideTerm {
+        width: out_width,
+        limbs: resize_limbs(&src.limbs, src.width, out_width, signed),
+        masks: src
+            .masks
+            .as_ref()
+            .map(|m| resize_limbs(m, src.width, out_width, signed)),
+    }
+}
+
+fn shift_left_limbs(src: &[Term], width: u32, shift: u32) -> Vec<Term> {
+    let words = width.div_ceil(64) as usize;
+    if shift == 0 {
+        return src.to_vec();
+    }
+    let mut out = Vec::with_capacity(words);
+    for k in 0..words {
+        let w = (width - k as u32 * 64).min(64);
+        let out_lo = k as u32 * 64;
+        let out_hi = out_lo + w;
+        if out_hi <= shift {
+            out.push(bv(w, 0));
+            continue;
+        }
+        let zeros_lo = shift.saturating_sub(out_lo);
+        let take = w - zeros_lo;
+        let src_start = (out_lo + zeros_lo) - shift;
+        let part = extract_limbs_slice(src, width, src_start, take)
+            .into_iter()
+            .next()
+            .expect("one limb");
+        if zeros_lo == 0 {
+            out.push(part);
+        } else {
+            out.push(node(Sort::Bv(w), "concat", vec![part, bv(zeros_lo, 0)]));
+        }
+    }
+    out
+}
+
+fn shift_left_wide(src: &WideTerm, shift: u32) -> WideTerm {
+    WideTerm {
+        width: src.width,
+        limbs: shift_left_limbs(&src.limbs, src.width, shift),
+        masks: src
+            .masks
+            .as_ref()
+            .map(|m| shift_left_limbs(m, src.width, shift)),
+    }
+}
+
+fn shift_right_arith_wide(src: &WideTerm, shift: u32) -> WideTerm {
+    if shift == 0 {
+        return WideTerm {
+            width: src.width,
+            limbs: src.limbs.clone(),
+            masks: src.masks.clone(),
+        };
+    }
+    let keep = src.width.saturating_sub(shift);
+    if keep == 0 {
+        let last = src.limbs.last().expect("non-empty wide");
+        let last_w = width_of(last);
+        let sb = extract_bits_term(last, last_w - 1, 1);
+        let fill = |bit: &Term| {
+            (0..src.limbs.len())
+                .map(|i| {
+                    let w = (src.width - i as u32 * 64).min(64);
+                    ite(eq(bit.clone(), bv(1, 1)), bv(w, low(w)), bv(w, 0))
+                })
+                .collect()
+        };
+        let masks = src.masks.as_ref().map(|ms| {
+            let ml = ms.last().expect("non-empty mask");
+            fill(&extract_bits_term(ml, last_w - 1, 1))
+        });
+        return WideTerm {
+            width: src.width,
+            limbs: fill(&sb),
+            masks,
+        };
+    }
+    let kept = extract_wide_slice(src, shift, keep);
+    resize_wide(&kept, src.width, true)
+}
+
+fn wide_add_sub(a: &WideTerm, b: &WideTerm, sub: bool) -> WideTerm {
+    let n = a.limbs.len();
+    let mut limbs = Vec::with_capacity(n);
+    let mut carry = boolv(false);
+    for i in 0..n {
+        let w = width_of(&a.limbs[i]);
+        let al = a.limbs[i].clone();
+        let bl = b.limbs[i].clone();
+        if !sub {
+            let s1 = node(Sort::Bv(w), "bvadd", vec![al.clone(), bl]);
+            let c1 = node(Sort::Bool, "bvult", vec![s1.clone(), al]);
+            let (sum, next_c) = if i == 0 {
+                (s1, c1)
+            } else {
+                let cin = ite(carry.clone(), bv(w, 1), bv(w, 0));
+                let s2 = node(Sort::Bv(w), "bvadd", vec![s1.clone(), cin]);
+                let c2 = node(Sort::Bool, "bvult", vec![s2.clone(), s1]);
+                (s2, node(Sort::Bool, "or", vec![c1, c2]))
+            };
+            limbs.push(sum);
+            carry = next_c;
+        } else {
+            let d1 = node(Sort::Bv(w), "bvsub", vec![al.clone(), bl.clone()]);
+            let b1 = node(Sort::Bool, "bvult", vec![al, bl]);
+            let (diff, next_b) = if i == 0 {
+                (d1, b1)
+            } else {
+                let bin = ite(carry.clone(), bv(w, 1), bv(w, 0));
+                let d2 = node(Sort::Bv(w), "bvsub", vec![d1.clone(), bin]);
+                let b2 = node(Sort::Bool, "bvult", vec![d1, d2.clone()]);
+                (d2, node(Sort::Bool, "or", vec![b1, b2]))
+            };
+            limbs.push(diff);
+            carry = next_b;
+        }
+    }
+    let masks = if a.masks.is_some() || b.masks.is_some() {
+        Some(wide_all_unknown_if(&wide_any_unknown(a, Some(b)), a.width))
+    } else {
+        None
+    };
+    WideTerm {
+        width: a.width,
+        limbs,
+        masks,
     }
 }
 
@@ -1299,6 +2900,157 @@ impl Expr {
 struct Unknown {
     fields: fxhash::FxHashMap<usize, u64>,
     inputs: fxhash::FxHashMap<usize, u64>,
+    two_state: bool,
+}
+
+fn const_expr_bits(expr: &Expr) -> Option<(u32, u64)> {
+    match expr {
+        Expr::Literal(width, value) => Some((*width, *value & low(*width))),
+        Expr::Resize {
+            value,
+            width,
+            signed,
+        } => {
+            if *width > 64 {
+                return None;
+            }
+            let (old, bits) = const_expr_bits(value)?;
+            let resized = if old >= *width {
+                bits & low(*width)
+            } else if *signed && (bits >> (old - 1)) & 1 == 1 {
+                (bits | !low(old)) & low(*width)
+            } else {
+                bits
+            };
+            Some((*width, resized))
+        }
+        _ => None,
+    }
+}
+
+fn signed_bits(bits: u64, width: u32) -> i64 {
+    if width >= 64 {
+        bits as i64
+    } else {
+        ((bits << (64 - width)) as i64) >> (64 - width)
+    }
+}
+
+fn fold_literal_unary(op: &str, width: u32, bits: u64) -> Option<Expr> {
+    if !(1..=64).contains(&width) {
+        return None;
+    }
+    let m = low(width);
+    let v = bits & m;
+    Some(match op {
+        "two_state" => Expr::Literal(width, v),
+        "!" => Expr::Literal(1, u64::from(v == 0)),
+        "~" => Expr::Literal(width, (!v) & m),
+        "-" => Expr::Literal(width, v.wrapping_neg() & m),
+        "&" => Expr::Literal(1, u64::from(v == m)),
+        "~&" => Expr::Literal(1, u64::from(v != m)),
+        "|" => Expr::Literal(1, u64::from(v != 0)),
+        "~|" => Expr::Literal(1, u64::from(v == 0)),
+        "^" => Expr::Literal(1, u64::from(v.count_ones() & 1)),
+        "~^" | "^~" => Expr::Literal(1, u64::from((v.count_ones() & 1) == 0)),
+        _ => return None,
+    })
+}
+
+fn fold_literal_binary(op: &str, left: &Expr, right: &Expr, signed: bool) -> Option<Expr> {
+    let (Expr::Literal(lw, lv), Expr::Literal(rw, rv)) = (left, right) else {
+        return None;
+    };
+    if !(1..=64).contains(lw) || !(1..=64).contains(rw) {
+        return None;
+    }
+    let m = low(*lw);
+    let a = *lv & m;
+    let b = *rv & low(*rw);
+    Some(match op {
+        "&&" => Expr::Literal(1, u64::from(a != 0 && b != 0)),
+        "||" => Expr::Literal(1, u64::from(a != 0 || b != 0)),
+        "<->" => Expr::Literal(1, u64::from((a != 0) == (b != 0))),
+        "<<" | "<<<" => Expr::Literal(*lw, if b >= 64 { 0 } else { (a << b) & m }),
+        ">>" => Expr::Literal(*lw, if b >= 64 { 0 } else { a >> b }),
+        ">>>" => {
+            if signed {
+                let sa = signed_bits(a, *lw);
+                let res = if b >= 64 {
+                    if sa < 0 { m } else { 0 }
+                } else {
+                    (sa >> b) as u64 & m
+                };
+                Expr::Literal(*lw, res)
+            } else {
+                Expr::Literal(*lw, if b >= 64 { 0 } else { a >> b })
+            }
+        }
+        _ if *lw == *rw => match op {
+            "==" => Expr::Literal(1, u64::from(a == b)),
+            "!=" => Expr::Literal(1, u64::from(a != b)),
+            "<" => Expr::Literal(
+                1,
+                u64::from(if signed {
+                    signed_bits(a, *lw) < signed_bits(b, *lw)
+                } else {
+                    a < b
+                }),
+            ),
+            "<=" => Expr::Literal(
+                1,
+                u64::from(if signed {
+                    signed_bits(a, *lw) <= signed_bits(b, *lw)
+                } else {
+                    a <= b
+                }),
+            ),
+            ">" => Expr::Literal(
+                1,
+                u64::from(if signed {
+                    signed_bits(a, *lw) > signed_bits(b, *lw)
+                } else {
+                    a > b
+                }),
+            ),
+            ">=" => Expr::Literal(
+                1,
+                u64::from(if signed {
+                    signed_bits(a, *lw) >= signed_bits(b, *lw)
+                } else {
+                    a >= b
+                }),
+            ),
+            "+" => Expr::Literal(*lw, a.wrapping_add(b) & m),
+            "-" => Expr::Literal(*lw, a.wrapping_sub(b) & m),
+            "*" => Expr::Literal(*lw, a.wrapping_mul(b) & m),
+            "&" => Expr::Literal(*lw, a & b),
+            "|" => Expr::Literal(*lw, a | b),
+            "^" => Expr::Literal(*lw, a ^ b),
+            "~^" | "^~" => Expr::Literal(*lw, (!(a ^ b)) & m),
+            "/" | "%" if b != 0 => {
+                if !signed {
+                    Expr::Literal(*lw, if op == "/" { a / b } else { a % b })
+                } else {
+                    let sign = 1u64 << (*lw - 1);
+                    let na = a & sign != 0;
+                    let nb = b & sign != 0;
+                    let ua = if na { a.wrapping_neg() & m } else { a };
+                    let ub = if nb { b.wrapping_neg() & m } else { b };
+                    let res = if op == "/" {
+                        let q = ua / ub;
+                        if na ^ nb { q.wrapping_neg() & m } else { q }
+                    } else {
+                        let r = ua % ub;
+                        if na { r.wrapping_neg() & m } else { r }
+                    };
+                    Expr::Literal(*lw, res)
+                }
+            }
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 /// The error of a constraint whose value or guard X or Z bits decide
@@ -1444,6 +3196,7 @@ fn binary_mask(
                 node(Sort::Bool, "or", vec![x_truth(a, ma), x_truth(b, mb)]),
             ))
         }
+        "<->" => boolean(node(Sort::Bool, "or", vec![x_truth(a, ma), x_truth(b, mb)])),
         "<" | "<=" | ">" | ">=" => boolean(not_zero(&either)),
         // A known 0 of the other operand masks an X bit of `&`, a known 1
         // of `|` (11.4.8).
@@ -1465,7 +3218,7 @@ fn binary_mask(
                 op2("bvor", mb.clone(), invert(b)),
             ),
         ),
-        "^" => either,
+        "^" | "~^" | "^~" => either,
         // A shift moves the X bits of its value; an X amount makes all X
         // (11.4.10).
         "<<" | "<<<" | ">>" | ">>>" => ite(
@@ -1473,7 +3226,7 @@ fn binary_mask(
             shifted(op, ma.clone(), b.clone(), signed),
             bv(width, low(width)),
         ),
-        "+" | "-" | "*" | "/" => any_x(&either, width),
+        "+" | "-" | "*" | "/" | "%" => any_x(&either, width),
         _ => return Err("invalid constraint binary operation".into()),
     })
 }
@@ -1622,6 +3375,22 @@ fn not_zero(value: &Term) -> Term {
     not(eq(value.clone(), bv(width_of(value), 0)))
 }
 
+fn combine_exprs(mut each: Vec<Expr>, any: bool) -> Expr {
+    match each.len() {
+        0 => Expr::Literal(1, u64::from(!any)),
+        1 => each.pop().expect("one constraint"),
+        len => {
+            let right = each.split_off(len / 2);
+            Expr::Binary {
+                op: if any { "||" } else { "&&" }.into(),
+                left: Box::new(combine_exprs(each, any)),
+                right: Box::new(combine_exprs(right, any)),
+                signed: false,
+            }
+        }
+    }
+}
+
 impl Heap {
     /// `constraint` of object `object` with each loop over a state array
     /// replaced by the conjunction of its body for each element, which
@@ -1680,13 +3449,16 @@ impl Heap {
             _ => {}
         }
         // A variable of another object the call solves is not known.
-        if expr.mentions_solved() {
+        if expr.mentions_solved() || expr.wide_width().is_some() {
             return None;
         }
         // The fields and array sizes as the solver takes them: a value when
         // the call does not randomize it, free otherwise, with the X and Z
         // bits of a 4-state one, as those of an input of the call.
-        let mut unknown = Unknown::default();
+        let mut unknown = Unknown {
+            two_state: program.two_state,
+            ..Unknown::default()
+        };
         for &(input, mask) in &program.unknown_inputs {
             if let Some(&bits) = inputs.get(mask) {
                 unknown.inputs.insert(input, bits);
@@ -1816,6 +3588,96 @@ impl Heap {
         }
     }
 
+    fn store_wide_field(&mut self, object: Handle, field: &Field, words: &[u64]) {
+        let bytes = field.width.div_ceil(8) as usize;
+        for (word, &raw) in words.iter().enumerate() {
+            let width = field.word_width(word);
+            let len = width.div_ceil(8) as usize;
+            let mask = u64::MAX >> (64 - width);
+            let value = raw & mask;
+            let offset = field.offset as usize + word * 8;
+            if field.four_state {
+                self.store(object, offset, len, !value & mask);
+                self.store(object, offset + bytes, len, mask);
+            } else {
+                self.store(object, offset, len, value);
+            }
+        }
+    }
+
+    fn wide_field_operand(&mut self, object: Handle, field: &Field) -> Expr {
+        let bytes = field.width.div_ceil(8) as usize;
+        let words = field.words();
+        let mut values = Vec::with_capacity(words);
+        let mut masks = Vec::with_capacity(words);
+        let mut any_unknown = false;
+        for word in 0..words {
+            let width = field.word_width(word);
+            let len = width.div_ceil(8) as usize;
+            let bits = u64::MAX >> (64 - width);
+            let offset = field.offset as usize + word * 8;
+            let raw = self.load(object, offset, len);
+            if field.four_state {
+                let unknown = !self.load(object, offset + bytes, len) & bits;
+                any_unknown |= unknown != 0;
+                values.push(!raw & bits & !unknown);
+                masks.push(unknown);
+            } else {
+                values.push(raw & bits);
+                masks.push(0);
+            }
+        }
+        if any_unknown {
+            Expr::WideMaskedLiteral(field.width, values, masks)
+        } else {
+            Expr::WideLiteral(field.width, values)
+        }
+    }
+
+    fn wide_record_operand(
+        &mut self,
+        contents: Handle,
+        position: Option<usize>,
+        array: &Array,
+    ) -> Expr {
+        let width = array.record_width;
+        let words = array.words();
+        let plane = width.div_ceil(8) as usize;
+        let record = position
+            .and_then(|pos| self.sequence_element(contents, pos))
+            .map(|h| h as Handle);
+        let Some(record) = record.filter(|&h| h != crate::objects::NULL) else {
+            if array.record_four_state {
+                let masks = (0..words).map(|i| low(array.word_width(i))).collect();
+                return Expr::WideMaskedLiteral(width, vec![0; words], masks);
+            }
+            return Expr::WideLiteral(width, vec![0; words]);
+        };
+        let mut values = Vec::with_capacity(words);
+        let mut masks = Vec::with_capacity(words);
+        let mut any_unknown = false;
+        for i in 0..words {
+            let w = array.word_width(i);
+            let bits = low(w);
+            let len = w.div_ceil(8) as usize;
+            let raw = self.load(record, i * 8, len);
+            if array.record_four_state {
+                let unknown = !self.load(record, plane + i * 8, len) & bits;
+                any_unknown |= unknown != 0;
+                values.push(!raw & bits & !unknown);
+                masks.push(unknown);
+            } else {
+                values.push(raw & bits);
+                masks.push(0);
+            }
+        }
+        if any_unknown {
+            Expr::WideMaskedLiteral(width, values, masks)
+        } else {
+            Expr::WideLiteral(width, values)
+        }
+    }
+
     fn store_field(&mut self, object: Handle, field: &Field, value: u64) {
         let bytes = field.width.div_ceil(8) as usize;
         if field.four_state {
@@ -1913,6 +3775,1004 @@ impl Heap {
         }
     }
 
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_unique(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        items: &[UniqueItem],
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Result<Expr, String> {
+        let mut values = Vec::new();
+        for item in items {
+            match item {
+                UniqueItem::Scalar(expr) => {
+                    values.push(self.unroll(
+                        object, program, expr, loops, solved, arrays, check_only, inputs,
+                    )?);
+                }
+                UniqueItem::Array {
+                    array,
+                    width,
+                    range,
+                } => {
+                    if !(1..=64).contains(width) {
+                        return Err("invalid constraint element width".into());
+                    }
+                    let read = program
+                        .arrays
+                        .get(*array)
+                        .ok_or("invalid constraint array")?;
+                    if !check_only
+                        && !program.handles.contains(&read.offset)
+                        && self.random_mode(object, read.offset, read.random)
+                        && !arrays.elements.contains_key(&(object, *array))
+                    {
+                        return Err(
+                            "a uniqueness constraint over an array the call randomizes".into()
+                        );
+                    }
+                    let contents =
+                        self.load(object, read.offset as usize, crate::HANDLE_BYTES) as Handle;
+                    let length = match arrays.elements.get(&(object, *array)) {
+                        Some(&(_, length)) => length,
+                        None => self.sequence_len(contents),
+                    };
+                    let (start, end) = match range {
+                        None => (0, length),
+                        Some((lo, hi)) => {
+                            if *lo > *hi || (*lo as usize) >= length {
+                                (0, 0)
+                            } else {
+                                (*lo as usize, ((*hi as usize).min(length - 1)) + 1)
+                            }
+                        }
+                    };
+                    for pos in start..end {
+                        if let Some(&(base, _)) = arrays.elements.get(&(object, *array)) {
+                            values.push(Expr::Solved(base + pos));
+                        } else {
+                            values.push(self.sequence_operand(
+                                contents,
+                                Some(pos),
+                                *width,
+                                crate::containers::Layout(read.layout).two_state(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let pairs_count = values.len().saturating_mul(values.len().saturating_sub(1)) / 2;
+        if pairs_count > 1_000_000 {
+            return Err("uniqueness constraint expansion limit".into());
+        }
+        let mut pairs = Vec::with_capacity(pairs_count);
+        for (i, left) in values.iter().enumerate() {
+            for right in &values[i + 1..] {
+                pairs.push(Expr::Binary {
+                    op: "!=".into(),
+                    left: Box::new(left.clone()),
+                    right: Box::new(right.clone()),
+                    signed: false,
+                });
+            }
+        }
+        Ok(combine_exprs(pairs, false))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_range_foreach(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        start: i64,
+        end: i64,
+        body: &Expr,
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Result<Expr, String> {
+        if start.abs_diff(end) > 65_536 {
+            return Err("constraint foreach range limit".into());
+        }
+        let mut each = Vec::new();
+        let mut index = start;
+        loop {
+            loops.push((usize::MAX, index as u64));
+            each.push(self.unroll(
+                object, program, body, loops, solved, arrays, check_only, inputs,
+            )?);
+            loops.pop();
+            if index == end {
+                break;
+            }
+            if start <= end {
+                index += 1;
+            } else {
+                index -= 1;
+            }
+        }
+        Ok(combine_exprs(each, false))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_dynamic_select(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        value: &Expr,
+        offset: &Expr,
+        width: u32,
+        in_bounds: &Expr,
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Result<Expr, String> {
+        let value = self.unroll(
+            object, program, value, loops, solved, arrays, check_only, inputs,
+        )?;
+        let offset = self.unroll(
+            object, program, offset, loops, solved, arrays, check_only, inputs,
+        )?;
+        let in_bounds = self.unroll(
+            object, program, in_bounds, loops, solved, arrays, check_only, inputs,
+        )?;
+        Ok(match const_expr_bits(&in_bounds) {
+            Some((_, 0)) => {
+                if program.two_state {
+                    Expr::Literal(width, 0)
+                } else {
+                    Expr::MaskedLiteral(width, 0, low(width))
+                }
+            }
+            Some((_, _)) if const_expr_bits(&offset).is_some() => {
+                let (_, lo) = const_expr_bits(&offset).unwrap();
+                let shifted = if lo == 0 {
+                    value
+                } else {
+                    Expr::Binary {
+                        op: ">>".into(),
+                        left: Box::new(value),
+                        right: Box::new(Expr::Literal(32, lo)),
+                        signed: false,
+                    }
+                };
+                Expr::Resize {
+                    value: Box::new(shifted),
+                    width,
+                    signed: false,
+                }
+            }
+            _ => Expr::DynamicSelect {
+                value: Box::new(value),
+                offset: Box::new(offset),
+                width,
+                in_bounds: Box::new(in_bounds),
+            },
+        })
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_reduce(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        array: usize,
+        op: ReduceOp,
+        body: &Expr,
+        width: u32,
+        signed: bool,
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Result<Expr, String> {
+        if !(1..=64).contains(&width) {
+            return Err("invalid constraint reduction width".into());
+        }
+        let read = program
+            .arrays
+            .get(array)
+            .ok_or("invalid constraint array")?;
+        if !check_only
+            && !program.handles.contains(&read.offset)
+            && self.random_mode(object, read.offset, read.random)
+            && !arrays.elements.contains_key(&(object, array))
+        {
+            return Err("a constraint reduction over an array the call randomizes".into());
+        }
+        let contents = self.load(object, read.offset as usize, crate::HANDLE_BYTES) as Handle;
+        let length = match arrays.elements.get(&(object, array)) {
+            Some(&(_, length)) => length,
+            None => self.sequence_len(contents),
+        };
+        if length == 0 {
+            let identity = match op {
+                ReduceOp::Sum | ReduceOp::Or | ReduceOp::Xor => 0,
+                ReduceOp::Product => 1,
+                ReduceOp::And => low(width),
+            };
+            return Ok(Expr::Literal(width, identity));
+        }
+        let mut each = Vec::with_capacity(length);
+        for index in 0..length as u64 {
+            loops.push((array, index));
+            each.push(self.unroll(
+                object, program, body, loops, solved, arrays, check_only, inputs,
+            )?);
+            loops.pop();
+        }
+        let bin_op = match op {
+            ReduceOp::Sum => "+",
+            ReduceOp::Product => "*",
+            ReduceOp::And => "&",
+            ReduceOp::Or => "|",
+            ReduceOp::Xor => "^",
+        };
+        while each.len() > 1 {
+            let mut next = Vec::with_capacity(each.len().div_ceil(2));
+            let mut iter = each.into_iter();
+            while let Some(left) = iter.next() {
+                next.push(match iter.next() {
+                    Some(right) => {
+                        if let Some(folded) = fold_literal_binary(bin_op, &left, &right, signed) {
+                            folded
+                        } else {
+                            Expr::Binary {
+                                op: bin_op.into(),
+                                left: Box::new(left),
+                                right: Box::new(right),
+                                signed,
+                            }
+                        }
+                    }
+                    None => left,
+                });
+            }
+            each = next;
+        }
+        Ok(each.pop().expect("non-empty reduction"))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_wide_zero_check(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        op: &str,
+        left: &Expr,
+        right: &Expr,
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Option<Result<Expr, String>> {
+        for (value, zero) in [(left, right), (right, left)] {
+            let mut zero = zero;
+            while let Expr::Resize { value, .. } = zero {
+                zero = value;
+            }
+            if !matches!(zero, Expr::Literal(_, 0)) {
+                continue;
+            }
+            let (value, count) = match value {
+                Expr::Binary {
+                    op, left, right, ..
+                } if op == ">>" => (left.as_ref(), Some(right.as_ref())),
+                _ => (value, None),
+            };
+            let Expr::Element {
+                level,
+                member: None,
+                width,
+            } = value
+            else {
+                continue;
+            };
+            if *width <= 64 {
+                continue;
+            }
+            let &(slot, position) = match loops.get(*level as usize) {
+                Some(entry) => entry,
+                None => return Some(Err("invalid constraint loop".into())),
+            };
+            let array = &program.arrays[slot];
+            let count = match count {
+                None => 0,
+                Some(count) => {
+                    let count = match self.unroll(
+                        object, program, count, loops, solved, arrays, check_only, inputs,
+                    ) {
+                        Ok(expr) => expr,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    let (_, value, mask) = match self
+                        .known(object, program, &count, check_only, inputs)
+                    {
+                        Some(known) => known,
+                        None => return Some(Err("random shift of a wide array element".into())),
+                    };
+                    if mask != 0 {
+                        return Some(Err(UNKNOWN_VALUE.into()));
+                    }
+                    value.min(u64::from(*width)) as u32
+                }
+            };
+            let mut comparisons = Vec::new();
+            for i in (count / 64) as usize..array.words() {
+                let bits = array.word_width(i);
+                let mask = u64::MAX >> (64 - bits);
+                let ignore = count.saturating_sub(i as u32 * 64);
+                if ignore >= bits {
+                    continue;
+                }
+                let retained = mask << ignore & mask;
+                let word = if let Some(&(base, _)) = arrays.elements.get(&(object, slot)) {
+                    let word = Expr::Solved(base + position as usize * array.words() + i);
+                    if ignore == 0 {
+                        word
+                    } else {
+                        Expr::Binary {
+                            op: "&".into(),
+                            left: Box::new(word),
+                            right: Box::new(Expr::Literal(bits, retained)),
+                            signed: false,
+                        }
+                    }
+                } else {
+                    let contents =
+                        self.load(object, array.offset as usize, crate::HANDLE_BYTES) as Handle;
+                    let record = match self.sequence_element(contents, position as usize) {
+                        Some(r) => r as Handle,
+                        None => return Some(Err("constraint array element".into())),
+                    };
+                    let bytes = bits.div_ceil(8) as usize;
+                    let value = self.load(record, i * 8, bytes);
+                    // A logical shift discards both planes. Let the
+                    // comparison decide if any remaining X/Z matters.
+                    let (value, unknown) = if array.record_four_state {
+                        let plane = width.div_ceil(8) as usize;
+                        (!value, !self.load(record, plane + i * 8, bytes) & retained)
+                    } else {
+                        (value, 0)
+                    };
+                    if unknown == 0 {
+                        Expr::Literal(bits, value & retained)
+                    } else {
+                        Expr::MaskedLiteral(bits, value & retained, unknown)
+                    }
+                };
+                comparisons.push(Expr::Binary {
+                    op: op.to_owned(),
+                    left: Box::new(word),
+                    right: Box::new(Expr::Literal(bits, 0)),
+                    signed: false,
+                });
+            }
+            return Some(Ok(combine_exprs(comparisons, op == "!=")));
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_foreach(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        array: usize,
+        body: &Expr,
+        any: bool,
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Result<Expr, String> {
+        let looped = program
+            .arrays
+            .get(array)
+            .ok_or("invalid constraint array")?;
+        let offset = looped.offset;
+        // An array the call randomizes has a solver variable for
+        // each element (see `Arrays`).
+        if !check_only
+            && !program.handles.contains(&offset)
+            && self.random_mode(object, offset, looped.random)
+            && !arrays.elements.contains_key(&(object, array))
+        {
+            return Err("a constraint loop over an array the call randomizes".into());
+        }
+        let contents = self.load(object, offset as usize, crate::HANDLE_BYTES) as Handle;
+        // A random array has the elements of its solved size, which
+        // a solve of sizes may have given it (see `Phase::Sizes`).
+        let length = match arrays.elements.get(&(object, array)) {
+            Some(&(_, length)) => length,
+            None => self.sequence_len(contents),
+        };
+        let mut each = Vec::new();
+        for index in 0..length as u64 {
+            loops.push((array, index));
+            each.push(self.unroll(
+                object, program, body, loops, solved, arrays, check_only, inputs,
+            )?);
+            loops.pop();
+        }
+        Ok(combine_exprs(each, any))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_element(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        level: u32,
+        member: Option<u32>,
+        width: u32,
+        loops: &[(usize, u64)],
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+    ) -> Result<Expr, String> {
+        if width == 0 || width > 65_536 || (member.is_some() && width > 64) {
+            return Err("invalid constraint element width".into());
+        }
+        let &(array, index) = loops.get(level as usize).ok_or("invalid constraint loop")?;
+        if member.is_none()
+            && let Some(&(base, _)) = arrays.elements.get(&(object, array))
+        {
+            if width > 64 {
+                let words = program.arrays[array].words();
+                return Ok(Expr::WideSolved {
+                    start: base + index as usize * words,
+                    width,
+                });
+            }
+            return Ok(Expr::Solved(base + index as usize));
+        }
+        let offset = program.arrays[array].offset;
+        let contents = self.load(object, offset as usize, crate::HANDLE_BYTES) as Handle;
+        if member.is_none() {
+            if width > 64 {
+                return Ok(self.wide_record_operand(
+                    contents,
+                    Some(index as usize),
+                    &program.arrays[array],
+                ));
+            }
+            return Ok(self.sequence_operand(
+                contents,
+                Some(index as usize),
+                width,
+                crate::containers::Layout(program.arrays[array].layout).two_state(),
+            ));
+        }
+        let value = self
+            .sequence_element(contents, index as usize)
+            .ok_or("constraint array element")?;
+        let value = match member {
+            None => value,
+            Some(member) => {
+                let element = value as Handle;
+                if element == crate::objects::NULL {
+                    return Err("a null object handle in a constraint".into());
+                }
+                // A random member of an object the call solves is
+                // its solver variable; a fixed one, its value.
+                if let Some(field) = self.solver_variable(element, member, solved, check_only) {
+                    return Ok(Expr::Solved(field));
+                }
+                self.load(element, member as usize, width.div_ceil(8) as usize)
+            }
+        };
+        Ok(Expr::Literal(width, value & (u64::MAX >> (64 - width))))
+    }
+
+    #[inline(never)]
+    fn unroll_sum(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        array: usize,
+        arrays: &Arrays,
+    ) -> Result<Expr, String> {
+        let summed = program
+            .arrays
+            .get(array)
+            .ok_or("invalid constraint array")?;
+        let width = summed.width;
+        if !(1..=64).contains(&width) {
+            return Err("invalid constraint array element width".into());
+        }
+        let contents = self.load(object, summed.offset as usize, crate::HANDLE_BYTES) as Handle;
+        let length = self.sequence_len(contents);
+        let mask = u64::MAX >> (64 - width);
+        Ok(match arrays.elements.get(&(object, array)) {
+            // The sum of the solver variables of its elements, at
+            // their width, as a balanced tree.
+            Some(&(base, length)) => {
+                fn add(mut each: Vec<Expr>, width: u32) -> Expr {
+                    match each.len() {
+                        0 => Expr::Literal(width, 0),
+                        1 => each.pop().expect("one term"),
+                        len => {
+                            let right = each.split_off(len / 2);
+                            Expr::Binary {
+                                op: "+".into(),
+                                left: Box::new(add(each, width)),
+                                right: Box::new(add(right, width)),
+                                signed: false,
+                            }
+                        }
+                    }
+                }
+                add(
+                    (0..length)
+                        .map(|index| Expr::Solved(base + index))
+                        .collect(),
+                    width,
+                )
+            }
+            // The sum of its elements' values.
+            None => {
+                let mut total = 0u64;
+                for index in 0..length {
+                    let (value, unknown) = self
+                        .sequence_planes(contents, index)
+                        .ok_or("constraint array element")?;
+                    if unknown != 0 {
+                        return Ok(Expr::MaskedLiteral(width, 0, mask));
+                    }
+                    total = total.wrapping_add(value);
+                }
+                Expr::Literal(width, total & mask)
+            }
+        })
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_member(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        constraint: &Expr,
+        handle: u32,
+        member: u32,
+        width: u32,
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Result<Expr, String> {
+        if !(1..=64).contains(&width) {
+            return Err("invalid constraint member width".into());
+        }
+        let mut position = |heap: &mut Self, index: &Expr| -> Result<usize, String> {
+            let value = heap.unroll(
+                object, program, index, loops, solved, arrays, check_only, inputs,
+            )?;
+            if let Expr::Literal(_, index) = value {
+                return Ok(index as usize);
+            }
+            let (_, index, mask) = heap
+                .known(object, program, &value, check_only, inputs)
+                .ok_or("an array position the solver chooses in a constraint")?;
+            Ok(if mask == 0 {
+                index as usize
+            } else {
+                usize::MAX
+            })
+        };
+        let mut target = match constraint {
+            Expr::Member {
+                input: Some(input), ..
+            }
+            | Expr::ChainedMember {
+                input: Some(input), ..
+            } => *inputs.get(*input).ok_or("missing constraint input")? as Handle,
+            Expr::IndexedMember {
+                index: Some(index), ..
+            } => {
+                let sequence = self.load(object, handle as usize, crate::HANDLE_BYTES) as Handle;
+                let index = position(self, index)?;
+                self.sequence_element(sequence, index).unwrap_or(0) as Handle
+            }
+            _ => self.load(object, handle as usize, crate::HANDLE_BYTES) as Handle,
+        };
+        for offset in constraint.intermediate_handles() {
+            if target == crate::objects::NULL {
+                return Err("a null object handle in a constraint".into());
+            }
+            target = self.load(target, *offset as usize, crate::HANDLE_BYTES) as Handle;
+        }
+        if target == crate::objects::NULL {
+            return Err("a null object handle in a constraint".into());
+        }
+        if let Expr::IndexedMember {
+            element: Some(index),
+            ..
+        } = constraint
+        {
+            let index = position(self, index)?;
+            if let Some(&(_, child)) = solved.get(&target)
+                && let Some(array) = child.arrays.iter().position(|array| array.offset == member)
+            {
+                return self.unroll(
+                    target,
+                    child,
+                    &Expr::ElementAt {
+                        array,
+                        index: index as u64,
+                        width,
+                    },
+                    loops,
+                    solved,
+                    arrays,
+                    check_only,
+                    inputs,
+                );
+            }
+            let sequence = self.load(target, member as usize, crate::HANDLE_BYTES) as Handle;
+            let two_state = self
+                .container(sequence)
+                .is_none_or(|array| array.layout().two_state());
+            return Ok(self.sequence_operand(sequence, Some(index), width, two_state));
+        }
+        // A random member of an object the call solves is its
+        // solver variable; a fixed one, or one of another object,
+        // its value, which a guard reads before solving (18.5.13).
+        if let Some(field) = self.solver_variable(target, member, solved, check_only) {
+            return Ok(Expr::Solved(field));
+        }
+        let four_state = matches!(
+            constraint,
+            Expr::IndexedMember {
+                four_state: true,
+                ..
+            }
+        );
+        let (value, mask) = self.scalar_bits(target, member, width, four_state);
+        if mask == 0 {
+            Ok(Expr::Literal(width, value))
+        } else {
+            Ok(Expr::MaskedLiteral(width, value, mask))
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_element_at(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        constraint: &Expr,
+        array: usize,
+        width: u32,
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Result<Expr, String> {
+        if width == 0 || width > 65_536 {
+            return Err("invalid constraint element width".into());
+        }
+        let read = program
+            .arrays
+            .get(array)
+            .ok_or("invalid constraint array")?;
+        // The position, none with X or Z bits: that of a state
+        // expression is known before solving (18.5.13); if the index depends
+        // on solver variables, build a balanced mux tree over all elements.
+        let (position, dynamic_index) = match constraint {
+            Expr::ElementOf { index, .. } => {
+                let index = self.unroll(
+                    object, program, index, loops, solved, arrays, check_only, inputs,
+                )?;
+                match self.known(object, program, &index, check_only, inputs) {
+                    Some((_, value, mask)) => (
+                        (mask == 0)
+                            .then_some(value)
+                            .and_then(|v| usize::try_from(v).ok()),
+                        None,
+                    ),
+                    None => (None, Some(index)),
+                }
+            }
+            Expr::ElementAt { index, .. } => (usize::try_from(*index).ok(), None),
+            _ => unreachable!("an element"),
+        };
+        if let Some(index_expr) = dynamic_index {
+            let contents = self.load(object, read.offset as usize, crate::HANDLE_BYTES) as Handle;
+            let (base_opt, length) = match arrays.elements.get(&(object, array)) {
+                Some(&(base, length)) => (Some(base), length),
+                None => {
+                    if !check_only && self.random_mode(object, read.offset, read.random) {
+                        return Err(
+                            "a constraint on an element of an array the call randomizes".into()
+                        );
+                    }
+                    (None, self.sequence_len(contents))
+                }
+            };
+            if length > 1024 {
+                return Err("random array index over more than 1024 elements".into());
+            }
+            let two_state = crate::containers::Layout(read.layout).two_state();
+            let default = if width > 64 {
+                self.wide_record_operand(0, None, read)
+            } else {
+                self.sequence_operand(0, None, width, two_state)
+            };
+            if length == 0 {
+                return Ok(default);
+            }
+            let elems: Vec<Expr> = (0..length)
+                .map(|pos| match base_opt {
+                    Some(base) => {
+                        if width > 64 {
+                            Expr::WideSolved {
+                                start: base + pos * read.words(),
+                                width,
+                            }
+                        } else {
+                            Expr::Solved(base + pos)
+                        }
+                    }
+                    None => {
+                        if width > 64 {
+                            self.wide_record_operand(contents, Some(pos), read)
+                        } else {
+                            self.sequence_operand(contents, Some(pos), width, two_state)
+                        }
+                    }
+                })
+                .collect();
+            fn mux_tree(index: &Expr, elems: &[Expr], lo: usize, hi: usize) -> Expr {
+                if hi - lo == 1 {
+                    return elems[lo].clone();
+                }
+                let mid = lo + (hi - lo) / 2;
+                let cond = Expr::Binary {
+                    op: "<".into(),
+                    left: Box::new(index.clone()),
+                    right: Box::new(Expr::Literal(64, mid as u64)),
+                    signed: false,
+                };
+                Expr::Ite {
+                    condition: Box::new(cond),
+                    yes: Box::new(mux_tree(index, elems, lo, mid)),
+                    no: Box::new(mux_tree(index, elems, mid, hi)),
+                }
+            }
+            let in_bounds = Expr::Binary {
+                op: "<".into(),
+                left: Box::new(index_expr.clone()),
+                right: Box::new(Expr::Literal(64, length as u64)),
+                signed: false,
+            };
+            let tree = mux_tree(&index_expr, &elems, 0, length);
+            return Ok(Expr::Ite {
+                condition: Box::new(in_bounds),
+                yes: Box::new(tree),
+                no: Box::new(default),
+            });
+        }
+        // An element past the end reads as the default value
+        // (IEEE 1800-2023 7.4.6).
+        if let Some(&(base, length)) = arrays.elements.get(&(object, array)) {
+            return Ok(match position {
+                Some(index) if index < length => {
+                    if width > 64 {
+                        Expr::WideSolved {
+                            start: base + index * read.words(),
+                            width,
+                        }
+                    } else {
+                        Expr::Solved(base + index)
+                    }
+                }
+                _ if width > 64 => self.wide_record_operand(0, None, read),
+                _ => self.sequence_operand(
+                    0,
+                    None,
+                    width,
+                    crate::containers::Layout(read.layout).two_state(),
+                ),
+            });
+        }
+        if !check_only && self.random_mode(object, read.offset, read.random) {
+            return Err("a constraint on an element of an array the call randomizes".into());
+        }
+        let contents = self.load(object, read.offset as usize, crate::HANDLE_BYTES) as Handle;
+        if width > 64 {
+            return Ok(self.wide_record_operand(contents, position, read));
+        }
+        Ok(self.sequence_operand(
+            contents,
+            position,
+            width,
+            crate::containers::Layout(read.layout).two_state(),
+        ))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_dist(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        membership: &Expr,
+        choices: &[DistChoice],
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Result<Expr, String> {
+        let dynamic = choices.iter().any(|choice| choice.state.is_some());
+        let mut resolved = Vec::new();
+        for choice in choices {
+            let mut weight = choice.weight.clone();
+            if let Some(state) = &choice.state {
+                weight *= state.multiplier(|expr| {
+                    let value = self.unroll(
+                        object, program, expr, loops, solved, arrays, check_only, inputs,
+                    )?;
+                    let (width, bits, mask) = self
+                        .known(object, program, &value, check_only, inputs)
+                        .ok_or("a distribution weight or per-value bound the solver chooses")?;
+                    if mask != 0 {
+                        return Err(UNKNOWN_VALUE.into());
+                    }
+                    Ok((width, bits))
+                })?;
+            }
+            if weight == num_bigint::BigUint::ZERO {
+                continue;
+            }
+            resolved.push(DistChoice {
+                predicate: self.unroll(
+                    object,
+                    program,
+                    &choice.predicate,
+                    loops,
+                    solved,
+                    arrays,
+                    check_only,
+                    inputs,
+                )?,
+                weight,
+                state: None,
+            });
+        }
+        // Rebuild membership from the remaining items. A zero-weight
+        // item does not exclude values covered by another item.
+        let membership = if dynamic {
+            combine_exprs(
+                resolved
+                    .iter()
+                    .map(|choice| choice.predicate.clone())
+                    .collect(),
+                true,
+            )
+        } else {
+            self.unroll(
+                object, program, membership, loops, solved, arrays, check_only, inputs,
+            )?
+        };
+        Ok(Expr::Dist {
+            membership: Box::new(membership),
+            choices: resolved,
+        })
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_ite(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        condition: &Expr,
+        yes: &Expr,
+        no: &Expr,
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Result<Expr, String> {
+        let condition = self.unroll(
+            object, program, condition, loops, solved, arrays, check_only, inputs,
+        )?;
+        let known = self
+            .known(object, program, &condition, check_only, inputs)
+            .map(known_truth);
+        match known {
+            Some(Some(true)) => {
+                return self.unroll(
+                    object, program, yes, loops, solved, arrays, check_only, inputs,
+                );
+            }
+            Some(Some(false)) => {
+                return self.unroll(
+                    object, program, no, loops, solved, arrays, check_only, inputs,
+                );
+            }
+            _ => {}
+        }
+        let yes = self.unroll(
+            object, program, yes, loops, solved, arrays, check_only, inputs,
+        )?;
+        let no = self.unroll(
+            object, program, no, loops, solved, arrays, check_only, inputs,
+        )?;
+        Ok(Expr::Ite {
+            condition: Box::new(condition),
+            yes: Box::new(yes),
+            no: Box::new(no),
+        })
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_concat(
+        &mut self,
+        object: Handle,
+        program: &Program,
+        parts: &[Expr],
+        width: u32,
+        loops: &mut Vec<(usize, u64)>,
+        solved: &fxhash::FxHashMap<Handle, (usize, &Program)>,
+        arrays: &Arrays,
+        check_only: bool,
+        inputs: &[u64],
+    ) -> Result<Expr, String> {
+        let mut unrolled = Vec::with_capacity(parts.len());
+        for part in parts {
+            unrolled.push(self.unroll(
+                object, program, part, loops, solved, arrays, check_only, inputs,
+            )?);
+        }
+        if width <= 64 && unrolled.iter().all(|p| matches!(p, Expr::Literal(..))) {
+            let mut combined = 0u64;
+            for p in &unrolled {
+                if let Expr::Literal(pw, pv) = p {
+                    combined = if *pw == 64 {
+                        *pv
+                    } else {
+                        (combined << pw) | (*pv & low(*pw))
+                    };
+                }
+            }
+            Ok(Expr::Literal(width, combined & low(width)))
+        } else {
+            Ok(Expr::Concat {
+                parts: unrolled,
+                width,
+            })
+        }
+    }
+
     fn unroll(
         &mut self,
         object: Handle,
@@ -1924,24 +4784,6 @@ impl Heap {
         check_only: bool,
         inputs: &[u64],
     ) -> Result<Expr, String> {
-        // A balanced conjunction, or disjunction, stays within the
-        // solver's depth.
-        fn combine(mut each: Vec<Expr>, any: bool) -> Expr {
-            match each.len() {
-                0 => Expr::Literal(1, u64::from(!any)),
-                1 => each.pop().expect("one constraint"),
-                len => {
-                    let right = each.split_off(len / 2);
-                    Expr::Binary {
-                        op: if any { "||" } else { "&&" }.into(),
-                        left: Box::new(combine(each, any)),
-                        right: Box::new(combine(right, any)),
-                        signed: false,
-                    }
-                }
-            }
-        }
-        let boxed = |value: Expr| Box::new(value);
         // The solver has word-sized variables. Test a wide value for zero
         // by testing each word still present after the logical shift. The
         // shift count is a state expression, evaluated before the solve.
@@ -1949,142 +4791,50 @@ impl Heap {
             op, left, right, ..
         } = constraint
             && matches!(op.as_str(), "==" | "!=")
+            && let Some(result) = self.unroll_wide_zero_check(
+                object, program, op, left, right, loops, solved, arrays, check_only, inputs,
+            )
         {
-            for (value, zero) in [
-                (left.as_ref(), right.as_ref()),
-                (right.as_ref(), left.as_ref()),
-            ] {
-                let mut zero = zero;
-                while let Expr::Resize { value, .. } = zero {
-                    zero = value;
-                }
-                if !matches!(zero, Expr::Literal(_, 0)) {
-                    continue;
-                }
-                let (value, count) = match value {
-                    Expr::Binary {
-                        op, left, right, ..
-                    } if op == ">>" => (left.as_ref(), Some(right.as_ref())),
-                    _ => (value, None),
-                };
-                let Expr::Element {
-                    level,
-                    member: None,
-                    width,
-                } = value
-                else {
-                    continue;
-                };
-                if *width <= 64 {
-                    continue;
-                }
-                let &(slot, position) = loops
-                    .get(*level as usize)
-                    .ok_or("invalid constraint loop")?;
-                let array = &program.arrays[slot];
-                let count = match count {
-                    None => 0,
-                    Some(count) => {
-                        let count = self.unroll(
-                            object, program, count, loops, solved, arrays, check_only, inputs,
-                        )?;
-                        let (_, value, mask) = self
-                            .known(object, program, &count, check_only, inputs)
-                            .ok_or("random shift of a wide array element")?;
-                        if mask != 0 {
-                            return Err(UNKNOWN_VALUE.into());
-                        }
-                        value.min(u64::from(*width)) as u32
-                    }
-                };
-                let mut comparisons = Vec::new();
-                for i in (count / 64) as usize..array.words() {
-                    let bits = array.word_width(i);
-                    let mask = u64::MAX >> (64 - bits);
-                    let ignore = count.saturating_sub(i as u32 * 64);
-                    if ignore >= bits {
-                        continue;
-                    }
-                    let retained = mask << ignore & mask;
-                    let word = if let Some(&(base, _)) = arrays.elements.get(&(object, slot)) {
-                        let word = Expr::Solved(base + position as usize * array.words() + i);
-                        if ignore == 0 {
-                            word
-                        } else {
-                            Expr::Binary {
-                                op: "&".into(),
-                                left: boxed(word),
-                                right: boxed(Expr::Literal(bits, retained)),
-                                signed: false,
-                            }
-                        }
-                    } else {
-                        let contents =
-                            self.load(object, array.offset as usize, crate::HANDLE_BYTES) as Handle;
-                        let record = self
-                            .sequence_element(contents, position as usize)
-                            .ok_or("constraint array element")?
-                            as Handle;
-                        let bytes = bits.div_ceil(8) as usize;
-                        let value = self.load(record, i * 8, bytes);
-                        // A logical shift discards both planes. Let the
-                        // comparison decide if any remaining X/Z matters.
-                        let (value, unknown) = if array.record_four_state {
-                            let plane = width.div_ceil(8) as usize;
-                            (!value, !self.load(record, plane + i * 8, bytes) & retained)
-                        } else {
-                            (value, 0)
-                        };
-                        if unknown == 0 {
-                            Expr::Literal(bits, value & retained)
-                        } else {
-                            Expr::MaskedLiteral(bits, value & retained, unknown)
-                        }
-                    };
-                    comparisons.push(Expr::Binary {
-                        op: op.clone(),
-                        left: boxed(word),
-                        right: boxed(Expr::Literal(bits, 0)),
-                        signed: false,
-                    });
-                }
-                return Ok(combine(comparisons, op == "!="));
-            }
+            return result;
         }
         Ok(match constraint {
-            Expr::Foreach { array, body } | Expr::Any { array, body } => {
-                let any = matches!(constraint, Expr::Any { .. });
-                let looped = program
-                    .arrays
-                    .get(*array)
-                    .ok_or("invalid constraint array")?;
-                let offset = looped.offset;
-                // An array the call randomizes has a solver variable for
-                // each element (see `Arrays`).
-                if !check_only
-                    && !program.handles.contains(&offset)
-                    && self.random_mode(object, offset, looped.random)
-                    && !arrays.elements.contains_key(&(object, *array))
-                {
-                    return Err("a constraint loop over an array the call randomizes".into());
-                }
-                let contents = self.load(object, offset as usize, crate::HANDLE_BYTES) as Handle;
-                // A random array has the elements of its solved size, which
-                // a solve of sizes may have given it (see `Phase::Sizes`).
-                let length = match arrays.elements.get(&(object, *array)) {
-                    Some(&(_, length)) => length,
-                    None => self.sequence_len(contents),
-                };
-                let mut each = Vec::new();
-                for index in 0..length as u64 {
-                    loops.push((*array, index));
-                    each.push(self.unroll(
-                        object, program, body, loops, solved, arrays, check_only, inputs,
-                    )?);
-                    loops.pop();
-                }
-                combine(each, any)
-            }
+            Expr::Unique(items) => self.unroll_unique(
+                object, program, items, loops, solved, arrays, check_only, inputs,
+            )?,
+            Expr::RangeForeach { start, end, body } => self.unroll_range_foreach(
+                object, program, *start, *end, body, loops, solved, arrays, check_only, inputs,
+            )?,
+            Expr::DynamicSelect {
+                value,
+                offset,
+                width,
+                in_bounds,
+            } => self.unroll_dynamic_select(
+                object, program, value, offset, *width, in_bounds, loops, solved, arrays,
+                check_only, inputs,
+            )?,
+            Expr::Reduce {
+                array,
+                op,
+                body,
+                width,
+                signed,
+            } => self.unroll_reduce(
+                object, program, *array, *op, body, *width, *signed, loops, solved, arrays,
+                check_only, inputs,
+            )?,
+            Expr::Foreach { array, body } | Expr::Any { array, body } => self.unroll_foreach(
+                object,
+                program,
+                *array,
+                body,
+                matches!(constraint, Expr::Any { .. }),
+                loops,
+                solved,
+                arrays,
+                check_only,
+                inputs,
+            )?,
             Expr::Index { level } => {
                 let &(_, index) = loops
                     .get(*level as usize)
@@ -2095,105 +4845,10 @@ impl Heap {
                 level,
                 member,
                 width,
-            } => {
-                if !(1..=64).contains(width) {
-                    return Err("invalid constraint element width".into());
-                }
-                let &(array, index) = loops
-                    .get(*level as usize)
-                    .ok_or("invalid constraint loop")?;
-                if member.is_none()
-                    && let Some(&(base, _)) = arrays.elements.get(&(object, array))
-                {
-                    return Ok(Expr::Solved(base + index as usize));
-                }
-                let offset = program.arrays[array].offset;
-                let contents = self.load(object, offset as usize, crate::HANDLE_BYTES) as Handle;
-                if member.is_none() {
-                    return Ok(self.sequence_operand(
-                        contents,
-                        Some(index as usize),
-                        *width,
-                        crate::containers::Layout(program.arrays[array].layout).two_state(),
-                    ));
-                }
-                let value = self
-                    .sequence_element(contents, index as usize)
-                    .ok_or("constraint array element")?;
-                let value = match member {
-                    None => value,
-                    Some(member) => {
-                        let element = value as Handle;
-                        if element == crate::objects::NULL {
-                            return Err("a null object handle in a constraint".into());
-                        }
-                        // A random member of an object the call solves is
-                        // its solver variable; a fixed one, its value.
-                        if let Some(field) =
-                            self.solver_variable(element, *member, solved, check_only)
-                        {
-                            return Ok(Expr::Solved(field));
-                        }
-                        self.load(element, *member as usize, width.div_ceil(8) as usize)
-                    }
-                };
-                Expr::Literal(*width, value & (u64::MAX >> (64 - width)))
-            }
-            Expr::Sum(array) => {
-                let summed = program
-                    .arrays
-                    .get(*array)
-                    .ok_or("invalid constraint array")?;
-                let width = summed.width;
-                if !(1..=64).contains(&width) {
-                    return Err("invalid constraint array element width".into());
-                }
-                let contents =
-                    self.load(object, summed.offset as usize, crate::HANDLE_BYTES) as Handle;
-                let length = self.sequence_len(contents);
-                let mask = u64::MAX >> (64 - width);
-                match arrays.elements.get(&(object, *array)) {
-                    // The sum of the solver variables of its elements, at
-                    // their width, as a balanced tree.
-                    Some(&(base, length)) => {
-                        fn add(mut each: Vec<Expr>, width: u32) -> Expr {
-                            match each.len() {
-                                0 => Expr::Literal(width, 0),
-                                1 => each.pop().expect("one term"),
-                                len => {
-                                    let right = each.split_off(len / 2);
-                                    Expr::Binary {
-                                        op: "+".into(),
-                                        left: Box::new(add(each, width)),
-                                        right: Box::new(add(right, width)),
-                                        signed: false,
-                                    }
-                                }
-                            }
-                        }
-                        add(
-                            (0..length)
-                                .map(|index| Expr::Solved(base + index))
-                                .collect(),
-                            width,
-                        )
-                    }
-                    // The sum of its elements' values.
-                    None => {
-                        let mut total = 0u64;
-                        for index in 0..length {
-                            let (value, unknown) = self
-                                .sequence_planes(contents, index)
-                                .ok_or("constraint array element")?;
-                            if unknown != 0 {
-                                return Ok(Expr::MaskedLiteral(width, 0, mask));
-                            }
-                            total = total.wrapping_add(value);
-                        }
-                        Expr::Literal(width, total & mask)
-                    }
-                }
-            }
+            } => self.unroll_element(
+                object, program, *level, *member, *width, loops, solved, arrays, check_only,
+            )?,
+            Expr::Sum(array) => self.unroll_sum(object, program, *array, arrays)?,
             Expr::Member {
                 handle,
                 member,
@@ -2211,164 +4866,24 @@ impl Heap {
                 member,
                 width,
                 ..
-            } => {
-                if !(1..=64).contains(width) {
-                    return Err("invalid constraint member width".into());
-                }
-                let mut position = |heap: &mut Self, index: &Expr| -> Result<usize, String> {
-                    let value = heap.unroll(
-                        object, program, index, loops, solved, arrays, check_only, inputs,
-                    )?;
-                    if let Expr::Literal(_, index) = value {
-                        return Ok(index as usize);
-                    }
-                    let (_, index, mask) = heap
-                        .known(object, program, &value, check_only, inputs)
-                        .ok_or("an array position the solver chooses in a constraint")?;
-                    Ok(if mask == 0 {
-                        index as usize
-                    } else {
-                        usize::MAX
-                    })
-                };
-                let mut target = match constraint {
-                    Expr::Member {
-                        input: Some(input), ..
-                    }
-                    | Expr::ChainedMember {
-                        input: Some(input), ..
-                    } => *inputs.get(*input).ok_or("missing constraint input")? as Handle,
-                    Expr::IndexedMember {
-                        index: Some(index), ..
-                    } => {
-                        let sequence =
-                            self.load(object, *handle as usize, crate::HANDLE_BYTES) as Handle;
-                        let index = position(self, index)?;
-                        self.sequence_element(sequence, index).unwrap_or(0) as Handle
-                    }
-                    _ => self.load(object, *handle as usize, crate::HANDLE_BYTES) as Handle,
-                };
-                for offset in constraint.intermediate_handles() {
-                    if target == crate::objects::NULL {
-                        return Err("a null object handle in a constraint".into());
-                    }
-                    target = self.load(target, *offset as usize, crate::HANDLE_BYTES) as Handle;
-                }
-                if target == crate::objects::NULL {
-                    return Err("a null object handle in a constraint".into());
-                }
-                if let Expr::IndexedMember {
-                    element: Some(index),
-                    ..
-                } = constraint
-                {
-                    let index = position(self, index)?;
-                    if let Some(&(_, child)) = solved.get(&target)
-                        && let Some(array) = child
-                            .arrays
-                            .iter()
-                            .position(|array| array.offset == *member)
-                    {
-                        return self.unroll(
-                            target,
-                            child,
-                            &Expr::ElementAt {
-                                array,
-                                index: index as u64,
-                                width: *width,
-                            },
-                            loops,
-                            solved,
-                            arrays,
-                            check_only,
-                            inputs,
-                        );
-                    }
-                    let sequence =
-                        self.load(target, *member as usize, crate::HANDLE_BYTES) as Handle;
-                    let two_state = self
-                        .container(sequence)
-                        .is_none_or(|array| array.layout().two_state());
-                    return Ok(self.sequence_operand(sequence, Some(index), *width, two_state));
-                }
-                // A random member of an object the call solves is its
-                // solver variable; a fixed one, or one of another object,
-                // its value, which a guard reads before solving (18.5.13).
-                if let Some(field) = self.solver_variable(target, *member, solved, check_only) {
-                    return Ok(Expr::Solved(field));
-                }
-                let four_state = matches!(
-                    constraint,
-                    Expr::IndexedMember {
-                        four_state: true,
-                        ..
-                    }
-                );
-                let (value, mask) = self.scalar_bits(target, *member, *width, four_state);
-                if mask == 0 {
-                    Expr::Literal(*width, value)
-                } else {
-                    Expr::MaskedLiteral(*width, value, mask)
-                }
-            }
-            Expr::ElementAt { array, width, .. } | Expr::ElementOf { array, width, .. } => {
-                if !(1..=64).contains(width) {
-                    return Err("invalid constraint element width".into());
-                }
-                let read = program
-                    .arrays
-                    .get(*array)
-                    .ok_or("invalid constraint array")?;
-                // The position, none with X or Z bits: that of a state
-                // expression is known before solving (18.5.13).
-                let position = match constraint {
-                    Expr::ElementOf { index, .. } => {
-                        let index = self.unroll(
-                            object, program, index, loops, solved, arrays, check_only, inputs,
-                        )?;
-                        let (_, value, mask) = self
-                            .known(object, program, &index, check_only, inputs)
-                            .ok_or("an array position the solver chooses in a constraint")?;
-                        (mask == 0).then_some(value)
-                    }
-                    Expr::ElementAt { index, .. } => Some(*index),
-                    _ => unreachable!("an element"),
-                }
-                .and_then(|index| usize::try_from(index).ok());
-                // An element past the end reads as the default value
-                // (IEEE 1800-2023 7.4.6).
-                if let Some(&(base, length)) = arrays.elements.get(&(object, *array)) {
-                    return Ok(match position {
-                        Some(index) if index < length => Expr::Solved(base + index),
-                        _ => self.sequence_operand(
-                            0,
-                            None,
-                            *width,
-                            crate::containers::Layout(read.layout).two_state(),
-                        ),
-                    });
-                }
-                if !check_only && self.random_mode(object, read.offset, read.random) {
-                    return Err("a constraint on an element of an array the call randomizes".into());
-                }
-                let contents =
-                    self.load(object, read.offset as usize, crate::HANDLE_BYTES) as Handle;
-                self.sequence_operand(
-                    contents,
-                    position,
-                    *width,
-                    crate::containers::Layout(read.layout).two_state(),
-                )
-            }
+            } => self.unroll_member(
+                object, program, constraint, *handle, *member, *width, loops, solved, arrays,
+                check_only, inputs,
+            )?,
+            Expr::ElementAt { array, width, .. } | Expr::ElementOf { array, width, .. } => self
+                .unroll_element_at(
+                    object, program, constraint, *array, *width, loops, solved, arrays, check_only,
+                    inputs,
+                )?,
             Expr::Enabled { index, value } => Expr::Enabled {
                 index: *index,
-                value: boxed(self.unroll(
+                value: Box::new(self.unroll(
                     object, program, value, loops, solved, arrays, check_only, inputs,
                 )?),
             },
             Expr::Soft { priority, value } => Expr::Soft {
                 priority: *priority,
-                value: boxed(self.unroll(
+                value: Box::new(self.unroll(
                     object, program, value, loops, solved, arrays, check_only, inputs,
                 )?),
             },
@@ -2385,19 +4900,62 @@ impl Heap {
                 value,
                 width,
                 signed,
-            } => Expr::Resize {
-                value: boxed(self.unroll(
+            } => {
+                let unrolled = self.unroll(
                     object, program, value, loops, solved, arrays, check_only, inputs,
-                )?),
-                width: *width,
-                signed: *signed,
-            },
-            Expr::Unary { op, value } => Expr::Unary {
-                op: op.clone(),
-                value: boxed(self.unroll(
+                )?;
+                if let Some((old, bits)) = const_expr_bits(&unrolled) {
+                    let sign_neg = *signed && (bits >> (old - 1)) & 1 == 1;
+                    if *width <= 64 {
+                        let resized = if old >= *width {
+                            bits & low(*width)
+                        } else if sign_neg {
+                            (bits | !low(old)) & low(*width)
+                        } else {
+                            bits
+                        };
+                        Expr::Literal(*width, resized)
+                    } else {
+                        let count = width.div_ceil(64) as usize;
+                        let mut words = vec![if sign_neg { u64::MAX } else { 0 }; count];
+                        words[0] = if sign_neg && old < 64 {
+                            bits | !low(old)
+                        } else {
+                            bits
+                        };
+                        let top_w = (*width - (count as u32 - 1) * 64).min(64);
+                        words[count - 1] &= low(top_w);
+                        Expr::WideLiteral(*width, words)
+                    }
+                } else {
+                    Expr::Resize {
+                        value: Box::new(unrolled),
+                        width: *width,
+                        signed: *signed,
+                    }
+                }
+            }
+            Expr::Ite { condition, yes, no } => self.unroll_ite(
+                object, program, condition, yes, no, loops, solved, arrays, check_only, inputs,
+            )?,
+            Expr::Concat { parts, width } => self.unroll_concat(
+                object, program, parts, *width, loops, solved, arrays, check_only, inputs,
+            )?,
+            Expr::Unary { op, value } => {
+                let unrolled = self.unroll(
                     object, program, value, loops, solved, arrays, check_only, inputs,
-                )?),
-            },
+                )?;
+                if let Expr::Literal(w, bits) = unrolled
+                    && let Some(folded) = fold_literal_unary(op, w, bits)
+                {
+                    folded
+                } else {
+                    Expr::Unary {
+                        op: op.clone(),
+                        value: Box::new(unrolled),
+                    }
+                }
+            }
             Expr::Power {
                 base,
                 exponent,
@@ -2405,10 +4963,10 @@ impl Heap {
                 exponent_signed,
                 two_state,
             } => Expr::Power {
-                base: boxed(self.unroll(
+                base: Box::new(self.unroll(
                     object, program, base, loops, solved, arrays, check_only, inputs,
                 )?),
-                exponent: boxed(self.unroll(
+                exponent: Box::new(self.unroll(
                     object, program, exponent, loops, solved, arrays, check_only, inputs,
                 )?),
                 signed: *signed,
@@ -2421,7 +4979,7 @@ impl Heap {
                 zeros,
                 unknown,
             } => Expr::CountBits {
-                value: boxed(self.unroll(
+                value: Box::new(self.unroll(
                     object, program, value, loops, solved, arrays, check_only, inputs,
                 )?),
                 ones: *ones,
@@ -2459,87 +5017,58 @@ impl Heap {
                         Some(None) => UNKNOWN_VALUE.to_owned(),
                         _ => reason,
                     })?;
+                if let Some(folded) = fold_literal_binary(op, &left, &right, *signed) {
+                    return Ok(folded);
+                }
+                match (op.as_str(), &left, &right) {
+                    ("&&", Expr::Literal(_, v), _) if *v != 0 => return Ok(right),
+                    ("&&", _, Expr::Literal(_, v)) if *v != 0 => return Ok(left),
+                    ("||", Expr::Literal(_, 0), _) => return Ok(right),
+                    ("||", _, Expr::Literal(_, 0)) => return Ok(left),
+                    _ => {}
+                }
                 Expr::Binary {
                     op: op.clone(),
-                    left: boxed(left),
-                    right: boxed(right),
+                    left: Box::new(left),
+                    right: Box::new(right),
                     signed: *signed,
                 }
             }
             Expr::Dist {
                 membership,
                 choices,
-            } => {
-                let dynamic = choices.iter().any(|choice| choice.state.is_some());
-                let mut resolved = Vec::new();
-                for choice in choices {
-                    let mut weight = choice.weight.clone();
-                    if let Some(state) = &choice.state {
-                        weight *= state.multiplier(|expr| {
-                            let value = self.unroll(
-                                object, program, expr, loops, solved, arrays, check_only, inputs,
-                            )?;
-                            let (width, bits, mask) = self
-                                .known(object, program, &value, check_only, inputs)
-                                .ok_or(
-                                    "a distribution weight or per-value bound the solver chooses",
-                                )?;
-                            if mask != 0 {
-                                return Err(UNKNOWN_VALUE.into());
-                            }
-                            Ok((width, bits))
-                        })?;
-                    }
-                    if weight == num_bigint::BigUint::ZERO {
-                        continue;
-                    }
-                    resolved.push(DistChoice {
-                        predicate: self.unroll(
-                            object,
-                            program,
-                            &choice.predicate,
-                            loops,
-                            solved,
-                            arrays,
-                            check_only,
-                            inputs,
-                        )?,
-                        weight,
-                        state: None,
-                    });
-                }
-                // Rebuild membership from the remaining items. A zero-weight
-                // item does not exclude values covered by another item.
-                let membership = if dynamic {
-                    combine(
-                        resolved
-                            .iter()
-                            .map(|choice| choice.predicate.clone())
-                            .collect(),
-                        true,
-                    )
-                } else {
-                    self.unroll(
-                        object, program, membership, loops, solved, arrays, check_only, inputs,
-                    )?
-                };
-                Expr::Dist {
-                    membership: boxed(membership),
-                    choices: resolved,
-                }
-            }
+            } => self.unroll_dist(
+                object, program, membership, choices, loops, solved, arrays, check_only, inputs,
+            )?,
             // A size the call does not solve is a known value (18.4).
             Expr::OrderedElements(_) => return Err("array order in a scalar constraint".into()),
             Expr::Size(index) => match arrays.sizes.get(&(object, *index)) {
                 Some(&length) => Expr::Literal(32, length as u64),
                 None => constraint.clone(),
             },
+            Expr::WideField(index) => {
+                let field = program
+                    .wide_fields
+                    .get(*index)
+                    .ok_or("invalid wide constraint field")?;
+                if let Some(&start) = arrays.wide_fields.get(&(object, *index)) {
+                    Expr::WideSolved {
+                        start,
+                        width: field.width,
+                    }
+                } else {
+                    self.wide_field_operand(object, field)
+                }
+            }
             Expr::MaskedLiteral(..)
             | Expr::Literal(..)
+            | Expr::WideLiteral(..)
+            | Expr::WideMaskedLiteral(..)
             | Expr::Field(_)
             | Expr::Input { .. }
             | Expr::Static(_)
-            | Expr::Solved(_) => constraint.clone(),
+            | Expr::Solved(_)
+            | Expr::WideSolved { .. } => constraint.clone(),
         })
     }
 
@@ -3132,7 +5661,10 @@ impl Heap {
             // is an error (IEEE 1800-2023 18.3), by 4-state semantics (see
             // [`Expr::four_state`]): a bit an operation leaves out decides
             // nothing.
-            let mut unknown = Unknown::default();
+            let mut unknown = Unknown {
+                two_state: program.two_state,
+                ..Unknown::default()
+            };
             for &(input, mask) in &program.unknown_inputs {
                 if let Some(&bits) = inputs.get(mask) {
                     unknown.inputs.insert(input, bits);
@@ -3147,6 +5679,7 @@ impl Heap {
             let mut size_terms = Vec::new();
             let mut size_bases = Vec::new();
             let mut refills = Vec::new();
+            let mut wide_active: Vec<(usize, usize, Handle, &Field)> = Vec::new();
             // The solver variables of the elements of the arrays and their
             // known sizes (see [`Arrays`]).
             let mut arrays = Arrays::default();
@@ -3266,6 +5799,41 @@ impl Heap {
                         );
                     }
                     terms.push(term);
+                }
+                // Constrained random wide properties (>64 bits) allocate
+                // consecutive 64-bit solver limbs only when an enabled
+                // constraint names them; unconstrained wide properties keep
+                // drawing directly via `draw_wide_field`.
+                for (wide_idx, field) in current.wide_fields.iter().enumerate() {
+                    let named = constraints[position]
+                        .iter()
+                        .any(|constraint| constraint.names_wide(wide_idx))
+                        || (position == 0
+                            && arguments
+                                .iter()
+                                .flatten()
+                                .any(|argument| argument.names_wide(wide_idx)));
+                    if !named {
+                        continue;
+                    }
+                    let enabled =
+                        !check_only && self.random_mode(object, field.offset, field.random);
+                    if enabled {
+                        if field.width <= 64 || field.width > 65_536 {
+                            return Err("invalid wide constraint field width".into());
+                        }
+                        let start = terms.len();
+                        let words = field.words();
+                        for word in 0..words {
+                            let name = terms.len().to_string();
+                            let w = field.word_width(word);
+                            let term = var(name.clone(), Sort::Bv(w));
+                            projection.insert(name, term.clone());
+                            terms.push(term);
+                        }
+                        arrays.wide_fields.insert((object, wide_idx), start);
+                        wide_active.push((start, words, object, field));
+                    }
                 }
                 // The size of each array: a solver variable while the array
                 // is random and a constraint names its size, then resized to
@@ -4237,6 +6805,18 @@ impl Heap {
                             Ok((object, array, length, solved))
                         })
                         .collect::<Result<Vec<_>, _>>()?;
+                    let wide_updates = wide_active
+                        .into_iter()
+                        .map(|(start, words, object, field)| {
+                            let limbs = (start..start + words)
+                                .map(|index| match model.get(&index.to_string()) {
+                                    Some(Scalar::Bv { value, .. }) => Ok(*value),
+                                    _ => Err("missing wide constraint field value".to_owned()),
+                                })
+                                .collect::<Result<Vec<_>, _>>()?;
+                            Ok((object, field, limbs))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
                     for ((object, field, _), restart) in cyclic.iter().zip(&restarted) {
                         if *restart {
                             self.restart_cycle(*object, field.offset, cycle_size(field));
@@ -4264,10 +6844,15 @@ impl Heap {
                     for (object, field, value) in updates {
                         self.store_field(object, field, value);
                     }
+                    for (object, field, limbs) in wide_updates {
+                        self.store_wide_field(object, field, &limbs);
+                    }
                     if !check_only {
                         for (object, program) in &members {
-                            for field in &program.wide_fields {
-                                if self.random_mode(*object, field.offset, field.random) {
+                            for (wide_idx, field) in program.wide_fields.iter().enumerate() {
+                                if !arrays.wide_fields.contains_key(&(*object, wide_idx))
+                                    && self.random_mode(*object, field.offset, field.random)
+                                {
                                     self.draw_wide_field(*object, field);
                                 }
                             }

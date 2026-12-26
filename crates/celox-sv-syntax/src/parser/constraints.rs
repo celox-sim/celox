@@ -478,14 +478,25 @@ impl Parser<'_> {
 
     fn constraint_condition(&mut self) -> Result<(ExprId, bool)> {
         // Keep the constraint-set arrow for the outer continuation. Equivalence
-        // shares its expression precedence, so consume it explicitly here.
-        let expression = self.expression(2)?;
-        let mut simple = true;
+        // shares its expression precedence (right-associative, Table 11-2), so
+        // consume it explicitly here.
+        let start = self.at;
+        let mut operands = vec![self.expression(2)?];
         while self.eat("<->") {
-            simple = false;
-            self.expression(2)?;
+            operands.push(self.expression(2)?);
         }
-        Ok((expression, simple))
+        let mut expression = operands.pop().expect("at least one operand");
+        while let Some(left) = operands.pop() {
+            expression = self.node(
+                start,
+                ExprKind::Binary {
+                    left,
+                    operator: "<->".into(),
+                    right: expression,
+                },
+            )?;
+        }
+        Ok((expression, true))
     }
 
     /// The members of a uniqueness constraint `{ item {, item} }`, each a
