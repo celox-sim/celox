@@ -47,6 +47,7 @@ fn clocking_blocks_are_analyzed() {
         &"default clocking @(posedge clk); default input #10ns output #5ns; endclocking"
             .to_string(),
         &format!("{BLOCK} default clocking cb;"),
+        &format!("{BLOCK} int i; initial cb.q[i] <= 1;"),
         &format!("{BLOCK} initial cb.q <= ##2 1;"),
         &"default clocking dc @(posedge clk); input d; endclocking initial @(dc) q = dc.d;"
             .to_string(),
@@ -86,7 +87,6 @@ fn unsupported_clocking_constructs_name_themselves() {
                 .to_string(),
             "clocking block",
         ),
-        (&format!("{BLOCK} initial cb.q[i] <= 1;"), "run-time index"),
         (
             &"if (1) begin : g clocking cb @(posedge clk); input d; endclocking end".to_string(),
             "generate block",
