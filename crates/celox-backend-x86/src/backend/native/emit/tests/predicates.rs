@@ -5,7 +5,7 @@ fn predicate_flags_stop_at_clobbers_and_labels() {
     let mut assign = AssignmentMap::default();
     let cond = VReg(0);
     assign.set(cond, PhysReg::RAX);
-    for barrier in 0..4 {
+    for barrier in 0..10 {
         let mut asm = EmitAssembler::new(64).unwrap();
         asm.predicates.byte_only.insert(cond);
         asm.cmp(rcx, rdx).unwrap();
@@ -16,9 +16,19 @@ fn predicate_flags_stop_at_clobbers_and_labels() {
         );
         asm.mov(byte_ptr(rdi), al).unwrap();
         match barrier {
-            0 => asm.mov(r8d, 1).unwrap(),
+            0 => {
+                for _ in 0..16 {
+                    asm.mov(r8d, 1).unwrap();
+                }
+            }
             1 => asm.add(r8d, 1).unwrap(),
             2 => asm.mov(al, 1).unwrap(),
+            3 => asm.mov(ah, 1).unwrap(),
+            4 => asm.mov(ax, cx).unwrap(),
+            5 => asm.mov(eax, ecx).unwrap(),
+            6 => asm.mov(rax, rcx).unwrap(),
+            7 => asm.call(rdx).unwrap(),
+            8 => asm.xchg(rax, rdx).unwrap(),
             _ => {
                 let mut label = asm.create_label();
                 asm.set_label(&mut label).unwrap();
