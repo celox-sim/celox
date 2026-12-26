@@ -67,9 +67,10 @@ type SvFfBlocks = (
 /// signal is sensed on itself at one edge and role, and at any other on a
 /// hidden copy of the signal: `negedge clk` beside `posedge clk`, or
 /// `posedge rst` as a clock beside `negedge rst` as an asynchronous reset.
-/// Each copy is a whole-variable continuous assignment of the signal, so it
-/// changes in the same time step as the signal and is a clock derived from
-/// it; only domains sensed on a copy pay for it.
+/// A copy has no continuous assignment from the signal: each `(copy, signal)`
+/// pair is recorded in `event_sensed_signals` (lowering into
+/// [`celox_design::EventTopology::sensed_signals`]) so the copy's domain
+/// ticks as a same-signal sibling of the signal's.
 ///
 /// The signal itself keeps the first of rising clock, falling clock, active
 /// high reset, active low reset that it is sensed as, independent of the
