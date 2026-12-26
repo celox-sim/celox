@@ -1,5 +1,136 @@
 (group clocking (category sequential))
 
+(case edge_output_basic
+  ; The clocking event determines the cycle. Its output skew chooses
+  ; a subsequent edge of the clock signal (14.3, 14.4, 14.16).
+  (source "output.sv" #"
+module Top(output int q, r, issued);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        default output negedge;
+        output q;
+        output negedge #2 r;
+    endclocking
+    initial begin
+        #1 cb.q <= 7;
+        @(cb);
+        cb.r <= 9;
+        issued = 1;
+        #2 cb.q <= 42;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 6) (assert_eq issued 1) (assert_eq q 0) (assert_eq r 0)
+  (run_until 11) (assert_eq q 7) (assert_eq r 0)
+  (run_until 13) (assert_eq r 9)
+  (run_until 19) (assert_eq q 7)
+  (run_until 21) (assert_eq q 42))
+
+(case edge_output_cycle_delay
+  (source "cycles.sv" #"
+module Top(output int q, r);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(negedge clk);
+        output posedge q;
+        output r;
+    endclocking
+    initial begin
+        @(cb);
+        cb.q <= ##1 21;
+        cb.q <= 14;
+        cb.r <= ##1 12;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 14) (assert_eq q 0)
+  (run_until 16) (assert_eq q 14)
+  (run_until 21) (assert_eq q 14) (assert_eq r 12)
+  (run_until 26) (assert_eq q 21))
+
+(case edge_output_virtual_modport
+  (source "virtual.sv" #"
+interface bus(input bit clk);
+    int data;
+    clocking cb @(posedge clk);
+        output negedge data;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output int first, second);
+    bit clk, other;
+    bus a(clk), b(other);
+    virtual bus.driver v;
+    always #5 clk = ~clk;
+    always #3 other = ~other;
+    initial begin
+        int payload;
+        payload = 19;
+        v = a;
+        @(v.cb);
+        v.cb.data <= payload;
+        payload = 81;
+        v = b;
+        v.cb.data <= payload;
+        #6 first = a.data;
+        second = b.data;
+        #2 second = b.data;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 12) (assert_eq first 19) (assert_eq second 0)
+  (run_until 14) (assert_eq second 81))
+
+(case edge_output_later_delta
+  ; The falling edge follows the clocking event without advancing
+  ; simulation time. A posedge skew still needs another rising edge.
+  (source "delta.sv" #"
+module Top(output int q, r, observed);
+    bit clk;
+    clocking cb @(posedge clk);
+        output negedge q;
+        output posedge r;
+    endclocking
+    initial begin
+        #1 cb.q <= 7;
+        cb.r <= 8;
+        #4 clk = 1;
+        @(cb);
+        clk <= 0;
+        @(negedge clk);
+        observed = 1;
+        #4 clk = 1;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 6) (assert_eq observed 1) (assert_eq q 7) (assert_eq r 0)
+  (run_until 10) (assert_eq r 8))
+
+(case edge_output_same_edge
+  ; An output skew denotes a time after the clocking event.
+  (source "same.sv" #"
+module Top(output int q);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output posedge q;
+    endclocking
+    initial begin
+        #1 cb.q <= 1;
+        @(cb);
+        cb.q <= 2;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 6) (assert_eq q 0)
+  (run_until 16) (assert_eq q 2))
+
 (case clockvar_nested_interface_member
   ; The clocking block exposes the sampled value of its internal
   ; interface instance without exposing that instance to the reader.
