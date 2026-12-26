@@ -2158,6 +2158,31 @@ int edit(svLogicVecVal *value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callbacks_keep_scalar_bit_values_canonical() {
+        let sv = r#"module top;
+    import "DPI-C" context function int check(input bit first, input bit signed second);
+    export "DPI-C" function flip;
+    function automatic bit flip(inout bit value);
+        value = !value;
+        return value;
+    endfunction
+    initial begin
+        if (check(1, 1'b1) != 42) $fatal(1, "DPI scalar bit");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check(svBit first, svBit second) {
+    svBit flag = 0;
+    svBit result = flip(&flag);
+    return first == 1 && second == 1 && flag == 1 && result == 1 ? 42 : 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callbacks_share_anonymous_record_formals() {
         let sv = r#"module top;
     import "DPI-C" context function int start(input struct { int x; byte tag; } data);
