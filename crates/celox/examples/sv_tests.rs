@@ -3287,6 +3287,51 @@ int drive(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_sized_inout_captures_properties_and_selection_once() {
+        let sv = r#"module top;
+    typedef int row_t[5:3];
+    class packet;
+        row_t fixed;
+        int data[];
+    endclass
+    import "DPI-C" context function void edit(inout int dst[3], output int result[3]);
+    int bank[2][5:3], calls;
+    packet pkt;
+    function automatic int index();
+        return calls++;
+    endfunction
+    initial begin
+        int sink[3];
+        pkt = new();
+        bank[0][5] = 41;
+        bank[1][5] = 88;
+        edit(bank[index()], sink);
+        if (calls != 1 || bank[0][5] != 42 || bank[1][5] != 88 || sink[2] != 42)
+            $fatal(1, "selection evaluated %0d times", calls);
+        pkt.fixed[5] = 41;
+        edit(pkt.fixed, pkt.data);
+        if (pkt.fixed[5] != 42 || pkt.data.size() != 3 || pkt.data[2] != 42)
+            $fatal(1, "property output");
+        pkt.data[0] = 41;
+        edit(pkt.data, pkt.fixed);
+        if (pkt.data[0] != 42 || pkt.fixed[5] != 11 || pkt.fixed[3] != 42)
+            $fatal(1, "property inout");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(int *dst, int *result) {
+    result[0] = 11;
+    result[1] = 12;
+    result[2] = ++dst[0];
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+            run_dpi(&sv.replace("context function", "function"), c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_sized_imports_keep_array_expression_context() {
         let sv = r#"module top;
     typedef int triple[3:1];
