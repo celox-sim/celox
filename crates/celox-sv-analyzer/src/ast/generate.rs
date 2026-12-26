@@ -1273,6 +1273,7 @@ impl<'a> Elaborator<'a, '_> {
         let native = self.tree.declarations();
         let mut signal_declarations = Vec::new();
         for id in children {
+            let mut instance = false;
             let (data_type, variables): (_, Vec<_>) = match native.body_item(*id).kind {
                 BodyItemKind::Data(id) => match native.data_declaration(id) {
                     DataDeclaration::Variables(value) | DataDeclaration::Constructed(value) => (
@@ -1298,12 +1299,11 @@ impl<'a> Elaborator<'a, '_> {
                 }
                 BodyItemKind::Instance(id) => {
                     let value = native.instantiation(id);
-                    if !self
+                    // An instantiation may turn out to declare variables of
+                    // a typedef. Only those declarations need signal shapes.
+                    instance = !self
                         .aliases
-                        .contains_key(&instances::normalize_identifier(&value.name.spelling))
-                    {
-                        continue;
-                    }
+                        .contains_key(&instances::normalize_identifier(&value.name.spelling));
                     (
                         None,
                         value
@@ -1348,6 +1348,14 @@ impl<'a> Elaborator<'a, '_> {
                     scope.env.remove(&key);
                 }
                 scope.literals.remove(&name);
+                if instance {
+                    // The local instance hides an outer variable even though
+                    // the instance itself has no signal shape (23.9, 27.3).
+                    scope.names.remove(&name);
+                    scope.hide_parameter(&name);
+                    Arc::make_mut(&mut scope.shadowed).insert(name);
+                    continue;
+                }
                 let mut dependencies = shared_dependencies.clone();
                 dependencies.extend(native_dimension_dependencies(dimensions, native));
                 signal_declarations.push((name, *id, dependencies));

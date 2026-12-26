@@ -214,8 +214,8 @@ fn plan(index: usize, design: &[Declarations], edits: &mut [Edits]) -> Result<()
             )));
         }
         let name = crate::normalize_identifier(&target);
-        let instance_here = container
-            .is_some_and(|unit| declares_instance(declarations, unit, &generate_blocks, &name));
+        let instance_here =
+            container.is_some_and(|unit| declares_instance(declarations, unit, &name));
         if segments.len() > 1 || selected || instance_here {
             return Err(unsupported(format!(
                 "bind directive to the instance `{target}`"
@@ -383,23 +383,31 @@ fn actual_names<'t>(
     names.into_iter()
 }
 
-/// Whether `unit` declares an instance named `name` outside its generate
-/// blocks, whose instances a bind target does not name unqualified.
-fn declares_instance(
-    declarations: &Declarations,
-    unit: &Unit,
-    generate_blocks: &[TokenRange],
-    name: &str,
-) -> bool {
-    unit.instantiations.iter().any(|&id| {
-        let instantiation = declarations.instantiation(id);
-        !generate_blocks
+/// Instances visible by their simple names in the unit. A generate region
+/// introduces no scope, whereas a generate block does (IEEE 1800-2023 27.3).
+fn unit_instantiations<'a>(
+    declarations: &'a Declarations,
+    unit: &'a Unit,
+) -> impl Iterator<Item = &'a celox_sv_syntax::Instantiation> {
+    unit.items
+        .iter()
+        .flat_map(|item| match &declarations.body_item(*item).kind {
+            BodyItemKind::Region(items) => items.as_slice(),
+            _ => std::slice::from_ref(item),
+        })
+        .filter_map(|item| match declarations.body_item(*item).kind {
+            BodyItemKind::Instance(id) => Some(declarations.instantiation(id)),
+            _ => None,
+        })
+}
+
+/// Whether the unqualified bind target names an instance of this unit.
+fn declares_instance(declarations: &Declarations, unit: &Unit, name: &str) -> bool {
+    unit_instantiations(declarations, unit).any(|instantiation| {
+        instantiation
+            .instances
             .iter()
-            .any(|block| contains(*block, instantiation.tokens))
-            && instantiation
-                .instances
-                .iter()
-                .any(|instance| crate::normalize_identifier(&instance.name.spelling) == name)
+            .any(|instance| crate::normalize_identifier(&instance.name.spelling) == name)
     })
 }
 
@@ -418,17 +426,13 @@ fn interface_handles(
             })
     };
     let ports = unit.ports.iter().filter_map(|port| {
-        let name = match &port.kind {
-            PortKind::Named(name) | PortKind::Explicit { name, .. } => name,
-            PortKind::NonAnsi(_) | PortKind::Wildcard => return None,
+        let PortKind::Named(name) = &port.kind else {
+            return None;
         };
-        let first = (port.tokens.start..port.tokens.end)
-            .map(|index| &declarations.tokens[index])
-            .find(|token| !token.is_trivia())?;
-        interface(&first.text).then(|| crate::normalize_identifier(&name.spelling))
+        crate::ast::interfaces::interface_port_type(port, declarations, &interface)?;
+        Some(crate::normalize_identifier(&name.spelling))
     });
-    let instances = unit.instantiations.iter().flat_map(|&id| {
-        let instantiation = declarations.instantiation(id);
+    let instances = unit_instantiations(declarations, unit).flat_map(|instantiation| {
         interface(&instantiation.name.spelling)
             .then(|| {
                 instantiation

@@ -72,3 +72,26 @@ endmodule
 "#)
   (top Top) (run_until 1)
   (assert_eq a 110) (assert_eq b 440))
+
+(case scalar_actual_outside_a_generate_block
+  ; b inherits the scalar port type. The interface instance g.b is local
+  ; to its generate block (IEEE 1800-2023 23.2.2.3, 23.11, 27.3).
+  (source "binds.sv" #"
+interface b; endinterface
+interface bus; logic marker; endinterface
+module sample(input logic [7:0] v, output logic [7:0] observed);
+    assign observed = v;
+endmodule
+module target(input logic [7:0] a, b, output logic [7:0] seen, output logic marked);
+    if (1) begin : g
+        bus b();
+        assign b.marker = a[0];
+        assign marked = b.marker;
+    end
+endmodule
+module Top(output logic [7:0] seen, output logic marked);
+    target t(8'd3, 8'd42, seen, marked);
+endmodule
+bind target sample probe(.v(b), .observed(seen));
+"#)
+  (top Top) (run_until 1) (assert_eq seen 42) (assert_eq marked 1))
