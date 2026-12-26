@@ -1,6 +1,7 @@
 //! Inlined subroutine calls: the body is lowered where the call is, with
 //! the formals bound to the actuals.
 
+use super::actuals::SystemActual;
 use super::*;
 
 /// The subroutine bodies being lowered, innermost last: the calls being
@@ -239,11 +240,32 @@ impl Ff<'_, '_> {
                 .actual(position, args, receiver_kept)
                 .map_err(unsupported)?;
             if param.leaves.is_empty() {
+                if let Some(rank) = param.r#type.dpi_open_rank()
+                    && let Some(expr) = &actual
+                    && !matches!(expr, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
+                {
+                    let (read, target) = if param.direction.is_written() {
+                        let (target, read, guards) = self.capture_system_actual(expr)?;
+                        (read, Some((target, guards)))
+                    } else {
+                        (expr.clone(), None)
+                    };
+                    let value = self.open_dpi_array_value(rank, expr, &read)?;
+                    let sv::ir::Expr::Ident(temp) = &value else {
+                        unreachable!()
+                    };
+                    references.push((param.name.clone(), id, self.m.id(temp).unwrap()));
+                    actual_names.insert(param.name.clone(), temp.clone());
+                    if let Some((target, guards)) = target {
+                        outputs.push((value, target, guards, false));
+                    }
+                    continue;
+                }
                 if let Some(sv::ir::Expr::Ident(actual)) = &actual {
                     if let Some(copy) = self.dpi_sequence_copy(param, actual)? {
                         outputs.push((
                             copy.output,
-                            vec![sv::ir::LValue::Ident(actual.clone())],
+                            SystemActual::variables(vec![sv::ir::LValue::Ident(actual.clone())]),
                             Vec::new(),
                             false,
                         ));
@@ -488,7 +510,7 @@ impl Ff<'_, '_> {
                     // The members of an unpacked structure take the formal's
                     // bits, even a single string or handle member.
                     let concat = matches!(reference, sv::ir::Expr::Concat(_));
-                    outputs.push((value, lvalues, guards, concat));
+                    outputs.push((value, SystemActual::variables(lvalues), guards, concat));
                 }
             }
             if param.direction.is_read() {
@@ -716,17 +738,15 @@ impl Ff<'_, '_> {
                 None
             }
         };
-        for (value, lvalues, guards, concat) in outputs {
+        for (value, target, guards, concat) in outputs {
             self.check_tagged_guards(&guards)?;
             let value = self.hoist(&value)?;
-            if let [lvalue] = lvalues.as_slice()
-                && !concat
-            {
-                self.assign(lvalue, &value)?;
+            if concat {
+                self.assign_concat(&target.parts, &value)?;
             } else {
-                self.assign_concat(&lvalues, &value)?;
+                self.write_system_actual(&target, &value)?;
             }
-            self.observe_assignment(&lvalues)?;
+            self.observe_assignment(&target.parts)?;
         }
         for (value, actual) in place_outputs {
             let value = self.hoist(&value)?;

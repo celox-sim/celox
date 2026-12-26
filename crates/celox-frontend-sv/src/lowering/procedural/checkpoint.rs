@@ -93,6 +93,7 @@ impl ProcModule<'_> {
             // The declaration layouts are permanent. Temporary copies
             // are removed along with their variables in discard_variable.
             dpi_sequence_layouts: _,
+            dpi_properties: _,
             warnings,
             calls,
             // Facts of subroutines, the same whatever was lowered.

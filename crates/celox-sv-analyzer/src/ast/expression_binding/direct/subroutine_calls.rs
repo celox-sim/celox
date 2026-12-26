@@ -1161,6 +1161,26 @@ pub(super) fn finish_subroutine_call(
         {
             value = Some(place_output(&place, tree, dimensions)?);
         }
+        // An unpacked slice is an anonymous array starting at zero, even
+        // if the slice covers the entire dimension. Keep the selected
+        // elements as one array concatenation so flattening cannot turn
+        // it back into a row with the original bounds (7.4.5, H.12.1).
+        if let Some(id) = id
+            && matches!(value, Some(Expr::Select { .. } | Expr::Ident(_)))
+            && dimensions
+                .subroutine_param_shapes
+                .get(&name)
+                .and_then(|formals| formals.get(position))
+                .and_then(|shape| shape.dpi_open)
+                .is_some_and(|open| open.rank > 0)
+            && let ExprKind::Select { dimension, .. } = &native.expression(ungroup(id, native)).kind
+            && matches!(
+                dimension.kind,
+                DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
+            )
+        {
+            value = value.map(|part| Expr::Concat(vec![part]));
+        }
         if let Some(value) = &value {
             expressions::validate_call_argument(&name, position, value, dimensions)?;
         }

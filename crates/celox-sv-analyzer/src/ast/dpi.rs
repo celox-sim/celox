@@ -148,10 +148,42 @@ pub(super) fn formal_type(session: &mut Session, argument: &DpiArgument) -> Opti
     Some(ty)
 }
 
+/// The lowered property load knows its byte offset and handle kind. Keep
+/// the declared sequence layout for DPI, including any fixed bounds.
+pub(super) fn properties<'a>(
+    imports: &[DpiImport],
+    classes: impl Iterator<Item = &'a classes::Class>,
+) -> crate::ir::DpiProperties {
+    if !imports
+        .iter()
+        .any(|import| import.arguments().iter().any(DpiArgument::is_array))
+    {
+        return Default::default();
+    }
+    let mut layouts = HashMap::<_, Type>::default();
+    let mut ambiguous = HashSet::default();
+    for property in classes.flat_map(|class| &class.properties) {
+        if let Some(storage) = property.array_storage() {
+            let ty = layouts
+                .entry(property.field)
+                .or_insert_with(|| containers::of((**storage).clone()));
+            // A property key is a change counter hash, not a type id.
+            // Never select a layout by class iteration order on collision.
+            if ty.container() != Some(storage) {
+                ambiguous.insert(property.field);
+            }
+        }
+    }
+    for field in ambiguous {
+        layouts.remove(&field);
+    }
+    Arc::new(layouts)
+}
+
 /// The open dimensions are not part of the formal's element type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct OpenArray {
-    rank: usize,
+    pub(super) rank: usize,
     open_packed: bool,
     output_only: bool,
 }

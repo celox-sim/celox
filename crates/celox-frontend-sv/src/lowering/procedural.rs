@@ -196,6 +196,7 @@ pub(super) struct ProcModule<'a> {
     pub(super) queue_events: HashSet<SourceVarId>,
     /// Declared element layout for empty arrays and wide packed values.
     pub(super) dpi_sequence_layouts: HashMap<SourceVarId, &'a sv::ast::Type>,
+    pub(super) dpi_properties: HashMap<sv::ir::ObjectField, &'a sv::ast::Type>,
     fixed_memories: HashMap<SourceVarId, FixedMemory<'a>>,
     /// Where the warnings found while lowering go. A process lowered more
     /// than once repeats its warnings; the frontend reports each once.
@@ -787,6 +788,7 @@ impl<'a> ProcModule<'a> {
             fixed_memories,
             queue_events,
             dpi_sequence_layouts,
+            dpi_properties: module.dpi_properties().collect(),
             warnings,
             calls: None,
             suspending_subroutines: Default::default(),

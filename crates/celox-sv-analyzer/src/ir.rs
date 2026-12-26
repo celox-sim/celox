@@ -297,6 +297,8 @@ impl GenerateScopes {
     }
 }
 
+pub(crate) type DpiProperties = Arc<crate::HashMap<ObjectField, ast::Type>>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     id: ModuleId,
@@ -315,6 +317,7 @@ pub struct Module {
     subroutines: Vec<Arc<Subroutine>>,
     declaration_subroutines: Vec<Subroutine>,
     dpi_imports: Vec<DpiImport>,
+    dpi_properties: DpiProperties,
     imported_parameters: Vec<Parameter>,
     enum_literals: EnumLiterals,
     generated_parameters: GeneratedParameterLiterals,
@@ -674,6 +677,7 @@ impl Module {
             subroutines,
             declaration_subroutines: Vec::new(),
             dpi_imports: Vec::new(),
+            dpi_properties: Default::default(),
             imported_parameters: Vec::new(),
             program: false,
             enum_literals: Default::default(),
@@ -902,9 +906,19 @@ impl Module {
         check_carried(&self.name, &self.pruned_subroutines, name);
     }
 
-    pub(crate) fn with_dpi_imports(mut self, dpi_imports: Vec<DpiImport>) -> Self {
+    pub(crate) fn with_dpi_imports(
+        mut self,
+        dpi_imports: Vec<DpiImport>,
+        properties: DpiProperties,
+    ) -> Self {
         self.dpi_imports = dpi_imports;
+        self.dpi_properties = properties;
         self
+    }
+
+    /// Layouts of array properties passed through a DPI array argument.
+    pub fn dpi_properties(&self) -> impl Iterator<Item = (ObjectField, &ast::Type)> {
+        self.dpi_properties.iter().map(|(&field, ty)| (field, ty))
     }
 
     /// Functions imported from C through DPI-C.
@@ -1779,6 +1793,13 @@ impl From<ast::PortDirection> for PortDirection {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DpiFormal {
+    Ordinary,
+    Sized,
+    Open(usize),
+}
+
 #[derive(Debug, Clone)]
 pub struct Type {
     structure: Option<std::sync::Arc<StructureType>>,
@@ -1800,7 +1821,7 @@ pub struct Type {
     /// variable holds the handle of the container.
     container: Option<std::sync::Arc<ast::Type>>,
     /// Set on a wrapper formal only, never on the underlying SV declaration.
-    dpi_sized_formal: bool,
+    dpi_formal: DpiFormal,
     /// The declared type of a packed structure or union, or of a packed
     /// array of them, whose members a name of the variable from another
     /// scope selects (IEEE 1800-2023 7.2, 23.6).
@@ -1827,7 +1848,7 @@ impl PartialEq for Type {
             && self.class == other.class
             && self.chandle == other.chandle
             && self.container == other.container
-            && self.dpi_sized_formal == other.dpi_sized_formal
+            && self.dpi_formal == other.dpi_formal
             && self.packed_structure == other.packed_structure
             && self.enumeration == other.enumeration
     }
@@ -1876,15 +1897,28 @@ impl Type {
         self.chandle
     }
 
-    pub(crate) fn with_dpi_sized_formal(mut self, sized: bool) -> Self {
-        self.dpi_sized_formal = sized;
+    pub(crate) fn with_dpi_formal(mut self, sized: bool, open_rank: Option<usize>) -> Self {
+        self.dpi_formal = match open_rank {
+            Some(rank) => DpiFormal::Open(rank),
+            None if sized => DpiFormal::Sized,
+            None => DpiFormal::Ordinary,
+        };
         self
     }
 
     /// A fixed-size DPI argument whose wrapper can forward a sequence
     /// directly to a helper import for conversion to C layout.
     pub fn is_dpi_sized_formal(&self) -> bool {
-        self.dpi_sized_formal
+        self.dpi_formal == DpiFormal::Sized
+    }
+
+    /// The number of unpacked dimensions forwarded by a DPI wrapper.
+    /// An unsized packed argument alone has rank zero.
+    pub fn dpi_open_rank(&self) -> Option<usize> {
+        match self.dpi_formal {
+            DpiFormal::Open(rank) => Some(rank),
+            _ => None,
+        }
     }
 
     pub(crate) fn semantic_type(&self) -> Option<crate::ast::semantic_types::TyId> {
@@ -2082,7 +2116,7 @@ impl Type {
             class: None,
             chandle: false,
             container: None,
-            dpi_sized_formal: false,
+            dpi_formal: DpiFormal::Ordinary,
             packed_structure: None,
             enumeration: None,
             semantic: None,
@@ -2145,7 +2179,7 @@ impl Type {
             class,
             chandle,
             container,
-            dpi_sized_formal: false,
+            dpi_formal: DpiFormal::Ordinary,
             packed_structure,
             enumeration,
             semantic,

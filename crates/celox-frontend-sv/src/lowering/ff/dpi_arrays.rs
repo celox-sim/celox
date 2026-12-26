@@ -115,7 +115,7 @@ pub(super) struct SequenceCopy {
     pub output: Expr,
 }
 
-impl Ff<'_, '_> {
+impl<'m> Ff<'_, 'm> {
     /// The DPI adapter forwards the element type by reference to preserve
     /// the actual bounds. Ordinary refs require equivalent types and cannot
     /// bind an element to a container. An inout DPI call needs its own value
@@ -204,6 +204,127 @@ impl Ff<'_, '_> {
         Ok(name)
     }
 
+    /// Follow the original declaration before capture replaces an array
+    /// or the object holding it by a temporary. Each container get steps
+    /// into a separate heap sequence, unlike indexing a flat SV array.
+    fn dpi_array_source(
+        &self,
+        mut source: &Expr,
+    ) -> Result<(Option<SourceVarId>, Option<&'m sv::ast::Type>), sv::AnalyzerError> {
+        use sv::ir::{Callee, ContainerOp, ObjectOp};
+        let mut levels = 0;
+        let (id, property) = loop {
+            match source {
+                Expr::Ident(name) => break (self.m.id(name), None),
+                Expr::Select { expr, .. } | Expr::Resize { expr, .. } => source = expr,
+                Expr::Mux { then_expr, .. } => source = then_expr,
+                Expr::Call {
+                    callee: Callee::Subroutine(name),
+                    ..
+                } => {
+                    let id = self
+                        .m
+                        .subroutines
+                        .resolve(name)
+                        .and_then(|(_, sub)| sub.return_var.as_deref())
+                        .and_then(|name| self.m.id(name));
+                    break (id, None);
+                }
+                Expr::Call {
+                    callee: Callee::Object(op),
+                    args,
+                    ..
+                } => match (&**op, args.as_slice()) {
+                    (ObjectOp::Load(field), _) => {
+                        let ty = self
+                            .m
+                            .dpi_properties
+                            .get(field)
+                            .ok_or_else(|| unsupported("DPI-C array property layout"))?;
+                        break (None, Some(ty));
+                    }
+                    (
+                        ObjectOp::Container {
+                            op: ContainerOp::Get | ContainerOp::RefValue,
+                            ..
+                        },
+                        [Some(base), ..],
+                    ) => {
+                        levels += 1;
+                        source = base;
+                    }
+                    _ => break (None, None),
+                },
+                _ => break (None, None),
+            }
+        };
+        let layout = property.or_else(|| self.m.dpi_sequence_layouts.get(&self.m.declared(id?)));
+        let layout = layout.and_then(|&ty| {
+            (0..levels).try_fold(ty, |ty, _| ty.sequence_dimension().map(|(_, row)| row))
+        });
+        Ok((id, layout))
+    }
+
+    /// Keep the unpacked dimensions of a row or function result while
+    /// evaluating the expression exactly once. An open formal has no
+    /// destination bounds to supply them (IEEE 1800-2023 35.5.6.1).
+    pub(super) fn open_dpi_array_value(
+        &mut self,
+        rank: usize,
+        actual: &Expr,
+        read: &Expr,
+    ) -> Result<Expr, sv::AnalyzerError> {
+        use celox_design::ValueKind;
+        if rank == 0 {
+            // The C range of an unsized packed expression uses its own width.
+            return self.heap_operand(read, None, None);
+        }
+        let (source, slice) = match actual {
+            Expr::Concat(parts) if parts.len() == 1 => (&parts[0], true),
+            _ => (actual, false),
+        };
+        let (id, layout) = self.dpi_array_source(source)?;
+        let kind = if layout.is_some() {
+            Some(ValueKind::ObjRef)
+        } else {
+            id.map(|id| self.m.var(id).value_kind)
+        };
+        let value = self.heap_operand(read, None, kind)?;
+        let Expr::Ident(name) = &value else {
+            unreachable!()
+        };
+        let result = self.m.id(name).unwrap();
+        if let Some(ty) = layout {
+            self.m.dpi_sequence_layouts.insert(result, ty);
+        } else if let Some(id) = id {
+            let var = self.m.var(id);
+            let start = var
+                .unpacked_ranges
+                .len()
+                .checked_sub(rank)
+                .ok_or_else(|| unsupported("DPI-C array rank"))?;
+            let mut bounds = var.unpacked_ranges[start..].to_vec();
+            // A slice keeps the remaining element dimensions. Its own
+            // dimension has the same zero-based bounds as in type queries.
+            if slice {
+                let selected = self.m.var(result).width;
+                let stride = var.unpacked_ranges[..=start]
+                    .iter()
+                    .try_fold(var.width, |width, &(left, right)| {
+                        let count = usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)?;
+                        width.is_multiple_of(count).then(|| width / count)
+                    })
+                    .ok_or_else(|| unsupported("DPI-C array slice bounds"))?;
+                if stride == 0 || selected == 0 || !selected.is_multiple_of(stride) {
+                    return Err(unsupported("DPI-C array slice width"));
+                }
+                bounds[0] = (0, (selected / stride - 1) as i128);
+            }
+            self.m.variables.get_mut(&result).unwrap().unpacked_ranges = bounds;
+        }
+        Ok(value)
+    }
+
     /// Give a computed array its formal's shape, before the ordinary
     /// array adapter reorders its elements for C (7.7, H.7.6).
     pub(super) fn sized_dpi_array_value(
@@ -243,19 +364,6 @@ impl Ff<'_, '_> {
         formal: &'a DpiArgument,
         actual: &Expr,
     ) -> Result<Array<'a>, sv::AnalyzerError> {
-        // An unsized packed input can be any integral expression. Materialize
-        // it once in its own width before constructing the normalized range.
-        let packed;
-        let actual = if formal.open_packed()
-            && formal.dimensions().is_empty()
-            && !formal.is_output()
-            && !matches!(actual, Expr::Ident(name) if self.m.id(name).is_some())
-        {
-            packed = self.heap_operand(actual, None, None)?;
-            &packed
-        } else {
-            actual
-        };
         let Expr::Ident(name) = actual else {
             return Err(unsupported("DPI-C array requires an array variable"));
         };
@@ -445,6 +553,9 @@ impl Ff<'_, '_> {
             count = count
                 .checked_mul(l.abs_diff(r) as usize + 1)
                 .ok_or_else(mismatch)?;
+        }
+        if !var.width.is_multiple_of(count) {
+            return Err(mismatch());
         }
         let width = var.width / count;
         let element = match formal.r#type() {
