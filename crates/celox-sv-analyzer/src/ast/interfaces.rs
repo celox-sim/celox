@@ -3898,7 +3898,7 @@ impl InterfaceDecl {
                     })?;
                 }
                 for var in block.vars.iter().filter(|var| var.output.is_some()) {
-                    for member in clocking::output_members(var, native)? {
+                    for member in var.output_members() {
                         self.clocking_outputs
                             .push((block.name.clone(), var.name.clone(), member));
                     }

@@ -580,7 +580,7 @@ pub(super) fn signals_from_body_item(
         };
         let stored = || {
             block.vars.iter().filter(|var| {
-                var.input.is_some() || var.driver.is_some() || var.expression.is_some()
+                var.input.is_some() || var.drivers().next().is_some() || var.expression.is_some()
             })
         };
         let ports = if stored().any(|var| !signals.iter().any(|signal| signal.name() == var.signal))

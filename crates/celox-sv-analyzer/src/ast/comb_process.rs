@@ -195,14 +195,18 @@ fn comb_processes_from_item(
                 for var in block.vars {
                     // A private variable contributes a strong continuous
                     // drive of each net connected to a clocking output.
-                    if let Some(driver) = var.driver {
-                        processes.push(CombProcess::new(
+                    for leaf in var.drivers() {
+                        let process = CombProcess::new(
                             CombProcessKind::ContinuousAssign,
                             condition.clone(),
-                            vec![Assignment::new(
-                                LValue::Ident(var.signal.clone()),
-                                Expr::Ident(driver),
-                            )],
+                            vec![leaf.net_assignment(syntax_tree, session, packed_dimensions)?],
+                        );
+                        processes.push(substitute_process_constants_with_parameter_literals(
+                            syntax_tree,
+                            session,
+                            process,
+                            const_env,
+                            parameter_literals,
                         ));
                     }
                     if var.input.is_none() {
