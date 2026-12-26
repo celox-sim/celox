@@ -1,5 +1,182 @@
 (group clocking (category sequential))
 
+(case clockvar_expression_history
+  ; The input connection is live between edges. Each skew uses
+  ; the value of the expression at its own sampling time (14.4, 14.5).
+  (source "expr.sv" #"
+module Top(output bit [7:0] early, previous, current);
+    bit clk;
+    bit [7:0] a = 8'h42, b = 8'hc5;
+    clocking cb @(posedge clk);
+        input #2 old_pair = {a[7:4], b[3:0]};
+        input prior_pair = {a[7:4], b[3:0]};
+        input #0 pair = {a[7:4], b[3:0]};
+    endclocking
+    initial begin
+        #4 a = 8'he0;
+        #1 b <= 8'h79;
+        clk = 1;
+        @(cb);
+        early = cb.old_pair;
+        previous = cb.prior_pair;
+        current = cb.pair;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq early 69) (assert_eq previous 229) (assert_eq current 233))
+
+(case clockvar_expression_modport
+  (source "modport.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] a = 8'h35;
+    bit [2:0] pos = 2;
+    clocking cb @(posedge clk);
+        input #0 field = a[pos +: 3], sum = a + 8'd5;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Client(Bus.monitor mon, output bit [2:0] field, output bit [7:0] total);
+    initial begin
+        @(mon.cb);
+        field = mon.cb.field;
+        total = mon.cb.sum;
+    end
+endmodule
+module Top(output bit [2:0] field, output bit [7:0] total);
+    bit clk;
+    Bus b(clk);
+    Client c(b.monitor, field, total);
+    initial #5 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq field 5) (assert_eq total 58))
+
+(case clockvar_expression_function
+  ; Resolve the return type before the clocking block's sampled
+  ; variable is allocated. Preserve the sign of the result.
+  (source "signed.sv" #"
+interface Monitor(input bit clk);
+    bit [7:0] code = 8'hfe;
+    function automatic bit signed [7:0] decode(input bit [7:0] value);
+        return value - 1;
+    endfunction
+    clocking cb @(posedge clk);
+        input #0 sample = decode(code);
+    endclocking
+    modport reader(clocking cb);
+endinterface
+module Top(output int sample, width);
+    bit clk;
+    Monitor bus(clk);
+    virtual Monitor.reader m;
+    initial begin
+        m = bus;
+        @(m.cb);
+        sample = m.cb.sample;
+        width = $bits(m.cb.sample);
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq sample 4294967293) (assert_eq width 8))
+
+(case clockvar_expression_instance
+  (source "hierarchy.sv" #"
+module Child;
+    bit [7:0] data = 8'h2c;
+endmodule
+module Top(output bit [3:0] piece, output int width);
+    bit clk;
+    Child dut();
+    clocking cb @(posedge clk);
+        input #0 value = dut.data[5:2];
+    endclocking
+    initial begin
+        @(cb);
+        piece = cb.value;
+        width = $bits(cb.value);
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq piece 11) (assert_eq width 4))
+
+(case clockvar_expression_dimensions
+  ; Preserve all dimensions and the declared range of member expressions.
+  (source "dimensions.sv" #"
+module Child;
+    bit [1:0][3:0] data = 8'hab;
+    bit [11:4] shifted = 8'h73;
+endmodule
+module Top(output bit [3:0] upper, output int width, left_bound);
+    bit clk;
+    Child dut();
+    clocking cb @(posedge clk);
+        input #0 sample = dut.data, word_value = dut.shifted;
+    endclocking
+    initial begin
+        @(cb);
+        upper = cb.sample[1];
+        width = $bits(cb.sample[1]);
+        left_bound = $left(cb.word_value);
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq upper 10) (assert_eq width 4) (assert_eq left_bound 11))
+
+(case clockvar_expression_temporaries
+  (source "temporaries.sv" #"
+module Top(output int total);
+    bit clk;
+    int a[2];
+    clocking cb @(posedge clk);
+        input #0 sample = a.sum() with (item + 1);
+    endclocking
+    initial begin
+        a[0] = 8;
+        a[1] = 12;
+        #2 clk = 1;
+        @(cb);
+        total = cb.sample;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq total 22))
+
+(case clockvar_expression_named_results
+  (source "members.sv" #"
+module Child;
+    typedef struct packed { bit [2:0] tag_bits; bit [4:0] data; } packet_t;
+    packet_t packet = packet_t'(8'hab);
+endmodule
+module Top(output bit [2:0] tag_bits, output bit active);
+    bit clk;
+    Child dut();
+    typedef enum bit [1:0] {IDLE, BUSY} state_t;
+    function automatic state_t status();
+        return BUSY;
+    endfunction
+    clocking cb @(posedge clk);
+        input #0 frame = dut.packet, state = status();
+    endclocking
+    initial begin
+        @(cb);
+        tag_bits = cb.frame.tag_bits;
+        active = cb.state == BUSY;
+    end
+    initial #2 clk = 1;
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq tag_bits 5) (assert_eq active 1))
+
 (case clockvar_alias_local
   (source "local.sv" #"
 module Top(output bit [7:0] out, sampled, prior);

@@ -81,7 +81,7 @@ fn unsupported_clocking_constructs_name_themselves() {
             "edge",
         ),
         (
-            &"clocking cb @(posedge clk); input e = d[3:0]; endclocking".to_string(),
+            &"clocking cb @(posedge clk); output e = q[3:0]; endclocking".to_string(),
             "hierarchical expression",
         ),
         (
