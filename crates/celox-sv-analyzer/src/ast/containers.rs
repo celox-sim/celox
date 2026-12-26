@@ -2487,6 +2487,12 @@ pub(super) fn value(
             if dims.type_query
                 && matches!(op, ContainerOp::PopFront | ContainerOp::PopBack)
                 && target.layout.handle.is_some()
+                // A fixed-size record (including a wide integer) is
+                // unboxed by element_read. Its expression has the full
+                // bit-stream size even in an unevaluated query (20.6.2).
+                && !target.record.as_ref().is_some_and(|record| {
+                    record.fields.iter().all(|field| field.handle.is_none())
+                })
             {
                 return Err(unsupported("type queries on nonintegral queue pop results"));
             }

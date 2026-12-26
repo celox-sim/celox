@@ -232,3 +232,25 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
+
+(case bits_of_popped_record_and_vector
+  (source "bits_of_popped_record_and_vector.sv" #"
+module Top(output int whole, field, vector_width, kept);
+    typedef struct { logic [70:0] samples; bit [3:0] channel; } item_t;
+    item_t packets[$], packet;
+    logic [89:0] data[$];
+    initial begin
+        packet.channel = 11;
+        packets.push_back(packet);
+        data.push_back(90'h3456);
+        whole = $bits(packets.pop_front());
+        field = $bits(packets.pop_back().samples);
+        vector_width = $bits(data.pop_back());
+        kept = packets.size() == 1 && packets[0].channel == 11 &&
+               data.size() == 1 && data[0] == 90'h3456;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq whole 75) (assert_eq field 71)
+  (assert_eq vector_width 90) (assert_eq kept 1))
