@@ -366,6 +366,51 @@ impl Parser<'_> {
         }
     }
 
+    /// Finish a numeric primary after its first token. Both a scalar
+    /// cycle count and a general expression can contain a split size,
+    /// base or digit sequence (IEEE 1800-2023 A.8.7).
+    pub(super) fn finish_numeric_literal(&mut self, value: &mut String) -> Result<()> {
+        if super::numbers::unsigned(value)
+            && self.token().is_some_and(|next| {
+                next.kind == TokenKind::Number
+                    && next.text.starts_with('\'')
+                    && next.text.as_bytes().get(1).is_some_and(|b| {
+                        matches!(b.to_ascii_lowercase(), b's' | b'b' | b'o' | b'd' | b'h')
+                    })
+            })
+        {
+            value.push_str(self.peek());
+            self.at += 1;
+        }
+        // A macro can supply the digits of a based literal
+        // (`5'd`WIDTH`), leaving them in separate tokens; a
+        // body such as `0f` lexes as `0` and `f`, adjacent
+        // in their spelling.
+        if based_without_digits(value) {
+            let mut previous: Option<crate::source::Span> = None;
+            while let Some(next) = self.token()
+                && matches!(next.kind, TokenKind::Number | TokenKind::Identifier)
+                && next
+                    .text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'?'))
+                && previous.is_none_or(|span| {
+                    span.file == next.origin.spelling.file && span.end == next.origin.spelling.start
+                })
+            {
+                value.push_str(next.text);
+                previous = Some(next.origin.spelling);
+                self.at += 1;
+            }
+        }
+        if !super::numbers::literal(value) {
+            return Err(self.error("invalid numeric literal"));
+        }
+        // Token spellings keep the whitespace between base and digits.
+        value.retain(|character| !character.is_ascii_whitespace());
+        Ok(())
+    }
+
     /// The delay value of a delay control or cycle delay, parenthesized or
     /// not, or the event name of an event control, without the
     /// parenthesized expression that may follow it.
@@ -921,61 +966,8 @@ impl Parser<'_> {
                                 }
                             };
                             self.at += 1;
-                            if let ExprKind::Literal(value) = &kind {
-                                if numeric
-                                    && value.bytes().all(|b| b.is_ascii_digit() || b == b'_')
-                                    && self.token().is_some_and(|next| {
-                                        next.kind == TokenKind::Number
-                                            && next.text.starts_with('\'')
-                                            && next.text.as_bytes().get(1).is_some_and(|b| {
-                                                matches!(
-                                                    b.to_ascii_lowercase(),
-                                                    b's' | b'b' | b'o' | b'd' | b'h'
-                                                )
-                                            })
-                                    })
-                                {
-                                    kind = ExprKind::Literal(format!("{}{}", value, self.peek()));
-                                    self.at += 1;
-                                }
-                            }
-                            // A macro can supply the digits of a based literal
-                            // (`5'd`WIDTH`), leaving them in separate tokens; a
-                            // body such as `0f` lexes as `0` and `f`, adjacent
-                            // in their spelling.
-                            if let ExprKind::Literal(value) = &mut kind
-                                && numeric
-                                && based_without_digits(value)
-                            {
-                                let mut previous: Option<crate::source::Span> = None;
-                                while let Some(next) = self.token()
-                                    && matches!(
-                                        next.kind,
-                                        TokenKind::Number | TokenKind::Identifier
-                                    )
-                                    && next.text.bytes().all(|b| {
-                                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'?')
-                                    })
-                                    && previous.is_none_or(|span| {
-                                        span.file == next.origin.spelling.file
-                                            && span.end == next.origin.spelling.start
-                                    })
-                                {
-                                    value.push_str(next.text);
-                                    previous = Some(next.origin.spelling);
-                                    self.at += 1;
-                                }
-                            }
-                            if numeric
-                                && matches!(&kind, ExprKind::Literal(value) if !super::numbers::literal(value))
-                            {
-                                return Err(self.error("invalid numeric literal"));
-                            }
-                            // Numeric grammar permits whitespace between the base
-                            // and digits. Preserve it in tokens, while expression
-                            // values use the same compact spelling as other literals.
                             if numeric && let ExprKind::Literal(value) = &mut kind {
-                                value.retain(|character| !character.is_ascii_whitespace());
+                                self.finish_numeric_literal(value)?;
                             }
                             self.tail(&mut jobs, start, minimum, kind)?;
                         }

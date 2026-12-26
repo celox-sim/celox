@@ -138,7 +138,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 項目 | 未対応 |
 | --- | --- |
-| **宣言（14.3、14.4）** | `##` サイクル遅延とそれが使う default clocking（14.11、14.12）。`$global_clock`（14.14）。エッジ指定のスキュー。unpacked 構造体、unpacked 配列、コンテナの clockvar。階層式の clockvar（14.5）。clocking ブロック内の property、sequence、`let` 宣言。generate ブロック内の clocking ブロック |
+| **宣言（14.3、14.4）** | `$global_clock`（14.14）。エッジ指定のスキュー。unpacked 構造体、unpacked 配列、コンテナの clockvar。階層式の clockvar（14.5）。clocking ブロック内の property、sequence、`let` 宣言。generate ブロック内の clocking ブロック |
 | **同期ドライブ（14.16）** | 実行時インデックスの選択へのドライブ。ドライブ内の `##`。ネットへのドライブ。手続き自身の変数が clockvar の信号を隠す場合や、手続き自身の宣言が出力スキューの名前を隠す場合のドライブ |
 
 ### named event と mailbox {#named-events}

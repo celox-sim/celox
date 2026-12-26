@@ -4321,6 +4321,30 @@ fn bare_decimal_delays_leave_based_literals_to_the_assignment_rhs() {
 }
 
 #[test]
+fn cycle_delays_keep_the_count_separate_from_the_statement() {
+    let syntax =
+        parse("module M; initial begin #1; ##8 'd2 ++i; ##n; ##(n+1) begin i=1; end end endmodule");
+    let controls = &syntax.timing_controls;
+    assert_eq!(controls.len(), 4);
+    assert_eq!(controls[0].cycle_delay(&syntax), None);
+    let count = |index: usize| {
+        &syntax
+            .expression(controls[index].cycle_delay(&syntax).unwrap())
+            .kind
+    };
+    assert!(matches!(count(1), ExprKind::Literal(n) if n == "8'd2"));
+    assert!(matches!(count(2), ExprKind::Name(n) if n.spelling == "n"));
+    assert!(matches!(count(3), ExprKind::Binary { operator, .. } if operator == "+"));
+    for atom in ["##", "##()", "##1.5", "##-1", "##(n + )"] {
+        let input = format!("module M; initial {atom}; endmodule");
+        assert!(
+            Declarations::parse(&input, Path::new("cycle.sv")).is_err(),
+            "{atom}"
+        );
+    }
+}
+
+#[test]
 fn clocking_drive_cycle_delay_keeps_a_sized_integral_number() {
     let syntax = parse("module M; initial cb.q <= ##8 'd2 value; endmodule");
     let StatementKind::Assignment { right, .. } = syntax.statement(syntax.procedures[0].body).kind

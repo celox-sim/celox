@@ -571,6 +571,34 @@ impl Parser<'_> {
     pub(super) fn typed_timing_control(&mut self) -> Result<TimingControlId> {
         let start = self.at;
         let kind = match self.peek() {
+            "##" => {
+                self.at += 1;
+                let operand = self.at;
+                let parenthesized = self.eat("(");
+                let value = if parenthesized {
+                    let value = self.expression(0)?;
+                    self.expect(")")?;
+                    value
+                } else if self
+                    .token()
+                    .is_some_and(|token| token.kind == TokenKind::Number)
+                {
+                    let mut literal = self.peek().to_owned();
+                    self.at += 1;
+                    self.finish_numeric_literal(&mut literal)?;
+                    if !super::numbers::integral(&literal) {
+                        return Err(self.error("expected an integral cycle count"));
+                    }
+                    self.node(operand, ExprKind::Literal(literal))?
+                } else {
+                    let name = self.name()?;
+                    self.node(operand, ExprKind::Name(name))?
+                };
+                TimingControlKind::Delay {
+                    value,
+                    parenthesized,
+                }
+            }
             "#" => {
                 self.at += 1;
                 let parenthesized = self.peek() == "(";
@@ -1293,7 +1321,7 @@ impl Parser<'_> {
                             jobs.push(Job::DoWhile(header));
                             jobs.push(Job::Parse);
                         }
-                        "#" | "@" | "@*" => {
+                        "#" | "@" | "@*" | "##" => {
                             let control = self.typed_timing_control()?;
                             jobs.push(Job::Timing { header, control });
                             jobs.push(Job::Parse);
@@ -1533,17 +1561,10 @@ impl Parser<'_> {
                                 StatementKind::ProceduralRelease(target),
                             )?);
                         }
-                        "disable" | "##" => {
+                        "disable" => {
                             let tokens = self.semicolon_range()?;
-                            let kind = match word.as_str() {
-                                "disable" => StatementKind::Disable(tokens),
-                                _ => StatementKind::Unconverted {
-                                    category: "clocking drive".into(),
-                                    tokens,
-                                    items: Vec::new(),
-                                },
-                            };
-                            values.push(self.statement_node(header, kind)?);
+                            values
+                                .push(self.statement_node(header, StatementKind::Disable(tokens))?);
                         }
                         "randsequence" => {
                             self.at += 1;

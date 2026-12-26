@@ -22,8 +22,9 @@
 //! triggers `cb` in the Observed region (14.10, 14.13). A block with only
 //! `#1step` inputs already has all its samples at the clocking event.
 //!
-//! An unnamed clocking block has no clockvars to bind. Its event can still
-//! identify the global clock for sampled-value functions (16.9.4).
+//! An unnamed default block supplies the event for cycle delays (14.11).
+//! An unnamed global block identifies the clock for sampled-value functions
+//! (16.9.4).
 use super::*;
 use celox_sv_syntax::{
     ClockingDeclaration, ClockingDirection, ClockingId, ClockingItem, ClockingKind, ClockingSkew,
@@ -154,6 +155,36 @@ fn zero(value: celox_sv_syntax::ExprId, native: &celox_sv_syntax::Declarations) 
         if text.chars().all(|c| c == '0' || c == '_'))
 }
 
+/// The default clocking block needs an event even without a source name.
+fn block_name(declaration: &ClockingDeclaration) -> Option<String> {
+    if let Some(name) = &declaration.name {
+        return Some(instances::normalize_identifier(&name.spelling));
+    }
+    (declaration.kind == ClockingKind::Block { default: true })
+        .then(|| "%default_clocking".to_owned())
+}
+
+/// The default is lexical. A reference and a default declaration select
+/// the same event (14.12).
+pub(super) fn default_event(tree: &AnalysisContext<'_>) -> Converted<String> {
+    let native = tree.declarations();
+    for &item in &tree.root_unit()?.items {
+        if let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind {
+            let declaration = native.clocking(id);
+            if matches!(
+                declaration.kind,
+                ClockingKind::Block { default: true } | ClockingKind::DefaultReference
+            ) && let Some(name) = block_name(declaration)
+            {
+                return Ok(name);
+            }
+        }
+    }
+    Err(invalid(
+        "a cycle delay requires a default clocking block (IEEE 1800-2023 14.11)",
+    ))
+}
+
 /// The clocking block that clocking declaration `id` declares, checked
 /// against the rules of clause 14 and the subset Celox supports; `None` for
 /// a declaration that declares nothing a design can refer to (see the
@@ -180,11 +211,7 @@ pub(super) fn block(
     if declaration.kind == ClockingKind::DefaultReference {
         return Ok(None);
     }
-    let Some(name) = declaration
-        .name
-        .as_ref()
-        .map(|name| instances::normalize_identifier(&name.spelling))
-    else {
+    let Some(name) = block_name(declaration) else {
         return match declaration.kind {
             ClockingKind::Block { default: false } => Err(invalid(
                 "only a default clocking block may be unnamed (IEEE 1800-2023 14.3)",
