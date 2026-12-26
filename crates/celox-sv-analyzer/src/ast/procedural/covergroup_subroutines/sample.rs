@@ -223,9 +223,8 @@ fn point_type(
             Ok(ty) => ty,
             // A hierarchical name that the body of an interface does not
             // declare is resolved by the scope that binds the instance
-            // (IEEE 1800-2023 23.8), which binding the value asks for. What
-            // binding rejects, such as a clockvar of a clocking block of
-            // another scope (`a.cb.x`), is rejected as binding tells it.
+            // (IEEE 1800-2023 23.8). Prefer a diagnostic from binding the
+            // value there when resolution fails.
             Err(error) => match builder.covergroup_value(expression, None) {
                 Err(found) => return Err(found),
                 Ok(_) => return Err(error),
