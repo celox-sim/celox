@@ -58,6 +58,21 @@ pub trait UnitExecutor {
         Ok(self.backend_mut().run_process(index)?)
     }
 
+    /// Run a process kernel on behalf of one dynamic activation. A
+    /// host with suspended native calls must distinguish concurrent
+    /// executions of the same kernel.
+    fn run_process_activation(&mut self, _process: usize, kernel: usize) -> Result<(), Halt> {
+        self.run_process(kernel)
+    }
+
+    /// Release resources owned by a disabled process before its ID can
+    /// be reused, including any outstanding deferred assertions. A host
+    /// callback resumed by the disable observes its time in ticks.
+    fn disable_process(&mut self, process: usize, _now: u64) -> Result<(), Halt> {
+        self.cancel_deferred_assertion_process(process);
+        Ok(())
+    }
+
     /// Attribute deferred assertion records to this dynamic process execution.
     fn enter_deferred_assertion_process(&mut self, _process: usize) {}
     /// Consume this invocation's records before another execution context runs.

@@ -1252,8 +1252,14 @@ without a DPI export.
 If several files register compilation-unit scopes, look them up by
 `$unit[i]`, where `i` is the zero-based source file index.
 Use `svPutUserData` and `svGetUserData` to store data per scope.
-When `disable fork` kills the caller, the suspended C task receives a
-disable notification.
+
+If `disable fork` or `p.kill()` terminates the caller while C is
+waiting for an export, the suspended imports resume from the innermost
+call outwards. Check `svIsDisabledState()` when the export returns. A
+disabled C task must return 1. A disabled C function must call
+`svAckDisabledState()` before returning. Calling another export after
+the disable or missing the acknowledgement ends the simulation with
+an error (35.9).
 
 For the exact 64-bit tick count, set `t.type = sv_sim_time` and call
 `svGetTime(NULL, &t)`. Combine `t.high` and `t.low` as unsigned words.

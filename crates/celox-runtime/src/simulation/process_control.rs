@@ -371,7 +371,7 @@ impl<B: SimBackend> SimulationState<B> {
                     && self.process_state.activations[target].live;
                 for id in self.disable_children(target) {
                     program_ended |= self.model.processes[id].program.is_some();
-                    executor.cancel_deferred_assertion_process(id);
+                    executor.disable_process(id, now)?;
                 }
                 if self.process_state.activations[target].live {
                     self.detach_process(current, target, now, executor.backend());
@@ -379,7 +379,7 @@ impl<B: SimBackend> SimulationState<B> {
                     self.process_state.activations[target].control.suspended = None;
                     self.process_state.activations[target].control.awaiting = None;
                     self.end_activation(target);
-                    executor.cancel_deferred_assertion_process(target);
+                    executor.disable_process(target, now)?;
                     self.process_changed(target);
                     // The current frame is saved and retired by run_process.
                     // A cancelled external target will never run again.
