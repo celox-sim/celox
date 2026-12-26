@@ -55,6 +55,218 @@ endmodule
   (run_until 2) (assert_eq got 0)
   (run_until 4) (assert_eq got 33))
 
+(case fixed_array_property
+  ; Class properties keep fixed arrays in heap storage. All mailbox
+  ; methods copy the elements in declaration order (7.6 and 15.4).
+  (source "property.sv" #"
+module Top(output int first, last, changed, second, count);
+    class Holder;
+        int words [3:2];
+    endclass
+    mailbox m = new;
+    int a [2];
+    initial begin
+        Holder h;
+        h = new;
+        h.words[3] = 12;
+        h.words[2] = 87;
+        m.put(h.words);
+        h.words[3] = 0;
+        m.get(a);
+        first = a[0];
+        last = a[1];
+        a[0] = 33;
+        a[1] = 95;
+        m.put(a);
+        void'(m.try_peek(h.words));
+        h.words[3] += 1;
+        changed = h.words[3];
+        m.get(h.words);
+        second = h.words[2];
+        count = m.num();
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq first 12) (assert_eq last 87)
+  (assert_eq changed 34) (assert_eq second 95) (assert_eq count 0))
+
+(case fixed_array_property_receiver
+  (source "wait.sv" #"
+module Top(output int calls, first, last, untouched);
+    typedef int Row [2];
+    class Holder;
+        Row words;
+    endclass
+    mailbox #(Row) m = new;
+    Holder h, original;
+    function automatic Holder which();
+        calls++;
+        return h;
+    endfunction
+    initial begin
+        h = new;
+        original = h;
+        m.get(which().words);
+        first = original.words[0];
+        last = original.words[1];
+        untouched = h.words[0];
+    end
+    initial begin
+        Row a;
+        #1 h = new;
+        a[0] = 12;
+        a[1] = 87;
+        #1 m.put(a);
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq calls 1) (assert_eq first 12) (assert_eq last 87)
+  (assert_eq untouched 0))
+
+(case fixed_array_assignment_patterns
+  ; The typed mailbox supplies the assignment context (10.8).
+  (source "patterns.sv" #"
+module Top(output int first, last, ok, next);
+    typedef int Row [4:3];
+    mailbox #(Row) m = new;
+    Row a;
+    initial begin
+        m.put('{12, 87});
+        m.get(a);
+        first = a[4];
+        last = a[3];
+        ok = m.try_put('{3: 21, 4: 35}) > 0;
+        m.get(a);
+        next = a[4] + a[3];
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq first 12) (assert_eq last 87) (assert_eq ok 1)
+  (assert_eq next 56))
+
+(case fixed_array_typeless
+  ; Equivalent unpacked arrays can have different bounds. A packed
+  ; vector and arrays with different dimensions or state domains do
+  ; not have the same type, even at the same total width (6.22.2).
+  (source "equivalent.sv" #"
+module Top(output int ok, first, second, remaining);
+    mailbox m = new;
+    bit [7:0] a [2], b [8:7];
+    bit [15:0] packed_value;
+    bit [3:0] halves [4];
+    logic [7:0] four [2];
+    initial begin
+        a[0] = 12;
+        a[1] = 87;
+        m.put(a);
+        a[0] = 0;
+        if (m.try_get(packed_value) < 0) ok += 1;
+        if (m.try_get(halves) < 0) ok += 2;
+        if (m.try_peek(four) < 0) ok += 4;
+        m.peek(b);
+        first = b[8];
+        b[7] = 0;
+        if (m.try_get(b) > 0) ok += 8;
+        second = b[7];
+        remaining = m.num();
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq ok 15) (assert_eq first 12) (assert_eq second 87)
+  (assert_eq remaining 0))
+
+(case fixed_array_typed
+  (source "typed.sv" #"
+module Top(output int first, last);
+    typedef int Message [2][3];
+    mailbox #(Message) m = new;
+    Message a;
+    int b [6:5][7:9];
+    initial begin
+        a[0][0] = -5;
+        a[1][2] = 1001;
+        m.put(a);
+        a[1][2] = 2;
+        m.get(b);
+        first = b[6][7];
+        last = b[5][9];
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq first (trunc 32 -5)) (assert_eq last 1001))
+
+(case fixed_array_waiters
+  (source "waiters.sv" #"
+module Top(output int sum, sent);
+    typedef int Row [3];
+    mailbox m = new(1);
+    Row a;
+    initial begin
+        a[0] = 3;
+        a[2] = 4;
+        m.put(a);
+        a[0] = 7;
+        m.put(a);
+        sent = 1;
+    end
+    initial begin
+        Row b;
+        #2 a[0] = 42;
+        #2 m.get(b);
+        sum = b[0] + b[2];
+        #1 m.get(b);
+        sum += b[0] + b[2];
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 3) (assert_eq sent 0)
+  (run_until 6) (assert_eq sent 1) (assert_eq sum 18))
+
+(case fixed_array_four_state
+  (source "planes.sv" #"
+module Top(output bit [3:0] ok);
+    mailbox m = new;
+    logic [64:0] send [2], got [5:4];
+    initial begin
+        send[0] = {1'bx, 64'h0000000000000001};
+        send[1] = {1'bz, 64'h1234xabczabc0000};
+        ok[0] = m.try_put(send) > 0;
+        m.get(got);
+        ok[1] = got[5] === send[0];
+        ok[2] = got[4] === send[1];
+        ok[3] = m.num() == 0;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 0) (assert_eq ok 15))
+
+(case fixed_array_enum_elements
+  (source "enum.sv" #"
+module Top(output bit [2:0] ok);
+    typedef enum bit [1:0] { A = 2, B = 3 } Symbol;
+    typedef Symbol Word [2];
+    mailbox m = new;
+    Word send;
+    Symbol got [7:6];
+    bit [1:0] other [2];
+    initial begin
+        send[0] = A;
+        send[1] = B;
+        m.put(send);
+        ok[0] = m.try_get(other) < 0;
+        ok[1] = m.try_get(got) > 0;
+        ok[2] = got[7] == A && got[6] == B;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 7))
+
 (case messages_come_out_in_put_order
  (source "order.sv" #"module Top(output int sum, output int first, output int count);
  mailbox #(int) m;

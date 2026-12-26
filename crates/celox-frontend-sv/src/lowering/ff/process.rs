@@ -313,12 +313,21 @@ impl Ff<'_, '_> {
                     slot.value_kind = kind;
                     slot.float = float;
                     results.push(value(id, width, kind));
-                    let (message, record) = mailbox_target(message);
-                    let message_value = mailbox_value(record, Expr::Ident(name));
+                    let (message, conversion) = mailbox_target(message);
+                    let message_value = mailbox_value(conversion, Expr::Ident(name), width);
                     destination = Some(
                         if let Some(properties) = mailbox_properties(message, args) {
                             Destination::Properties {
-                                fields: properties.capture(|object| self.capture_handle(object))?,
+                                fields: properties.capture(|index, object| {
+                                    let owner = self.capture_handle(object)?;
+                                    if let Expr::Ident(name) = &owner
+                                        && self.fork_box(object).is_none()
+                                        && let Some(id) = self.m.id(name)
+                                    {
+                                        self.sites.locations.mailbox_owner(op, index, id);
+                                    }
+                                    Ok::<_, sv::AnalyzerError>(owner)
+                                })?,
                                 message: message_value,
                                 signed,
                             }
@@ -494,23 +503,52 @@ fn unary_object(expr: &sv::ir::Expr) -> Option<(&sv::ir::ObjectOp, &sv::ir::Expr
     Some((op, arg))
 }
 
-/// The destination to capture before a mailbox request and the value to
-/// assign only when it succeeds.
+/// Conversion from the host slot to the destination on a successful
+/// get or peek. An ordinary fixed array already uses the slot's bit layout.
+#[derive(Clone, Copy)]
+pub(in crate::lowering) enum MailboxConversion<'a> {
+    Record(&'a sv::system_functions::Record),
+    FixedArray {
+        layout: &'a sv::ir::ContainerLayout,
+        record: Option<&'a sv::system_functions::Record>,
+    },
+}
+
+/// Peel the storage operation, leaving a destination whose receiver
+/// and selectors can be captured before the mailbox request.
 pub(in crate::lowering) fn mailbox_target(
     message: &sv::ir::Expr,
-) -> (&sv::ir::Expr, Option<&sv::system_functions::Record>) {
-    use sv::ir::ObjectOp;
-    let Some((ObjectOp::Box(record), target)) = unary_object(message) else {
-        return (message, None);
-    };
-    // A container element holds the same immutable record as the mailbox.
-    // Capture the underlying element and copy the record handle directly.
-    if let Some((ObjectOp::Unbox(element_record), element)) = unary_object(target)
-        && record == element_record
-    {
-        return (element, None);
+) -> (&sv::ir::Expr, Option<MailboxConversion<'_>>) {
+    use sv::ir::{ContainerOp, ObjectOp};
+    match unary_object(message) {
+        Some((
+            ObjectOp::Container {
+                op: ContainerOp::Literal,
+                layout,
+            },
+            element,
+        )) => {
+            let (target, record) = match unary_object(element) {
+                Some((ObjectOp::Box(record), target)) => (target, Some(record)),
+                _ => (element, None),
+            };
+            (
+                target,
+                Some(MailboxConversion::FixedArray { layout, record }),
+            )
+        }
+        Some((ObjectOp::Box(record), target)) => {
+            // A container element holds the same immutable record as the
+            // mailbox. Copy that handle directly.
+            if let Some((ObjectOp::Unbox(element_record), element)) = unary_object(target)
+                && record == element_record
+            {
+                return (element, None);
+            }
+            (target, Some(MailboxConversion::Record(record)))
+        }
+        _ => (message, None),
     }
-    (target, Some(record))
 }
 
 /// A checked member repeats the element index in its tag test and its
@@ -593,15 +631,48 @@ fn bind_position<E>(
 }
 
 pub(in crate::lowering) fn mailbox_value(
-    record: Option<&sv::system_functions::Record>,
+    conversion: Option<MailboxConversion<'_>>,
     value: sv::ir::Expr,
+    width: usize,
 ) -> sv::ir::Expr {
-    use sv::ir::{Callee, Expr, ObjectOp};
-    let Some(record) = record else { return value };
-    Expr::Call {
-        callee: Callee::Object(Box::new(ObjectOp::Unbox(record.clone()))),
-        args: vec![Some(value)],
+    use sv::ir::{Callee, ConstExpr, ContainerOp, Expr, ObjectOp};
+    let call = |op, args| Expr::Call {
+        callee: Callee::Object(Box::new(op)),
+        args,
         arg_order: Vec::new(),
+    };
+    match conversion {
+        None => value,
+        Some(MailboxConversion::Record(record)) => {
+            call(ObjectOp::Unbox(record.clone()), vec![Some(value)])
+        }
+        Some(MailboxConversion::FixedArray { layout, record }) => {
+            // The first declared element occupies the low bits of a
+            // fixed array. Wide elements have a record of their own.
+            let bits = record.map_or(layout.width as usize, |r| r.width());
+            let elements = (0..width)
+                .step_by(bits)
+                .map(|lsb| {
+                    let element = Expr::Select {
+                        expr: Box::new(value.clone()),
+                        lsb: ConstExpr::Literal(lsb.to_string()),
+                        msb: ConstExpr::Literal((lsb + bits - 1).to_string()),
+                        signed: layout.signed,
+                    };
+                    Some(match record {
+                        Some(record) => call(ObjectOp::Box(record.clone()), vec![Some(element)]),
+                        None => element,
+                    })
+                })
+                .collect();
+            call(
+                ObjectOp::Container {
+                    op: ContainerOp::Literal,
+                    layout: layout.clone(),
+                },
+                elements,
+            )
+        }
     }
 }
 
@@ -661,17 +732,17 @@ impl MailboxProperties<'_> {
     /// the expansion of a single structure property shares a receiver.
     pub(in crate::lowering) fn capture<E>(
         self,
-        mut capture: impl FnMut(&sv::ir::Expr) -> Result<sv::ir::Expr, E>,
+        mut capture: impl FnMut(usize, &sv::ir::Expr) -> Result<sv::ir::Expr, E>,
     ) -> Result<CapturedProperties, E> {
         let (receiver, field) = self.first;
-        let object = capture(receiver)?;
+        let object = capture(0, receiver)?;
         let mut fields = Vec::with_capacity(1 + self.rest.len());
         fields.push((object.clone(), field));
         for (receiver, field) in self.rest {
             let owner = if self.structure {
                 object.clone()
             } else {
-                capture(receiver)?
+                capture(fields.len(), receiver)?
             };
             fields.push((owner, field));
         }

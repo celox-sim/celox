@@ -1712,6 +1712,41 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_copy_out_keeps_the_object_across_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int got, other);
+                class Holder;
+                    int a[2];
+                endclass
+                Holder target, original;
+                mailbox m = new;
+                initial begin
+                    target = new;
+                    original = target;
+                    m.peek(target.a);
+                    got = original.a[1];
+                    other = target.a[1];
+                end
+                initial begin
+                    int a[2];
+                    #1 target = new;
+                    a[1] = 42;
+                    #2 m.put(a);
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(3).unwrap();
+            assert_eq!(sim.get(sim.signal("got")), 42u8.into());
+            assert_eq!(sim.get(sim.signal("other")), 0u8.into());
+        }
+    }
+
+    #[test]
     fn recursive_mailbox_retry_keeps_the_evaluated_handle() {
         let source = r#"
             `timescale 1fs/1fs

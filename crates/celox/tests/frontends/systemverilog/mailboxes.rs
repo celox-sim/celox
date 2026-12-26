@@ -933,6 +933,8 @@ module Top(output int id, output int count, output bit ok);
     class item;
         int id;
         string name;
+        real amount;
+        shortreal rate;
         int count;
         task take(mailbox #(int) m);
             m.get(count);
@@ -940,17 +942,22 @@ module Top(output int id, output int count, output bit ok);
     endclass
     mailbox #(int) ids = new;
     mailbox #(string) names = new;
+    mailbox samples = new;
     initial begin
         item t = new;
         ids.put(7);
         names.put("seven");
         ids.get(t.id);
         void'(names.try_peek(t.name));
+        samples.put(2.25);
+        samples.put(shortreal'(-1.5));
+        samples.get(t.amount);
+        samples.get(t.rate);
         fork t.take(ids); join_none
         #1 ids.put(3);
         #1 id = t.id;
         count = t.count;
-        ok = t.name == "seven";
+        ok = t.name == "seven" && t.amount == 2.25 && t.rate == -1.5;
     end
 endmodule
 "#;
@@ -1039,6 +1046,32 @@ fn negative_mailbox_bounds_are_errors() {
 #[test]
 fn unsupported_mailbox_forms_are_rejected() {
     for (body, construct) in [
+        (
+            "typedef int Row [2]; mailbox #(Row) m = new; initial m.put('{1, 2, 3});",
+            "pattern",
+        ),
+        (
+            "typedef int Row [2]; mailbox #(Row) m = new; int a [3]; initial m.get(a);",
+            "is not equivalent to the message type",
+        ),
+        (
+            "typedef int Row [2]; mailbox #(Row) m = new; longint a; initial m.put(a);",
+            "is not equivalent to the message type",
+        ),
+        (
+            "mailbox #(longint) m = new; int a [2]; initial m.peek(a);",
+            "is not equivalent to the message type",
+        ),
+        (
+            "typedef int Row [2]; mailbox #(longint) m = new;
+             function automatic Row data(); return '{1, 2}; endfunction
+             initial m.put(data());",
+            "is not equivalent to the message type",
+        ),
+        (
+            "typedef int Row [2]; mailbox #(Row) m = new; bit [31:0] a [2]; initial m.try_get(a);",
+            "is not equivalent to the message type",
+        ),
         (
             "typedef struct { int a; } Packet; typedef struct { int a; } Other;
              mailbox #(Packet) m = new; Other r; initial m.get(r);",

@@ -84,7 +84,7 @@ pub(super) fn request(
                 kind,
                 four_state,
             };
-            let (dest, write) = destination(plan, context, process, args, message)?;
+            let (dest, write) = destination(plan, context, process, op, args, message)?;
             outputs.push(dest);
             commit = Some(write);
         }
@@ -126,13 +126,14 @@ pub(super) fn request(
     Some(read)
 }
 
-/// Scalar messages and container elements can use the same destination as
-/// other host requests. An unpacked structure can have several destinations
-/// even when the mailbox transports it as a single record handle.
+/// Plain variables and container elements use the ordinary host destination.
+/// Property receivers must survive a retry and a change of execution tier.
+/// A single payload can also supply several leaves or an entire array.
 fn destination(
     plan: &mut Plan,
     context: &mut Context<'_>,
     process: &mut Process,
+    op: ProcessOp,
     args: &[Option<SourceExpr>],
     message: host::Message,
 ) -> Option<(HostRequestValue<usize>, DirectStmt)> {
@@ -140,7 +141,7 @@ fn destination(
         mailbox_indices, mailbox_properties, mailbox_stores, mailbox_target, mailbox_value,
     };
 
-    let (target, record) = mailbox_target(args.get(1)?.as_ref()?);
+    let (target, conversion) = mailbox_target(args.get(1)?.as_ref()?);
     let bound = mailbox_indices(target, |index| {
         if context.constant(index).is_some() {
             return Ok(index.clone());
@@ -160,7 +161,12 @@ fn destination(
     .ok()?;
     let target = bound.as_ref();
     let guards = procedural::tagged_actual_guards(target);
-    if record.is_none() && !matches!(target, SourceExpr::Concat(_)) && guards.is_empty() {
+    let properties = mailbox_properties(target, args);
+    if properties.is_none()
+        && conversion.is_none()
+        && !matches!(target, SourceExpr::Concat(_))
+        && guards.is_empty()
+    {
         return host::destination(plan, context, process, target, Some(message));
     }
 
@@ -170,10 +176,12 @@ fn destination(
     // The host transfers the exact payload. Extend it at the assignment.
     output.signed = false;
     plan.variables[output.id].metadata.is_4state = message.four_state;
-    let value = context.temporary(plan, read, None)?;
-    let mut value = mailbox_value(record, value);
+    // A real property receives the IEEE payload without numeric conversion.
+    output.float_precision = context.precision(target);
+    let value = context.temporary(plan, read, output.float_precision)?;
+    let mut value = mailbox_value(conversion, value, message.width);
     let mut writes = Vec::new();
-    if record.is_some() {
+    if matches!(conversion, Some(ff::process::MailboxConversion::Record(_))) {
         // Only decode a successful read, once, before updating any leaf.
         let payload = context.expr(&value, None)?;
         let (temp, read) = host::cell(plan, process, "mailbox_payload", &payload, ValueKind::Bits)?;
@@ -181,13 +189,16 @@ fn destination(
         value = context.temporary(plan, read, None)?;
     }
 
-    if let Some(properties) = mailbox_properties(target, args) {
+    if let Some(properties) = properties {
         let fields = properties
-            .capture(|receiver| {
+            .capture(|index, receiver| {
                 let receiver = context.expr(receiver, Some(32)).ok_or(())?;
                 let (owner, read) =
                     host::cell(plan, process, "mailbox_owner", &receiver, ValueKind::ObjRef)
                         .ok_or(())?;
+                context
+                    .locations
+                    .mailbox_owner(op, index, plan.variables[owner.id].id);
                 process.actions.push(Action::Assign(owner.id, receiver));
                 context.temporary(plan, read, None).ok_or(())
             })

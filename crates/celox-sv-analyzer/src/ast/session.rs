@@ -6,6 +6,9 @@ use super::*;
 /// their inputs and what it reports. Analysis passes it down as `&mut`.
 #[derive(Default)]
 pub(crate) struct Session {
+    /// The array formal of a parameterized mailbox, in the scope that
+    /// supplied its type. Assignment patterns need its declared bounds.
+    pub(super) mailbox_arrays: HashMap<String, VariableDimensions>,
     /// The outer query being evaluated as a constant expression (20.7).
     pub(super) constant_query: Option<celox_sv_syntax::ExprId>,
     /// The formals of a static task that suspends are static variables of

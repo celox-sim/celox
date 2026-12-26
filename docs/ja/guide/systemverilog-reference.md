@@ -146,7 +146,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | 機能 | 未対応 |
 | --- | --- |
 | **named `event`（15.5）** | event の配列。event ポート。unpacked 構造体の event メンバ。event を返す関数。パターンの事前評価が必要な `wait` での `triggered` |
-| **mailbox（15.4）** | 型付き・型なし mailbox の要素には整数、`real`、`shortreal`、`chandle`、`string`、virtual interface、キューの要素にできる unpacked 構造体、クラス、`mailbox`、`semaphore`、`process`、`event` のハンドルを使えます。unpacked 配列と unpacked 共用体には未対応です。 |
+| **mailbox（15.4）** | 型付き・型なし mailbox の要素には整数、整数型の固定長 unpacked 配列、`real`、`shortreal`、`chandle`、`string`、virtual interface、キューの要素にできる unpacked 構造体、クラス、`mailbox`、`semaphore`、`process`、`event` のハンドルを使えます。その他の unpacked 配列と unpacked 共用体には未対応です。 |
 
 ### クラス {#classes}
 
