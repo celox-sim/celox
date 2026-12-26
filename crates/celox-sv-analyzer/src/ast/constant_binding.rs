@@ -5,9 +5,19 @@ fn disagreement() -> AnalyzerError {
     AnalyzerError::Parse("invalid native constant ownership".into())
 }
 
-fn constant_literal(text: &str) -> bool {
-    typecheck::integral_literal_type_metadata(text).is_some()
+fn constant_literal(
+    id: ExprId,
+    text: &str,
+    tree: &AnalysisContext<'_>,
+) -> Converted<Option<ConstExpr>> {
+    if typecheck::integral_literal_type_metadata(text).is_some()
         || (text.contains(['.', 'e', 'E']) && text.replace('_', "").parse::<f64>().is_ok())
+    {
+        return Ok(Some(ConstExpr::Literal(text.to_owned())));
+    }
+    // The real value of a time literal depends on the scope where
+    // the constant is declared (5.8), even inside a larger expression.
+    Ok(timescales::real_literal(id, text, tree)?.map(ConstExpr::Literal))
 }
 
 pub(super) fn expression(
@@ -21,7 +31,7 @@ pub(super) fn expression(
     // A literal packed bound such as either end of [31:0] needs no
     // environment. Use the same check as the general expression binder.
     if let ExprKind::Literal(text) = &native.expression(root).kind {
-        return Ok(constant_literal(text).then(|| ConstExpr::Literal(text.clone())));
+        return constant_literal(root, text, tree);
     }
     bind_in(
         root,
@@ -279,8 +289,11 @@ fn bind_in_context(
                 ExprKind::Group(inner) | ExprKind::MinTypMax { typical: inner, .. } => {
                     jobs.push(Job::Enter(*inner));
                 }
-                ExprKind::Literal(text) if constant_literal(text) => {
-                    values.push(ConstExpr::Literal(text.clone()))
+                ExprKind::Literal(text) => {
+                    let Some(value) = constant_literal(id, text, tree)? else {
+                        return Ok(None);
+                    };
+                    values.push(value);
                 }
                 ExprKind::Name(name) if name.spelling == "$" => {
                     values.push(ConstExpr::Literal("$".into()))

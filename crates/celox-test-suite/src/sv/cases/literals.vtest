@@ -75,6 +75,61 @@
   (assert_eq empty_width 8)
   (assert_eq extended 0x80))
 
+(case time_literal_message
+  ; Time literals have the realtime type even when their numeric part
+  ; has no fractional digits (5.8). The shared time unit is 1 ns.
+  (source "time_literal_message.sv" #"
+module Top(output bit [3:0] ok);
+    mailbox m = new;
+    initial begin
+        realtime value;
+        int other;
+        m.put(250ps);
+        ok[0] = m.try_get(other) < 0;
+        m.get(value);
+        ok[1] = value == 0.25;
+        ok[2] = m.try_put(1.5ns + 250ps) > 0;
+        m.get(value);
+        ok[3] = value == 1.75;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq ok 15))
+
+(case time_literal_constants
+  ; Scale before folding the expression. An integer conversion happens
+  ; at the parameter declaration, independently of the delay precision.
+  (source "time_literal_constants.sv" #"
+module Top(output bit [4:0] ok);
+    localparam INTERVAL = 250ps;
+    localparam real PERIOD = 1ns + 500ps;
+    localparam time ROUNDED = 2.5ns;
+    localparam int COUNT = 1us / 2ns;
+    localparam realtime NEGATIVE = -125ps;
+    initial begin
+        ok[0] = INTERVAL == 0.25;
+        ok[1] = PERIOD == 1.5;
+        ok[2] = ROUNDED == 3;
+        ok[3] = COUNT == 500;
+        ok[4] = NEGATIVE == -0.125;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 31))
+
+(case time_literal_type_reference
+  (source "time_literal_type.sv" #"
+module Top(output bit [1:0] ok);
+    var type(2ns) interval = 125ps;
+    initial begin
+        ok[0] = type(2ns) == type(1.0);
+        ok[1] = interval == 0.125;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 3))
+
 ; A time literal in an expression is a realtime value scaled to the time unit
 ; (IEEE 1800-2023 5.8). The suite runs timed cases at 1ns/1ps.
 (case time_literals_scale_to_the_time_unit
