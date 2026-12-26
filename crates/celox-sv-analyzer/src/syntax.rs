@@ -285,6 +285,52 @@ pub fn preprocess_sources_with_encoding(
     })
 }
 
+/// Expand a compilation unit for a consumer that must edit SV text before
+/// parsing it again. Restore the source positions of calls in includes,
+/// at macro invocations, and when returning to the surrounding file.
+pub fn preprocess_for_rewrite(
+    sources: &[(&str, &Path)],
+    macros: &[(String, Option<String>)],
+    includes: &[&Path],
+    source_encoding: SourceEncoding,
+) -> Result<Expanded, AnalyzerError> {
+    use celox_sv_syntax::Preprocessed;
+    use std::fmt::Write as _;
+    let mut pp = preprocessor(macros, includes, source_encoding)?;
+    let mut text = String::new();
+    let mut warnings = Vec::new();
+    for (code, path) in sources {
+        let (tokens, diagnostics) = pp.preprocess_tokens(code, path).map_err(|error| {
+            let span = crate::source_tree::syntax_error_span(&error);
+            AnalyzerError::Parse(error.to_string()).with_location(Some(span))
+        })?;
+        warnings.extend(source_warnings(&pp, &diagnostics));
+        let mut start = 0;
+        let mut expected = None;
+        for (i, token) in tokens.iter().enumerate() {
+            if !token.is_trivia() {
+                let span = pp.sources.invocation(token.origin);
+                let physical = pp.sources.file(span.file).line_column(span.start).0;
+                if expected != Some((span.file, physical)) {
+                    // Keep normal spelling and separators within each
+                    // contiguous run, including retained directives.
+                    text.push_str(&Preprocessed::render_tokens(&tokens[start..i]));
+                    let (file, line, _) = pp.sources.logical_location(span);
+                    writeln!(text, "\n`line {line} {:?} 0", file.to_string_lossy()).unwrap();
+                    start = i;
+                    expected = Some((span.file, physical));
+                }
+            }
+            if let Some((_, next)) = &mut expected {
+                *next += token.text.matches('\n').count();
+            }
+        }
+        text.push_str(&Preprocessed::render_tokens(&tokens[start..]));
+        text.push('\n');
+    }
+    Ok(Expanded { text, warnings })
+}
+
 fn preprocessor(
     macros: &[(String, Option<String>)],
     includes: &[&Path],
@@ -490,6 +536,37 @@ pub(crate) fn net_permissions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewritten_units_keep_macro_call_sites_and_file_boundaries() {
+        let sources = [
+            (
+                "`define CALL entry()\nmodule M; initial begin",
+                Path::new("first.sv"),
+            ),
+            (
+                "\n`CALL;\n`line 40 \"remapped.svh\" 0\n`CALL; end endmodule",
+                Path::new("second.sv"),
+            ),
+        ];
+        let expanded =
+            preprocess_for_rewrite(&sources, &[], &[], SourceEncoding::default()).unwrap();
+        let tree = crate::source_tree::parse_source(&expanded.text, sources[0].1).unwrap();
+        let syntax = tree.declarations();
+        let locations: Vec<_> = syntax
+            .tokens
+            .iter()
+            .filter(|token| token.text == "entry")
+            .map(|token| {
+                let (file, line, _) = syntax.sources.logical_location(token.origin.spelling);
+                (file, line)
+            })
+            .collect();
+        assert_eq!(
+            locations,
+            [(Path::new("second.sv"), 2), (Path::new("remapped.svh"), 40)]
+        );
+    }
 
     #[test]
     fn net_permissions_look_past_lifetimes_and_skip_nested_duplicates() {

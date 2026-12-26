@@ -218,14 +218,20 @@ fn run(options: &Options) -> Result<(), String> {
         1
     };
     let mut texts = Vec::new();
+    let rewrite = options.mode == Mode::Simulation && !options.native.is_empty();
     for paths in options.files.chunks(unit_size) {
         let inputs = sv_files::read_unit(paths, options.source_encoding)?;
-        let expanded = if options.single_unit {
+        let expanded = if options.single_unit || rewrite {
             let sources: Vec<_> = inputs
                 .iter()
                 .map(|(text, path)| (text.as_str(), path.as_path()))
                 .collect();
-            celox_sv_analyzer::syntax::preprocess_sources_with_encoding(
+            let preprocess = if rewrite {
+                celox_sv_analyzer::syntax::preprocess_for_rewrite
+            } else {
+                celox_sv_analyzer::syntax::preprocess_sources_with_encoding
+            };
+            preprocess(
                 &sources,
                 &options.defines,
                 &includes,
@@ -251,7 +257,7 @@ fn run(options: &Options) -> Result<(), String> {
         }
         return Ok(());
     }
-    let native = if options.mode == Mode::Simulation && !options.native.is_empty() {
+    let native = if rewrite {
         celox::DpiSources::prepare(&mut texts, &options.native, &options.includes, &[])
             .map_err(|error| error.to_string())?
     } else {

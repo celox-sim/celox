@@ -998,7 +998,7 @@ impl Design {
                 .iter()
                 .map(|(text, path)| (text.as_str(), path.as_path()))
                 .collect::<Vec<_>>();
-            let expanded = celox_sv_analyzer::syntax::preprocess_sources_with_encoding(
+            let expanded = celox_sv_analyzer::syntax::preprocess_for_rewrite(
                 &borrowed, &macros, &includes, encoding,
             )
             .map_err(|error| format!("preprocessing compilation unit failed: {error}"))?;
@@ -1014,8 +1014,11 @@ impl Design {
                 let text = encoding
                     .read(path)
                     .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-                let expanded = celox_sv_analyzer::syntax::preprocess_source_with_encoding(
-                    &text, path, &macros, &includes, encoding,
+                let expanded = celox_sv_analyzer::syntax::preprocess_for_rewrite(
+                    &[(&text, path)],
+                    &macros,
+                    &includes,
+                    encoding,
                 )
                 .map_err(|error| format!("preprocessing {} failed: {error}", path.display()))?;
                 self.report_preprocessor_warnings(&expanded.warnings)?;
