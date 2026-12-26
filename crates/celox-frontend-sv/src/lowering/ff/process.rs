@@ -213,10 +213,8 @@ impl Ff<'_, '_> {
         self.b.switch_to_block(join);
     }
 
-    /// A mailbox method (IEEE 1800-2023 15.4). The analyzer passes the heap
-    /// layout of the messages last, which gives the shape of their slots. A
-    /// blocking method that cannot complete parks the process and is called
-    /// again when the process is woken.
+    /// A mailbox method (IEEE 1800-2023 15.4). A blocking method that
+    /// cannot complete parks the process and is called again when it wakes.
     pub(super) fn mailbox_call(
         &mut self,
         op: ProcessOp,
@@ -250,6 +248,7 @@ impl Ff<'_, '_> {
         let mut results = Vec::new();
         let (status_id, status) = self.m.temp("mailbox_status", 32, true, false);
         let mut destination = None;
+        let mut strings = Vec::new();
         if op == ProcessOp::MailboxNew {
             let bound = args[0]
                 .as_ref()
@@ -277,14 +276,15 @@ impl Ff<'_, '_> {
                 ..value(status_id, 32, ValueKind::Bits)
             });
             if op != ProcessOp::MailboxNum {
-                let layout = layout(&args[2])?;
-                let width = (layout & 127) as usize;
-                let four_state = layout & 128 == 0 && self.m.four_state;
-                let kind = match (layout >> 8) & 3 {
-                    1 => ValueKind::StrRef,
-                    2 => ValueKind::ObjRef,
-                    _ => ValueKind::Bits,
-                };
+                let MailboxPayload {
+                    width,
+                    signed,
+                    four_state,
+                    kind,
+                    tag,
+                } = mailbox_payload(args, self.m.four_state)
+                    .ok_or_else(|| unsupported("mailbox message type"))?;
+                strings.extend(tag.map(str::to_owned));
                 let message = args[1]
                     .as_ref()
                     .ok_or_else(|| unsupported("missing mailbox message"))?;
@@ -305,9 +305,13 @@ impl Ff<'_, '_> {
                     self.m.variables.get_mut(&id).unwrap().value_kind = kind;
                     values.push(value(id, width, kind));
                 } else {
-                    let signed = matches!(args.get(3), Some(Some(Expr::Literal(signed))) if signed == "1'd1");
                     let (id, name) = self.m.temp("mailbox_message", width, signed, four_state);
-                    self.m.variables.get_mut(&id).unwrap().value_kind = kind;
+                    // A typeless mailbox transports a real as its IEEE bits.
+                    // Mark the slot before assigning it to a real destination.
+                    let precision = tag.and_then(|_| self.m.expr_float_precision(message));
+                    let slot = self.m.variables.get_mut(&id).unwrap();
+                    slot.value_kind = kind;
+                    slot.float = precision;
                     results.push(value(id, width, kind));
                     let (message, record) = mailbox_target(message);
                     let message_value = mailbox_value(record, Expr::Ident(name));
@@ -346,7 +350,7 @@ impl Ff<'_, '_> {
             operation: op as u32,
             args: values,
             results,
-            strings: Vec::new(),
+            strings,
             scope: None,
             home: None,
         });
@@ -414,6 +418,47 @@ impl Ff<'_, '_> {
         }
         Ok(Expr::Ident(status))
     }
+}
+
+/// The shape of the message slot is shared by direct processes and
+/// process kernels. The tag is present only for run-time type checks.
+pub(in crate::lowering) struct MailboxPayload<'a> {
+    pub width: usize,
+    pub signed: bool,
+    pub kind: ValueKind,
+    pub four_state: bool,
+    pub tag: Option<&'a str>,
+}
+
+pub(in crate::lowering) fn mailbox_payload(
+    args: &[Option<sv::ir::Expr>],
+    four_state: bool,
+) -> Option<MailboxPayload<'_>> {
+    let literal = |index: usize| match args.get(index)?.as_ref()? {
+        sv::ir::Expr::Literal(text) => Some(text.as_str()),
+        _ => None,
+    };
+    let width = literal(2)?.strip_prefix("32'd")?.parse().ok()?;
+    let signed = literal(3)? == "1'd1";
+    let (kind, four_state) = match literal(5)? {
+        "2'd0" => (ValueKind::Bits, four_state),
+        "2'd1" => (ValueKind::Bits, false),
+        "2'd2" => (ValueKind::StrRef, false),
+        "2'd3" => (ValueKind::ObjRef, false),
+        _ => return None,
+    };
+    let tag = match args.len() {
+        6 => None,
+        7 => Some(literal(6)?.strip_prefix('"')?.strip_suffix('"')?),
+        _ => return None,
+    };
+    Some(MailboxPayload {
+        width,
+        signed,
+        kind,
+        four_state,
+        tag,
+    })
 }
 
 /// Where a mailbox method copies a message out to.

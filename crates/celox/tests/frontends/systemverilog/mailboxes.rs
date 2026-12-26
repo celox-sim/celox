@@ -286,6 +286,56 @@ endmodule
         assert_eq!(sim.get(id), BigUint::from(42u8));
     }
 
+    /// Hold a class handle and a string in the queue and a separate
+    /// string in a blocked put during heap collections (15.4.3, 15.4.9).
+    fn untyped_mailbox_traces_queued_and_blocked_payloads(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int id, output bit same);
+    class Item;
+        int id;
+        int payload[$];
+        function new(int i); id = i; endfunction
+    endclass
+    mailbox m = new(2);
+    initial begin
+        Item item;
+        string msg;
+        item = new(42);
+        m.put(item);
+        item = null;
+        msg = $sformatf("id %0d", 42);
+        m.put(msg);
+        msg = $sformatf("next %0d", 43);
+        m.put(msg);
+    end
+    initial begin
+        Item got;
+        string text;
+        repeat (200) begin
+            repeat (100) begin
+                Item garbage;
+                garbage = new(3);
+                garbage.payload.push_back(4);
+            end
+            #1;
+        end
+        m.get(got);
+        id = got.id;
+        m.get(text);
+        same = text == "id 42";
+        m.get(text);
+        same = same && text == "next 43";
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(201).unwrap();
+        assert_eq!(sim.get(sim.signal("id")), BigUint::from(42u8));
+        assert_eq!(sim.get(sim.signal("same")), BigUint::from(1u8));
+    }
+
     /// A mailbox lives while a handle reaches it, across heap collections
     /// and many mailboxes that become garbage.
     fn mailboxes_survive_heap_collections(sim) {
@@ -914,6 +964,34 @@ fn structure_mailboxes_reject_const_ref_destinations() {
     }
 }
 
+/// A blocking operation must report a mismatched type whether the box
+/// already held the message or a writer supplied it later (15.4.5, 15.4.7).
+#[test]
+fn untyped_mailbox_reports_blocking_type_mismatches() {
+    for method in ["get", "peek"] {
+        for (send, receive) in [("1", "2"), ("2", "1")] {
+            let source = format!(
+                "`timescale 1ns/1ns
+                module Top;
+                    mailbox m = new;
+                    int i;
+                    string s;
+                    initial #{send} m.put(i);
+                    initial #{receive} m.{method}(s);
+                endmodule"
+            );
+            let mut sim = simulation(&source).build().unwrap();
+            let error = sim.run_until(3).unwrap_err().to_string();
+            assert!(
+                error.contains("mailbox message type mismatch")
+                    && error.contains("bit signed [31:0]")
+                    && error.contains("string"),
+                "{method} {send}: {error}"
+            );
+        }
+    }
+}
+
 /// A negative bound is an error (15.4.1).
 #[test]
 fn negative_mailbox_bounds_are_errors() {
@@ -937,7 +1015,6 @@ fn unsupported_mailbox_forms_are_rejected() {
              mailbox #(Packet) m = new; Other r; initial m.get(r);",
             "mailbox get with a different structure type",
         ),
-        ("mailbox m;", "mailbox without a message type"),
         (
             "mailbox #(logic [64:0]) m;",
             "mailbox messages wider than 64 bits",
