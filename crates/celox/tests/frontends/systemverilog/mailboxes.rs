@@ -1016,10 +1016,6 @@ fn unsupported_mailbox_forms_are_rejected() {
             "mailbox get with a different structure type",
         ),
         (
-            "mailbox #(logic [64:0]) m;",
-            "mailbox messages wider than 64 bits",
-        ),
-        (
             "mailbox #(int) m = new; function void f(); int v; m.get(v); endfunction",
             "mailbox put, get or peek",
         ),

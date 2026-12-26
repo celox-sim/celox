@@ -66,16 +66,17 @@ impl Message {
         }
         let shape = casts::expr_type_from_type(functions, ty, env)
             .ok_or_else(|| unsupported("mailbox message type"))?;
-        if shape.width == 0 || shape.width > 64 {
-            return Err(unsupported("mailbox messages wider than 64 bits"));
-        }
+        let width = u32::try_from(shape.width)
+            .ok()
+            .filter(|&width| width != 0)
+            .ok_or_else(|| unsupported("mailbox message width"))?;
         let handle = match ty.kind() {
             TypeKind::String => Some(HandleProperty::String),
             TypeKind::Object | TypeKind::Process => Some(HandleProperty::Object),
             _ => None,
         };
         Ok(Self {
-            width: shape.width as u32,
+            width,
             signed: shape.signed && handle.is_none(),
             two_state: handle.is_some()
                 || matches!(
@@ -223,8 +224,31 @@ impl Message {
         })
     }
 
+    /// Both typeless messages and values wider than a queue word use
+    /// one GC-traced box per message, including while a put is blocked.
+    fn boxed_layout() -> u64 {
+        celox_heap::containers::parameter(
+            classes::HANDLE_WIDTH as u32,
+            true,
+            2,
+            1,
+            0,
+            false,
+            false,
+            false,
+        )
+    }
+
+    /// A typed message may exceed the element width of a heap queue.
+    fn needs_box(&self) -> bool {
+        self.width > u64::BITS
+    }
+
     /// The heap container parameter of the queue of messages.
     fn layout(&self) -> u64 {
+        if self.needs_box() {
+            return Self::boxed_layout();
+        }
         celox_heap::containers::parameter(
             self.width,
             self.two_state,
@@ -298,18 +322,8 @@ pub(super) fn new(
     dimensions: &PackedDimensions,
     class: &str,
 ) -> Converted<Expr> {
-    // A typeless queue holds a GC-traced box for each value and its tag.
     let layout = if class == UNTYPED {
-        celox_heap::containers::parameter(
-            classes::HANDLE_WIDTH as u32,
-            true,
-            2,
-            1,
-            0,
-            false,
-            false,
-            false,
-        )
+        Message::boxed_layout()
     } else {
         Message::parse(class)
             .ok_or_else(|| unsupported("mailbox class"))?
@@ -427,10 +441,11 @@ pub(super) fn value(
         let (message, tag) = Message::dynamic(tree, &session.types, id, dimensions)?;
         (message, Some(tag))
     } else {
-        (
-            Message::parse(&class).ok_or_else(|| unsupported("mailbox class"))?,
-            None,
-        )
+        let message = Message::parse(&class).ok_or_else(|| unsupported("mailbox class"))?;
+        // An empty tag requests boxed storage. The type of a typed
+        // mailbox was already checked at compile time (15.4.9).
+        let tag = message.needs_box().then(String::new);
+        (message, tag)
     };
     let class_matches = |session: &mut Session, id| {
         expression_binding::object_native_class(tree, session, id, native, dimensions)
