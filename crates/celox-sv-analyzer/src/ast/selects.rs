@@ -344,6 +344,12 @@ pub(super) fn lvalue_from_indices(
             && indices.len() < dimensions.unpacked.len()
         {
             let width = remaining_unpacked_selection_width(dimensions, indices.len());
+            // A row is still an array, even when just one element remains.
+            // Preserve its stride so reads and writes of real-valued rows
+            // copy the payload instead of converting a scalar (7.6).
+            let array_slice_width = dimensions
+                .real
+                .then(|| remaining_unpacked_selection_width(dimensions, indices.len() + 1));
             return Ok(LValue::Select {
                 name,
                 msb: add_expr(
@@ -356,7 +362,7 @@ pub(super) fn lvalue_from_indices(
                 ),
                 lsb: array_offset,
                 signed: dimensions.signed,
-                array_slice_width: None,
+                array_slice_width,
                 array_slice_reversed: false,
                 window: None,
                 is_2state: false,

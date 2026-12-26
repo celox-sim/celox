@@ -1278,8 +1278,8 @@ Open arrays are permitted on imports. Dynamic arrays and queues can be
 passed to `input` and `inout` open arrays, including arrays of fixed-size
 rows such as `int data[][5:3]`. Elements can be unpacked structs with
 integral, string, `real` or `shortreal` fields. A fixed-size array field may
-contain integers, enums, packed structs, untagged packed unions or
-`chandle` values. It may also contain records whose fields are all
+contain integers, enums, packed structs, untagged packed unions,
+`real`, `shortreal` or `chandle` values. It may also contain records whose fields are all
 two-state integers or all four-state integers.
 Inner dimensions can also have variable length. When rows differ in length,
 `svGetArrayPtr` returns null and `svSizeOfArray` returns zero. Access each

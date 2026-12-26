@@ -699,8 +699,7 @@ impl BodyBuilder<'_, '_, '_> {
         if let Some(deferred) = deferred_destination_checks {
             *deferred = guards;
         } else if !guards.is_empty()
-            && let LValue::Ident(name) = &written
-            && let Some(shape) = self.dims.get(name).filter(|shape| shape.real)
+            && let Some(shape) = packed_structs::real_leaf(&written, &self.dims)
         {
             rhs = packed_structs::checked_real(guards, rhs, shape.shortreal);
         } else {

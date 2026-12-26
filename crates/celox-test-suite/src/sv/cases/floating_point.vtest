@@ -710,3 +710,54 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 1))
+
+(case floating_array_output_arguments
+  (source "row_outputs.sv" #"
+module Top(output bit good);
+    real data[2][3];
+    shortreal values[2][1];
+    task automatic fill(output real row[3], inout shortreal single[1]);
+        row[0] = 1.5;
+        row[1] = -2.5;
+        row[2] = 0.25;
+        single[0] += 1.5;
+    endtask
+    initial begin
+        data[0][0] = 3.75;
+        values[1][0] = -1.25;
+        fill(data[1], values[1]);
+        good = data[1][0] == 1.5 && data[1][1] == -2.5 && data[1][2] == 0.25 &&
+               data[0][0] == 3.75 && values[0][0] == 0.0 && values[1][0] == 0.25;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 1))
+
+(case floating_array_row_references
+  (source "row_references.sv" #"
+module Top(output bit good);
+    real data[2][2], saved[2][2];
+    int index;
+    task automatic change(ref real row[2], const ref real view[2],
+                          ref real snapshot[2], ref int pos);
+        pos = 0;
+        #1;
+        snapshot = view;
+        row[1] += view[0];
+        row[0] = view[1] + 0.25;
+    endtask
+    initial begin
+        data[0][1] = -3.5;
+        data[1][0] = 2.75;
+        data[1][1] = -0.5;
+        index = 1;
+        change(data[index], data[index], saved[index], index);
+        good = index == 0 && data[1][0] == 2.5 && data[1][1] == 2.25 &&
+               data[0][1] == -3.5 && saved[0][0] == 0.0 &&
+               saved[1][0] == 2.75 && saved[1][1] == -0.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq good 1))

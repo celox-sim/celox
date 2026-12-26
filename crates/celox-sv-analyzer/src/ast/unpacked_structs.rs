@@ -74,7 +74,8 @@ impl Leaf {
     /// The typed leaf value represented by a part of a flat structure value.
     pub(in crate::ast) fn typed_value(&self, bits: Expr) -> Expr {
         // Variables and object properties carry their leaf type, including real precision.
-        if matches!(&bits, Expr::Ident(_))
+        if !self.r#type.unpacked_ranges.is_empty()
+            || matches!(&bits, Expr::Ident(_))
             || matches!(&bits, Expr::Call { callee: Callee::Object(op), .. }
                 if matches!(op.as_ref(), ObjectOp::Load(field) if field.real))
         {
@@ -167,6 +168,17 @@ impl UnpackedStruct {
         self.leaves()
             .iter()
             .any(|leaf| !leaf.r#type.unpacked_ranges.is_empty())
+    }
+
+    /// Arrays are stored as raw bits, even when their elements are reals.
+    pub(in crate::ast) fn has_real_members(&self) -> bool {
+        self.members.iter().any(|member| {
+            matches!(member.r#type.kind, TypeKind::Real | TypeKind::Shortreal)
+                || member
+                    .r#type
+                    .unpacked_struct()
+                    .is_some_and(|ty| ty.has_real_members())
+        })
     }
 
     /// Bits of a flat value.
@@ -331,8 +343,10 @@ fn storage_type(
                 })
                 .filter(|member| member.default.is_none());
             }
-            if matches!(ty.kind, TypeKind::Real | TypeKind::Shortreal) {
-                return ty.unpacked_ranges.is_empty().then(|| Member {
+            if matches!(ty.kind, TypeKind::Real | TypeKind::Shortreal)
+                && ty.unpacked_ranges.is_empty()
+            {
+                return Some(Member {
                     width: if ty.kind == TypeKind::Real { 64 } else { 32 },
                     name,
                     r#type: ty,
@@ -365,6 +379,8 @@ fn storage_type(
                             | TypeKind::Chandle
                             | TypeKind::Logic
                             | TypeKind::Reg
+                            | TypeKind::Real
+                            | TypeKind::Shortreal
                             | TypeKind::Implicit
                     )
                     || default.is_some()
@@ -1308,12 +1324,7 @@ pub(in crate::ast) fn check_operands(
                         if session
                             .types
                             .unpacked_struct(left)
-                            .is_some_and(|aggregate| {
-                                aggregate
-                                    .leaves()
-                                    .iter()
-                                    .any(|leaf| leaf.real_precision().is_some())
-                            })
+                            .is_some_and(|aggregate| aggregate.has_real_members())
                         {
                             return Err(unsupported(
                                 "whole-structure equality with real or shortreal members",
@@ -1449,6 +1460,8 @@ pub(in crate::ast) fn record(
             field.width = u32::try_from(leaf.width)
                 .map_err(|_| unsupported("array member too large for a record"))?;
             field.signed = false;
+            // Only a selected element is a floating-point scalar.
+            field.real = false;
             field
         };
         field.nullable = true;

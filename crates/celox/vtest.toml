@@ -770,6 +770,12 @@ add = ["native-image"]
 [sv.cases."floating_point::floating_array_row_arguments"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."floating_point::floating_array_output_arguments"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."floating_point::floating_array_row_references"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."floating_point::floating_array_arguments"]
 add = ["interpreter", "tiered"]
 
@@ -878,6 +884,9 @@ add = ["native-image"]
 [sv.cases."references::function_select_plain_reference"]
 add = ["interpreter"]
 
+[sv.cases."tagged_unions::fixed_real_array_payload"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."timing::coincident_direct_and_derived_resets"]
 add = ["interpreter", "tiered"]
 
@@ -957,6 +966,12 @@ add = ["interpreter", "tiered"]
 add = ["interpreter", "tiered"]
 
 [sv.cases."unpacked_structs::packed_array_fields_four_state"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::real_array_fields"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::real_array_field_rows"]
 add = ["interpreter", "tiered"]
 
 [sv.cases."unpacked_structs::fixed_array_members_in_containers"]

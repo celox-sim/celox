@@ -601,8 +601,7 @@ pub(super) fn selected_value(
         return packed_structs::checked_value(storage_guards, value, tree, dimensions);
     }
     if !storage_guards.is_empty()
-        && let Expr::Ident(name) = &value
-        && let Some(shape) = dimensions.get(name).filter(|shape| shape.real)
+        && let Some(shape) = packed_structs::real_leaf(&lvalue, dimensions)
     {
         return Ok(packed_structs::checked_real(
             storage_guards,

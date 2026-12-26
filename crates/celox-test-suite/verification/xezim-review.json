@@ -8083,6 +8083,22 @@
       "classification": "xezim_bug",
       "bug": "sv_array_argument_order",
       "note": "In xezim 0.11.7 the function sees values[4] = -2.5 and factors[1] = -1.25. The leftmost actual elements are 1.25 and 1.5, respectively. The inout write doubles scales[0] to 3.0 while scales[1] stays -1.25. With declaration-order correspondence, scales[1] becomes -2.5."
+    },
+    {
+      "suite": "sv",
+      "name": "tagged_unions::fixed_real_array_payload",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "Xezim 0.11.7 rejects the identifier payload in the constructor tagged Samples samples with \"expected Semicolon, found Identifier 'samples'\" before it can check the two real elements."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::floating_array_row_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_copy_semantics",
+      "note": "In xezim 0.11.7, snapshot receives the original row, but the writes through row leave data[1] at {2.75, -0.5}. Both row and view alias data[1] across the delay, so view[1] must see 2.25 and row[0] must become 2.5. Verilator 5.054 produces those results."
     }
   ]
 }

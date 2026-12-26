@@ -24,9 +24,31 @@
     },
     {
       "category": "Operators",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:5: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:5: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:14: error: Array values['sd1] needs 2 indices, but got only 1.\n<case>/source_0.sv:14: sorry: Assignment to an  array slice is not yet supported.\n<case>/source_0.sv:14: error: I give up on task port 1 expression: data['sd1]\n<case>/source_0.sv:14: sorry: Assignment to an  array slice is not yet supported.\n<case>/source_0.sv:14: error: I give up on task port 2 expression: values['sd1]\n5 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_output_arguments",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:5: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:5: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:12: error: Array samples['sd0] needs 2 indices, but got only 1.\n<case>/source_0.sv:12: error: Array scales['sd1] needs 2 indices, but got only 1.\n4 error(s) during elaboration.\n",
       "expectation": "Simulation",
       "name": "floating_point::floating_array_row_arguments",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Syntax error in task/function port declaration.\n",
+      "expectation": "Simulation",
+      "name": "floating_point::floating_array_row_references",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,

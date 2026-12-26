@@ -164,6 +164,25 @@ fn reference_members<'a>(
 }
 
 impl<'a> Context<'a> {
+    // A row's concatenation protects its payload on a value read. References
+    // need the underlying variable before the process captures the index.
+    fn array_reference(&self, actual: &SourceExpr) -> Option<SourceExpr> {
+        let SourceExpr::Select { signed, .. } = actual else {
+            return None;
+        };
+        let sv::ir::LValue::Select { name, msb, lsb, .. } =
+            floating::array_target(actual, self.variables, self.names)?
+        else {
+            return None;
+        };
+        Some(SourceExpr::Select {
+            expr: Box::new(SourceExpr::Ident(name)),
+            msb,
+            lsb,
+            signed: *signed,
+        })
+    }
+
     pub(in crate::lowering) fn bind_arguments(
         &mut self,
         task: &Subroutine,
@@ -215,7 +234,8 @@ impl<'a> Context<'a> {
                         if let SourceExpr::Ident(actual) = part {
                             refs.insert(name.clone(), actual.clone());
                         } else {
-                            captures.push((inputs.len(), name.clone(), part.clone()));
+                            let place = self.array_reference(part).unwrap_or_else(|| part.clone());
+                            captures.push((inputs.len(), name.clone(), place));
                         }
                     }
                     continue;
@@ -248,7 +268,9 @@ impl<'a> Context<'a> {
                     outputs.push(SourceStmt::Eval(store));
                     continue;
                 }
-                let parts = procedural::lvalue_from_expr(actual)?;
+                let parts = floating::array_target(actual, self.variables, self.names)
+                    .map(|target| vec![target])
+                    .or_else(|| procedural::lvalue_from_expr(actual))?;
                 let guards = procedural::tagged_actual_guards(actual);
                 if !guards.is_empty() {
                     outputs.push(SourceStmt::Eval(actual.clone()));
@@ -620,7 +642,8 @@ impl<'a> Context<'a> {
             let SourceExpr::Ident(name) = part else {
                 self.process_random?;
                 let width = b.width;
-                let part = ff::element_place(part);
+                let row = self.array_reference(part);
+                let part = ff::element_place(row.as_ref().unwrap_or(part));
                 let place = self.place_operand(part)?;
                 let mut target = &place;
                 while let Op::Checked(_, _, inner) = &target.op {
