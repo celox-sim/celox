@@ -961,6 +961,35 @@ int check_scope(const char *name) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_scope_lookup_finds_generated_ordinary_functions() {
+        let sv = r#"module top;
+    for (genvar i=0; i<2; ++i) begin : g
+        function automatic int local_fn(); return i; endfunction
+    end
+    if (0) begin : absent
+        function automatic int unused(); return 3; endfunction
+    end
+    if (1) function automatic int lone(); return 2; endfunction
+    import "DPI-C" context function int visit();
+    initial if (!visit()) $fatal(1, "generated scope lookup");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int visit(void) {
+    svScope a = svGetScopeFromName("top.g[0]");
+    svScope b = svGetScopeFromName("top.g[1]");
+    svScope c = svGetScopeFromName("top.genblk3");
+    if (!a || !b || a == b || !c || svGetScopeFromName("top.absent")) return 0;
+    svScope saved = svSetScope(b);
+    int valid = strcmp(svGetNameFromScope(svGetScope()), "top.g[1]") == 0;
+    svSetScope(saved);
+    return valid;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_generate_scope() {
         let sv = r#"module top;
     for (genvar i=0; i<2; ++i) begin : g

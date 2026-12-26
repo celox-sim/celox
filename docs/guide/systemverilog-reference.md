@@ -1243,7 +1243,9 @@ let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
 Each builder gets its own callback scopes. Tasks, context imports and
 exports declared at file scope use the compilation unit's types and
 constants. Use `svGetScopeFromName` to look up a registered `$unit`,
-package, module, program, interface or generate block.
+package, module, program, interface or generate block. This includes
+active generate blocks that declare ordinary SystemVerilog functions
+without a DPI export.
 If several files register compilation-unit scopes, look them up by
 `$unit[i]`, where `i` is the zero-based source file index.
 Use `svPutUserData` and `svGetUserData` to store data per scope.

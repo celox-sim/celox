@@ -1088,7 +1088,8 @@ let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
 ビルダーごとにコールバック用のスコープを作成します。ファイル直下で宣言したタスク、
 context import、export では、そのコンパイル単位の型と定数を使えます。
 `svGetScopeFromName` で、登録済みの `$unit`、パッケージ、モジュール、
-program、interface、generate ブロックを検索できます。
+program、interface、generate ブロックを検索できます。通常の SystemVerilog 関数を
+宣言した generate ブロックは、DPI の export がなくても、展開されたものを検索できます。
 複数のファイルでコンパイル単位のスコープを登録した場合、入力ファイルの
 0 始まりの番号 `i` を使って `$unit[i]` で検索します。
 `svPutUserData` と `svGetUserData` で
