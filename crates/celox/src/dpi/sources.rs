@@ -177,11 +177,19 @@ impl Source<'_> {
     fn data_type(
         &self,
         scope: &mut CallbackScope,
-        id: TypeId,
+        id: Option<TypeId>,
         dimensions: &[Dimension],
         result: bool,
         anonymous: Option<&AnonymousRecord>,
     ) -> Result<DataType, String> {
+        let Some(id) = id else {
+            return Ok(DataType {
+                sv: "logic".into(),
+                c: "svLogic".into(),
+                shape: Some(CallbackType::implicit_logic()),
+                ..Default::default()
+            });
+        };
         let ty = self.syntax.data_type(id);
         let sv = if let Some(record) = anonymous {
             record.sv.clone()
@@ -704,32 +712,45 @@ impl Bindings {
                                         site: usize|
                      -> Result<(), String> {
                         let data = syntax.data_type(ty);
-                        let omitted = matches!(data.kind, DataTypeKind::Implicit)
-                            && data.signed.is_none()
-                            && data.packed_dimensions.is_empty();
+                        let bare_name = decl.import
+                            && name.is_none()
+                            && matches!(data.kind, DataTypeKind::Named(_))
+                            && types.is_port_name(ty).map_err(|e| e.to_string())?;
+                        let omitted = bare_name
+                            || matches!(data.kind, DataTypeKind::Implicit)
+                                && data.signed.is_none()
+                                && data.packed_dimensions.is_empty();
+                        // A direction starts a new declaration. A bare port
+                        // name has no type token, unlike an implicit type
+                        // carrying a sign or dimensions.
+                        let explicit = (!bare_name).then_some(ty);
                         let ty = if declared.is_none() && omitted {
-                            previous.unwrap_or(ty)
+                            previous.or(explicit)
                         } else {
-                            ty
+                            explicit
                         };
                         direction = declared.unwrap_or(direction);
-                        previous = Some(ty);
-                        let name = name.map_or_else(
-                            || format!("celox$arg{}", ports.len()),
-                            |n| n.spelling.clone(),
-                        );
+                        previous = ty;
+                        let name = if bare_name {
+                            source[src.range(data.tokens)].to_owned()
+                        } else {
+                            name.map_or_else(
+                                || format!("celox$arg{}", ports.len()),
+                                |n| n.spelling.clone(),
+                            )
+                        };
                         if constant || direction == Direction::Ref {
                             return Err(format!("unsupported DPI-C callback formal {name}"));
                         }
-                        let data = syntax.data_type(ty);
-                        let anonymous = if matches!(
-                            data.kind,
-                            DataTypeKind::Struct {
-                                packed: false,
-                                union: false,
-                                ..
-                            }
-                        ) {
+                        let anonymous = if let Some(data) = ty.map(|id| syntax.data_type(id))
+                            && matches!(
+                                data.kind,
+                                DataTypeKind::Struct {
+                                    packed: false,
+                                    union: false,
+                                    ..
+                                }
+                            ) {
                             let ty_range = src.range(data.tokens);
                             let record = self
                                 .anonymous
@@ -811,13 +832,8 @@ impl Bindings {
                         Some(id) if matches!(&syntax.data_type(id).kind, DataTypeKind::Builtin(name) if name == "void") => {
                             None
                         }
-                        Some(id) => Some(src.data_type(types, id, &[], true, None)?),
                         None if task => None,
-                        None => Some(DataType {
-                            sv: "logic".into(),
-                            c: "svLogic".into(),
-                            ..Default::default()
-                        }),
+                        id => Some(src.data_type(types, id, &[], true, None)?),
                     };
                     if result.as_ref().is_some_and(|ty| ty.by_pointer) {
                         return Err(format!("DPI-C packed array result for {name}"));
