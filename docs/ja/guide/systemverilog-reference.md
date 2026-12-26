@@ -195,7 +195,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | --- | --- |
 | **遅延即時アサーション（`assert #0`、`assert final` など）** | アクションブロック内のユーザーサブルーチン呼び出しまたは複数文 |
 | **アサーション制御タスク（20.11）** | `$assertkill`、`$assertcontrol`、アクション制御タスク（`$assertpasson` など）、レベル・スコープ・アサーションを引数に取る呼び出し。package や `$unit` 内での呼び出し（package のサブルーチンやクラス内のアサーションは制御外）。`initial` とエッジ制御以外の別の手続きでも呼ばれる場合の `always_comb`/`always_latch` からの呼び出し。複数経路を持つ並行 sequence（`##[m:n]` や `or`）との併用 |
-| **サンプル値関数（16.9.3、16.9.4）** | 連続代入の値変化関数以外での明示クロック、単一エッジ以外の明示クロック、クロックが未指定かつ推論不能な場合。入れ子呼び出し（`$past($past(a))`）。unpacked 配列を読む被演算子。複数クロック sequence 内での `$past`/`$rose`/`$fell`/`$stable`/`$changed`、または並行アサーション内の関数呼び出しを伴う被演算子。同じイベントの並行アサーション以外でのグローバルクロック関数。複数サイクルのプロパティでの未来値関数 |
+| **サンプル値関数（16.9.3、16.9.4）** | 連続代入の値変化関数以外での明示クロック、単一エッジ以外の明示クロック、クロックが未指定かつ推論不能な場合。入れ子呼び出し（`$past($past(a))`）。unpacked 配列を読む被演算子。複数クロック sequence 内での `$past`/`$rose`/`$fell`/`$stable`/`$changed`、または並行アサーション内で `$sampled` と `pure` な DPI 関数以外を呼び出す被演算子。同じイベントの並行アサーション以外でのグローバルクロック関数。複数サイクルのプロパティでの未来値関数 |
 
 ### 並行アサーション {#concurrent-assertions}
 
@@ -206,7 +206,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | **until property（16.12.12）** | Boolean 式以外の被演算子（sequence、property、名前付き sequence のインスタンス）。他の property 演算子の被演算子としての until property（`(a until b) until c`、`iff`）。`expect` 内の until property。アサーション制御タスク（20.11）を呼ぶ設計での until property |
 | **複数クロック sequence（16.13）** | 含意内、`disable iff` 付き、またはローカル変数/match 項目付きの複数クロック sequence。クロックとしての named event。クロック切り替えを跨ぐ `##1`/`##0` 以外の演算子。部分 sequence 内の `$past`/`$rose`/`$fell`/`$stable`/`$changed`。64段を超える入れ子 |
 | **名前付き property / sequence** | sequence の仮引数、property の型付き仮引数と入れ子の呼び出し引数。別スコープまたは generate ブロック内の宣言。複数サイクル sequence 内で異なるクロックまたはローカル変数を持つ名前付き sequence のインスタンス化 |
-| **アサーション内の関数呼び出し（16.6）** | 不純な関数（`output`/`inout`/`ref`/`const ref` 仮引数、非ローカル書き込み、保持 static 状態、副作用のあるシステム呼び出し、直接・間接の string/クラスメソッド呼び出しを含むもの）。DPI import 呼び出し。`$past`/`$rose`/`$fell`/`$stable`/`$changed` の被演算子内の関数呼び出し |
+| **アサーション内の関数呼び出し（16.6）** | 不純な関数（`output`/`inout`/`ref`/`const ref` 仮引数、非ローカル書き込み、保持 static 状態、副作用のあるシステム呼び出し、直接・間接の string/クラスメソッド呼び出しを含むもの）。`pure` が付いていない DPI インポートの呼び出し。`$past`/`$rose`/`$fell`/`$stable`/`$changed` の被演算子内では `pure` な DPI 関数と `$sampled` 以外の関数呼び出し |
 | **アクションブロック** | 時間付きまたはノンブロッキングのアクション文、およびアクション自身の `fork`。停止・イベント発行・プロセス制御を行う呼び出し（fork するタスクを含む） |
 
 ### カバーグループ {#covergroups}

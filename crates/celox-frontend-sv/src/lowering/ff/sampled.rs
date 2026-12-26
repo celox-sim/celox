@@ -441,12 +441,17 @@ pub(in crate::lowering) fn allocate_history(
                 "`{function}` of an operand that calls a sampled value function other than `$sampled`"
             )));
         }
-        // The histories hold variables: the result of a call, which can
-        // read the time or state the operand does not name, has none.
-        if nested
-            .iter()
-            .any(|(callee, _)| !matches!(callee, sv::ir::Callee::System(SystemFunction::Sampled)))
-        {
+        // Histories hold the operand's variables, not its result. A
+        // pure DPI function depends only on the supplied values (35.5.2)
+        // so it can be evaluated over the earlier sample.
+        if nested.iter().any(|(callee, _)| match callee {
+            sv::ir::Callee::System(SystemFunction::Sampled) => false,
+            sv::ir::Callee::Subroutine(name) => !module
+                .dpi_imports
+                .get(name)
+                .is_some_and(|import| import.is_pure()),
+            _ => true,
+        }) {
             return Err(unsupported(format!(
                 "`{function}` of an operand that calls a function"
             )));

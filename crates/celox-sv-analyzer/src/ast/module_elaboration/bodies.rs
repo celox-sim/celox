@@ -681,7 +681,7 @@ impl ScopeElaboration<'_> {
                 .dpi_imports
                 .iter()
                 .chain(&self.imported.dpi_imports)
-                .map(crate::ir::DpiImport::name)
+                .map(|import| (import.name(), import))
                 .collect(),
         )?;
         Ok(())
