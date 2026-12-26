@@ -52,6 +52,7 @@ impl Distinct {
             if !seen.insert(term.clone()) {
                 continue;
             }
+            let term = functional::predicate(term, b)?;
             if term.0.sort != Sort::Bool {
                 return Ok(None);
             }

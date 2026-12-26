@@ -5,8 +5,10 @@ use std::collections::BTreeSet;
 const SIDE: usize = 8;
 type Need = [u8; SIDE];
 
+type Cell<'a> = (&'a str, u32);
+
 struct Line<'a> {
-    cells: BTreeSet<&'a str>,
+    cells: BTreeSet<Cell<'a>>,
     quota: u64,
 }
 
@@ -15,32 +17,75 @@ struct Grid<'a> {
     columns: Vec<Line<'a>>,
 }
 
+/// Recursively collect distinct 1-bit cells (`@v` of `Bv(1)` or `(_ extract b b) @v`
+/// of `Bv(w <= SIDE)`) summed without wraparound through `bvadd` and `zero_extend`
+/// trees (covering both flat `sum() with` and `$countones` popcount trees).
+fn collect_sum_bits<'a>(
+    t: &'a Term,
+    cells: &mut BTreeSet<Cell<'a>>,
+    b: &mut Budget,
+    depth: usize,
+) -> Res<Option<usize>> {
+    b.tick(1)?;
+    if depth > b.limits.max_depth {
+        return Ok(None);
+    }
+    match operation(t)? {
+        Op::Zext => collect_sum_bits(&t.0.args[0], cells, b, depth + 1),
+        Op::Add => {
+            let Some(c1) = collect_sum_bits(&t.0.args[0], cells, b, depth + 1)? else {
+                return Ok(None);
+            };
+            let Some(c2) = collect_sum_bits(&t.0.args[1], cells, b, depth + 1)? else {
+                return Ok(None);
+            };
+            let total = c1 + c2;
+            if total > SIDE || !matches!(t.0.sort, Sort::Bv(w) if mask(w) >= total as u64) {
+                return Ok(None);
+            }
+            Ok(Some(total))
+        }
+        Op::Variable(_) if t.0.sort == Sort::Bv(1) => {
+            let Some(name) = t.0.op.strip_prefix('@') else {
+                return Ok(None);
+            };
+            if !cells.insert((name, 0)) || cells.len() > SIDE {
+                return Ok(None);
+            }
+            Ok(Some(1))
+        }
+        Op::Extract(hi, lo) if hi == lo => {
+            let base = &t.0.args[0];
+            let Some(name) = base.0.op.strip_prefix('@') else {
+                return Ok(None);
+            };
+            let Sort::Bv(w) = base.0.sort else {
+                return Ok(None);
+            };
+            if w as usize > SIDE || hi >= w || !cells.insert((name, hi)) || cells.len() > SIDE {
+                return Ok(None);
+            }
+            Ok(Some(1))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn parse_line<'a>(t: &'a Term, b: &mut Budget) -> Res<Option<Line<'a>>> {
     let Some((x, y)) = functional::equation(t, b)? else {
         return Ok(None);
     };
     let (sum, quota) = match (operation(x)?, operation(y)?) {
-        (Op::Add, Op::Word(k)) => (x, k),
-        (Op::Word(k), Op::Add) => (y, k),
+        (Op::Add | Op::Zext, Op::Word(k)) => (x, k),
+        (Op::Word(k), Op::Add | Op::Zext) => (y, k),
         _ => return Ok(None),
     };
-    let mut pending = vec![sum];
     let mut cells = BTreeSet::new();
-    while let Some(t) = pending.pop() {
-        b.tick(1)?;
-        match operation(t)? {
-            Op::Add => pending.extend(&t.0.args),
-            Op::Zext => {
-                let bit = &t.0.args[0];
-                let Some(name) = bit.0.op.strip_prefix('@') else {
-                    return Ok(None);
-                };
-                if bit.0.sort != Sort::Bv(1) || !cells.insert(name) || cells.len() > SIDE {
-                    return Ok(None);
-                }
-            }
-            _ => return Ok(None),
-        }
+    let Some(count) = collect_sum_bits(sum, &mut cells, b, 0)? else {
+        return Ok(None);
+    };
+    if count < 2 || count != cells.len() {
+        return Ok(None);
     }
     // The reduction must equal an integer sum even when all bits are set.
     if !matches!(sum.0.sort, Sort::Bv(w) if mask(w) >= cells.len() as u64) {
@@ -51,16 +96,21 @@ fn parse_line<'a>(t: &'a Term, b: &mut Budget) -> Res<Option<Line<'a>>> {
 
 impl<'a> Grid<'a> {
     fn parse(formula: &'a Term, n: usize, b: &mut Budget) -> Res<Option<Self>> {
-        if !(4..=SIDE * SIDE).contains(&n) || formula.0.op != "and" {
+        let root = functional::predicate(formula, b)?;
+        if !(4..=SIDE * SIDE).contains(&n) || root.0.op != "and" {
             return Ok(None);
         }
-        let mut pending = vec![formula];
+        let mut pending = vec![root];
         let mut seen = HashSet::new();
         let mut rows: Vec<Line<'a>> = Vec::new();
         let mut columns = Vec::new();
         while let Some(t) = pending.pop() {
             b.tick(1)?;
-            if !seen.insert(t) || t.0.op == "true" {
+            if !seen.insert(t) {
+                continue;
+            }
+            let t = functional::predicate(t, b)?;
+            if t.0.op == "true" {
                 continue;
             }
             if t.0.op == "and" {
@@ -84,7 +134,7 @@ impl<'a> Grid<'a> {
             }
             group.push(line);
         }
-        // Every variable occurs once on each side, at a unique intersection.
+        // Every cell occurs once on each side, at a unique intersection.
         if rows.len() * columns.len() != n
             || rows.iter().any(|r| r.cells.len() != columns.len())
             || columns.iter().any(|c| c.cells.len() != rows.len())
@@ -112,22 +162,33 @@ pub(in crate::finite) fn inconsistent_quotas(
     variables: &HashMap<String, Sort>,
     b: &mut Budget,
 ) -> Res<bool> {
-    if formula.0.op != "and"
-        || !(4..=SIDE * SIDE).contains(&variables.len())
-        || variables.values().any(|sort| *sort != Sort::Bv(1))
-    {
+    if variables.len() < 2 {
         return Ok(false);
     }
-    Ok(Grid::parse(formula, variables.len(), b)?.is_some_and(|g| g.inconsistent()))
+    let mut total_bits = 0usize;
+    for sort in variables.values() {
+        let Sort::Bv(w) = *sort else {
+            return Ok(false);
+        };
+        if w as usize > SIDE {
+            return Ok(false);
+        }
+        total_bits = total_bits.saturating_add(w as usize);
+    }
+    if !(4..=SIDE * SIDE).contains(&total_bits) {
+        return Ok(false);
+    }
+    Ok(Grid::parse(formula, total_bits, b)?.is_some_and(|g| g.inconsistent()))
 }
 
 struct Row {
-    names: Vec<String>,
+    cells: Vec<(String, u32)>,
     masks: Vec<u8>,
     counts: HashMap<Need, u64>,
 }
 
 pub(super) struct Quotas {
+    widths: Vec<(String, u32)>,
     rows: Vec<Row>,
     initial: Need,
     nodes: usize,
@@ -158,13 +219,27 @@ impl Quotas {
         selected: &HashSet<&str>,
         b: &mut Budget,
     ) -> Res<Option<Self>> {
-        if inputs.iter().any(|x| x.sort != Sort::Bv(1)) {
-            return Ok(None);
+        let mut widths = Vec::with_capacity(inputs.len());
+        let mut total_bits = 0usize;
+        let mut shown_bits = 0usize;
+        for x in inputs {
+            let Sort::Bv(w) = x.sort else {
+                return Ok(None);
+            };
+            if w as usize > SIDE {
+                return Ok(None);
+            }
+            widths.push((x.name.clone(), w));
+            total_bits = total_bits.saturating_add(w as usize);
+            if selected.contains(x.name.as_str()) {
+                shown_bits += w as usize;
+            }
         }
-        let Some(mut grid) = Grid::parse(formula, inputs.len(), b)? else {
+        let Some(mut grid) = Grid::parse(formula, total_bits, b)? else {
             return Ok(None);
         };
         let mut table = Self {
+            widths,
             rows: Vec::new(),
             initial: [0; SIDE],
             nodes: 0,
@@ -174,7 +249,12 @@ impl Quotas {
             return Ok(Some(table));
         }
 
-        let visible = |l: &Line<'_>| l.cells.iter().filter(|&&x| selected.contains(x)).count();
+        let visible = |l: &Line<'_>| {
+            l.cells
+                .iter()
+                .filter(|&&(name, _)| selected.contains(name))
+                .count()
+        };
         let complete = |lines: &[Line<'_>]| {
             lines
                 .iter()
@@ -187,15 +267,18 @@ impl Quotas {
             std::mem::swap(&mut grid.rows, &mut grid.columns);
         }
         grid.rows.sort_by_key(|l| visible(l) == 0);
-        let shown = selected.len() / grid.columns.len();
+        let shown = shown_bits / grid.columns.len();
         for (i, c) in grid.columns.iter().enumerate() {
             table.initial[i] = c.quota as u8;
         }
         for line in grid.rows {
-            let names = grid
+            let cells = grid
                 .columns
                 .iter()
-                .map(|c| (*line.cells.intersection(&c.cells).next().unwrap()).to_owned())
+                .map(|c| {
+                    let &(name, bit) = line.cells.intersection(&c.cells).next().unwrap();
+                    (name.to_owned(), bit)
+                })
                 .collect();
             let end = 1usize << grid.columns.len();
             b.tick(end as u64)?;
@@ -204,7 +287,7 @@ impl Quotas {
                 .map(|m| m as u8)
                 .collect();
             table.rows.push(Row {
-                names,
+                cells,
                 masks,
                 counts: HashMap::new(),
             });
@@ -253,7 +336,19 @@ impl Quotas {
     pub(super) fn unrank(&self, rank: &BigUint) -> BTreeMap<String, Scalar> {
         let mut rank = u64::try_from(rank).expect("bounded matrix count");
         let mut need = self.initial;
-        let mut model = BTreeMap::new();
+        let mut model: BTreeMap<String, Scalar> = self
+            .widths
+            .iter()
+            .map(|(name, width)| {
+                (
+                    name.clone(),
+                    Scalar::Bv {
+                        width: *width,
+                        value: 0,
+                    },
+                )
+            })
+            .collect();
         for (i, row) in self.rows.iter().enumerate() {
             let left = self.rows.len() - i - 1;
             let (mask, after) = row
@@ -273,14 +368,12 @@ impl Quotas {
                     None
                 })
                 .expect("valid matrix rank");
-            for (j, name) in row.names.iter().enumerate() {
-                model.insert(
-                    name.clone(),
-                    Scalar::Bv {
-                        width: 1,
-                        value: u64::from((mask >> j) & 1),
-                    },
-                );
+            for (j, (name, bit)) in row.cells.iter().enumerate() {
+                if (mask >> j) & 1 != 0
+                    && let Some(Scalar::Bv { value, .. }) = model.get_mut(name)
+                {
+                    *value |= 1u64 << bit;
+                }
             }
             need = after;
         }
@@ -399,5 +492,102 @@ mod tests {
         let sampler = UniformSampler::new(&formula, &projection, Limits::default()).unwrap();
         assert!(!matches!(sampler.plan.as_ref(), Plan::Quotas(_)));
         assert_eq!(sampler.count(), &BigUint::from(3u8));
+    }
+
+    #[test]
+    fn packed_row_words_with_extract_columns_hit_quotas() {
+        let rows: Vec<_> = (0..4).map(|r| var(format!("g{r}"), Sort::Bv(4))).collect();
+        let bit_at = |r: usize, c: u32| {
+            let b = node(
+                Sort::Bv(1),
+                format!("(_ extract {c} {c})"),
+                vec![rows[r].clone()],
+            );
+            node(Sort::Bv(32), "(_ zero_extend 31)", vec![b])
+        };
+        let add_tree = |mut terms: Vec<Term>| {
+            while terms.len() > 1 {
+                let mut next = Vec::new();
+                let mut it = terms.into_iter();
+                while let Some(a) = it.next() {
+                    next.push(match it.next() {
+                        Some(b) => node(Sort::Bv(32), "bvadd", vec![a, b]),
+                        None => a,
+                    });
+                }
+                terms = next;
+            }
+            terms.pop().unwrap()
+        };
+        let row_quotas = [2u64, 1, 2, 1];
+        let col_quotas = [2u64, 1, 2, 1];
+        let mut formula = boolv(true);
+        for (r, &q) in row_quotas.iter().enumerate() {
+            let sum = add_tree((0..4).map(|c| bit_at(r, c)).collect());
+            formula = and(formula, eq(sum, bv(32, q)));
+        }
+        for (c, &q) in col_quotas.iter().enumerate() {
+            let sum = add_tree((0..4).map(|r| bit_at(r, c as u32)).collect());
+            formula = and(formula, eq(sum, bv(32, q)));
+        }
+        let projection: Env = rows
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (format!("r{i}"), t.clone()))
+            .collect();
+        let sampler = UniformSampler::new(&formula, &projection, Limits::default()).unwrap();
+        assert!(matches!(sampler.plan.as_ref(), Plan::Quotas(_)));
+        let mut expected = HashSet::new();
+        for m in 0..65_536u32 {
+            let r_ok =
+                (0..4).all(|r| u64::from(((m >> (4 * r)) & 0xf).count_ones()) == row_quotas[r]);
+            let c_ok = (0..4).all(|c| {
+                u64::from(((0..4).filter(|&r| (m >> (4 * r + c)) & 1 != 0).count()) as u32)
+                    == col_quotas[c]
+            });
+            if r_ok && c_ok {
+                expected.insert([
+                    u64::from(m & 0xf),
+                    u64::from((m >> 4) & 0xf),
+                    u64::from((m >> 8) & 0xf),
+                    u64::from((m >> 12) & 0xf),
+                ]);
+            }
+        }
+        assert_eq!(sampler.count(), &BigUint::from(expected.len()));
+        for i in 0..expected.len() {
+            let model = sampler.model_at(&i.into()).unwrap();
+            assert!(model.original_formula_validated);
+            let vals = [
+                model.context_values["r0"].word(),
+                model.context_values["r1"].word(),
+                model.context_values["r2"].word(),
+                model.context_values["r3"].word(),
+            ];
+            assert!(expected.remove(&vals));
+        }
+
+        // Also check 8x8 packed-word inconsistent quotas closes with 0 decisions.
+        let rows8: Vec<_> = (0..8).map(|r| var(format!("w{r}"), Sort::Bv(8))).collect();
+        let bit8 = |r: usize, c: u32| {
+            let b = node(
+                Sort::Bv(1),
+                format!("(_ extract {c} {c})"),
+                vec![rows8[r].clone()],
+            );
+            node(Sort::Bv(32), "(_ zero_extend 31)", vec![b])
+        };
+        let mut unsat_f = boolv(true);
+        for r in 0..8 {
+            let sum = add_tree((0..8).map(|c| bit8(r, c)).collect());
+            unsat_f = and(unsat_f, eq(sum, bv(32, 4)));
+        }
+        for c in 0..8 {
+            let sum = add_tree((0..8).map(|r| bit8(r, c as u32)).collect());
+            unsat_f = and(unsat_f, eq(sum, bv(32, if c == 7 { 5 } else { 4 })));
+        }
+        let outcome = solve_seeded(&unsat_f, &Env::new(), Limits::default(), 7);
+        assert_eq!(outcome.verdict, Verdict::Unsat);
+        assert_eq!(outcome.stats.decisions, 0);
     }
 }
