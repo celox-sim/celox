@@ -1154,6 +1154,12 @@ pub(super) fn finish_subroutine_call(
                 .and_then(|directions| directions.get(position))
                 .is_some_and(|direction| {
                     matches!(direction, ParamDirection::Output | ParamDirection::Inout)
+                        || *direction == ParamDirection::Ref
+                            && dimensions
+                                .subroutine_param_shapes
+                                .get(&name)
+                                .and_then(|params| params.get(position))
+                                .is_some_and(|shape| shape.dpi_open.is_some())
                 })
             && let Some(place) = object_place(id, native, tree, session, dimensions)?
         {
@@ -1163,8 +1169,20 @@ pub(super) fn finish_subroutine_call(
         // if the slice covers the entire dimension. Keep the selected
         // elements as one array concatenation so flattening cannot turn
         // it back into a row with the original bounds (7.4.5, H.12.1).
+        // A two-state field can also have a conversion around its select.
         if let Some(id) = id
-            && matches!(value, Some(Expr::Select { .. } | Expr::Ident(_)))
+            && matches!(
+                value,
+                Some(
+                    Expr::Select { .. }
+                        | Expr::Ident(_)
+                        | Expr::Resize { .. }
+                        | Expr::Unary {
+                            op: UnaryOp::ToTwoState,
+                            ..
+                        }
+                )
+            )
             && dimensions
                 .subroutine_param_shapes
                 .get(&name)
