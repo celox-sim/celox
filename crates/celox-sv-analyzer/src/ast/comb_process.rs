@@ -193,6 +193,18 @@ fn comb_processes_from_item(
         celox_sv_syntax::BodyItemKind::Clocking(id) => {
             if let Some(block) = clocking::block(syntax_tree.declarations(), *id)? {
                 for var in block.vars {
+                    // A private variable contributes a strong continuous
+                    // drive of each net connected to a clocking output.
+                    if let Some(driver) = var.driver {
+                        processes.push(CombProcess::new(
+                            CombProcessKind::ContinuousAssign,
+                            condition.clone(),
+                            vec![Assignment::new(
+                                LValue::Ident(var.signal.clone()),
+                                Expr::Ident(driver),
+                            )],
+                        ));
+                    }
                     let Some(id) = var.expression else { continue };
                     let value = locators::with_locals(
                         session,

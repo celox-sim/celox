@@ -162,6 +162,25 @@ fn illegal_clockvar_uses_are_errors() {
     }
 }
 
+#[test]
+fn a_generate_region_cannot_declare_a_modport() {
+    let source = "`timescale 1ns/1ns
+        interface Bus(input bit clk);
+            bit s;
+            clocking cb @(posedge clk); input s; endclocking
+            generate modport driver(clocking cb); endgenerate
+        endinterface
+        module Driver(Bus.driver b); endmodule
+        module Top; bit clk; Bus b(clk); Driver d(b); endmodule";
+    let error = analyze(source)
+        .expect_err("modport inside generate region")
+        .into_error();
+    assert!(
+        matches!(&error, AnalyzerError::Parse(message) if message.contains("modport")),
+        "{error:?}"
+    );
+}
+
 /// A variable that hides an interface instance of the same name is no
 /// interface instance: a member path through it names no clockvar.
 #[test]
