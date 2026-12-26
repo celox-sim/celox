@@ -3602,6 +3602,99 @@ int shift(const svOpenArrayHandle h) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_timed_record_member_slice_captures_each_index_once() {
+        let sv = r#"module top;
+    typedef struct { int tag; int data[7:6][5:3]; int count; } row_t;
+    row_t q[$], empty, saved;
+    int calls, rows;
+    function automatic int row_index();
+        rows++;
+        return 6;
+    endfunction
+    function automatic int index();
+        return calls++;
+    endfunction
+    import "DPI-C" context task adjust(inout int items[]);
+    export "DPI-C" task update_neighbor;
+    task automatic update_neighbor();
+        #1;
+        q[0].tag = 7;
+        q[0].data[7][5] = 23;
+        q[0].data[6][3] = -3;
+        q[0].count = 31;
+        q[1].data[6][5] = 99;
+    endtask
+    initial begin
+        q.push_back(empty);
+        q.push_back(empty);
+        q[0].tag = 3;
+        q[0].data[6][5] = 41;
+        q[0].data[6][4] = -11;
+        saved = q[0];
+        adjust(q[index()].data[row_index()][5:4]);
+        if (calls != 1 || rows != 1 || q[0].data[7][5] != 23 ||
+            q[0].data[6][3] != -3 || q[0].tag != 7 || q[0].count != 31 ||
+            q[0].data[6][5] != 42 || q[0].data[6][4] != -11 ||
+            q[1].data[6][5] != 99 || saved.tag != 3 || saved.data[6][5] != 41)
+            $fatal(1, "member copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int adjust(svOpenArrayHandle h) {
+    int *p = svGetArrElemPtr1(h, 0);
+    if (!p || svLeft(h, 1) != 0 || svRight(h, 1) != 1 || *p != 41) return 1;
+    if (update_neighbor()) return 1;
+    ++*p;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_selected_record_row_preserves_wide_logic_and_declared_bounds() {
+        let sv = r#"module top;
+    typedef struct { int tag; logic [36:0] data[7:6][5:3]; int extra; } packet_t;
+    packet_t q[$], empty;
+    int calls, rows;
+    function automatic int idx(); return calls++; endfunction
+    function automatic int row(); rows++; return 7; endfunction
+    import "DPI-C" function int transfer(inout logic [36:0] p[]);
+    initial begin
+        q.push_back(empty);
+        q.push_back(empty);
+        q[0].tag = 12;
+        q[0].extra = -13;
+        q[0].data[7][5] = {1'bz, 4'b00x1, 32'd41};
+        q[0].data[7][4] = 7;
+        q[0].data[7][3] = 14;
+        if (!transfer(q[idx()].data[row()])) $fatal(1, "C layout");
+        if (calls != 1 || rows != 1 ||
+            q[0].tag != 12 || q[0].extra != -13 ||
+            q[0].data[7][5] !== {1'bx, 4'b001z, 32'd42} || q[0].data[7][4] != 8 ||
+            q[0].data[7][3] != 14)
+            $fatal(1, "member selection");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int transfer(const svOpenArrayHandle a) {
+    if (svDimensions(a) != 1 || svLeft(a, 1) != 5 || svRight(a, 1) != 3) return 0;
+    // C starts at index 3. Each 37-bit value takes two words.
+    svLogicVecVal *p = svGetArrayPtr(a);
+    if (!p || p[4].aval != 41 || p[2].aval != 7 ||
+        (p[5].aval & 31) != 3 || (p[5].bval & 31) != 18) return 0;
+    ++p[4].aval;
+    ++p[2].aval;
+    p[5] = (svLogicVecVal){18, 17};
+    return 1;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_timed_array_member_replaces_only_the_captured_field() {
         let sv = r#"module top;
     typedef struct { int tag; int data[5:4]; int count; } row_t;
