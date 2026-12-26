@@ -1168,6 +1168,59 @@ endmodule
   (assert_eq n 7) (assert_eq q6 5) (assert_eq a6 0) (assert_eq a16 5)
   (assert_eq q16 10) (assert_eq a26 10))
 
+; IEEE 1800-2023 14.3, 20.6, 20.7. Querying a width or bound does not read the output.
+(case clockvar_query_output
+  (source "output.sv" #"
+module Top(output bit [11:2] result, output int width, bound);
+    bit clk;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        output tx = result;
+    endclocking
+    initial begin
+        bit result;
+        @(cb);
+        width = $bits(cb.tx);
+        bound = $left(cb.tx);
+        cb.tx <= $bits(cb.tx[6:3]);
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq width 10) (assert_eq bound 11) (assert_eq result 4))
+
+(case clockvar_query_modport
+  (source "modport.sv" #"
+interface Bus(input bit clk);
+    bit [0:6] payload;
+    clocking cb @(posedge clk);
+        output data = payload;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Driver(Bus.driver b, output int width);
+    initial begin
+        @(b.cb);
+        width = $bits(b.cb.data);
+        b.cb.data <= $right(b.cb.data);
+    end
+endmodule
+module Top(output int width, bits, output wire [6:0] result);
+    bit clk;
+    always #5 clk = ~clk;
+    Bus b(clk);
+    Driver d(b, width);
+    virtual Bus.driver v;
+    initial begin
+        v = b;
+        bits = $bits(v.cb.data);
+    end
+    assign result = b.payload;
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq width 7) (assert_eq bits 7) (assert_eq result 6))
+
 (case real_constant_skews
   ; 14.4: the input sample precedes the change at 9, and the drive follows time 12.
   (source "skews.sv" #"

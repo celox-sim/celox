@@ -1472,6 +1472,7 @@ pub(super) fn native_member(
     clocking::virtual_clockvar(id, native, tree, session, dimensions).map(|result| {
         result.and_then(|clockvar| {
             let member = if session.clockvar_drive == Some(expression_binding::ungroup(id, native))
+                || (dimensions.type_query && clockvar.output.is_some())
             {
                 clockvar
                     .output
