@@ -57,21 +57,19 @@ pub(super) fn request(
     plan.variables[result.id].metadata.is_4state = false;
     let mut outputs = vec![result];
     let mut commit = None;
+    let mut strings = Vec::new();
     if create {
         let layout = context.expr(arg(1)?, Some(64))?;
         inputs.push(input(plan, process, layout, ValueKind::Bits, false)?);
     } else if op != MailboxNum {
-        let SourceExpr::Literal(literal) = arg(2)? else {
-            return None;
-        };
-        let layout: u64 = literal.strip_prefix("64'd")?.parse().ok()?;
-        let width = (layout & 127) as usize;
-        let kind = match (layout >> 8) & 3 {
-            1 => ValueKind::StrRef,
-            2 => ValueKind::ObjRef,
-            _ => ValueKind::Bits,
-        };
-        let four_state = layout & 128 == 0 && context.four_state;
+        let ff::process::MailboxPayload {
+            width,
+            signed,
+            four_state,
+            kind,
+            tag,
+        } = ff::process::mailbox_payload(args, context.four_state)?;
+        strings.extend(tag.map(str::to_owned));
         if matches!(op, MailboxPut | MailboxTryPut) {
             let value = match kind {
                 ValueKind::StrRef => context.string_value(arg(1)?)?,
@@ -79,7 +77,6 @@ pub(super) fn request(
             };
             inputs.push(input(plan, process, value, kind, four_state)?);
         } else {
-            let signed = matches!(arg(3), Some(SourceExpr::Literal(v)) if v == "1'd1");
             let message = host::Message {
                 width,
                 signed,
@@ -98,7 +95,7 @@ pub(super) fn request(
         op as u32,
         inputs,
         outputs,
-        vec![],
+        strings,
     )?;
     context.locations.direct_request(plan, process);
     let success = Expr {
