@@ -364,7 +364,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 if let Some(clocking::InputSkew::Delay(value)) = var.input {
                     let ticks =
                         clocking::delay_ticks(value, tree, builder.session, item_dimensions)?;
-                    let (first, round) = clocking::skew_process(&block.name, &var.name, ticks);
+                    let (first, round) = clocking::skew_process(&block.name, var, ticks);
                     bodies.push((
                         "clocking block input skew",
                         vec![

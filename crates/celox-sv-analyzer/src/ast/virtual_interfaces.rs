@@ -1481,14 +1481,17 @@ pub(super) fn native_member(
     // Reads reach the sample. A drive reaches the corresponding signal,
     // even for an inout clockvar (IEEE 1800-2023 14.16.1, 25.9.1).
     clocking::virtual_clockvar(id, native, tree, session, dimensions).map(|result| {
-        result.map(|clockvar| {
+        result.and_then(|clockvar| {
             let member = if session.clockvar_drive == Some(expression_binding::ungroup(id, native))
             {
-                clockvar.var
+                clockvar
+                    .output
+                    .map(|output| output.signal)
+                    .ok_or_else(|| clocking::no_output(&clockvar.block, &clockvar.var))?
             } else {
                 clocking::sampled(&clockvar.block, &clockvar.var)
             };
-            (clockvar.handle, clockvar.interface, member)
+            Ok((clockvar.handle, clockvar.interface, member))
         })
     })
 }
