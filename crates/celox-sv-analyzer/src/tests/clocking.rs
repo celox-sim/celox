@@ -42,8 +42,8 @@ const BLOCK: &str = "clocking cb @(posedge clk); input d; output q; endclocking"
 fn clocking_blocks_are_analyzed() {
     for items in [
         &format!("{BLOCK} initial begin @(cb); q = cb.d; cb.q <= cb.d + 1; cb.q[3:0] <= 4'h5; end"),
-        // A default clocking or a global clocking declaration only matters
-        // to `##` and `$global_clock`, which Celox rejects (14.12, 14.14).
+        &format!("{BLOCK} default clocking cb; initial ##2 q = 1;"),
+        &"default clocking @(posedge clk); endclocking initial ##0;".to_string(),
         &"default clocking @(posedge clk); default input #10ns output #5ns; endclocking"
             .to_string(),
         &format!("{BLOCK} default clocking cb;"),
@@ -68,7 +68,6 @@ fn clocking_blocks_are_analyzed() {
 #[test]
 fn unsupported_clocking_constructs_name_themselves() {
     for (items, construct) in [
-        (&format!("{BLOCK} initial ##2 q = 1;"), "cycle delay"),
         (&format!("{BLOCK} initial cb.q <= ##2 1;"), "cycle delay"),
         (
             &"clocking cb @(posedge clk); input negedge d; endclocking".to_string(),
@@ -142,6 +141,9 @@ fn illegal_clockvar_uses_are_errors() {
             &"clocking cb @(posedge clk); input d; output d; endclocking".to_string(),
             "declared twice",
         ),
+        (&format!("{BLOCK} initial ##2 q = 1;"), "requires a default"),
+        (&format!("{BLOCK} default clocking cb; initial ##(-1);"), "non-negative"),
+        (&format!("{BLOCK} default clocking cb; initial ##(1.5);"), "integer"),
         // 14.12, 14.14: one default and one global clocking in a scope.
         (
             &format!("{BLOCK} default clocking cb; default clocking cb;"),

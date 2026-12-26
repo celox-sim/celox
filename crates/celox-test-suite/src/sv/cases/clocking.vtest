@@ -1,5 +1,129 @@
 (group clocking (category sequential))
 
+(case cycle_delay_expression_effects
+  ; The guard for zero must not re-evaluate the expression (14.11).
+  (source "effects.sv" #"
+module Top(output int calls, first, second, last);
+    bit clk;
+    int n = 1;
+    always #5 clk = ~clk;
+    default clocking cb @(posedge clk); endclocking
+    function int count();
+        calls++;
+        return 2;
+    endfunction
+    initial begin
+        ##(count()) first = n;
+        ##(n++) second = n;
+        ##(n++) last = n;
+    end
+endmodule
+"#)
+  (top Top) (run_until 16)
+  (assert_eq calls 1) (assert_eq first 1) (assert_eq second 0)
+  (run_until 26) (assert_eq second 2) (assert_eq last 0)
+  (run_until 46) (assert_eq last 3))
+
+(case cycle_delay_modport_task
+  ; The default clocking is local to the interface that defines the
+  ; imported task (14.12, 25.7). The caller uses a different clock.
+  (source "modport.sv" #"
+interface Bus(input bit clk);
+    default clocking cb @(posedge clk); endclocking
+    task automatic ticks(input int n);
+        ##n;
+    endtask
+    modport driver(clocking cb, import ticks);
+endinterface
+module Top(output bit [2:0] done);
+    bit clk;
+    always #5 clk = ~clk;
+    Bus b(clk);
+    virtual Bus.driver v;
+    default clocking @(negedge clk); endclocking
+    initial begin
+        v = b;
+        v.ticks(1);
+        done[0] = 1;
+        ##1 done[1] = 1;
+        v.ticks(2);
+        done[2] = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6) (assert_eq done 1)
+  (run_until 11) (assert_eq done 3)
+  (run_until 24) (assert_eq done 3)
+  (run_until 26) (assert_eq done 7))
+
+(case cycle_delay_default_block
+  ; Wait for publication of the clocking block inputs (14.11, 14.13).
+  ; After the second wait, ##0 is immediate. A later ##0 waits for the
+  ; next event. The #0 sample must include the NBA update at that edge.
+  (source "cycles.sv" #"
+module Top(output bit [7:0] first, third, same, following);
+    bit clk;
+    bit [7:0] count;
+    always #5 clk = ~clk;
+    always @(posedge clk) count <= count + 1;
+    default clocking cb @(posedge clk);
+        input #0 count;
+    endclocking
+    initial begin
+        #2 ##1 first = cb.count;
+        ##2;
+        third = cb.count;
+        ##0 same = cb.count;
+        #1 ##0 following = cb.count;
+    end
+endmodule
+"#)
+  (top Top) (run_until 37)
+  (assert_eq first 1) (assert_eq third 3)
+  (assert_eq same 3) (assert_eq following 4))
+
+(case cycle_delay_default_reference
+  ; A default clocking specification picks the named block, and a
+  ; dynamic count is evaluated on entry to the control (14.11, 14.12).
+  (source "reference.sv" #"
+module Top(output bit [7:0] a, b);
+    bit clk;
+    bit [7:0] count;
+    int n = 2;
+    always #5 clk = ~clk;
+    always @(negedge clk) count = count + 1;
+    clocking unused @(negedge clk); endclocking
+    clocking chosen @(posedge clk); endclocking
+    default clocking chosen;
+    initial #2 n = 1;
+    initial begin
+        ##n a = count;
+        ##(n+1) b = count;
+    end
+endmodule
+"#)
+  (top Top) (run_until 37)
+  (assert_eq a 1) (assert_eq b 3))
+
+(case cycle_delay_unnamed
+  ; An unnamed default block still supplies its event (14.12).
+  (source "unnamed.sv" #"
+module Top(output bit [7:0] a, b);
+    bit clk;
+    bit [7:0] count;
+    always #5 clk = ~clk;
+    always @(negedge clk) count = count + 1;
+    default clocking @(posedge clk); endclocking
+    task automatic save(input int n);
+        ##(n+1) a = count;
+        ##1 b = count;
+    endtask
+    initial save(2);
+endmodule
+"#)
+  (top Top) (run_until 37)
+  (assert_eq a 2) (assert_eq b 3))
+
 (case virtual_clockvars_use_the_selected_instance
   ; The first synchronous drive stays with a after the handle switches to b.
   ; The two clocks rise at 3 and 6. With output skew 2 the updates appear

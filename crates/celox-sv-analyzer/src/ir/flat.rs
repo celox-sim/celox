@@ -368,9 +368,13 @@ impl<'a> Scope<'a> {
                 });
             }
             S::Timing { control, body } if kind == syn::ProcedureKind::Initial => {
-                let syn::TimingControlKind::Delay { value, .. } =
-                    self.data.timing_control(*control).kind
-                else {
+                let control = self.data.timing_control(*control);
+                // A cycle delay requires the default clocking block, even
+                // when the count is a plain decimal number (14.11).
+                if control.cycle_delay(self.data).is_some() {
+                    return None;
+                }
+                let syn::TimingControlKind::Delay { value, .. } = control.kind else {
                     return None;
                 };
                 let syn::ExprKind::Literal(delay) = &self.data.expression(value).kind else {
