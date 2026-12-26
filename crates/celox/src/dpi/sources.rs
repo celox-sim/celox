@@ -134,7 +134,8 @@ struct Bindings {
     // Insert the dispatcher in the same time scope as the first bound unit.
     dispatcher_site: Option<(usize, usize, String)>,
     monitor_sites: Vec<(usize, usize)>,
-    unbound_sites: Vec<(usize, usize)>,
+    // An insertion point, or the item to enclose for a single-item body.
+    unbound_sites: Vec<(usize, Range<usize>)>,
 }
 
 fn c_identifier(name: &str) -> Result<&str, String> {
@@ -798,14 +799,29 @@ impl Bindings {
                         self.exports.push(binding);
                     }
                 }
-                if group_index == 0
-                    && scope == self.scopes.len()
-                    && let Some(unit) = unit
-                    && !unit.external
-                    && unit.kind != UnitKind::Package
+                let Some(unit) = unit else { continue };
+                if scope != self.scopes.len() || unit.external || unit.kind == UnitKind::Package {
+                    continue;
+                }
+                if group_index == 0 {
+                    let end = syntax.tokens[unit.body.end].origin.spelling.start;
+                    self.unbound_sites.push((file, end..end));
+                } else if let Some(item) =
+                    group.iter().map(|id| syntax.body_item(*id)).find(|item| {
+                        matches!(
+                            item.kind,
+                            BodyItemKind::Subroutine(_) | BodyItemKind::Dpi(_)
+                        )
+                    })
                 {
-                    self.unbound_sites
-                        .push((file, syntax.tokens[unit.body.end].origin.spelling.start));
+                    // H.9.3 also permits looking up the instance scope of an
+                    // ordinary SV function. Elaborate the registration in its
+                    // block so disabled branches create no scope handles.
+                    let mut site = src.range(item.tokens);
+                    if !implicit {
+                        site.end = site.start;
+                    }
+                    self.unbound_sites.push((file, site));
                 }
             }
         }
@@ -1448,10 +1464,20 @@ impl DpiSources {
         // svGetScopeFromName can also select instances with no import
         // or export. They have no C entry or export dispatch number.
         if bindings.imports.iter().any(|s| s.context) {
-            for &(file, offset) in &bindings.unbound_sites {
-                edits.push((file,offset..offset, r#"
+            for &(file, ref site) in &bindings.unbound_sites {
+                let offset = site.start;
+                let begin = if site.is_empty() {
+                    ""
+                } else {
+                    edits.push((file, site.end..site.end, "\nend\n".to_owned()));
+                    "begin"
+                };
+                let registration = format!(
+                    r#"{begin}
 int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeunit(), $timeprecision(), $timeprecision($root));
-"#.to_owned()));
+"#
+                );
+                edits.push((file, offset..offset, registration));
             }
         }
         // For a compilation-unit declaration these insertions can share
