@@ -951,6 +951,67 @@ void edit(item_t *v) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_context_dynamic_struct_array() {
+        let sv = r#"module top;
+    typedef struct { byte tag; int n; } item_t;
+    item_t items[];
+    import "DPI-C" context function void edit(inout item_t v[]);
+    initial begin
+        items = new[2];
+        items[0].tag = 7;
+        items[1].n = -9;
+        edit(items);
+        if (items[0].tag != 11 || items[1].n != -10) $fatal(1,"dynamic record");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle data) {
+    item_t *v = svGetArrayPtr(data);
+    if (svSize(data,1) == 2 && v[0].tag == 7 && v[1].n == -9) {
+        v[0].tag += 4;
+        --v[1].n;
+    }
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_context_queue_of_mixed_structs() {
+        let sv = r#"module top;
+    typedef struct { string label; logic [70:0] word; int n; logic flag; } mixed_t;
+    mixed_t items[$];
+    mixed_t tmp;
+    import "DPI-C" context function void edit(inout mixed_t v[]);
+    initial begin
+        tmp.label = "start";
+        tmp.word = 71'h12_x000_0000_0000_0001;
+        tmp.n = -9;
+        tmp.flag = 1'bz;
+        items.push_back(tmp);
+        edit(items);
+        tmp = items[0];
+        if (tmp.label != "done" || tmp.n != 7 || tmp.flag !== 1'bx ||
+            tmp.word !== 71'h13_x000_0000_0000_0001) $fatal(1,"queue copyback");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+void edit(const svOpenArrayHandle data) {
+    mixed_t *v = svGetArrElemPtr1(data,0);
+    if (v && !strcmp(v->label,"start") && v->n == -9 && v->flag == sv_z &&
+        v->word[1].bval == 0xf0000000 && v->word[2].aval == 0x12) {
+        v->label = "done";
+        v->n = 7;
+        v->word[2].aval++;
+        v->flag = sv_x;
+    }
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_package_exports_both_a_type_and_an_imported_task() {
         let sv = r#"package bridge;
  typedef int number_t;
