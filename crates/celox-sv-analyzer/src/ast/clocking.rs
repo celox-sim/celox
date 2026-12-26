@@ -896,26 +896,39 @@ pub(super) fn reject_write(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<()> {
+    use celox_sv_syntax::ExprKind;
     let mut root = expression_binding::ungroup(id, native);
-    while let celox_sv_syntax::ExprKind::Select { expression, .. } = &native.expression(root).kind {
-        root = expression_binding::ungroup(*expression, native);
+    while let ExprKind::Select { expression, .. } = native.expression(root).kind {
+        root = expression_binding::ungroup(expression, native);
     }
     reject_block_use(root, native, tree, session, dimensions)?;
     if session.clockvar_drive == Some(root) {
         return Ok(());
     }
-    let clockvar = if let Some(path) = clockvar_path(root, native, tree, session, dimensions) {
-        Some((path.block, path.var))
-    } else {
-        virtual_clockvar(root, native, tree, session, dimensions)
-            .transpose()?
-            .map(|c| (c.block, c.var))
-    };
-    match clockvar {
-        Some((block, var)) => Err(invalid(format!(
-            "write to clockvar `{block}.{var}` other than by a synchronous drive (IEEE 1800-2023 14.16)"
-        ))),
-        None => Ok(()),
+    // A field can follow an index into a packed array of structures.
+    // Check the clockvar that owns the selected field as well (14.16).
+    loop {
+        let clockvar = if let Some(path) = clockvar_path(root, native, tree, session, dimensions) {
+            Some((path.block, path.var))
+        } else {
+            virtual_clockvar(root, native, tree, session, dimensions)
+                .transpose()?
+                .map(|c| (c.block, c.var))
+        };
+        if let Some((block, var)) = clockvar {
+            return Err(invalid(format!(
+                "write to clockvar `{block}.{var}` other than by a synchronous drive (IEEE 1800-2023 14.16)"
+            )));
+        }
+        root = match &native.expression(root).kind {
+            ExprKind::Member {
+                expression,
+                separator,
+                ..
+            } if separator == "." => expression_binding::ungroup(*expression, native),
+            ExprKind::Select { expression, .. } => expression_binding::ungroup(*expression, native),
+            _ => return Ok(()),
+        };
     }
 }
 

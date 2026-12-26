@@ -2608,3 +2608,65 @@ endmodule
 "#)
   (top Top)
   (expect reject))
+
+(case packed_member_fields
+  ; A field assignment reaches the selected instance and preserves
+  ; the other fields, including across a change of the handle.
+  (source "fields.sv" #"
+interface Bus;
+    typedef struct packed { bit [2:0] code; bit [4:0] data; } word_t;
+    word_t payload = word_t'(8'h21);
+    modport writer(output payload);
+    modport reader(input payload);
+endinterface
+module Top(output int first, second, code);
+    Bus a();
+    Bus b();
+    virtual Bus.writer w;
+    virtual Bus.reader r;
+    initial begin
+        w = a;
+        w.payload.code = 3'd5;
+        w = b;
+        w.payload.data[3:2] = 2'b11;
+        r = a;
+        first = r.payload;
+        code = r.payload.code;
+        r = b;
+        second = r.payload;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq first 161) (assert_eq second 45) (assert_eq code 5))
+
+(case packed_tagged_fields
+  ; The active member supplies the width for expression evaluation
+  ; before the run-time tag check (7.3.2, 11.8.2).
+  (source "width.sv" #"
+interface Bus;
+    typedef union tagged packed { void Empty; bit [7:0] Full; } option_t;
+    typedef struct packed { bit valid; option_t item; } record_t;
+    record_t rec;
+    initial rec.item = tagged Full 8'h00;
+endinterface
+module Top(output int shifted, sum, preserved);
+    Bus a(), b();
+    virtual Bus v;
+    bit [3:0] x = 1;
+    initial begin
+        #1;
+        v = a;
+        v.rec.item.Full = x << 4;
+        shifted = v.rec.item.Full;
+        v = b;
+        v.rec.item.Full <= 4'hf + x;
+        #1;
+        sum = v.rec.item.Full;
+        v = a;
+        preserved = v.rec.item.Full;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq shifted 16) (assert_eq sum 16) (assert_eq preserved 16))

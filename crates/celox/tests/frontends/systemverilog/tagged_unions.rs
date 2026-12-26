@@ -35,6 +35,89 @@ fn inactive_member_read_and_write_report_runtime_errors() {
     }
 }
 
+#[test]
+fn virtual_interface_fields_reject_integral_updates_to_tagged_unions() {
+    for update in [
+        "v.rec.item += 1;",
+        "v.items[i].item |= 1;",
+        "v.item -= 1;",
+        "v.options[i] <<= 1;",
+        "v.item++;",
+    ] {
+        let source = format!(
+            "interface Bus;
+                typedef union tagged packed {{ void Empty; bit [7:0] Full; }} item_t;
+                typedef struct packed {{ item_t item; bit [3:0] n; }} record_t;
+                record_t rec;
+                record_t [1:0] items;
+                item_t item;
+                item_t [1:0] options;
+            endinterface
+            module Top;
+                Bus bus();
+                virtual Bus v = bus;
+                int i;
+                initial {update}
+            endmodule"
+        );
+        let Err(error) = celox::Simulation::from_sv_sources(
+            vec![(&source, std::path::Path::new("tagged_virtual.sv"))],
+            "Top",
+        )
+        .build_interpreter() else {
+            panic!("accepted {update}");
+        };
+        assert!(
+            error.to_string().contains("tagged union"),
+            "{update}: {error}"
+        );
+    }
+}
+
+#[test]
+fn virtual_interface_fields_check_the_selected_instances_tag() {
+    for statement in [
+        "y = v.item.Full;",
+        "v.item.Full = 1;",
+        "v.item.Full[2:1] <= 3;",
+        "v.item.Full += 1;",
+    ] {
+        let source = format!(
+            r#"`timescale 1ns/1ns
+            interface Bus;
+                typedef union tagged packed {{ void Empty; bit [7:0] Full; }} option_t;
+                option_t item;
+            endinterface
+            module Top(output bit [7:0] y);
+                Bus a(), b();
+                virtual Bus v;
+                initial begin
+                    a.item = tagged Full 8'h55;
+                    b.item = tagged Empty;
+                    v = a;
+                    {statement}
+                    #1;
+                    v = b;
+                    {statement}
+                end
+            endmodule
+            "#
+        );
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(&source, std::path::Path::new("tagged_virtual.sv"))],
+            "Top",
+        )
+        .build()
+        .unwrap();
+        sim.run_until(0).unwrap();
+        let error = sim.run_until(2).expect_err(statement);
+        assert!(
+            error.to_string().contains("tagged union member"),
+            "{statement}: {error}"
+        );
+    }
+}
+
 /// A member of an element of a packed array member that a path through a
 /// member of a tagged union selects, at a constant or a run-time index, is
 /// read and written while the member is active, and checks the tag

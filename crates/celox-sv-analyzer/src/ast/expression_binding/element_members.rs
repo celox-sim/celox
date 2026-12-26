@@ -98,13 +98,21 @@ pub(in crate::ast) fn element_member(
     // The variable, or a parameter table of a package, such as `p::T`, or
     // the start of a hierarchical name with constant indices of instance
     // arrays, such as `key_vault[1]` (23.6).
-    let root = match direct::call_name(tree, id, native) {
-        Some(name) => vec![name],
-        None if !prefix.is_empty() => match direct::path(id, native, tree, session, dimensions) {
+    let root = if let Some(mut path) =
+        direct::interface_path(array, native, tree, session, dimensions).ok()?
+    {
+        // In `v.cb.words[i].data`, the index selects the sampled array.
+        prefix = path.split_off(1);
+        path
+    } else if let Some(name) = direct::call_name(tree, id, native) {
+        vec![name]
+    } else if !prefix.is_empty() {
+        match direct::path(id, native, tree, session, dimensions) {
             Ok((components, None)) => components,
             _ => return None,
-        },
-        None => return None,
+        }
+    } else {
+        return None;
     };
     let mut name = root[0].clone();
     // A variable of an interface instance, or one that a hierarchical name

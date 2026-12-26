@@ -111,23 +111,41 @@ pub(super) fn read_runtime_index_value(
     runtime_index_value(id, native, tree, session, dimensions)
 }
 
-/// Whether native expression `id` is the element of a dynamic container
-/// whose select is being bound against a local.
-pub(in crate::ast::expression_binding) fn path(
-    mut root: ExprId,
+/// The local signal or template of an interface member or a clockvar,
+/// followed by any field names in its packed value.
+pub(in crate::ast::expression_binding) fn interface_path(
+    root: ExprId,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Converted<(Vec<String>, Option<String>)> {
-    let authored = root;
+) -> Converted<Option<Vec<String>>> {
     // A member through a virtual interface is selected in its template,
     // which the caller applies to the member of each instance.
-    if let Some((_, ty, member)) =
-        virtual_interfaces::native_member(tree, session, root, native, dimensions).transpose()?
-    {
-        virtual_interfaces::member(session, &ty, &member)?;
-        return Ok((vec![virtual_interfaces::template(&ty.key(), &member)], None));
+    if virtual_interfaces::declarations(session).is_some() {
+        let mut id = ungroup(root, native);
+        let mut fields = Vec::new();
+        while let ExprKind::Member {
+            expression,
+            separator,
+            name,
+        } = &native.expression(id).kind
+        {
+            if separator != "." {
+                break;
+            }
+            if let Some((_, ty, member)) =
+                virtual_interfaces::native_member(tree, session, id, native, dimensions)
+                    .transpose()?
+            {
+                virtual_interfaces::member(session, &ty, &member)?;
+                fields.push(virtual_interfaces::template(&ty.key(), &member));
+                fields.reverse();
+                return Ok(Some(fields));
+            }
+            fields.push(instances::normalize_identifier(&name.spelling));
+            id = ungroup(*expression, native);
+        }
     }
     // A clockvar reads the value its clocking block sampled (14.13).
     if let Some(path) = clocking::clockvar_path(root, native, tree, session, dimensions) {
@@ -139,6 +157,21 @@ pub(in crate::ast::expression_binding) fn path(
             path.read(tree, dimensions)?
         }];
         parts.extend(path.members);
+        return Ok(Some(parts));
+    }
+    Ok(None)
+}
+
+/// The components of a selected path and its qualified name, if any.
+pub(in crate::ast::expression_binding) fn path(
+    mut root: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<(Vec<String>, Option<String>)> {
+    let authored = root;
+    if let Some(parts) = interface_path(root, native, tree, session, dimensions)? {
         return Ok((parts, None));
     }
     // A static class property is a variable of the module.

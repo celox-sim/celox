@@ -10,6 +10,23 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
 fn virtual_clockvars_check_directions_and_block_event_uses() {
     for (statement, issue) in [
         ("v.cb.d <= 1;", "no output clockvar"),
+        (
+            "b.cb.words[i].data = 1;",
+            "other than by a synchronous drive",
+        ),
+        (
+            "v.cb.words[i].data[0] <= 1;",
+            "other than by a synchronous drive",
+        ),
+        (
+            "v.cb.packet_in.data = 1;",
+            "other than by a synchronous drive",
+        ),
+        (
+            "v.cb.packet_in.data[1] <= 1;",
+            "other than by a synchronous drive",
+        ),
+        ("$display(v.cb.packet_out.data);", "no input clockvar"),
         ("v.cb.q = 1;", "other than by a synchronous drive"),
         ("v.cb.q <= #1 1;", "intra-assignment delay"),
         ("$display(v.cb.q);", "no input clockvar"),
@@ -18,12 +35,19 @@ fn virtual_clockvars_check_directions_and_block_event_uses() {
         let source = format!(
             "interface bus(input bit clk);
                 bit d, q;
-                clocking cb @(posedge clk); input d; output q; endclocking
+                typedef struct packed {{ bit [1:0] data; }} packet_t;
+                packet_t packet_in, packet_out;
+                packet_t [1:0] words;
+                clocking cb @(posedge clk);
+                    input d, packet_in, words;
+                    output q, packet_out;
+                endclocking
             endinterface
             module Top;
                 bit clk;
                 bus b(clk);
                 virtual bus v = b;
+                int i;
                 initial {statement}
             endmodule"
         );
