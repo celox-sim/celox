@@ -128,7 +128,7 @@ pub(super) fn lvalue_expr_type(
 /// the bounds of a constant range in an element selected at run time, such
 /// as `m[i].y`, are the element's position plus constants, so the selection
 /// still has a constant width. A constant bound has no base.
-fn offset_from_base<'e>(
+pub(super) fn offset_from_base<'e>(
     functions: &const_functions::ConstantFunctions,
     bound: &'e ConstExpr,
     packed_dimensions: &PackedDimensions,

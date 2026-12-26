@@ -85,10 +85,6 @@ fn unsupported_clocking_constructs_name_themselves() {
             "edge",
         ),
         (
-            &"clocking cb @(posedge clk); output e = q[3:0]; endclocking".to_string(),
-            "hierarchical expression",
-        ),
-        (
             &"clocking cb @(posedge clk); input d; property p; d; endproperty endclocking"
                 .to_string(),
             "clocking block",
@@ -110,6 +106,14 @@ fn unsupported_clocking_constructs_name_themselves() {
 #[test]
 fn illegal_clockvar_uses_are_errors() {
     for (items, rule) in [
+        (
+            &"clocking cb @(posedge clk); output e = q + 1; endclocking".to_string(),
+            "writable signal",
+        ),
+        (
+            &"clocking cb @(posedge clk); inout e = {d, 1'b1}; endclocking".to_string(),
+            "writable signal",
+        ),
         (&format!("{BLOCK} initial q <= ##2 1;"), "requires a synchronous drive"),
         (&format!("{BLOCK} initial q = ##2 1;"), "requires a synchronous drive"),
         (&format!("{BLOCK} initial cb.q <= ##(-1) 1;"), "non-negative"),

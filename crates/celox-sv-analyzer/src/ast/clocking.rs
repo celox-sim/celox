@@ -378,16 +378,12 @@ pub(super) fn block(
                 let root = expression_binding::ungroup(expr, native);
                 if let celox_sv_syntax::ExprKind::Name(id) = &native.expression(root).kind {
                     instances::normalize_identifier(&id.spelling)
-                } else if output.is_none() {
-                    // A clocking input accepts a module input port
-                    // expression (14.5). Keep it live so each input skew
-                    // uses the history of the whole expression.
+                } else {
+                    // The connection gives the clockvar its type. An input
+                    // samples the live expression. An output distributes its
+                    // saved drive across the corresponding leaves (14.5).
                     expression = Some(expr);
                     format!("%clockexpr${}${}", component(&name), component(&var))
-                } else {
-                    return Err(unsupported(
-                        "clocking output of a hierarchical expression other than a signal name (IEEE 1800-2023 14.5)",
-                    ));
                 }
             } else {
                 var.clone()
@@ -399,14 +395,25 @@ pub(super) fn block(
             }
             let driver = (output.is_some() && is_net(&target))
                 .then(|| format!("%netdrive${}${}", component(&name), component(&var)));
-            vars.push(Clockvar {
+            let clockvar = Clockvar {
                 driver,
                 name: var,
                 signal: target,
                 expression,
                 input,
                 output,
-            });
+            };
+            if clockvar.output.is_some()
+                && clockvar.expression.is_some()
+                && output_members(&clockvar, native)?
+                    .iter()
+                    .any(|name| is_net(name))
+            {
+                return Err(unsupported(
+                    "clocking output connection containing a net select",
+                ));
+            }
+            vars.push(clockvar);
         }
     }
     Ok(Some(Block {
@@ -755,9 +762,6 @@ pub(super) fn signals(
                 .ok_or_else(|| unsupported("clocking output net declaration"))?;
             push(driver.clone(), sample_type(ty));
         }
-        if var.input.is_none() {
-            continue;
-        }
         if var.expression.is_some() {
             // The declarations-only pass discovers the child instances
             // needed to resolve a hierarchical input. Only its private
@@ -766,6 +770,9 @@ pub(super) fn signals(
                 continue;
             };
             push(var.signal.clone(), ty.clone());
+        }
+        if var.input.is_none() {
+            continue;
         }
         let name = sampled(&block.name, &var.name);
         let skew = skewed(&block.name, &var.name);
@@ -1224,6 +1231,7 @@ pub(super) type InterfaceOutputs = HashMap<String, HashMap<String, InterfaceOutp
 pub(super) struct InterfaceOutput {
     pub(super) signal: String,
     pub(super) timing: OutputTiming,
+    pub(super) parts: Vec<OutputPart>,
 }
 
 /// An interface can have drives from another scope. Bind the skew
@@ -1234,6 +1242,8 @@ pub(super) fn interface_outputs(
     session: &mut Session,
     env: &ConstEnv,
     aliases: &TypeAliases,
+    signals: &[Signal],
+    ports: &[Port],
     mut parameter_values: impl FnMut(&mut Session) -> HashMap<String, Expr>,
 ) -> Converted<InterfaceOutputs> {
     let mut outputs = InterfaceOutputs::default();
@@ -1247,7 +1257,16 @@ pub(super) fn interface_outputs(
             continue;
         };
         let dims = dimensions.get_or_insert_with(|| {
-            let mut dims = PackedDimensions::new(HashMap::default(), env, aliases);
+            let mut dims = declarations::declared_scope(tree, session, env, aliases, signals);
+            for port in ports {
+                let dimensions = procedural::bound_dimensions_from_type(
+                    port.r#type(),
+                    &tree.functions,
+                    &mut session.types,
+                    env,
+                );
+                dims.insert(port.name().to_owned(), dimensions);
+            }
             // Real values and four-state literals do not fit in ConstEnv.
             dims.parameter_values = parameter_values(session).into();
             dims
@@ -1256,11 +1275,13 @@ pub(super) fn interface_outputs(
         for var in block.vars {
             if let Some(output) = var.output {
                 let signal = var.driven_signal().to_owned();
+                let parts = output_parts(&var, tree, session, dims)?;
                 vars.insert(
                     var.name,
                     InterfaceOutput {
                         signal,
                         timing: output_timing(output, tree, session, dims)?,
+                        parts,
                     },
                 );
             }
@@ -1481,4 +1502,182 @@ pub(super) fn skew_process(block: &str, var: &Clockvar, ticks: u64) -> (Stmt, Ve
         iff: None,
     }]);
     (delayed(), vec![change, delayed()])
+}
+
+/// A part of a packed connection in the clocking declaration (14.5).
+/// Keep the coordinates of the underlying lvalue. The rightmost
+/// member of a concatenation comes first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct OutputPart {
+    pub(super) name: String,
+    pub(super) right: i128,
+    pub(super) ascending: bool,
+    /// Position of the first writable bit in the clockvar's payload.
+    pub(super) offset: i128,
+    /// Physical bits inside the selected element (11.5.1). Even a
+    /// wholly out-of-range operand consumes its full payload width.
+    pub(super) window: Option<SelectWindow>,
+    pub(super) is_2state: bool,
+}
+
+/// Select coordinates for either side of a clocking connection. As in
+/// selects::flatten_select_range, a single packed range retains its
+/// declared bounds. Other shapes already use flat bit positions.
+pub(super) fn select_origin(
+    shape: &VariableDimensions,
+    tree: &AnalysisContext<'_>,
+    dims: &PackedDimensions,
+) -> Converted<(i128, bool)> {
+    if let [dim] = shape.packed.as_slice()
+        && shape.unpacked.is_empty()
+        && !dim.normalize_single
+    {
+        let bound = |expr| {
+            eval_ast_const_expr(&tree.functions, expr, &dims.const_env)
+                .ok_or_else(|| unsupported("clocking output range"))
+        };
+        let right = bound(&dim.right)?;
+        return Ok((right, bound(&dim.left)? < right));
+    }
+    Ok((0, false))
+}
+
+/// Resolve a packed output connection in the declaration's scope. An
+/// imported modport sees these same bits even with different local
+/// parameters, array ranges or names.
+pub(super) fn output_parts(
+    var: &Clockvar,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Vec<OutputPart>> {
+    let Some(id) = var.expression.filter(|_| var.output.is_some()) else {
+        return Ok(Vec::new());
+    };
+    let native = tree.declarations();
+    let mut pending = vec![id];
+    let mut parts = Vec::new();
+    let mut offset = 0i128;
+    while let Some(id) = pending.pop() {
+        let id = expression_binding::ungroup(id, native);
+        if let celox_sv_syntax::ExprKind::Concatenation(children) = &native.expression(id).kind {
+            pending.extend(children.iter().copied());
+            continue;
+        }
+        let lhs = expression_binding::variable_lvalue(id, native, tree, session, dims, false)?;
+        let unsupported_part =
+            || unsupported("nonconstant or unpacked clocking output connection (14.5)");
+        let name = lhs.name().to_owned();
+        let shape = dims.get(&name).ok_or_else(unsupported_part)?;
+        let value = |expr: &ConstExpr| {
+            eval_ast_const_expr(&tree.functions, expr, &dims.const_env).ok_or_else(unsupported_part)
+        };
+        let (origin, ascending) = select_origin(shape, tree, dims)?;
+        let (right, is_2state, window) = match &lhs {
+            LValue::Ident(_) if shape.unpacked.is_empty() => (origin, false, None),
+            LValue::Select {
+                lsb,
+                array_slice_width: None,
+                is_2state,
+                window,
+                ..
+            } => (value(lsb)?, *is_2state, window.as_ref()),
+            _ => return Err(unsupported_part()),
+        };
+        let width = lvalue_expr_type(&tree.functions, &lhs, dims)
+            .ok_or_else(unsupported_part)?
+            .width;
+        let full = lvalue_expr_type(&tree.functions, &LValue::Ident(name.clone()), dims)
+            .ok_or_else(unsupported_part)?
+            .width;
+        let bottom = if ascending {
+            origin.checked_sub(right)
+        } else {
+            right.checked_sub(origin)
+        }
+        .ok_or_else(unsupported_part)?;
+        let top = bottom
+            .checked_add(width as i128 - 1)
+            .ok_or_else(unsupported_part)?;
+        let mut low = bottom.max(0);
+        let mut high = top.min(full as i128 - 1);
+        // A range may cross the boundary of its element even when
+        // both ends are inside the packed variable (11.5.1).
+        if let Some(window) = window {
+            let at = window.at.as_deref().map(value).transpose()?.unwrap_or(0);
+            low = low.max(
+                at.checked_add(window.lsb.into())
+                    .ok_or_else(unsupported_part)?,
+            );
+            high = high.min(
+                at.checked_add(window.msb.into())
+                    .ok_or_else(unsupported_part)?,
+            );
+        }
+        let window = if low <= high {
+            Some(SelectWindow::bits(
+                u32::try_from(low).map_err(|_| unsupported_part())?,
+                u32::try_from(high).map_err(|_| unsupported_part())?,
+            ))
+        } else {
+            None
+        };
+        // Advance both coordinate systems past any clipped low bits.
+        // The next operand still starts after the entire original range.
+        let skip = if window.is_some() { low - bottom } else { 0 };
+        let right = if ascending {
+            right.checked_sub(skip)
+        } else {
+            right.checked_add(skip)
+        }
+        .ok_or_else(unsupported_part)?;
+        parts.push(OutputPart {
+            name,
+            right,
+            ascending,
+            offset: offset + skip,
+            window,
+            is_2state: is_2state || shape.is_2state,
+        });
+        offset += width as i128;
+    }
+    Ok(parts)
+}
+
+/// The members to expose for a synchronous drive. The expression
+/// itself supplies the type of the clockvar. Only the leaves are driven.
+pub(super) fn output_members(
+    var: &Clockvar,
+    native: &celox_sv_syntax::Declarations,
+) -> Converted<Vec<String>> {
+    use celox_sv_syntax::ExprKind;
+    let Some(expr) = var.expression else {
+        return Ok(vec![var.driven_signal().to_owned()]);
+    };
+    let mut names = Vec::new();
+    let mut pending = vec![expr];
+    while let Some(id) = pending.pop() {
+        match &native
+            .expression(expression_binding::ungroup(id, native))
+            .kind
+        {
+            ExprKind::Concatenation(parts) => pending.extend(parts.iter().copied()),
+            ExprKind::Select { expression, .. } => pending.push(*expression),
+            ExprKind::Member {
+                expression,
+                separator,
+                ..
+            } if separator == "." => pending.push(*expression),
+            ExprKind::Name(name) => {
+                names.push(instances::normalize_identifier(&name.spelling));
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "clocking output `{}` requires a writable signal, select or concatenation (IEEE 1800-2023 14.5)",
+                    var.name
+                )));
+            }
+        }
+    }
+    Ok(names)
 }
