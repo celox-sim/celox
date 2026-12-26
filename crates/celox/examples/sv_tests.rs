@@ -4248,6 +4248,42 @@ int status(void) { return observed; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_exported_task_disables_its_callers_named_block() {
+        let sv = r#"module top;
+    import "DPI-C" context task launch();
+    import "DPI-C" function int status();
+    export "DPI-C" task stop;
+    task automatic stop();
+        disable top.worker;
+        $fatal(1, "returned past disable");
+    endtask
+    initial begin
+        repeat (2) begin : worker
+            launch();
+            $fatal(1, "not disabled");
+        end
+        if (status() != 2) $fatal(1,"missing disable acknowledgement");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int observed;
+int launch(void) {
+    int rc = stop();
+    observed += rc && svIsDisabledState();
+    return rc;
+}
+int status(void) { return observed; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+        let error = run_dpi(sv, &c.replace("return rc;", "return 0;"), false).unwrap_err();
+        assert!(error.contains("did not acknowledge disable"), "{error}");
+        let error = run_dpi(sv, &c.replace("return rc;", "stop(); return rc;"), false).unwrap_err();
+        assert!(error.contains("called an export after disable"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_disable_unwinds_nested_imports_and_checks_function_acknowledgement() {
         let sv = r#"module top;
     import "DPI-C" context task outer();

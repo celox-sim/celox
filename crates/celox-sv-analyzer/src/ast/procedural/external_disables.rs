@@ -324,14 +324,17 @@ impl BodyBuilder<'_, '_, '_> {
 
     /// `disable label` of a block outside the statement.
     pub(super) fn external_disable(&mut self, label: String) -> Result<Vec<Stmt>, AnalyzerError> {
-        // Only a process can end another one (9.6.2); a combinational
-        // procedure or a function has none to run the kill.
+        // An external disable needs a process (9.6.2). A function or
+        // task runs in the caller's process, including an exported
+        // subroutine invoked from a DPI context import (35.9).
         if !matches!(
             self.body,
-            system_functions::Body::Initial | system_functions::Body::Process
+            system_functions::Body::Initial
+                | system_functions::Body::Process
+                | system_functions::Body::Subroutine
         ) {
             return Err(unsupported(
-                "disable of a named block from outside it in a function or a combinational procedure",
+                "disable of a named block from outside it in a combinational procedure",
             ));
         }
         if self.module_task(&label, false)? {
