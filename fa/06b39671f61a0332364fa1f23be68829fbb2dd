@@ -1,0 +1,1 @@
+Keep generated registration and callback objects out of compilation-unit storage so independent files can declare DPI tasks and context imports (PR #7003 review).
