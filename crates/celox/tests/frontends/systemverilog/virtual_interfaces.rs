@@ -284,11 +284,19 @@ fn unsupported_handle_forms_are_diagnosed() {
 /// 0.11.3 rejects it without a source position.
 #[test]
 fn writes_to_input_modport_members_are_rejected() {
-    for write in ["m.data = 1;", "m.data <= 1;", "m.data += 1;"] {
+    for write in [
+        "m.data = 1;",
+        "m.data <= 1;",
+        "m.data += 1;",
+        "m.packet.code = 1;",
+        "m.packet.code[1] <= 1;",
+    ] {
         let source = format!(
             "interface bus_if(input logic clk);
+                 typedef struct packed {{ logic [1:0] code; }} packet_t;
                  logic data;
-                 modport mon(input data);
+                 packet_t packet;
+                 modport mon(input data, packet);
              endinterface
              module Top;
                  logic clk = 0;
