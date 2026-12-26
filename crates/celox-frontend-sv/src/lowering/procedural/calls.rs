@@ -181,7 +181,7 @@ pub(super) fn const_contains(expr: &sv::ir::ConstExpr, part: &sv::ir::ConstExpr)
 
 /// Collect the largest subexpressions of `expr` that call a subroutine and
 /// also occur in `other`, left to right.
-pub(super) fn shared_calls<'e>(
+pub(in crate::lowering) fn shared_calls<'e>(
     expr: &'e sv::ir::ConstExpr,
     other: &sv::ir::ConstExpr,
     is_callee: &mut dyn FnMut(&sv::ir::Callee) -> bool,
@@ -253,40 +253,53 @@ pub(in crate::lowering) fn expr_calls(
     expr: &sv::ir::Expr,
     is_callee: &mut dyn FnMut(&sv::ir::Callee) -> bool,
 ) -> bool {
+    expr_calls_in(expr, &mut |callee, _| is_callee(callee))
+}
+
+/// Direct processes must also stage an ordinary subroutine in a select
+/// position. The flattened bounds can mention the same call repeatedly.
+pub(in crate::lowering) fn expr_calls_in(
+    expr: &sv::ir::Expr,
+    is_callee: &mut dyn FnMut(&sv::ir::Callee, bool) -> bool,
+) -> bool {
     match expr {
         sv::ir::Expr::Ident(_) | sv::ir::Expr::Literal(_) => false,
         sv::ir::Expr::Select { expr, msb, lsb, .. } => {
-            expr_calls(expr, is_callee)
-                || const_calls(msb, is_callee)
-                || const_calls(lsb, is_callee)
+            expr_calls_in(expr, is_callee)
+                || const_calls(msb, &mut |callee| is_callee(callee, true))
+                || const_calls(lsb, &mut |callee| is_callee(callee, true))
         }
         sv::ir::Expr::Resize { expr, .. } | sv::ir::Expr::Unary { expr, .. } => {
-            expr_calls(expr, is_callee)
+            expr_calls_in(expr, is_callee)
         }
         sv::ir::Expr::Concat(parts) | sv::ir::Expr::RepeatConcat { parts, .. } => {
-            parts.iter().any(|part| expr_calls(part, is_callee))
+            parts.iter().any(|part| expr_calls_in(part, is_callee))
         }
         sv::ir::Expr::Binary { left, right, .. } => {
-            expr_calls(left, is_callee) || expr_calls(right, is_callee)
+            expr_calls_in(left, is_callee) || expr_calls_in(right, is_callee)
         }
         sv::ir::Expr::Mux {
             condition,
             then_expr,
             else_expr,
         } => {
-            expr_calls(condition, is_callee)
-                || expr_calls(then_expr, is_callee)
-                || expr_calls(else_expr, is_callee)
+            expr_calls_in(condition, is_callee)
+                || expr_calls_in(then_expr, is_callee)
+                || expr_calls_in(else_expr, is_callee)
         }
         sv::ir::Expr::Call { callee, args, .. } => {
-            is_callee(callee) || args.iter().flatten().any(|arg| expr_calls(arg, is_callee))
+            is_callee(callee, false)
+                || args
+                    .iter()
+                    .flatten()
+                    .any(|arg| expr_calls_in(arg, is_callee))
         }
         sv::ir::Expr::Inside { expr, items } => {
-            expr_calls(expr, is_callee)
+            expr_calls_in(expr, is_callee)
                 || items
                     .iter()
                     .flat_map(sv::ir::InsideItem::exprs)
-                    .any(|operand| expr_calls(operand, is_callee))
+                    .any(|operand| expr_calls_in(operand, is_callee))
         }
     }
 }

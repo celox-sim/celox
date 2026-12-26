@@ -144,7 +144,8 @@ fn destination(
         if context.constant(index).is_some() {
             return Ok(index.clone());
         }
-        let source = expr_from_const_expr_with_calls(index, true).ok_or(())?;
+        let mut source = expr_from_const_expr_with_calls(index, true).ok_or(())?;
+        requests::stage(plan, context, process, &mut source).ok_or(())?;
         let mut value = context.expr(&source, None).ok_or(())?;
         if matches!(value.op, Op::Const(..)) {
             return Ok(index.clone());
@@ -215,7 +216,7 @@ fn destination(
         let payload = context.expr(&value, Some(width))?;
         writes.push(context.split_concat(&parts, payload, |ctx, lhs, value| {
             let mut lhs = lhs.clone();
-            ctx.capture_index(plan, process, &mut lhs)?;
+            positions::write(plan, ctx, process, &mut lhs)?;
             ctx.write_selected(&lhs, value, Driver::Comb, |e| {
                 detached::capture(plan, process, e)
             })
