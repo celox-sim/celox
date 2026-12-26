@@ -1205,6 +1205,8 @@ pub(super) fn template(interface: &str, member: &str) -> String {
     .name()
 }
 
+type NativeMember = (celox_sv_syntax::ExprId, Arc<VirtualInterface>, String);
+
 /// The member access `h.m` that native expression `id` selects into, as
 /// `h.m[i]` or `h.m[i][j:k]`, with the access's handle, type and member.
 pub(super) fn native_selected_member(
@@ -1213,7 +1215,7 @@ pub(super) fn native_selected_member(
     id: celox_sv_syntax::ExprId,
     native: &celox_sv_syntax::Declarations,
     dimensions: &PackedDimensions,
-) -> Option<(celox_sv_syntax::ExprId, Arc<VirtualInterface>, String)> {
+) -> Option<Converted<NativeMember>> {
     let mut base = expression_binding::ungroup(id, native);
     let mut selected = false;
     while let celox_sv_syntax::ExprKind::Select { expression, .. } = &native.expression(base).kind {
@@ -1444,7 +1446,7 @@ pub(super) fn native_member(
     id: celox_sv_syntax::ExprId,
     native: &celox_sv_syntax::Declarations,
     dimensions: &PackedDimensions,
-) -> Option<(celox_sv_syntax::ExprId, Arc<VirtualInterface>, String)> {
+) -> Option<Converted<NativeMember>> {
     let celox_sv_syntax::ExprKind::Member {
         expression,
         separator,
@@ -1459,21 +1461,25 @@ pub(super) fn native_member(
         return None;
     }
     if let Some(ty) = native_type(tree, session, *expression, native, dimensions) {
-        return Some((
+        return Some(Ok((
             *expression,
             ty,
             instances::normalize_identifier(&name.spelling),
-        ));
+        )));
     }
     // Reads reach the sample. A drive reaches the corresponding signal,
     // even for an inout clockvar (IEEE 1800-2023 14.16.1, 25.9.1).
-    let clockvar = clocking::virtual_clockvar(id, native, tree, session, dimensions)?;
-    let member = if session.clockvar_drive == Some(expression_binding::ungroup(id, native)) {
-        clockvar.var
-    } else {
-        clocking::sampled(&clockvar.block, &clockvar.var)
-    };
-    Some((clockvar.handle, clockvar.interface, member))
+    clocking::virtual_clockvar(id, native, tree, session, dimensions).map(|result| {
+        result.map(|clockvar| {
+            let member = if session.clockvar_drive == Some(expression_binding::ungroup(id, native))
+            {
+                clockvar.var
+            } else {
+                clocking::sampled(&clockvar.block, &clockvar.var)
+            };
+            (clockvar.handle, clockvar.interface, member)
+        })
+    })
 }
 
 /// The comparison of a virtual interface value with the id of an instance.

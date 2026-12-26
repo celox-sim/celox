@@ -366,6 +366,9 @@ fn prototypes_from_files(
                                         ModportItem::Member(direction, name) => {
                                             (name.clone(), direction.keyword().to_string())
                                         }
+                                        ModportItem::Clocking(name) => {
+                                            (name.clone(), "clocking".to_string())
+                                        }
                                         ModportItem::Import(name) => {
                                             (name.clone(), "import".to_string())
                                         }
@@ -951,6 +954,7 @@ enum Item {
 
 enum ModportItem {
     Member(Direction, String),
+    Clocking(String),
     Import(String),
 }
 
@@ -1651,6 +1655,9 @@ impl<'a> Design<'a> {
                 match item {
                     ModportItem::Member(direction, member) => {
                         listed.insert(member.clone(), *direction);
+                    }
+                    ModportItem::Clocking(block) => {
+                        listed.insert(block.clone(), Direction::Input);
                     }
                     ModportItem::Import(function) => {
                         imports.insert(function.clone());
@@ -3115,6 +3122,9 @@ impl InterfaceDecl {
                     ModportItem::Member(_, member) if interface.member(member).is_none() => {
                         (member, "a member")
                     }
+                    ModportItem::Clocking(block) if !interface.clockings.contains(block) => {
+                        (block, "a clocking block")
+                    }
                     ModportItem::Import(function) if interface.function(function).is_none() => {
                         (function, "a function")
                     }
@@ -3697,17 +3707,16 @@ impl InterfaceDecl {
                             items.push(ModportItem::Import(native_name(name)));
                         }
                     }
-                    native::ModportPorts::Clocking(_) => {
-                        return Err(unsupported(format!(
-                            "modport clocking in interface `{}`",
-                            self.name
-                        )));
+                    native::ModportPorts::Clocking(name) => {
+                        items.push(ModportItem::Clocking(native_name(name)));
                     }
                 }
             }
             let mut listed = HashSet::default();
             for item in &items {
-                let (ModportItem::Member(_, name) | ModportItem::Import(name)) = item;
+                let (ModportItem::Member(_, name)
+                | ModportItem::Clocking(name)
+                | ModportItem::Import(name)) = item;
                 if !listed.insert(name) {
                     return Err(AnalyzerError::DuplicateModportItem {
                         interface: self.name.clone(),
@@ -4058,7 +4067,19 @@ pub(crate) fn plan_interfaces_from_trees(
             match unit.kind {
                 native::UnitKind::Interface => {
                     reject_class_declared_in_interface(unit, native)?;
-                    if unit.ports.is_empty() {
+                    // Check clocking modports even when no static port names
+                    // this interface. A virtual handle may be its only user.
+                    let clocking_modport = unit.items.iter().any(|&item| {
+                        let native::BodyItemKind::Modport(id) = native.body_item(item).kind else {
+                            return false;
+                        };
+                        native.modport_declaration(id).modports.iter().any(|view| {
+                            view.ports
+                                .iter()
+                                .any(|port| matches!(port, native::ModportPorts::Clocking(_)))
+                        })
+                    });
+                    if unit.ports.is_empty() || clocking_modport {
                         contract_names.insert(name.clone());
                     }
                     if !interface_names.insert(name.clone()) || module_names.contains(&name) {

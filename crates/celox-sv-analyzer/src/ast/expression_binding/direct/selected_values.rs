@@ -124,7 +124,7 @@ pub(in crate::ast::expression_binding) fn path(
     // A member through a virtual interface is selected in its template,
     // which the caller applies to the member of each instance.
     if let Some((_, ty, member)) =
-        virtual_interfaces::native_member(tree, session, root, native, dimensions)
+        virtual_interfaces::native_member(tree, session, root, native, dimensions).transpose()?
     {
         virtual_interfaces::member(session, &ty, &member)?;
         return Ok((vec![virtual_interfaces::template(&ty.key(), &member)], None));
