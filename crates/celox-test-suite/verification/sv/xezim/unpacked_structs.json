@@ -982,6 +982,39 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::selected_array_member_rows at 2482:27: assert_eq calls: expected 0x2, got 0x4",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::selected_array_member_rows",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::selected_array_member_rows_four_state at 2508:40: assert_eq calls: expected 0x2, got 0x4",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::selected_array_member_rows_four_state",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::selected_array_member_rows_real at 2454:27: assert_eq calls: expected 0x2, got 0x4",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::selected_array_member_rows_real",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::string_array_field_equality at 2426:27: assert_eq good: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "unpacked_structs::string_array_field_equality",

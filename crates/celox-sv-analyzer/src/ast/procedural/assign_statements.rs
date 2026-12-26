@@ -678,7 +678,13 @@ impl BodyBuilder<'_, '_, '_> {
                     "nonblocking assignment to a class property or container element",
                 ));
             }
-            let (source, unique) = self.hidden_of(left)?;
+            // A selected row still has unpacked dimensions. Stage the
+            // value using the selected member's type, retaining its bounds
+            // and its element type while evaluating the destination.
+            let (source, unique) = match &member_context {
+                Some((_, ty)) if !ty.unpacked_ranges().is_empty() => self.hidden(ty.clone()),
+                _ => self.hidden_of(left)?,
+            };
             self.rename_expr(&mut rhs);
             prelude.push(Stmt::Assign {
                 lhs: LValue::Ident(unique),

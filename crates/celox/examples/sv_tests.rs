@@ -3554,6 +3554,54 @@ void scale(float *p) { p[0] *= 2.0f; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_floating_point_rows_and_slices_keep_array_storage() {
+        let sv = r#"module top;
+    real samples[7:6][5:3];
+    shortreal weight[7:6][5:3];
+    int calls;
+    function automatic int row();
+        calls++;
+        return 6;
+    endfunction
+    import "DPI-C" function int adjust(inout real values[]);
+    import "DPI-C" context function int shift(inout shortreal values[]);
+    initial begin
+        samples[7][5] = 3.75;
+        samples[6][5] = 1.5;
+        samples[6][3] = -0.25;
+        weight[6][5] = 0.75;
+        weight[6][4] = -1.25;
+        weight[6][3] = 2.5;
+        if (!adjust(samples[row()]) || !shift(weight[row()][5:4]))
+            $fatal(1, "array bounds or storage");
+        if (calls != 2 || samples[7][5] != 3.75 || samples[6][5] != 2.5 ||
+            samples[6][3] != -0.25 || weight[6][5] != -0.5 ||
+            weight[6][4] != -1.25 || weight[6][3] != 2.5)
+            $fatal(1, "floating-point array copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int adjust(const svOpenArrayHandle h) {
+    double *p = svGetArrayPtr(h);
+    if (!p || svLeft(h, 1) != 5 || svRight(h, 1) != 3 ||
+        p[0] != -0.25 || p[2] != 1.5) return 0;
+    p[2] += 1.0;
+    return 1;
+}
+int shift(const svOpenArrayHandle h) {
+    float *p = svGetArrayPtr(h);
+    if (!p || svLeft(h, 1) != 0 || svRight(h, 1) != 1 ||
+        p[0] != 0.75f || p[1] != -1.25f) return 0;
+    p[0] += p[1];
+    return 1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_timed_array_member_replaces_only_the_captured_field() {
         let sv = r#"module top;
     typedef struct { int tag; int data[5:4]; int count; } row_t;
