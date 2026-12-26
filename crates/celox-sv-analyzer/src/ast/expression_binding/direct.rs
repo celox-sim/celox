@@ -3,7 +3,7 @@ use super::*;
 use std::sync::Arc;
 mod enter;
 mod finish;
-mod indexed_members;
+pub(super) mod indexed_members;
 mod selected_values;
 mod subroutine_calls;
 use enter::*;

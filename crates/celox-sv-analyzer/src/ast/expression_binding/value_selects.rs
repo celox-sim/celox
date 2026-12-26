@@ -13,7 +13,7 @@ use super::*;
 /// One step of a select chain on a value: a member, or a select.
 pub(in crate::ast) enum Step<'a> {
     Member(String),
-    Select(&'a DimensionKind),
+    Select(ExprId, &'a DimensionKind),
 }
 
 /// The members and selects that native expression `root` applies to its
@@ -33,7 +33,7 @@ pub(in crate::ast) fn steps<'a>(
                 expression,
                 dimension,
             } => {
-                steps.push(Step::Select(&dimension.kind));
+                steps.push(Step::Select(id, &dimension.kind));
                 id = ungroup(*expression, native);
             }
             ExprKind::Member {
@@ -62,6 +62,42 @@ pub(in crate::ast) struct Selection {
     real_kind: Option<TypeKind>,
 }
 
+/// The indices and member names after a record-array leaf, e.g.
+/// `[i].rows[j].word` in `q[k].data[i].rows[j].word`. Reuse the
+/// variable selection path, including clipping at each record boundary.
+fn indexed_records(key: &str, mut steps: &[Step<'_>]) -> Converted<element_members::ElementMember> {
+    let mut chain = Vec::new();
+    while !steps.is_empty() {
+        let mut indices = Vec::new();
+        let mut element = None;
+        while let [Step::Select(id, DimensionKind::Index(index)), rest @ ..] = steps {
+            indices.push(*index);
+            element = Some(*id);
+            steps = rest;
+        }
+        let mut members = Vec::new();
+        while let [Step::Member(name), rest @ ..] = steps {
+            members.push(name.clone());
+            steps = rest;
+        }
+        if members.is_empty() || indices.is_empty() {
+            return Err(unsupported("member of a record array slice"));
+        }
+        chain.push(element_members::IndexedMember {
+            element: element.ok_or_else(disagreement)?,
+            indices,
+            members,
+        });
+    }
+    let mut chain = chain.into_iter();
+    Ok(element_members::ElementMember {
+        name: key.to_owned(),
+        prefix: Vec::new(),
+        first: chain.next().ok_or_else(disagreement)?,
+        nested: chain.collect(),
+    })
+}
+
 /// The selection that `steps` make of a value of type `ty`, as a selection
 /// of variable `key`, with `dimensions` extended by the layout of `key`.
 /// A write assigns the selection of a variable `key` that holds the value.
@@ -87,17 +123,70 @@ pub(in crate::ast) fn selection(
     let mut parts = vec![key.to_owned()];
     parts.extend(steps.iter().map_while(|step| match step {
         Step::Member(name) => Some(name.clone()),
-        Step::Select(_) => None,
+        Step::Select(..) => None,
     }));
-    let suffix = steps[parts.len() - 1..]
+    let indexed = if !ty.unpacked_ranges().is_empty() && !ty.members.is_empty() {
+        steps
+            .iter()
+            .rposition(|step| matches!(step, Step::Member(_)))
+    } else {
+        None
+    };
+    let suffix = steps[indexed.map_or(parts.len() - 1, |i| i + 1)..]
         .iter()
         .map(|step| match step {
-            Step::Select(dimension) => Ok(*dimension),
+            Step::Select(_, dimension) => Ok(*dimension),
             Step::Member(name) => Err(unsupported(format!(
                 "member `{name}` of a select of a value"
             ))),
         })
         .collect::<Converted<Vec<_>>>()?;
+    if let Some(end) = indexed {
+        let element = indexed_records(key, &steps[..=end])?;
+        if element.first.indices.len() != ty.unpacked_ranges().len() {
+            return Err(unsupported("member of a record array without all indices"));
+        }
+        let mut guards = Vec::new();
+        if direct::holds_tagged(ty) {
+            // Bind the same index sites for the guard and the selected
+            // value. A guard uses the value of the indexed element, not
+            // the entire leaf containing all the records.
+            let mut current = ty.clone();
+            let mut count = 0;
+            for part in std::iter::once(&element.first).chain(&element.nested) {
+                for &id in &part.indices {
+                    let index = direct::runtime_index_value(id, native, tree, session, dimensions)?;
+                    std::sync::Arc::make_mut(&mut scope.member_indices).insert(id, index);
+                }
+                count += part.indices.len();
+                let (checks, selected) =
+                    packed_structs::element_guards(&current.members, &part.members, || {
+                        read(
+                            value.clone(),
+                            ty,
+                            &steps[..count],
+                            native,
+                            tree,
+                            session,
+                            &scope,
+                        )
+                    })?
+                    .ok_or_else(|| unsupported("structure array member"))?;
+                guards.extend(checks);
+                current = selected;
+                count += part.members.len();
+            }
+        }
+        let lvalue = direct::indexed_members::lvalue(
+            element, &suffix, native, tree, session, &scope, false,
+        )?;
+        return Ok(Selection {
+            lvalue,
+            guards,
+            scope,
+            real_kind: None,
+        });
+    }
     let (guards, real_kind) = if parts.len() > 1 {
         packed_structs::member_guards(&parts, value, &scope)?
             .map(|(guards, ty)| {

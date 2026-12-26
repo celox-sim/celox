@@ -1089,6 +1089,9 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Malformed event control expression.",
                         ),
+                        ("icarus", "unpacked_structs::record_array_checked_indices") => {
+                            ("compile_error", "compile", "source_0.sv:3: syntax error")
+                        }
                         ("icarus", "floating_point::whole_real_arrays_preserve_their_payloads") => {
                             (
                                 "compile_error",
@@ -1301,6 +1304,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         (
                             "icarus",
                             "unpacked_structs::real_member_class_property"
+                            | "unpacked_structs::record_array_members_in_containers_four_state"
+                            | "unpacked_structs::record_array_members_in_containers"
                             | "unpacked_structs::record_array_leaf_initializer"
                             | "unpacked_structs::record_array_leaf_in_tagged_payload"
                             | "unpacked_structs::arrays_of_records_as_members_four_state"

@@ -861,11 +861,33 @@
     },
     {
       "category": "Types",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:19:39: error: expected Semicolon, found IntegerLiteral '31'\n    19 |         q[0].items[1].u = tagged Full 31;\n       |                                       ^~\n<case>/source_0.sv:20:39: error: expected Semicolon, found IntegerLiteral '23'\n    20 |         standalone[1].u = tagged Full 23;\n       |                                       ^~\nParsed 3 file(s): 3 descriptions, 2 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::record_array_checked_indices",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:15:28: error: expected Semicolon, found Identifier 'x'\n    15 |         u = tagged Payload x;\n       |                            ^\n<case>/source_0.sv:16:28: error: expected Semicolon, found Identifier 'y'\n    16 |         v = tagged Payload y;\n       |                            ^\nParsed 3 file(s): 3 descriptions, 2 errors, 0 warnings\n",
       "expectation": "Simulation",
       "name": "unpacked_structs::record_array_leaf_in_tagged_payload",
       "phase": "compile",
       "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::record_array_members_in_containers_four_state at 2214:40: assert_eq same: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::record_array_members_in_containers_four_state",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

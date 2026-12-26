@@ -3762,6 +3762,44 @@ pub(super) fn element_member(
         if native_struct_element(current, native, tree, session, dims)?.is_some() {
             break current;
         }
+        // A fixed array of integral records occupies one leaf of the
+        // container element. Read that leaf once, then select within it.
+        let mut base = current;
+        let mut indices = 0;
+        while let ExprKind::Select {
+            expression,
+            dimension,
+        } = &native.expression(base).kind
+        {
+            if !matches!(dimension.kind, DimensionKind::Index(_)) {
+                return Ok(None);
+            }
+            base = expression_binding::ungroup(*expression, native);
+            indices += 1;
+        }
+        if indices != 0
+            && matches!(native.expression(base).kind, ExprKind::Member { .. })
+            && let Some((array, value)) = element_member(base, native, tree, session, dims)?
+            && array.unpacked_struct().is_some()
+            && indices == array.unpacked_ranges().len()
+        {
+            let mut ty = &array;
+            for (index, name) in names.iter().rev().enumerate() {
+                if index != 0 && !ty.unpacked_ranges().is_empty() {
+                    return Err(unsupported("member of an unindexed array"));
+                }
+                let Some(member) = ty.members.iter().find(|member| member.name() == name) else {
+                    return Ok(None);
+                };
+                ty = member.r#type();
+            }
+            let steps = expression_binding::value_selects::steps(id, base, native)
+                .ok_or_else(|| unsupported("member of a record array value"))?;
+            let result = expression_binding::value_selects::read(
+                value, &array, &steps, native, tree, session, dims,
+            )?;
+            return Ok(Some((ty.clone(), result)));
+        }
     };
     names.reverse();
     let Some((target, raw)) = struct_element(element, native, tree, session, dims)? else {
@@ -3783,6 +3821,9 @@ pub(super) fn element_member(
         };
         packed.insert(0, name);
     };
+    if !packed.is_empty() && !member_type.unpacked_ranges().is_empty() {
+        return Err(unsupported("member of an unindexed array"));
+    }
     if !packed.is_empty() && member_type.members.is_empty() {
         return Ok(None);
     }

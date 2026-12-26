@@ -3055,27 +3055,10 @@ impl<'module> Context<'module> {
                 return Some(resize(lookup, width, signed));
             }
             SourceExpr::Call {
-                callee:
-                    sv::ir::Callee::Checked {
-                        check,
-                        width: bits,
-                        signed: sign,
-                    },
-                args,
+                callee: sv::ir::Callee::Checked { .. },
                 ..
             } => {
-                let [Some(condition), Some(value)] = args.as_slice() else {
-                    return None;
-                };
-                let site = super::direct_process::access_check(self, *check);
-                let condition = self.condition(condition)?;
-                let value = self.expr(value, Some(*bits))?;
-                let checked = Expr {
-                    width: *bits,
-                    signed: *sign,
-                    op: Op::Checked(site, Box::new(condition), Box::new(value)),
-                };
-                return Some(resize(checked, width, signed));
+                return Some(resize(self.checked_access(expr)?, width, signed));
             }
             SourceExpr::Call {
                 callee: sv::ir::Callee::Subroutine(name),
