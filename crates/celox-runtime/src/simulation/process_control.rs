@@ -14,6 +14,24 @@ fn error(message: impl Into<String>) -> Halt {
     .into()
 }
 
+impl crate::timing::ProcessState {
+    // A level predicate can run many times before any of its events fire.
+    // Unregister its reads on both sides, even within one time slot. A
+    // later evaluation may read a different set of event handles.
+    pub(super) fn cancel_event_waits(&mut self, process: usize) {
+        let control = &mut self.activations[process].control;
+        for handle in control
+            .events
+            .drain(..)
+            .chain(control.observed_events.drain(..))
+        {
+            if let Some(event) = self.events.get_mut(&handle) {
+                event.waiters.retain(|&waiter| waiter != process);
+            }
+        }
+    }
+}
+
 impl<B: SimBackend> SimulationState<B> {
     fn process_slot(&self, backend: &B, current: usize, target: usize, slot: SignalSlot) -> u64 {
         if current == target {
@@ -95,11 +113,10 @@ impl<B: SimBackend> SimulationState<B> {
             .retain(|&std::cmp::Reverse((_, process))| peers.binary_search(&process).is_err());
         self.cancel_semaphore_waits(&peers);
         for process in peers {
+            self.process_state.cancel_event_waits(process);
             let control = &mut self.process_state.activations[process].control;
             control.watching_blocks.clear();
             control.observes.clear();
-            control.observed_events.clear();
-            control.events.clear();
             control.ordered_result = None;
             control.awaiting = None;
             control.named_match = false;
@@ -274,9 +291,11 @@ impl<B: SimBackend> SimulationState<B> {
             } else {
                 predicates.remove(&current);
             }
-            let control = &mut self.process_state.activations[current].control;
-            control.observes.clear();
-            control.observed_events.clear();
+            self.process_state.activations[current]
+                .control
+                .observes
+                .clear();
+            self.process_state.cancel_event_waits(current);
             return Ok(true);
         }
         let final_identity = self.finalizing.and_then(|_| self.final_process_identity());
@@ -796,16 +815,10 @@ impl<B: SimBackend> SimulationState<B> {
                 still_waiting.push(process);
                 continue;
             }
-            if observed {
-                // The predicate observes the event again when it reruns.
-                activation.control.observed_events.clear();
-                self.wake_controlled(process);
+            if !blocked && !observed {
                 continue;
             }
-            if !blocked {
-                continue;
-            }
-            if let Some(passed) = &mut activation.control.ordered_result {
+            if blocked && let Some(passed) = &mut activation.control.ordered_result {
                 let remaining = &mut activation.control.events;
                 if remaining.last() == Some(&handle) {
                     remaining.pop();
@@ -818,14 +831,8 @@ impl<B: SimBackend> SimulationState<B> {
                     *passed = true;
                 }
             }
-            // The completed wait stops observing all of its events.
-            for other in std::mem::take(&mut activation.control.events) {
-                if other != handle
-                    && let Some(event) = self.process_state.events.get_mut(&other)
-                {
-                    event.waiters.retain(|&waiter| waiter != process);
-                }
-            }
+            // A predicate will register its current dependencies on retry.
+            self.process_state.cancel_event_waits(process);
             self.wake_controlled(process);
         }
         if !still_waiting.is_empty()

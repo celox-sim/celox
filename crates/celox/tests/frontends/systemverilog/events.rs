@@ -7,6 +7,41 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
 }
 
 sv_backends! {
+    fn wait_on_event_and_mailbox_survives_checkpoint(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int got);
+    mailbox m = new;
+    event a, b, selected;
+    function automatic bit ready();
+        return selected.triggered && m.num() > 0;
+    endfunction
+    initial begin
+        selected = a;
+        wait (ready());
+        m.get(got);
+    end
+    initial begin
+        #1 selected = b;
+        #1 -> b;
+        #2 m.put(int'(42));
+        #1 -> a;
+        #2 ->> b;
+    end
+endmodule"#;
+        }
+        @build simulation(source);
+        sim.run_until(3).unwrap();
+        let saved = sim.checkpoint().unwrap();
+        for _ in 0..2 {
+            sim.restore(&saved).unwrap();
+            sim.run_until(6).unwrap();
+            assert_eq!(sim.get(sim.signal("got")), BigUint::from(0u8));
+            sim.run_until(8).unwrap();
+            assert_eq!(sim.get(sim.signal("got")), BigUint::from(42u8));
+        }
+    }
+
     // All initial and always procedures start before the first always_comb
     // run. Subsequent triggers follow each block's own reads (9.2.2.2).
     fn always_comb_triggers_named_events_after_waiters_start(sim) {
@@ -690,15 +725,7 @@ fn unsupported_named_event_forms_are_rejected() {
             "event e; function event f(); return e; endfunction",
             "function returning an event",
         ),
-        (
-            "event e; bit b; initial wait (e.triggered || b);",
-            "`triggered` in a wait condition with other operands",
-        ),
         ("typedef struct { event e; } S; S s;", "unpacked struct"),
-        (
-            "event e; function bit ready(); return e.triggered; endfunction initial wait (ready());",
-            "`triggered` read by a function called in a wait condition",
-        ),
         (
             "int x; initial -> x;",
             "event trigger of a value that is not a named event",
