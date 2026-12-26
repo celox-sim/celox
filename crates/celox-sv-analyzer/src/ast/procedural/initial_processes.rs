@@ -361,11 +361,11 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 }],
             )];
             for edge in edges {
-                bodies.push(("clocking block output edge", vec![edge]));
+                bodies.push(("clocking block skew edge", vec![edge]));
             }
             // The signals that inputs of a delay skew sample, delayed.
             for var in &block.vars {
-                if let Some(clocking::InputSkew::Delay(value)) = var.input {
+                if let Some(value) = var.input.and_then(clocking::InputSkew::delay) {
                     let ticks =
                         clocking::delay_ticks(value, tree, builder.session, item_dimensions)?;
                     let (first, round) = clocking::skew_process(&block.name, var, ticks);

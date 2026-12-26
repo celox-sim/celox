@@ -1,5 +1,128 @@
 (group clocking (category sequential))
 
+(case edge_input_preceding_edge
+  ; An input skew denotes a time before the clocking event (14.3).
+  (source "previous.sv" #"
+module Top(output int seen, at_clock, earlier);
+    bit clk;
+    int d;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        input negedge last = d;
+        input negedge #2 two_before = d;
+        input #1step d;
+    endclocking
+    initial begin
+        #2 d = 1;
+        #5 d = 2;
+        #2 d = 3;
+        #3 d = 4;
+    end
+    initial begin
+        repeat (2) @(cb);
+        seen = cb.last;
+        earlier = cb.two_before;
+        at_clock = cb.d;
+    end
+endmodule
+"#)
+  (top Top) (run_until 16)
+  (assert_eq seen 3) (assert_eq earlier 2) (assert_eq at_clock 4))
+
+(case edge_input_same_edge
+  (source "same.sv" #"
+module Top(output int a, b);
+    bit clk;
+    int d;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk);
+        default input posedge;
+        input d;
+    endclocking
+    initial begin
+        #2 d = 3;
+        #5 d = 7;
+        #9 d = 8;
+    end
+    initial begin
+        repeat (2) @(cb);
+        a = cb.d;
+        @(cb);
+        b = cb.d;
+    end
+endmodule
+"#)
+  (top Top) (run_until 26)
+  (assert_eq a 3) (assert_eq b 7))
+
+(case edge_input_virtual_modport
+  (source "monitor.sv" #"
+interface bus(input bit clk);
+    int data;
+    clocking cb @(negedge clk);
+        input posedge sample = data;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int first, second);
+    bit clk;
+    always #5 clk = ~clk;
+    bus a(clk), b(clk);
+    virtual bus.monitor v;
+    initial begin
+        #2 a.data = 11;
+        #5 a.data = 12;
+        #5 b.data = 21;
+        #5 b.data = 22;
+    end
+    initial begin
+        v = a;
+        @(v.cb);
+        first = v.cb.sample;
+        v = b;
+        @(v.cb);
+        second = v.cb.sample;
+    end
+endmodule
+"#)
+  (top Top) (run_until 21)
+  (assert_eq first 11) (assert_eq second 21))
+
+(case edge_input_after_drive
+  ; The previous edge's Postponed value includes drives from
+  ; Re-NBA. The #1step input still sees the preceding slot (14.13).
+  (source "drive.sv" #"
+module Top(output int first, early, second, late);
+    bit clk;
+    int q;
+    always #5 clk = ~clk;
+    clocking rx @(posedge clk);
+        input negedge last = q;
+        input negedge #1step prior = q;
+    endclocking
+    clocking tx @(posedge clk);
+        output negedge q;
+    endclocking
+    initial begin
+        @(tx);
+        tx.q <= 9;
+        @(tx);
+        tx.q <= 17;
+    end
+    initial begin
+        repeat (2) @(rx);
+        first = rx.last;
+        early = rx.prior;
+        @(rx);
+        second = rx.last;
+        late = rx.prior;
+    end
+endmodule
+"#)
+  (top Top) (run_until 26)
+  (assert_eq first 9) (assert_eq early 0)
+  (assert_eq second 17) (assert_eq late 9))
+
 (case edge_output_basic
   ; The clocking event determines the cycle. Its output skew chooses
   ; a subsequent edge of the clock signal (14.3, 14.4, 14.16).

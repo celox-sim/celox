@@ -8,6 +8,10 @@
 //!   before the first; it also tells that `cb` names a clocking block;
 //! - [`edge_marker`] for each distinct output skew edge, toggled
 //!   on every occurrence, including later edges in the same time slot.
+//! - [`input_edge_stamp`] for each distinct input skew edge,
+//!   indicating the time slot in which to capture its value.
+//! - [`edge_sample`] for each input with an edge skew, holding
+//!   the value at the last such edge for the next clocking event.
 //! - [`sampled`] for each input or inout clockvar: the value the block
 //!   sampled at its latest clocking event (14.13);
 //! - [`skewed`] for each input of a delay skew: the signal delayed by the
@@ -44,6 +48,25 @@ pub(super) enum InputSkew {
     /// A delay, in the time unit of the clocking block's scope: the value at
     /// the end of the time slot the delay before the clocking event.
     Delay(celox_sv_syntax::ExprId),
+    /// Sample at a designated edge preceding the clocking event,
+    /// optionally skewed even earlier by a delay.
+    Edge {
+        edge: EventEdge,
+        delay: Option<SkewDelay>,
+    },
+}
+
+impl InputSkew {
+    pub(super) fn delay(self) -> Option<celox_sv_syntax::ExprId> {
+        match self {
+            Self::Delay(value)
+            | Self::Edge {
+                delay: Some(SkewDelay::Value(value)),
+                ..
+            } => Some(value),
+            _ => None,
+        }
+    }
 }
 
 /// The edge, if any, and the delay after it that specify the output
@@ -142,15 +165,31 @@ fn invalid(text: impl Into<String>) -> AnalyzerError {
 
 /// The skew `skew` as an input skew.
 fn input_skew(skew: &ClockingSkew, native: &celox_sv_syntax::Declarations) -> Converted<InputSkew> {
-    if skew.edge.is_some() {
-        return Err(unsupported("clocking input skew with an edge"));
+    if let Some(edge) = skew_edge(skew)? {
+        return Ok(InputSkew::Edge {
+            edge,
+            delay: skew
+                .delay
+                .filter(|delay| !matches!(delay, SkewDelay::Value(value) if zero(*value, native))),
+        });
     }
     match skew.delay {
         Some(SkewDelay::Step) => Ok(InputSkew::Step),
         Some(SkewDelay::Value(value)) if zero(value, native) => Ok(InputSkew::Zero),
         Some(SkewDelay::Value(value)) => Ok(InputSkew::Delay(value)),
-        None => Err(unsupported("clocking input skew with an edge")),
+        None => Err(unsupported("clocking input skew without a delay or edge")),
     }
+}
+
+fn skew_edge(skew: &ClockingSkew) -> Converted<Option<EventEdge>> {
+    use celox_sv_syntax::TimingEdge;
+    Ok(match skew.edge {
+        Some(TimingEdge::Pos) => Some(EventEdge::Pos),
+        Some(TimingEdge::Neg) => Some(EventEdge::Neg),
+        Some(TimingEdge::Both) => Some(EventEdge::Both),
+        Some(TimingEdge::Any) => return Err(unsupported("clocking skew without an edge")),
+        None => None,
+    })
 }
 
 /// The skew `skew` as an output skew.
@@ -158,14 +197,7 @@ fn output_skew(
     skew: &ClockingSkew,
     native: &celox_sv_syntax::Declarations,
 ) -> Converted<OutputSkew> {
-    use celox_sv_syntax::TimingEdge;
-    let edge = match skew.edge {
-        Some(TimingEdge::Pos) => Some(EventEdge::Pos),
-        Some(TimingEdge::Neg) => Some(EventEdge::Neg),
-        Some(TimingEdge::Both) => Some(EventEdge::Both),
-        Some(TimingEdge::Any) => return Err(unsupported("clocking output skew without an edge")),
-        None => None,
-    };
+    let edge = skew_edge(skew)?;
     let delay = match skew.delay {
         Some(SkewDelay::Value(value)) if zero(value, native) => None,
         other => other,
@@ -501,46 +533,122 @@ fn output_edges(block: &Block<'_>) -> impl Iterator<Item = EventEdge> {
         })
 }
 
-/// Record each requested edge of the clock independently of the
-/// clocking event that counts cycles.
-pub(super) fn edge_processes(block: &Block<'_>, wait: &Stmt) -> Converted<Vec<Stmt>> {
-    output_edges(block)
-        .map(|edge| {
-            let unsupported_clock = || {
-                unsupported("output edge skew requires a simple clock signal (IEEE 1800-2023 14.3)")
-            };
-            let Stmt::WaitEvent(items) = wait else {
-                return Err(unsupported_clock());
-            };
-            let [item] = items.as_slice() else {
-                return Err(unsupported_clock());
-            };
-            if !matches!(item.expr, Expr::Ident(_)) || item.iff.is_some() {
-                return Err(unsupported_clock());
-            }
-            let marker = edge_marker(&block.name, edge);
-            Ok(Stmt::Loop {
-                kind: LoopKind::Forever,
-                init: Vec::new(),
-                condition: None,
-                step: Vec::new(),
-                body: vec![
-                    Stmt::WaitEvent(vec![EventItemBase {
-                        edge,
-                        expr: item.expr.clone(),
-                        iff: None,
-                    }]),
-                    assign(
-                        marker.clone(),
-                        Expr::Unary {
-                            op: UnaryOp::LogicNot,
-                            expr: Box::new(Expr::Ident(marker)),
-                        },
-                    ),
-                ],
-            })
+/// Input sampling needs the whole time slot of an edge (14.13).
+/// An output waiting on that same edge uses the toggle above.
+fn input_edge_stamp(block: &str, edge: EventEdge) -> String {
+    format!("%clocking${}%inputEdge{edge:?}", component(block))
+}
+
+/// Capture kept independently of the block's published inputs.
+fn edge_sample(block: &str, var: &str) -> String {
+    format!("%clocking${}%input${}", component(block), component(var))
+}
+
+fn input_edges(block: &Block<'_>) -> impl Iterator<Item = EventEdge> {
+    [EventEdge::Pos, EventEdge::Neg, EventEdge::Both]
+        .into_iter()
+        .filter(|&edge| {
+            block
+                .vars
+                .iter()
+                .any(|var| matches!(var.input, Some(InputSkew::Edge { edge: e, .. }) if e == edge))
         })
-        .collect()
+}
+
+fn edge_process(events: Vec<EventItemBase<Expr>>, action: Stmt) -> Stmt {
+    Stmt::Loop {
+        kind: LoopKind::Forever,
+        init: Vec::new(),
+        condition: None,
+        step: Vec::new(),
+        body: vec![Stmt::WaitEvent(events), action],
+    }
+}
+
+/// An edge skew may differ from the clocking event that publishes
+/// samples and counts cycles.
+pub(super) fn edge_processes(block: &Block<'_>, wait: &Stmt) -> Converted<Vec<Stmt>> {
+    let mut processes = Vec::new();
+    let event = |edge| {
+        let unsupported_clock =
+            || unsupported("edge skew requires a simple clock signal (IEEE 1800-2023 14.3)");
+        let Stmt::WaitEvent(items) = wait else {
+            return Err(unsupported_clock());
+        };
+        let [item] = items.as_slice() else {
+            return Err(unsupported_clock());
+        };
+        if !matches!(item.expr, Expr::Ident(_)) || item.iff.is_some() {
+            return Err(unsupported_clock());
+        }
+        Ok(vec![EventItemBase {
+            edge,
+            expr: item.expr.clone(),
+            iff: None,
+        }])
+    };
+    for edge in output_edges(block) {
+        let marker = edge_marker(&block.name, edge);
+        processes.push(edge_process(
+            event(edge)?,
+            assign(
+                marker.clone(),
+                Expr::Unary {
+                    op: UnaryOp::LogicNot,
+                    expr: Box::new(Expr::Ident(marker)),
+                },
+            ),
+        ));
+    }
+    for edge in input_edges(block) {
+        let stamp = input_edge_stamp(&block.name, edge);
+        processes.push(edge_process(
+            event(edge)?,
+            assign(stamp.clone(), timestamp()),
+        ));
+        // The preceding edge's Postponed value includes changes
+        // later in its time slot, even Re-NBA drives (14.13). A change
+        // outside that slot leaves this capture undisturbed.
+        let changed = |name| EventItemBase {
+            edge: EventEdge::Any,
+            expr: Expr::Ident(name),
+            iff: None,
+        };
+        let mut events = vec![changed(stamp.clone())];
+        let mut samples = Vec::new();
+        let mut watched = HashSet::default();
+        for var in &block.vars {
+            if let Some(InputSkew::Edge {
+                edge: selected,
+                delay,
+            }) = var.input
+                && selected == edge
+            {
+                let value = match delay {
+                    Some(SkewDelay::Step) => prior_sample(var.signal.clone()),
+                    Some(SkewDelay::Value(_)) => Expr::Ident(skewed(&block.name, &var.name)),
+                    None => Expr::Ident(var.signal.clone()),
+                };
+                if let Expr::Ident(name) = &value
+                    && watched.insert(name.clone())
+                {
+                    events.push(changed(name.clone()));
+                }
+                samples.push(assign(edge_sample(&block.name, &var.name), value));
+            }
+        }
+        if !samples.is_empty() {
+            processes.push(edge_process(
+                events,
+                Stmt::If {
+                    condition: occurred(stamp),
+                    then_body: samples,
+                    else_body: Vec::new(),
+                },
+            ));
+        }
+    }
+    Ok(processes)
 }
 
 fn timestamp_type() -> Type {
@@ -576,6 +684,9 @@ pub(super) fn signals(
     for edge in output_edges(block) {
         push(edge_marker(&block.name, edge), Type::new(TypeKind::Bit));
     }
+    for edge in input_edges(block) {
+        push(input_edge_stamp(&block.name, edge), timestamp_type());
+    }
     let mut count = Type::new(TypeKind::Bit);
     count.packed_ranges.push(PackedRange::new(
         ConstExpr::Literal("63".into()),
@@ -598,8 +709,12 @@ pub(super) fn signals(
         }
         let name = sampled(&block.name, &var.name);
         let skew = skewed(&block.name, &var.name);
-        let delayed = matches!(var.input, Some(InputSkew::Delay(_)));
-        if selected.is_some_and(|selected| selected != name && (!delayed || selected != skew)) {
+        let delayed = var.input.and_then(InputSkew::delay).is_some();
+        let captured = edge_sample(&block.name, &var.name);
+        let edge = matches!(var.input, Some(InputSkew::Edge { .. }));
+        if selected.is_some_and(|selected| {
+            selected != name && (!delayed || selected != skew) && (!edge || selected != captured)
+        }) {
             continue;
         }
         let ty = expressions.get(&var.signal).or_else(|| signal_type(&var.signal, ports, declared)).ok_or_else(|| {
@@ -621,6 +736,9 @@ pub(super) fn signals(
         }
         if delayed {
             push(skew, sample_type(ty));
+        }
+        if edge {
+            push(captured, sample_type(ty));
         }
         push(name, sample_type(ty));
     }
@@ -683,6 +801,14 @@ fn assign(name: String, rhs: Expr) -> Stmt {
     }
 }
 
+fn prior_sample(signal: String) -> Expr {
+    Expr::Call {
+        callee: system_functions::Callee::System(system_functions::SystemFunction::Sampled),
+        args: vec![Some(Expr::Ident(signal))],
+        arg_order: Vec::new(),
+    }
+}
+
 /// The body of the process of clocking block `block`, which `wait` waits
 /// for the clocking event of (see the module documentation): one round,
 /// which the process repeats.
@@ -707,16 +833,19 @@ pub(super) fn process(block: &Block<'_>, wait: Stmt) -> Vec<Stmt> {
     if wait_for_samples {
         body.push(Stmt::AssertionRegion { reactive: false });
     }
-    body.extend(inputs(InputSkew::Step).map(|(target, signal)| {
-        assign(
-            target,
-            Expr::Call {
-                callee: system_functions::Callee::System(system_functions::SystemFunction::Sampled),
-                args: vec![Some(Expr::Ident(signal))],
-                arg_order: Vec::new(),
-            },
-        )
-    }));
+    body.extend(
+        inputs(InputSkew::Step).map(|(target, signal)| assign(target, prior_sample(signal))),
+    );
+    // If this clocking event is also the selected edge, publish the
+    // preceding capture regardless of which process runs first (14.3).
+    for var in &block.vars {
+        if matches!(var.input, Some(InputSkew::Edge { .. })) {
+            body.push(assign(
+                sampled(&block.name, &var.name),
+                prior_sample(edge_sample(&block.name, &var.name)),
+            ));
+        }
+    }
     body.extend(
         inputs(InputSkew::Zero).map(|(target, signal)| assign(target, Expr::Ident(signal))),
     );
@@ -1203,6 +1332,7 @@ pub(super) fn variables(block: &Block<'_>) -> Vec<String> {
         drives_matured(&block.name),
     ];
     names.extend(output_edges(block).map(|edge| edge_marker(&block.name, edge)));
+    names.extend(input_edges(block).map(|edge| input_edge_stamp(&block.name, edge)));
     for var in &block.vars {
         if var.expression.is_some() {
             names.push(var.signal.clone());
@@ -1210,7 +1340,10 @@ pub(super) fn variables(block: &Block<'_>) -> Vec<String> {
         if var.input.is_some() {
             names.push(sampled(&block.name, &var.name));
         }
-        if matches!(var.input, Some(InputSkew::Delay(_))) {
+        if matches!(var.input, Some(InputSkew::Edge { .. })) {
+            names.push(edge_sample(&block.name, &var.name));
+        }
+        if var.input.and_then(InputSkew::delay).is_some() {
             names.push(skewed(&block.name, &var.name));
         }
     }
