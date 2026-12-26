@@ -4308,6 +4308,68 @@ int status(void) { return seen; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_exported_task_updates_an_indexed_class_member() {
+        let sv = r#"module top;
+    class state_t; int data; endclass
+    state_t pool[2];
+    import "DPI-C" context task drive();
+    export "DPI-C" task capture;
+    task automatic capture(input int id);
+        pool[id].data++;
+    endtask
+    initial begin
+        pool[0] = new; pool[1] = new;
+        drive();
+        #1;
+        if (pool[1].data != 1 || pool[0].data != 0) $fatal(1, "wrong handle");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int drive(void) { return capture(1); }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_exported_task_records_the_calling_process_by_index() {
+        let sv = r#"module top;
+    import "DPI-C" context task work(input int id);
+    import "DPI-C" function int status();
+    export "DPI-C" task pause_here;
+    process p[2];
+    task automatic pause_here(input int id);
+        p[id] = process::self();
+        #4;
+    endtask
+    initial begin
+        for (int i = 0; i < 2; i++) fork
+            automatic int j = i;
+            work(j);
+        join_none
+        #1;
+        p[0].kill();
+        if (status() != 1) $fatal(1,"immediate %0d", status());
+        wait fork;
+        if (status() != 3) $fatal(1,"final %0d", status());
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int work(int id) {
+    int rc = pause_here(id);
+    if (rc == svIsDisabledState() && rc == (id == 0)) seen |= 1 << id;
+    return rc;
+}
+int status(void) { return seen; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_disable_distinguishes_activations_of_the_same_call_site() {
         let sv = r#"module top;
     import "DPI-C" context task work(input int id);
