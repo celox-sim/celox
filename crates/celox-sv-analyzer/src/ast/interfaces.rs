@@ -272,8 +272,10 @@ fn prototypes_from_files(
                     .filter(|name| interface.function(name).is_some())
                     .map(str::to_string)
                     .collect::<HashSet<_>>();
-                let behavior_captures =
-                    interface.captured_members(&interface.function_closure(&behavior_functions));
+                let behavior_captures = interface.captured_members(
+                    &interface.function_closure(&behavior_functions),
+                    &files[interface.file],
+                );
                 let (module, properties, source) = {
                     let file = &files[interface.file];
                     let scoped = file.syntax_tree.scoped(interface.scope)?;
@@ -324,7 +326,8 @@ fn prototypes_from_files(
                             // is to `cb`.
                             let file = &files[interface.file];
                             member.initializer.is_some()
-                                || behavior_captures.get(&member.name) == Some(&Direction::Output)
+                                || behavior_captures.members.get(&member.name)
+                                    == Some(&Direction::Output)
                                 || interface
                                     .references
                                     .iter()
@@ -962,6 +965,14 @@ enum ModportItem {
     Import(String),
 }
 
+/// Members used by a set of interface subroutines (25.7).
+#[derive(Default)]
+struct Captures {
+    members: HashMap<String, Direction>,
+    /// Targets that must refer to the owner's storage across a port.
+    clocking_driven: HashSet<String>,
+}
+
 struct InterfaceDecl {
     scope: crate::source_tree::ScopeHandle,
     name: String,
@@ -1156,44 +1167,45 @@ impl InterfaceDecl {
 
     /// The members that `functions` access: an output for a member one of
     /// them assigns, an input for one they only read.
-    fn captured_members(&self, functions: &[String]) -> HashMap<String, Direction> {
-        let mut captured = HashMap::default();
+    fn captured_members(&self, functions: &[String], file: &File<'_>) -> Captures {
+        let mut captured = Captures::default();
         for function in functions.iter().filter_map(|name| self.function(name)) {
             for span in self.spans_run_by(function) {
                 for ((start, end), name) in &self.references {
                     if *start < span.0 || *end > span.1 || self.member(name).is_none() {
                         continue;
                     }
-                    let direction = captured.entry(name.clone()).or_insert(Direction::Input);
                     // A covergroup writes nothing of the interface.
-                    if span == function.span && self.lvalues.contains(start) {
+                    let written = span == function.span && self.lvalues.contains(start);
+                    if let Some(signals) = self.clockings.get(name) {
+                        // Waits and samples must refer to the owner's event
+                        // and sampling state (14.13), even when only the
+                        // task itself is imported by the modport (25.7).
+                        for signal in signals {
+                            captured
+                                .members
+                                .entry(signal.clone())
+                                .or_insert(Direction::Input);
+                        }
+                        // A synchronous drive writes the selected signal,
+                        // never the event or any other output of the block.
+                        if written && let Some(var) = file.next_member((*start, *end)) {
+                            captured.clocking_driven.insert(var.clone());
+                            captured.members.insert(var, Direction::Output);
+                        }
+                        continue;
+                    }
+                    let direction = captured
+                        .members
+                        .entry(name.clone())
+                        .or_insert(Direction::Input);
+                    if written {
                         *direction = Direction::Output;
                     }
                 }
             }
         }
         captured
-    }
-
-    /// Reject `captured`, the members that the tasks and functions a module
-    /// calls through an interface port reach, when they use a clocking
-    /// block: the module would see its samples through copies that the
-    /// clocking block event does not wait for (14.13).
-    fn reject_clocking_captures(
-        &self,
-        captured: &HashMap<String, Direction>,
-    ) -> Result<(), AnalyzerError> {
-        match self
-            .clockings
-            .keys()
-            .find(|block| captured.contains_key(*block))
-        {
-            Some(block) => Err(unsupported(format!(
-                "clocking block `{block}` of interface `{}` used by a task or function called through an interface port",
-                self.name
-            ))),
-            None => Ok(()),
-        }
     }
 
     /// The text that a call of `function` runs: the function, and the
@@ -1742,7 +1754,10 @@ impl<'a> Design<'a> {
             // An imported function runs in the interface scope, so the
             // members it accesses pass through the port whatever the modport
             // lists, but only when the module or a child calls it.
-            let imported = interface.captured_members(&interface.function_closure(&imports));
+            let imported = interface.captured_members(
+                &interface.function_closure(&imports),
+                &self.files[interface.file],
+            );
             let mut called = interface.declaration_functions();
             for (handle, item, _) in &uses.references {
                 if handle != port_name || !imports.contains(item) {
@@ -1763,9 +1778,9 @@ impl<'a> Design<'a> {
                 .collect();
             let functions = interface.function_closure(&called);
             let mut call_driven = HashSet::default();
-            let captured = interface.captured_members(&functions);
-            interface.reject_clocking_captures(&captured)?;
-            for (member, direction) in captured {
+            let captured = interface.captured_members(&functions, &self.files[interface.file]);
+            clocking_driven.extend(captured.clocking_driven);
+            for (member, direction) in captured.members {
                 let listed = listed.entry(member.clone()).or_insert(direction);
                 if direction == Direction::Output {
                     *listed = Direction::Output;
@@ -1794,7 +1809,7 @@ impl<'a> Design<'a> {
                             call_driven.insert(member.clone());
                         }
                     }
-                    let Some(access) = imported.get(&member) else {
+                    let Some(access) = imported.members.get(&member) else {
                         continue;
                     };
                     if direction == Direction::Output
@@ -1853,9 +1868,9 @@ impl<'a> Design<'a> {
                 continue;
             }
             let closure = interface.function_closure(&HashSet::from_iter([item.clone()]));
-            let captured = interface.captured_members(&closure);
-            interface.reject_clocking_captures(&captured)?;
-            for (member, direction) in captured {
+            let captured = interface.captured_members(&closure, &self.files[interface.file]);
+            clocking_driven.extend(captured.clocking_driven);
+            for (member, direction) in captured.members {
                 if direction == Direction::Output {
                     written.insert(member.clone());
                     call_driven.insert(member);

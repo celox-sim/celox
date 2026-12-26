@@ -178,32 +178,26 @@ endmodule";
     analyze(source).unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// A module that calls an interface task through an interface port works on
-/// copies of the members it reaches, which the samples of a clocking block
-/// would reach after the clocking block event: Celox rejects it by name.
+/// A modport that imports a task allows the caller to use the task, but
+/// only the task itself can name its private clocking block (25.5, 25.7).
 #[test]
-fn clocking_blocks_reached_through_interface_ports_are_unsupported() {
-    for port in ["bus.m b", "bus b"] {
+fn a_clocking_task_does_not_expose_its_captures() {
+    for access in ["@(p.cb);", "$display(p.q);"] {
         let source = format!(
             "`timescale 1ns/1ns
-interface bus(input bit clk);
-    logic [3:0] d;
-    clocking cb @(posedge clk); input d; endclocking
-    task automatic read(output logic [3:0] v); @(cb); v = cb.d; endtask
-    modport m(import read);
+interface bus;
+    bit clk, q;
+    clocking cb @(posedge clk); output q; endclocking
+    task automatic send(); cb.q <= 1; endtask
+    modport writer(import send);
 endinterface
-module user({port});
-    initial begin logic [3:0] v; b.read(v); end
+module client(bus.writer p);
+    initial begin p.send(); {access} end
 endmodule
-module Top; bit clk; bus i(clk); user u(i); endmodule"
+module Top; bus link(); client c(link); endmodule"
         );
-        match analyze(&source).map_err(AnalyzerError::into_error) {
-            Err(AnalyzerError::Unsupported(text)) => assert!(
-                text.contains("clocking block `cb` of interface `bus` used by a task"),
-                "{port}: {text}"
-            ),
-            other => panic!("{port}: {other:?}"),
-        }
+        let error = analyze(&source).unwrap_err().to_string();
+        assert!(error.contains("does not list"), "{access}: {error}");
     }
 }
 

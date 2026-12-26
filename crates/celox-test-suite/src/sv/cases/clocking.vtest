@@ -354,6 +354,81 @@ endmodule
   (assert_eq q 13) (assert_eq first 0)
   (assert_eq second 22) (assert_eq other 0))
 
+(case imported_clocking_sample
+  ; A task called through a full port and a task imported by a modport
+  ; wait on the owner's event. Both see the #0 sample in the same slot.
+  (source "read.sv" #"
+interface bus(input bit clk);
+    bit [7:0] d;
+    clocking cb @(posedge clk);
+        input #0 d;
+    endclocking
+    function automatic bit [7:0] value();
+        return cb.d;
+    endfunction
+    task automatic read(output bit [7:0] v);
+        @(cb);
+        v = value();
+    endtask
+    modport reader(import read);
+endinterface
+module reader(bus.reader p, output bit [7:0] a);
+    initial p.read(a);
+endmodule
+module full_reader(bus p, output bit [7:0] b);
+    initial p.read(b);
+endmodule
+module Top(output bit [7:0] a, b);
+    bit clk;
+    bus link(clk);
+    reader r(link, a);
+    full_reader f(link, b);
+    always @(posedge clk) link.d <= 41;
+    initial begin
+        link.d = 17;
+        #5 clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq a 41) (assert_eq b 41))
+
+(case imported_clocking_drive
+  ; An imported task can drive a clockvar without exposing either its
+  ; underlying variable or the block to the caller (25.5, 25.7).
+  (source "drive.sv" #"
+interface bus;
+    bit clk;
+    bit [7:0] q = 41, r;
+    clocking cb @(posedge clk);
+        output #1 q, r;
+    endclocking
+    task automatic send(input bit [7:0] value);
+        cb.q <= value;
+    endtask
+    modport writer(import send);
+endinterface
+module writer(bus.writer p);
+    initial #2 p.send(42);
+endmodule
+module bridge(bus.writer p);
+    writer w(p);
+endmodule
+module Top(output bit [7:0] early, late, other);
+    bus link();
+    bridge b(link);
+    initial begin
+        #1 link.cb.r <= 11;
+        #4 link.clk = 1;
+        early = link.q;
+        #2 late = link.q;
+        other = link.r;
+    end
+endmodule
+"#)
+  (top Top) (run_until 8)
+  (assert_eq early 41) (assert_eq late 42) (assert_eq other 11))
+
 (case interface_clocking_blocks_through_virtual_interfaces
   ; The tasks of an interface instance use its own clocking block when a
   ; class calls them through a virtual interface (IEEE 1800-2023 25.9,
