@@ -315,6 +315,7 @@ impl Ff<'_, '_> {
                     results.push(value(id, width, kind));
                     let (message, record) = mailbox_target(message);
                     let message_value = mailbox_value(record, Expr::Ident(name));
+                    let (message, element) = record_element(message);
                     let mut address = Vec::new();
                     let staged = self.sites.locations.enabled()
                         && matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxPeek);
@@ -345,7 +346,13 @@ impl Ff<'_, '_> {
                                 )
                             });
                             self.activation.frame_positions = saved;
-                            let (lvalues, _, guards) = target?;
+                            let (lvalues, read, guards) = target?;
+                            let message_value = match element {
+                                Some(element) => element
+                                    .updated(Some(read), message_value, signed)
+                                    .ok_or_else(|| unsupported("mailbox element member"))?,
+                                None => message_value,
+                            };
                             Destination::Variable(Box::new(lvalues), message_value, guards)
                         },
                     );
@@ -522,6 +529,104 @@ fn unary_object(expr: &sv::ir::Expr) -> Option<(&sv::ir::ObjectOp, &sv::ir::Expr
         return None;
     };
     Some((op, arg))
+}
+
+/// A wide integral element or a member of a structure element. The
+/// analyzer supplies the full immutable record for either destination.
+pub(in crate::lowering) struct RecordElement<'a> {
+    record: &'a sv::system_functions::Record,
+    member: Option<(usize, usize)>,
+}
+
+pub(in crate::lowering) fn record_element(
+    expr: &sv::ir::Expr,
+) -> (&sv::ir::Expr, Option<RecordElement<'_>>) {
+    use sv::ir::{Callee, ConstExpr, ContainerOp, Expr, ObjectOp};
+    let (whole, member) = match expr {
+        Expr::Select {
+            expr: inner,
+            msb: ConstExpr::Literal(high),
+            lsb: ConstExpr::Literal(low),
+            ..
+        } => {
+            let (Ok(high), Ok(low)) = (high.parse::<usize>(), low.parse::<usize>()) else {
+                return (expr, None);
+            };
+            (inner.as_ref(), Some((low, high)))
+        }
+        _ => (expr, None),
+    };
+    let Some((ObjectOp::Unbox(record), element)) = unary_object(whole) else {
+        return (expr, None);
+    };
+    if let Expr::Call {
+        callee: Callee::Object(op),
+        ..
+    } = element
+        && matches!(
+            op.as_ref(),
+            ObjectOp::Container {
+                op: ContainerOp::Get | ContainerOp::RefValue,
+                ..
+            }
+        )
+        && (member.is_some() || matches!(record.fields.as_slice(), [field] if field.width > 64))
+    {
+        return (element, Some(RecordElement { record, member }));
+    }
+    (expr, None)
+}
+
+impl RecordElement<'_> {
+    pub(in crate::lowering) fn is_member(&self) -> bool {
+        self.member.is_some()
+    }
+
+    /// Read other members from the captured element at successful
+    /// copy-out, after any wait. Box the result in a fresh record.
+    pub(in crate::lowering) fn updated(
+        &self,
+        current: Option<sv::ir::Expr>,
+        value: sv::ir::Expr,
+        signed: bool,
+    ) -> Option<sv::ir::Expr> {
+        use sv::ir::{Callee, ConstExpr, Expr, ObjectOp};
+        let width = self.record.width();
+        let (low, high) = self.member.unwrap_or((0, width.checked_sub(1)?));
+        if low > high || high >= width {
+            return None;
+        }
+        let value = Expr::Resize {
+            expr: Box::new(value),
+            width: high - low + 1,
+            signed,
+        };
+        let value = if low == 0 && high + 1 == width {
+            value
+        } else {
+            let old = mailbox_value(Some(self.record), current?);
+            let bits = |msb: usize, lsb: usize| Expr::Select {
+                expr: Box::new(old.clone()),
+                msb: ConstExpr::Literal(msb.to_string()),
+                lsb: ConstExpr::Literal(lsb.to_string()),
+                signed: false,
+            };
+            let mut parts = Vec::new();
+            if high + 1 < width {
+                parts.push(bits(width - 1, high + 1));
+            }
+            parts.push(value);
+            if low > 0 {
+                parts.push(bits(low - 1, 0));
+            }
+            Expr::Concat(parts)
+        };
+        Some(Expr::Call {
+            callee: Callee::Object(Box::new(ObjectOp::Box(self.record.clone()))),
+            args: vec![Some(value)],
+            arg_order: Vec::new(),
+        })
+    }
 }
 
 /// The destination to capture before a mailbox request and the value to

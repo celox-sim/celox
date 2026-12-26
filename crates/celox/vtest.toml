@@ -827,6 +827,21 @@ add = ["interpreter", "tiered"]
 [sv.cases."mailboxes::reference_survives_queue_shift"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."mailboxes::wide_element_copy"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::wide_element_member"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::wide_element_member_blocking"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::wide_element_missing_key"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::wide_element_queue_shift"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."operators::signing_functions_preserve_operand_evaluation"]
 add = ["interpreter", "tiered"]
 

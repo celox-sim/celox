@@ -686,7 +686,22 @@ pub(super) fn value(
                 "mailbox {method} into a variable of another type than its messages"
             )));
         }
-        expression_binding::value(argument, native, tree, session, dimensions)?
+        let value = expression_binding::value(argument, native, tree, session, dimensions)?;
+        // An ordinary read can load a single leaf without knowing the
+        // rest of its record. A receive needs the enclosing element's
+        // layout to replace a value without modifying earlier copies.
+        if let Expr::Call {
+            callee: Callee::Object(op),
+            ..
+        } = &value
+            && matches!(op.as_ref(), ObjectOp::Load(field) if field.nullable && !field.real && field.handle.is_none())
+            && let Some(place) =
+                expression_binding::object_place(argument, native, tree, session, dimensions)?
+        {
+            expression_binding::place_output(&place, tree, dimensions)?
+        } else {
+            value
+        }
     };
     // Transfer floating-point messages bit for bit, without the implicit
     // conversion to an integer that a packed host slot would perform.
