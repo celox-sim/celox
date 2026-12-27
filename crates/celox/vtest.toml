@@ -1166,6 +1166,9 @@ add = ["interpreter", "tiered"]
 [sv.cases."unpacked_structs::nested_record_array_property_copy"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."unpacked_structs::class_record_integral_array_fields"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."unpacked_structs::real_array_fields"]
 add = ["interpreter", "tiered"]
 

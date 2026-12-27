@@ -101,7 +101,7 @@ A bind directive binds once however many instances of the module holding it the 
 | Aspect | Not supported |
 | --- | --- |
 | **Storage and contexts** | Nets, parameters, and `static`, `rand`, or `const` class properties |
-| **Fixed-size array members** | Arrays of tagged unions or class handles. For arrays of unpacked structs, elements with strings, dynamic containers, class handles or member initializers. Initial values on array members. Structs with array members used as ports, class properties, reference arguments or subroutine results. |
+| **Fixed-size array members** | Arrays of tagged unions or class handles. For arrays of unpacked structs, elements with dynamic containers, class handles or member initializers. Initial values on array members. Structs with array members used as ports, reference arguments or subroutine results. |
 | **Dynamic container members (7.2.1)** | Declared initial values on container members; fixed-size arrays of dynamic containers (`int a[2][$]`); `%p` of a struct with a container member; fixed-size arrays of such structs; mutating a container member of a struct stored inside another container (`q[i].m.push_back(x)`, `q[i].m[j] = x`, `q[i].m = x` — read-only there) |
 | **Fixed-size arrays of structs** | Module ports, member initializers and arrays of structs with dynamic containers or class handles |
 | **Member initial values (7.2.2)** | Typedef member initializers that depend on a real parameter. Initializers on enum, array, container or other nonnumeric members. Whole nested-struct member initializers. Defaulted struct types in module ports, subroutine arguments/results or dynamic containers. |
@@ -152,9 +152,9 @@ Forcing an instance's input port forces that port rather than the connected net;
 | Aspect | Not supported |
 | --- | --- |
 | **Parameters and specializations (8.25)** | Anonymous enum, struct, or union types as value or type parameters; named 4-state or `string` constants of a module or package as class parameter values; module-local classes as type arguments to package-class specializations |
-| **Properties and member access** | `real` properties; `const` dynamic container properties; packed-struct members of a property; selects of a member of an unpacked-struct property; bit/part-select reads outside constraints on properties not declared `[N-1:0]` |
-| **Array properties with only fixed dimensions** | `static` or `randc` fixed-size array properties; > 1 unpacked dimension, negative bounds, or bounds outside `int`; a fixed array of unpacked structs without container storage as an assignment source; comparing with arrays other than another such property or a directly named non-struct array variable; keyed assignment patterns; unpacked array concatenations containing an array item; slices; passing to `ref`/`output`/`inout` formals; unpacked-struct locator methods when the range is not `[0:N-1]` |
-| **Assignments, arguments, and overrides** | Nonblocking assignments to properties; properties as `output` or `inout` arguments; virtual method overrides of classes declared outside the module that read module variables/ports other than scalar integrals, packed integral vectors or class handles, static variables, or call module subroutines reading module variables |
+| **Properties and member access** | `real` properties; `const` dynamic container properties; packed-struct members of a property; whole unpacked-struct property reads through a receiver with side effects outside argument binding; bit/part-select reads outside constraints on properties not declared `[N-1:0]` |
+| **Array properties with only fixed dimensions** | `static` or `randc` fixed-size array properties; > 1 unpacked dimension, negative bounds, or bounds outside `int`; a fixed array of unpacked structs without container storage as an assignment source; comparing with arrays other than another such property or a directly named non-struct array variable; keyed assignment patterns; unpacked array concatenations containing an array item; slices; passing a whole fixed array property to a SystemVerilog `ref`, `output` or `inout` formal; unpacked-struct locator methods when the range is not `[0:N-1]` |
+| **Assignments, arguments, and overrides** | Nonblocking assignments to properties; whole fixed array properties as `output` or `inout` arguments to SystemVerilog subroutines; virtual method overrides of classes declared outside the module that read module variables/ports other than scalar integrals, packed integral vectors or class handles, static variables, or call module subroutines reading module variables |
 | **Virtual method dispatch (8.20)** | A virtual method call, in another scope, on an object of a class a module declares or of a specialization a module makes of a package class template: a fatal error naming the method, and the `$cast` of such an object fails |
 | **`$cast` (6.24.2)** | `$cast` to a variable that is not a class handle |
 
@@ -1327,6 +1327,12 @@ in each element. For example, if each record contains `string words[5:4]`,
 `items[5].words[4]` in SV maps to `items[1].words[0]` in C for the declaration
 above. Celox preserves the strings across a timed callback and copies back
 the updated fields when the call returns.
+
+An import can update a fixed array inside a class's unpacked struct property.
+For example, given a member `logic [8:0] flags[-1:0]`, passing `h.item.flags`
+to `inout logic [8:0] flags[]` gives C the bounds −1 and 0. If a callback
+changes another member of `h.item`, copying back the flags preserves that change.
+
 Inner dimensions can also have variable length. When rows differ in length,
 `svGetArrayPtr` returns null and `svSizeOfArray` returns zero. Access each
 element by its indices, for example with `svGetArrElemPtr2`. An index
