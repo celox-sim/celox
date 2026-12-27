@@ -2620,11 +2620,16 @@ impl<'module> Context<'module> {
         // A fixed-size conversion returns its unpacked expression, not
         // the 32-bit handle used to check the element count. Nested rows
         // contribute their complete width to the enclosing concatenation.
+        // A real slice wraps the raw array in a singleton concatenation.
+        let payload = match expr {
+            SourceExpr::Concat(parts) if parts.len() == 1 => &parts[0],
+            _ => expr,
+        };
         if let SourceExpr::Call {
             callee: sv::ir::Callee::Object(op),
             args,
             ..
-        } = expr
+        } = payload
             && matches!(
                 **op,
                 sv::ir::ObjectOp::Container {

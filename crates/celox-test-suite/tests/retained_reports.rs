@@ -1358,6 +1358,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: Slice of non-constant bounds",
                         ),
+                        ("icarus", "class::fixed_property_slice_through_inout") => (
+                            "compile_error",
+                            "compile",
+                            "Syntax error in task arguments.",
+                        ),
+                        ("verilator", "class::fixed_property_slice_through_inout") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: Slice of non-constant bounds",
+                        ),
+                        ("xezim", "class::fixed_property_slice_through_inout") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x7, got 0x3",
+                        ),
                         ("verilator", "unpacked_structs::class_array_record_member_inout") => (
                             "mismatch",
                             "execute",

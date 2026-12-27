@@ -865,6 +865,32 @@ impl<'a> PropertyRecord<'a> {
         Self::from_expansion(sv::ir::RecordArray::from_fixed(expr)?)
     }
 
+    pub(in crate::lowering) fn fixed_slice(mut actual: &'a sv::ir::Expr) -> bool {
+        use sv::ir::Expr;
+        let Expr::Select { .. } = actual else {
+            return false;
+        };
+        while let Expr::Select { expr, .. } = actual {
+            actual = expr;
+        }
+        PropertyRecord::fixed_array(actual).is_some()
+    }
+
+    /// A flattened fixed-array property retains its storage load as
+    /// the first argument. Only accept the corresponding element reads.
+    pub(in crate::lowering) fn fixed_array(
+        expr: &'a sv::ir::Expr,
+    ) -> Option<(Self, sv::ir::ObjectField, usize)> {
+        let expr = match expr {
+            sv::ir::Expr::Concat(parts) if parts.len() == 1 => &parts[0],
+            _ => expr,
+        };
+        let record = Self::from_array(expr)?;
+        let field = record.fields[0].field;
+        let width = record.width();
+        Some((record, field, width))
+    }
+
     pub(super) fn from_expansion(
         (load, array): (&'a sv::ir::Expr, sv::ir::RecordArray<'a>),
     ) -> Option<Self> {
