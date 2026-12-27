@@ -1217,6 +1217,49 @@ fn dpi_libraries_link_from_the_project_the_target_and_the_command_line() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn dpi_legacy_warnings_survive_callback_rewriting() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::write(
+        root.join("top.sv"),
+        r#"module Top;
+    import
+"DPI" context task drive();
+`line 83 "device.svh" 0
+    export "DPI" function echo;
+    function int echo(int x); return x; endfunction
+    initial drive();
+endmodule"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("model.c"),
+        r#"#include "sv_dpi.h"
+int drive(void) { return 0; }"#,
+    )
+    .unwrap();
+    let output = invoke(
+        root,
+        &["run", "top.sv", "--top", "Top", "--dpi-source", "model.c"],
+    );
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("\"DPI\" is deprecated").count(),
+        2,
+        "{stderr}"
+    );
+    assert!(stderr.contains("top.sv:3:1"), "{stderr}");
+    assert!(stderr.contains("device.svh:83:12"), "{stderr}");
+    assert!(!stderr.contains("celox_dpi_legacy"), "{stderr}");
+    assert!(
+        stderr.contains("\"DPI-C\"") && stderr.contains("changes to the C code"),
+        "{stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn dpi_mixed_c_and_cpp_sources_can_call_a_timed_export() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();

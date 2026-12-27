@@ -313,13 +313,8 @@ impl OpenArray {
 }
 
 /// A linkage name, whether explicit or the SV subroutine's own name, must
-/// be a C identifier (35.5.4). The deprecated specifier requires a diagnostic.
+/// be a C identifier (35.5.4).
 fn linkage(declaration: &celox_sv_syntax::DpiDeclaration) -> Result<String, AnalyzerError> {
-    if declaration.specifier == "\"DPI\"" {
-        return Err(unsupported(
-            "\"DPI\" is deprecated, replace it with \"DPI-C\". The C code may need changes",
-        ));
-    }
     let name = declaration
         .c_name
         .as_ref()
@@ -818,6 +813,7 @@ pub(super) fn import(
         arguments.push(argument);
     }
     let import = DpiImport::new(name, c_name, pure, return_type, arguments)
+        .with_legacy_specifier(declaration.specifier == "\"DPI\"")
         .with_context(declaration.property == Some(DpiProperty::Context));
     Ok(match builtin(declaration, syntax, &import) {
         Some(builtin) => import.with_builtin(builtin),
@@ -1290,13 +1286,38 @@ mod tests {
     }
 
     #[test]
+    fn legacy_dpi_warns_on_declarations_and_participates_in_linkage() {
+        let source = crate::analyze_source(
+            r#"
+            module m;
+                import /* before */ "DPI" c_f = function int f(int x);
+                import "DPI-C" c_f = function int modern(int x);
+                export "DPI" function echo;
+                function int echo(int x); return x; endfunction
+                string unrelated = "DPI";
+            endmodule
+        "#,
+            Path::new("legacy.sv"),
+        )
+        .unwrap();
+        assert_eq!(
+            source
+                .warnings()
+                .iter()
+                .filter(|w| matches!(w, crate::ir::AnalyzerWarning::LegacyDpi { site: Some(_) }))
+                .count(),
+            2
+        );
+        let [old, modern] = source.modules()[0].dpi_imports() else {
+            panic!()
+        };
+        assert!(!old.same_prototype(modern));
+    }
+
+    #[test]
     fn native_prototypes_preserve_existing_unsupported_diagnostics() {
         for (declaration, want) in [
             ("import \"DPI-C\" task f();", "DPI-C task import"),
-            (
-                "export \"DPI\" function f; function int f(); return 1; endfunction",
-                "\"DPI\" is deprecated, replace it with \"DPI-C\". The C code may need changes",
-            ),
             (
                 "import \"DPI-C\" function int f(); import \"DPI-C\" function int f();",
                 "duplicate DPI-C import `f` in the same scope",

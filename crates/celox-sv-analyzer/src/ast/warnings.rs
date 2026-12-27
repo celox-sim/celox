@@ -40,6 +40,8 @@ pub enum AnalyzerWarning {
     NonstandardForceTarget { site: Option<SourceSpan> },
     /// A block without a controlling generate construct (27.3).
     StandaloneGenerateBlock { site: Option<SourceSpan> },
+    /// SV3.1a packed-data compatibility (IEEE 1800-2023 35.5.4, H.14).
+    LegacyDpi { site: Option<SourceSpan> },
     /// An integer literal used as a bounded operand of `$isunbounded` (20.6.3).
     IsunboundedLiteral { site: Option<SourceSpan> },
     /// The vendor alias of the standard formatting function (21.3.3).
@@ -164,24 +166,46 @@ fn coverage_databases(
     warnings
 }
 
-/// Recoverable system-function extensions, including calls folded away and
-/// calls in unused functions. The parser canonicalizes `$psprintf`, so use
-/// its original spelling. Only `$isunbounded` needs its native call operands.
-fn system_function_warnings(
+/// Diagnose legacy DPI declarations and system functions even in unused
+/// code. Read the spelling before the parser canonicalizes `$psprintf`.
+/// Only `$isunbounded` needs its native call operands.
+fn token_warnings(
     tree: &SyntaxTree,
     range: celox_sv_syntax::TokenRange,
 ) -> impl Iterator<Item = AnalyzerWarning> + '_ {
     use celox_sv_syntax::{ExprKind, TokenKind, TokenRange};
     let native = tree.declarations();
+    let mut previous = ("", 0);
     native
         .token_slice()
         .range(range.range())
         .enumerate()
         .filter_map(move |(offset, token)| {
+            if token.is_trivia() {
+                return None;
+            }
+            // A native callback adapter replaces its original import.
+            // The attribute begins at the original specifier's column.
+            let start = range.start + offset;
+            let (prior, index) = std::mem::replace(&mut previous, (token.text, start));
+            let legacy = match (prior, token.text) {
+                ("import" | "export", "\"DPI\"") => Some(start),
+                ("(*", "celox_dpi_legacy") => Some(index),
+                _ => None,
+            };
+            if let Some(start) = legacy {
+                let site = procedural::source_span(
+                    TokenRange {
+                        start,
+                        end: start + 1,
+                    },
+                    tree,
+                );
+                return Some(AnalyzerWarning::LegacyDpi { site });
+            }
             if token.kind != TokenKind::SystemIdentifier {
                 return None;
             }
-            let start = range.start + offset;
             let word = TokenRange {
                 start,
                 end: start + 1,
@@ -238,7 +262,7 @@ pub(crate) fn components(tree: &SyntaxTree) -> HashMap<String, Vec<AnalyzerWarni
                 .or_default();
             append(warnings, functions(tree, unit.tokens));
             append(warnings, coverage_databases(tree, unit.tokens));
-            append(warnings, system_function_warnings(tree, unit.tokens));
+            append(warnings, token_warnings(tree, unit.tokens));
         }
     }
     warnings
@@ -253,11 +277,11 @@ pub(crate) fn packages(tree: &SyntaxTree) -> Vec<AnalyzerWarning> {
     {
         append(&mut warnings, functions(tree, unit.tokens));
         append(&mut warnings, coverage_databases(tree, unit.tokens));
-        append(&mut warnings, system_function_warnings(tree, unit.tokens));
+        append(&mut warnings, token_warnings(tree, unit.tokens));
     }
     for item in &native.source_items {
         if matches!(item.kind, celox_sv_syntax::SourceItemKind::Declaration(_)) {
-            append(&mut warnings, system_function_warnings(tree, item.tokens));
+            append(&mut warnings, token_warnings(tree, item.tokens));
         }
     }
     // Compilation-unit functions have no enclosing design unit.
@@ -280,6 +304,6 @@ pub(crate) fn source(tree: &SyntaxTree) -> Vec<AnalyzerWarning> {
     };
     let mut warnings = functions(tree, range);
     append(&mut warnings, coverage_databases(tree, range));
-    append(&mut warnings, system_function_warnings(tree, range));
+    append(&mut warnings, token_warnings(tree, range));
     warnings
 }
