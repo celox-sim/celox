@@ -14,7 +14,7 @@ pub(in crate::ast) fn classify(
     ff: &mut Vec<FfProcess>,
     processes: &mut Vec<InitialProcess>,
     assertion_callees: &[String],
-    dpi_imports: &HashSet<&str>,
+    dpi_imports: &HashMap<&str, &crate::ir::DpiImport>,
 ) -> Result<(), AnalyzerError> {
     facts.release_unshared();
     let subroutines: Vec<&Subroutine> = own
@@ -983,12 +983,12 @@ fn concurrent_actions(
 /// values, a function reads current values in its body (16.5.1): it may
 /// read any variable, through a hierarchical name too, but write only its
 /// own formals, result and locals, and run no system task, timing control
-/// or effectful call. A DPI import is not known to be free of effects. A
+/// or effectful call. A pure DPI import promises no effects (35.5.2). A
 /// problem in a called function names that function, `(through `g`)`.
 fn assertion_functions(
     callees: &[String],
     definitions: &HashMap<&str, &Subroutine>,
-    dpi_imports: &HashSet<&str>,
+    dpi_imports: &HashMap<&str, &crate::ir::DpiImport>,
 ) -> Result<(), AnalyzerError> {
     let mut visited = HashSet::<&str>::default();
     // Each function to check, with the operand's function that calls it.
@@ -1005,7 +1005,10 @@ fn assertion_functions(
         let Some(subroutine) = definitions.get(name) else {
             // A function's body reports the calls it makes; only an
             // operand's own call reaches here.
-            return Err(unsupported(if dpi_imports.contains(name) {
+            if dpi_imports.get(name).is_some_and(|import| import.is_pure()) {
+                continue;
+            }
+            return Err(unsupported(if dpi_imports.contains_key(name) {
                 format!("call of DPI import `{name}` in a concurrent assertion operand")
             } else {
                 format!("call `{name}` in concurrent assertion operand")
@@ -1181,7 +1184,13 @@ fn assertion_functions(
         // function owns, through its arguments, and its body is checked next.
         for (callee, args) in calls {
             let Some(definition) = definitions.get(callee) else {
-                return Err(unsupported(if dpi_imports.contains(callee) {
+                if dpi_imports
+                    .get(callee)
+                    .is_some_and(|import| import.is_pure())
+                {
+                    continue;
+                }
+                return Err(unsupported(if dpi_imports.contains_key(callee) {
                     format!(
                         "call of DPI import `{callee}` in a concurrent assertion operand (through `{name}`)"
                     )

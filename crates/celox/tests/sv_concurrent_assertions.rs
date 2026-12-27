@@ -1250,6 +1250,55 @@ endmodule"#;
 /// Functions in concurrent assertion operands that 16.6 forbids, or that
 /// Celox does not support there, are rejected by name.
 #[test]
+fn pure_dpi_calls_in_assertions_use_sampled_arguments() {
+    extern "C" fn twice(value: i32) -> i32 {
+        value.wrapping_mul(2)
+    }
+    let source = r#"`timescale 1ns/1ns
+module Top(output int passed, failed);
+    import "DPI-C" pure function int twice(input int value);
+    bit clk;
+    int data = 4;
+    function automatic bit valid(input int arg);
+        return twice(arg) == 8;
+    endfunction
+    assert property (@(posedge clk) twice(data) == 8) passed++; else failed++;
+    assert property (@(posedge clk) valid(data)) passed++; else failed++;
+    assert property (@(posedge clk) data == 4 ||
+        ($past(twice(data)) == 8 && $changed(twice(data)))) passed++; else failed++;
+    initial begin
+        #1; clk = 1; data = 9;
+        #1; clk = 0;
+        #1; clk = 1; data = 4;
+    end
+endmodule"#;
+    for four_state in [false, true] {
+        let build = || {
+            let builder =
+                celox::Simulation::from_sv_sources(vec![(source, Path::new("pure_dpi.sv"))], "Top")
+                    .four_state(four_state);
+            // SAFETY: twice takes and returns one SV int and has no side effects.
+            unsafe { builder.dpi_function("twice", twice as *const ()) }
+        };
+        macro_rules! check {
+            ($backend:ident) => {{
+                let mut sim = build().$backend().unwrap();
+                sim.run_until(1).unwrap();
+                assert_eq!(sim.get(sim.signal("passed")), 3u32.into());
+                assert_eq!(sim.get(sim.signal("failed")), 0u32.into());
+                sim.run_until(3).unwrap();
+                assert_eq!(sim.get(sim.signal("passed")), 4u32.into());
+                assert_eq!(sim.get(sim.signal("failed")), 2u32.into());
+            }};
+        }
+        check!(build_interpreter);
+        check!(build);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        check!(build_native);
+    }
+}
+
+#[test]
 fn assertion_functions_that_are_not_pure_are_rejected() {
     for (declarations, operand, expected) in [
         (
@@ -1307,9 +1356,15 @@ fn assertion_functions_that_are_not_pure_are_rejected() {
             "function `t` in a concurrent assertion operand has a side effect (through `s`)",
         ),
         (
-            "import \"DPI-C\" pure function int dp(input int x);",
+            "import \"DPI-C\" function int dp(input int x);",
             "dp(1) == 1",
             "call of DPI import `dp` in a concurrent assertion operand",
+        ),
+        (
+            "import \"DPI-C\" context function int dp(input int x);
+             function automatic int wrap(input int x); return dp(x); endfunction",
+            "wrap(1) == 1",
+            "call of DPI import `dp` in a concurrent assertion operand (through `wrap`)",
         ),
         (
             "bit a; function automatic bit cur(); return a; endfunction",
