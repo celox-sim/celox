@@ -9,3 +9,5 @@ rev 1 (initial) 2026-12-27 13:41 UTC
 Rebase the remaining DPI changes after #7250 merged on master.
 
 Apply #7252 on master after #7251 landed.
+
+Address #7252 Rust Tests failure by mapping reversed array output port connections in element order on both paths.
