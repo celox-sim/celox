@@ -103,6 +103,8 @@ const RECURSIVE_CASES: &[&str] = &[
     "clocking::synchronous_drives_of_recursive_functions",
     "event_nba::recursive_task_ref_signal_writes",
     "event_nba::recursive_task_signal_writes",
+    "fork_control::recursive_disable_releases_the_call_watch",
+    "fork_control::recursive_disable_unwinds_intervening_tasks",
     "mailboxes::wait_for_mailbox_recursive",
     "timing::delayed_nonblocking_assignments_of_recursive_functions",
     "virtual_interfaces::function_pulse_recursive",

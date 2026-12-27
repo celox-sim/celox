@@ -202,6 +202,13 @@ impl ScopeElaboration<'_> {
             own,
             body_state.counter,
         )?;
+        procedural::external_disables::bind_epochs(
+            &disables,
+            own.iter_mut()
+                .map(|p| &mut p.body)
+                .chain(self.subroutines.iter_mut().map(|s| &mut s.body)),
+            &mut self.signals,
+        );
         if !disables.targets.is_empty() {
             // A subroutine a branch calls may need the process that runs the
             // block, which only the lowered subroutines show (9.6.1, 9.6.3).

@@ -431,20 +431,11 @@ impl Ff<'_, '_> {
             }
             sv::ir::Stmt::Block { id, body } => {
                 let exit = self.b.new_block();
-                // A timed activation can be suspended inside the block
-                // while another activation of it runs, so a block its own
-                // execution disables needs the generation check. Every
-                // `disable` of the block is a statement of its body: a
-                // recursive activation runs the same statements.
-                let mut disabled = false;
-                for stmt in body {
-                    stmt.walk(&mut |stmt| {
-                        disabled |=
-                            matches!(stmt, sv::ir::Stmt::DisableBlock(block) if block == id);
-                    });
-                }
-                let epoch = if disabled && (self.kernel.is_some() || self.can_suspend_unit()) {
-                    let epoch = self.m.disable_epoch(*id);
+                let disabled = procedural::disable_epoch(*id, body, true);
+                let epoch = if let Some(binding) = disabled
+                    && (self.kernel.is_some() || self.can_suspend_unit())
+                {
+                    let epoch = binding.counter.unwrap_or_else(|| self.m.disable_epoch(*id));
                     let (slot, snapshot) = self.m.temp("disable_snapshot", 64, false, false);
                     // All invocations share the generation. Only the snapshot
                     // belongs to this frame and moves with a suspended call.
