@@ -4788,6 +4788,65 @@ int status(void) { return seen; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_disable_follows_the_scope_selected_by_c() {
+        let sv = r#"module worker #(parameter int ID = 0);
+    export "DPI-C" task pause_here;
+    int called;
+    task automatic delay(); #8; endtask
+    task automatic pause_here(input int id);
+        if (id != ID) $fatal(1, "bad scope %d %d", id, ID);
+        if (id == 0 && SELF_DISABLE) begin
+            #1;
+            disable pause_here;
+        end else delay();
+        if (id != 1) $fatal(1, "callback resumed in disabled scope");
+        called++;
+    endtask
+    initial begin
+        #1;
+        if (ID == 0 && !SELF_DISABLE) disable pause_here;
+    end
+endmodule
+module top;
+    import "DPI-C" context task work(input int id);
+    import "DPI-C" function int status();
+    worker #(0) u();
+    worker #(1) v();
+    initial begin
+        fork
+            begin
+                work(0);
+                if ($time != 1) $fatal(1, "u resumed at %t", $time);
+            end
+            begin
+                work(1);
+                if ($time != 8) $fatal(1, "v resumed at %t", $time);
+            end
+        join
+        #2;
+        if (u.called != 0 || v.called != 1 || status() != 3)
+            $fatal(1, "calls %d %d status %d", u.called, v.called, status());
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int work(int id) {
+    svScope saved = svSetScope(svGetScopeFromName(id ? "top.v" : "top.u"));
+    int rc = pause_here(id);
+    if (!rc && !svIsDisabledState()) seen |= 1 << id;
+    svSetScope(saved);
+    return rc;
+}
+int status(void) { return seen; }"#;
+        for four_state in [false, true] {
+            for self_disable in ["0", "1"] {
+                run_dpi(&sv.replace("SELF_DISABLE", self_disable), c, four_state).unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_exported_task_disables_its_callers_named_block() {
         let sv = r#"module top;
     import "DPI-C" context task launch();
