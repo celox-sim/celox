@@ -704,6 +704,9 @@ fn builtin(
     {
         if argument.is_output() != output
             || argument.is_array()
+            || (expected == Kind::HdlData
+                && (!matches!(argument.r#type(), DpiType::LogicVector { .. })
+                    || argument.structure().is_some()))
             || argument.has_default
             || port.name.is_none()
             || kind(port.data_type, syntax) != Some(expected)

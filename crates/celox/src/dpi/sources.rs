@@ -626,9 +626,6 @@ impl Bindings {
                     let task = decl.kind == DpiKind::Task;
                     let context = decl.property == Some(DpiProperty::Context);
                     let legacy = decl.specifier == "\"DPI\"";
-                    if !task && unit_name == "uvm_pkg" {
-                        continue;
-                    }
                     let name = &decl.name.spelling;
                     // Check generate membership before recording any linkage or
                     // inserting a registration for this group.
@@ -660,8 +657,12 @@ impl Bindings {
                     {
                         return Err(format!("incompatible DPI-C signatures for {c}"));
                     }
-                    // Plain functions use the core's direct C ABI.
+                    // Plain functions and UVM builtins use ordinary imports.
                     if direct {
+                        continue;
+                    }
+                    let types = types.as_mut().unwrap();
+                    if types.is_builtin_import(id).map_err(|e| e.to_string())? {
                         continue;
                     }
                     if unit.is_some_and(|u| u.overridable_parameters().next().is_some()) {
@@ -696,7 +697,6 @@ impl Bindings {
                     let mut previous = None;
                     let mut type_position = 0;
                     let mut type_site = range.start;
-                    let types = types.as_mut().unwrap();
                     let mut add_port = |name: Option<&celox_sv_syntax::Name>,
                                         ty: TypeId,
                                         declared: Option<Direction>,
