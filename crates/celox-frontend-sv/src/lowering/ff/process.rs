@@ -582,17 +582,48 @@ fn unary_object(expr: &sv::ir::Expr) -> Option<(&sv::ir::ObjectOp, &sv::ir::Expr
     Some((op, arg))
 }
 
-/// A wide integral element or a member of a structure element. The
-/// analyzer supplies the full immutable record for either destination.
+/// A whole record, a selected member, or a boxed wide integral element.
+/// The analyzer supplies the immutable layout for each destination.
 pub(in crate::lowering) struct RecordElement<'a> {
-    record: &'a sv::system_functions::Record,
+    pub(super) record: &'a sv::system_functions::Record,
     member: Option<(usize, usize)>,
+}
+
+/// A whole immutable record read through a container element.
+pub(in crate::lowering) fn unboxed_element(
+    expr: &sv::ir::Expr,
+) -> Option<(&sv::ir::Expr, RecordElement<'_>)> {
+    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp};
+    let (ObjectOp::Unbox(record), element) = unary_object(expr)? else {
+        return None;
+    };
+    let Expr::Call {
+        callee: Callee::Object(op),
+        ..
+    } = element
+    else {
+        return None;
+    };
+    matches!(
+        op.as_ref(),
+        ObjectOp::Container {
+            op: ContainerOp::Get | ContainerOp::RefValue,
+            ..
+        }
+    )
+    .then_some((
+        element,
+        RecordElement {
+            record,
+            member: None,
+        },
+    ))
 }
 
 pub(in crate::lowering) fn record_element(
     expr: &sv::ir::Expr,
 ) -> (&sv::ir::Expr, Option<RecordElement<'_>>) {
-    use sv::ir::{Callee, ConstExpr, ContainerOp, Expr, ObjectOp};
+    use sv::ir::{ConstExpr, Expr};
     let (whole, member) = match expr {
         Expr::Select {
             expr: inner,
@@ -607,23 +638,12 @@ pub(in crate::lowering) fn record_element(
         }
         _ => (expr, None),
     };
-    let Some((ObjectOp::Unbox(record), element)) = unary_object(whole) else {
-        return (expr, None);
-    };
-    if let Expr::Call {
-        callee: Callee::Object(op),
-        ..
-    } = element
-        && matches!(
-            op.as_ref(),
-            ObjectOp::Container {
-                op: ContainerOp::Get | ContainerOp::RefValue,
-                ..
-            }
-        )
-        && (member.is_some() || matches!(record.fields.as_slice(), [field] if field.width > 64))
+    if let Some((element, mut access)) = unboxed_element(whole)
+        && (member.is_some()
+            || matches!(access.record.fields.as_slice(), [field] if field.width > 64))
     {
-        return (element, Some(RecordElement { record, member }));
+        access.member = member;
+        return (element, Some(access));
     }
     (expr, None)
 }

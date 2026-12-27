@@ -305,6 +305,13 @@ impl Ff<'_, '_> {
         } else {
             (place, None)
         };
+        // Heap records are immutable. Keep the container address, then
+        // unbox its current element and replace it with a fresh record at
+        // copy-out so that copies and other members remain independent.
+        let (place, record) = match super::process::unboxed_element(place) {
+            Some((get, access)) => (get, Some(access.record)),
+            None => (place, None),
+        };
         let Expr::Call {
             callee: Callee::Object(op),
             args,
@@ -312,31 +319,6 @@ impl Ff<'_, '_> {
         } = place
         else {
             return Ok(None);
-        };
-        // Heap records are immutable. Keep the container address, then
-        // unbox its current element and replace it with a fresh record at
-        // copy-out so that copies and other members remain independent.
-        let (op, args, record) = match (&**op, args.as_slice()) {
-            (
-                ObjectOp::Unbox(record),
-                [
-                    Some(Expr::Call {
-                        callee: Callee::Object(get),
-                        args,
-                        ..
-                    }),
-                ],
-            ) if matches!(
-                get.as_ref(),
-                ObjectOp::Container {
-                    op: ContainerOp::Get,
-                    ..
-                }
-            ) =>
-            {
-                (get, args, Some(record))
-            }
-            _ => (op, args, None),
         };
         let (store, args, width, four_state) = match (&**op, args.as_slice()) {
             // A property holding a handle is written whole.
