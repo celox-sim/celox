@@ -1246,6 +1246,11 @@ impl Ff<'_, '_> {
             return Err(unsupported("container conditional operand"));
         };
         let condition = self.hoist(condition)?;
+        let condition = if procedural::may_write(then_expr) || procedural::may_write(else_expr) {
+            sv::ir::Expr::Ident(self.save_truth(&condition)?)
+        } else {
+            condition
+        };
         let (then_value, else_value) = self.mux_arms(
             &condition,
             &mut (),

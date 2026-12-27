@@ -518,6 +518,27 @@ impl Comb<'_, '_> {
         Ok(value)
     }
 
+    /// Retain the original truth value when evaluating a later operand
+    /// may change the store. As in the procedural lowering, a reduction
+    /// keeps X for the result of a logical or conditional expression.
+    pub(super) fn save_truth(
+        &mut self,
+        store: &mut Store,
+        frames: &[Frame],
+        expr: &sv::ir::Expr,
+    ) -> Result<String, sv::AnalyzerError> {
+        let (node, sources) = self.eval(
+            store,
+            frames,
+            &floating::condition(expr, self.m.variables, self.m.name_to_id),
+            None,
+        )?;
+        let truth = self.alloc(SLTNode::Unary(UnaryOp::Or, node))?;
+        let (temp, name) = self.m.temp("condition", 1, false, self.m.four_state);
+        self.write(store, temp, full(1), (truth, sources))?;
+        Ok(name)
+    }
+
     /// The guard under which the right operand of `&&` or `||` is evaluated:
     /// it is skipped only when the left one is known false (`&&`) or known
     /// true (`||`) (IEEE 1800-2023 11.4.7), so an unknown left operand
