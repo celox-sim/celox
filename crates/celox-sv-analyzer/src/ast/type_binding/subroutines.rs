@@ -72,8 +72,7 @@ pub(in crate::ast) fn port_formals<'a>(
         };
         // The DPI-C adapter delegates copy-in/out to its two helper
         // imports. Its formal must alias the actual until those calls.
-        if let Some(open) = dpi::OpenArray::forwarded(port, tree.declarations()) {
-            let ty = open.element(port.data_type, tree, session, context)?;
+        if let Some((_, ty)) = dpi::OpenArray::forwarded(port, tree, session, context)? {
             let reference = if direction.is_written() {
                 ParamDirection::Ref
             } else {
