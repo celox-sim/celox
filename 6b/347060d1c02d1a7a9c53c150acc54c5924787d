@@ -10,3 +10,5 @@ rev 1 (initial) 2026-12-27 01:12 UTC
 Replay on the reviewed fix in 4e71548bea.
 
 Share the recursive issuer restoration and interrupted join cleanup introduced by #7161 with reentrant DPI callbacks.
+
+Include current master clocking and x86 changes in the reviewed stack before checking slice and disable behavior.
