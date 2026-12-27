@@ -101,7 +101,7 @@ impl Ff<'_, '_> {
             }
             let read = if argument.is_output() {
                 let (target, read, guards) =
-                    self.capture_dpi_value_actual(actual, argument.is_input())?;
+                    self.capture_scalar_actual(actual, argument.is_input())?;
                 targets[position] = Some((target, guards));
                 read
             } else {

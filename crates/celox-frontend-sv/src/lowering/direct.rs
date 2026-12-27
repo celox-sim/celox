@@ -10,7 +10,7 @@ use sv::ir::{CombProcessKind, Expr as SourceExpr, Stmt as SourceStmt};
 pub(super) mod access;
 mod arrays;
 mod calls;
-pub(super) use calls::Arguments;
+pub(super) use calls::{Arguments, CopySlot, DeferredOutput};
 mod cases;
 mod containers;
 mod coverage;

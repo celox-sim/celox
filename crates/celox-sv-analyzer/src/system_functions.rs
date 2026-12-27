@@ -1212,8 +1212,9 @@ pub enum ChangeKey {
 }
 
 /// The layout of an immutable heap record that holds the value of an
-/// unpacked structure (IEEE 1800-2023 7.2) as a container element: one
-/// field per leaf member, first declared first.
+/// unpacked structure (IEEE 1800-2023 7.2) as a container element.
+/// Fields follow declaration order. An embedded array of records can
+/// occupy several fields per element to preserve each member's type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Record {
     pub size: u32,

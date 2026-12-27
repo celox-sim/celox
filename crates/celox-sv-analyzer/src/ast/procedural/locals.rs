@@ -569,7 +569,7 @@ impl BodyBuilder<'_, '_, '_> {
             None if root.is_none() => aggregate
                 .leaves()
                 .into_iter()
-                .map(|leaf| leaf.default)
+                .map(|leaf| leaf.storage_default().or(leaf.default))
                 .collect(),
             other => {
                 init = other;

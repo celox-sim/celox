@@ -444,15 +444,22 @@ impl BodyBuilder<'_, '_, '_> {
             self.session,
             &self.dims,
         )?;
-        // A container member is staged through a typed local. Its place
-        // converts between the real value and the surrounding record bits
-        // when reading or storing the member, after assignment conversion.
+        // A scalar real member or a real array uses a typed local. An
+        // array of records is staged as a flat value, so selecting a real
+        // from one of its records needs the same conversion as direct
+        // access to a record array.
         let flat_member = member_context.as_ref().and_then(|(_, ty)| {
             (ty.unpacked_ranges().is_empty()
                 && !matches!(&written, LValue::Object { place, .. }
-                    if matches!(place.as_ref(), ObjectPlace::Member { .. })))
+                    if matches!(place.as_ref(), ObjectPlace::Member { r#type, .. }
+                        if r#type.unpacked_struct().is_none())))
             .then_some(ty.kind())
         });
+        let payload = match flat_member {
+            Some(TypeKind::Real) => Some(vector_type(64, false)),
+            Some(TypeKind::Shortreal) => Some(vector_type(32, false)),
+            _ => None,
+        };
         let mut rhs = if chandle {
             expression_binding::bind_chandle_value(
                 right,
@@ -599,7 +606,12 @@ impl BodyBuilder<'_, '_, '_> {
             // once (11.4.1): the read of a place, with its checks, comes
             // before `B`, into a local of the target's type.
             let read = if place {
-                let (source, unique) = self.hidden_of(left)?;
+                // Preserve bits until real_from_bits below, including
+                // when saving the value before an effectful right side.
+                let (source, unique) = match &payload {
+                    Some(ty) => self.hidden(ty.clone()),
+                    None => self.hidden_of(left)?,
+                };
                 let mut value = statements::expr_from_lvalue(
                     &self.tree,
                     &self.session.types,
@@ -681,8 +693,9 @@ impl BodyBuilder<'_, '_, '_> {
             // A selected row still has unpacked dimensions. Stage the
             // value using the selected member's type, retaining its bounds
             // and its element type while evaluating the destination.
-            let (source, unique) = match &member_context {
-                Some((_, ty)) if !ty.unpacked_ranges().is_empty() => self.hidden(ty.clone()),
+            let (source, unique) = match (&member_context, payload) {
+                (_, Some(ty)) => self.hidden(ty),
+                (Some((_, ty)), _) if !ty.unpacked_ranges().is_empty() => self.hidden(ty.clone()),
                 _ => self.hidden_of(left)?,
             };
             self.rename_expr(&mut rhs);

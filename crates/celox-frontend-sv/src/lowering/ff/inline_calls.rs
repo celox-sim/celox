@@ -735,7 +735,11 @@ impl Ff<'_, '_> {
         }
         for (value, actual) in outputs.places {
             let value = self.hoist(&value)?;
-            let (captured, _, _) = self.capture_system_actual(&actual)?;
+            let (captured, _, _) = if scalar_selection(&actual).1.is_some() {
+                self.capture_scalar_actual(&actual, false)?
+            } else {
+                self.capture_system_actual(&actual)?
+            };
             self.write_system_actual(&captured, &value)?;
         }
         for store in outputs.properties {
@@ -794,10 +798,10 @@ impl Ff<'_, '_> {
         let value = procedural::argument_value(param, sv::ir::Expr::Ident(formal.clone()));
         if param.r#type.is_dpi_scalar_output() && param.leaves.is_empty() {
             let (target, read, guards) =
-                self.capture_dpi_value_actual(reference, param.direction.is_read())?;
+                self.capture_scalar_actual(reference, param.direction.is_read())?;
             outputs.targets.push((value, target, guards, false));
             *actual = Some(read);
-        } else if place_actual(reference) {
+        } else if place_actual(reference) || scalar_selection(reference).1.is_some() {
             outputs.places.push((value, reference.clone()));
         } else if let Some(store) = forwarded_property(reference, value.clone()) {
             outputs.properties.push(store);

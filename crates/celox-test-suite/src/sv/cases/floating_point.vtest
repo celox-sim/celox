@@ -1038,3 +1038,88 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 7))
+
+(case record_array_member_precision
+  (source "record_array_member_precision.sv" #"
+module Top(output bit [3:0] good);
+    typedef struct { int n; real r; } item_t;
+    typedef struct { byte id; item_t items[5:4]; int tail; } batch_t;
+    batch_t a[2], b[2];
+    int idx = 4;
+    task automatic scale(inout real item);
+        item *= -1.5;
+    endtask
+    initial begin
+        a[1].id = 8;
+        a[1].tail = 21;
+        a[1].items[idx].n = 3;
+        a[1].items[idx].r = 1.25;
+        scale(a[1].items[idx].r);
+        good[0] = a[1].items[4].r == -1.875 && a[1].items[5].r == 0.0;
+        good[1] = a[1].id == 8 && a[1].tail == 21 && a[1].items[4].n == 3;
+        b = a;
+        b[1].items[5].r = $bitstoreal(64'h8000000000000000);
+        good[2] = b === a && b[1] == a[1];
+        b[1].items[5].r = 0.5;
+        good[3] = b !== a && b[1] != a[1];
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 15))
+
+(case record_array_output_preserves_four_state
+  (source "record_array_output.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { real gain; shortreal offset; logic [3:0] flags; } channel_t;
+    typedef struct { int id; channel_t channel[5:4]; } packet_t;
+    packet_t data[2];
+    int i = 4;
+    task automatic adjust(inout real gain, output shortreal offset);
+        gain += 0.25;
+        offset = -1.25;
+    endtask
+    initial begin
+        data[1].id = 42;
+        data[1].channel[4].gain = 1.25;
+        data[1].channel[4].flags = 4'b1xz0;
+        data[1].channel[5].gain = 2.25;
+        data[1].channel[5].flags = 4'bz01x;
+        adjust(data[1].channel[i].gain, data[1].channel[i].offset);
+        good[0] = data[1].channel[4].gain == 1.5 && data[1].channel[4].offset == -1.25;
+        good[1] = data[1].channel[4].flags === 4'b1xz0;
+        good[2] = data[1].channel[5].flags === 4'bz01x &&
+                  data[1].channel[5].gain == 2.25 && data[1].id == 42;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 0)
+  (assert_eq good 7))
+
+(case record_output_member_index_effect
+  (source "record_output_member_index_effect.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { real x; int n; } item_t;
+    typedef struct { item_t items[2]; int tail; } packet_t;
+    packet_t q[$], blank;
+    int calls;
+    function automatic int pos();
+        calls++;
+        q[0].tail = 42;
+        return 1;
+    endfunction
+    task automatic set_value(output real x);
+        x = 2.25;
+    endtask
+    initial begin
+        q.push_back(blank);
+        q[0].tail = 9;
+        set_value(q[0].items[pos()].x);
+        good[0] = q[0].items[1].x == 2.25;
+        good[1] = q[0].tail == 42;
+        good[2] = calls == 1 && q[0].items[0].x == 0.0;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))

@@ -87,13 +87,13 @@ impl Ff<'_, '_> {
 
     /// Keep the selected location and the tag check together, including
     /// across a context callback that changes the original index.
-    pub(super) fn capture_dpi_value_actual(
+    pub(super) fn capture_scalar_actual(
         &mut self,
         expr: &sv::ir::Expr,
         input: bool,
     ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
         use sv::ir::{Callee, Expr};
-        let (expr, decode) = dpi_selection(expr);
+        let (expr, decode) = scalar_selection(expr);
         let saved = std::mem::replace(&mut self.activation.frame_positions, true);
         let capture = (|| {
             let mut bound = expr.clone();
@@ -136,9 +136,16 @@ impl Ff<'_, '_> {
         let (mut target, mut read, guards) = capture?;
         if let Some((callee, ty)) = decode {
             target.encoded = Some(ty);
+            // Reading the captured address bypasses the expression's
+            // two-state conversion. An invalid index may produce X in
+            // the storage plane, even for a real field (7.4.5).
+            let bits = Expr::Unary {
+                op: sv::ir::UnaryOp::ToTwoState,
+                expr: Box::new(read),
+            };
             read = Expr::Call {
                 callee: callee.clone(),
-                args: vec![Some(read)],
+                args: vec![Some(bits)],
                 arg_order: Vec::new(),
             };
         }
@@ -758,12 +765,12 @@ impl SystemActual {
 
 /// Separate the decoder from an addressable selection. A whole heap
 /// element already carries its type through `capture_place_actual`.
-fn dpi_selection(
+pub(in crate::lowering) fn scalar_selection(
     expr: &sv::ir::Expr,
 ) -> (&sv::ir::Expr, Option<(&sv::ir::Callee, sv::ir::DpiType)>) {
     use sv::ir::{Callee, DpiType, Expr, StringOp, SystemFunction};
     if let Expr::Call { callee, args, .. } = expr
-        && let [Some(select @ Expr::Select { .. })] = args.as_slice()
+        && let [Some(bits)] = args.as_slice()
     {
         let ty = match callee {
             Callee::System(SystemFunction::Bitstoreal) => DpiType::Real,
@@ -771,7 +778,21 @@ fn dpi_selection(
             Callee::String(StringOp::FromHandle) => DpiType::String,
             _ => return (expr, None),
         };
-        return (select, Some((callee, ty)));
+        // Peel the analyzer's implicit conversion for a two-state
+        // member of a four-state record. The original source expression
+        // must still have been a writable selection.
+        let mut select = bits;
+        while let Expr::Resize { expr, .. }
+        | Expr::Unary {
+            op: sv::ir::UnaryOp::ToTwoState,
+            expr,
+        } = select
+        {
+            select = expr;
+        }
+        if matches!(select, Expr::Select { .. }) {
+            return (select, Some((callee, ty)));
+        }
     }
     (expr, None)
 }

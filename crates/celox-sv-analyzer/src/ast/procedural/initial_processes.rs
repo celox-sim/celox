@@ -192,14 +192,26 @@ pub(in crate::ast) fn initial_processes_of_classes(
                         .get(&name)
                         .and_then(|shape| shape.unpacked_struct_in(&session.types))
                     {
-                        body.extend(aggregate.leaves().into_iter().filter_map(|leaf| {
+                        for leaf in aggregate.leaves() {
                             let target = leaf.name(&name);
-                            leaf.default.map(|rhs| Stmt::Assign {
-                                lhs: LValue::Ident(target),
-                                rhs,
-                                nonblocking: false,
-                            })
-                        }));
+                            if let Some(rhs) = leaf.storage_default() {
+                                let mut init = Stmt::Assign {
+                                    lhs: LValue::Ident(target),
+                                    rhs,
+                                    nonblocking: false,
+                                };
+                                qualify_stmt(item, &mut init);
+                                state
+                                    .static_initializers
+                                    .push(StaticInitializer::StorageDefault(init));
+                            } else if let Some(rhs) = leaf.default {
+                                body.push(Stmt::Assign {
+                                    lhs: LValue::Ident(target),
+                                    rhs,
+                                    nonblocking: false,
+                                });
+                            }
+                        }
                         continue;
                     }
                     // Each declaration of an event creates a synchronization
