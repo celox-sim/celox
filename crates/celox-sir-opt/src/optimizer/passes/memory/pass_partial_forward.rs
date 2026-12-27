@@ -1,12 +1,7 @@
-//! Partial Store-Load Forwarding Pass
-//!
-//! Replaces full-width Loads that follow narrow Stores to the same variable
-//! with a Concat of aligned gap-Loads (unchanged regions) + overlay registers.
-//! Gap Loads are split at 64-bit boundaries to keep each Load aligned and cheap
-//! in the Cranelift backend (3 CLIF insts vs 7*nc+5 for unaligned).
-//!
-//! Requires overlap-aware sealing in coalesce_stores to allow coalescing of
-//! Stores that aren't read by the gap Loads.
+//! Rebuild a repeated Load from an earlier Load and intervening Stores.
+//! The pieces partition its logical bit range, in LSB-first order. Keep
+//! offsets into the original registers until a second Load actually needs
+//! them so overwritten pieces never allocate temporary registers.
 
 use super::pass_manager::ExecutionUnitPass;
 use crate::HashMap;
@@ -24,130 +19,151 @@ impl ExecutionUnitPass for PartialForwardPass {
         true
     }
 
-    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, _options: &PassOptions) {
+    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
+        let known = if options.four_state {
+            None
+        } else {
+            super::sir_analysis::proven_clear_registers(eu, options)
+        };
         let mut reg_counter = eu.register_map.keys().map(|r| r.0).max().unwrap_or(0);
 
         for block in eu.blocks.values_mut() {
-            partial_forward_block(block, &mut eu.register_map, &mut reg_counter);
+            partial_forward_block(
+                block,
+                &mut eu.register_map,
+                &mut reg_counter,
+                options.four_state,
+                known.as_ref(),
+            );
         }
     }
 }
 
+/// Bits [start, end) of the object are held at bit `low` of `src`.
+#[derive(Clone, Copy)]
+struct Piece {
+    start: usize,
+    end: usize,
+    src: RegisterId,
+    low: usize,
+}
+
+impl Piece {
+    fn new(src: RegisterId, start: usize, bits: usize) -> Option<Self> {
+        if bits == 0 {
+            return None;
+        }
+        let end = start.checked_add(bits)?;
+        Some(Self {
+            start,
+            end,
+            src,
+            low: 0,
+        })
+    }
+
+    fn contains(self, other: Self) -> bool {
+        self.start <= other.start && other.end <= self.end
+    }
+
+    fn left(self, cut: usize) -> Option<Self> {
+        (self.start < cut).then_some(Self {
+            end: self.end.min(cut),
+            ..self
+        })
+    }
+
+    fn right(self, cut: usize) -> Option<Self> {
+        if self.end <= cut {
+            return None;
+        }
+        let skip = cut.saturating_sub(self.start);
+        Some(Self {
+            start: self.start + skip,
+            low: self.low + skip,
+            ..self
+        })
+    }
+}
+
 struct VarState {
-    base_reg: RegisterId,
-    base_off: usize,
-    base_width: usize,
-    /// (relative_offset, width, src_reg)
-    overlays: Vec<(usize, usize, RegisterId)>,
+    base: Piece,
+    pieces: Vec<Piece>,
+}
+
+impl VarState {
+    fn overlay(&mut self, write: Piece) {
+        let old = if self.pieces.is_empty() {
+            std::slice::from_ref(&self.base)
+        } else {
+            &self.pieces
+        };
+        let mut next = Vec::with_capacity(old.len() + 2);
+        next.extend(old.iter().filter_map(|p| p.left(write.start)));
+        next.push(write);
+        next.extend(old.iter().filter_map(|p| p.right(write.end)));
+        self.pieces = next;
+    }
 }
 
 fn partial_forward_block(
     block: &mut BasicBlock<RegionedAbsoluteAddr>,
     register_map: &mut HashMap<RegisterId, RegisterType>,
     reg_counter: &mut usize,
+    four_state: bool,
+    known: Option<&crate::HashSet<RegisterId>>,
 ) {
     let mut var_states: HashMap<RegionedAbsoluteAddr, VarState> = HashMap::default();
+    let old = std::mem::take(&mut block.instructions);
+    let mut code = Vec::with_capacity(old.len());
 
-    let old_instructions = std::mem::take(&mut block.instructions);
-    let mut new_instructions: Vec<SIRInstruction<RegionedAbsoluteAddr>> =
-        Vec::with_capacity(old_instructions.len());
-
-    for inst in old_instructions {
+    for inst in old {
         match &inst {
             SIRInstruction::Load(dst, addr, SIROffset::Static(off), width) => {
-                if let Some(state) = var_states.get(addr) {
-                    if *off == state.base_off
-                        && *width == state.base_width
-                        && !state.overlays.is_empty()
+                if let Some(base) = Piece::new(*dst, *off, *width) {
+                    let state = VarState {
+                        base,
+                        pieces: Vec::new(),
+                    };
+                    if let Some(previous) = var_states.insert(*addr, state)
+                        && previous.base.start == base.start
+                        && previous.base.end == base.end
+                        && !previous.pieces.is_empty()
                     {
-                        let synth = synthesize_load(*dst, *addr, state, register_map, reg_counter);
-                        new_instructions.extend(synth);
-
-                        let state = var_states.get_mut(addr).unwrap();
-                        state.base_reg = *dst;
-                        state.overlays.clear();
+                        synthesize_load(
+                            *dst,
+                            &previous.pieces,
+                            register_map,
+                            reg_counter,
+                            &mut code,
+                        );
                         continue;
                     }
+                } else {
+                    var_states.remove(addr);
                 }
-
-                var_states.insert(
-                    *addr,
-                    VarState {
-                        base_reg: *dst,
-                        base_off: *off,
-                        base_width: *width,
-                        overlays: Vec::new(),
-                    },
-                );
-                new_instructions.push(inst);
             }
             SIRInstruction::Store(addr, SIROffset::Static(off), width, src, triggers, _)
                 if triggers.is_empty() =>
             {
-                if let Some(state) = var_states.get_mut(addr) {
-                    if *off >= state.base_off && *off + *width <= state.base_off + state.base_width
-                    {
-                        let rel_off = *off - state.base_off;
-                        let store_end = rel_off + *width;
-                        let old_overlays = std::mem::take(&mut state.overlays);
-                        for (old_off, old_width, old_reg) in old_overlays {
-                            let old_end = old_off + old_width;
-                            if store_end <= old_off || old_end <= rel_off {
-                                state.overlays.push((old_off, old_width, old_reg));
-                                continue;
-                            }
-                            if old_off < rel_off {
-                                let preserved_width = rel_off - old_off;
-                                let preserved =
-                                    alloc_reg(register_map, reg_counter, preserved_width);
-                                new_instructions.push(SIRInstruction::Slice(
-                                    preserved,
-                                    old_reg,
-                                    0,
-                                    preserved_width,
-                                ));
-                                state.overlays.push((old_off, preserved_width, preserved));
-                            }
-                            if store_end < old_end {
-                                let preserved_width = old_end - store_end;
-                                let preserved =
-                                    alloc_reg(register_map, reg_counter, preserved_width);
-                                new_instructions.push(SIRInstruction::Slice(
-                                    preserved,
-                                    old_reg,
-                                    store_end - old_off,
-                                    preserved_width,
-                                ));
-                                state.overlays.push((store_end, preserved_width, preserved));
-                            }
-                        }
-                        state.overlays.push((rel_off, *width, *src));
-                        new_instructions.push(inst);
-                        continue;
-                    }
+                if let Some(state) = var_states.get_mut(addr)
+                    && let Some(write) = Piece::new(*src, *off, *width)
+                    && state.base.contains(write)
+                    && super::sir_analysis::can_forward_planes(
+                        four_state,
+                        state.base.end - state.base.start,
+                        *src,
+                        known,
+                    )
+                {
+                    state.overlay(write);
+                } else {
+                    var_states.remove(addr);
                 }
-                var_states.remove(addr);
-                new_instructions.push(inst);
-            }
-            SIRInstruction::Store(
-                addr,
-                SIROffset::Dynamic(_) | SIROffset::Element { .. } | SIROffset::ElementRun { .. },
-                _,
-                _,
-                _,
-                _,
-            ) => {
-                var_states.remove(addr);
-                new_instructions.push(inst);
-            }
-            SIRInstruction::Commit(_, dst, _, _, _) => {
-                var_states.remove(dst);
-                new_instructions.push(inst);
             }
             _ => {
-                // Any other write of a tracked object (a store with triggers
-                // or of packed elements, or a call writing it) makes its
-                // loaded base stale.
+                // Dynamic or packed Stores, Commits and opaque writes can
+                // invalidate a previously loaded range.
                 if let Some(write) = inst.memory_write() {
                     var_states.remove(write.addr);
                 }
@@ -159,104 +175,40 @@ fn partial_forward_block(
                     }
                     None => var_states.clear(),
                 }
-                new_instructions.push(inst);
             }
         }
+        code.push(inst);
     }
 
-    block.instructions = new_instructions;
+    block.instructions = code;
 }
 
-/// Emit aligned gap Loads + overlay regs, assembled with Concat.
 fn synthesize_load(
     dst: RegisterId,
-    addr: RegionedAbsoluteAddr,
-    state: &VarState,
+    pieces: &[Piece],
     register_map: &mut HashMap<RegisterId, RegisterType>,
     reg_counter: &mut usize,
-) -> Vec<SIRInstruction<RegionedAbsoluteAddr>> {
-    let mut instructions = Vec::new();
-
-    let mut overlays = state.overlays.clone();
-    overlays.sort_by_key(|(off, _, _)| *off);
-
-    let mut concat_args: Vec<RegisterId> = Vec::new(); // LSB-first
-    let mut cursor = 0usize;
-
-    for &(rel_off, width, reg) in &overlays {
-        if rel_off > cursor {
-            emit_gap(
-                addr,
-                state.base_off,
-                state.base_width,
-                state.base_reg,
-                cursor,
-                rel_off - cursor,
-                &mut concat_args,
-                register_map,
-                reg_counter,
-                &mut instructions,
-            );
-        }
-        concat_args.push(reg);
-        cursor = rel_off + width;
-    }
-
-    if cursor < state.base_width {
-        emit_gap(
-            addr,
-            state.base_off,
-            state.base_width,
-            state.base_reg,
-            cursor,
-            state.base_width - cursor,
-            &mut concat_args,
-            register_map,
-            reg_counter,
-            &mut instructions,
-        );
-    }
-
-    if concat_args.len() == 1 {
-        instructions.push(SIRInstruction::Unary(dst, UnaryOp::Ident, concat_args[0]));
-    } else {
-        concat_args.reverse(); // MSB-first
-        instructions.push(SIRInstruction::Concat(dst, concat_args));
-    }
-
-    register_map.insert(
-        dst,
-        RegisterType::Logic {
-            width: state.base_width,
-        },
-    );
-
-    instructions
-}
-
-/// Emit a Slice instruction to extract gap bits from base register.
-/// O(1) in the CLIF backend — directly indexes into chunk array.
-#[allow(clippy::too_many_arguments)]
-fn emit_gap(
-    _addr: RegionedAbsoluteAddr,
-    _base_off: usize,
-    _base_width: usize,
-    base_reg: RegisterId,
-    gap_rel_start: usize,
-    gap_width: usize,
-    concat_args: &mut Vec<RegisterId>,
-    register_map: &mut HashMap<RegisterId, RegisterType>,
-    reg_counter: &mut usize,
-    instructions: &mut Vec<SIRInstruction<RegionedAbsoluteAddr>>,
+    code: &mut Vec<SIRInstruction<RegionedAbsoluteAddr>>,
 ) {
-    let reg = alloc_reg(register_map, reg_counter, gap_width);
-    instructions.push(SIRInstruction::Slice(
-        reg,
-        base_reg,
-        gap_rel_start,
-        gap_width,
-    ));
-    concat_args.push(reg);
+    let mut args = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        let width = p.end - p.start;
+        let arg = if p.low == 0 && register_map[&p.src].width() == width {
+            p.src
+        } else {
+            let tmp = alloc_reg(register_map, reg_counter, width);
+            code.push(SIRInstruction::Slice(tmp, p.src, p.low, width));
+            tmp
+        };
+        args.push(arg);
+    }
+    // Preserve the Load's declared type, including signedness.
+    if args.len() == 1 {
+        code.push(SIRInstruction::Unary(dst, UnaryOp::Ident, args[0]));
+    } else {
+        args.reverse(); // Concat consumes MSB first.
+        code.push(SIRInstruction::Concat(dst, args));
+    }
 }
 
 fn alloc_reg(
@@ -264,11 +216,7 @@ fn alloc_reg(
     counter: &mut usize,
     width: usize,
 ) -> RegisterId {
-    *counter += 1;
-    while register_map.contains_key(&RegisterId(*counter)) {
-        *counter += 1;
-    }
-    let reg = RegisterId(*counter);
+    let reg = super::shared::next_register_id(register_map, counter);
     register_map.insert(reg, RegisterType::Logic { width });
     reg
 }
@@ -320,7 +268,7 @@ mod tests {
             .collect();
         let mut next = 2;
 
-        partial_forward_block(&mut block, &mut registers, &mut next);
+        partial_forward_block(&mut block, &mut registers, &mut next, true, None);
 
         assert_eq!(
             block
@@ -378,7 +326,7 @@ mod tests {
         .collect();
         let mut next = 3;
 
-        partial_forward_block(&mut block, &mut registers, &mut next);
+        partial_forward_block(&mut block, &mut registers, &mut next, true, None);
 
         let preserved = block
             .instructions
@@ -434,7 +382,7 @@ mod tests {
         .collect();
         let mut next = 3;
 
-        partial_forward_block(&mut block, &mut registers, &mut next);
+        partial_forward_block(&mut block, &mut registers, &mut next, true, None);
 
         assert_eq!(
             block
@@ -444,5 +392,85 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    fn round_trip(
+        base_offset: usize,
+        dst_type_signed: bool,
+    ) -> ExecutionUnit<RegionedAbsoluteAddr> {
+        let mut builder = celox_sir::SIRBuilder::new();
+        let base = builder.alloc_logic(8);
+        let overlay = builder.alloc_bit(8, false);
+        let result = builder.alloc_bit(8, dst_type_signed);
+        builder.emit(SIRInstruction::Load(
+            base,
+            address(),
+            SIROffset::Static(base_offset),
+            8,
+        ));
+        builder.emit(SIRInstruction::Imm(overlay, SIRValue::new(0xfdu8)));
+        builder.emit(SIRInstruction::Store(
+            address(),
+            SIROffset::Static(base_offset + 2),
+            2,
+            overlay,
+            vec![],
+            vec![],
+        ));
+        builder.emit(SIRInstruction::Load(
+            result,
+            address(),
+            SIROffset::Static(base_offset),
+            8,
+        ));
+        builder.seal_block(SIRTerminator::Return);
+        let (blocks, register_map, _) = builder.drain();
+        let mut unit = ExecutionUnit {
+            entry_block_id: BlockId(0),
+            blocks,
+            register_map,
+        };
+        unit.verify_result().unwrap();
+        PartialForwardPass.run(&mut unit, &PassOptions::default());
+        unit
+    }
+
+    #[test]
+    fn wider_source_contributes_only_its_stored_low_bits() {
+        let unit = round_trip(0, false);
+        unit.verify_result().unwrap();
+        let instructions = &unit.blocks[&BlockId(0)].instructions;
+        assert!(
+            instructions
+                .iter()
+                .any(|inst| matches!(inst, SIRInstruction::Slice(_, RegisterId(1), 0, 2)))
+        );
+        assert!(matches!(
+            instructions.last(),
+            Some(SIRInstruction::Concat(..))
+        ));
+    }
+
+    #[test]
+    fn synthesized_load_preserves_signed_result_type() {
+        let unit = round_trip(0, true);
+        assert_eq!(
+            unit.register_map[&RegisterId(2)],
+            RegisterType::Bit {
+                width: 8,
+                signed: true
+            }
+        );
+        unit.verify_result().unwrap();
+    }
+
+    #[test]
+    fn unrepresentable_base_end_does_not_wrap() {
+        let unit = round_trip(usize::MAX - 3, false);
+        unit.verify_result().unwrap();
+        assert!(matches!(
+            unit.blocks[&BlockId(0)].instructions.last(),
+            Some(SIRInstruction::Load(..))
+        ));
     }
 }

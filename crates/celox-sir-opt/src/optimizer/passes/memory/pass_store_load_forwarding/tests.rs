@@ -916,3 +916,51 @@ fn recovers_boolean_selection_only_for_known_two_state_in_four_state_mode() {
         "non-K 4-state boolean selection must not become Mux: {insts:?}"
     );
 }
+
+#[test]
+fn an_overflowing_load_is_not_contained_at_a_saturated_end() {
+    let mut builder = celox_sir::SIRBuilder::new();
+    let src = builder.alloc_logic(8);
+    let dst = builder.alloc_logic(2);
+    builder.emit(SIRInstruction::Imm(src, SIRValue::new(42u8)));
+    builder.emit(SIRInstruction::Store(
+        address(),
+        SIROffset::Static(usize::MAX - 8),
+        8,
+        src,
+        vec![],
+        vec![],
+    ));
+    builder.emit(SIRInstruction::Load(
+        dst,
+        address(),
+        SIROffset::Static(usize::MAX - 1),
+        2,
+    ));
+    builder.emit(SIRInstruction::Store(
+        address(),
+        SIROffset::Static(0),
+        2,
+        dst,
+        vec![],
+        vec![],
+    ));
+    builder.seal_block(SIRTerminator::Return);
+    let (blocks, register_map, _) = builder.drain();
+    let mut unit = ExecutionUnit {
+        entry_block_id: BlockId(0),
+        blocks,
+        register_map,
+    };
+    unit.verify_result().unwrap();
+    StoreLoadForwardingPass.run(&mut unit, &PassOptions::default());
+    unit.verify_result().unwrap();
+    assert!(
+        unit.blocks[&BlockId(0)]
+            .instructions
+            .iter()
+            .any(|i| matches!(
+                i, SIRInstruction::Load(d, ..) if *d == dst
+            ))
+    );
+}
