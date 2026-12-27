@@ -1053,3 +1053,112 @@ fn commit_forwarding_rejects_bit_source_but_accepts_logic_source() {
         SIRInstruction::Store(2, SIROffset::Static(0), 8, RegisterId(0), _, _)
     ));
 }
+
+#[test]
+fn schedule_preserves_notification_order_and_early_exit() {
+    use crate::ir::{DomainKind, TriggerIdWithKind};
+
+    let trigger = TriggerIdWithKind {
+        id: 0,
+        kind: DomainKind::ClockPosedge,
+    };
+    // r0 is ready before r1. Neither the later observation nor the
+    // later store may be scheduled as soon as r0 becomes available.
+    let first = SIRInstruction::Store(
+        7u32,
+        SIROffset::Static(1),
+        1,
+        RegisterId(1),
+        vec![trigger],
+        vec![],
+    );
+    let second = SIRInstruction::Store(
+        7,
+        SIROffset::Static(0),
+        1,
+        RegisterId(0),
+        vec![trigger],
+        vec![],
+    );
+    let call = SIRInstruction::Call {
+        function: celox_sir::FunctionId(0),
+        frame: RegisterId(1),
+        args: Vec::new(),
+        outputs: Vec::new(),
+        dst: None,
+        effects: std::sync::Arc::new(celox_sir::CallEffects {
+            may_fail: true,
+            ..Default::default()
+        }),
+    };
+    let plain = SIRInstruction::Store(7, SIROffset::Static(0), 1, RegisterId(0), vec![], vec![]);
+    for (a, b) in [(first, second), (call, plain)] {
+        let mut instructions = vec![
+            SIRInstruction::Imm(RegisterId(0), SIRValue::new(1u8)),
+            SIRInstruction::Imm(RegisterId(1), SIRValue::new(0u8)),
+            a,
+            b,
+        ];
+        let ty = RegisterType::Bit {
+            width: 1,
+            signed: false,
+        };
+        verify(
+            instructions.clone(),
+            [(RegisterId(0), ty.clone()), (RegisterId(1), ty)],
+        );
+        let original = instructions.clone();
+        schedule_instructions(&mut instructions, 8);
+        assert_eq!(instructions, original);
+    }
+}
+
+#[test]
+fn scheduler_indexes_the_last_representable_bit() {
+    let mut accesses = super::AccessIndex::default();
+    accesses.insert(7u32, Some(usize::MAX - 1), 2, 11);
+    accesses.insert(7, Some(usize::MAX - 2), 2, 12);
+    let mut hits = Vec::new();
+    accesses.aliasing(&7, Some(usize::MAX), 1, &mut hits);
+    assert_eq!(hits, [11]);
+}
+
+#[test]
+fn final_bit_invalidates_a_cached_range() {
+    let mut values = KnownAddressValues::default();
+    let address = SIROffset::Static(usize::MAX - 1);
+    values.insert(address.clone(), (RegisterId(0), 2));
+    values.invalidate_store(&SIROffset::Static(usize::MAX), 1);
+    assert_eq!(values.get(&address), None);
+}
+
+#[test]
+fn overflowing_static_stores_are_left_unmerged() {
+    let mut code = vec![
+        SIRInstruction::Imm(RegisterId(0), SIRValue::new(1u8)),
+        SIRInstruction::Store(
+            7u32,
+            SIROffset::Static(usize::MAX - 1),
+            1,
+            RegisterId(0),
+            vec![],
+            vec![],
+        ),
+        SIRInstruction::Store(
+            7,
+            SIROffset::Static(usize::MAX),
+            1,
+            RegisterId(0),
+            vec![],
+            vec![],
+        ),
+    ];
+    let mut registers: HashMap<_, _> = [(RegisterId(0), logic(1))].into_iter().collect();
+    verify(code.clone(), registers.clone());
+    assert!(!coalesce_static_stores_with_types(
+        &mut code,
+        &mut registers,
+        &mut 0,
+        &HashMap::default()
+    ));
+}

@@ -541,3 +541,128 @@ fn test_unpacked_cross_element_run_uses_packed_elements() {
         .collect::<Vec<_>>();
     assert_eq!(stores, vec![(0, 12, 24)]);
 }
+
+fn lane(bit: usize) -> SIRInstruction<RegionedAbsoluteAddr> {
+    SIRInstruction::Store(
+        make_addr(0),
+        SIROffset::Static(bit),
+        1,
+        RegisterId(bit),
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
+fn check_unmerged(body: Vec<SIRInstruction<RegionedAbsoluteAddr>>, block_opt: bool) {
+    let mut instructions = vec![
+        SIRInstruction::Imm(RegisterId(0), SIRValue::new(0u8)),
+        SIRInstruction::Imm(RegisterId(1), SIRValue::new(1u8)),
+    ];
+    instructions.extend(body);
+    let registers = [RegisterId(0), RegisterId(1)]
+        .into_iter()
+        .map(|id| {
+            (
+                id,
+                RegisterType::Bit {
+                    width: 1,
+                    signed: false,
+                },
+            )
+        })
+        .collect();
+    let mut eu = make_eu(instructions.clone(), registers);
+    eu.verify_result().unwrap();
+    if block_opt {
+        super::super::block_opt::optimize_block(
+            eu.blocks.get_mut(&BlockId(0)).unwrap(),
+            &mut eu.register_map,
+            &mut HashMap::default(),
+            &mut 1,
+            true,
+            &HashMap::default(),
+        );
+    } else {
+        CoalesceStoresPass::default().run(&mut eu, &PassOptions::default());
+    }
+    eu.verify_result().unwrap();
+    assert_eq!(eu.blocks[&BlockId(0)].instructions, instructions);
+}
+
+fn trigger() -> TriggerIdWithKind {
+    TriggerIdWithKind {
+        id: 0,
+        kind: DomainKind::ClockPosedge,
+    }
+}
+
+#[test]
+fn coalescing_keeps_capture_on_its_original_range() {
+    // Initially zero. Only bit 1 changes, so site 7 must stay disabled.
+    let mut first = lane(0);
+    if let SIRInstruction::Store(_, _, _, _, _, sites) = &mut first {
+        sites.push(7);
+    }
+    check_unmerged(vec![first, lane(1)], true);
+}
+
+#[test]
+fn coalescing_keeps_trigger_on_its_original_range() {
+    let mut second = lane(1);
+    if let SIRInstruction::Store(_, _, _, _, triggers, _) = &mut second {
+        triggers.push(trigger());
+    }
+    check_unmerged(vec![lane(0), second], true);
+}
+
+#[test]
+fn coalescing_preserves_trigger_only_read_between_lanes() {
+    let observe = SIRInstruction::Store(
+        make_addr(0),
+        SIROffset::Static(0),
+        0,
+        RegisterId(99),
+        vec![trigger()],
+        vec![],
+    );
+    check_unmerged(vec![lane(0), observe, lane(1)], true);
+}
+
+#[test]
+fn coalescing_does_not_read_a_trigger_only_source() {
+    let empty = SIRInstruction::Store(
+        make_addr(0),
+        SIROffset::Static(0),
+        0,
+        RegisterId(99),
+        vec![trigger()],
+        vec![],
+    );
+    for block_opt in [false, true] {
+        check_unmerged(vec![empty.clone(), lane(0)], block_opt);
+    }
+}
+
+fn failing_call() -> SIRInstruction<RegionedAbsoluteAddr> {
+    SIRInstruction::Call {
+        function: celox_sir::FunctionId(0),
+        frame: RegisterId(0),
+        args: Vec::new(),
+        outputs: Vec::new(),
+        dst: None,
+        effects: Arc::new(celox_sir::CallEffects {
+            may_fail: true,
+            ..Default::default()
+        }),
+    }
+}
+
+#[test]
+fn coalescing_stops_at_failure() {
+    check_unmerged(vec![lane(0), failing_call(), lane(1)], false);
+}
+
+#[test]
+fn block_coalescing_stops_at_failure() {
+    check_unmerged(vec![lane(0), failing_call(), lane(1)], true);
+}

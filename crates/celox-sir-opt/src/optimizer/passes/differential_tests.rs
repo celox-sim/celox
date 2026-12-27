@@ -1,7 +1,7 @@
 //! Differential tests run each pass on verified SIR and use the tier-0
 //! interpreter for both executions. Keep storage independent of layout.
 
-use super::ControlFlowSimplifyPass;
+use super::{CoalesceStoresPass, ControlFlowSimplifyPass};
 use crate::PassOptions;
 use crate::ir::*;
 use crate::optimizer::pipeline::pass_manager::ExecutionUnitPass;
@@ -311,4 +311,26 @@ fn sparse_ids_do_not_bound_mask_inference() {
         known_two_state_registers_with_objects(&unit, &Default::default(), &Default::default()),
         flags
     );
+}
+
+#[test]
+fn sparse_ids_leave_room_for_store_temporaries() {
+    let mut unit = sparse_ids();
+    CoalesceStoresPass::default().run(&mut unit, &PassOptions::default());
+    unit.verify_result().unwrap();
+    assert!(
+        unit.blocks[&BlockId(0)]
+            .instructions
+            .iter()
+            .any(|i| matches!(i, SIRInstruction::Concat(..)))
+    );
+}
+
+#[test]
+fn sparse_ids_execute_before_and_after_optimization() {
+    for four in [false, true] {
+        let mut unit = sparse_ids();
+        check(&mut unit, four, &CoalesceStoresPass::default());
+        check(&mut unit, four, &ControlFlowSimplifyPass);
+    }
 }
