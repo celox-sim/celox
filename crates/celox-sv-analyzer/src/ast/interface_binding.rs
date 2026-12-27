@@ -659,21 +659,30 @@ fn clocking_targets(
     targets
 }
 
-fn binding_names(
-    module: &Module,
-    symbols: &scope::ScopeSymbols,
-    handle: &str,
-    imported: &mut scope::ScopeSymbols,
-) -> HashMap<String, String> {
-    binding_names_with_prefix(module, symbols, handle, handle, imported)
-}
-
 pub(super) fn binding_names_with_prefix(
     module: &Module,
     symbols: &scope::ScopeSymbols,
     handle: &str,
     prefix: &str,
     imported: &mut scope::ScopeSymbols,
+) -> HashMap<String, String> {
+    binding_names(
+        module,
+        symbols,
+        handle,
+        prefix,
+        imported,
+        HashMap::default(),
+    )
+}
+
+fn binding_names(
+    module: &Module,
+    symbols: &scope::ScopeSymbols,
+    handle: &str,
+    prefix: &str,
+    imported: &mut scope::ScopeSymbols,
+    mut references: HashMap<String, String>,
 ) -> HashMap<String, String> {
     let mut names = symbols.local_names();
     names.extend(
@@ -698,7 +707,9 @@ pub(super) fn binding_names_with_prefix(
     let mut names: HashMap<_, _> = names
         .into_iter()
         .map(|name| {
-            let bound = format!("{prefix}${name}");
+            let bound = references
+                .remove(&name)
+                .unwrap_or_else(|| format!("{prefix}${name}"));
             imported
                 .interface_members
                 .insert(format!("{handle}.{name}"), bound.clone());

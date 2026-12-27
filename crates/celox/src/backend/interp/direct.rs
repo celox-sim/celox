@@ -818,14 +818,28 @@ impl InterpBackend {
         let addr = |index: usize| addresses[index];
         plan.populate_edges(&mut design.events, addr);
         for (&alias, &owner) in &plan.bindings {
+            let info = &plan.variables[alias];
+            let source = celox_frontend_core::SourceAddr {
+                instance_id: addresses[alias].instance_id,
+                var_id: info.id,
+            };
             if let Some(map) = &mut projection {
-                map.aliases.insert(
-                    celox_frontend_core::SourceAddr {
-                        instance_id: addresses[alias].instance_id,
-                        var_id: plan.variables[alias].id,
-                    },
-                    addresses[owner],
-                );
+                map.aliases.insert(source, addresses[owner]);
+            }
+            // Publish the child interface path before the binding drops
+            // the formal. Hidden direct slots have an empty first component.
+            if info.var_kind == crate::ir::VariableKind::Ref
+                && info.path.len() > 1
+                && !info.path[0].is_empty()
+            {
+                lookup.source_to_state.insert(source, addresses[owner]);
+                lookup
+                    .module_var_path_index
+                    .entry(lookup.instance_module[&source.instance_id])
+                    .or_default()
+                    .entry(info.path.clone())
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(source.var_id));
             }
             addresses[alias] = addresses[owner];
         }
@@ -949,8 +963,7 @@ impl InterpBackend {
         } else {
             (capacity, None)
         };
-        // An import is a placeholder. Only its owning instance has a
-        // state object and publishes a source path.
+        // Only the owning instance has a state object.
         let variables = plan
             .variables
             .into_iter()

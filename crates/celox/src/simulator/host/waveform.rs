@@ -183,19 +183,14 @@ impl<B: SimBackend> Simulator<B> {
         for instance in sorted_instances {
             let scope = format!("{}", instance.id);
 
-            let mut sorted_vars: Vec<_> = instance
-                .state_addresses()
-                .iter()
-                .filter_map(|address| self.program.design.variable(address))
-                .filter(|variable| instance.resolves_path_to(&variable.path, variable.address))
-                .collect();
-            sorted_vars.sort_by(|a, b| a.path.cmp(&b.path));
+            let mut sorted_vars: Vec<_> = instance.visible_paths().collect();
+            sorted_vars.sort_unstable_by_key(|(path, _)| *path);
 
-            for variable in sorted_vars {
-                let name = variable.path.join(".");
-                let signal = self.backend.resolve_signal(&variable.address);
+            for (path, address) in sorted_vars {
+                let name = path.join(".");
+                let signal = self.backend.resolve_signal(address);
 
-                let Some(width) = self.waveform_width(&variable.address, signal.width) else {
+                let Some(width) = self.waveform_width(address, signal.width) else {
                     continue;
                 };
                 descs.push(crate::VcdSignalDesc {

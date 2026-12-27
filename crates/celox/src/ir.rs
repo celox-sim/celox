@@ -80,6 +80,46 @@ impl RuntimeInstance {
         &self.state_addresses
     }
 
+    /// The externally addressable names in this scope. An interface port
+    /// can name storage in an enclosing instance (IEEE 1800-2023 25.5).
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn visible_paths(&self) -> impl Iterator<Item = (&[String], &AbsoluteAddr)> {
+        self.path_index
+            .iter()
+            .filter_map(|(path, slot)| Some((path.as_slice(), slot.as_ref()?)))
+    }
+
+    /// Preserve declaration order for physical signals and break ties
+    /// between names of the same storage deterministically.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn ordered_paths(&self) -> Vec<(&[String], &AbsoluteAddr)> {
+        let mut names: Vec<_> = self.visible_paths().collect();
+        names.sort_unstable_by_key(|(path, addr)| (*addr, *path));
+        names
+    }
+
+    fn projected_paths(
+        frontend: &FrontendLookup,
+        instance_id: InstanceId,
+        module: ModuleId,
+    ) -> HashMap<Vec<String>, Option<AbsoluteAddr>> {
+        frontend
+            .module_var_path_index
+            .get(&module)
+            .into_iter()
+            .flatten()
+            .map(|(path, id)| {
+                let address = id.and_then(|var_id| {
+                    frontend.state_address(&SourceAddr {
+                        instance_id,
+                        var_id,
+                    })
+                });
+                (path.clone(), address)
+            })
+            .collect()
+    }
+
     pub fn resolves_path_to(&self, path: &[String], address: AbsoluteAddr) -> bool {
         self.path_index.get(path) == Some(&Some(address))
     }
@@ -334,15 +374,7 @@ impl RuntimeDesign {
             }
 
             state_addresses.sort_unstable();
-            let path_index = frontend.module_var_path_index[&module_id]
-                .iter()
-                .map(|(path, source_id)| {
-                    (
-                        path.clone(),
-                        source_id.and_then(|source_id| source_variables.get(&source_id).copied()),
-                    )
-                })
-                .collect();
+            let path_index = RuntimeInstance::projected_paths(&frontend, instance_id, module_id);
             instances.insert(
                 instance_id,
                 RuntimeInstance {
@@ -393,7 +425,7 @@ impl RuntimeDesign {
                     display_path: frontend.instance_path_segments(path),
                     state_addresses: Vec::new(),
                     source_variables: HashMap::default(),
-                    path_index: HashMap::default(),
+                    path_index: RuntimeInstance::projected_paths(&frontend, id, module_id),
                 },
             );
         }
@@ -671,7 +703,17 @@ impl RuntimeDesign {
                     .variables
                     .get(address)
                     .ok_or_else(|| format!("path index references missing {address}"))?;
-                if address.instance_id != *instance_id || variable.path != *path {
+                let valid = if address.instance_id == *instance_id {
+                    variable.path == *path
+                } else {
+                    // Only a structured port may refer to an ancestor's storage.
+                    path.len() > 1
+                        && self
+                            .instances
+                            .get(&address.instance_id)
+                            .is_some_and(|owner| instance.path.0.starts_with(&owner.path.0))
+                };
+                if !valid {
                     return Err(format!("path index disagrees for {address}"));
                 }
             }
@@ -1749,32 +1791,23 @@ impl RuntimeProgram {
         }
         for scope in &scope_sources {
             let instance = self.design.instance(scope.instance_id).unwrap();
-            for address in instance.state_addresses() {
-                let variable = self.design.variable(address).unwrap();
-                if instance.path_index.get(&variable.path) != Some(&Some(*address)) {
-                    continue;
-                }
-                for depth in 1..variable.path.len() {
-                    let full_name =
-                        format!("{}.{}", scope.full_name, variable.path[..depth].join("."));
+            for (path, _) in instance.visible_paths() {
+                for depth in 1..path.len() {
+                    let full_name = format!("{}.{}", scope.full_name, path[..depth].join("."));
                     if real_scopes.contains_key(&full_name) {
                         continue;
                     }
                     let parent_name = if depth == 1 {
                         scope.full_name.clone()
                     } else {
-                        format!(
-                            "{}.{}",
-                            scope.full_name,
-                            variable.path[..depth - 1].join(".")
-                        )
+                        format!("{}.{}", scope.full_name, path[..depth - 1].join("."))
                     };
                     member_scopes
                         .entry(full_name.clone())
                         .or_insert_with(|| ScopeSource {
                             is_instance: false,
                             instance_id: scope.instance_id,
-                            name: variable.path[depth - 1].clone(),
+                            name: path[depth - 1].clone(),
                             full_name,
                             parent_name: Some(parent_name),
                             module_name: String::new(),
@@ -1833,17 +1866,13 @@ impl RuntimeProgram {
         let mut signals = Vec::new();
         for scope in scope_sources.iter().filter(|scope| scope.is_instance) {
             let instance = self.design.instance(scope.instance_id).unwrap();
-            for state_address in instance.state_addresses() {
+            for (path, state_address) in instance.visible_paths() {
                 let variable = self.design.variable(state_address).unwrap();
                 if variable.var_kind == VariableKind::Constant {
                     continue;
                 }
-                if instance.path_index.get(&variable.path) != Some(&Some(*state_address)) {
-                    continue;
-                }
                 let metadata = &self.design.state_objects[state_address];
-                let (name, parents) = variable
-                    .path
+                let (name, parents) = path
                     .split_last()
                     .expect("visible variable has a source path");
                 let parent_name = if parents.is_empty() {
@@ -1862,6 +1891,7 @@ impl RuntimeProgram {
                             plane_size: array.plane_size,
                         });
                 let direction = match variable.var_kind {
+                    _ if state_address.instance_id != instance.id => SignalDirection::Input,
                     VariableKind::Input => SignalDirection::Input,
                     VariableKind::Output => SignalDirection::Output,
                     VariableKind::Inout => SignalDirection::Inout,
@@ -2017,6 +2047,12 @@ impl RuntimeProgram {
     /// instance paths end and interface/member paths begin.
     #[cfg(feature = "host-runtime")]
     pub(crate) fn hierarchical_signal_addr(&self, path: &str) -> Option<AbsoluteAddr> {
+        self.hierarchical_signal(path).map(|(_, addr)| addr)
+    }
+
+    /// Include the instance through which the caller selected the signal.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn hierarchical_signal(&self, path: &str) -> Option<(InstanceId, AbsoluteAddr)> {
         let root = &self.design.root_instance()?.module_name;
         let mut found = None;
         for instance in self.design.instances() {
@@ -2028,16 +2064,12 @@ impl RuntimeProgram {
             } else {
                 format!("{root}.{}", instance.display_path.join("."))
             };
-            for address in instance.state_addresses() {
-                let variable = self.design.variable(address)?;
-                if !instance.resolves_path_to(&variable.path, *address) {
-                    continue;
-                }
-                if format!("{prefix}.{}", variable.path.join(".")) == path {
+            for (name, address) in instance.visible_paths() {
+                if format!("{prefix}.{}", name.join(".")) == path {
                     if found.is_some() {
                         return None;
                     }
-                    found = Some(*address);
+                    found = Some((instance.id, *address));
                 }
             }
         }
@@ -2090,11 +2122,25 @@ impl RuntimeProgram {
             .map(|segment| (*segment).to_string())
             .collect::<Vec<_>>();
         let path_str = var_path.join(".");
-        let entry = instance.path_index.get(&target_path).ok_or_else(|| {
-            AddrLookupError::VariableNotFound {
-                path: path_str.clone(),
+        // Signal enumeration joins a structured member path with dots.
+        // Keep exact identifiers (including escaped names) first.
+        let entry = match instance.path_index.get(&target_path) {
+            Some(entry) => entry,
+            None if var_path.len() == 1 && path_str.contains('.') => {
+                let mut candidates = instance
+                    .path_index
+                    .iter()
+                    .filter(|(path, _)| path.len() > 1 && path.join(".") == path_str);
+                let Some((_, entry)) = candidates.next() else {
+                    return Err(AddrLookupError::VariableNotFound { path: path_str });
+                };
+                if candidates.next().is_some() {
+                    return Err(AddrLookupError::AmbiguousPath { path: path_str });
+                }
+                entry
             }
-        })?;
+            None => return Err(AddrLookupError::VariableNotFound { path: path_str }),
+        };
         entry
             .as_ref()
             .copied()

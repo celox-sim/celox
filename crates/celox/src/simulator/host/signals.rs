@@ -325,20 +325,23 @@ impl<B: SimBackend> Simulator<B> {
         instance_id: crate::ir::InstanceId,
     ) -> Vec<NamedSignal> {
         let instance = self.program.design.instance(instance_id).unwrap();
-        let in_root = self.program.design.is_top_instance(instance.id);
-
+        let in_root = self.program.design.is_top_instance(instance_id);
         let mut result = Vec::new();
-        for address in instance.state_addresses() {
-            let variable = self.program.design.variable(address).unwrap();
-            // Skip variables whose VarPath is ambiguous (None in the path index).
-            if !instance.resolves_path_to(&variable.path, *address) {
-                continue;
-            }
-            // Enumeration exposes the same handles path lookup would.
+        for (path, address) in instance.ordered_paths() {
+            let in_root = if instance_id == address.instance_id {
+                in_root
+            } else {
+                self.program.design.is_top_instance(address.instance_id)
+            };
             if !self.observable_under_dead_store_policy(*address, in_root) {
                 continue;
             }
-            let name = variable.path.join(".");
+            let name = path.join(".");
+            let mut info = self.program.design.variable_info(address).unwrap();
+            if instance_id != address.instance_id {
+                info.path = path.to_vec();
+                info.var_kind = crate::ir::VariableKind::Input;
+            }
             let signal = self.resolve_handle(address);
 
             // Resolve associated clock for reset signals
@@ -353,7 +356,7 @@ impl<B: SimBackend> Simulator<B> {
             result.push(NamedSignal {
                 name,
                 signal,
-                info: self.program.design.variable_info(address).unwrap(),
+                info,
                 associated_clock,
             });
         }

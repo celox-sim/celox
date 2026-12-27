@@ -1,5 +1,77 @@
 (group interfaces (category hierarchy))
 
+(case force_read_view
+  ; The modport reader observes a force of the owner's variable.
+  (source "force.sv" #"
+interface Bus;
+    logic [7:0] data = 5;
+    modport read(input data);
+endinterface
+module Reader(Bus.read p, output int value);
+    always_comb value = p.data;
+endmodule
+module Top(output int forced, held, updated);
+    Bus b();
+    int current;
+    Reader r(b, current);
+    initial begin
+        #1 force b.data = 27;
+        #1 forced = current;
+        b.data = 8;
+        #1 release b.data;
+        #1 held = current;
+        b.data = 11;
+        #1 updated = current;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq forced 27) (assert_eq held 27) (assert_eq updated 11))
+
+(case nested_variable_initializers
+  ; Interface instances are flattened together, including references
+  ; through the interface's own ports (25.3, 25.5).
+  (source "nested.sv" #"
+interface Channel;
+    mailbox #(int) inbox = new;
+    int value = 19;
+    modport sender(input inbox, value);
+endinterface
+interface Sender(Channel.sender p);
+    initial p.inbox.put(p.value);
+endinterface
+module Top(output int received);
+    Channel ch();
+    Sender tx(ch);
+    initial ch.inbox.get(received);
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq received 19))
+
+(case forwarded_variable_initializers
+  ; A forwarded modport still refers to the initialized variables of
+  ; the interface when the first process runs (6.8, 25.5).
+  (source "forward.sv" #"
+interface Bus;
+    int data = 17;
+    string label = "ready";
+    modport reader(input data, label);
+endinterface
+module Read(Bus.reader p, output int value);
+    initial value = p.label == "ready" ? p.data : -1;
+endmodule
+module Forward(Bus.reader p, output int value);
+    Read r(p, value);
+endmodule
+module Top(output int result);
+    Bus bus();
+    Forward f(bus, result);
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq result 17))
+
 (case connection_modport_clocking
   ; A port without a modport acquires the view selected at this
   ; connection, including the clocking block (25.5, 25.5.5).

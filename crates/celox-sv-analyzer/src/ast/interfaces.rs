@@ -4078,6 +4078,9 @@ impl ModuleDecl {
 /// Declaration bindings and port directions, independent of rewritten source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeInterfacePlan {
+    /// The embedding hierarchy cannot represent references across its
+    /// language boundary. Keep ordinary input connections in that case.
+    pub external_hierarchy: bool,
     /// Local interface instantiations and the declarations of their actual ports.
     pub(crate) interface_dependencies: HashMap<String, HashMap<BodyId, HashSet<BodyId>>>,
     /// Configured child cells of each path-specific parent specialization.
