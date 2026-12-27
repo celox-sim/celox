@@ -795,8 +795,15 @@ impl Packages {
     pub(crate) fn build_virtual_interface_calls(&mut self) -> Result<(), AnalyzerError> {
         if let Some(declarations) = self.virtual_interfaces.clone() {
             let mut declarations = (*declarations).clone();
-            self.virtual_interface_calls =
-                Arc::new(virtual_interface_calls::build(self, &mut declarations)?);
+            // The imported bodies and static variables retain type IDs.
+            // Allocate them in one table and keep it for module analysis.
+            let mut design = self.design();
+            self.virtual_interface_calls = Arc::new(virtual_interface_calls::build(
+                self,
+                &mut declarations,
+                &mut design,
+            )?);
+            self.design = design;
             // The modules analyzed with the packages see which interfaces'
             // subroutines wait for the hierarchy.
             let declarations = Some(Arc::new(declarations));

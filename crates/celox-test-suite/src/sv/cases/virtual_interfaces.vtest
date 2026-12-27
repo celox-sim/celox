@@ -2912,3 +2912,40 @@ endmodule
 "#)
   (top Top) (run_until 3)
   (assert_eq shifted 16) (assert_eq sum 16) (assert_eq preserved 16))
+
+(case virtual_static_mailbox_types
+  ; Static locals in virtual interface methods retain their handle types
+  ; when both declarations are imported into the same module (13.4.2, 25.9).
+  (source "storage.sv" #"
+interface Inbox;
+    function automatic int save(input int item);
+        static mailbox messages = new();
+        if (!messages.try_put(item)) return -1;
+        return messages.num();
+    endfunction
+endinterface
+interface TextInbox;
+    function automatic int save(input string item);
+        static mailbox #(string) messages = new();
+        if (!messages.try_put(item)) return -1;
+        return messages.num();
+    endfunction
+endinterface
+module Top(output int first, second, independent, last);
+    Inbox numbers();
+    TextInbox words();
+    virtual Inbox a;
+    virtual TextInbox b;
+    initial begin
+        a = numbers;
+        b = words;
+        #1 first = a.save(7);
+        #1 second = a.save(8);
+        #1 independent = b.save("ready");
+        #1 last = a.save(9);
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq first 1) (assert_eq second 2)
+  (assert_eq independent 1) (assert_eq last 3))
