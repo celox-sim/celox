@@ -2113,58 +2113,62 @@ fn index_value_in(
     )
 }
 
-/// How the heap compares the records that hold the elements of `target`, or
-/// of its inner containers, with `op` (IEEE 1800-2023 11.4.5): the
-/// [`celox_heap::containers::four_state_records`] argument of an equality of
-/// 4-state elements wider than a container word, or `None` when the
-/// elements are equal exactly when their handles are, as equal records have
-/// one handle.
-pub(super) fn element_records(target: &ContainerType, op: ContainerOp) -> Converted<Option<u64>> {
+/// Describe the element at the bottom of a container comparison. Interned
+/// handles suffice only if their identity implies exactly the requested
+/// equality. A NaN is unequal to itself and signed zeroes compare equal.
+pub(super) fn element_records(target: &ContainerType, op: ContainerOp) -> Converted<Option<Expr>> {
+    use celox_heap::containers::{ComparisonField, ComparisonKind, four_state_records};
+
     let mut level = target;
     let mut depth = 0;
     while let Some(inner) = level.element.container() {
-        level = &**inner;
+        level = inner;
         depth += 1;
     }
     let Some(record) = &level.record else {
         return Ok(None);
     };
-    // The handle of an inner container need not be the one of every
-    // container with its elements.
-    if level.element.unpacked_struct().is_some_and(|aggregate| {
-        aggregate
-            .leaves()
-            .iter()
-            .any(|leaf| leaf.r#type.container().is_some())
-    }) {
+    let logical = op == ContainerOp::Equal && record.fields.iter().any(|field| field.four_state);
+    let Some(aggregate) = level.element.unpacked_struct() else {
+        // A wide integral value occupies one field at byte zero.
+        return Ok(logical.then(|| {
+            let arg = four_state_records(record.fields[0].width, depth);
+            Expr::Literal(format!("64'd{arg}"))
+        }));
+    };
+    let leaves = aggregate.leaves();
+    if leaves.iter().any(|leaf| leaf.r#type.container().is_some()) {
         return Err(unsupported(
             "comparison of dynamic containers of unpacked structures with dynamic container members",
         ));
     }
-    // Handle identity compares raw bytes. For real fields this would
-    // distinguish signed zeroes and equate identical NaN payloads.
-    if level
-        .element
-        .unpacked_struct()
-        .is_some_and(|ty| ty.has_real_members())
-    {
-        return Err(unsupported(
-            "comparison of dynamic containers of unpacked structures with real or shortreal members",
-        ));
-    }
-    if op == ContainerOp::CaseEqual || !record.fields.iter().any(|field| field.four_state) {
+    if !logical && !aggregate.has_real_members() {
         return Ok(None);
     }
-    match &record.fields[..] {
-        // An integral element wider than a container word: X and Z bits make
-        // the equality unknown unless other bits differ.
-        [field] if level.element.unpacked_struct().is_none() => Ok(Some(
-            celox_heap::containers::four_state_records(field.width, depth),
-        )),
-        _ => Err(unsupported(
-            "comparison of dynamic containers of unpacked structures with 4-state members",
-        )),
+    if leaves.len() != record.fields.len() {
+        return Err(unsupported("record comparison field layout"));
     }
+    let layout = ComparisonField::encode(leaves.iter().zip(&record.fields).map(|(leaf, field)| {
+        let kind = match leaf.r#type.kind() {
+            TypeKind::Real => ComparisonKind::Real,
+            TypeKind::Shortreal => ComparisonKind::Shortreal,
+            _ if field.four_state => ComparisonKind::Logic,
+            _ => ComparisonKind::Bits,
+        };
+        ComparisonField {
+            offset: field.offset,
+            width: field.width,
+            kind,
+        }
+    }));
+    let handle = expression_binding::string_call(
+        system_functions::StringOp::FromBits,
+        vec![Expr::Literal(format!("\"{layout}\""))],
+    );
+    Ok(Some(Expr::Concat(vec![
+        Expr::Literal(format!("32'd{}", ComparisonField::header(depth))),
+        handle,
+    ])))
 }
 
 pub(super) fn value(
@@ -2260,7 +2264,7 @@ pub(super) fn value(
                 right,
             ];
             if let Some(records) = records {
-                args.push(Expr::Literal(format!("64'd{records}")));
+                args.push(records);
             }
             let value = call(op, target.layout.clone(), args);
             Ok(Some(if matches!(operator.as_str(), "!=" | "!==") {

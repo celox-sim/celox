@@ -1774,6 +1774,14 @@
     "sv_records_real_equality": {
       "title": "Comparisons of unpacked structures use the bit pattern of real array elements",
       "standard": "IEEE 1800-2023 6.12, 11.2.2, 11.4.5"
+    },
+    "sv_array_records_real_equality": {
+      "title": "Equality misses changes to values in a dynamic array of unpacked structures",
+      "standard": "IEEE 1800-2023 6.12, 7.6, 11.2.2, 11.4.5"
+    },
+    "sv_queue_records_four_state_equality": {
+      "title": "Equality misses differing fields in queues of four-state unpacked structures",
+      "standard": "IEEE 1800-2023 7.6, 11.2.2, 11.4.5"
     }
   },
   "cases": [
@@ -8335,6 +8343,22 @@
       "classification": "xezim_bug",
       "bug": "sv_records_real_equality",
       "note": "In xezim 0.11.7 the comparison flags are 2 instead of 7. The unequal finite values are recognized. Signed zeroes compare unequal, and equal NaN payloads in the same field compare equal."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::record_array_value_comparison",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_array_records_real_equality",
+      "note": "In xezim 0.11.7 the comparison flags are 1 instead of 7. A changed integer field in a dynamic array of records is missed and a NaN still compares equal to itself."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::record_comparison_unknown_and_unequal_fields",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_queue_records_four_state_equality",
+      "note": "In xezim 0.11.7 the comparison flags are 1 instead of 15. Changing an X bit to Z does not change case equality. A known mismatch in a wide logic field or a different integer member still yields X for logical equality."
     }
   ]
 }

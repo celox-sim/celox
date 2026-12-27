@@ -111,7 +111,7 @@ impl Equality<'_> {
             };
             let mut args = vec![left, right];
             if let Some(records) = containers::element_records(container, op)? {
-                args.push(Expr::Literal(format!("64'd{records}")));
+                args.push(records);
             }
             return Ok(containers::call(op, container.layout.clone(), args));
         }
