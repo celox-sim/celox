@@ -8844,11 +8844,11 @@ endinterface
             "module M(ifc p, ifc q); initial #2 p.take_s(q.get_s()); endmodule module Top; I2 M m(.p(a), .q(b)); endmodule",
             outside,
         ),
-        // A call through a virtual interface with a structure of the
-        // interface as its result is rejected before the covergroup is.
+        // The call retains the structure type, so the diagnostic
+        // identifies the covergroup handle inside it.
         (
             "module Top; I2 virtual ifc va = a, vb = b; initial #2 va.take_s(vb.get_s()); endmodule",
-            "unpacked structure whose type is not formed in this scope",
+            called,
         ),
         (
             "module Top; I2 virtual ifc va = a; initial #2 va.take_q({}); endmodule",
