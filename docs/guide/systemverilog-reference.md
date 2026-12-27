@@ -101,7 +101,7 @@ A bind directive binds once however many instances of the module holding it the 
 | Aspect | Not supported |
 | --- | --- |
 | **Storage and contexts** | Nets, parameters, and `static`, `rand`, or `const` class properties |
-| **Scalar and nested members** | Whole-struct equality on structs containing `real` or `shortreal` members. Equality comparisons between dynamic containers of such structs. |
+| **Scalar and nested members** | Equality comparisons between dynamic containers of structs containing `real` or `shortreal` members. |
 | **Fixed-size array members** | Arrays of tagged unions or class handles. For arrays of unpacked structs, elements with non-integral fields, mixed two-state and four-state fields or member initializers. Initial values on array members. Structs with array members used as ports, class properties, reference arguments or subroutine results. |
 | **Dynamic container members (7.2.1)** | Declared initial values on container members; fixed-size arrays of dynamic containers (`int a[2][$]`); `%p` of a struct with a container member; fixed-size arrays of such structs; mutating a container member of a struct stored inside another container (`q[i].m.push_back(x)`, `q[i].m[j] = x`, `q[i].m = x` — read-only there) |
 | **Fixed-size arrays of structs** | Module ports, member initializers and arrays of structs with dynamic containers or class handles |

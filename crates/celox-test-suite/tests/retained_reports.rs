@@ -1366,6 +1366,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "scan::sscanf_real_array_members"
                             | "unpacked_structs::real_array_property_actuals"
                             | "unpacked_structs::real_array_class_property"
+                            | "floating_point::record_real_value_comparison"
                             | "unpacked_structs::real_fields_in_fixed_record_arrays"
                             | "unpacked_structs::mixed_state_fixed_record_arrays"
                             | "unpacked_structs::negative_bounds_on_array_members"
