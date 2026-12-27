@@ -85,6 +85,68 @@ endmodule
   (top Top) (run_until 4)
   (assert_eq flags 15))
 
+(case past_string
+  ; Read the declaration value before any clock tick. A skipped tick
+  ; contributes to the ungated history only (16.9.3).
+  (source "history.sv" #"
+module Top(output int checks);
+    bit clk, enable;
+    string text = "base";
+    int tick;
+    always @(posedge clk) begin
+        tick++;
+        case (tick)
+            1: if ($past(text) == "base" && $changed(text)) checks = 1;
+            2: if ($past(text) == "first" && $past(text, 2) == "base") checks += 2;
+            3: if ($past(text) == "second" && $past(text, 2) == "first"
+                   && $past(text, 1, enable) == "first" && $stable(text)) checks += 4;
+            4: if ($past(text, 1, enable) == "second" && $changed(text)) checks += 8;
+        endcase
+    end
+    always #2 clk = ~clk;
+    initial begin
+        #1 enable = 1;
+        text = "first";
+        #4 enable = 0;
+        text = "second";
+        #4 enable = 1;
+        #4 text = "third";
+    end
+endmodule
+"#)
+  (top Top) (run_until 15)
+  (assert_eq checks 15))
+
+(case past_mailbox_handle
+  ; Each sampled value retains the identity of its mailbox (16.9.3).
+  (source "previous.sv" #"
+module Top(output int flags, old_value, new_value);
+    bit clk;
+    mailbox current, previous;
+    always @(posedge clk) begin
+        previous = $past(current);
+        if (previous == null && $changed(current)) flags = 1;
+        if (previous != null && $changed(current)) flags += 2;
+        if ($stable(current)) flags += 4;
+    end
+    initial begin
+        current = new;
+        current.put(int'(17));
+        #1 clk = 1;
+        #1 clk = 0;
+        current = new;
+        current.put(int'(31));
+        #1 clk = 1;
+        #1 clk = 0;
+        previous.get(old_value);
+        current.get(new_value);
+        #1 clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq flags 7) (assert_eq old_value 17) (assert_eq new_value 31))
+
 ; Each function owns its history; current operands use Preponed values even
 ; though the producer updates data in NBA before the Observed predicate.
 (case sampled_history_predicates
