@@ -1,0 +1,1 @@
+Restore VPI and signal-access names for read-only interface port aliases after the scoped CI failures in basic_vpi and signal_access.
