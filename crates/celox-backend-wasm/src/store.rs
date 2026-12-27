@@ -445,28 +445,7 @@ pub(super) fn emit_load_store_value(
         }
         SIROffset::Dynamic(_) | SIROffset::Element { .. } | SIROffset::ElementRun { .. } => {
             let dyn_bit_offset_local = compile_logical_bit_offset(offset, locals, instrs);
-            if op_width <= 64 {
-                compile_load_dynamic(dst, base_offset, dyn_bit_offset_local, op_width, instrs);
-            } else {
-                let store_bytes = get_byte_size(op_width);
-                for c in 0..dst.num_chunks {
-                    let remaining = store_bytes.saturating_sub(c * 8);
-                    let byte_len = remaining.min(8);
-                    instrs.push(Instruction::I64Const(base_offset as i64));
-                    instrs.push(Instruction::LocalGet(dyn_bit_offset_local));
-                    instrs.push(Instruction::I64Const(3));
-                    instrs.push(Instruction::I64ShrU);
-                    instrs.push(Instruction::I64Add);
-                    if c > 0 {
-                        instrs.push(Instruction::I64Const((c * 8) as i64));
-                        instrs.push(Instruction::I64Add);
-                    }
-                    let addr_local = dst.value_idx + c as u32;
-                    instrs.push(Instruction::LocalSet(addr_local));
-                    emit_load_small_word_dynamic(addr_local, byte_len, instrs);
-                    instrs.push(Instruction::LocalSet(addr_local));
-                }
-            }
+            compile_load_dynamic(dst, base_offset, dyn_bit_offset_local, op_width, instrs);
         }
     }
     Some(())
@@ -756,86 +735,69 @@ pub(super) fn compile_store_dynamic(
     locals: &mut LocalAllocator,
     instrs: &mut Vec<Instruction<'static>>,
 ) {
-    // Dynamic store with sub-byte bit offset support (single chunk).
-    //
-    // byte_offset = base_offset + (dyn_bits >> 3)
-    // bit_shift = dyn_bits & 7
-    //
-    // For the single-chunk case with bit_shift:
-    //   1. Load 8 bytes at byte_offset
-    //   2. Clear bits [bit_shift..bit_shift+op_width]
-    //   3. OR in (src << bit_shift)
-    //   4. Store back
-    //
-    // For multi-chunk, we do chunk-by-chunk, handling the bit_shift for
-    // the first chunk and carry between chunks.
-    let num_chunks = num_i64_chunks(op_width);
+    let addr = locals.alloc(1);
+    let shift = locals.alloc(1);
+    let merged = locals.alloc(1);
+    instrs.push(Instruction::I64Const(base_offset as i64));
+    instrs.push(Instruction::LocalGet(dyn_bit_offset_local));
+    instrs.push(Instruction::I64Const(3));
+    instrs.push(Instruction::I64ShrU);
+    instrs.push(Instruction::I64Add);
+    instrs.push(Instruction::LocalSet(addr));
+    instrs.push(Instruction::LocalGet(dyn_bit_offset_local));
+    instrs.push(Instruction::I64Const(7));
+    instrs.push(Instruction::I64And);
+    instrs.push(Instruction::LocalSet(shift));
 
-    if num_chunks == 1 && op_width <= 64 {
-        let addr_local = locals.alloc(1);
-        let bit_shift_local = locals.alloc(1);
-        let tmp_local = locals.alloc(1);
-        let affected_bytes = (7 + op_width).div_ceil(8);
-        let op_mask = if op_width >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << op_width) - 1
-        };
-
-        instrs.push(Instruction::I64Const(base_offset as i64));
-        instrs.push(Instruction::LocalGet(dyn_bit_offset_local));
-        instrs.push(Instruction::I64Const(3));
-        instrs.push(Instruction::I64ShrU);
-        instrs.push(Instruction::I64Add);
-        instrs.push(Instruction::LocalSet(addr_local));
-
-        instrs.push(Instruction::LocalGet(dyn_bit_offset_local));
-        instrs.push(Instruction::I64Const(7));
-        instrs.push(Instruction::I64And);
-        instrs.push(Instruction::LocalSet(bit_shift_local));
-
-        emit_load_small_word_dynamic(addr_local, affected_bytes, instrs);
-        instrs.push(Instruction::I64Const(mask_for_bytes(affected_bytes) as i64));
-        instrs.push(Instruction::I64And);
-        instrs.push(Instruction::I64Const(op_mask as i64));
-        instrs.push(Instruction::LocalGet(bit_shift_local));
-        instrs.push(Instruction::I64Shl);
-        instrs.push(Instruction::I64Const(-1));
-        instrs.push(Instruction::I64Xor);
-        instrs.push(Instruction::I64And);
-
-        instrs.push(Instruction::LocalGet(src.value_idx));
-        if op_width < 64 {
-            instrs.push(Instruction::I64Const(op_mask as i64));
+    for chunk in 0..op_width.div_ceil(64) {
+        let used = (op_width - chunk * 64).min(64);
+        let bytes = used.div_ceil(8);
+        let mask = u64::MAX >> (64 - used);
+        // Each word starts at the same bit within a byte. Its final bits may
+        // share a byte with the next word or an unrelated neighboring field.
+        let merge = |instrs: &mut Vec<Instruction<'static>>, spill: bool| {
+            let (offset, len) = if spill {
+                (chunk * 8 + bytes, 1)
+            } else {
+                (chunk * 8, bytes)
+            };
+            let align = |instrs: &mut Vec<Instruction<'static>>| {
+                if spill {
+                    instrs.push(Instruction::I64Const((bytes * 8) as i64));
+                    instrs.push(Instruction::LocalGet(shift));
+                    instrs.push(Instruction::I64Sub);
+                    instrs.push(Instruction::I64ShrU);
+                } else {
+                    instrs.push(Instruction::LocalGet(shift));
+                    instrs.push(Instruction::I64Shl);
+                }
+            };
+            emit_load_small_word_dynamic_at(addr, offset, len, instrs);
+            instrs.push(Instruction::I64Const(mask as i64));
+            align(instrs);
+            instrs.push(Instruction::I64Const(-1));
+            instrs.push(Instruction::I64Xor);
             instrs.push(Instruction::I64And);
-        }
-        instrs.push(Instruction::LocalGet(bit_shift_local));
-        instrs.push(Instruction::I64Shl);
-        instrs.push(Instruction::I64Or);
-        instrs.push(Instruction::LocalSet(tmp_local));
-
-        emit_store_small_word_dynamic(addr_local, affected_bytes, tmp_local, instrs);
-    } else {
-        // Multi-chunk or wide single chunk: fall back to byte-aligned store.
-        // This ignores sub-byte offset but handles the common case.
-        for c in 0..num_chunks {
-            // addr = base_offset + (dyn_bits >> 3) + c*8
-            instrs.push(Instruction::I64Const(base_offset as i64));
-            instrs.push(Instruction::LocalGet(dyn_bit_offset_local));
-            instrs.push(Instruction::I64Const(3));
-            instrs.push(Instruction::I64ShrU);
-            instrs.push(Instruction::I64Add);
-            if c > 0 {
-                instrs.push(Instruction::I64Const((c * 8) as i64));
-                instrs.push(Instruction::I64Add);
+            emit_wide_get_chunk(instrs, src, chunk);
+            if used < 64 {
+                instrs.push(Instruction::I64Const(mask as i64));
+                instrs.push(Instruction::I64And);
             }
-            instrs.push(Instruction::I32WrapI64);
-            instrs.push(Instruction::LocalGet(src.value_idx + c as u32));
-            instrs.push(Instruction::I64Store(wasm_encoder::MemArg {
-                offset: 0,
-                align: 0,
-                memory_index: 0,
-            }));
+            align(instrs);
+            instrs.push(Instruction::I64Or);
+            instrs.push(Instruction::LocalSet(merged));
+            emit_store_small_word_dynamic_at(addr, offset, len, merged, instrs);
+        };
+        merge(instrs, false);
+        let room = bytes * 8 - used;
+        if room < 7 {
+            // Avoid touching the next byte unless this field extends into it.
+            instrs.push(Instruction::LocalGet(shift));
+            instrs.push(Instruction::I64Const(room as i64));
+            instrs.push(Instruction::I64GtU);
+            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
+            merge(instrs, true);
+            instrs.push(Instruction::End);
         }
     }
 }
@@ -851,14 +813,6 @@ pub(super) fn emit_dynamic_addr_with_offset(
         instrs.push(Instruction::I32Const(byte_offset as i32));
         instrs.push(Instruction::I32Add);
     }
-}
-
-pub(super) fn emit_load_small_word_dynamic(
-    addr_local: u32,
-    byte_len: usize,
-    instrs: &mut Vec<Instruction<'static>>,
-) {
-    emit_load_small_word_dynamic_at(addr_local, 0, byte_len, instrs);
 }
 
 pub(super) fn emit_load_small_word_dynamic_at(
@@ -943,7 +897,7 @@ pub(super) fn emit_load_small_word_dynamic_at(
             instrs.push(Instruction::I64Or);
         }
         _ => {
-            emit_dynamic_addr_with_offset(addr_local, 0, instrs);
+            emit_dynamic_addr_with_offset(addr_local, start_off, instrs);
             instrs.push(Instruction::I64Load(wasm_encoder::MemArg {
                 offset: 0,
                 align: 0,
@@ -951,15 +905,6 @@ pub(super) fn emit_load_small_word_dynamic_at(
             }));
         }
     }
-}
-
-pub(super) fn emit_store_small_word_dynamic(
-    addr_local: u32,
-    byte_len: usize,
-    value_local: u32,
-    instrs: &mut Vec<Instruction<'static>>,
-) {
-    emit_store_small_word_dynamic_at(addr_local, 0, byte_len, value_local, instrs);
 }
 
 pub(super) fn emit_store_small_word_dynamic_at(
