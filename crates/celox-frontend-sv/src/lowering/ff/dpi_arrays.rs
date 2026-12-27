@@ -19,9 +19,76 @@ fn array_offset(bounds: &[(i32, i32)], mut stride: usize, mut slot: usize) -> us
     offset
 }
 
+/// Peel the implicit conversion of a two-state member in a four-state
+/// record only when inspecting its storage. The read still needs it.
+fn array_storage(mut value: &Expr) -> &Expr {
+    while let Expr::Resize { expr, .. }
+    | Expr::Unary {
+        op: sv::ir::UnaryOp::ToTwoState,
+        expr,
+    } = value
+    {
+        value = expr;
+    }
+    value
+}
+
+/// A reversed slice is a single block permutation inside the wrapper
+/// for an anonymous array. The selected storage supplies its bounds.
+pub(in crate::lowering) fn reversed_slice(actual: &Expr) -> Option<(&sv::ir::Stream, &Expr)> {
+    use sv::ir::{Callee, StreamArg};
+    let Expr::Concat(parts) = actual else {
+        return None;
+    };
+    let [
+        Expr::Call {
+            callee: Callee::Stream(stream),
+            args,
+            ..
+        },
+    ] = parts.as_slice()
+    else {
+        return None;
+    };
+    let [Some(value)] = args.as_slice() else {
+        return None;
+    };
+    let element = stream.slice?;
+    let width = stream.width();
+    (matches!(array_storage(value), Expr::Select { .. })
+        && !stream.unpack
+        && element > 0
+        && width.is_multiple_of(element)
+        && stream.args == [StreamArg::packed(width)]
+        && stream.targets == stream.args)
+        .then_some((stream, value))
+}
+
+fn permute_slice(stream: &sv::ir::Stream, value: Expr) -> Expr {
+    Expr::Call {
+        callee: sv::ir::Callee::Stream(Box::new(stream.clone())),
+        args: vec![Some(value)],
+        arg_order: Vec::new(),
+    }
+}
+
+/// A subroutine assigns the returned value to the selected
+/// storage. Reversing complete elements is its own inverse, so apply
+/// the same permutation on the way back.
+pub(in crate::lowering) fn slice_output(actual: &Expr, value: Expr) -> (&Expr, Expr) {
+    if let Some((stream, selected)) = reversed_slice(actual) {
+        (selected, permute_slice(stream, value))
+    } else {
+        (actual, value)
+    }
+}
+
 /// Both slices and string arrays can have an aggregate wrapper. Loading
 /// a whole field retains its bounds even if the field holds one string.
 fn array_payload(actual: &Expr) -> (&Expr, bool) {
+    if let Some((_, value)) = reversed_slice(actual) {
+        return (value, true);
+    }
     if let Expr::Concat(parts) = actual
         && let [value] = parts.as_slice()
     {
@@ -270,6 +337,11 @@ impl<'m> Ff<'_, 'm> {
         &mut self,
         actual: &Expr,
     ) -> Result<(SystemActual, Expr, Vec<Expr>), sv::AnalyzerError> {
+        if let Some((stream, value)) = reversed_slice(actual) {
+            let (target, read, guards) =
+                self.capture_dpi_array_actual(&Expr::Concat(vec![value.clone()]))?;
+            return Ok((target, permute_slice(stream, read), guards));
+        }
         let (source, slice) = array_payload(actual);
         if let Some((record, _, width)) = PropertyRecord::fixed_array(source) {
             // Capture the receiver now, then refresh unselected elements
@@ -307,11 +379,12 @@ impl<'m> Ff<'_, 'm> {
             };
             return Ok((SystemActual::variables(vec![target]), read, Vec::new()));
         }
-        // A flat property is already a single field. Its selection is
-        // relative to the captured load, including for a slice.
-        if matches!(&**expr, Expr::Call {
-            callee: sv::ir::Callee::Object(op), ..
-        } if matches!(op.as_ref(), sv::ir::ObjectOp::Load(field) if !field.nullable))
+        // A flat property is already a single field. Real array rows
+        // wrap that field to keep its stored bits instead of a scalar.
+        if row_place(source).is_some()
+            || matches!(&**expr, Expr::Call {
+                callee: sv::ir::Callee::Object(op), ..
+            } if matches!(op.as_ref(), sv::ir::ObjectOp::Load(field) if !field.nullable))
         {
             return self.capture_system_actual(source);
         }
@@ -474,6 +547,9 @@ impl<'m> Ff<'_, 'm> {
         mut source: &Expr,
     ) -> Result<(Option<SourceVarId>, Option<&'m sv::ast::Type>), sv::AnalyzerError> {
         use sv::ir::{Callee, ContainerOp, ObjectOp};
+        if let Some((_, value)) = reversed_slice(source) {
+            source = value;
+        }
         let mut levels = 0;
         let (id, property) = loop {
             match source {
@@ -532,16 +608,8 @@ impl<'m> Ff<'_, 'm> {
     /// flattened value of a container element for a writable argument.
     /// Recover the declaration from the receiver, since distinct records
     /// can have the same field offset and width but different bounds.
-    fn dpi_member_layout(&self, mut expr: &Expr) -> Option<(sv::ast::Type, usize)> {
-        while let Expr::Resize { expr: inner, .. }
-        | Expr::Unary {
-            op: sv::ir::UnaryOp::ToTwoState,
-            expr: inner,
-        } = expr
-        {
-            expr = inner;
-        }
-        let (expr, _) = array_payload(expr);
+    fn dpi_member_layout(&self, expr: &Expr) -> Option<(sv::ast::Type, usize)> {
+        let (expr, _) = array_payload(array_storage(expr));
         if let Some((_, field, width)) = PropertyRecord::fixed_array(expr) {
             let ty = self.m.dpi_properties.get(&field)?.fixed_sequence_type()?;
             return Some((ty, width));

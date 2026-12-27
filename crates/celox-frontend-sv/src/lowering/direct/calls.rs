@@ -369,6 +369,7 @@ impl<'a> Context<'a> {
             {
                 let output = result(self, CopySlot::Result(&param.name))?;
                 let value = procedural::argument_value(param, output.clone());
+                let (actual, value) = ff::slice_output(actual, value);
                 let (target, decoder) = ff::scalar_selection(actual);
                 // Update a typed field in a temporary copy of the record.
                 // Masking the whole record with bitwise operators would
@@ -399,6 +400,7 @@ impl<'a> Context<'a> {
                 // even without a real or string conversion around it.
                 if ff::process::record_member(actual).is_some()
                     || ff::PropertyRecord::fixed_slice(actual)
+                    || property && !param.r#type.unpacked_ranges().is_empty()
                 {
                     self.copy_member(actual, value, &mut outputs, &mut deferred, &mut result)?;
                     continue;
@@ -497,7 +499,9 @@ impl<'a> Context<'a> {
         let mut update = None;
         // Materialize the fixed array after capturing its owner and
         // indices. A call in the slice position may change a sibling.
-        if let Some((record, _, width)) = ff::PropertyRecord::fixed_array(base) {
+        if let Some((record, _, width)) =
+            ff::PropertyRecord::fixed_array(base).or_else(|| ff::PropertyRecord::flat_array(base))
+        {
             let owner = self.capture_record_owner(record.owner, outputs, result)?;
             let local = result(
                 self,

@@ -112,7 +112,14 @@ pub(super) fn lvalue_expr_type(
             msb, lsb, signed, ..
         } => {
             let (msb_base, msb) = offset_from_base(functions, msb, packed_dimensions)?;
-            let (lsb_base, lsb) = offset_from_base(functions, lsb, packed_dimensions)?;
+            // A member of a run-time element can have bounds (base +
+            // width - 1, base) where base itself ends in a constant offset.
+            // Keep that offset in the common base of both bounds.
+            let (lsb_base, lsb) = if msb_base == Some(lsb) {
+                (msb_base, 0)
+            } else {
+                offset_from_base(functions, lsb, packed_dimensions)?
+            };
             if msb_base != lsb_base {
                 return None;
             }
@@ -341,7 +348,7 @@ pub(in crate::ast) fn expr_from_selection(
     } else {
         variable
     };
-    let (base, array_slice_width, array_slice_reversed, signed) = match lhs {
+    let (base, array_slice_width, array_slice_reversed) = match lhs {
         LValue::Ident(_) => return variable,
         LValue::Object { .. } => return expr_from_lvalue(tree, table, lhs, packed_dimensions),
         LValue::Select {
@@ -410,7 +417,6 @@ pub(in crate::ast) fn expr_from_selection(
             },
             array_slice_width,
             *array_slice_reversed,
-            *signed,
         ),
     };
     let base = if matches!(
@@ -463,49 +469,25 @@ pub(in crate::ast) fn expr_from_selection(
     else {
         return base;
     };
-    let Expr::Select { msb, lsb, .. } = &base else {
+    let Some(ty) = lvalue_expr_type(functions, lhs, packed_dimensions) else {
         return base;
     };
-    let Some(total_width) = eval_ast_const_expr(functions, msb, &packed_dimensions.const_env)
-        .and_then(|msb| {
-            eval_ast_const_expr(functions, lsb, &packed_dimensions.const_env)
-                .and_then(|lsb| usize::try_from(msb.abs_diff(lsb)).ok())
-        })
-        .and_then(|width| width.checked_add(1))
-    else {
-        return base;
-    };
-    if total_width % element_width != 0 || total_width == element_width {
+    if !ty.width.is_multiple_of(element_width) || ty.width <= element_width {
         return base;
     }
-    let mut parts = Vec::new();
-    for offset in (0..total_width).step_by(element_width) {
-        let Some(part_msb) = offset
-            .checked_add(element_width)
-            .and_then(|value| value.checked_sub(1))
-        else {
-            return base;
-        };
-        if let Expr::Select { expr, lsb, .. } = &base {
-            let bound = |offset: usize| ConstExpr::Binary {
-                left: Box::new(lsb.clone()),
-                op: BinaryOp::Add,
-                right: Box::new(ConstExpr::Literal(offset.to_string())),
-            };
-            parts.push(Expr::Select {
-                expr: expr.clone(),
-                msb: bound(part_msb),
-                lsb: bound(offset),
-                signed,
-            });
-        } else {
-            parts.push(Expr::Select {
-                expr: Box::new(base.clone()),
-                msb: ConstExpr::Literal(part_msb.to_string()),
-                lsb: ConstExpr::Literal(offset.to_string()),
-                signed,
-            });
-        }
-    }
-    Expr::Concat(parts)
+    // Reverse complete elements, including all trailing dimensions. A
+    // streaming permutation evaluates the receiver and row index once.
+    // Keep the anonymous array wrapper here so methods and ordinary
+    // subroutines both retain the writable selection for copy-out.
+    use system_functions::{Stream, StreamArg};
+    Expr::Concat(vec![Expr::Call {
+        callee: Callee::Stream(Box::new(Stream {
+            args: vec![StreamArg::packed(ty.width)],
+            slice: Some(element_width),
+            unpack: false,
+            targets: vec![StreamArg::packed(ty.width)],
+        })),
+        args: vec![Some(base)],
+        arg_order: Vec::new(),
+    }])
 }

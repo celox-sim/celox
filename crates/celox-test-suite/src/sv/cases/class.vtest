@@ -9006,3 +9006,124 @@ endmodule
   (top Top)
   (run_until 0)
   (assert_eq good 7))
+
+(case reversed_property_slice_through_inout
+  (source "reversed_property_slice_through_inout.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { int data[2][5:3]; int tail; } packet_t;
+    class Holder;
+        packet_t item;
+    endclass
+    Holder h;
+    int row, owners, indices;
+    function automatic Holder owner();
+        owners++;
+        return h;
+    endfunction
+    function automatic int idx();
+        indices++;
+        return row;
+    endfunction
+    task automatic edit(inout int a[2]);
+        good[1] = a[0] == 31 && a[1] == 41 && owners == 2 && indices == 2;
+        row = 0;
+        a[0] = 32;
+        a[1] = 42;
+    endtask
+    initial begin
+        int pair[2];
+        h = new;
+        row = 1;
+        h.item.data[1][3] = 31;
+        h.item.data[1][4] = 41;
+        h.item.data[0][5] = 51;
+        h.item.tail = 7;
+        pair = owner().item.data[idx()][3:4];
+        good[0] = pair[0] == 31 && pair[1] == 41 && owners == 1 && indices == 1;
+        edit(owner().item.data[idx()][3:4]);
+        good[2] = h.item.data[0][3] == 32 && h.item.data[0][4] == 42 &&
+                  h.item.data[0][5] == 51 && h.item.data[1][3] == 31 &&
+                  h.item.tail == 7 && owners == 3 && indices == 3;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 7))
+
+(case reversed_slice_through_class_method
+  (source "reversed_slice_through_class_method.sv" #"
+module Top(output bit [2:0] good);
+    class Editor;
+        int visits;
+        task edit(inout int x[2]);
+            visits++;
+            x[0] += 10;
+            x[1] += 20;
+        endtask
+        static function void fill(output int x[2]);
+            x[0] = 7;
+            x[1] = 9;
+        endfunction
+    endclass
+    Editor h;
+    int a[4];
+    initial begin
+        h = new;
+        a[0] = 2;
+        a[1] = 3;
+        a[2] = 4;
+        a[3] = 5;
+        h.edit(a[1:0]);
+        good[0] = a[1] == 13 && a[0] == 22 && h.visits == 1;
+        good[1] = a[2] == 4 && a[3] == 5;
+        Editor::fill(.x(a[3:2]));
+        good[2] = a[3] == 7 && a[2] == 9 && a[1] == 13 && a[0] == 22;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))
+
+(case reversed_two_state_member_through_inout
+  (source "reversed_two_state_member_through_inout.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { bit [7:0] data[4]; bit [7:0] tail; } packet_t;
+    typedef struct { bit [7:0] data[4]; logic [7:0] tail; } mixed_t;
+    class Editor;
+        function void bump(inout bit [7:0] pair[2]);
+            pair[0] += 1;
+            pair[1] += 2;
+        endfunction
+    endclass
+    Editor h;
+    packet_t packets[2];
+    mixed_t mixed[2];
+    int i;
+    task automatic edit(inout bit [7:0] pair[2]);
+        pair[0] += 3;
+        pair[1] += 4;
+    endtask
+    initial begin
+        h = new;
+        i = 1;
+        packets[1].data[0] = 11;
+        packets[1].data[1] = 32;
+        packets[1].tail = 77;
+        h.bump(packets[1].data[1:0]);
+        good[0] = packets[1].data[1] == 33 && packets[1].data[0] == 13;
+        h.bump(packets[i].data[1:0]);
+        edit(packets[i].data[1:0]);
+        good[1] = packets[1].data[1] == 37 && packets[1].data[0] == 19 &&
+                  packets[1].tail == 77 && packets[0].data[0] == 0;
+        mixed[1].data[0] = 11;
+        mixed[1].data[1] = 32;
+        mixed[1].tail = 99;
+        edit(mixed[i].data[1:0]);
+        good[2] = mixed[1].data[1] == 35 && mixed[1].data[0] == 15 &&
+                  mixed[1].tail === 99;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))

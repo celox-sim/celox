@@ -1189,10 +1189,18 @@ pub(super) fn finish_subroutine_call(
                 position + 1
             )));
         }
+        let slice = id.is_some_and(|id| {
+            matches!(&native.expression(ungroup(id, native)).kind,
+                ExprKind::Select { dimension, .. }
+                if matches!(dimension.kind,
+                    DimensionKind::Range { .. } | DimensionKind::Indexed { .. }))
+        });
+        let output_slice =
+            written && slice && formal.is_some_and(|shape| !shape.unpacked.is_empty());
         if let Some(id) = id
-            && array
+            && (array || output_slice)
             && let Some(selected) =
-                dpi_member_select(id, written, native, tree, session, dimensions)?
+                array_member_select(id, written, native, tree, session, dimensions)?
         {
             value = Some(selected);
         } else if let Some(id) = id
@@ -1209,27 +1217,19 @@ pub(super) fn finish_subroutine_call(
         // if the slice covers the entire dimension. Keep the selected
         // elements as one array concatenation so flattening cannot turn
         // it back into a row with the original bounds (7.4.5, H.12.1).
-        // A two-state field can also have a conversion around its select.
-        if let Some(id) = id
-            && matches!(
-                value,
-                Some(
-                    Expr::Select { .. }
-                        | Expr::Ident(_)
-                        | Expr::Resize { .. }
-                        | Expr::Unary {
-                            op: UnaryOp::ToTwoState,
-                            ..
-                        }
-                )
+        let selected = matches!(
+            value,
+            Some(
+                Expr::Select { .. }
+                    | Expr::Ident(_)
+                    | Expr::Resize { .. }
+                    | Expr::Unary {
+                        op: UnaryOp::ToTwoState,
+                        ..
+                    }
             )
-            && array
-            && let ExprKind::Select { dimension, .. } = &native.expression(ungroup(id, native)).kind
-            && matches!(
-                dimension.kind,
-                DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
-            )
-        {
+        );
+        if array && slice && selected {
             value = value.map(|part| Expr::Concat(vec![part]));
         }
         if let Some(value) = &value {
@@ -1272,7 +1272,7 @@ fn member_output(target: Expr, read: Option<Expr>) -> Expr {
 /// Keep the field and its local selection separate. Flattening both into
 /// one run-time offset would lose the declaration that supplies the row
 /// bounds, and an invalid row must never address a neighbouring field.
-fn dpi_member_select(
+fn array_member_select(
     id: ExprId,
     written: bool,
     native: &Declarations,
@@ -1332,6 +1332,13 @@ fn dpi_member_select(
     if matches!(&selection.lvalue, LValue::Select {
         array_slice_width: Some(_), window: Some(window), ..
     } if window.at.is_some())
+        || matches!(
+            &selection.lvalue,
+            LValue::Select {
+                array_slice_reversed: true,
+                ..
+            }
+        )
     {
         return Ok(Some(crate::ast::statements::expr_from_selection(
             tree,

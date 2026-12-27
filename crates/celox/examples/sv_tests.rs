@@ -5144,6 +5144,73 @@ int edit(int *data, const svOpenArrayHandle flags) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_reversed_slices_preserve_order_across_a_timed_callback() {
+        let sv = r#"module top;
+    typedef struct { int data[2][5:3]; shortreal scale[5:3]; int tail; } packet_t;
+    class Holder;
+        packet_t item;
+    endclass
+    Holder h, saved;
+    int rows[2][5:3];
+    int row, owners, indices;
+    function automatic Holder owner();
+        owners++;
+        return h;
+    endfunction
+    function automatic int idx();
+        indices++;
+        return row;
+    endfunction
+    import "DPI-C" context task edit(inout int a[], inout int b[4:3], inout shortreal c[]);
+    export "DPI-C" task move;
+    task automatic move();
+        #1;
+        row = 0;
+        h.item.data[1][5] = 57;
+        h.item.scale[5] = 0.5;
+        h.item.tail = 7;
+        h = new;
+    endtask
+    initial begin
+        h = new;
+        saved = h;
+        row = 1;
+        h.item.data[1][3] = 31;
+        h.item.data[1][4] = 41;
+        h.item.scale[3] = 1.25;
+        h.item.scale[4] = 2.75;
+        rows[1][3] = 33;
+        rows[1][4] = 43;
+        edit(owner().item.data[idx()][3:4], rows[idx()][3:4], h.item.scale[3:4]);
+        if ($time != 1 || owners != 1 || indices != 2 ||
+            saved.item.data[1][3] != 32 || saved.item.data[1][4] != 42 ||
+            saved.item.data[1][5] != 57 || saved.item.tail != 7 ||
+            saved.item.scale[3] != 1.5 || saved.item.scale[4] != 3.0 ||
+            saved.item.scale[5] != 0.5 || rows[1][3] != 34 || rows[1][4] != 44 ||
+            h.item.data[0][3] != 0 || rows[0][4] != 0)
+            $fatal(1, "reversed array slice");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle a, int *b, const svOpenArrayHandle c) {
+    int *p = svGetArrayPtr(a);
+    float *q = svGetArrayPtr(c);
+    if (!q || q[0] != 1.25f || q[1] != 2.75f) return 1;
+    if (!p || svLeft(a, 1) != 0 || svRight(a, 1) != 1 ||
+        p[0] != 31 || p[1] != 41 || b[0] != 43 || b[1] != 33) return 1;
+    if (move()) return 1;
+    ++p[0]; ++p[1];
+    ++b[0]; ++b[1];
+    q[0] += 0.25f; q[1] += 0.25f;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_array_wrappers_check_rank_and_element_type() {
         let c = r#"#include "sv_dpi.h"
 void inspect(svOpenArrayHandle values) { (void)values; }"#;

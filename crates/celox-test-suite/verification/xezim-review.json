@@ -1830,6 +1830,10 @@
     "sv_fixed_property_slice_copy_out": {
       "title": "A fixed property slice used as an inout argument is not resolved again on return",
       "standard": "IEEE 1800-2023 4.9.7, 10.4.1, 13.5"
+    },
+    "sv_reversed_property_slice": {
+      "title": "A reversed unpacked slice reevaluates both its receiver and its row index",
+      "standard": "IEEE 1800-2023 4.9.7, 7.4.5, 7.6, 13.5"
     }
   },
   "cases": [
@@ -8503,6 +8507,14 @@
       "classification": "xezim_bug",
       "bug": "sv_fixed_property_slice_copy_out",
       "note": "xezim 0.11.7 calls owner() and base() once each, reports good=3 and leaves the new owner's array at 99, 98, 97, 96. Copy-out should evaluate each again after the task changes h and start, writing 7, 8 to the selected slice and 11 to the sibling modified by base()."
+    },
+    {
+      "suite": "sv",
+      "name": "class::reversed_property_slice_through_inout",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_reversed_property_slice",
+      "note": "xezim 0.11.7 accepts the reversed unpacked range but calls owner() 14 times and idx() 7 times across the read, copy-in and copy-out. It reads two zeros into pair, passes unknown values to edit and leaves both selected elements at zero. Each of the three evaluations should call each function once."
     }
   ]
 }

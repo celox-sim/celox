@@ -1929,26 +1929,49 @@ pub(super) fn map_output_lvalues<T>(
     fn collect<T>(
         expr: &sv::ir::Expr,
         two_state: bool,
+        reversed: Option<&sv::ir::Stream>,
         part: &mut impl FnMut(&sv::ir::Expr, bool) -> Option<T>,
         out: &mut Vec<T>,
     ) -> Option<()> {
-        match expr {
-            sv::ir::Expr::Concat(parts) if !parts.is_empty() => {
+        use sv::ir::{ConstExpr, Expr, UnaryOp};
+        if let Some((stream, selected)) = ff::reversed_slice(expr) {
+            return collect(selected, two_state, Some(stream), part, out);
+        }
+        match (expr, reversed) {
+            (Expr::Concat(parts), None) if !parts.is_empty() => {
                 for member in parts {
-                    collect(member, two_state, part, out)?;
+                    collect(member, two_state, None, part, out)?;
                 }
             }
-            sv::ir::Expr::Resize { expr, .. } => collect(expr, two_state, part, out)?,
-            sv::ir::Expr::Unary {
-                op: sv::ir::UnaryOp::ToTwoState,
-                expr,
-            } => collect(expr, true, part, out)?,
+            (Expr::Resize { expr, .. }, _) => collect(expr, two_state, reversed, part, out)?,
+            (
+                Expr::Unary {
+                    op: UnaryOp::ToTwoState,
+                    expr,
+                },
+                _,
+            ) => collect(expr, true, reversed, part, out)?,
+            // A child drives a reversed slice from the low end of the
+            // selected storage, one whole element per part. Preserve the
+            // original select so its offset still applies to every part.
+            (Expr::Select { .. }, Some(stream)) => {
+                let step = stream.slice?;
+                for low in (0..stream.width()).step_by(step) {
+                    let target = Expr::Select {
+                        expr: Box::new(expr.clone()),
+                        msb: ConstExpr::Literal((low + step - 1).to_string()),
+                        lsb: ConstExpr::Literal(low.to_string()),
+                        signed: false,
+                    };
+                    out.push(part(&target, two_state)?);
+                }
+            }
             _ => out.push(part(expr, two_state)?),
         }
         Some(())
     }
     let mut out = Vec::new();
-    collect(expr, false, &mut part, &mut out)?;
+    collect(expr, false, None, &mut part, &mut out)?;
     Some(out)
 }
 

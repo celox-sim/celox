@@ -550,6 +550,9 @@ fn child_output_driver_ranges(
 
 /// The names an output connection that is not an assignment target drives.
 fn output_connection_targets<'a>(expr: &'a sv::ir::Expr, targets: &mut Vec<&'a str>) {
+    if let Some((_, selected)) = ff::reversed_slice(expr) {
+        return output_connection_targets(selected, targets);
+    }
     match expr {
         sv::ir::Expr::Ident(name) => targets.push(name),
         sv::ir::Expr::Select { expr, .. }
