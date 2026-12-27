@@ -749,7 +749,9 @@ fn enter_kind(
                 expressions::check_declared(tree, name, dimensions)?;
             }
             values.push(
-                if strings::fixed_array_element(tree, session, id, native, dimensions) {
+                if !strings::string_value(&value, dimensions)
+                    && strings::fixed_array_element(tree, session, id, native, dimensions)
+                {
                     strings::call(StringOp::FromHandle, vec![value])
                 } else {
                     value

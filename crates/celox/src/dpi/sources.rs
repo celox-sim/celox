@@ -13,7 +13,7 @@ use std::{
 
 use celox_sv_analyzer::{
     ast::{CallbackScope, CallbackScopes, CallbackType},
-    ir::DpiType,
+    ir::{DpiRecordArray, DpiType},
 };
 use celox_sv_syntax::{
     BodyItemId, BodyItemKind, DataTypeKind, Declarations, Dimension, Direction, DpiKind,
@@ -50,6 +50,7 @@ struct DataType {
     // Unpacked structs require a C declaration in sv_dpi.h.
     record_position: Option<usize>,
     shape: Option<CallbackType>,
+    record_arrays: Vec<Vec<DpiRecordArray>>,
     enumeration: bool,
     sv: String,
     c: String,
@@ -188,9 +189,10 @@ impl Source<'_> {
         } else {
             self.text[self.range(ty.tokens)].to_owned()
         };
-        let shape = scope
-            .resolve(id, dimensions, port.is_none())
+        let layout = scope
+            .resolve_layout(id, dimensions, port.is_none())
             .map_err(|e| e.to_string())?;
+        let shape = layout.ty;
         let record_position = if shape.fields.is_empty() {
             None
         } else {
@@ -222,6 +224,7 @@ impl Source<'_> {
             rank: shape.unpacked.len(),
             open,
             shape: Some(shape),
+            record_arrays: layout.record_arrays,
         })
     }
 }
@@ -456,7 +459,11 @@ impl Subroutine {
                 {
                     layouts.insert(
                         name.clone(),
-                        shape.abi.aggregate_layout(&shape.unpacked, Some(record)),
+                        shape.abi.aggregate_layout_with_records(
+                            &shape.unpacked,
+                            Some(record),
+                            &ty.record_arrays,
+                        ),
                     );
                 }
                 writeln!(sv, "import \"DPI-C\" function void {name}(input longint h, input int count, {dir} {} data{});", packed.unwrap_or(&ty.sv),ty.dimensions).unwrap();
@@ -472,8 +479,8 @@ impl Subroutine {
                             " copy_strings({h}, {i}, {count}, {open}, sizeof(const char *), 0, 1);"
                         )
                         .unwrap();
-                    } else if let Some(record) =
-                        ty.shape.as_ref().and_then(|s| s.structure.as_ref())
+                    } else if let Some(shape) = &ty.shape
+                        && let Some(record) = &shape.structure
                     {
                         writeln!(
                             c,
@@ -481,21 +488,15 @@ impl Subroutine {
                             ty.c, record.bytes
                         )
                         .unwrap();
-                        for field in &record.fields {
-                            if field.ty == DpiType::String {
-                                let length: usize = field
-                                    .bounds
-                                    .iter()
-                                    .map(|(l, r)| l.abs_diff(*r) as usize + 1)
-                                    .product();
-                                write!(
-                                    copy_strings,
-                                    " copy_strings({h}, {i}, {count}, {open}, {}, {}, {length});",
-                                    record.bytes, field.byte_offset
-                                )
-                                .unwrap();
-                            }
-                        }
+                        records::copy_strings(
+                            &mut copy_strings,
+                            &ty.record_arrays,
+                            record,
+                            i,
+                            open,
+                            h,
+                            count,
+                        );
                     }
                 }
                 if packed.is_some() {

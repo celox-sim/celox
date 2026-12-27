@@ -500,8 +500,7 @@ fn storage_type(
                 let ty = if let Some(aggregate) = ty.unpacked_struct() {
                     // Each record occupies one cell of the member. Keep
                     // the declared type of each subfield for conversion
-                    // at its own precision and state count. Handles that
-                    // require tracing need separate storage.
+                    // at its own precision and state count.
                     if aggregate.leaves().iter().any(|leaf| {
                         leaf.default.is_some()
                             || leaf.r#type.container().is_some()
@@ -514,6 +513,7 @@ fn storage_type(
                                     | TypeKind::Implicit
                                     | TypeKind::Real
                                     | TypeKind::Shortreal
+                                    | TypeKind::String
                             )
                     }) {
                         return None;

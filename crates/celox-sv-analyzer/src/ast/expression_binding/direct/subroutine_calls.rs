@@ -1173,7 +1173,7 @@ pub(super) fn finish_subroutine_call(
                     Some(Expr::Call {
                         callee: Callee::System(
                             SystemFunction::Bitstoreal | SystemFunction::Bitstoshortreal
-                        ),
+                        ) | Callee::String(StringOp::FromHandle),
                         ..
                     })
                 );
