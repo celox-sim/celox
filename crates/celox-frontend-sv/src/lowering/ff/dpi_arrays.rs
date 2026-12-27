@@ -512,9 +512,14 @@ impl<'m> Ff<'_, 'm> {
             }
         }
         let get_type = |value: &Expr| self.dpi_array_source(value).ok()?.1;
-        if let Some((ObjectOp::Load(field), [Some(get)])) = object(expr)
-            && field.nullable
-        {
+        if let Some((ObjectOp::Load(field), [Some(get)])) = object(expr) {
+            if !field.nullable {
+                // A flat array member belongs to the class itself. A
+                // container-backed property instead uses its heap layout.
+                let ty = *self.m.dpi_properties.get(field)?;
+                return (!ty.unpacked_ranges().is_empty())
+                    .then(|| (ty.clone(), field.width as usize));
+            }
             let (
                 ObjectOp::Container {
                     op: ContainerOp::Get,

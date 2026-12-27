@@ -1356,6 +1356,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq good: expected 0x7, got 0x3",
                         ),
+                        ("xezim", "unpacked_structs::class_record_integral_array_fields") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x7, got 0x6",
+                        ),
                         ("verilator", "unpacked_structs::structure_array_dimensions") => (
                             "mismatch",
                             "execute",
@@ -1386,6 +1391,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::whole_record_property_array_references"
                             | "unpacked_structs::nested_record_array_property_references"
                             | "unpacked_structs::nested_record_array_property_copy"
+                            | "unpacked_structs::class_record_integral_array_fields"
                             | "unpacked_structs::string_fields_in_record_arrays"
                             | "floating_point::record_array_member_precision"
                             | "floating_point::record_output_member_index_effect"

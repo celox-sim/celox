@@ -4004,6 +4004,51 @@ void edit(item_t *t) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_class_record_integral_arrays_keep_their_layout() {
+        let sv = r#"module top;
+    typedef struct { byte first; logic [8:0] flags[-1:0]; int data[5:4]; byte last; } packet_t;
+    class Holder;
+        packet_t item;
+    endclass
+    Holder h;
+    import "DPI-C" context task edit(inout logic [8:0] flags[], inout int data[5:4]);
+    export "DPI-C" task pause_here;
+    task automatic pause_here();
+        #1;
+        h.item.last = 11;
+    endtask
+    initial begin
+        h = new;
+        h.item.first = 7;
+        h.item.flags[-1] = 9'b1x00z0110;
+        h.item.flags[0] = 9'd17;
+        h.item.data[5] = -23;
+        h.item.data[4] = 31;
+        edit(h.item.flags, h.item.data);
+        if ($time != 1 || h.item.first != 7 || h.item.last != 11 ||
+            h.item.flags[-1] !== 9'b1x00z0110 || h.item.flags[0] !== 9'b1000x01z1 ||
+            h.item.data[4] != 32 || h.item.data[5] != -23)
+            $fatal(1, "class array fields");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle flags, int *data) {
+    svLogicVecVal word;
+    if (svLeft(flags, 1) != -1 || svRight(flags, 1) != 0) return 1;
+    svGetLogicArrElem1VecVal(&word, flags, -1);
+    if (word.aval != 0x186 || word.bval != 0x90 || data[1] != -23) return 1;
+    if (pause_here()) return 1;
+    word.aval = 0x115;
+    word.bval = 0x12;
+    svPutLogicArrElem1VecVal(flags, &word, 0);
+    data[0]++;
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_timed_callback_updates_typed_fields_in_repeated_records() {
         let sv = r#"module top;
     typedef struct { int n; real x; logic v; shortreal y; } item_t;
