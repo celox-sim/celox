@@ -50,8 +50,7 @@ fn type_identifier(name: &str) -> bool {
         svOpenArrayHandle svBitVec32 svLogicVec32 svBitPackedArrRef svLogicPackedArrRef
         s_vpi_vecval p_vpi_vecval s_vpi_time p_vpi_time
         dpi_scope dpi_value dpi_buffer dpi_invocation dpi_signature dpi_user_data
-        entries entry_count active current serial scopes simulation_unit dpi_process
-        set_vector get_vector set_array copy_strings get_array
+        dpi_process
         malloc calloc free realloc strlen strcmp memcpy memcmp memset strcpy std";
     // Include the standard API declarations, including the numbered array
     // accessors generated with token pasting in svdpi.h.
@@ -79,7 +78,10 @@ fn type_identifier(name: &str) -> bool {
     header_identifier(name)
         && !dpi_api
         && !helper
-        && !TYPES.split_ascii_whitespace().any(|s| s == name)
+        && !TYPES
+            .split_ascii_whitespace()
+            .chain(super::PRIVATE_NAMES.split_ascii_whitespace())
+            .any(|s| s == name)
 }
 
 fn nested_name(ty: &CallbackType) -> &str {

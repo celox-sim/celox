@@ -3010,6 +3010,61 @@ int step(const celox_dpi_step_0_t_ *a, const celox_dpi_step_0_t *b) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_public_names_do_not_alias_private_callback_locals() {
+        let sv = r#"module top;
+    import "DPI-C" context call = function int start(input int n);
+    import "DPI-C" context result = function int finish(input int n);
+    export "DPI-C" current = function bump;
+    function automatic int bump(input int n);
+        return finish(n + 3);
+    endfunction
+    initial begin
+        if (start(38) != 42) $fatal(1,"linkage collision");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int call(int n) { return current(n); }
+int result(int n) { return n + 1; }"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_private_names_avoid_nested_typedefs() {
+        let sv = r#"module top;
+    typedef struct { int n; } celox_dpi_local_dpi_scope;
+    typedef struct { celox_dpi_local_dpi_scope inner; } outer_t;
+    import "DPI-C" context dpi_scope = function int f(input outer_t v);
+    outer_t p;
+    initial begin
+        p.inner.n = 41;
+        if (f(p) != 42) $fatal(1,"collision with nested type");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int dpi_scope(const outer_t *p) { return p->inner.n + 1; }"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_record_type_can_match_the_array_helper_count() {
+        let sv = r#"module top;
+    typedef struct { int n; } count;
+    import "DPI-C" context function int total(input count left, right);
+    initial begin
+        if (total('{38},'{4}) != 42) $fatal(1, "count type");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int total(const count *a, const count *b) {
+    return a->n + b->n;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_wrappers_name_escaped_record_types_once() {
         let sv = r#"module top;
     typedef struct { int n; } \strange::type ;
