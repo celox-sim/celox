@@ -429,6 +429,7 @@ pub struct Parameter {
 pub struct Port {
     randomizable: bool,
     pub(crate) tran_links: Vec<crate::ir::TranLink>,
+    pub(crate) clocking_input: Option<crate::ir::ClockingInputSkew>,
     is_const: bool,
     name: String,
     direction: PortDirection,
@@ -501,6 +502,7 @@ pub struct Signal {
     hierarchical: Option<String>,
     /// Internal state updated by processes sharing a disable or a procedural driver.
     pub(crate) shared_process_control: bool,
+    pub(crate) clocking_input: Option<crate::ir::ClockingInputSkew>,
     /// The force control the signal is (see `procedural_forces`).
     force_control: Option<crate::ir::ForceControl>,
     site: Option<crate::procedural::SourceSpan>,

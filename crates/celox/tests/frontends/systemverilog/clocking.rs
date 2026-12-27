@@ -97,6 +97,36 @@ fn virtual_clockvars_check_directions_and_block_event_uses() {
 }
 
 #[test]
+fn sampled_clockvars_require_one_step_input_skew() {
+    for skew in ["#0", "#1", "negedge"] {
+        for block in ["b.cb", "v.cb"] {
+            let source = format!(
+                "interface Bus(input bit clk);
+                    bit data;
+                    clocking cb @(posedge clk);
+                        input {skew} data;
+                    endclocking
+                    modport reader(clocking cb);
+                endinterface
+                module Top;
+                    bit clk, q;
+                    Bus b(clk);
+                    virtual Bus.reader v = b;
+                    initial begin
+                        @({block});
+                        q = $sampled({block}.data);
+                    end
+                endmodule"
+            );
+            let Err(error) = simulation(&source).build_interpreter() else {
+                panic!("accepted sampling {block}.data with {skew}");
+            };
+            assert!(error.to_string().contains("#1step"), "{skew}: {error}");
+        }
+    }
+}
+
+#[test]
 fn invalid_dynamic_cycle_counts_stop_the_process() {
     for count in ["-1", "32'hx", "32'hz"] {
         let source = format!(

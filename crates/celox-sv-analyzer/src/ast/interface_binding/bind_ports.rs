@@ -190,6 +190,7 @@ impl ModuleBinding<'_> {
                         package_variable: None,
                         hierarchical: None,
                         shared_process_control: false,
+                        clocking_input: port.clocking_input,
                         force_control: None,
                         site: port.site.clone(),
                     });
@@ -299,6 +300,7 @@ impl ModuleBinding<'_> {
                             signal.is_net,
                         )
                         .with_const(sampled)
+                        .with_clocking_input(signal.clocking_input)
                         .with_unresolved_net(signal.unresolved_net)
                         .with_net_resolution(signal.net_resolution),
                     );

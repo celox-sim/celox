@@ -12,6 +12,26 @@ endmodule"#)
  (top Top) (run_until 3)
  (assert_eq passed 1) (assert_eq failed 1) (assert_eq action_value 1))
 
+(case clockvar_predicate
+ ; A concurrent predicate samples the input side of an inout clockvar
+ ; using the value already sampled by its clocking block (16.5.1).
+ (source "clockvar.sv" #"module Top(output int passed, failed, live);
+ bit clk;
+ bit [7:0] data;
+ clocking cb @(posedge clk);
+    inout msg = data;
+ endclocking
+ p: assert property (@(cb) cb.msg == 7 && data == 7)
+    begin passed++; live = data; end else failed++;
+ initial begin
+    #1 data = 7;
+    #1 clk = 1;
+    data = 10;
+ end
+endmodule"#)
+ (top Top) (run_until 3)
+ (assert_eq passed 1) (assert_eq failed 0) (assert_eq live 10))
+
 ; disable iff reads the current value after NBA, not the sampled value.
 (case disable_iff_after_nba
  (source "disable.sv" #"module Top(output int passed, failed);
