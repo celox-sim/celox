@@ -487,6 +487,20 @@ pub(in crate::lowering) fn lvalue_from_expr(expr: &sv::ir::Expr) -> Option<Vec<s
                 use sv::ir::{BinaryOp, ConstExpr, SelectWindow};
                 let window = if literal(msb).is_some() && literal(lsb).is_some() {
                     None
+                } else if let ConstExpr::Binary {
+                    left,
+                    op: BinaryOp::Add,
+                    right,
+                } = top
+                    && **left == *base
+                {
+                    // A member selected from a record array starts at
+                    // the shared base, even if that base is itself a sum.
+                    Some(SelectWindow {
+                        lsb: 0,
+                        msb: literal(right)?,
+                        at: Some(Box::new(base.clone())),
+                    })
                 } else if let (
                     ConstExpr::Binary {
                         left: row,

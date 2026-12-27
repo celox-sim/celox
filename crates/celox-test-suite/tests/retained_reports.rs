@@ -1373,6 +1373,35 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq good: expected 0x7, got 0x3",
                         ),
+                        (
+                            "icarus",
+                            "class::reversed_property_slice_through_inout"
+                            | "class::reversed_two_state_member_through_inout",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("icarus", "class::reversed_slice_through_class_method") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:26: error: Malformed statement",
+                        ),
+                        (
+                            "verilator",
+                            "class::reversed_property_slice_through_inout"
+                            | "class::reversed_slice_through_class_method"
+                            | "class::reversed_two_state_member_through_inout",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "has reversed range order versus data type",
+                        ),
+                        ("xezim", "class::reversed_property_slice_through_inout") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x7, got 0x0",
+                        ),
                         ("verilator", "unpacked_structs::class_array_record_member_inout") => (
                             "mismatch",
                             "execute",

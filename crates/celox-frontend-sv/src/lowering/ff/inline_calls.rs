@@ -250,44 +250,15 @@ impl Ff<'_, '_> {
                 .actual(position, args, receiver_kept)
                 .map_err(unsupported)?;
             if param.leaves.is_empty() {
-                if let Some(rank) = param.r#type.dpi_open_rank().or_else(|| {
-                    param
-                        .r#type
-                        .is_dpi_sized_formal()
-                        .then(|| param.r#type.unpacked_ranges().len())
-                }) && let Some(expr) = &actual
-                    && !matches!(expr, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
+                if let Some(expr) = &actual
+                    && let Some((target, temp)) =
+                        self.capture_dpi_reference(param, id, expr, &mut outputs)?
                 {
-                    let (read, target) = if param.direction.is_written() {
-                        let (target, read, guards) = self.capture_dpi_array_actual(expr)?;
-                        (read, Some((target, guards)))
-                    } else {
-                        (expr.clone(), None)
-                    };
-                    let sized = param.r#type.is_dpi_sized_formal().then_some(id);
-                    let value = self.selected_dpi_array_value(rank, expr, &read, sized)?;
-                    let sv::ir::Expr::Ident(temp) = &value else {
-                        unreachable!()
-                    };
-                    references.push((param.name.clone(), id, self.m.id(temp).unwrap()));
-                    actual_names.insert(param.name.clone(), temp.clone());
-                    if let Some((target, guards)) = target {
-                        outputs.targets.push((value, target, guards, false));
-                    }
+                    actual_names.insert(param.name.clone(), temp);
+                    references.push((param.name.clone(), id, target));
                     continue;
                 }
                 if let Some(sv::ir::Expr::Ident(actual)) = &actual {
-                    if let Some(copy) = self.dpi_sequence_copy(param, actual)? {
-                        outputs.targets.push((
-                            copy.output,
-                            SystemActual::variables(vec![sv::ir::LValue::Ident(actual.clone())]),
-                            Vec::new(),
-                            false,
-                        ));
-                        actual_names.insert(param.name.clone(), copy.name);
-                        references.push((param.name.clone(), id, copy.id));
-                        continue;
-                    }
                     actual_names.insert(param.name.clone(), actual.clone());
                 }
                 match self.reference(name, param, actual)? {
@@ -785,6 +756,57 @@ impl Ff<'_, '_> {
         Ok(result)
     }
 
+    /// Bind a DPI array to its copy-in temporary and remember any
+    /// copy-out. Keep selection and permutation temporaries off the
+    /// recursive call stack while lowering the body of a nested import.
+    fn capture_dpi_reference(
+        &mut self,
+        param: &sv::ir::SubroutineParam,
+        id: SourceVarId,
+        expr: &sv::ir::Expr,
+        outputs: &mut CallOutputs,
+    ) -> Result<Option<(SourceVarId, String)>, sv::AnalyzerError> {
+        use sv::ir::{Expr, LValue};
+        if let Expr::Ident(actual) = expr
+            && self.m.id(actual).is_some()
+        {
+            let Some(copy) = self.dpi_sequence_copy(param, actual)? else {
+                return Ok(None);
+            };
+            outputs.targets.push((
+                copy.output,
+                SystemActual::variables(vec![LValue::Ident(actual.clone())]),
+                Vec::new(),
+                false,
+            ));
+            return Ok(Some((copy.id, copy.name)));
+        }
+        let sized = param.r#type.is_dpi_sized_formal().then_some(id);
+        let Some(rank) = param
+            .r#type
+            .dpi_open_rank()
+            .or_else(|| sized.map(|_| param.r#type.unpacked_ranges().len()))
+        else {
+            return Ok(None);
+        };
+        let (read, target) = if param.direction.is_written() {
+            let (target, read, guards) = self.capture_dpi_array_actual(expr)?;
+            (read, Some((target, guards)))
+        } else {
+            (expr.clone(), None)
+        };
+        let value = self.selected_dpi_array_value(rank, expr, &read, sized)?;
+        let Expr::Ident(temp) = &value else {
+            unreachable!()
+        };
+        let binding = (self.m.id(temp).unwrap(), temp.clone());
+        if let Some((target, guards)) = target {
+            let (_, value) = slice_output(expr, value);
+            outputs.targets.push((value, target, guards, false));
+        }
+        Ok(Some(binding))
+    }
+
     /// Prepare copy-out before lowering the body. Keep the temporary
     /// selection expressions off the stack of nested inlined calls.
     fn capture_call_output(
@@ -819,6 +841,7 @@ impl Ff<'_, '_> {
         // wrapper must use the same selection as a direct import,
         // including when its inout value is read before a callback.
         let value = procedural::argument_value(param, sv::ir::Expr::Ident(formal.clone()));
+        let (reference, value) = slice_output(reference, value);
         let record = super::process::unboxed_element(reference).is_some();
         if let Some(property) = PropertyRecord::from_output(param, reference) {
             if param.r#type.is_dpi_scalar_output() {

@@ -2434,6 +2434,39 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n<case>/source_0.sv:31: syntax error\n<case>/source_0.sv:31: error: Malformed statement\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:33: error: Syntax error in task arguments.\n<case>/source_0.sv:33: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::reversed_property_slice_through_inout",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::reversed_slice_through_class_method",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n<case>/source_0.sv:4: sorry: Unpacked structs not supported.\n",
+      "expectation": "Simulation",
+      "name": "class::reversed_two_state_member_through_inout",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
