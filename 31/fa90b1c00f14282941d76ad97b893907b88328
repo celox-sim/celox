@@ -10,3 +10,5 @@ rev 1 (initial) 2026-12-27 01:12 UTC
 Replay on the reviewed fix in 4e71548bea.
 
 Reuse declaration-bound watches for externally disabled exports after the lexical fix in #7161.
+
+Include current master clocking and x86 changes in the reviewed stack before checking slice and disable behavior.
