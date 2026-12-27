@@ -545,6 +545,83 @@ endmodule
   (four_state) (top Top) (run_until 1)
   (assert_eq updated 1) (assert_eq preserved 1) (assert_eq count 1))
 
+(case record_field_string
+  ; A receive writes a string handle into just one record. An
+  ; earlier copy of the array must keep the previous string.
+  (source "string.sv" #"
+module Top(output bit updated, preserved, output int left);
+    typedef struct { int tag; string text; } Line;
+    Line lines[], saved[];
+    string text = "received";
+    mailbox m = new;
+    initial begin
+        lines = new[1];
+        lines[0].tag = 13;
+        lines[0].text = "old";
+        saved = lines;
+        m.put(text);
+        m.peek(lines[0].text);
+        updated = lines[0].text == "received" && lines[0].tag == 13;
+        preserved = saved[0].text == "old";
+        left = m.num();
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq updated 1) (assert_eq preserved 1) (assert_eq left 1))
+
+(case record_field_object
+  ; The class handle is copied. The object it names is shared.
+  (source "object.sv" #"
+module Top(output bit same, output int tag, number);
+    class Item;
+        int id;
+    endclass
+    typedef struct { Item payload; int tag; } Packet;
+    Packet q[$], item;
+    Item msg = new;
+    mailbox m = new;
+    initial begin
+        q.push_back(item);
+        q.push_back(item);
+        m.get(q[1].payload);
+        msg.id = 23;
+        item = q[0];
+        same = item.payload == msg;
+        tag = item.tag;
+        number = item.payload.id;
+    end
+    initial begin
+        #1 void'(q.pop_front());
+        q[0].tag = 9;
+        #1 m.put(msg);
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq same 1) (assert_eq tag 9) (assert_eq number 23))
+
+(case record_field_real
+  ; The record stores the floating-point bits at the declared precision.
+  (source "real.sv" #"
+module Top(output bit updated, preserved, output int status);
+    typedef struct { real value; int tag; } Sample;
+    Sample a[string], saved[string];
+    mailbox #(real) m = new;
+    initial begin
+        a["key"].value = 1.5;
+        a["key"].tag = 7;
+        saved = a;
+        m.put(-2.25);
+        status = m.try_get(a["key"].value);
+        updated = a["key"].value == -2.25 && a["key"].tag == 7;
+        preserved = saved["key"].value == 1.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq updated 1) (assert_eq preserved 1) (assert_eq status 1))
+
 (case wide_element_member
   ; A receive changes one member of a value. The other fields and
   ; the record held by an earlier array copy keep their values.
