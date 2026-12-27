@@ -191,7 +191,8 @@ fn comb_processes_from_item(
 ) -> Result<(), AnalyzerError> {
     match &syntax_tree.declarations().body_item(item.id).kind {
         celox_sv_syntax::BodyItemKind::Clocking(id) => {
-            if let Some(block) = clocking::block(syntax_tree.declarations(), *id)? {
+            if let Some(mut block) = clocking::block(syntax_tree.declarations(), *id)? {
+                block.bind_drivers(|name| packed_dimensions.get(name).is_some());
                 for var in block.vars {
                     // A private variable contributes a strong continuous
                     // drive of each net connected to a clocking output.
