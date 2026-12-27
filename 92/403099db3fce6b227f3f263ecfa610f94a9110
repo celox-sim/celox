@@ -10,3 +10,5 @@ Replay on the reviewed fix in 76df232f45.
 Replay on the reviewed fix in 4e71548bea.
 
 Include current master clocking and x86 changes in the reviewed stack before checking slice and disable behavior.
+
+Keep generated slice bounds signed beyond int limits. Finish arithmetic at the width of the original index before widening it.
