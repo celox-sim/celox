@@ -1,0 +1,1 @@
+Fix #7264 Rustdoc CI by marking the packed WRITE_SLICE argument ranges as inline code.
