@@ -2798,6 +2798,128 @@ int check_call(int n) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_uvm_builtins_and_native_callbacks_share_a_scope() {
+        let sv = r#"module top;
+    import "DPI-C" context function int uvm_hdl_read(input string path, output logic [63:0] value);
+    import "DPI-C" context function int other(input int a);
+    int visible = 39;
+    initial begin
+        logic [63:0] value;
+        if (!uvm_hdl_read("top.visible", value) || value != 39 || other(visible) != 42)
+            $fatal(1, "mixed native and builtin");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int other(int a) { return a+3; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_uvm_package_exports_custom_functions() {
+        let sv = r#"package uvm_pkg;
+    import "DPI-C" context function int custom(input int a);
+    function automatic int bias(input int a);
+        return a + 3;
+    endfunction
+    export "DPI-C" function bias;
+endpackage
+module top;
+    import uvm_pkg::*;
+    initial begin
+        if (custom(39) != 42) $fatal(1, "user export");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int custom(int a) { return bias(a); }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_uvm_names_with_unrelated_signatures_use_native_code() {
+        let sv = r#"module top;
+    import "DPI-C" context function int uvm_hdl_read(input int data);
+    import "DPI-C" context function int other(input int a);
+    int visible = 39;
+    initial begin
+        logic [63:0] value;
+        if (uvm_hdl_read(39) != 42 || other(visible) != 42)
+            $fatal(1, "mixed native and builtin");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int other(int a) { return a+3; }
+int uvm_hdl_read(int data) { return data+3; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_uvm_renamed_builtin_shares_scope_with_an_export() {
+        let sv = r#"package uvm_pkg;
+    typedef logic [63:0] uvm_hdl_data_t;
+    import "DPI-C" context uvm_hdl_read = function int get_path(string path, inout uvm_hdl_data_t value);
+    int total;
+    export "DPI-C" function m__uvm_report_dpi;
+    function void m__uvm_report_dpi(int severity, string id, string message, int verbosity, string filename, int line);
+        if (severity==2 && id=="DPI" && message=="abc" && verbosity==2 && filename=="probe.sv") total += line;
+    endfunction
+endpackage
+module top;
+    import uvm_pkg::*;
+    import "DPI-C" context function int report();
+    int visible = 23;
+    initial begin
+        uvm_hdl_data_t data;
+        if (!get_path("top.visible", data) || data != 23) $fatal(1, "read");
+        if (report() != 7 || total != 29) $fatal(1, "export");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int report(void) {
+    svScope s=svGetScopeFromName("uvm_pkg");
+    if (!s) return -1;
+    svScope prev=svSetScope(s);
+    m__uvm_report_dpi(2, "DPI", "abc", 2, "probe.sv", 29);
+    svSetScope(prev);
+    return 7;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_uvm_names_with_unrelated_types_use_native_code() {
+        let sv = r#"module top;
+    typedef int uvm_hdl_data_t;
+    import "DPI-C" context function int uvm_hdl_read(input string name, output uvm_hdl_data_t data);
+    initial begin
+        uvm_hdl_data_t result;
+        if (uvm_hdl_read("custom", result) != 17 || result != 42)
+            $fatal(1, "user type");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int uvm_hdl_read(const char *path, int *data) {
+    *data = 42;
+    return svGetScope() && path[0] == 'c' ? 17 : 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callbacks_share_anonymous_record_formals() {
         let sv = r#"module top;
     import "DPI-C" context function int start(input struct { int x; byte tag; } data);
