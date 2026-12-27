@@ -2869,3 +2869,48 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 7))
+
+(case class_array_record_member_inout
+  (source "class_array_record_member_inout.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { int n; string text; bit [4:0] tag; } row_t;
+    class Holder;
+        row_t rows[5:4];
+    endclass
+    Holder banks[2];
+    int active;
+    int owners, indices, slot = 5;
+    function automatic int receiver();
+        owners++;
+        return active;
+    endfunction
+    function automatic int subscript();
+        indices++;
+        return slot;
+    endfunction
+    task automatic edit(inout string text);
+        active = 1;
+        slot = 4;
+        text = {text, "!"};
+    endtask
+    task automatic increment(inout int n);
+        n++;
+    endtask
+    initial begin
+        banks[0] = new;
+        banks[1] = new;
+        active = 0;
+        banks[0].rows[5].text = "original";
+        banks[1].rows[4].text = "other";
+        banks[1].rows[4].n = 8;
+        banks[1].rows[4].tag = 5'd19;
+        edit(banks[receiver()].rows[subscript()].text);
+        good[0] = banks[0].rows[5].text == "original" && banks[1].rows[4].text == "original!";
+        increment(banks[receiver()].rows[subscript()].n);
+        good[1] = banks[1].rows[4].n == 9 && banks[1].rows[4].tag == 5'd19 && banks[1].rows[4].text == "original!";
+        good[2] = owners == 4 && indices == 4;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))
