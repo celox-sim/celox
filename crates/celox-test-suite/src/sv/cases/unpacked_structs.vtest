@@ -2802,3 +2802,39 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 7))
+
+(case class_record_string_array_fields
+  (source "class_record_string_array_fields.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct {
+        byte id;
+        string text;
+        string names[5:4];
+        logic [4:0] code;
+    } item_t;
+    class Holder;
+        item_t item;
+    endclass
+    Holder h;
+    task automatic edit(inout item_t t);
+        if (t.names[4] == "lo") t.id++;
+        t.names[4] = t.text;
+        t.text = t.names[5];
+        t.names[5] = "new";
+    endtask
+    initial begin
+        h = new;
+        h.item.id = 5;
+        h.item.text = "word";
+        h.item.names[5] = "hi";
+        h.item.names[4] = "lo";
+        h.item.code = 5'b10101;
+        edit(h.item);
+        good[0] = h.item.id == 6 && h.item.text == "hi";
+        good[1] = h.item.names[4] == "word" && h.item.names[5] == "new";
+        good[2] = h.item.code === 5'b10101;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))

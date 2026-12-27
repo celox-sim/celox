@@ -420,12 +420,13 @@ pub(super) fn selected_value(
     if !suffix.is_empty()
         && let Some((property, receiver)) =
             objects::property(tree, session, base, native, dimensions)?
-        && property.field.handle.is_none()
+        && (property.field.handle.is_none() || property.string_array_field())
         && property.r#type.container().is_none()
         && !property.r#type.is_unpacked_struct_in(&session.types)
     {
         // The value has the positions of a `[N-1:0]` vector.
-        if !zero_based_vector(&property.r#type, tree, dimensions) {
+        if !property.string_array_field() && !zero_based_vector(&property.r#type, tree, dimensions)
+        {
             return Err(unsupported(
                 "read of a select of a class property that is not declared [N-1:0]",
             ));
@@ -952,7 +953,7 @@ pub(in crate::ast) fn object_place(
         (place, base)
     } else if let Some((property, receiver)) =
         objects::property(tree, session, base, native, dimensions)?
-        && property.field.handle.is_none()
+        && (property.field.handle.is_none() || property.string_array_field())
         && property.r#type.container().is_none()
         && !property.r#type.is_unpacked_struct_in(&session.types)
     {

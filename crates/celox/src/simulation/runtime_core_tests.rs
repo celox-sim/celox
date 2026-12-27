@@ -2721,6 +2721,44 @@ module Top(output int first, middle, last, tag);
         last = text.atoi();
     end
 endmodule"#;
+    collect_record_strings(source);
+}
+
+#[test]
+fn direct_interpreter_traces_each_string_in_a_class_record_array_field() {
+    // The class property is the last owner of the three string handles.
+    let source = r#"`timescale 1ns/1ns
+module Top(output int first, middle, last, tag);
+    typedef struct { int id; string names[4:2]; int tail; } record_t;
+    class Holder;
+        record_t item;
+    endclass
+    Holder h;
+    string text;
+    initial begin
+        h = new;
+        h.item.id = 31;
+        h.item.tail = 11;
+        for (int i = 0; i < 3; i++) begin
+            text.itoa(12340 + i);
+            h.item.names[2+i] = text;
+        end
+        text = "";
+        #1;
+        tag = h.item.id + h.item.tail;
+        #1;
+        text = h.item.names[2];
+        first = text.atoi();
+        text = h.item.names[3];
+        middle = text.atoi();
+        text = h.item.names[4];
+        last = text.atoi();
+    end
+endmodule"#;
+    collect_record_strings(source);
+}
+
+fn collect_record_strings(source: &str) {
     let mut sim = Simulation::from_sv_sources(
         vec![(source, std::path::Path::new("record_strings.sv"))],
         "Top",
