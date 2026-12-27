@@ -1004,6 +1004,9 @@ add = ["native-image", "interpreter"]
 [sv.cases."string::fixed_array_subroutine_suspension"]
 add = ["tiered"]
 
+[sv.cases."string::string_array_field_selector_copy_out"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."string_format::sformatf_in_expressions"]
 add = ["native-image"]
 
@@ -1143,6 +1146,9 @@ add = ["interpreter", "tiered"]
 add = ["interpreter", "tiered"]
 
 [sv.cases."unpacked_structs::class_record_string_array_fields"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::string_array_property_element_inout"]
 add = ["interpreter", "tiered"]
 
 [sv.cases."unpacked_structs::real_array_fields"]

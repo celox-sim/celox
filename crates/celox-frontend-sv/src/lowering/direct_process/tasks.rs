@@ -355,10 +355,7 @@ pub(super) fn call(
     // Copy-out resolves the place after the call. Stage selectors with
     // side effects once before the read-modify-write duplicates the address.
     let mut args = context.bind_outputs(task, args, order, save, |actual| {
-        (matches!(
-            floating::decoded_element(actual),
-            Some((SourceExpr::Select { .. }, _))
-        ) || ff::row_place(actual).is_some())
+        (ff::scalar_selection(actual).1.is_some() || ff::row_place(actual).is_some())
             && procedural::expr_calls(actual, &mut positions::needed)
     })?;
     let key = process
@@ -691,7 +688,7 @@ fn finish_call(
         match step {
             direct::DeferredOutput::Element(element) => {
                 let (mut actual, value) = *element;
-                requests::capture_float_selection(plan, context, process, &mut actual)?;
+                requests::capture_field_selection(plan, context, process, &mut actual)?;
                 let store = Stmt::Eval(context.place_output(&actual, &value)?);
                 block(plan, context, &[store], process, &mut scope)?;
             }

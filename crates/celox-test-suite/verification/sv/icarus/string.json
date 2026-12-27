@@ -575,6 +575,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n<case>/source_0.sv:31: syntax error\n<case>/source_0.sv:31: error: Syntax error in task arguments.\n<case>/source_0.sv:31: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "string::string_array_field_selector_copy_out",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
