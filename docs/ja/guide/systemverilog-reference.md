@@ -1220,6 +1220,9 @@ SystemVerilog 側の引数が変わらなければ C 関数の結果が変わっ
 `uvm_re_*` は Rust の `regex` クレートを使うため、まれな構文で POSIX 拡張正規表現と異なります。
 `uvm_dpi_get_next_arg_c` は `celox` と plusargs を返し、`uvm_dpi_get_tool_name_c` は `Celox` を返します。
 `uvm_hdl_read` は階層名で整数信号を読み出せます。packed 配列のビット選択・部分選択にも対応します。
+`uvm_hdl_check_path` は同じ規則でパスの有効性を確認し、
+`uvm_hdl_signal_size` は選択した部分のビット幅を返します。
+パスが見つからなければ、どちらも 0 を返します。
 その他の `uvm_hdl_*` と `uvm_polling_*` は利用不可を返します。
 UVM 1.2 の `uvm_re_match`・`uvm_glob_to_re`・`uvm_dump_re_cache`・`uvm_dpi_regcomp`・`uvm_dpi_regexec`・`uvm_dpi_regfree` も提供します。
 これらのレポート（`UVM/DPI/REGEX_INV`・`UVM/DPI/REGEX_MAX`・`UVM/DPI/REGCOMP` とキャッシュメッセージ）は

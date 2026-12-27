@@ -8,7 +8,8 @@ impl<B: SimBackend> Simulator<B> {
         &mut self,
         site: &HostRequestSite<SignalSlot>,
     ) -> Result<(), Halt> {
-        let ([path], [status, output]) = (site.args.as_slice(), site.results.as_slice()) else {
+        use celox_design::hdl_read;
+        let ([path], [status, rest @ ..]) = (site.args.as_slice(), site.results.as_slice()) else {
             return Err(SimulatorErrorCode::InternalError.into());
         };
         let handle = self
@@ -20,6 +21,22 @@ impl<B: SimBackend> Simulator<B> {
         let bytes = self.backend.heap().string(handle);
         let path = std::str::from_utf8(bytes).ok().map(str::to_owned);
         let selected = path.and_then(|path| self.hdl_selection(&path));
+        let output = match (site.operation, rest) {
+            (hdl_read::READ, [output]) => output,
+            (hdl_read::CHECK_PATH | hdl_read::SIGNAL_SIZE, []) => {
+                let result = if site.operation == hdl_read::CHECK_PATH {
+                    u32::from(selected.is_some())
+                } else {
+                    selected
+                        .and_then(|(_, _, width)| u32::try_from(width).ok())
+                        .unwrap_or(0)
+                };
+                self.backend.set(status.id, result);
+                self.dirty = true;
+                return Ok(());
+            }
+            _ => return Err(SimulatorErrorCode::InternalError.into()),
+        };
         let success = selected.is_some_and(|(signal, offset, width)| {
             if width > output.width {
                 return false;

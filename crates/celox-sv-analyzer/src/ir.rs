@@ -4218,6 +4218,19 @@ impl DpiImport {
         self.builtin
     }
 
+    /// The path operation of a UVM HDL lookup, including a renamed import.
+    pub fn hdl_read_operation(&self) -> Option<u32> {
+        use celox_design::hdl_read;
+        if self.builtin != Some(DpiBuiltin::HdlRead) {
+            return None;
+        }
+        Some(match self.c_name() {
+            "uvm_hdl_check_path" => hdl_read::CHECK_PATH,
+            "uvm_hdl_signal_size" => hdl_read::SIGNAL_SIZE,
+            _ => hdl_read::READ,
+        })
+    }
+
     /// The name SystemVerilog calls the function by.
     pub fn name(&self) -> &str {
         &self.name

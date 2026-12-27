@@ -1062,6 +1062,14 @@ impl HostRequestKind {
     }
 }
 
+/// Operations of a [`HostRequestKind::HdlRead`] site. The caller always
+/// passes a path and receives an integer. Only a read returns data as well.
+pub mod hdl_read {
+    pub const READ: u32 = 0;
+    pub const CHECK_PATH: u32 = 1;
+    pub const SIGNAL_SIZE: u32 = 2;
+}
+
 /// Operations on the built-in process class (IEEE 1800-2023 9.7) and the
 /// other synchronization objects the scheduler owns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
