@@ -344,15 +344,18 @@ impl Ff<'_, '_> {
                     values.push(value(id, width, kind));
                 } else {
                     let (id, name) = self.m.temp("mailbox_message", width, signed, four_state);
-                    // A mailbox transports a real as its IEEE bits. Mark
-                    // its precision before assigning to the destination.
-                    let slot = self.m.variables.get_mut(&id).unwrap();
-                    slot.value_kind = kind;
-                    slot.float = float;
-                    results.push(value(id, width, kind));
                     let (message, record) = mailbox_target(message);
                     let message_value = mailbox_value(record, Expr::Ident(name));
                     let (message, element) = record_element(message);
+                    // A mailbox transports a real as its IEEE bits. A record
+                    // stores the same bits. Ordinary variables need their
+                    // precision for the assignment to the destination.
+                    let slot = self.m.variables.get_mut(&id).unwrap();
+                    slot.value_kind = kind;
+                    if element.is_none() {
+                        slot.float = float;
+                    }
+                    results.push(value(id, width, kind));
                     let mut address = Vec::new();
                     let staged = self.sites.locations.enabled()
                         && matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxPeek);
