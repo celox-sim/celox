@@ -333,7 +333,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             if !item.scope_name().is_empty() {
                 return Err(unsupported("clocking block in a generate block"));
             }
-            let Some(block) = clocking::block(tree.declarations(), clocking)? else {
+            let Some(mut block) = clocking::block(tree.declarations(), clocking)? else {
                 continue;
             };
             let event = block
@@ -348,6 +348,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 state,
                 system_functions::Body::Process,
             );
+            block.bind_drivers(|name| item_dimensions.get(name).is_some());
             let wait = builder.native_timing_control(event)?;
             let edges = clocking::edge_processes(&block, &wait)?;
             let mut bodies = vec![(
