@@ -1,0 +1,14 @@
+Revision history for #7216:
+
+rev 2 (content) 2026-12-27 03:11 UTC — Replay on the reviewed fix in 2b2df28b00.  Preserve the self-determined arithmetic width of unsigned slice positions before extending for overlap checks.
+rev 1 (initial) 2026-12-27 03:11 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7216,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"d0fe414db17c6e7a7628298195494735964afe3b","timestamp_iso":"2026-12-27T03:11:52Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"d0fe414db17c6e7a7628298195494735964afe3b","new_sha":"5e7f260d7158666de26f0b0468c985e75218aa40","timestamp_iso":"2026-12-27T03:11:52Z","reason":"Replay on the reviewed fix in 2b2df28b00.\n\nPreserve the self-determined arithmetic width of unsigned slice positions before extending for overlap checks.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/d0fe414db17c6e7a7628298195494735964afe3b...5e7f260d7158666de26f0b0468c985e75218aa40"}]} -->
+
+Replay on the reviewed fix in 76df232f45.
+
+Replay on the reviewed fix in 4e71548bea.
+
+Include current master clocking and x86 changes in the reviewed stack before checking slice and disable behavior.
+
+Keep generated slice bounds signed beyond int limits. Finish arithmetic at the width of the original index before widening it.
