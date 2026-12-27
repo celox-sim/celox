@@ -1853,6 +1853,9 @@ impl BigUintExt for BigUint {
 #[derive(Default)]
 pub struct Registers {
     slots: Vec<RegisterSlot>,
+    // The verifier allows arbitrary usize IDs. Keep dense lookups fast
+    // without letting a single large ID determine the allocation size.
+    sparse: HashMap<RegisterId, RegisterSlot>,
     small_enabled: bool,
     generation: u64,
 }
@@ -1904,19 +1907,40 @@ impl Registers {
 
     fn rebuild(&mut self, register_map: &HashMap<RegisterId, RegisterType>, four_state: bool) {
         self.small_enabled = !four_state;
-        let size = register_map.keys().map(|id| id.0 + 1).max().unwrap_or(0);
+        let limit = register_map.len().saturating_mul(2);
+        let size = register_map
+            .keys()
+            .map(|id| id.0.saturating_add(1))
+            .max()
+            .unwrap_or(0)
+            .min(limit);
         self.slots.clear();
         self.slots.resize_with(size, RegisterSlot::default);
-        for (id, register_type) in register_map {
-            self.slots[id.0].width = register_type.width();
-            self.slots[id.0].signed = register_type.is_signed();
-            self.slots[id.0].logic = matches!(register_type, RegisterType::Logic { .. });
+        self.sparse.clear();
+        for (&id, register_type) in register_map {
+            let slot = self
+                .slots
+                .get_mut(id.0)
+                .unwrap_or_else(|| self.sparse.entry(id).or_default());
+            slot.width = register_type.width();
+            slot.signed = register_type.is_signed();
+            slot.logic = matches!(register_type, RegisterType::Logic { .. });
         }
+    }
+
+    fn slot(&self, id: RegisterId) -> Option<&RegisterSlot> {
+        self.slots.get(id.0).or_else(|| self.sparse.get(&id))
+    }
+
+    fn slot_mut(&mut self, id: RegisterId) -> Option<&mut RegisterSlot> {
+        self.slots
+            .get_mut(id.0)
+            .or_else(|| self.sparse.get_mut(&id))
     }
 
     fn begin_execution(&mut self) {
         if self.generation == u64::MAX {
-            for slot in &mut self.slots {
+            for slot in self.slots.iter_mut().chain(self.sparse.values_mut()) {
                 slot.generation = 0;
             }
             self.generation = 1;
@@ -1926,7 +1950,7 @@ impl Registers {
     }
 
     fn initialized_value(&self, id: RegisterId) -> Option<&RegisterValue> {
-        self.slots.get(id.0).and_then(|slot| {
+        self.slot(id).and_then(|slot| {
             (slot.generation == self.generation)
                 .then_some(slot.value.as_ref())
                 .flatten()
@@ -1954,8 +1978,10 @@ impl Registers {
     }
 
     pub fn set(&mut self, id: RegisterId, value: SIRValue) {
-        if let Some(slot) = self.slots.get_mut(id.0) {
-            let small = if self.small_enabled && slot.width <= 64 && value.mask.is_zero() {
+        let small_enabled = self.small_enabled;
+        let generation = self.generation;
+        if let Some(slot) = self.slot_mut(id) {
+            let small = if small_enabled && slot.width <= 64 && value.mask.is_zero() {
                 value.payload.to_u64()
             } else {
                 None
@@ -1964,40 +1990,43 @@ impl Registers {
                 Some(value) => RegisterValue::small(value & mask_u64(slot.width)),
                 None => RegisterValue::Wide(value),
             });
-            slot.generation = self.generation;
+            slot.generation = generation;
         }
     }
 
     fn set_small(&mut self, id: RegisterId, value: u64) {
-        if let Some(slot) = self.slots.get_mut(id.0) {
-            debug_assert!(self.small_enabled && slot.width <= 64);
+        let generation = self.generation;
+        debug_assert!(self.small_enabled);
+        if let Some(slot) = self.slot_mut(id) {
+            debug_assert!(slot.width <= 64);
             slot.value = Some(RegisterValue::small(value & mask_u64(slot.width)));
-            slot.generation = self.generation;
+            slot.generation = generation;
         }
     }
 
     fn set_value(&mut self, id: RegisterId, value: RegisterValue) {
-        if let Some(slot) = self.slots.get_mut(id.0) {
+        let generation = self.generation;
+        if let Some(slot) = self.slot_mut(id) {
             slot.value = Some(value);
-            slot.generation = self.generation;
+            slot.generation = generation;
         }
     }
 
     fn accepts_small(&self, id: RegisterId) -> bool {
-        self.small_enabled && self.slots.get(id.0).is_some_and(|slot| slot.width <= 64)
+        self.small_enabled && self.slot(id).is_some_and(|slot| slot.width <= 64)
     }
 
     fn width(&self, id: RegisterId) -> usize {
-        self.slots.get(id.0).map_or(0, |slot| slot.width)
+        self.slot(id).map_or(0, |slot| slot.width)
     }
 
     fn is_signed(&self, id: RegisterId) -> bool {
-        self.slots.get(id.0).is_some_and(|slot| slot.signed)
+        self.slot(id).is_some_and(|slot| slot.signed)
     }
 
     fn ty(&self, id: RegisterId) -> RegisterType {
         let width = self.width(id);
-        if self.slots.get(id.0).is_some_and(|slot| slot.logic) {
+        if self.slot(id).is_some_and(|slot| slot.logic) {
             RegisterType::Logic { width }
         } else {
             RegisterType::Bit {

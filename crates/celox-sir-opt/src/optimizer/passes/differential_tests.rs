@@ -242,3 +242,73 @@ fn stored_value(b: &mut SIRBuilder<Addr>, dst: RegisterId, value: SIRValue) {
         width,
     ));
 }
+
+fn sparse_ids() -> Unit {
+    let mut b = SIRBuilder::new();
+    let first = b.alloc_logic(8);
+    let high = b.alloc_logic(8);
+    b.emit(SIRInstruction::Imm(first, SIRValue::new(0x95u8)));
+    b.emit(SIRInstruction::Imm(high, SIRValue::new(0xacu8)));
+    for (offset, source) in [(0, first), (4, high)] {
+        b.emit(SIRInstruction::Store(
+            object(STABLE_REGION),
+            SIROffset::Static(offset),
+            4,
+            source,
+            vec![],
+            vec![],
+        ));
+    }
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 5,
+        args: vec![first, high],
+    });
+    sparse_register(finish(b), high)
+}
+
+fn sparse_register(mut unit: Unit, high: RegisterId) -> Unit {
+    let last = RegisterId(usize::MAX);
+    let ty = unit.register_map.remove(&high).unwrap();
+    unit.register_map.insert(last, ty);
+    for block in unit.blocks.values_mut() {
+        for ins in &mut block.instructions {
+            if let Some(dst) = ins.defined_register_mut()
+                && *dst == high
+            {
+                *dst = last;
+            }
+            ins.for_each_use_mut(|r| {
+                if *r == high {
+                    *r = last
+                }
+            });
+        }
+    }
+    unit.verify_result().unwrap();
+    unit
+}
+
+#[test]
+fn sparse_ids_do_not_bound_mask_inference() {
+    use super::analysis::sir_analysis::{
+        known_two_state_registers, known_two_state_registers_for_options,
+        known_two_state_registers_with_objects,
+    };
+
+    let unit = sparse_ids();
+    let options = PassOptions {
+        four_state: true,
+        known_two_state_objects: Some(Default::default()),
+        ..Default::default()
+    };
+    let flags = known_two_state_registers(&unit);
+    assert!(flags.contains(&RegisterId(usize::MAX)));
+    assert_eq!(
+        known_two_state_registers_for_options(&unit, &options).unwrap(),
+        flags
+    );
+    assert_eq!(
+        known_two_state_registers_with_objects(&unit, &Default::default(), &Default::default()),
+        flags
+    );
+}
