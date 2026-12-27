@@ -293,6 +293,62 @@ endmodule"#)
 endmodule"#)
  (top Top) (run_until 0) (assert_eq id 5) (assert_eq same 1))
 
+(case interface_initializer
+  ; Static initialization creates a separate mailbox in each interface.
+  (source "init.sv" #"
+interface Link #(parameter int Capacity = 1);
+    mailbox queue = new(Capacity);
+endinterface
+module Top(output int single, pair, same, first, second, pending);
+    Link a();
+    Link #(2) b();
+    initial begin
+        same = a.queue == b.queue;
+        single = a.queue.try_put(int'(17));
+        single += 2 * a.queue.try_put(int'(19));
+        pair = b.queue.try_put(int'(17));
+        pair += 2 * b.queue.try_put(int'(19));
+        a.queue.get(first);
+        b.queue.get(second);
+        pending = b.queue.num();
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq single 1) (assert_eq pair 3) (assert_eq same 0)
+  (assert_eq first 17) (assert_eq second 17) (assert_eq pending 1))
+
+(case interface_clocking_mailbox
+  ; A sampled handle still identifies the mailbox that the interface
+  ; constructed before the first clock event.
+  (source "clock.sv" #"
+interface Channel(input bit clk);
+    mailbox #(int) inbox = new;
+    clocking cb @(posedge clk);
+        input #0 inbox;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Read(Channel.monitor p, output int value);
+    initial begin
+        @(p.cb);
+        p.cb.inbox.get(value);
+    end
+endmodule
+module Top(output int value, left);
+    bit clk;
+    Channel ch(clk);
+    Read r(ch, value);
+    initial begin
+        ch.inbox.put(37);
+        #1 clk = 1;
+        #1 left = ch.inbox.num();
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq value 37) (assert_eq left 0))
+
 ; A typeless FIFO remembers the type of each message. A failed try_get
 ; or try_peek leaves both the destination and the head alone (15.4.6-9).
 (case untyped_mixed_messages
