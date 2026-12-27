@@ -1073,9 +1073,6 @@ struct InterfaceDecl {
     /// holds a handle of a covergroup of the interface names the covergroup,
     /// or another type declaration that does.
     types: HashMap<String, Span>,
-    /// The named type each type declaration of the interface stands for,
-    /// such as `cg` of `typedef cg cg_t;`, by the declared name.
-    aliases: HashMap<String, String>,
     /// The references to interface-scope names in the interface text.
     references: Vec<(Span, String)>,
     /// The start offsets of the assignment targets in the interface text.
@@ -3350,7 +3347,6 @@ impl InterfaceDecl {
             names: HashSet::default(),
             covergroups: HashMap::default(),
             types: HashMap::default(),
-            aliases: HashMap::default(),
             references: Vec::new(),
             lvalues: HashSet::default(),
             clockings: HashMap::default(),
@@ -3645,14 +3641,6 @@ impl InterfaceDecl {
                 }
                 self.declare(native_name(&alias.name))?;
                 self.types.insert(native_name(&alias.name), span);
-                if let native::TypeAliasTarget::DataType(target) = alias.target
-                    && let native::DataTypeKind::Named(segments) = &native.data_type(target).kind
-                    && let [segment] = segments.as_slice()
-                    && segment.arguments.is_none()
-                {
-                    self.aliases
-                        .insert(native_name(&alias.name), native_name(&segment.name));
-                }
                 self.items.push(Item::Constant {
                     span,
                     header: HeaderForm::Constant,
@@ -3695,15 +3683,12 @@ impl InterfaceDecl {
             }
             native::BodyItemKind::Data(id) => {
                 let declaration = match native.data_declaration(*id) {
-                    native::DataDeclaration::Variables(declaration) => declaration,
-                    // `cg c = new;`: a variable of a covergroup type of the
-                    // interface that its initializer constructs (19.3).
-                    native::DataDeclaration::Constructed(declaration)
-                        if self.covergroup_type(declaration, native).is_some() =>
-                    {
-                        declaration
-                    }
-                    _ => {
+                    // A static interface variable may allocate its value at
+                    // declaration time (6.8). The interface body binds the
+                    // initializer in each instance, including covergroups.
+                    native::DataDeclaration::Variables(declaration)
+                    | native::DataDeclaration::Constructed(declaration) => declaration,
+                    native::DataDeclaration::Unconverted(_) => {
                         return Err(unsupported(format!(
                             "dynamic array or class variable in interface `{}`",
                             self.name
@@ -3914,35 +3899,6 @@ impl InterfaceDecl {
             }
         }
         Ok(())
-    }
-
-    /// The covergroup type of the interface, declared before it, whose
-    /// variables `declaration` declares: by its name or through type
-    /// declarations of the interface that stand for it.
-    fn covergroup_type(
-        &self,
-        declaration: &native::VariableDeclaration,
-        native: &native::Declarations,
-    ) -> Option<String> {
-        let native::DataTypeKind::Named(segments) = &native.data_type(declaration.data_type).kind
-        else {
-            return None;
-        };
-        let [segment] = segments.as_slice() else {
-            return None;
-        };
-        if segment.arguments.is_some() {
-            return None;
-        }
-        let mut name = native_name(&segment.name);
-        // Each type declaration is declared once, so the chain ends.
-        for _ in 0..=self.aliases.len() {
-            if self.covergroups.contains_key(&name) {
-                return Some(name);
-            }
-            name = self.aliases.get(&name)?.clone();
-        }
-        None
     }
 
     fn add_member(&mut self, member: Member) -> Result<(), AnalyzerError> {
