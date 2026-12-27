@@ -812,6 +812,54 @@ endmodule"#)
   (assert (== x_mask 7))
   (assert (== z_mask 15)))
 
+(case local_enum_members
+  ; The member hides an enclosing localparam only within the block.
+  (source "local_enum.sv" #"
+module Top(output int inner, outer, width);
+    localparam int PENDING = 7;
+    function automatic int sample();
+        enum logic signed [3:0] {ERR = -2, PENDING, OK = 1} state = PENDING;
+        return state + 5;
+    endfunction
+    initial begin
+        inner = sample();
+        begin
+            enum bit [2:0] {PENDING = 3, DONE} state;
+            state = PENDING;
+            width = $bits(PENDING) + state + DONE;
+        end
+        outer = PENDING;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq inner 4) (assert_eq outer 7) (assert_eq width 10))
+
+(case local_enum_dimensions
+  (source "array.sv" #"
+module Top(output int count, last);
+    initial begin
+        enum {START = 1, STOP} data[STOP];
+        data[1] = STOP;
+        count = $size(data);
+        last = data[1];
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq count 2) (assert_eq last 2))
+
+(case local_enum_reject_duplicate
+  (source "duplicate.sv" #"
+module Top;
+    initial begin
+        enum {A, B} first;
+        enum {B, C} second;
+    end
+endmodule
+"#)
+  (top Top) (expect reject))
+
 (case inline_enum_state_machine
   (source "inline_enum.sv" #"
     module Top(input bit clk, reset, output int q, output bit constants_ok);

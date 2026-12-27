@@ -193,15 +193,40 @@ impl BodyBuilder<'_, '_, '_> {
             .expect("a body always has a scope")
             .entries
             .push(hidden);
+        self.declare_enum_members(target, &ty, members)?;
+        let shadowed = self.type_aliases.insert(name.clone(), ty.clone());
+        self.dims.type_aliases.insert(name.clone(), ty);
+        self.names
+            .scopes
+            .last_mut()
+            .expect("a body always has a scope")
+            .shadowed_types
+            .push((name, shadowed));
+        Ok(())
+    }
+
+    // Both typedefs and variable declarations introduce the members of
+    // an inline enum into the enclosing scope (IEEE 1800-2023 6.19).
+    fn declare_enum_members(
+        &mut self,
+        target: celox_sv_syntax::TypeId,
+        ty: &Type,
+        members: EnumMemberConstants,
+    ) -> Converted<()> {
         let binding = parameters::enum_constant_type(
             &self.tree,
             self.session,
             target,
-            &ty,
+            ty,
             &self.dims.const_env,
             &self.type_aliases,
         )?;
         for (member, literal) in members.exprs {
+            if self.declared_here(&member) {
+                return types::invalid_enumeration(format!(
+                    "duplicate declaration of enumeration member `{member}` in one scope"
+                ));
+            }
             let r#type = members.types[&member];
             let entry = self.take_binding(&member, None, 0);
             if let Some(&number) = members.numbers.get(&member) {
@@ -230,15 +255,39 @@ impl BodyBuilder<'_, '_, '_> {
                 .entries
                 .push(entry);
         }
-        let shadowed = self.type_aliases.insert(name.clone(), ty.clone());
-        self.dims.type_aliases.insert(name.clone(), ty);
-        self.names
-            .scopes
-            .last_mut()
-            .expect("a body always has a scope")
-            .shadowed_types
-            .push((name, shadowed));
         Ok(())
+    }
+
+    /// A declaration may not repeat a name of its own scope, such as a
+    /// subroutine argument (IEEE 1800-2023 6.21).
+    fn declared_here(&self, name: &str) -> bool {
+        let scope = self.names.scopes.last().expect("a body always has a scope");
+        scope.entries.iter().any(|entry| entry.source == name)
+    }
+
+    fn local_enum_variables(
+        &mut self,
+        native: &celox_sv_syntax::VariableDeclaration,
+    ) -> Converted<Vec<Signal>> {
+        // Bind the base before the new members shadow any outer
+        // constants. They are then visible in the dimensions and
+        // initializers of all the variables in the declaration.
+        let id = native.data_type;
+        let mut base = type_binding::bind(id, &self.tree, self.session, &self.dims)?
+            .ok_or_else(|| unsupported("local enumeration type"))?;
+        types::freeze_bounds(&mut base, &self.tree.functions, &self.dims.const_env);
+        let mut members = EnumMemberConstants::default();
+        let mut env = (*self.dims.const_env).clone();
+        parameters::enum_members_of(
+            &self.tree,
+            self.session,
+            id,
+            &mut env,
+            &self.type_aliases,
+            &mut members,
+        )?;
+        self.declare_enum_members(id, &base, members)?;
+        type_binding::variable_signals(native, &self.tree, self.session, &self.dims, None, &base)
     }
 
     /// Declare native local variables and return their initializations.
@@ -270,16 +319,26 @@ impl BodyBuilder<'_, '_, '_> {
             }
             _ => return Err(unsupported("local declaration")),
         };
-        let signals = type_binding::local_signals(
-            native,
-            &self.tree,
-            self.session,
-            &self.dims.const_env,
-            &self.type_aliases,
-            self.dims.type_declarations.as_ref(),
-            None,
-            Some(&self.dims),
-        )?;
+        let signals = if matches!(
+            self.syntax()
+                .declarations()
+                .data_type(native.data_type)
+                .kind,
+            celox_sv_syntax::DataTypeKind::Enum { .. }
+        ) {
+            self.local_enum_variables(native)?
+        } else {
+            type_binding::local_signals(
+                native,
+                &self.tree,
+                self.session,
+                &self.dims.const_env,
+                &self.type_aliases,
+                self.dims.type_declarations.as_ref(),
+                None,
+                Some(&self.dims),
+            )?
+        };
         let mut stmts = Vec::new();
         for (mut signal, assignment) in signals.into_iter().zip(native.variables.iter()) {
             if signal.r#type.is_unpacked_struct_in(&self.session.types)
@@ -295,14 +354,7 @@ impl BodyBuilder<'_, '_, '_> {
                     &self.dims,
                 )?;
             }
-            // A declaration may not repeat a name of its own scope, such as
-            // a subroutine argument (IEEE 1800-2023 6.21).
-            let scope = self.names.scopes.last().expect("a body always has a scope");
-            if scope
-                .entries
-                .iter()
-                .any(|entry| entry.source == signal.name())
-            {
+            if self.declared_here(signal.name()) {
                 return Err(unsupported(format!(
                     "duplicate declaration of `{}` in one scope",
                     signal.name()
