@@ -380,6 +380,103 @@ endmodule
   (top Top) (run_until 7)
   (assert_eq result 23))
 
+(case net_drive_nested_modport
+  ; A private driver belongs to the clocking block in Bus. The
+  ; Channel's other driver stays visible to inout sampling (14.16).
+  (source "nested_net.sv" #"
+interface Channel;
+    logic [3:0] other = 4'b1010;
+    wire [3:0] data;
+    assign data = other;
+endinterface
+interface Bus(input bit clk);
+    Channel ch();
+    clocking cb @(posedge clk);
+        inout tx = ch.data[2:1];
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Producer(Bus.driver b);
+    initial #1 b.cb.tx <= 2'b11;
+endmodule
+module Top(output bit [4:0] ok);
+    bit clk;
+    Bus bus(clk);
+    Producer p(bus);
+    virtual Bus.driver v;
+    always #5 clk = ~clk;
+    initial begin
+        v = bus;
+        #2 ok[0] = bus.ch.data === 4'b1010;
+        #4 ok[1] = bus.ch.data === 4'b1x10 && v.cb.tx === 2'b01;
+        bus.ch.other = 4'bzzzz;
+        #1 ok[2] = bus.ch.data === 4'bz11z;
+        v.cb.tx[0] <= 'z;
+        #9 ok[3] = bus.ch.data === 4'bz1zz && v.cb.tx === 2'b11;
+        v.cb.tx <= 'z;
+        #10 ok[4] = bus.ch.data === 4'bzzzz;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 27)
+  (assert_eq ok 31))
+
+(case net_drive_nested_concat
+  (source "joint.sv" #"
+interface Channel;
+    wire [7:0] data;
+    assign data[7:6] = 2'b01;
+    assign data[1:0] = 2'b11;
+endinterface
+interface Bus(input bit clk);
+    Channel ch();
+    bit [1:0] tag;
+    clocking cb @(posedge clk);
+        output tx = {ch.data[5:4], tag, ch.data[3:2]};
+    endclocking
+    initial #1 cb.tx <= 6'b10_11_01;
+endinterface
+module Top(output bit [7:0] first, second, output int tags);
+    bit clk;
+    Bus bus(clk);
+    always #5 clk = ~clk;
+    initial begin
+        #6 first = bus.ch.data;
+        tags = bus.tag;
+        bus.cb.tx[4:1] <= 4'b1011;
+        #10 second = bus.ch.data;
+        tags = tags * 4 + bus.tag;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq first 103) (assert_eq second 127) (assert_eq tags 13))
+
+(case net_drive_nested_generate
+  ; The name before the dot can be the module itself or a generated
+  ; scope. Each selected net still gets just one driver per bit.
+  (source "qualified.sv" #"
+module Top(output bit [7:0] result);
+    bit clk;
+    uwire [3:0] local_net;
+    assign local_net[1:0] = 2'b01;
+    for (genvar i = 0; i < 2; ++i) begin : lane
+        uwire [3:0] data;
+        assign data[3:2] = 2'b11;
+    end
+    clocking cb @(posedge clk);
+        output #2 tx = {Top.local_net[3:2], lane[1].data[1:0]};
+    endclocking
+    always #5 clk = ~clk;
+    initial begin
+        #1 cb.tx <= 4'b1011;
+        #7 result = {local_net, lane[1].data};
+    end
+endmodule
+"#)
+  (top Top) (run_until 9)
+  (assert_eq result 159))
+
 (case net_drive_port
   ; Implicitly typed output ports inherit net kind, even with a packed
   ; range (23.2.2.3). The inout clockvar samples the resolved net.

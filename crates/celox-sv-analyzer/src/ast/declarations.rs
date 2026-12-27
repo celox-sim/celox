@@ -511,6 +511,32 @@ pub(super) fn declared_scope(
     Box::new(PackedDimensions::new(variables, env, aliases))
 }
 
+/// The same declaration supplies a clocking connection's dimensions
+/// and determines whether its fully bound name denotes a net.
+fn clocking_sources<'a>(
+    declared: &'a [Signal],
+    ports: &'a [Port],
+    imported: &'a scope::ScopeSymbols,
+) -> impl Iterator<Item = (&'a str, &'a Type, bool)> {
+    let signal = |s: &'a Signal| (s.name(), s.r#type(), s.is_net());
+    declared
+        .iter()
+        .map(signal)
+        .chain(
+            ports
+                .iter()
+                .chain(&imported.ports)
+                .map(|p| (p.name(), p.r#type(), p.is_net())),
+        )
+        .chain(
+            imported
+                .state_signals
+                .iter()
+                .chain(&imported.signals)
+                .map(signal),
+        )
+}
+
 /// Bind both the type of a clockvar and its output connection in the
 /// scope of the clocking declaration (IEEE 1800-2023 14.5).
 pub(super) fn clocking_scope(
@@ -525,18 +551,7 @@ pub(super) fn clocking_scope(
     // Hierarchical names and interface members bind to signals
     // imported by the scope (14.5, 23.6).
     let imported = scope::imported(tree);
-    for (name, ty) in ports
-        .iter()
-        .chain(&imported.ports)
-        .map(|p| (p.name(), p.r#type()))
-        .chain(
-            imported
-                .state_signals
-                .iter()
-                .chain(&imported.signals)
-                .map(|s| (s.name(), s.r#type())),
-        )
-    {
+    for (name, ty, _) in clocking_sources(&[], ports, &imported) {
         if scope.get(name).is_none() {
             let dimensions = procedural::bound_dimensions_from_type(
                 ty,
@@ -614,7 +629,7 @@ pub(super) fn signals_from_body_item(
     // The event, the time and the sampled values of a clocking block.
     if let BodyItemKind::Clocking(clocking) = owner.kind {
         clocking::check_scope(tree, clocking)?;
-        let Some(block) = clocking::block(native, clocking)? else {
+        let Some(mut block) = clocking::block(native, clocking)? else {
             return Ok(());
         };
         let stored = || {
@@ -667,12 +682,24 @@ pub(super) fn signals_from_body_item(
                         )));
                     };
                     if var.output.is_some() {
-                        clocking::output_parts(var, tree, session, &scope)?;
+                        let parts = clocking::output_parts(var, tree, session, &scope)?;
+                        // Resolve hierarchical names before deciding which
+                        // operands need a continuous driver (14.5, 14.16).
+                        for (index, part) in parts.iter().enumerate() {
+                            if let Some((_, ty, true)) =
+                                clocking_sources(declared, &ports, &imported)
+                                    .find(|(name, _, _)| *name == part.name)
+                            {
+                                let driver = clocking::net_driver(&block.name, &var.name, index);
+                                expressions.insert(driver, ty.clone());
+                            }
+                        }
                     }
                     expressions.insert(var.signal.clone(), ty);
                 }
             }
         }
+        block.bind_drivers(|name| expressions.contains_key(name));
         let declared = clocking::signals(
             &block,
             selected_name,

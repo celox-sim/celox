@@ -199,6 +199,28 @@ pub(super) struct Block<'a> {
     pub(super) vars: Vec<Clockvar>,
 }
 
+pub(super) fn net_driver(block: &str, var: &str, index: usize) -> String {
+    format!("%netdrive${}${}${index}", component(block), component(var))
+}
+
+impl Block<'_> {
+    /// A hierarchical target's net kind becomes known when its path
+    /// binds, after lexical discovery of the clocking block. Recover the
+    /// private drivers declared at that point for all subsequent uses.
+    pub(super) fn bind_drivers(&mut self, declared: impl Fn(&str) -> bool) {
+        for var in &mut self.vars {
+            for (index, leaf) in var.leaves.iter_mut().enumerate() {
+                if leaf.expression.is_some() && leaf.driver.is_none() {
+                    let name = net_driver(&self.name, &var.name, index);
+                    if declared(&name) {
+                        leaf.driver = Some(name);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The sampling process publishes these variables and the event together.
 /// Port views must see them in the same scheduler region (14.13).
 pub(super) fn is_sample_or_marker(name: &str) -> bool {
@@ -447,11 +469,7 @@ pub(super) fn block(
                     if is_net(&leaf.signal) {
                         // Keep even repeated occurrences of the same net
                         // independent, including overlapping slices.
-                        leaf.driver = Some(format!(
-                            "%netdrive${}${}${index}",
-                            component(&name),
-                            component(&var)
-                        ));
+                        leaf.driver = Some(net_driver(&name, &var, index));
                     }
                 }
             }
@@ -808,7 +826,9 @@ pub(super) fn signals(
     push(drives_matured(&block.name), count);
     for var in &block.vars {
         for leaf in var.drivers() {
-            let ty = signal_type(&leaf.signal, ports, declared)
+            let ty = expressions
+                .get(leaf.target())
+                .or_else(|| signal_type(&leaf.signal, ports, declared))
                 .ok_or_else(|| unsupported("clocking output net declaration"))?;
             push(leaf.target().to_owned(), sample_type(ty));
         }
@@ -1303,7 +1323,7 @@ pub(super) fn interface_outputs(
         let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind else {
             continue;
         };
-        let Some(block) = block(native, id)? else {
+        let Some(mut block) = block(native, id)? else {
             continue;
         };
         let dims = dimensions.get_or_insert_with(|| {
@@ -1313,6 +1333,7 @@ pub(super) fn interface_outputs(
             dims.parameter_values = parameter_values(session).into();
             dims
         });
+        block.bind_drivers(|name| dims.get(name).is_some());
         let vars = outputs.entry(block.name).or_default();
         for var in block.vars {
             if let Some(output) = var.output {

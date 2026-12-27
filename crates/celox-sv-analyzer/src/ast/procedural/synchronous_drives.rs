@@ -67,8 +67,9 @@ impl BodyBuilder<'_, '_, '_> {
                 .cloned()
                 .ok_or_else(no_output)?
         } else {
-            let declaration = clocking::declared(&self.tree, &block)?
+            let mut declaration = clocking::declared(&self.tree, &block)?
                 .ok_or_else(|| unsupported(format!("clocking block `{block}` of another scope")))?;
+            declaration.bind_drivers(|name| self.dims.get(name).is_some());
             let variable = declaration
                 .vars
                 .iter()
