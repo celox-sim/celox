@@ -894,6 +894,17 @@
     },
     {
       "category": "Types",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:17:33: error: expected Semicolon, found IntegerLiteral '21'\n    17 |         data[1].u = tagged Full 21;\n       |                                 ^~\n<case>/source_0.sv:21:39: error: expected Semicolon, found IntegerLiteral '31'\n    21 |         q[0].items[1].u = tagged Full 31;\n       |                                       ^~\n<case>/source_0.sv:22:39: error: expected Semicolon, found IntegerLiteral '47'\n    22 |         q[1].items[1].u = tagged Full 47;\n       |                                       ^~\nParsed 3 file(s): 3 descriptions, 3 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::record_array_checked_receivers",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:15:28: error: expected Semicolon, found Identifier 'x'\n    15 |         u = tagged Payload x;\n       |                            ^\n<case>/source_0.sv:16:28: error: expected Semicolon, found Identifier 'y'\n    16 |         v = tagged Payload y;\n       |                            ^\nParsed 3 file(s): 3 descriptions, 2 errors, 0 warnings\n",
       "expectation": "Simulation",
       "name": "unpacked_structs::record_array_leaf_in_tagged_payload",

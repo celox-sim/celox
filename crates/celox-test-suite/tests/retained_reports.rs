@@ -1099,9 +1099,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Malformed event control expression.",
                         ),
-                        ("icarus", "unpacked_structs::record_array_checked_indices") => {
-                            ("compile_error", "compile", "source_0.sv:3: syntax error")
-                        }
+                        (
+                            "icarus",
+                            "unpacked_structs::record_array_checked_indices"
+                            | "unpacked_structs::record_array_checked_receivers",
+                        ) => ("compile_error", "compile", "source_0.sv:3: syntax error"),
                         (
                             "icarus",
                             "types::selected_row_slices" | "types::selected_row_slices_four_state",

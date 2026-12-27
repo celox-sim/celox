@@ -6,7 +6,7 @@ use sv::ir::{Callee, Expr as SourceExpr, StringOp, SystemFunction};
 use synchronization::{format_call, request};
 
 pub(super) fn host(callee: &Callee) -> bool {
-    if matches!(callee,Callee::Object(op) if matches!(op.as_ref(),sv::ir::ObjectOp::RecordArrayBits(_)|sv::ir::ObjectOp::Pattern(_)|sv::ir::ObjectOp::TaggedEquality{..}))
+    if matches!(callee,Callee::Object(op) if matches!(op.as_ref(),sv::ir::ObjectOp::RecordArrayBits(_)|sv::ir::ObjectOp::Pattern(_)|sv::ir::ObjectOp::TaggedEquality{..}|sv::ir::ObjectOp::TaggedAccess{..}))
     {
         return true;
     }
@@ -574,6 +574,17 @@ pub(super) fn stage_in_scope(
                     ObjectOp::Pattern(pattern) => {
                         *expr = traversal.aggregate_pattern(pattern.clone(), args).ok()?;
                         return Some(());
+                    }
+                    ObjectOp::TaggedAccess { .. } => {
+                        let [Some(actual), Some(member)] = args.as_mut_slice() else {
+                            return None;
+                        };
+                        stage(plan, context, process, actual)?;
+                        let mut value = context.expr(actual, None)?;
+                        capture(plan, context, process, &mut value)?;
+                        let temp = context.temporary(plan, value, None)?;
+                        *expr = member.substitute(sv::ir::TAGGED_VALUE, &temp)?;
+                        return stage(plan, context, process, expr);
                     }
                     ObjectOp::TaggedEquality { width } => {
                         let [Some(left), Some(right), Some(predicate)] = args.as_slice() else {
