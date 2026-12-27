@@ -147,44 +147,47 @@ pub(in crate::ast) fn selection(
             return Err(unsupported("member of a record array without all indices"));
         }
         let mut guards = Vec::new();
-        if direct::holds_tagged(ty) {
+        let mut current = ty.clone();
+        let mut count = 0;
+        let tagged = direct::holds_tagged(ty);
+        for part in std::iter::once(&element.first).chain(&element.nested) {
             // Bind the same index sites for the guard and the selected
             // value. A guard uses the value of the indexed element, not
             // the entire leaf containing all the records.
-            let mut current = ty.clone();
-            let mut count = 0;
-            for part in std::iter::once(&element.first).chain(&element.nested) {
+            if tagged {
                 for &id in &part.indices {
                     let index = direct::runtime_index_value(id, native, tree, session, dimensions)?;
                     std::sync::Arc::make_mut(&mut scope.member_indices).insert(id, index);
                 }
-                count += part.indices.len();
-                let (checks, selected) =
-                    packed_structs::element_guards(&current.members, &part.members, || {
-                        read(
-                            value.clone(),
-                            ty,
-                            &steps[..count],
-                            native,
-                            tree,
-                            session,
-                            &scope,
-                        )
-                    })?
-                    .ok_or_else(|| unsupported("structure array member"))?;
-                guards.extend(checks);
-                current = selected;
-                count += part.members.len();
             }
+            count += part.indices.len();
+            let (checks, selected) =
+                packed_structs::element_guards(&current.members, &part.members, || {
+                    read(
+                        value.clone(),
+                        ty,
+                        &steps[..count],
+                        native,
+                        tree,
+                        session,
+                        &scope,
+                    )
+                })?
+                .ok_or_else(|| unsupported("structure array member"))?;
+            guards.extend(checks);
+            current = selected;
+            count += part.members.len();
         }
-        let lvalue = direct::indexed_members::lvalue(
+        let mut lvalue = direct::indexed_members::lvalue(
             element, &suffix, native, tree, session, &scope, false,
         )?;
+        let real_kind = (suffix.len() == current.unpacked_ranges().len()).then(|| current.kind());
+        member_state(&mut lvalue, real_kind);
         return Ok(Selection {
             lvalue,
             guards,
             scope,
-            real_kind: None,
+            real_kind,
         });
     }
     let (guards, real_kind) = if parts.len() > 1 {
@@ -227,6 +230,17 @@ pub(in crate::ast) fn selection(
         scope,
         real_kind,
     })
+}
+
+/// A real's stored bits are two-state even when another member gives
+/// the record four-state storage. Convert an invalid selection to the
+/// member's default before decoding the bits (IEEE 1800-2023 7.4.5).
+pub(super) fn member_state(lvalue: &mut LValue, kind: Option<TypeKind>) {
+    if matches!(kind, Some(TypeKind::Real | TypeKind::Shortreal))
+        && let LValue::Select { is_2state, .. } = lvalue
+    {
+        *is_2state = true;
+    }
 }
 
 /// The value that `steps` select of `value`, of type `ty`.

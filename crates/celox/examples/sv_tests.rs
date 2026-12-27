@@ -1143,6 +1143,53 @@ void edit(svOpenArrayHandle h) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_arrays_keep_typed_fields_in_repeated_records() {
+        let sv = r#"module top;
+    typedef struct { logic [36:0] flags; real x; shortreal y; chandle p; int n; } item_t;
+    typedef struct { byte tag; item_t items[5:4]; int tail; } batch_t;
+    batch_t q[$], first, data[];
+    import "DPI-C" context function void edit(inout batch_t a[]);
+    initial begin
+        first.tag = 7;
+        first.items[4].x = 1.25;
+        first.items[5].y = -2.5;
+        first.items[4].flags = {1'bz, 4'b0x01, 32'd9};
+        first.items[5].n = 33;
+        first.tail = 12;
+        q.push_back(first);
+        q.push_back(first);
+        edit(q);
+        if (q[1].items[4].x != 2.5 || q[1].items[5].y != -1.25 ||
+            q[1].items[5].n != 42 || q[1].items[4].p == null ||
+            q[1].items[4].flags !== {1'bz, 4'b0x01, 32'd10} ||
+            q[1].tag != 7 || q[1].tail != 13 || q[0] !== first)
+            $fatal(1, "queue of nested records");
+        data = new[2];
+        data[1] = first;
+        edit(data);
+        if (data[1] !== q[1] || data[0].items[5].n !== 0 ||
+            data[0].items[4].flags !== 'x || data[0].items[4].x != 0.0)
+            $fatal(1, "dynamic array of nested records");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle h) {
+    static int token;
+    batch_t *b = svGetArrElemPtr1(h, 1);
+    if (!b || b->tag != 7 || b->tail != 12) return;
+    item_t *lo = &b->items[0], *hi = &b->items[1];
+    if (lo->flags[1].bval != 0x14 || lo->flags[1].aval != 5 || lo->p) return;
+    lo->x *= 2;
+    hi->y += 1.25f;
+    lo->p = &token;
+    hi->n += lo->flags[0].aval++;
+    ++b->tail;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_compares_floating_values_in_sequences_of_records() {
         let sv = r#"module top;
     typedef struct { real values[2]; shortreal f; int id; } item_t;
@@ -3336,6 +3383,102 @@ endmodule"#;
 void edit(batch_t *b) {
     b->items[1][1].lanes[0] += b->items[0][0].flags[1];
     b->code += 2;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_selects_a_real_row_through_two_arrays_of_records() {
+        let sv = r#"module top;
+    typedef struct { shortreal y; real coeff[-1:2][7:5]; byte id; } item_t;
+    typedef struct { real sentinel[8]; item_t items[5:4]; int tail; } batch_t;
+    batch_t q[$], empty;
+    int calls, idx = 4;
+    function automatic int pos();
+        calls++;
+        return idx;
+    endfunction
+    task automatic scale(inout shortreal y);
+        y *= -0.5;
+    endtask
+    import "DPI-C" context function void adjust(inout real row[]);
+    initial begin
+        q.push_back(empty);
+        q[0].sentinel[0] = 77.5;
+        q[0].items[4].id = 7;
+        q[0].items[4].y = 3.5;
+        q[0].items[4].coeff[2][7] = 1.25;
+        q[0].items[4].coeff[2][6] = 0.75;
+        q[0].items[4].coeff[2][5] = 0.125;
+        q[0].items[5].coeff[2][7] = 42.5;
+        scale(q[0].items[idx].y);
+        adjust(q[0].items[pos()].coeff[2]);
+        idx = 90;
+        adjust(q[0].items[pos()].coeff[2]);
+        if (calls != 2 || q[0].items[4].coeff[2][7] != 1.5 ||
+            q[0].items[4].coeff[2][6] != -0.5 || q[0].items[4].coeff[2][5] != 0.125 ||
+            q[0].items[5].coeff[2][7] != 42.5 || q[0].items[4].id != 7 ||
+            q[0].sentinel[0] != 77.5 || q[0].items[4].y != -1.75)
+            $fatal(1, "nested row or sibling");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void adjust(const svOpenArrayHandle h) {
+    if (svLeft(h, 1) != 7 || svRight(h, 1) != 5) return;
+    double *data = svGetArrayPtr(h);
+    if (data) {
+        data[2] += 0.25;
+        data[1] -= 1.25;
+    }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_timed_callback_updates_typed_fields_in_repeated_records() {
+        let sv = r#"module top;
+    typedef struct { int n; real x; logic v; shortreal y; } item_t;
+    typedef struct { byte tag; item_t items[5:4]; int tail; } batch_t;
+    import "DPI-C" context task start(inout batch_t b);
+    export "DPI-C" task adjust;
+    task automatic adjust(inout batch_t b);
+        #3;
+        b.items[5].y += 0.25;
+        b.items[4].x += b.items[5].y;
+        b.items[5].n += b.items[4].n;
+        b.items[4].v = b.items[5].v;
+    endtask
+    batch_t value;
+    int bad = 9;
+    initial begin
+        value.tag = 7;
+        value.items[4].n = 40;
+        value.items[4].x = 0.125;
+        value.items[5].v = 1;
+        value.items[5].y = -1.5;
+        start(value);
+        if (value.items[bad].x != 0.0 || value.items[bad].y != 0.0)
+            $fatal(1, "invalid indices must read zero for both precisions");
+        if ($time != 3 || value.tag != 7 || value.tail != 6 ||
+            value.items[5].n != 42 || value.items[4].v !== 1 ||
+            value.items[4].x != -1.0 || value.items[5].y != -1.25)
+            $fatal(1, "mixed fields across a timed callback");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int start(batch_t *b) {
+    if (b->items[0].n != 40 || b->items[1].y != -1.5f) return 0;
+    b->items[1].n = 2;
+    if (adjust(b)) return 1;
+    if (b->items[1].n == 42 && b->items[0].v == sv_1) b->tail = 6;
+    b->items[0].x += 0.125;
+    return 0;
 }"#;
         for four_state in [false, true] {
             run_dpi(sv, c, four_state).unwrap();

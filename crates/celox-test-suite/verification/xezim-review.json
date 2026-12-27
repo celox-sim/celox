@@ -1782,6 +1782,18 @@
     "sv_queue_records_four_state_equality": {
       "title": "Equality misses differing fields in queues of four-state unpacked structures",
       "standard": "IEEE 1800-2023 7.6, 11.2.2, 11.4.5"
+    },
+    "sv_nested_record_array_real_equality": {
+      "title": "Comparisons disagree on real numbers in embedded arrays of records",
+      "standard": "IEEE 1800-2023 6.12, 7.6, 11.2.2, 11.4.5"
+    },
+    "sv_record_output_index_evaluations": {
+      "title": "An output actual indexing an array within a queued record evaluates the member index several times",
+      "standard": "IEEE 1800-2023 4.9.7, 13.5"
+    },
+    "sv_nested_record_array_invalid_index": {
+      "title": "Invalid indices retain writes to members of an embedded record array",
+      "standard": "IEEE 1800-2023 7.4.5, Table 7-1"
     }
   },
   "cases": [
@@ -8359,6 +8371,30 @@
       "classification": "xezim_bug",
       "bug": "sv_queue_records_four_state_equality",
       "note": "In xezim 0.11.7 the comparison flags are 1 instead of 15. Changing an X bit to Z does not change case equality. A known mismatch in a wide logic field or a different integer member still yields X for logical equality."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::record_array_member_precision",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_nested_record_array_real_equality",
+      "note": "In xezim 0.11.7 the comparison flags are 3 instead of 15. The row with negative zero compares unequal to the row with positive zero. After a member changes to 0.5, case inequality of the arrays is still false."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::record_output_member_index_effect",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_output_index_evaluations",
+      "note": "The output task copies once to items[pos()].x. In xezim 0.11.7, pos() runs four times instead of once. The selected value and the write to the sibling field both survive (good=3)."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::mixed_record_array_member",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_nested_record_array_invalid_index",
+      "note": "In xezim 0.11.7 the flags are 11 instead of 15. Index -19 is outside [4:3]. After writes at that index, the logic and int members read back 0 and 7 instead of X and 0."
     }
   ]
 }

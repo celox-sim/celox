@@ -627,7 +627,12 @@ pub(super) fn selected_value(
             read_runtime_index_value(*id, native, tree, session, dimensions)?;
         }
     }
-    let lvalue = selected_lvalue(root, native, tree, session, dimensions, false)?;
+    let mut lvalue = selected_lvalue(root, native, tree, session, dimensions, false)?;
+    let member = member_context(root, native, tree, session, dimensions)?;
+    let kind = member
+        .as_ref()
+        .and_then(|(_, ty)| ty.unpacked_ranges().is_empty().then(|| ty.kind()));
+    value_selects::member_state(&mut lvalue, kind);
     let value = expr_from_lvalue(tree, &session.types, &lvalue, dimensions);
     let storage_guards = unpacked_structs::member_tag_checks(base, native, dimensions);
     if let Expr::Ident(name) = &value
@@ -645,14 +650,11 @@ pub(super) fn selected_value(
         ));
     }
     let value = packed_structs::checked_value(storage_guards, value, tree, dimensions)?;
-    let Some((guards, ty)) = member_context(root, native, tree, session, dimensions)? else {
+    let Some((guards, _)) = member else {
         return Ok(value);
     };
     let value = packed_structs::checked_value(guards, value, tree, dimensions)?;
-    Ok(unpacked_structs::real_from_bits(
-        ty.unpacked_ranges().is_empty().then(|| ty.kind()),
-        value,
-    ))
+    Ok(unpacked_structs::real_from_bits(kind, value))
 }
 
 fn parameter_suffix(

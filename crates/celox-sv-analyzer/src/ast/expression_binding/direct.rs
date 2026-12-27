@@ -1513,7 +1513,11 @@ fn path_context(
             guards.extend(checks);
             ty = member;
         }
-        let ty = if ty.unpacked_ranges.is_empty() {
+        let ty = if ty.unpacked_ranges.is_empty()
+            || matches!(
+                ty.kind(),
+                TypeKind::Real | TypeKind::Shortreal | TypeKind::String
+            ) {
             selected_type(authored, root, ty, native, tree, session, dimensions)?
         } else {
             dimensions::operand_shape(authored, tree, session, dims)?

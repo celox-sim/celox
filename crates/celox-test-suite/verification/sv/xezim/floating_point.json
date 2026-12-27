@@ -277,9 +277,31 @@
     },
     {
       "category": "Operators",
+      "detail": "floating_point::record_array_member_precision at 1069:3: assert_eq good: expected 0xf, got 0x3",
+      "expectation": "Simulation",
+      "name": "floating_point::record_array_member_precision",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "floating_point::record_array_value_comparison at 1040:3: assert_eq good: expected 0x7, got 0x1",
       "expectation": "Simulation",
       "name": "floating_point::record_array_value_comparison",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "floating_point::record_output_member_index_effect at 1125:3: assert_eq good: expected 0x7, got 0x3",
+      "expectation": "Simulation",
+      "name": "floating_point::record_output_member_index_effect",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,
