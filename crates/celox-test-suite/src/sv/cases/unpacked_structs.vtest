@@ -2838,3 +2838,34 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 7))
+
+(case string_array_property_element_inout
+  (source "string_array_property_element_inout.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { int tag; string names[5:4]; } record_t;
+    class Holder;
+        record_t item;
+    endclass
+    Holder a, b, active;
+    int index = 4;
+    task automatic edit(inout string name);
+        active = b;
+        index = 5;
+        name = {name, "!"};
+    endtask
+    initial begin
+        a = new;
+        b = new;
+        active = a;
+        a.item.names[4] = "original";
+        b.item.names[4] = "neighbor";
+        b.item.names[5] = "other";
+        edit(active.item.names[index]);
+        good[0] = a.item.names[4] == "original";
+        good[1] = b.item.names[4] == "neighbor";
+        good[2] = b.item.names[5] == "original!";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))

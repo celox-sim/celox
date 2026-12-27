@@ -181,7 +181,7 @@ fn reference_members<'a>(
     (names.len() == parts.len()).then(|| names.iter().zip(parts))
 }
 
-/// Merge a floating-point payload into the current bits of an array property.
+/// Merge a typed element into the current bits of an array property.
 fn replace_element(
     field: &SourceExpr,
     value: SourceExpr,
@@ -623,8 +623,17 @@ impl<'a> Context<'a> {
                 arg_order: vec![],
             };
         }
+        let string = match ff::scalar_selection(actual) {
+            (place @ SourceExpr::Select { expr, .. }, Some((_, sv::ir::DpiType::String)))
+                if ff::process::property_load(expr).is_some() =>
+            {
+                target = place;
+                true
+            }
+            _ => false,
+        };
         let row = ff::row_place(actual);
-        if (decoded.is_some() || row.is_some())
+        if (decoded.is_some() || row.is_some() || string)
             && let SourceExpr::Select { expr, lsb, .. } = target
         {
             let expr = row.unwrap_or(expr);
