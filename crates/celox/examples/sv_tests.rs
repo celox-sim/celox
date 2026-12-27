@@ -4864,6 +4864,50 @@ int edit(svOpenArrayHandle h) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_chandle_arrays_preserve_rows_across_callbacks() {
+        let sv = r#"module top;
+    typedef chandle row_t[5:4];
+    row_t data[2];
+    import "DPI-C" function chandle token(input int id);
+    import "DPI-C" function int inspect(input chandle items[]);
+    import "DPI-C" context task swap_handles(inout chandle items[]);
+    export "DPI-C" task pause_here;
+    task automatic pause_here();
+        #1;
+        data[0][4] = token(3);
+    endtask
+    initial begin
+        data[1][5] = token(2);
+        if (!inspect(data[1])) $fatal(1, "input");
+        swap_handles(data[1]);
+        if ($time != 1 || data[1][5] != null || data[1][4] != token(2) ||
+            data[0][4] != token(3)) $fatal(1, "chandle copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static char tokens[4];
+void *token(int id) { return &tokens[id]; }
+int inspect(const svOpenArrayHandle items) {
+    void **p = svGetArrElemPtr1(items, 5);
+    void **q = svGetArrElemPtr1(items, 4);
+    return svLeft(items, 1) == 5 && svRight(items, 1) == 4 &&
+           p && q && *p == token(2) && !*q;
+}
+int swap_handles(const svOpenArrayHandle items) {
+    if (!inspect(items) || pause_here()) return 1;
+    void **p = svGetArrElemPtr1(items, 5);
+    void **q = svGetArrElemPtr1(items, 4);
+    *q = *p;
+    *p = 0;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_array_wrappers_check_rank_and_element_type() {
         let c = r#"#include "sv_dpi.h"
 void inspect(svOpenArrayHandle values) { (void)values; }"#;
