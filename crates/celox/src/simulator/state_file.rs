@@ -400,6 +400,7 @@ impl<B: SimBackend> Simulator<B> {
     /// Validate support and settle before a timed owner synchronizes termination.
     /// Capture must follow that synchronization, since final procedures can write state.
     pub(crate) fn prepare_save_state(&mut self) -> Result<(), StateError> {
+        self.check_dpi_stack()?;
         if !self.components.is_empty() {
             return Err(CheckpointError::ExternalComponents.into());
         }
