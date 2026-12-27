@@ -584,12 +584,7 @@ const BUILTINS: &[(&str, DpiBuiltin, Option<Kind>, &[(Kind, bool)])] = {
         ),
         ("uvm_dpi_regfree", ReFree, None, &[(Chandle, false)]),
         ("uvm_dpi_get_tool_version_c", ToolVersion, Some(String), &[]),
-        (
-            "uvm_hdl_check_path",
-            Unavailable,
-            Some(Int),
-            &[(String, false)],
-        ),
+        ("uvm_hdl_check_path", HdlRead, Some(Int), &[(String, false)]),
         (
             "uvm_hdl_deposit",
             Unavailable,
@@ -622,7 +617,7 @@ const BUILTINS: &[(&str, DpiBuiltin, Option<Kind>, &[(Kind, bool)])] = {
         ),
         (
             "uvm_hdl_signal_size",
-            Unavailable,
+            HdlRead,
             Some(Int),
             &[(String, false)],
         ),

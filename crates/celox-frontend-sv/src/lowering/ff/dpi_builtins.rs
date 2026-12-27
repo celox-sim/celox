@@ -160,15 +160,14 @@ impl Ff<'_, '_> {
     ) -> Result<RegisterId, sv::AnalyzerError> {
         use celox_design::{HostRequestKind, HostRequestSite, HostRequestValue, ValueKind};
         use sv::ir::Expr;
-        let width = import.arguments()[1].r#type().width();
-        let (data, data_name) = self.m.temp("hdl_data", width, false, true);
+        let operation = import.hdl_read_operation().expect("HDL lookup");
         let (status, status_name) = self.m.temp("hdl_status", 32, true, false);
         let mut path = None;
         let mut target = None;
         for &position in positions {
             let arg = args[position]
                 .as_ref()
-                .ok_or_else(|| unsupported("omitted uvm_hdl_read argument"))?;
+                .ok_or_else(|| unsupported("omitted UVM HDL argument"))?;
             if position == 0 {
                 let string = self.string_argument(arg)?;
                 let (id, _) = self.host_hidden("hdl_path", &string, 32, false, false)?;
@@ -194,23 +193,29 @@ impl Ff<'_, '_> {
             .iter()
             .filter(|s| s.kind == kind)
             .count() as u32;
+        let mut results = vec![value(status, 32, ValueKind::Bits)];
+        let output = target.map(|target| {
+            let width = import.arguments()[1].r#type().width();
+            let (data, name) = self.m.temp("hdl_data", width, false, true);
+            results.push(value(data, width, ValueKind::Bits));
+            (target, name)
+        });
         self.sites.host_request.push(HostRequestSite {
             process: celox_design::SiteProcess::own(0),
             kind,
-            operation: 0,
+            operation,
             args: vec![value(path.expect("HDL path"), 32, ValueKind::StrRef)],
-            results: vec![
-                value(status, 32, ValueKind::Bits),
-                value(data, width, ValueKind::Bits),
-            ],
+            results,
             strings: Vec::new(),
             scope: None,
             home: None,
         });
         self.request_host(kind, site)?;
-        let (parts, guards) = target.expect("HDL destination");
-        // A failed lookup leaves even a wider actual untouched.
         let status = Expr::Ident(status_name);
+        let Some(((parts, guards), data_name)) = output else {
+            return self.eval(&status, None);
+        };
+        // A failed lookup leaves even a wider actual untouched.
         let (success, _) = self.eval_truth(&status)?;
         let publish = self.b.new_block();
         let done = self.b.new_block();
