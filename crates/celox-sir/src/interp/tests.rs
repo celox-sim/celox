@@ -1273,3 +1273,47 @@ fn wide_bitwise_results_match_per_bit_tables() {
         }
     }
 }
+
+#[test]
+fn logical_and_resolves_each_whole_operand_before_combining_them() {
+    // Enumerate both independent planes of two 2-bit operands. Also put
+    // the bits in separate chunks of a wide register.
+    for high in [1usize, 63, 64, 130] {
+        let spread = |n: u8| BigUint::from(n & 1) | (BigUint::from(n >> 1) << high);
+        let operand = |code: u8| {
+            let v = code & 3;
+            let m = code >> 2;
+            let truth = if v & !m != 0 {
+                Some(true)
+            } else if m != 0 {
+                None
+            } else {
+                Some(false)
+            };
+            (SIRValue::new_four_state(spread(v), spread(m)), truth)
+        };
+        for l in 0..16 {
+            for r in 0..16 {
+                let (lhs, a) = operand(l);
+                let (rhs, b) = operand(r);
+                let expected = match (a, b) {
+                    (Some(false), _) | (_, Some(false)) => SIRValue::new(0u8),
+                    (Some(true), Some(true)) => SIRValue::new(1u8),
+                    _ => SIRValue::new_four_state(1u8, 1u8),
+                };
+                let actual = alu_binary(
+                    &BinaryOp::LogicAnd,
+                    &lhs,
+                    &rhs,
+                    high + 1,
+                    high + 1,
+                    1,
+                    false,
+                    true,
+                )
+                .unwrap();
+                assert_eq!(actual, expected, "{lhs} && {rhs}");
+            }
+        }
+    }
+}

@@ -386,8 +386,11 @@ fn scalar_binary_mask(
         BinaryOp::EqWildcard | BinaryOp::NeWildcard => {
             scalar_wildcard_equality(state, op, l, r, l_m, r_m, common_ty, res_v)
         }
-        BinaryOp::LogicAnd => scalar_logic_and_mask(state, l, r, l_m, r_m, common_ty),
-        BinaryOp::LogicOr => scalar_logic_or_mask(state, l, r, l_m, r_m, common_ty),
+        BinaryOp::LogicAnd | BinaryOp::LogicOr => {
+            let lhs = truth_bounds(state, l, l_m);
+            let rhs = truth_bounds(state, r, r_m);
+            logical_mask(state, op, lhs, rhs, common_ty)
+        }
         _ => scalar_conservative_mask(state, op, r, l_m, r_m, common_ty),
     }
 }
@@ -571,70 +574,40 @@ fn scalar_wildcard_equality(
     mask
 }
 
-/// The mask of a scalar `LogicAnd`.
-fn scalar_logic_and_mask(
+/// Per-bit witnesses for possible and definite truth (IEEE 1800-2023 §11.4.7).
+/// Exclude masked bits before combining chunks of a wide operand.
+pub(super) fn truth_bounds(
     state: &mut TranslationState,
-    l: Value,
-    r: Value,
-    l_m: Value,
-    r_m: Value,
-    common_ty: Type,
-) -> Value {
-    // IEEE 1800: 0 is dominant for && (0 && x = 0)
-    let zero = state.builder.ins().iconst(common_ty, 0);
-    // Definite false: value=0 AND mask=0 → (v | m) == 0
-    let l_val_or_mask = state.builder.ins().bor(l, l_m);
-    let r_val_or_mask = state.builder.ins().bor(r, r_m);
-    let l_def_false = state.builder.ins().icmp(IntCC::Equal, l_val_or_mask, zero);
-    let r_def_false = state.builder.ins().icmp(IntCC::Equal, r_val_or_mask, zero);
-    let either_def_false = state.builder.ins().bor(l_def_false, r_def_false);
-
-    let any_x_l = state.builder.ins().icmp(IntCC::NotEqual, l_m, zero);
-    let any_x_r = state.builder.ins().icmp(IntCC::NotEqual, r_m, zero);
-    let any_x = state.builder.ins().bor(any_x_l, any_x_r);
-    let all_ones = state.builder.ins().iconst(common_ty, -1);
-    let conservative = state.builder.ins().select(any_x, all_ones, zero);
-    state
-        .builder
-        .ins()
-        .select(either_def_false, zero, conservative)
+    value: Value,
+    mask: Value,
+) -> (Value, Value) {
+    let possible = state.builder.ins().bor(value, mask);
+    let known = state.builder.ins().band_not(value, mask);
+    (possible, known)
 }
 
-/// The mask of a scalar `LogicOr`.
-fn scalar_logic_or_mask(
+pub(super) fn logical_mask(
     state: &mut TranslationState,
-    l: Value,
-    r: Value,
-    l_m: Value,
-    r_m: Value,
-    common_ty: Type,
+    op: &BinaryOp,
+    (lp, lk): (Value, Value),
+    (rp, rk): (Value, Value),
+    ty: Type,
 ) -> Value {
-    // IEEE 1800: 1 is dominant for || (1 || x = 1)
-    let zero = state.builder.ins().iconst(common_ty, 0);
-    // Definite true: v & ~m extracts only definite-1 bits
-    let not_l_m = state.builder.ins().bnot(l_m);
-    let l_definite_v = state.builder.ins().band(l, not_l_m);
-    let not_r_m = state.builder.ins().bnot(r_m);
-    let r_definite_v = state.builder.ins().band(r, not_r_m);
-    let l_def_true = state
-        .builder
-        .ins()
-        .icmp(IntCC::NotEqual, l_definite_v, zero);
-    let r_def_true = state
-        .builder
-        .ins()
-        .icmp(IntCC::NotEqual, r_definite_v, zero);
-    let either_def_true = state.builder.ins().bor(l_def_true, r_def_true);
-
-    let any_x_l = state.builder.ins().icmp(IntCC::NotEqual, l_m, zero);
-    let any_x_r = state.builder.ins().icmp(IntCC::NotEqual, r_m, zero);
-    let any_x = state.builder.ins().bor(any_x_l, any_x_r);
-    let all_ones = state.builder.ins().iconst(common_ty, -1);
-    let conservative = state.builder.ins().select(any_x, all_ones, zero);
-    state
-        .builder
-        .ins()
-        .select(either_def_true, zero, conservative)
+    let combine = |state: &mut TranslationState, l, r| {
+        let l = state.builder.ins().icmp_imm_u(IntCC::NotEqual, l, 0);
+        let r = state.builder.ins().icmp_imm_u(IntCC::NotEqual, r, 0);
+        if matches!(op, BinaryOp::LogicAnd) {
+            state.builder.ins().band(l, r)
+        } else {
+            state.builder.ins().bor(l, r)
+        }
+    };
+    let possible = combine(state, lp, rp);
+    let known = combine(state, lk, rk);
+    let unknown = state.builder.ins().bxor(possible, known);
+    let zero = state.builder.ins().iconst(ty, 0);
+    let ones = state.builder.ins().iconst(ty, -1);
+    state.builder.ins().select(unknown, ones, zero)
 }
 
 /// The mask of the remaining scalar operations (arithmetic, division and

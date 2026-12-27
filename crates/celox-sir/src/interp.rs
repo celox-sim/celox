@@ -1407,17 +1407,18 @@ pub fn alu_binary(
             }
         }
         BinaryOp::LogicAnd => {
-            // IEEE 1800: 0 dominates `&&` — a definitely-false operand forces
-            // a definite zero; any remaining X yields X.
+            // IEEE 1800-2023 11.4.7. A known one makes a vector true
+            // even if other bits of that same operand are unknown.
             if logic_operand_definitely_false(lhs, lhs_width)
                 || logic_operand_definitely_false(rhs, rhs_width)
             {
-                SIRValue::new(BigUint::zero())
-            } else if !lhs.mask.is_zero() || !rhs.mask.is_zero() {
-                all_x(dst_width)
+                SIRValue::new(0u8)
+            } else if logic_operand_definitely_true(lhs, lhs_width)
+                && logic_operand_definitely_true(rhs, rhs_width)
+            {
+                SIRValue::new(1u8)
             } else {
-                let truth = logic_truth(lhs, lhs_width) && logic_truth(rhs, rhs_width);
-                SIRValue::new(u8::from(truth))
+                all_x(dst_width)
             }
         }
         BinaryOp::LogicOr => {
