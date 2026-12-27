@@ -270,7 +270,7 @@ impl<'m> Ff<'_, 'm> {
         &mut self,
         actual: &Expr,
     ) -> Result<(SystemActual, Expr, Vec<Expr>), sv::AnalyzerError> {
-        let (source, _) = array_payload(actual);
+        let (source, slice) = array_payload(actual);
         let Expr::Select { expr, signed, .. } = source else {
             return self.capture_system_actual(actual);
         };
@@ -297,6 +297,15 @@ impl<'m> Ff<'_, 'm> {
         } if matches!(op.as_ref(), sv::ir::ObjectOp::Load(field) if !field.nullable))
         {
             return self.capture_system_actual(source);
+        }
+        // An indexed slice carries its enclosing row as an inner select.
+        // Keep the row when freezing the slice so both read and write clip to it.
+        if slice && matches!(&**expr, Expr::Select { .. }) {
+            let width = self
+                .m
+                .comparison_width(expr, expr)
+                .ok_or_else(|| unsupported("DPI-C array row width"))?;
+            return self.capture_dpi_member_actual(source, width, &[]);
         }
         // Capture the enclosing record before the row index. A write to
         // an invalid row must stay within this member's clipping window.
@@ -331,6 +340,7 @@ impl<'m> Ff<'_, 'm> {
                 name,
                 lsb: base,
                 msb: top,
+                array_slice_width,
                 window: parent,
                 ..
             },
@@ -414,7 +424,9 @@ impl<'m> Ff<'_, 'm> {
             name: name.clone(),
             msb: absolute(&msb),
             lsb: absolute(&lsb),
-            array_slice_width: None,
+            // Keep the row's array marker. A one-element real slice
+            // copies IEEE bits even though its width matches a scalar.
+            array_slice_width: array_slice_width.clone(),
             array_slice_reversed: false,
             window: Some(sv::ir::SelectWindow {
                 lsb: 0,
@@ -615,7 +627,12 @@ impl<'m> Ff<'_, 'm> {
         }
         let (source, slice) = array_payload(actual);
         let field = match source {
-            Expr::Select { expr, .. } => self.dpi_member_layout(expr),
+            Expr::Select { expr, .. } => self.dpi_member_layout(expr).or_else(|| {
+                if slice && let Expr::Select { expr: base, .. } = &**expr {
+                    return self.dpi_member_layout(base);
+                }
+                None
+            }),
             _ => None,
         };
         // If selecting a field inside an array of records, prefer its

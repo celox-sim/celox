@@ -1314,6 +1314,18 @@ fn dpi_member_select(
         session,
         dimensions,
     )?;
+    if matches!(&selection.lvalue, LValue::Select {
+        array_slice_width: Some(_), window: Some(window), ..
+    } if window.at.is_some())
+    {
+        return Ok(Some(crate::ast::statements::expr_from_selection(
+            tree,
+            &session.types,
+            member,
+            &selection.lvalue,
+            &selection.scope,
+        )));
+    }
     let LValue::Select {
         msb,
         lsb,

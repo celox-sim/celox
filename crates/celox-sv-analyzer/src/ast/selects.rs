@@ -651,6 +651,130 @@ fn dynamic_bounds_from_shape(shape: DynamicIndexed) -> (ConstExpr, ConstExpr) {
     }
 }
 
+/// An indexed slice of an unpacked array has constant size but its
+/// first element can vary (IEEE 1800-2023 7.4.5). Unpacked dimensions
+/// start at their left bound in storage, unlike packed dimensions.
+pub(super) fn indexed_unpacked_slice(
+    tree: &AnalysisContext<'_>,
+    name: &str,
+    indices: &[ConstExpr],
+    base: &ConstExpr,
+    width: &ConstExpr,
+    plus: bool,
+    dimensions: &PackedDimensions,
+) -> Option<LValue> {
+    let variable = dimensions.get(name)?;
+    let dimension = variable.unpacked.get(indices.len())?;
+    let constant =
+        |expr: &ConstExpr| eval_ast_const_expr(&tree.functions, expr, &dimensions.const_env);
+    if constant(base).is_some() && !tree.functions.constant_calls_system_tasks(base) {
+        return None;
+    }
+    let count = usize::try_from(constant(width)?).ok().filter(|n| *n > 0)?;
+    let stride = remaining_unpacked_selection_width(variable, indices.len() + 1);
+    let bits = usize::try_from(constant(&stride)?)
+        .ok()?
+        .checked_mul(count)?;
+    if bits > constant_folding::MAX_CONSTANT_VALUE_BITS {
+        return None;
+    }
+    let (left, right) = (constant(&dimension.left)?, constant(&dimension.right)?);
+    let start = self_determined_index(tree, base.clone(), dimensions);
+    // Compare in signed coordinates even when the authored start is
+    // unsigned. Reserve a zero sign bit before changing its signedness.
+    let index_type = self_determined_type(tree, base, dimensions).or_else(|| {
+        let ty = dimensions::bound_bits_type(tree, &const_expr_to_expr(base.clone()), dimensions)?;
+        Some((ty.width, ty.signed))
+    });
+    let start = if let Some((width, signed)) = index_type {
+        // Finish the arithmetic in its own type before widening it to
+        // compare against a bound beyond INT_MAX or below INT_MIN.
+        let start = ConstExpr::Resize {
+            expr: Box::new(start),
+            width,
+            signed,
+        };
+        if signed {
+            start
+        } else {
+            let width = width.max(32).checked_add(1)?;
+            ConstExpr::Resize {
+                expr: Box::new(ConstExpr::Resize {
+                    expr: Box::new(start),
+                    width,
+                    signed: false,
+                }),
+                width,
+                signed: true,
+            }
+        }
+    } else {
+        start
+    };
+    // Check for overlap in element coordinates. A very large invalid
+    // position can wrap back into the row when multiplied by its stride.
+    let tail = count as i128 - 1;
+    let low = left.min(right).checked_sub(if plus { tail } else { 0 })?;
+    let high = left.max(right).checked_add(if plus { 0 } else { tail })?;
+    // An endpoint expanded by the slice width can exceed the signed
+    // range of an unsized decimal even for a four-element array.
+    let bound = |value: i128| match i32::try_from(value) {
+        Ok(n) if n >= 0 => ConstExpr::Literal(n.to_string()),
+        Ok(n) => ConstExpr::Literal(format!("32'sh{:x}", n as u32)),
+        Err(_) => ConstExpr::Literal(format!("128'sh{:x}", value as u128)),
+    };
+    let overlaps = dimension_contains(&start, &bound(low), &bound(high));
+    let (first, _) = dynamic_bounds_from_shape(DynamicIndexed {
+        start,
+        width: count,
+        plus,
+        ascending: left < right,
+    });
+    let (offset, _) = flatten_variable_select(name, indices, dimensions)?;
+    // Use the evaluated left bound here too. A wider index must not
+    // change the meaning of a declaration such as [-2147483648:-2147483645].
+    let element = if left < right {
+        const_sub(first, bound(left))
+    } else {
+        const_sub(bound(left), first)
+    };
+    let relative = ConstExpr::Binary {
+        left: Box::new(element),
+        op: BinaryOp::Mul,
+        right: Box::new(stride.clone()),
+    };
+    let row = remaining_unpacked_selection_width(variable, indices.len());
+    let lsb = add_expr(
+        offset.clone(),
+        ConstExpr::Mux {
+            condition: Box::new(overlaps),
+            then_expr: Box::new(relative),
+            else_expr: Box::new(row.clone()),
+        },
+    );
+    let msb = add_expr(
+        lsb.clone(),
+        ConstExpr::Literal(bits.checked_sub(1)?.to_string()),
+    );
+    // Keep the complete row as a window. Clipping this select to a
+    // single packed element would discard all but its first column.
+    let window = Some(crate::ast::SelectWindow {
+        lsb: 0,
+        msb: u32::try_from(constant(&row)?.checked_sub(1)?).ok()?,
+        at: (!indices.is_empty()).then(|| Box::new(offset)),
+    });
+    Some(LValue::Select {
+        name: name.to_owned(),
+        msb,
+        lsb,
+        signed: false,
+        array_slice_width: Some(stride),
+        array_slice_reversed: false,
+        window,
+        is_2state: false,
+    })
+}
+
 /// Syntax-independent static or supported dynamic indexed range endpoints.
 pub(super) fn indexed_range_values(
     tree: &AnalysisContext<'_>,

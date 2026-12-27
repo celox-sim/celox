@@ -590,6 +590,17 @@
     },
     {
       "category": "Arrays",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:16: error: the type of the variable 'rows[pos()-:'sd2]' doesn't match the context type.\n<case>/source_0.sv:16:      : variable type=netvector_t:bool signed[31:0]\n<case>/source_0.sv:16:      : context type=11netuarray_t\n<case>/source_0.sv:19: error: Array cannot be indexed by a range.\n<case>/source_0.sv:19: error: Array pair needs an array index here.\n<case>/source_0.sv:23: error: Array cannot be indexed by a range.\n<case>/source_0.sv:23: error: Packed array assignment pattern expects 32 element(s) in this context.\n<case>/source_0.sv:23:      : Found 2 element(s).\n5 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "indexed_select::unpacked_indexed_slice_preserves_order_and_position",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
       "detail": "Icarus 13.0 reports that packed array parameters are not supported, or fails a cast size that depends on a type alias dimension. Verilator passes or reports these four-state cases as unsupported.",
       "expectation": "Simulation",
       "known_issue": {

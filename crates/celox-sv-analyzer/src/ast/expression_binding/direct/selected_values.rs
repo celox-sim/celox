@@ -1135,6 +1135,21 @@ pub(in crate::ast::expression_binding) fn select_suffix(
                 )?;
                 let start = runtime_index_value(*base, native, tree, session, scope)?;
                 let width = index_value(*width, native, tree, session, scope)?;
+                if !net
+                    && !strict
+                    && indices.len() + 1 == suffix.len()
+                    && let Some(slice) = selects::indexed_unpacked_slice(
+                        tree,
+                        &name,
+                        &indices,
+                        &start,
+                        &width,
+                        operator == "+:",
+                        context,
+                    )
+                {
+                    return Ok(slice);
+                }
                 let ((msb, lsb), dynamic) = if net {
                     let width = eval_ast_const_expr(&tree.functions, &width, &context.const_env)
                         .ok_or_else(|| {

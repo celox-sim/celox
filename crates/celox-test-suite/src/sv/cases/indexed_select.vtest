@@ -2523,3 +2523,35 @@ endmodule
   (assert_eq valid 0xc9)
   (assert (== (xmask (get past)) 0xff))
   (assert_eq past_bit 0))
+
+(case unpacked_indexed_slice_preserves_order_and_position
+  (source "unpacked_indexed_slice_preserves_order_and_position.sv" #"
+module Top(output bit [2:0] good);
+    int rows[6:3];
+    int ascending[-2:1];
+    int pair[2];
+    int start;
+    int calls;
+    function automatic int pos();
+        calls++;
+        return start;
+    endfunction
+    initial begin
+        rows = '{61,51,41,31};
+        ascending = '{10,11,12,13};
+        start = 5;
+        pair = rows[pos() -: 2];
+        good[0] = pair[0] == 51 && pair[1] == 41 && calls == 1;
+        start = -1;
+        ascending[pos() +: 2] = pair;
+        good[1] = ascending[-2] == 10 && ascending[-1] == 51 &&
+                  ascending[0] == 41 && ascending[1] == 13 && calls == 2;
+        start = 4;
+        rows[start +: 2] = '{9, 8};
+        good[2] = rows[6] == 61 && rows[5] == 9 && rows[4] == 8 && rows[3] == 31;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 7))
