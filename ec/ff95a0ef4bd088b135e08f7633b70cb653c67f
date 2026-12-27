@@ -9,3 +9,5 @@ rev 1 (initial) 2026-12-27 02:25 UTC
 Replay on the reviewed fix in 76df232f45.
 
 Replay on the reviewed fix in 4e71548bea.
+
+Include current master clocking and x86 changes in the reviewed stack before checking slice and disable behavior.
