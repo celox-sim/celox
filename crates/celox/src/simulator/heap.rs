@@ -128,6 +128,44 @@ impl<B: SimBackend> Simulator<B> {
         kernel: usize,
         saved: &celox_runtime::SavedCalls,
     ) -> Option<Vec<(usize, celox_design::ValueKind)>> {
+        let mut handles = Vec::new();
+        self.visit_saved_frames(kernel, saved, |base, frame| {
+            handles.extend(
+                frame
+                    .handles
+                    .iter()
+                    .map(|&(offset, kind)| (base + offset, kind)),
+            );
+        })?;
+        Some(handles)
+    }
+
+    /// Only the continuation is rolled back on disable. Keep all writes
+    /// through references made since the caller entered the block.
+    pub(crate) fn saved_continuation(
+        &self,
+        kernel: usize,
+        saved: &celox_runtime::SavedCalls,
+    ) -> Option<(usize, u64)> {
+        let mut point = None;
+        self.visit_saved_frames(kernel, saved, |base, frame| {
+            point = frame.resume.map(|(offset, width)| {
+                let pos = base + offset;
+                let mut raw = [0; 8];
+                let len = width.div_ceil(8);
+                raw[..len].copy_from_slice(&saved.stack[pos..pos + len]);
+                (pos, u64::from_le_bytes(raw))
+            });
+        })?;
+        point
+    }
+
+    fn visit_saved_frames(
+        &self,
+        kernel: usize,
+        saved: &celox_runtime::SavedCalls,
+        mut visit: impl FnMut(usize, &celox_design::FunctionFrame),
+    ) -> Option<()> {
         let schema = &self.program.runtime_schema;
         let stack = saved.stack.as_slice();
         let find = |calls: &[celox_design::CallResume], point: u64| {
@@ -136,7 +174,6 @@ impl<B: SimBackend> Simulator<B> {
                 .find(|call| u64::from(call.point) == point)
                 .map(|call| call.function as usize)
         };
-        let mut handles = Vec::new();
         let mut next = schema
             .process_call_resumes
             .get(kernel)
@@ -148,12 +185,7 @@ impl<B: SimBackend> Simulator<B> {
             if base + frame.size > stack.len() {
                 return None;
             }
-            handles.extend(
-                frame
-                    .handles
-                    .iter()
-                    .map(|&(offset, kind)| (base + offset, kind)),
-            );
+            visit(base, frame);
             next = frame.resume.and_then(|(offset, width)| {
                 let bytes = width.div_ceil(8);
                 let mut raw = [0; 8];
@@ -162,7 +194,7 @@ impl<B: SimBackend> Simulator<B> {
             });
             base += frame.size;
         }
-        (base == stack.len()).then_some(handles)
+        (base == stack.len()).then_some(())
     }
 
     /// The handles held by the handle slots of state memory.

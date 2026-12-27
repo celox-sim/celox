@@ -92,11 +92,56 @@ pub struct ProcessControl {
     /// The latest mixed wait was satisfied by its named-event source.
     #[serde(default)]
     pub named_match: bool,
-    /// Declaration IDs of named blocks enclosing the current timing
-    /// control. These travel with the activation, including parked calls.
+    /// Declaration IDs of named blocks enclosing each pending control.
+    /// Zero separates nested calls. Task block IDs have the high bit set.
+    /// These travel with the activation, including parked calls.
     #[serde(default)]
     pub watching_blocks: Vec<u64>,
+    /// Continuations of calls that a watched block may abandon.
+    #[serde(default)]
+    pub block_calls: Vec<BlockCall>,
 }
+
+impl ProcessControl {
+    /// Drop the controls through the one containing the disabled block,
+    /// or just the innermost control on ordinary completion. A caller can
+    /// still be interrupted after a nested task has returned (9.6.2).
+    pub(super) fn end_watch(&mut self, target: Option<u64>) -> Option<BlockCall> {
+        let blocks = &mut self.watching_blocks;
+        let end = target
+            .and_then(|id| blocks.iter().position(|&block| block == id))
+            .unwrap_or(blocks.len());
+        blocks.truncate(blocks[..end].iter().rposition(|&id| id == 0).unwrap_or(0));
+        let mut call = None;
+        while self
+            .block_calls
+            .last()
+            .is_some_and(|c| c.outer >= blocks.len())
+        {
+            call = self.block_calls.pop();
+        }
+        call.filter(|c| c.outer == blocks.len())
+    }
+}
+
+/// Where to recheck a named block's generation if the call it encloses
+/// is disabled while suspended in a different frame (IEEE 1800-2023 9.6.2).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockCall {
+    /// Length of the enclosing watch list before the call.
+    pub outer: usize,
+    /// Resume point immediately after registering the watch.
+    pub resume: u64,
+    /// Activation call frames owned by the caller.
+    pub depth: usize,
+    /// Byte length of the caller's stack of compiled function frames.
+    pub top: usize,
+    /// Byte offset and value of the last frame's resume slot, if any.
+    pub unit: Option<(usize, u64)>,
+    /// The host import outside this call, zero for a pure SV caller.
+    pub host_call: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SuspendedProcess {
     pub runnable: bool,
@@ -492,6 +537,50 @@ impl<B: SimBackend> SimulationState<B> {
                 write(backend, frame.locals[index], &self.process_state.cells[old]);
             }
             self.live_locals[process].bind(&mut activation.locals, index, previous);
+        }
+        Ok(())
+    }
+
+    /// Restore control at the watched call, before entering the callee.
+    /// The block's generation check there takes the exit. Keep all changes
+    /// to the caller's storage, including writes made through references.
+    pub(super) fn abandon_block_call(
+        &mut self,
+        process: usize,
+        call: &BlockCall,
+    ) -> Result<(), Halt> {
+        let activation = &mut self.process_state.activations[process];
+        while activation.calls.len() > call.depth {
+            let frame = activation.calls.pop().expect("a deeper activation");
+            for (slot, cell) in frame.shadowed {
+                self.live_locals[process].bind(&mut activation.locals, slot, cell);
+            }
+        }
+        if activation.calls.len() != call.depth
+            || !activation.private.set_value_of(
+                self.model.processes[process].resume,
+                &(call.resume.into(), 0u8.into()),
+            )
+        {
+            return Err(SimulatorErrorCode::InternalError.into());
+        }
+        if let Some((offset, point)) = call.unit {
+            let saved = self
+                .process_state
+                .call_stacks
+                .get_mut(&process)
+                .filter(|saved| saved.stack.len() >= call.top)
+                .ok_or(SimulatorErrorCode::InternalError)?;
+            saved.stack.truncate(call.top);
+            saved.resume = call.resume;
+            let slot = saved
+                .stack
+                .get_mut(offset..)
+                .and_then(|tail| tail.get_mut(..UNIT_RESUME_BYTES))
+                .ok_or(SimulatorErrorCode::InternalError)?;
+            slot.copy_from_slice(&point.to_le_bytes()[..UNIT_RESUME_BYTES]);
+        } else {
+            self.process_state.call_stacks.remove(&process);
         }
         Ok(())
     }

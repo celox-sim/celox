@@ -83,24 +83,20 @@ impl<B: SimBackend> SimulationState<B> {
     // A disable ends every current execution, including those in other
     // activations that would otherwise wait indefinitely. Wake them at
     // their original continuation. Its generation check takes the exit.
-    fn interrupt_block(&mut self, current: usize, id: u64) -> Result<(), Halt> {
-        // Each instance of a module has a separate execution of its
-        // declarations, even if the kernels share the same definition.
-        let instance = self
-            .model
-            .block_owners
-            .get(&self.activation_kernel(current))
-            .ok_or(SimulatorErrorCode::InternalError)?;
+    fn interrupt_block<E: SimulationExecutor<Backend = B>>(
+        &mut self,
+        executor: &mut E,
+        now: u64,
+        current: usize,
+        id: u64,
+    ) -> Result<(), Halt> {
         let peers: Vec<_> = self
             .process_state
             .activations
             .iter()
             .enumerate()
             .filter(|(process, a)| {
-                *process != current
-                    && a.live
-                    && a.control.watching_blocks.contains(&id)
-                    && self.model.block_owners.get(&a.kernel) == Some(instance)
+                *process != current && a.live && a.control.watching_blocks.contains(&id)
             })
             .map(|(process, _)| process)
             .collect();
@@ -114,13 +110,18 @@ impl<B: SimBackend> SimulationState<B> {
         self.cancel_semaphore_waits(&peers);
         for process in peers {
             self.process_state.cancel_event_waits(process);
+            self.process_state.activations[process].join = None;
             let control = &mut self.process_state.activations[process].control;
-            control.watching_blocks.clear();
+            let call = control.end_watch(Some(id));
             control.observes.clear();
             control.ordered_result = None;
             control.awaiting = None;
             control.named_match = false;
             self.cancel_mailbox_wait(process);
+            if let Some(call) = call {
+                executor.unwind_host_calls(process, call.host_call, now)?;
+                self.abandon_block_call(process, &call)?;
+            }
             if let Some(held) = &mut self.process_state.activations[process].control.suspended {
                 held.wait_word = None;
                 held.wake_time = None;
@@ -251,24 +252,107 @@ impl<B: SimBackend> SimulationState<B> {
             return self.mailbox_request(executor, current, op, request);
         }
         if matches!(op, ProcessOp::WatchBlock | ProcessOp::DisableBlock) {
-            if request.results.len() != 1 || request.args.len() > 1 {
+            // Keep a stable key across backend switches and state files.
+            // A zero operand marks a call boundary, never a declaration.
+            let kernel = self.activation_kernel(current);
+            let key = |slot: SignalSlot| -> Result<u64, Halt> {
+                let &(owner, declaration) = self
+                    .model
+                    .block_owners
+                    .get(&(kernel, slot))
+                    .ok_or(SimulatorErrorCode::InternalError)?;
+                let id = declaration.unwrap_or_else(|| executor.backend().get_as::<u64>(slot));
+                Ok(if id == 0 {
+                    0
+                } else {
+                    fxhash::hash64(&(owner.0 as u64, id)) | 1 << 63
+                })
+            };
+            if request.results.len() != 1
+                || (op == ProcessOp::DisableBlock && request.args.len() != 1)
+            {
                 return Err(SimulatorErrorCode::InternalError.into());
             }
-            let id = request
-                .args
-                .first()
-                .map(|arg| executor.backend().get_as::<u64>(arg.id));
             if op == ProcessOp::WatchBlock {
-                let blocks = &mut self.process_state.activations[current]
-                    .control
-                    .watching_blocks;
-                if let Some(id) = id {
-                    blocks.push(id);
+                let activation = &mut self.process_state.activations[current];
+                if request.args.is_empty() {
+                    activation.control.end_watch(None);
                 } else {
-                    blocks.clear();
+                    let mut args = request.args.as_slice();
+                    let blocks = &mut activation.control.watching_blocks;
+                    if key(args[0].id)? == 0 {
+                        args = &args[1..];
+                        if args.is_empty() {
+                            return Err(SimulatorErrorCode::InternalError.into());
+                        }
+                        let slots = &self.model.processes[current];
+                        let resume = executor.backend().get_as::<u64>(slots.resume);
+                        let top = slots
+                            .call_top
+                            .map_or(0, |slot| executor.backend().get_as::<u32>(slot) as usize);
+                        let unit = if top == 0 {
+                            None
+                        } else {
+                            Some(
+                                executor
+                                    .unit_continuation(activation.kernel, resume, top)
+                                    .ok_or(SimulatorErrorCode::InternalError)?,
+                            )
+                        };
+                        activation.control.block_calls.push(super::BlockCall {
+                            outer: blocks.len(),
+                            resume,
+                            depth: activation.calls.len(),
+                            top,
+                            unit,
+                            host_call: executor.current_host_call(current),
+                        });
+                    }
+                    if !blocks.is_empty() {
+                        blocks.push(0);
+                    }
+                    for arg in args {
+                        let id = key(arg.id)?;
+                        if id == 0 {
+                            return Err(SimulatorErrorCode::InternalError.into());
+                        }
+                        blocks.push(id);
+                    }
                 }
             } else {
-                self.interrupt_block(current, id.ok_or(SimulatorErrorCode::InternalError)?)?;
+                let counter = request.args[0].id;
+                let id = key(counter)?;
+                // A recursive task or C callback can disable an enclosing
+                // call in its own process. Its local exit instruction
+                // won't execute after we abandon the issuing frame.
+                let interrupted = self.process_state.activations[current]
+                    .control
+                    .watching_blocks
+                    .contains(&id)
+                    && self.model.block_owners[&(kernel, counter)].1.is_some();
+                if interrupted {
+                    let epoch = executor.backend().get_as::<u64>(counter);
+                    executor.backend_mut().set(counter, epoch.wrapping_add(1));
+                }
+                self.interrupt_block(executor, now, current, id)?;
+                if interrupted && self.process_state.activations[current].live {
+                    // Restore the enclosing caller before the run loop
+                    // saves the active frame or runs another statement.
+                    self.save_activation(executor.backend(), current);
+                    self.save_call_stack(executor.backend_mut(), current);
+                    let call = self.process_state.activations[current]
+                        .control
+                        .end_watch(Some(id))
+                        .ok_or(SimulatorErrorCode::InternalError)?;
+                    executor.unwind_host_calls(current, call.host_call, now)?;
+                    self.abandon_block_call(current, &call)?;
+                    self.restore_activation(executor.backend_mut(), current);
+                    self.restore_call_stack(executor.backend_mut(), current);
+                    if let Some(slot) = self.model.processes[current].call_top {
+                        executor.backend_mut().set(slot, call.top as u32);
+                    }
+                }
+                return Ok(self.process_state.activations[current].live);
             }
             return Ok(true);
         }

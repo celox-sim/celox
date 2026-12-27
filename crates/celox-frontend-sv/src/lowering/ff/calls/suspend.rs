@@ -303,7 +303,22 @@ impl Ff<'_, '_> {
             .filter(|request| request.kind == kind)
             .ok_or_else(|| unsupported("a host request without its site"))?;
         let mut staged = Vec::new();
-        for value in request.args.iter_mut().chain(&mut request.results) {
+        let watch = kind == celox_design::HostRequestKind::Process
+            && matches!(
+                celox_design::ProcessOp::from_code(request.operation & 0xff),
+                Some(celox_design::ProcessOp::WatchBlock | celox_design::ProcessOp::DisableBlock)
+            );
+        for (index, value) in request
+            .args
+            .iter_mut()
+            .chain(&mut request.results)
+            .enumerate()
+        {
+            // Named block counters are references to the declaration's
+            // storage. A temporary here would identify the caller instead.
+            if watch && request.strings.get(index).is_some_and(|id| !id.is_empty()) {
+                continue;
+            }
             let variable = self.m.var(value.id).clone();
             let (stage, _) = self.m.temp(
                 "call_stage",
@@ -320,7 +335,8 @@ impl Ff<'_, '_> {
             staged.push((value.id, stage));
             value.id = stage;
         }
-        let results: Vec<(SourceVarId, SourceVarId)> = staged[request.args.len()..].to_vec();
+        let results: Vec<(SourceVarId, SourceVarId)> =
+            staged[staged.len() - request.results.len()..].to_vec();
         if let Some(resume) = self.resume_frame() {
             resume
                 .staging

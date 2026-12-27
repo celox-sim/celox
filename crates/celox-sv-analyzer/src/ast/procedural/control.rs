@@ -1401,7 +1401,11 @@ impl BodyBuilder<'_, '_, '_> {
                     let mut body = output.split_off(start);
                     if targeted && !parallel {
                         if self.owner.is_some() {
-                            external_disables::timing_controls(id, &mut body);
+                            external_disables::timing_controls(
+                                id,
+                                &mut body,
+                                &mut self.state.disables.epochs,
+                            );
                         }
                         body = vec![Stmt::Block { id, body }];
                     }

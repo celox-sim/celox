@@ -18,9 +18,14 @@ use super::*;
 /// The named blocks of a scope that a `disable` reaches from outside them.
 #[derive(Default)]
 pub(in crate::ast) struct ExternalDisables {
+    /// Tasks that disable themselves from their own body.
+    pub(super) lexical_tasks: HashSet<String>,
     /// The block IDs marking `disable` statements that name a module task.
     /// Once all the callers are known, these stop every active call (9.6.2).
     task_stops: HashMap<u64, String>,
+    /// One generation per task or named block per declaring instance.
+    /// A hierarchical copy of the task must still reference that signal.
+    pub(super) epochs: std::collections::BTreeSet<u64>,
     /// Tasks whose forks disable an enclosing named block. Each such
     /// block has one process handle, so its task must not be reentrant.
     block_tasks: HashSet<String>,
@@ -50,6 +55,55 @@ pub(in crate::ast) struct ExternalDisables {
     /// The subroutines each block that runs as a branch calls, by label,
     /// which the scope checks once every subroutine is known.
     pub(in crate::ast) calls: HashMap<String, Vec<String>>,
+}
+
+/// Keep registrations in terms of the declaring module's storage before
+/// a task is copied into a hierarchical caller (23.8, 35.9). The copies
+/// of a task then share a counter with calls in the original instance.
+pub(in crate::ast) fn bind_epochs<'a>(
+    disables: &ExternalDisables,
+    bodies: impl Iterator<Item = &'a mut Vec<Stmt>>,
+    signals: &mut Vec<Signal>,
+) {
+    use celox_design::ProcessOp;
+    if disables.epochs.is_empty() {
+        return;
+    }
+    let names: HashMap<_, _> = disables
+        .epochs
+        .iter()
+        .map(|id| {
+            let name = format!("disable%{id}%epoch");
+            signals.push(Signal::process_control(
+                name.clone(),
+                control::unsigned_type(64),
+            ));
+            (format!("64'd{id}"), name)
+        })
+        .collect();
+    for body in bodies {
+        for stmt in body {
+            stmt.walk_mut(&mut |s| {
+                if let Stmt::Eval(Expr::Call {
+                    callee:
+                        Callee::System(SystemFunction::Process(
+                            ProcessOp::WatchBlock | ProcessOp::DisableBlock,
+                        )),
+                    args,
+                    ..
+                }) = s
+                {
+                    for arg in args.iter_mut().flatten() {
+                        if let Expr::Literal(id) = arg
+                            && let Some(name) = names.get(id)
+                        {
+                            *arg = Expr::Ident(name.clone());
+                        }
+                    }
+                }
+            });
+        }
+    }
 }
 
 /// The variables of the branch of block `label`: its process and whether it
@@ -439,20 +493,32 @@ fn guarded_branch(label: &str, body: Vec<Stmt>, retain: bool) -> Stmt {
 /// A jump out of a loop or an early return cannot leave it armed. Do not
 /// move user code to a child process: self(), random state and fork scope
 /// still belong to the caller.
-pub(super) fn timing_controls(id: u64, body: &mut Vec<Stmt>) {
+pub(super) fn timing_controls(
+    id: u64,
+    body: &mut Vec<Stmt>,
+    epochs: &mut std::collections::BTreeSet<u64>,
+) {
     let mut timed = false;
     for stmt in body.iter() {
         stmt.walk(&mut |s| timed |= is_control(s));
     }
     if timed {
+        epochs.insert(id);
         interruptible(id, body);
     }
 }
 
 fn is_control(stmt: &Stmt) -> bool {
+    // A task call can suspend on a control in the callee. Register the
+    // enclosing activation for that interval too, or a disable will
+    // only take effect when the callee's timer expires.
     matches!(
         stmt,
-        Stmt::Delay { .. } | Stmt::WaitEvent(_) | Stmt::Wait(_)
+        Stmt::Delay { .. }
+            | Stmt::WaitEvent(_)
+            | Stmt::Wait(_)
+            | Stmt::WaitFork
+            | Stmt::Call { .. }
     ) || events::blocks(stmt)
 }
 
@@ -462,7 +528,31 @@ fn interruptible(id: u64, body: &mut Vec<Stmt>) {
     for mut stmt in std::mem::take(body) {
         match &mut stmt {
             control if is_control(control) => {
-                body.push(notify(ProcessOp::WatchBlock));
+                // Lexically nested blocks can enclose the same control.
+                // Register their IDs together so leaving that control
+                // does not also end a watch in its caller.
+                if let Some(Stmt::Eval(Expr::Call {
+                    callee: Callee::System(SystemFunction::Process(ProcessOp::WatchBlock)),
+                    args,
+                    ..
+                })) = body.last_mut()
+                    && !args.is_empty()
+                {
+                    args.push(Some(Expr::Literal(format!("64'd{id}"))));
+                    body.push(stmt);
+                    continue;
+                }
+                if matches!(control, Stmt::Call { .. }) {
+                    body.push(Stmt::Eval(events::call(
+                        ProcessOp::WatchBlock,
+                        vec![
+                            Expr::Literal("64'd0".into()),
+                            Expr::Literal(format!("64'd{id}")),
+                        ],
+                    )));
+                } else {
+                    body.push(notify(ProcessOp::WatchBlock));
+                }
                 body.push(stmt);
                 body.push(Stmt::Eval(events::call(ProcessOp::WatchBlock, Vec::new())));
                 continue;
@@ -524,6 +614,34 @@ fn stop(label: &str) -> Stmt {
     }
 }
 
+/// A task can fork through a callee. Until forked children inherit
+/// their parent's block watches, a disable could leave them running.
+/// Walk each reachable definition once, including recursive calls.
+fn check_forks<'a>(
+    tasks: impl Iterator<Item = &'a str>,
+    known: &HashMap<&'a str, &'a Subroutine>,
+) -> Converted<()> {
+    let mut calls: Vec<_> = tasks.collect();
+    let mut seen = HashSet::default();
+    while let Some(name) = calls.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        let Some(task) = known.get(name) else {
+            continue;
+        };
+        for stmt in &task.body {
+            let mut forked = false;
+            stmt.walk(&mut |stmt| forked |= matches!(stmt, Stmt::Fork { .. }));
+            if forked {
+                return Err(unsupported("disable of a task with forked processes"));
+            }
+        }
+        module_elaboration::subroutine_calls(task, &mut calls);
+    }
+    Ok(())
+}
+
 /// Each call site has at most one active call: a regular process runs
 /// sequentially even when it loops, and waits for every branch of a
 /// `fork`-`join` before returning to that site. Detached forks and calls
@@ -537,7 +655,13 @@ pub(in crate::ast) fn task_calls<'a>(
     processes: &mut [InitialProcess],
     counter: &mut usize,
 ) -> Converted<()> {
-    if disables.task_stops.is_empty() && disables.block_tasks.is_empty() {
+    let track_calls = !disables.task_stops.is_empty() || !disables.block_tasks.is_empty();
+    if !track_calls && disables.lexical_tasks.is_empty() {
+        return Ok(());
+    }
+    let known: HashMap<_, _> = subroutines.map(|s| (s.name.as_str(), s)).collect();
+    check_forks(disables.lexical_tasks.iter().map(String::as_str), &known)?;
+    if !track_calls {
         return Ok(());
     }
     let mut found = HashSet::default();
@@ -564,10 +688,8 @@ pub(in crate::ast) fn task_calls<'a>(
         return Err(unsupported_call());
     }
     let mut untracked = Vec::new();
-    let mut known = HashMap::default();
-    for subroutine in subroutines {
+    for subroutine in known.values() {
         module_elaboration::subroutine_calls(subroutine, &mut untracked);
-        known.insert(subroutine.name.as_str(), subroutine);
     }
     for body in other_bodies {
         module_elaboration::stmt_calls(body, &mut untracked);
@@ -1436,6 +1558,29 @@ mod tests {
     }
 
     #[test]
+    fn lexical_task_disable_checks_for_forks_in_callees() {
+        let source = |spawn: &str| {
+            format!(
+                "module Top;
+                   int late;
+                   task automatic spawn(); {spawn} endtask
+                   task automatic helper(); spawn(); endtask
+                   task automatic work(input bit stop);
+                     if (stop) begin #1; disable work; end
+                     else helper();
+                   endtask
+                   initial fork work(0); work(1); join
+                 endmodule"
+            )
+        };
+        analyze(&source("#90 late++;")).unwrap();
+        for join in ["join", "join_any", "join_none"] {
+            let error = analyze(&source(&format!("fork #90 late++; {join}"))).unwrap_err();
+            assert!(error.to_string().contains("forked processes"), "{error}");
+        }
+    }
+
+    #[test]
     fn task_disable_rejects_untracked_calls_and_changes_to_the_calling_process() {
         for (task, other) in [
             ("#5;", "task caller; worker(); endtask initial caller();"),
@@ -1443,7 +1588,7 @@ mod tests {
             ("#5;", "initial repeat (2) fork worker(); #1; join_any"),
             ("#5;", r#"export "DPI-C" task worker;"#),
             ("#5; worker();", ""),
-            ("#5; disable worker;", ""),
+            ("fork #5; join disable worker;", ""),
             ("if (process::self() != null) #5;", ""),
             ("fork #5; join_none", ""),
             ("fork #5; join_any", ""),
