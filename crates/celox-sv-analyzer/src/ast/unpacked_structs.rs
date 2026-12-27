@@ -56,10 +56,54 @@ pub(in crate::ast) struct Leaf {
     pub(in crate::ast) width: usize,
 }
 
+/// Store a fixed array in one field. Only a selected element can be
+/// treated as a scalar real or a signed value.
+pub(in crate::ast) fn set_array_layout(
+    field: &mut crate::system_functions::ObjectField,
+    width: usize,
+) -> Converted<()> {
+    field.width =
+        u32::try_from(width).map_err(|_| unsupported("array member too large for a record"))?;
+    field.signed = false;
+    field.real = false;
+    Ok(())
+}
+
 impl Leaf {
     /// The name of this leaf of the variable `base`.
     pub(in crate::ast) fn name(&self, base: &str) -> String {
         leaf_name(base, &self.path)
+    }
+
+    /// The flat array has one state representation. Give each member its
+    /// own default before the array is read or copied as a whole (6.8).
+    /// Keep this separate from a user-specified member initializer.
+    pub(in crate::ast) fn storage_default(&self) -> Option<Expr> {
+        let record = self.r#type.unpacked_struct()?;
+        if self.r#type.kind() != TypeKind::Logic || !record.separate_fields() {
+            return None;
+        }
+        fn bits(record: &UnpackedStruct, width: usize) -> Expr {
+            let parts = record
+                .members()
+                .iter()
+                .map(|field| {
+                    if let Some(inner) = field.r#type.unpacked_struct() {
+                        return bits(inner, field.width);
+                    }
+                    let digit = match field.r#type.kind() {
+                        TypeKind::Logic | TypeKind::Reg | TypeKind::Implicit => 'x',
+                        _ => '0',
+                    };
+                    Expr::Literal(format!("{}'b{digit}", field.width))
+                })
+                .collect();
+            Expr::RepeatConcat {
+                count: ConstExpr::Literal((width / record.width()).to_string()),
+                parts,
+            }
+        }
+        Some(bits(record, self.width))
     }
 
     fn real_precision(&self) -> Option<TypeKind> {
@@ -69,19 +113,6 @@ impl Leaf {
             }
             _ => None,
         }
-    }
-
-    /// Store a fixed array in one field. Only a selected element can be
-    /// treated as a scalar real or a signed value.
-    pub(in crate::ast) fn set_array_layout(
-        &self,
-        field: &mut crate::system_functions::ObjectField,
-    ) -> Converted<()> {
-        field.width = u32::try_from(self.width)
-            .map_err(|_| unsupported("array member too large for a record"))?;
-        field.signed = false;
-        field.real = false;
-        Ok(())
     }
 
     /// The typed leaf value represented by a part of a flat structure value.
@@ -192,6 +223,65 @@ impl UnpackedStruct {
                     .unpacked_struct()
                     .is_some_and(|ty| ty.has_real_members())
         })
+    }
+
+    /// Integral fields with a common state representation can share the
+    /// same planes. Mixed fields, real numbers and handles keep their
+    /// own representation inside an array of records.
+    fn separate_fields(&self) -> bool {
+        let mut state = None;
+        let mut pending = vec![self];
+        while let Some(record) = pending.pop() {
+            for field in record.members() {
+                let ty = &field.r#type;
+                if let Some(inner) = ty.unpacked_struct() {
+                    pending.push(inner);
+                    continue;
+                }
+                let two_state = match ty.kind() {
+                    TypeKind::Bit => true,
+                    TypeKind::Logic | TypeKind::Reg | TypeKind::Implicit => false,
+                    _ => return true,
+                };
+                if state
+                    .replace(two_state)
+                    .is_some_and(|prior| prior != two_state)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Field order used when boxing an aggregate. An array is a single
+    /// SV member, even when each element needs multiple heap fields.
+    pub(super) fn stored_members(&self) -> Converted<Vec<&Member>> {
+        let mut fields = Vec::new();
+        let mut pending: Vec<_> = self.members().iter().rev().collect();
+        while let Some(member) = pending.pop() {
+            if let Some(inner) = member.r#type.unpacked_struct()
+                && (member.r#type.unpacked_ranges.is_empty() || inner.separate_fields())
+            {
+                let count = member
+                    .width
+                    .checked_div(inner.width())
+                    .ok_or_else(|| unsupported("empty unpacked structure field"))?;
+                if count
+                    .checked_mul(inner.members().len())
+                    .and_then(|n| n.checked_add(pending.len() + fields.len()))
+                    .is_none_or(|n| n as u128 > containers::MAX_FIXED_PROPERTY_ELEMENTS)
+                {
+                    return Err(unsupported("too many fields in a record array member"));
+                }
+                for _ in 0..count {
+                    pending.extend(inner.members().iter().rev());
+                }
+            } else {
+                fields.push(member);
+            }
+        }
+        Ok(fields)
     }
 
     /// Bits of a flat value.
@@ -408,9 +498,24 @@ fn storage_type(
                     functions,
                 })?;
                 let ty = if let Some(aggregate) = ty.unpacked_struct() {
-                    // Use the same flat cell as a standalone array of
-                    // structures. It must have one uniform state layout.
-                    if !flat_array_elements(&aggregate.leaves()) {
+                    // Each record occupies one cell of the member. Keep
+                    // the declared type of each subfield for conversion
+                    // at its own precision and state count. Handles that
+                    // require tracing need separate storage.
+                    if aggregate.leaves().iter().any(|leaf| {
+                        leaf.default.is_some()
+                            || leaf.r#type.container().is_some()
+                            || !matches!(
+                                leaf.r#type.kind,
+                                TypeKind::Bit
+                                    | TypeKind::Chandle
+                                    | TypeKind::Logic
+                                    | TypeKind::Reg
+                                    | TypeKind::Implicit
+                                    | TypeKind::Real
+                                    | TypeKind::Shortreal
+                            )
+                    }) {
                         return None;
                     }
                     flat_structure_storage(ty)
@@ -605,6 +710,10 @@ fn flat_array_elements(leaves: &[Leaf]) -> bool {
                     | TypeKind::Implicit
             )
             || leaf.r#type.is_chandle()
+            || leaf
+                .r#type
+                .unpacked_struct()
+                .is_some_and(|s| s.separate_fields())
             || (matches!(leaf.r#type.kind, TypeKind::Bit | TypeKind::Chandle)) != two_state
     })
 }
@@ -1416,13 +1525,13 @@ pub(in crate::ast) fn record(
     aggregate: &UnpackedStruct,
     env: &ConstEnv,
 ) -> Converted<Option<crate::system_functions::Record>> {
-    let leaves = aggregate.leaves();
+    let leaves = aggregate.stored_members()?;
     if leaves.iter().any(|leaf| leaf.default.is_some()) {
         return Err(unsupported(
             "dynamic container of an unpacked structure with member initial values",
         ));
     }
-    let two_state = |leaf: &Leaf| {
+    let two_state = |leaf: &&Member| {
         matches!(
             leaf.r#type.kind,
             TypeKind::Bit
@@ -1442,7 +1551,9 @@ pub(in crate::ast) fn record(
     let uniform = leaves.iter().all(two_state) || !leaves.iter().any(two_state);
     // Keep real-valued leaves in typed fields even when the structure
     // fits one word. A plain integral element would lose its precision.
-    let floating = leaves.iter().any(|leaf| leaf.real_precision().is_some());
+    let floating = leaves
+        .iter()
+        .any(|leaf| matches!(leaf.r#type.kind, TypeKind::Real | TypeKind::Shortreal));
     if aggregate.width() <= 64 && !handles && !floating && uniform {
         return Ok(None);
     }
@@ -1456,11 +1567,11 @@ pub(in crate::ast) fn record(
             // its state planes, and the first declared index starts at bit 0.
             let mut element = leaf.r#type.clone();
             element.unpacked_ranges_mut().clear();
-            // The layout stores the flat bits of each element, including
-            // any integral record that passed flat_array_elements.
+            // The layout stores the flat bits of the element. A record
+            // with any four-state member uses two planes for the cell.
             element.forget_structure();
             let mut field = classes::field(functions, &element, env, size)?;
-            leaf.set_array_layout(&mut field)?;
+            set_array_layout(&mut field, leaf.width)?;
             field
         };
         field.nullable = true;

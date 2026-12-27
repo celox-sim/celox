@@ -114,11 +114,26 @@ pub(super) struct Calls {
 pub(in crate::lowering) struct Arguments {
     pub(in crate::lowering) inputs: Vec<SourceStmt>,
     pub(in crate::lowering) outputs: Vec<SourceStmt>,
+    /// Work at copy-out, indexed by the number of preceding output statements.
+    pub(in crate::lowering) deferred: Vec<(usize, DeferredOutput)>,
     /// Formal position and input statement index, in argument order.
     defaults: Vec<(usize, usize)>,
     pub(in crate::lowering) refs: HashMap<String, String>,
     /// Number of input assignments preceding each captured actual.
     pub(in crate::lowering) captures: Vec<(usize, String, SourceExpr)>,
+}
+
+pub(in crate::lowering) enum DeferredOutput {
+    Element(Box<(SourceExpr, SourceExpr)>),
+    /// Resolve this member selection before loading the enclosing record.
+    Member(Box<[SourceStmt; 3]>),
+}
+
+/// The callee result is saved before restoring its caller. Scratch slots
+/// hold the current destination record and its indices during copy-out.
+pub(in crate::lowering) enum CopySlot<'a> {
+    Result(&'a str),
+    Scratch { width: usize, signed: bool },
 }
 
 impl Arguments {
@@ -232,8 +247,13 @@ impl<'a> Context<'a> {
             task,
             args,
             order,
-            |_, name| Some(SourceExpr::Ident(name.to_owned())),
-            |_, _, _| false,
+            |_, slot| {
+                let CopySlot::Result(name) = slot else {
+                    return None;
+                };
+                Some(SourceExpr::Ident(name.to_owned()))
+            },
+            |_| false,
         )
     }
 
@@ -242,8 +262,8 @@ impl<'a> Context<'a> {
         task: &Subroutine,
         args: &[Option<SourceExpr>],
         order: &[usize],
-        mut result: impl FnMut(&mut Self, &str) -> Option<SourceExpr>,
-        mut defer: impl FnMut(usize, &SourceExpr, &SourceExpr) -> bool,
+        mut result: impl FnMut(&mut Self, CopySlot<'_>) -> Option<SourceExpr>,
+        mut defer: impl FnMut(&SourceExpr) -> bool,
     ) -> Option<Arguments> {
         use sv::ir::LValue;
         if args.len() > task.params.len() || (!order.is_empty() && order.len() != task.params.len())
@@ -252,6 +272,7 @@ impl<'a> Context<'a> {
         }
         let mut inputs = Vec::new();
         let mut outputs = Vec::new();
+        let mut deferred = Vec::new();
         let mut refs = HashMap::default();
         let mut captures = Vec::new();
         let mut defaults = Vec::new();
@@ -306,9 +327,39 @@ impl<'a> Context<'a> {
             if matches!(param.direction, Output | Inout)
                 && let Some(actual) = arg
             {
-                let output = result(self, &param.name)?;
+                let output = result(self, CopySlot::Result(&param.name))?;
                 let value = procedural::argument_value(param, output.clone());
-                if defer(outputs.len(), actual, &value) {
+                let (target, decoder) = ff::scalar_selection(actual);
+                // Update a typed field in a temporary copy of the record.
+                // Masking the whole record with bitwise operators would
+                // turn neighboring high-impedance bits into unknowns.
+                let property = matches!(target, SourceExpr::Select { expr, .. }
+                    if ff::process::property_load(expr).is_some());
+                if let Some((_, ty)) = decoder
+                    && !property
+                {
+                    use sv::ir::{Callee, DpiType, SystemFunction};
+                    let value = match ty {
+                        DpiType::Real | DpiType::Shortreal => SourceExpr::Call {
+                            callee: Callee::System(if ty == DpiType::Real {
+                                SystemFunction::Realtobits
+                            } else {
+                                SystemFunction::Shortrealtobits
+                            }),
+                            args: vec![Some(value)],
+                            arg_order: Vec::new(),
+                        },
+                        DpiType::String => value,
+                        _ => unreachable!(),
+                    };
+                    self.copy_member(target, value, &mut outputs, &mut deferred, &mut result)?;
+                    continue;
+                }
+                if defer(actual) {
+                    deferred.push((
+                        outputs.len(),
+                        DeferredOutput::Element(Box::new((actual.clone(), value))),
+                    ));
                     continue;
                 }
                 if let Some(store) = self.place_output(actual, &value) {
@@ -351,9 +402,146 @@ impl<'a> Context<'a> {
             defaults,
             inputs,
             outputs,
+            deferred,
             refs,
             captures,
         })
+    }
+
+    // A typed field in a flat record has a raw-bit destination. In an
+    // immutable heap record, update a temporary copy of the current
+    // element, then replace it. Other outputs may already have changed it.
+    fn copy_member(
+        &mut self,
+        target: &SourceExpr,
+        value: SourceExpr,
+        outputs: &mut Vec<SourceStmt>,
+        deferred: &mut Vec<(usize, DeferredOutput)>,
+        result: &mut impl FnMut(&mut Self, CopySlot<'_>) -> Option<SourceExpr>,
+    ) -> Option<()> {
+        use sv::ir::{Callee, ContainerOp, LValue, ObjectOp};
+        let assign = |lhs, rhs| SourceStmt::Assign {
+            lhs,
+            rhs,
+            nonblocking: false,
+        };
+        let mut target = target.clone();
+        let mut base = &mut target;
+        let mut stage = false;
+        while let SourceExpr::Select { expr, lsb, msb, .. } = base {
+            stage |= procedural::const_may_write(lsb) || procedural::const_may_write(msb);
+            base = expr;
+        }
+        let mut update = None;
+        if let SourceExpr::Call {
+            callee: Callee::Object(unbox),
+            args,
+            ..
+        } = base
+            && let ObjectOp::Unbox(record) = unbox.as_ref()
+        {
+            let record = record.clone();
+            let [
+                Some(SourceExpr::Call {
+                    callee: Callee::Object(get),
+                    args,
+                    ..
+                }),
+            ] = args.as_mut_slice()
+            else {
+                return None;
+            };
+            let ObjectOp::Container {
+                op: ContainerOp::Get,
+                layout,
+            } = get.as_ref()
+            else {
+                return None;
+            };
+            let layout = layout.clone();
+            // The load and store share one evaluation of each index.
+            let first = outputs.len();
+            let mut receiver = &mut *args;
+            loop {
+                let [Some(outer), Some(index)] = receiver.as_mut_slice() else {
+                    return None;
+                };
+                // An inner selector can also change a plain outer index.
+                if !matches!(index, SourceExpr::Literal(_))
+                    && (stage || outputs.len() > first || !matches!(index, SourceExpr::Ident(_)))
+                {
+                    let (width, signed) = self.natural(index)?;
+                    let local = result(self, CopySlot::Scratch { width, signed })?;
+                    let SourceExpr::Ident(name) = &local else {
+                        return None;
+                    };
+                    outputs.push(assign(
+                        LValue::Ident(name.clone()),
+                        std::mem::replace(index, local),
+                    ));
+                }
+                if let SourceExpr::Call {
+                    callee: Callee::Object(op),
+                    args,
+                    ..
+                } = outer
+                    && matches!(
+                        op.as_ref(),
+                        ObjectOp::Container {
+                            op: ContainerOp::Get,
+                            ..
+                        }
+                    )
+                {
+                    receiver = args;
+                } else {
+                    break;
+                }
+            }
+            // Resolve enclosing arrays before the indices inside them.
+            outputs[first..].reverse();
+            let local = result(
+                self,
+                CopySlot::Scratch {
+                    width: record.width(),
+                    signed: false,
+                },
+            )?;
+            let SourceExpr::Ident(name) = &local else {
+                return None;
+            };
+            let mut parts = args.clone();
+            parts.push(Some(SourceExpr::Call {
+                callee: Callee::Object(Box::new(ObjectOp::Box(record))),
+                args: vec![Some(local.clone())],
+                arg_order: vec![],
+            }));
+            let store = SourceStmt::Eval(SourceExpr::Call {
+                callee: Callee::Object(Box::new(ObjectOp::Container {
+                    op: ContainerOp::Set,
+                    layout,
+                })),
+                args: parts,
+                arg_order: vec![],
+            });
+            let load = assign(LValue::Ident(name.clone()), std::mem::replace(base, local));
+            update = Some((load, store));
+        }
+        let [lhs]: [LValue; 1] = procedural::lvalue_from_expr(&target)?.try_into().ok()?;
+        let write = assign(lhs, value);
+        if let Some((load, store)) = update {
+            if stage {
+                deferred.push((
+                    outputs.len(),
+                    DeferredOutput::Member(Box::new([load, write, store])),
+                ));
+            } else {
+                outputs.extend([load, write, store]);
+            }
+        } else {
+            outputs.push(write);
+        }
+        Some(())
     }
 
     // Resolve output actuals at return, including a receiver or index

@@ -364,7 +364,7 @@ fn container_type(
 
 /// The most elements of a fixed-size array class property, those of the
 /// largest container the heap makes (see `celox_heap::randomization`).
-const MAX_FIXED_PROPERTY_ELEMENTS: u128 = 1 << 24;
+pub(super) const MAX_FIXED_PROPERTY_ELEMENTS: u128 = 1 << 24;
 
 /// The container that holds a fixed-size unpacked array class property of
 /// type `ty` in an object (see `classes::Property::storage`): one element
@@ -2136,7 +2136,7 @@ pub(super) fn element_records(target: &ContainerType, op: ContainerOp) -> Conver
             Expr::Literal(format!("64'd{arg}"))
         }));
     };
-    let leaves = aggregate.leaves();
+    let leaves = aggregate.stored_members()?;
     if leaves.iter().any(|leaf| leaf.r#type.container().is_some()) {
         return Err(unsupported(
             "comparison of dynamic containers of unpacked structures with dynamic container members",
@@ -2631,18 +2631,23 @@ fn record_array_size(
                 let record = array.record.as_ref()?;
                 let mut fixed = 0u32;
                 let mut fields = Vec::new();
-                for (leaf, field) in aggregate.leaves().into_iter().zip(&record.fields) {
-                    let member = leaf
-                        .path
-                        .iter()
-                        .try_fold(id, |ty, name| table.member(ty, name))?;
-                    if let Some(width) = table.bit_stream(member)? {
-                        fixed = fixed.wrapping_add(width as u32);
-                    } else if field.handle == Some(HandleProperty::String) {
-                        fields.extend(field.handle_slots().map(|slot| (slot, Size::String)));
-                    } else {
-                        let size = record_array_size(leaf.r#type.container()?, table)?;
-                        fields.push((*field, size));
+                // The enclosing bit-stream check excludes non-stream
+                // fields. Only strings and nested containers vary in size.
+                for (member, field) in aggregate
+                    .stored_members()
+                    .ok()?
+                    .into_iter()
+                    .zip(&record.fields)
+                {
+                    match field.handle {
+                        Some(HandleProperty::String) => {
+                            fields.extend(field.handle_slots().map(|slot| (slot, Size::String)));
+                        }
+                        Some(HandleProperty::Object) => {
+                            let size = record_array_size(member.r#type.container()?, table)?;
+                            fields.push((*field, size));
+                        }
+                        None => fixed = fixed.wrapping_add(field.width),
                     }
                 }
                 Some(Size::Record { fixed, fields })
@@ -3850,26 +3855,9 @@ pub(super) fn element_member(
     {
         member_type.bind(&session.types, id);
     }
-    let leaves_in_order = aggregate.leaves();
     let parts = leaves
         .iter()
-        .map(|leaf| {
-            let index = leaves_in_order
-                .iter()
-                .position(|candidate| candidate.path == leaf.path)
-                .expect("a leaf of the structure");
-            match &target.record {
-                Some(record) => {
-                    classes::object_call(ObjectOp::Load(record.fields[index]), vec![raw.clone()])
-                }
-                None => Expr::Select {
-                    expr: Box::new(raw.clone()),
-                    msb: ConstExpr::Literal((leaf.offset + leaf.width - 1).to_string()),
-                    lsb: ConstExpr::Literal(leaf.offset.to_string()),
-                    signed: leaf.r#type.is_signed,
-                },
-            }
-        })
+        .map(|leaf| record_leaf(&target, &raw, leaf))
         .collect::<Vec<_>>();
     // Each leaf is read from the element, which a pop or any other call
     // with an effect (a subroutine, `$urandom`) would change.
@@ -3889,6 +3877,36 @@ pub(super) fn element_member(
         parts.into_iter().next().expect("one leaf")
     };
     packed_member_path(member_type, value, packed, tree, dims)
+}
+
+/// A declared member can span multiple storage fields when its elements
+/// use different representations. Keep a typed load for a single field.
+pub(in crate::ast) fn record_leaf(
+    target: &ContainerType,
+    raw: &Expr,
+    leaf: &unpacked_structs::Leaf,
+) -> Expr {
+    let value = if let Some(record) = &target.record {
+        let mut offset = 0;
+        for &field in record.fields.iter().rev() {
+            if offset == leaf.offset && field.width as usize == leaf.width {
+                return classes::object_call(ObjectOp::Load(field), vec![raw.clone()]);
+            }
+            offset += field.width as usize;
+            if offset > leaf.offset {
+                break;
+            }
+        }
+        classes::object_call(ObjectOp::Unbox(record.clone()), vec![raw.clone()])
+    } else {
+        raw.clone()
+    };
+    Expr::Select {
+        expr: Box::new(value),
+        msb: ConstExpr::Literal((leaf.offset + leaf.width - 1).to_string()),
+        lsb: ConstExpr::Literal(leaf.offset.to_string()),
+        signed: leaf.r#type.is_signed,
+    }
 }
 
 fn packed_member_path(

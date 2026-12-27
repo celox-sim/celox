@@ -2662,3 +2662,28 @@ endmodule
 "#)
   (four_state) (top Top) (run_until 0)
   (assert_eq good 15))
+
+(case mixed_record_array_member
+  (source "mixed_record_array_member.sv" #"
+module Top(output bit [3:0] good);
+    typedef struct { int value; logic [8:0] flags; } item_t;
+    typedef struct { byte tag; item_t items[4:3]; int tail; } batch_t;
+    batch_t b;
+    int i = 3, bad = -19;
+    initial begin
+        good[0] = b.items[i].flags === 'x && b.items[i].value === 0;
+        b.items[4].flags = 9'b00101zz10;
+        b.items[i].flags = 'z;
+        b.items[i].flags[6:3] = 4'b10x1;
+        b.items[i].value = '1;
+        b.items[i].value[11:4] = 8'bx0z01111;
+        good[1] = b.items[3].flags === 9'bzz10x1zzz && b.items[3].value === 32'hfffff0ff;
+        b.items[bad].flags = 0;
+        b.items[bad].value = 7;
+        good[2] = b.items[bad].flags === 'x && b.items[bad].value === 0;
+        good[3] = b.items[4].flags === 9'b00101zz10 && b.items[4].value === 0;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 0)
+  (assert_eq good 15))
