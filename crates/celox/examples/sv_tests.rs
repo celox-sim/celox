@@ -4689,6 +4689,105 @@ int completed(void) { return seen; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_disable_of_export_allows_its_import_to_continue() {
+        let sv = r#"module top;
+    import "DPI-C" context task work(input int id);
+    import "DPI-C" function int completed();
+    export "DPI-C" task pause_here;
+    event release_waiters;
+    int returned;
+    task automatic pause_here(input int id);
+        if (id == 0) @release_waiters;
+        else if (id == 1) #23;
+        else if (id == 2) #2;
+        else #1;
+        if (id < 2) $fatal(1, "cancelled callback resumed");
+        returned++;
+    endtask
+    initial begin : controller
+        bit continued;
+        #1;
+        begin : pause_here
+            disable top.pause_here;
+            continued = 1;
+        end
+        if (!continued) $fatal(1, "disabled a shadowing block");
+        #1;
+        ->release_waiters;
+    end
+    initial begin
+        fork work(0); work(1); join
+        if ($time != 2 || completed() != 3)
+            $fatal(1, "cancelled callers %d at %t", completed(), $time);
+        work(2);
+        #25;
+        if (completed() != 7 || returned != 3)
+            $fatal(1, "call status %d returns %d", completed(), returned);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int work(int id) {
+    int rc = pause_here(id);
+    if (id < 2) {
+        if (rc || svIsDisabledState() || pause_here(3) || svIsDisabledState()) return 1;
+    } else if (rc || svIsDisabledState()) return 1;
+    seen |= 1 << id;
+    return rc;
+}
+int completed(void) { return seen; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disable_of_export_only_affects_its_own_instance() {
+        let sv = r#"module worker #(parameter int ID=0) (output int called);
+    import "DPI-C" context task work(input int id);
+    import "DPI-C" function int status();
+    export "DPI-C" task pause_here;
+    task automatic pause_here(input int id);
+        #8;
+        if (id != 1 || ID != 1) $fatal(1, "resumed in wrong scope");
+        called++;
+    endtask
+    initial begin
+        work(ID);
+        if ($time != (ID ? 8 : 1)) $fatal(1, "scope %0d time %t", ID, $time);
+        if ((status() & (1 << ID)) == 0) $fatal(1, "bad result %d", status());
+        called++;
+    end
+    initial begin
+        #1;
+        if (ID == 0) disable pause_here;
+    end
+endmodule
+module top;
+    int a, b;
+    worker #(.ID(0)) u(a);
+    worker #(.ID(1)) v(b);
+    initial begin
+        #10;
+        if (a != 1 || b != 2) $fatal(1, "a %0d b %0d", a, b);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int work(int id) {
+    int rc = pause_here(id);
+    if (!rc && !svIsDisabledState()) seen |= 1 << id;
+    return rc;
+}
+int status(void) { return seen; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_exported_task_disables_its_callers_named_block() {
         let sv = r#"module top;
     import "DPI-C" context task launch();

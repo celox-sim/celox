@@ -536,11 +536,26 @@ impl BodyBuilder<'_, '_, '_> {
                 Ok(vec![Stmt::Release { lhs, site }])
             }
             StatementKind::Disable(tokens) => {
-                let name = disable_target::resolve(self.tree.declarations(), *tokens)?;
-                if name == "fork" {
-                    return Ok(vec![Stmt::DisableFork]);
-                }
-                let name = instances::normalize_identifier(name);
+                let target = disable_target::resolve(self.tree.declarations(), *tokens)?;
+                let name = match target {
+                    disable_target::Target::Name("fork") => return Ok(vec![Stmt::DisableFork]),
+                    disable_target::Target::Name(name) => instances::normalize_identifier(name),
+                    disable_target::Target::ModuleTask(name, id) => {
+                        if let Some((_, _, targeted)) = self
+                            .named_blocks
+                            .iter_mut()
+                            .find(|(_, block, _)| *block == id)
+                        {
+                            *targeted = true;
+                            return Ok(vec![Stmt::DisableBlock(id)]);
+                        }
+                        return self.external_disable(
+                            instances::normalize_identifier(name),
+                            tokens.start,
+                            true,
+                        );
+                    }
+                };
                 if let Some((_, id, targeted)) = self
                     .named_blocks
                     .iter_mut()
@@ -583,7 +598,7 @@ impl BodyBuilder<'_, '_, '_> {
                 } else {
                     // A block outside the statement, which the
                     // scope checks it has (see `external_disables`).
-                    self.external_disable(name, tokens.start)
+                    self.external_disable(name, tokens.start, false)
                 }
             }
             StatementKind::Parallel { .. } => Err(unsupported("fork-join block")),
