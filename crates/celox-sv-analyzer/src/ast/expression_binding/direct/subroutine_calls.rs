@@ -240,7 +240,7 @@ pub(super) fn enter_call(
             id, name, args, scope, permits, jobs, values, native, tree, session, dimensions,
         );
     } else {
-        enter_subroutine_call(id, name, args, native, tree, session, dimensions)?
+        enter_subroutine_call(id, name, args, permits, native, tree, session, dimensions)?
     }))
 }
 
@@ -590,6 +590,7 @@ fn enter_subroutine_call(
     id: ExprId,
     name: String,
     args: &[celox_sv_syntax::Argument],
+    permits: &mut chandles::Permits,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -611,6 +612,12 @@ fn enter_subroutine_call(
             {
                 if let Some(open) = shape.dpi_open {
                     open.check(shape, *id, native, tree, session, dimensions)?;
+                    // The original actual is an array, while a generated
+                    // adapter forwards a name of its checked element type.
+                    if shape.chandle {
+                        permits.grant_array(*id, native);
+                        permits.grant(*id);
+                    }
                     continue;
                 }
                 // Keep the heap storage of a sequence variable or a
