@@ -1,0 +1,6 @@
+Revision history for #7264:
+
+rev 2 (content) 2026-12-27 16:50 UTC — Fix #7264 Rustdoc CI by marking the packed WRITE_SLICE argument ranges as inline code.
+rev 1 (initial) 2026-12-27 16:50 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7264,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"21b5665815fd6b85a595d2a91b9552f0e6fdcc24","timestamp_iso":"2026-12-27T16:50:05Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"21b5665815fd6b85a595d2a91b9552f0e6fdcc24","new_sha":"66a262fc2ea66121986036d21bedff685e513d26","timestamp_iso":"2026-12-27T16:50:05Z","reason":"Fix #7264 Rustdoc CI by marking the packed WRITE_SLICE argument ranges as inline code.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/21b5665815fd6b85a595d2a91b9552f0e6fdcc24...66a262fc2ea66121986036d21bedff685e513d26"}]} -->
