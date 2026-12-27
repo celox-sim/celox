@@ -311,17 +311,17 @@ impl<'a> Context<'a> {
                 .ok()?;
             let mut actual = actual;
             let mut record_input = None;
-            // A DPI wrapper needs the original receiver for copy-out.
-            // An ordinary subroutine resolves it anew at return.
+            // References bind each leaf to the same receiver at entry.
+            // A DPI wrapper also needs it at copy-out. Other value-result
+            // arguments resolve it anew at return.
             if !param.leaves.is_empty()
-                && !param.direction.is_reference()
                 && let Some(record) = actual.as_ref().and_then(ff::PropertyRecord::from_actual)
                 && (param.r#type.is_dpi_scalar_output()
                     || (param.direction.is_read() && !matches!(record.owner, SourceExpr::Ident(_))))
             {
                 let handle = self.capture_record_owner(record.owner, &mut inputs, &mut result)?;
                 let bound = record.read(&handle);
-                if param.r#type.is_dpi_scalar_output() {
+                if param.r#type.is_dpi_scalar_output() || param.direction.is_reference() {
                     actual = Some(bound);
                 } else {
                     record_input = Some(bound);
@@ -408,9 +408,7 @@ impl<'a> Context<'a> {
                     ));
                     continue;
                 }
-                if !param.leaves.is_empty()
-                    && let Some(record) = ff::PropertyRecord::from_actual(actual)
-                {
+                if let Some(record) = ff::PropertyRecord::from_output(param, actual) {
                     let owner = if matches!(record.owner, SourceExpr::Ident(_)) {
                         record.owner.clone()
                     } else {

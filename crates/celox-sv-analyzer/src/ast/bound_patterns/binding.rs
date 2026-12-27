@@ -58,6 +58,18 @@ pub(in crate::ast) fn prepare_native(
                 name: instances::normalize_identifier(&name.spelling),
                 index: integer(id).ok(),
             },
+            // A record typedef in an array pattern names the type of
+            // the elements to fill. A structure member name still wins
+            // in a structure pattern (10.9.1, 10.9.2).
+            ExprKind::Name(name)
+                if shape.is_some_and(|shape| !shape.unpacked.is_empty())
+                    && dims
+                        .type_aliases
+                        .get(&instances::normalize_identifier(&name.spelling))
+                        .is_some_and(|ty| ty.unpacked_struct().is_some()) =>
+            {
+                Key::Type(id)
+            }
             ExprKind::Name(name)
                 if shape.is_some_and(|shape| {
                     shape.unpacked.is_empty()

@@ -15,14 +15,14 @@ pub(in crate::ast) fn check_actual(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<()> {
-    if !dimensions
+    let Some(&direction) = dimensions
         .subroutine_directions
         .get(name)
         .and_then(|directions| directions.get(position))
-        .is_some_and(|direction| direction.is_reference())
-    {
+        .filter(|direction| direction.is_reference())
+    else {
         return Ok(());
-    }
+    };
     let invalid = |detail: &str| AnalyzerError::InvalidRefArgument {
         subroutine: name.to_owned(),
         argument: dimensions
@@ -34,14 +34,19 @@ pub(in crate::ast) fn check_actual(
         detail: detail.to_owned(),
     };
     let actual = ungroup(actual, native);
-    // An object holds a fixed-size array property in a container, which a
-    // reference to the array does not reach (see `classes::Property::storage`).
+    // A record array binds its underlying property for the lifetime of
+    // the call. Other fixed array properties still lack a reference path.
     if let Some((property, _)) = object_property(tree, session, actual, native, dimensions)?
         && property.storage.is_some()
     {
-        return Err(unsupported(
-            "fixed-size array class property as a ref or const ref argument",
-        ));
+        if property.r#type.unpacked_struct().is_none() {
+            return Err(unsupported(
+                "fixed-size array class property as a ref or const ref argument",
+            ));
+        }
+        if direction == ParamDirection::Ref {
+            check_writable(&property, dimensions, &session.types)?;
+        }
     }
     let shape = match &native.expression(actual).kind {
         ExprKind::Name(variable) => {

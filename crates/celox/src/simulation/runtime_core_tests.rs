@@ -2758,6 +2758,41 @@ endmodule"#;
     collect_record_strings(source);
 }
 
+#[test]
+fn direct_interpreter_traces_strings_nested_in_class_record_arrays() {
+    // The only live path to the text is through a class, its array
+    // storage and the immutable record for each element.
+    let source = r#"`timescale 1ns/1ns
+module Top(output int first, middle, last, tag);
+    typedef struct { byte code; string text; bit [2:0] tail; } row_t;
+    typedef struct { int n; row_t rows[4:2]; } packet_t;
+    class Holder;
+        packet_t item;
+    endclass
+    Holder h;
+    string text;
+    initial begin
+        h = new;
+        h.item.n = 42;
+        for (int i = 0; i < 3; i++) begin
+            text.itoa(12340 + i);
+            h.item.rows[2+i].text = text;
+        end
+        text = "";
+        #1;
+        tag = h.item.n;
+        #1;
+        text = h.item.rows[2].text;
+        first = text.atoi();
+        text = h.item.rows[3].text;
+        middle = text.atoi();
+        text = h.item.rows[4].text;
+        last = text.atoi();
+    end
+endmodule"#;
+    collect_record_strings(source);
+}
+
 fn collect_record_strings(source: &str) {
     let mut sim = Simulation::from_sv_sources(
         vec![(source, std::path::Path::new("record_strings.sv"))],

@@ -590,6 +590,19 @@ impl ContainerType {
         Some(ty)
     }
 
+    /// Layout of a fixed array of structures stored as a class member.
+    pub(super) fn record_array(&self) -> crate::ir::RecordArray<'_> {
+        let mut innermost = self;
+        while let Some(inner) = innermost.element.container() {
+            innermost = inner;
+        }
+        crate::ir::RecordArray {
+            count: self.fixed_size().expect("fixed-size member") as usize,
+            layout: &self.layout,
+            record: innermost.record.as_ref(),
+        }
+    }
+
     /// The number of elements of the fixed-size array the container holds.
     pub(super) fn fixed_size(&self) -> Option<u64> {
         self.fixed
@@ -1329,6 +1342,16 @@ fn fixed_sequence_operand(
     fixed_array_literal(id, tree, &session.types, dims, &storage).map(Some)
 }
 
+/// Materialize a record array pattern in declaration order. The pattern
+/// binder has already checked each element against its declared type.
+pub(super) fn fixed_pattern_literal(target: &ContainerType, values: Vec<Expr>) -> Expr {
+    let parts = values
+        .into_iter()
+        .map(|value| stored_element(target, value))
+        .collect();
+    call(ContainerOp::Literal, target.layout.clone(), parts)
+}
+
 /// The value received by the container `target` holds of a fixed-size
 /// unpacked array class property (see `classes::Property::storage`): an
 /// assignment pattern or an unpacked array concatenation of one value for
@@ -1353,10 +1376,34 @@ pub(super) fn fixed_assignment(
     if dynamic_array_new(root, native).is_some() {
         return Err(mismatch("new[]".into()));
     }
-    match &native
-        .expression(expression_binding::ungroup(root, native))
-        .kind
-    {
+    let id = expression_binding::ungroup(root, native);
+    match &native.expression(id).kind {
+        ExprKind::Pattern {
+            target: explicit, ..
+        } if let Some(ty) = target.fixed_type()
+            && ty.unpacked_struct().is_some() =>
+        {
+            if explicit.is_some() {
+                check_fixed_compatible(
+                    id,
+                    tree,
+                    session,
+                    dims,
+                    target,
+                    "fixed-size array class property",
+                )?;
+            }
+            let shape = procedural::dimensions_from_type(&ty);
+            return patterns::bind_pattern(
+                id,
+                native,
+                tree,
+                session,
+                dims,
+                Some(&shape),
+                Some(target),
+            );
+        }
         ExprKind::Pattern {
             target: None,
             items,
@@ -3420,6 +3467,49 @@ mod tests {
                     "{source}: {error}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn record_array_properties_check_keys_and_reference_types() {
+        for (statement, expected) in [
+            (
+                "h.item.rows = '{0:'{1}, 0:'{2}, default:'{3}};",
+                "duplicate assignment pattern key",
+            ),
+            (
+                "h.item.rows = '{default:'{1}, default:'{2}};",
+                "duplicate assignment pattern key",
+            ),
+            (
+                "h.item.rows = '{2:'{1}, default:'{3}};",
+                "outside the target",
+            ),
+            ("h.item.rows = '{0:'{1}};", "without a value"),
+            (
+                "h.item.rows = '{default: other_t'{1}};",
+                "not assignment compatible",
+            ),
+            ("edit(h.item);", "not equivalent"),
+        ] {
+            let source = format!(
+                r#"
+                module Top;
+                    typedef struct {{ bit [7:0] n; }} row_t;
+                    typedef struct {{ bit [7:0] n; }} other_t;
+                    typedef struct {{ row_t rows[2]; }} packet_t;
+                    typedef struct {{ row_t rows[2]; }} unrelated_t;
+                    class Holder; packet_t item; endclass
+                    Holder h;
+                    task automatic edit(ref unrelated_t p); p.rows[0].n = 3; endtask
+                    initial begin h = new; {statement} end
+                endmodule
+            "#
+            );
+            let error = crate::analyze_source(&source, Path::new("record_array_properties.sv"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{statement}: {error}");
         }
     }
 

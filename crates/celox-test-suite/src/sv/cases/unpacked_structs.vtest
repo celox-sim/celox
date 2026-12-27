@@ -2914,3 +2914,161 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 7))
+
+(case nested_record_array_property_patterns
+  (source "nested_record_array_property_patterns.sv" #"
+module Top(output bit [3:0] good);
+    typedef struct { bit [7:0] n; } row_t;
+    typedef struct { int n; string text; } entry_t;
+    typedef struct { row_t rows[4:2]; entry_t grid[1:2][2]; } packet_t;
+    class Holder;
+        packet_t item;
+    endclass
+    Holder h;
+    initial begin
+        h = new;
+        h.item.rows = '{default: '{n: 7}};
+        good[0] = h.item.rows[4].n == 7 && h.item.rows[2].n == 7;
+        h.item.rows = '{2: '{n: 9}, default: '{n: 5}, 4: '{n: 6}};
+        good[1] = h.item.rows[4].n == 6 && h.item.rows[3].n == 5 && h.item.rows[2].n == 9;
+        h.item.grid = '{2: '{1: '{n: 8, text: "last"}, default: '{n: 3, text: "first"}},
+                        default: '{default: '{n: 7, text: "other"}}};
+        good[2] = h.item.grid[1][0].text == "other" && h.item.grid[1][1].n == 7;
+        good[3] = h.item.grid[2][0].n == 3 && h.item.grid[2][1].text == "last";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 15))
+
+(case whole_record_property_array_references
+  (source "whole_record_property_array_references.sv" #"
+module Top(output bit [4:0] good);
+    typedef struct { bit [7:0] n; } row_t;
+    typedef struct { int n; string text; } entry_t;
+    typedef struct { bit tag; row_t rows[2]; entry_t grid[2][2]; } packet_t;
+    class Holder;
+        packet_t item;
+    endclass
+    Holder h;
+    int calls;
+    function automatic Holder current();
+        calls++;
+        return h;
+    endfunction
+    task automatic edit(ref packet_t value, const ref packet_t view,
+                        input Holder source, output bit [2:0] seen);
+        seen[0] = value.tag && value.rows[0].n == 7 && view.grid[1][0].text == "before";
+        value.rows[0].n = 17;
+        value.grid[1][0].text = "after";
+        seen[1] = source.item.rows[0].n == 17 && view.grid[1][0].text == "after";
+        source.item.rows[1].n = 21;
+        seen[2] = value.rows[1].n == 21 && view.rows[0].n == 17;
+        value.tag = 0;
+    endtask
+    initial begin
+        h = new;
+        h.item.tag = 1;
+        h.item.rows[0].n = 7;
+        h.item.grid[1][0].text = "before";
+        edit(current().item, h.item, h, good[2:0]);
+        good[3] = !h.item.tag && h.item.rows[0].n == 17 && h.item.grid[1][0].text == "after";
+        good[4] = calls == 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 31))
+
+(case nested_record_array_property_references
+  (source "nested_record_array_property_references.sv" #"
+module Top(output bit [4:0] good);
+    typedef struct { bit [7:0] n; } row_t;
+    typedef struct { int n; string text; } entry_t;
+    typedef struct { row_t rows[2]; entry_t grid[2][2]; } packet_t;
+    class Holder;
+        packet_t item;
+    endclass
+    Holder h, saved;
+    task automatic edit(ref row_t rows[2], const ref row_t view[2],
+                        ref entry_t grid[2][2], input Holder source,
+                        ref Holder receiver, output bit [3:0] seen);
+        receiver = new;
+        seen[0] = rows[0].n == 7 && grid[1][0].text == "before";
+        rows[0].n = 17;
+        seen[1] = source.item.rows[0].n == 17 && view[0].n == 17;
+        source.item.rows[1].n = 21;
+        seen[2] = rows[1].n == 21 && view[1].n == 21;
+        grid[1][0].text = "after";
+        seen[3] = source.item.grid[1][0].text == "after";
+    endtask
+    initial begin
+        h = new;
+        h.item.rows[0].n = 7;
+        h.item.grid[1][0].text = "before";
+        saved = h;
+        edit(h.item.rows, h.item.rows, h.item.grid, saved, h, good[3:0]);
+        good[4] = saved.item.rows[0].n == 17 && saved.item.rows[1].n == 21 &&
+                  h.item.rows[0].n == 0 && h.item.grid[1][0].text == "";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 31))
+
+(case nested_record_array_property_copy
+  (source "nested_record_array_property_copy.sv" #"
+module Top(output bit [6:0] good);
+    typedef struct { int n; string text; bit [4:0] tag; } row_t;
+    typedef struct { shortint head; row_t rows[5:4]; byte tail; } packet_t;
+    typedef struct { int n; } cell_t;
+    typedef struct { cell_t cells[2][2]; } grid_t;
+    class Holder;
+        packet_t item;
+        grid_t grid;
+        function void rename_row(inout row_t rows[5:4]);
+            rows[4].text = "method";
+        endfunction
+    endclass
+    Holder a, b, c;
+    packet_t snapshot;
+    task automatic edit(inout packet_t value);
+        value.rows[5].text = value.rows[4].text;
+        value.rows[4].n++;
+    endtask
+    task automatic edit_members(inout row_t rows[5:4], output cell_t cells[2][2]);
+        rows[5].text = "edited";
+        rows[4].n++;
+        cells[1][0].n = rows[4].n;
+    endtask
+    initial begin
+        a = new;
+        b = new;
+        a.item.head = 12;
+        a.item.rows[5].text = "alpha";
+        a.item.rows[5].tag = 5'd19;
+        a.item.rows[4].n = 7;
+        a.item.rows[4].text = "beta";
+        a.item.tail = 9;
+        snapshot = a.item;
+        b.item = snapshot;
+        edit(b.item);
+        good[0] = b.item.rows[4].n == 8 && b.item.rows[5].text == "beta";
+        good[1] = b.item.rows[5].tag == 5'd19 && b.item.head == 12 && b.item.tail == 9;
+        good[2] = a.item.rows[5].text == "alpha" && snapshot.rows[4].n == 7;
+        b.grid.cells[1][0].n = 17;
+        c = new b;
+        c.item.rows[4].n = 20;
+        c.grid.cells[1][0].n = 30;
+        good[3] = b.item.rows[4].n == 8 && b.grid.cells[1][0].n == 17;
+        edit_members(c.item.rows, c.grid.cells);
+        good[4] = c.item.rows[4].n == 21 && c.item.rows[5].text == "edited" &&
+                  c.item.rows[5].tag == 5'd19 && c.grid.cells[1][0].n == 21;
+        good[5] = b.item.rows[5].text == "beta" && b.grid.cells[1][0].n == 17;
+        c.rename_row(c.item.rows);
+        good[6] = c.item.rows[4].text == "method" && b.item.rows[4].text == "beta";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 127))

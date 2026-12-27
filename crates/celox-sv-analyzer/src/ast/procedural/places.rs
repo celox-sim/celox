@@ -619,7 +619,16 @@ impl BodyBuilder<'_, '_, '_> {
                 .ok_or_else(|| unsupported("unpacked structure property member"))?;
             body.push(Stmt::Eval(classes::object_call(
                 system_functions::ObjectOp::Store(property.field),
-                vec![handle.clone(), leaf.typed_value(part)],
+                vec![
+                    handle.clone(),
+                    match &property.storage {
+                        Some(storage) => storage
+                            .record_array()
+                            .store(&crate::ir::Expr::Ident(temp.clone()), leaf.offset)
+                            .into(),
+                        None => leaf.typed_value(part),
+                    },
+                ],
             )));
         }
         Ok(body)

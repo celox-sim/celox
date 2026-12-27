@@ -804,12 +804,17 @@ impl Destination {
         matches!(self.argument, Some((_, ParamDirection::Output)))
     }
 
-    /// Only a whole value argument has a call boundary where the receiver
-    /// of the expanded property can be evaluated once. Do not propagate
-    /// that permission to a conditional branch or another subexpression.
-    fn captures_receiver(&self, id: ExprId) -> bool {
-        self.argument
-            .is_some_and(|(actual, direction)| actual == id && !direction.is_reference())
+    /// Capture a whole argument at its call boundary. Reference formals
+    /// with record arrays capture the owner before binding their leaves.
+    /// A subexpression of the argument has no such boundary.
+    fn captures_receiver(&self, id: ExprId, table: &semantic_types::TyTable) -> bool {
+        self.argument.is_some_and(|(actual, direction)| {
+            actual == id
+                && (!direction.is_reference()
+                    || self
+                        .unpacked_struct_in(table)
+                        .is_some_and(|structure| structure.has_array_members()))
+        })
     }
 }
 
@@ -1908,10 +1913,9 @@ pub(in crate::ast) fn check_argument(
     session: &mut Session,
 ) -> Converted<()> {
     check_chandle_argument(name, position, actual, native, tree, dimensions, session)?;
-    // An object holds a fixed-size array property in a container, to which
-    // the formal of an output or inout argument is not copied back (see
-    // `classes::Property::storage`, and `references::check_actual` for a
-    // `ref` one).
+    // A record array stored in an object needs a writable property for
+    // copy-out. Keep rejecting flat array formals without a write-back
+    // path to the property's container (see `classes::Property::storage`).
     if dimensions
         .subroutine_directions
         .get(name)
@@ -1927,9 +1931,12 @@ pub(in crate::ast) fn check_argument(
             object_property(tree, session, ungroup(actual, native), native, dimensions)?
         && property.storage.is_some()
     {
-        return Err(unsupported(
-            "fixed-size array class property as an output or inout argument",
-        ));
+        if property.r#type.unpacked_struct().is_none() {
+            return Err(unsupported(
+                "fixed-size array class property as an output or inout argument",
+            ));
+        }
+        check_writable(&property, dimensions, &session.types)?;
     }
     if let Some(shape) = dimensions
         .subroutine_param_shapes
