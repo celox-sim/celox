@@ -75,6 +75,9 @@ type RecordLayouts = BTreeMap<String, u64>;
 struct Subroutine {
     sv: String,
     c: String,
+    // Original location of the deprecated specifier, before inserting
+    // the dispatcher or replacing an import with its wrapper.
+    legacy: Option<(PathBuf, usize, usize)>,
     scope: usize,
     generated: bool,
     context: bool,
@@ -91,6 +94,15 @@ struct Scope {
     site: (usize, usize),
 }
 
+/// Declaration properties that must agree before comparing the C layouts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Linkage {
+    import: bool,
+    kind: DpiKind,
+    property: Option<DpiProperty>,
+    legacy: bool,
+}
+
 #[derive(Default)]
 struct Bindings {
     // Keyed by file and start of the type so ports inheriting an omitted
@@ -98,7 +110,7 @@ struct Bindings {
     anonymous: BTreeMap<(usize, usize), AnonymousRecord>,
     scopes: Vec<Scope>,
     specialized: BTreeSet<String>,
-    linkage: BTreeMap<String, (bool, DpiKind, Option<DpiProperty>)>,
+    linkage: BTreeMap<String, Linkage>,
     imports: Vec<Subroutine>,
     exports: Vec<Subroutine>,
     // The native declaration being replaced, in its preprocessed SV file.
@@ -409,6 +421,15 @@ impl Subroutine {
                 if ty.open {
                     return format!("const svOpenArrayHandle a{i}");
                 }
+                // SV3.1a passes a packed argument as an opaque reference
+                // to its storage. The reference itself is a pointer (H.14).
+                if self.legacy.is_some() {
+                    match ty.c.as_str() {
+                        "svBitVecVal" => return format!("svBitPackedArrRef a{i}"),
+                        "svLogicVecVal" => return format!("svLogicPackedArrRef a{i}"),
+                        _ => {}
+                    }
+                }
                 let qualifier =
                     if ty.by_pointer && p.dir == Direction::Input && !ty.c.ends_with('*') {
                         "const "
@@ -604,7 +625,8 @@ impl Bindings {
                     let decl = syntax.dpi_declaration(id);
                     let task = decl.kind == DpiKind::Task;
                     let context = decl.property == Some(DpiProperty::Context);
-                    if decl.specifier != "\"DPI-C\"" || (!task && unit_name == "uvm_pkg") {
+                    let legacy = decl.specifier == "\"DPI\"";
+                    if !task && unit_name == "uvm_pkg" {
                         continue;
                     }
                     let name = &decl.name.spelling;
@@ -625,7 +647,12 @@ impl Bindings {
                     }
                     let c = c_identifier(decl.c_name.as_ref().unwrap_or(&decl.name).value())?
                         .to_owned();
-                    let linkage = (decl.import, decl.kind, decl.property);
+                    let linkage = Linkage {
+                        import: decl.import,
+                        kind: decl.kind,
+                        property: decl.property,
+                        legacy,
+                    };
                     if self
                         .linkage
                         .insert(c.clone(), linkage)
@@ -814,6 +841,21 @@ impl Bindings {
                     let binding = Subroutine {
                         sv: sv_identifier(name.clone()),
                         c,
+                        legacy: legacy.then(|| {
+                            let token = syntax
+                                .token_slice()
+                                .range(decl.tokens.range())
+                                .find(|t| t.text == "\"DPI\"")
+                                .expect("a legacy declaration has a specifier");
+                            let span = syntax.sources.invocation(token.origin);
+                            let (path, line, byte_column) = syntax.sources.logical_location(span);
+                            let text = &syntax.sources.file(span.file).text;
+                            let column = text[span.start + 1 - byte_column..span.start]
+                                .chars()
+                                .count()
+                                + 1;
+                            (path.to_owned(), line, column)
+                        }),
                         scope,
                         generated: group_index != 0,
                         context,
@@ -959,6 +1001,16 @@ impl Bindings {
         let key = format!("import_{index}");
         let (mut sv, _) = sub.vector_helpers(&key, None);
         self.specialized_prototype(sub, &key, &mut sv);
+        if let Some((path, line, column)) = &sub.legacy {
+            writeln!(sv, "\n`line {line} {:?} 0", path.to_string_lossy()).unwrap();
+            write!(
+                sv,
+                "{:width$}(* celox_dpi_legacy *) ",
+                "",
+                width = column - 1
+            )
+            .unwrap();
+        }
         let kind = if sub.task {
             "task automatic".to_owned()
         } else {
@@ -1445,7 +1497,7 @@ impl DpiSources {
         let mut bindings = Bindings::default();
         let scopes = sources
             .iter()
-            .any(|(text, _)| text.contains("\"DPI-C\""))
+            .any(|(text, _)| text.contains("\"DPI-C\"") || text.contains("\"DPI\""))
             .then(|| CallbackScopes::parse(sources))
             .transpose()
             .map_err(|e| e.to_string())?;

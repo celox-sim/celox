@@ -4151,6 +4151,7 @@ impl DpiArgument {
 pub struct DpiImport {
     name: String,
     c_name: String,
+    legacy_specifier: bool,
     pure: bool,
     /// Declared `context` (IEEE 1800-2023 35.5.3): the C code may call
     /// exported subroutines and reach the SystemVerilog state of the scope.
@@ -4179,12 +4180,20 @@ impl DpiImport {
         Self {
             name,
             c_name,
+            legacy_specifier: false,
             pure,
             context: false,
             return_type,
             arguments,
             builtin: None,
         }
+    }
+
+    /// An SV3.1a declaration. The specifier is part of the linkage
+    /// signature even when all arguments have identical representations.
+    pub(crate) fn with_legacy_specifier(mut self, legacy: bool) -> Self {
+        self.legacy_specifier = legacy;
+        self
     }
 
     /// This import declared `context` if `context`.
@@ -4236,7 +4245,8 @@ impl DpiImport {
     /// Linkage compares SV types before the C ABI erases array bounds,
     /// signedness and context. Formal names and defaults are local (35.5.4).
     pub fn same_prototype(&self, other: &Self) -> bool {
-        self.pure == other.pure
+        self.legacy_specifier == other.legacy_specifier
+            && self.pure == other.pure
             && self.context == other.context
             && self.return_type == other.return_type
             && self.arguments.len() == other.arguments.len()
