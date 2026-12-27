@@ -1214,7 +1214,7 @@ pub(super) fn place_actual(actual: &sv::ir::Expr) -> bool {
     {
         place = value;
     }
-    if row_place(place).is_some() {
+    if row_place(place).is_some() || super::process::record_member(place).is_some() {
         return true;
     }
     let storage = element_place(place);

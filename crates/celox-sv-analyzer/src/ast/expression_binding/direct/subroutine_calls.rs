@@ -1193,11 +1193,10 @@ pub(super) fn finish_subroutine_call(
             && let Some(place) = object_place(id, native, tree, session, dimensions)?
         {
             let target = place_output(&place, tree, dimensions)?;
-            value = Some(if encoded {
-                member_output(target, value)
-            } else {
-                target
-            });
+            // A scalar string field can be a typed property load with
+            // no explicit decoder. Keep its type when rebinding it to
+            // the selection of the enclosing record for copy-out.
+            value = Some(member_output(target, value));
         }
         // An unpacked slice is an anonymous array starting at zero, even
         // if the slice covers the entire dimension. Keep the selected
@@ -1238,7 +1237,6 @@ pub(super) fn finish_subroutine_call(
 /// of the original field load. Keep the scalar decoder of that load so the
 /// adapter can convert the selected value in both directions.
 fn member_output(target: Expr, read: Option<Expr>) -> Expr {
-    use crate::system_functions::HandleProperty;
     if !matches!(target, Expr::Select { .. }) {
         return target;
     }
@@ -1252,7 +1250,7 @@ fn member_output(target: Expr, read: Option<Expr>) -> Expr {
         Some(Expr::Call {
             callee: Callee::Object(op),
             ..
-        }) if matches!(*op, ObjectOp::Load(field) if field.handle == Some(HandleProperty::String)) => {
+        }) if matches!(*op, ObjectOp::Load(field) if field.single_string_handle()) => {
             Callee::String(StringOp::FromHandle)
         }
         _ => return target,
