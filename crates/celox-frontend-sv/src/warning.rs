@@ -6,7 +6,7 @@ use celox_sv_analyzer::ir::SourceSpan;
 /// A non-fatal diagnostic of the SystemVerilog frontend. The design still
 /// compiles; the simulator reports these with its compilation warnings.
 #[derive(Debug, Clone, thiserror::Error)]
-#[error("{kind}")]
+#[error("{}{kind}", .location.as_ref().map(WarningLocation::prefix).unwrap_or_default())]
 pub struct FrontendWarning {
     pub kind: FrontendWarningKind,
     /// The construct that warns, unless the analyzer created it or its file
@@ -139,6 +139,8 @@ pub enum FrontendWarningKind {
     IsunboundedLiteral,
     #[error("standalone generate block elaborated as `if (1)`")]
     StandaloneGenerateBlock,
+    #[error("\"DPI\" is deprecated. Use \"DPI-C\" instead. This may require changes to the C code")]
+    LegacyDpi,
     #[error("formatting a vector with `%v` or `%V` is a language extension")]
     VectorStrengthFormat,
     #[error("`$psprintf` is a vendor alias for the standard system function `$sformatf`")]
@@ -174,11 +176,22 @@ pub struct WarningLocation {
     pub line: usize,
     /// The 1-based column, in characters, of the start of the construct.
     pub column: usize,
-    source: miette::NamedSource<Arc<str>>,
+    source: Option<miette::NamedSource<Arc<str>>>,
     span: miette::SourceSpan,
 }
 
 impl WarningLocation {
+    // A replaced DPI declaration has a logical address but no original
+    // source excerpt in the rewritten text. Keep its address visible
+    // without showing the generated wrapper to the user.
+    fn prefix(&self) -> String {
+        if self.source.is_none() {
+            format!("{}:{}:{}: ", self.path, self.line, self.column)
+        } else {
+            String::new()
+        }
+    }
+
     fn new(path: String, text: Arc<str>, span: &SourceSpan) -> Option<Self> {
         Self::at(path, text, span.start, span.end)
     }
@@ -191,7 +204,7 @@ impl WarningLocation {
         Some(Self {
             line: before.matches('\n').count() + 1,
             column: before[line_start..].chars().count() + 1,
-            source: miette::NamedSource::new(&path, text),
+            source: Some(miette::NamedSource::new(&path, text)),
             span: (start..end).into(),
             path,
         })
@@ -276,6 +289,9 @@ pub(crate) fn analyzer_warnings(
         celox_sv_analyzer::ir::AnalyzerWarning::NonstandardForceTarget { site } => {
             (FrontendWarningKind::NonstandardForceTarget, site.clone())
         }
+        celox_sv_analyzer::ir::AnalyzerWarning::LegacyDpi { site } => {
+            (FrontendWarningKind::LegacyDpi, site.clone())
+        }
         celox_sv_analyzer::ir::AnalyzerWarning::StandaloneGenerateBlock { site } => {
             (FrontendWarningKind::StandaloneGenerateBlock, site.clone())
         }
@@ -354,7 +370,17 @@ pub(crate) fn append_unique_warnings_with_preprocessed(
                         .or_else(|| std::fs::read_to_string(&span.path).ok().map(Arc::from))
                 })
                 .clone();
-            WarningLocation::new(span.path.display().to_string(), text?, &span)
+            let text = text?;
+            let generated = text.get(span.start..span.end) == Some("(*");
+            let mut location = WarningLocation::new(span.path.display().to_string(), text, &span)?;
+            if matches!(kind, FrontendWarningKind::LegacyDpi)
+                && (span.path != span.logical_path || span.line != location.line || generated)
+            {
+                location.path = span.logical_path.display().to_string();
+                location.line = span.line;
+                location.source = None;
+            }
+            Some(location)
         });
         warnings.push(FrontendWarning { kind, location });
     }
@@ -378,6 +404,7 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::PackedToUnpackedAssignment => "packed_to_unpacked_assignment",
             FrontendWarningKind::NonstandardForceTarget => "nonstandard_force_target",
             FrontendWarningKind::IsunboundedLiteral => "isunbounded_literal",
+            FrontendWarningKind::LegacyDpi => "legacy_dpi",
             FrontendWarningKind::StandaloneGenerateBlock => "standalone_generate_block",
             FrontendWarningKind::VectorStrengthFormat => "vector_strength_format",
             FrontendWarningKind::PsprintfAlias => "psprintf_alias",
@@ -448,6 +475,9 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::NonstandardForceTarget => {
                 "IEEE 1800-2023 10.6.2 permits whole singular variables, nets, and constant bit- or part-selects of vector nets"
             }
+            FrontendWarningKind::LegacyDpi => {
+                "see IEEE 1800-2023 35.5.4 and H.14 for changes to packed array access"
+            }
             FrontendWarningKind::StandaloneGenerateBlock => {
                 "use an if, case or for generate construct as required by IEEE 1800-2023 27.3"
             }
@@ -478,11 +508,13 @@ impl miette::Diagnostic for FrontendWarning {
     fn source_code(&self) -> Option<&dyn miette::SourceCode> {
         self.location
             .as_ref()
-            .map(|location| &location.source as &dyn miette::SourceCode)
+            .and_then(|location| location.source.as_ref())
+            .map(|source| source as &dyn miette::SourceCode)
     }
 
     fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
         let location = self.location.as_ref()?;
+        location.source.as_ref()?;
         let label = match self.kind {
             FrontendWarningKind::DrivenInputPort { .. } => "input port driven here",
             FrontendWarningKind::InferredLatch => "retained assignment in this process",
@@ -506,6 +538,7 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::PackedToUnpackedAssignment => "value assigned here",
             FrontendWarningKind::NonstandardForceTarget => "target selected here",
             FrontendWarningKind::IsunboundedLiteral => "integer literal passed to $isunbounded",
+            FrontendWarningKind::LegacyDpi => "SV3.1a DPI declaration",
             FrontendWarningKind::StandaloneGenerateBlock => "standalone generate block",
             FrontendWarningKind::VectorStrengthFormat => "vector formatted with %v/%V",
             FrontendWarningKind::PsprintfAlias => "$psprintf called here",

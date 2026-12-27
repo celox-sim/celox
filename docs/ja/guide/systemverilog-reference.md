@@ -1068,6 +1068,14 @@ Celox は標準の型と API 用に `svdpi.h`、設計固有のコールバッ�
 `sv_dpi.h` を用意します。生成したヘッダーに宣言がない DPI 関数を
 C++ で定義する場合は `extern "C"` を付けてください。
 
+SV3.1a 用の `import "DPI"` と `export "DPI"` では、旧形式の packed 配列の
+受け渡しを利用できます（IEEE 1800-2023 H.14）。非推奨のため、宣言ごとに
+警告が出ます。ハンドル `svBitPackedArrRef` と `svLogicPackedArrRef` と
+その操作関数は `svdpi.h` にあります。配列の宣言に `SV_BIT_PACKED_ARRAY`
+や `SV_LOGIC_PACKED_ARRAY` も使う場合は `svdpi_src.h` を取り込んでください。
+同じ C シンボルの宣言には同じ形式を使ってください。`"DPI-C"` への移行時には
+C コードの修正が必要になることがあります。
+
 Linux の `celox run` では
 `--dpi-lib` で指定した共有ライブラリもコールバックを利用できます。
 glibc を使う Linux では、シミュレーションごとにコールバック用の共有ライブラリと
