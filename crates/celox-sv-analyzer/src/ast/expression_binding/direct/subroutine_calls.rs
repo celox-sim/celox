@@ -1283,7 +1283,8 @@ fn dpi_member_select(
     {
         return Ok(None);
     }
-    let Some((_, ty)) = member_context(base, native, tree, session, dimensions)? else {
+    // A flat array can be a property of an unpacked class record.
+    let Some(ty) = target_type(base, native, tree, session, dimensions)? else {
         return Ok(None);
     };
     if ty.unpacked_ranges().is_empty() {
