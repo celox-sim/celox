@@ -11,3 +11,5 @@ Rebase the remaining DPI changes after #7250 merged on master.
 Apply #7252 on master after #7251 landed.
 
 Address #7252 Rust Tests failure by mapping reversed array output port connections in element order on both paths.
+
+Keep #7252 array selection and copy-out temporaries off the recursive call frame after reproducing a debug stack overflow in nested DPI disable handling.
