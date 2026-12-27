@@ -322,6 +322,31 @@ endmodule"#)
 
 ; Packed widths, signedness and state counts matter even when the
 ; simulation uses two states. Enumerations retain their identity (6.22.2).
+(case untyped_local_enum
+  ; An enumerator and the variables of the same declaration share a
+  ; type. A second anonymous enum keeps a different identity (6.22.2).
+  (source "enum.sv" #"
+module Top(output bit [4:0] ok);
+    mailbox m = new;
+    initial begin
+        enum bit [1:0] {IDLE, READY, DONE} src, dst;
+        enum bit [1:0] {FREE, BUSY} other;
+        m.put(READY);
+        other = FREE;
+        ok[0] = m.try_get(other) < 0 && other == FREE;
+        ok[1] = m.try_peek(dst) > 0 && dst == READY;
+        m.get(src);
+        ok[2] = src == READY && m.num() == 0;
+        src = DONE;
+        m.put(src);
+        ok[3] = m.try_peek(other) < 0 && other == FREE;
+        ok[4] = m.try_get(dst) > 0 && dst == DONE;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq ok 31))
+
 (case untyped_integral_equivalence
  (source "integral.sv" #"module Top(output bit [6:0] ok);
     typedef enum bit [7:0] { A = 1, B = 2 } first_t;

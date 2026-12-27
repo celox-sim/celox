@@ -163,6 +163,17 @@ pub(super) fn local_signals(
         }
         return Err(unsupported("unsupported internal data type"));
     };
+    variable_signals(declaration, tree, session, &context, selected_name, &base)
+}
+
+pub(super) fn variable_signals(
+    declaration: &celox_sv_syntax::VariableDeclaration,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+    selected_name: Option<&str>,
+    base: &Type,
+) -> Converted<Vec<Signal>> {
     let mut signals = Vec::new();
     for variable in &declaration.variables {
         let name = normalize_identifier(&variable.name.spelling);
@@ -174,7 +185,7 @@ pub(super) fn local_signals(
             &variable.dimensions,
             tree,
             session,
-            &context,
+            context,
         )?;
         if declaration.constant && ty.container().is_some() {
             return Err(unsupported("const dynamic container"));
