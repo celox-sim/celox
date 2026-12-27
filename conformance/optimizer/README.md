@@ -49,6 +49,12 @@ byte test observe the intended Boolean, that MOVZX produces its canonical
 full-width value, and that a full-width test of a byte-only result can fail.
 The choice of consumers is a separate obligation of the emitter.
 
+[X86Zero.lean](X86Zero.lean) checks the ZF conditions for full-width
+self-tests and zero-extended results. It also proves preservation through
+an independent conditional write and gives a counterexample for a narrow
+test. The decoded Z3 cases cover consecutive distinct selects with a shared
+condition and check that a narrow test alone would be insufficient.
+
 ### SystemVerilog reference semantics
 
 [SvSpec.lean](SvSpec.lean) imports only Lean Std. It defines a subset of
