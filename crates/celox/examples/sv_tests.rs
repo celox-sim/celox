@@ -4836,6 +4836,42 @@ int edit(svOpenArrayHandle h) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_packed_arguments_normalize_nonzero_bounds() {
+        let sv = r#"module top;
+    logic [-4:36] data;
+    bit [45:9] flags;
+    import "DPI-C" function int edit(inout logic [] a, inout bit [] b);
+    initial begin
+        data = 41'h15_8765_3210;
+        flags = 37'h13_7654_3210;
+        if (edit(data, flags) != 0) $fatal(1, "incorrect DPI vector");
+        if (data !== 41'h05_8765_3211 || flags !== 37'h03_7654_3211)
+            $fatal(1, "copy-out from normalized vectors");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle a, const svOpenArrayHandle b) {
+    svLogicVecVal *x = svGetArrayPtr(a);
+    svBitVecVal *y = svGetArrayPtr(b);
+    if (!x || !y || svDimensions(a) || svDimensions(b) ||
+        svLeft(a, 0) != 40 || svRight(a, 0) != 0 ||
+        svLeft(b, 0) != 36 || svRight(b, 0) != 0) return 1;
+    if (x[0].aval != 0x87653210u || (x[1].aval & 0x1ff) != 0x15 ||
+        x[0].bval || (x[1].bval & 0x1ff) ||
+        y[0] != 0x76543210u || (y[1] & 0x1f) != 0x13) return 2;
+    svPutBitselLogic(x, 36, sv_0);
+    svPutBitselLogic(x, 0, sv_1);
+    svPutBitselBit(y, 36, sv_0);
+    svPutBitselBit(y, 0, sv_1);
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_arrays_distinguish_slices_and_part_selects() {
         let sv = r#"module top;
     import "DPI-C" context function int edit(inout bit [] bits);
