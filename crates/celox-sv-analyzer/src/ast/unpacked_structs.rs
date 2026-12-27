@@ -1334,18 +1334,7 @@ pub(in crate::ast) fn check_operands(
                 let right_type = value_struct(*right, native, tree, session, dims);
                 return match (left_type, right_type) {
                     (None, None) => Ok(()),
-                    (Some(left), Some(right)) if session.types.matches(left, right) => {
-                        if session
-                            .types
-                            .unpacked_struct(left)
-                            .is_some_and(|aggregate| aggregate.has_real_members())
-                        {
-                            return Err(unsupported(
-                                "whole-structure equality with real or shortreal members",
-                            ));
-                        }
-                        Ok(())
-                    }
+                    (Some(left), Some(right)) if session.types.matches(left, right) => Ok(()),
                     _ => Err(unsupported(format!(
                         "operator `{operator}` comparing an unpacked structure with a value of another type"
                     ))),
@@ -1603,26 +1592,17 @@ mod shape_struct_tests {
     }
 
     #[test]
-    fn real_structure_diagnostics_preserve_numeric_semantics() {
-        for (use_site, reason) in [
-            (
-                "sample a, b; wire equal = a == b;",
-                "whole-structure equality",
-            ),
-            (
-                "sample q[$], r[$]; bit equal; initial equal = q === r;",
-                "comparison of dynamic containers",
-            ),
-        ] {
-            let source =
-                format!("module Top; typedef struct {{real value;}} sample; {use_site} endmodule");
-            let error =
-                crate::analyze_source(&source, std::path::Path::new("real.sv")).unwrap_err();
-            assert!(
-                matches!(error.source_error(), AnalyzerError::Unsupported(message) if message.contains(reason)),
-                "{error}"
-            );
-        }
+    fn real_structure_comparisons_require_numeric_semantics() {
+        let source = "module Top; typedef struct {real value;} sample;
+                    sample a, b; wire equal = a == b; endmodule";
+        crate::analyze_source(source, std::path::Path::new("real.sv")).unwrap();
+        let source = "module Top; typedef struct {real value;} sample;
+                    sample q[$], r[$]; bit equal; initial equal = q === r; endmodule";
+        let error = crate::analyze_source(source, std::path::Path::new("real.sv")).unwrap_err();
+        assert!(
+            matches!(error.source_error(), AnalyzerError::Unsupported(message) if message.contains("comparison of dynamic containers")),
+            "{error}"
+        );
     }
 
     /// Structure `S` of one bit member `a` with initial value `default`.

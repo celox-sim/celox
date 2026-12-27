@@ -277,6 +277,17 @@
     },
     {
       "category": "Operators",
+      "detail": "floating_point::record_real_value_comparison at 1018:3: assert_eq good: expected 0x7, got 0x2",
+      "expectation": "Simulation",
+      "name": "floating_point::record_real_value_comparison",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
       "name": "floating_point::sequential_real",

@@ -800,6 +800,9 @@ add = ["interpreter", "tiered"]
 [sv.cases."floating_point::floating_array_arguments"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."floating_point::record_real_value_comparison"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."fork::compound_event_activations_outlive_parent"]
 add = ["interpreter"]
 

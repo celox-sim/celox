@@ -991,3 +991,28 @@ endmodule
 "#)
   (top Top) (run_until 2)
   (assert_eq good 1))
+
+(case record_real_value_comparison
+  (source "record_real_equality.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { int id; real channel[2]; } sample_t;
+    sample_t a, b;
+    initial begin
+        a.id = 7;
+        b.id = 7;
+        a.channel[0] = 0.0;
+        b.channel[0] = $bitstoreal(64'h8000000000000000);
+        a.channel[1] = 1.25;
+        b.channel[1] = 1.25;
+        good[0] = $realtobits(b.channel[0]) == 64'h8000000000000000 && a == b && a === b;
+        b.channel[0] = a.channel[0];
+        b.channel[1] = 2.5;
+        good[1] = a != b && a !== b;
+        a.channel[1] = $bitstoreal(64'h7ff8000000000001);
+        b.channel[1] = a.channel[1];
+        good[2] = a != b && a !== b;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))

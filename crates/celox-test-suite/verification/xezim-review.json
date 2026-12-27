@@ -1770,6 +1770,10 @@
     "sv_task_disable_suspended_call": {
       "title": "Disabling a task leaves other callers suspended in the disabled task",
       "standard": "IEEE 1800-2023 9.6.2"
+    },
+    "sv_records_real_equality": {
+      "title": "Comparisons of unpacked structures use the bit pattern of real array elements",
+      "standard": "IEEE 1800-2023 6.12, 11.2.2, 11.4.5"
     }
   },
   "cases": [
@@ -8323,6 +8327,14 @@
       "classification": "xezim_bug",
       "bug": "sv_bits_evaluates_operand",
       "note": "In xezim 0.11.7 the two $bits calls on popped records and the one on a wide integer leave both queues empty. The selected 71-bit field also reports 32. The record and vector themselves report the expected 75 and 90."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::record_real_value_comparison",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_records_real_equality",
+      "note": "In xezim 0.11.7 the comparison flags are 2 instead of 7. The unequal finite values are recognized. Signed zeroes compare unequal, and equal NaN payloads in the same field compare equal."
     }
   ]
 }
