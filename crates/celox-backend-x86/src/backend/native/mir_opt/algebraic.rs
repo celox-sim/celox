@@ -33,14 +33,6 @@ fn resolve_mask_alias(mut value: VReg, aliases: &HashMap<VReg, VReg>) -> VReg {
     value
 }
 
-fn transient_vreg(func: &mut MFunction) -> VReg {
-    let value = func.vregs.alloc();
-    while func.spill_descs.len() <= value.0 as usize {
-        func.spill_descs.push(SpillDesc::transient());
-    }
-    value
-}
-
 /// Sink leaf truncations through an exclusively consumed bitwise AND
 /// component.
 ///
@@ -186,8 +178,18 @@ fn sink_bitwise_and_masks(func: &mut MFunction) {
             MInst::AndImm { .. } | MInst::AndImm32 { .. }
         );
         let word32 = plan.combined_mask <= u64::from(u32::MAX);
-        let root_raw_destination =
-            (!root_is_mask && plan.combined_mask != u64::MAX).then(|| transient_vreg(func));
+        let root_raw_destination = if !root_is_mask && plan.combined_mask != u64::MAX {
+            let Some(raw) = try_alloc_helper(
+                &mut func.vregs,
+                &mut func.spill_descs,
+                SpillDesc::transient(),
+            ) else {
+                continue;
+            };
+            Some(raw)
+        } else {
+            None
+        };
         let original = &func.blocks[plan.block].insts;
         let mut aliases = HashMap::default();
 

@@ -425,6 +425,21 @@ fn fold_indexed_load_addresses(func: &mut MFunction) {
     }
 }
 
+/// Allocate an optional helper before changing a definition. Exhausting
+/// scalar IDs leaves the original instructions and spill table intact.
+fn try_alloc_helper(
+    vregs: &mut VRegAllocator,
+    spill_descs: &mut Vec<SpillDesc>,
+    desc: SpillDesc,
+) -> Option<VReg> {
+    let value = vregs.try_alloc().ok()?;
+    while spill_descs.len() < value.0 as usize {
+        spill_descs.push(SpillDesc::transient());
+    }
+    spill_descs.push(desc);
+    Some(value)
+}
+
 /// Keep allocation metadata in sync with constants created by MIR rewrites.
 ///
 /// ISel attaches `Remat` descriptors to constants it creates directly, but
