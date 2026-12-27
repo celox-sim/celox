@@ -13,6 +13,7 @@ from typed_rules import body, compile_mir
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MODULES = {
+    "X86Zero": ["self_test", "dword_result", "preserve_zero", "narrow_counterexample"],
     "Program": ["program_sound"],
     "SirMux": ["foldMux_sound"],
     "SirParity": ["xor_chain_sound"],
