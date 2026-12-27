@@ -10,7 +10,7 @@ pub(super) fn analyze_sources(
 ) -> Result<(HashMap<String, AnalyzedSvModule>, HashMap<String, String>), sv::AnalyzerError> {
     analyze_sources_with_requests(
         sources,
-        &ExternalHierarchy::default(),
+        None,
         &[],
         &[],
         Some(roots),
@@ -21,13 +21,16 @@ pub(super) fn analyze_sources(
 
 pub(super) fn analyze_sources_with_requests(
     sources: &[(&str, &Path)],
-    foreign: &ExternalHierarchy,
+    foreign: Option<&ExternalHierarchy>,
     declarations: &[(&str, &Path)],
     requests: &[SvModuleRequest],
     roots: Option<&[&str]>,
     parsed: Option<Vec<sv::ParsedSource>>,
     analysis_options: sv::AnalysisOptions,
 ) -> Result<(HashMap<String, AnalyzedSvModule>, HashMap<String, String>), sv::AnalyzerError> {
+    let embedded = foreign.is_some();
+    let empty = ExternalHierarchy::default();
+    let foreign = foreign.unwrap_or(&empty);
     let base_parsed = match parsed {
         Some(parsed) => parsed,
         None => sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?,
@@ -128,6 +131,9 @@ pub(super) fn analyze_sources_with_requests(
             generated_root,
         )?;
     }
+    // Both mixed-language lowerings reject ref ports, even with no
+    // foreign roots, e.g. when only exporting an SV module.
+    elaboration.external_hierarchy = embedded;
     step("plan_interfaces");
     let root_names = elaboration.root_names.clone();
     let mut modules = HashMap::default();

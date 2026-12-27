@@ -281,13 +281,20 @@ impl ModuleBinding<'_> {
                         .ok_or_else(|| {
                             unsupported(format!("interface member `{}.{member}`", port.name))
                         })?;
-                    // A wait started at time zero must bind the owner's event
-                    // immediately. A #0 sample must also be visible to the
-                    // woken process before input copies settle (14.10, 14.13).
-                    let sampled = symbols.clocking_outputs.contains_key(member)
-                        || clocking::is_sample_or_marker(member);
-                    // All drivers share the block's turn counters (14.16.2).
-                    let direction = if sampled || clocking::is_drive_counter(member) {
+                    // An input modport names the owner's variable (25.5).
+                    // A copy may still have its default value at the start
+                    // of an initial procedure (6.8). Keep nets as inputs.
+                    // Clocking events and samples also need to be visible
+                    // immediately (14.10, 14.13), and turn counters must be
+                    // shared by all drivers (14.16.2).
+                    let counter = clocking::is_drive_counter(member);
+                    let read_only = symbols.clocking_outputs.contains_key(member)
+                        || clocking::is_sample_or_marker(member)
+                        || (*direction == PortDirection::Input
+                            && !counter
+                            && !signal.is_net
+                            && !self.packages.interface_plan.external_hierarchy);
+                    let direction = if read_only || counter {
                         PortDirection::Ref
                     } else {
                         *direction
@@ -299,7 +306,7 @@ impl ModuleBinding<'_> {
                             signal.r#type.clone(),
                             signal.is_net,
                         )
-                        .with_const(sampled)
+                        .with_const(read_only)
                         .with_clocking_input(signal.clocking_input)
                         .with_unresolved_net(signal.unresolved_net)
                         .with_net_resolution(signal.net_resolution),

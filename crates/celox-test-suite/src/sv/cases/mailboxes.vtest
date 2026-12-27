@@ -293,6 +293,25 @@ endmodule"#)
 endmodule"#)
  (top Top) (run_until 0) (assert_eq id 5) (assert_eq same 1))
 
+(case initialized_mailbox_modport
+  ; At time zero the input modport has the owner's mailbox handle.
+  (source "init.sv" #"
+interface Link;
+    mailbox inbox = new;
+    modport access(input inbox);
+endinterface
+module Sender(Link.access link);
+    initial link.inbox.put(int'(17));
+endmodule
+module Top(output int value);
+    Link ch();
+    Sender tx(ch);
+    initial ch.inbox.get(value);
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq value 17))
+
 (case interface_initializer
   ; Static initialization creates a separate mailbox in each interface.
   (source "init.sv" #"

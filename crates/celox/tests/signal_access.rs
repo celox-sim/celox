@@ -158,6 +158,56 @@ fn force_unknown_value_and_replacement_survive_optimized_partial_writes() {
 }
 
 #[test]
+fn forwarded_modport_names_keep_the_owning_storage() {
+    let source = r#"
+        interface Bus;
+            logic [7:0] data = 8'h35;
+            modport sink(input data);
+        endinterface
+        module Child(Bus.sink view, output logic [7:0] y);
+            assign y = view.data;
+        endmodule
+        module Relay(Bus.sink link, output logic [7:0] y);
+            Child u(link, y);
+        endmodule
+        module Top(output logic [7:0] y);
+            Bus bus();
+            Relay r(bus, y);
+        endmodule
+    "#;
+    let build =
+        || Simulator::from_sv_sources(vec![(source, std::path::Path::new("ports.sv"))], "Top");
+    fn check<B: SimBackend>(mut sim: Simulator<B>) {
+        let named = |path: &[(&str, usize)], name: &str| {
+            sim.instance_signals(path)
+                .into_iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("missing {path:?}.{name}"))
+        };
+        let owner = named(&[], "bus.data");
+        let relay = named(&[("r", 0)], "link.data");
+        let child = named(&[("r", 0), ("u", 0)], "view.data");
+        assert_eq!(child.info.path, ["view", "data"]);
+        assert_eq!(child.info.var_kind, celox::VariableKind::Input);
+        assert_eq!(sim.signal("bus.data"), owner.signal);
+        assert_eq!(
+            sim.child_signal(&[("r", 0), ("u", 0)], "view.data"),
+            child.signal
+        );
+        assert_eq!(owner.signal, relay.signal);
+        assert_eq!(owner.signal, child.signal);
+        assert_eq!(sim.get_as::<u8>(child.signal), 0x35);
+        let descs = sim.build_vcd_descs(false);
+        for name in ["bus.data", "link.data", "view.data"] {
+            let desc = descs.iter().find(|d| d.name == name).unwrap();
+            assert_eq!(desc.offset, sim.signal_layout(owner.signal).offset);
+        }
+    }
+    check(build().build_interpreter().unwrap());
+    check(build().build_native().unwrap());
+}
+
+#[test]
 fn force_on_owned_interface_member_propagates_through_port_glue() {
     let source = r#"
     interface Bus; logic [7:0] data; modport sink(input data); endinterface

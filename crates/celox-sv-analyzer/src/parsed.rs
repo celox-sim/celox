@@ -1958,10 +1958,11 @@ mod native_interface_tests {
             r#"
             interface Bus #(parameter W = 4);
                 logic [W-1:0] request, response;
-                modport slave(input request, output response);
+                wire ready;
+                modport slave(input request, output response, input ready);
             endinterface
             module Child(Bus.slave bus);
-                assign bus.response = bus.request + 1;
+                assign bus.response = bus.request + bus.ready;
             endmodule
         "#,
             Path::new("modport.sv"),
@@ -1977,12 +1978,16 @@ mod native_interface_tests {
             )
             .unwrap();
         let module = &ir.modules()[0];
-        assert_eq!(module.ports().len(), 2);
+        assert_eq!(module.ports().len(), 3);
         assert!(module.signals().is_empty());
         assert_eq!(module.ports()[0].name(), "bus$request");
         assert_eq!(module.ports()[0].r#type().resolved_width(), Some(8));
-        assert_eq!(module.ports()[0].direction(), ir::PortDirection::Input);
+        assert_eq!(module.ports()[0].direction(), ir::PortDirection::Ref);
+        assert!(module.ports()[0].is_const());
         assert_eq!(module.ports()[1].direction(), ir::PortDirection::Output);
+        assert_eq!(module.ports()[2].name(), "bus$ready");
+        assert_eq!(module.ports()[2].direction(), ir::PortDirection::Input);
+        assert!(module.ports()[2].is_net());
     }
 
     #[test]

@@ -2280,6 +2280,17 @@ fn ref_port_driver_conflicts_and_procedural_force_assign_are_rejected() {
          module Top; logic [7:0] v; Child u(.x(v)); initial force v = 8'hff; endmodule",
         "aliased by a ref port",
     );
+    // A read-only interface view does not make a writable alias safe.
+    assert_sv_rejected(
+        "interface Bus; int v; modport reader(input v); endinterface
+         module Read(Bus.reader p, output int value); assign value = p.v; endmodule
+         module Child(ref int x); endmodule
+         module Top(output int value);
+             Bus b(); Read r(b, value); Child u(b.v);
+             initial force b.v = 1;
+         endmodule",
+        "aliased by a ref port",
+    );
     assert_sv_rejected(
         "module Child(ref int a, const ref int b, input int x);
              assign a = b + x;

@@ -308,6 +308,36 @@ impl Hierarchy<'_> {
                 .get_or_insert_with(|| format!("runtime event scopes in module `{}`", key.name));
             None
         })?;
+        // Bindings use flattened names. Restore the declared paths only
+        // after resolving the references, including forwarded formals.
+        if self
+            .modules
+            .values()
+            .any(|m| !m.interface_member_paths.is_empty())
+        {
+            let mut end = plan.variables.len();
+            for (name, first) in plan
+                .instances
+                .iter()
+                .rev()
+                .map(|instance| (&instance.name, instance.first))
+                .chain(std::iter::once((&plan.name, 0)))
+            {
+                if let Some(module) = self.modules.get(name)
+                    && !module.interface_member_paths.is_empty()
+                {
+                    for variable in &mut plan.variables[first..end] {
+                        if let [flat] = variable.path.as_slice()
+                            && let Some(path) =
+                                restore_interface_path(flat, &module.interface_member_paths)
+                        {
+                            variable.path = path;
+                        }
+                    }
+                }
+                end = first;
+            }
+        }
         // Package initialization added no per-instance root declaration.
         if let Some(ids) = identities {
             ids.procedures.resize(plan.processes.len(), None);
