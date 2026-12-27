@@ -89,6 +89,13 @@ impl BodyBuilder<'_, '_, '_> {
                 bind(self)?
             }
         };
+        array_compatibility::check_clockvar_drive(
+            &self.tree,
+            self.session,
+            left,
+            right,
+            &self.dims,
+        )?;
         // Count cycles of the target block, independently of the
         // default clocking (14.16). Capture the count before dispatch.
         let mut output = Vec::new();
@@ -179,9 +186,10 @@ impl BodyBuilder<'_, '_, '_> {
         // saved payload, while retaining the select's own width.
         let qualified = format!("{}{}", scope::QUALIFIED_MODULE_SIGNAL, lhs.name());
         let shadowed = target.is_none() && self.dims.get(&qualified).is_some();
-        let ty = match (target, &lhs) {
-            (Some(ty), LValue::Ident(_)) => {
-                casts::expr_type_from_type(&self.tree.functions, ty, &self.dims.const_env)
+        let target_shape = target.map(dimensions_from_type);
+        let ty = match (target_shape.as_ref(), &lhs) {
+            (Some(shape), LValue::Ident(_)) => {
+                statements::variable_expr_type(&self.tree.functions, shape, &self.dims.const_env)
             }
             (None, LValue::Ident(_)) if shadowed => lvalue_expr_type(
                 &self.tree.functions,
@@ -191,7 +199,6 @@ impl BodyBuilder<'_, '_, '_> {
             _ => lvalue_expr_type(&self.tree.functions, &lhs, &self.dims),
         }
         .ok_or_else(|| unsupported("synchronous drive width"))?;
-        let target_shape = target.map(dimensions_from_type);
         let shape = target_shape.as_ref().or_else(|| {
             self.dims
                 .get(if shadowed { &qualified } else { lhs.name() })

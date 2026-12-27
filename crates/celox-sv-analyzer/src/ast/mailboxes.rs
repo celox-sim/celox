@@ -627,6 +627,11 @@ pub(super) fn call(
         return Err(unsupported(format!("arguments of mailbox {method}")));
     };
     let put = matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut);
+    if !put {
+        // The destination must be writable outside a synchronous
+        // drive, regardless of how it is reached (14.16, 15.4).
+        clocking::reject_write(argument, native, tree, session, dimensions)?;
+    }
     let (message, tag) = if class == UNTYPED {
         let id = expression_types::type_of(tree, session, argument, native, dimensions)?;
         let (message, tag) = Message::dynamic(tree, &session.types, id, dimensions)?;
@@ -855,7 +860,6 @@ pub(super) fn call(
             virtual_interfaces::native_member(tree, session, base, native, dimensions)
                 .transpose()?
     {
-        clocking::reject_write(argument, native, tree, session, dimensions)?;
         virtual_interfaces::check_write(session, &interface, &member)?;
         let (found, _) = virtual_interfaces::member(session, &interface, &member)?;
         if found.is_net {
