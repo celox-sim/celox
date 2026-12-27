@@ -1465,6 +1465,10 @@ impl DpiSources {
         };
         write("svdpi.h", include_str!("sources/svdpi.h").to_owned())?;
         write(
+            "svdpi_src.h",
+            include_str!("sources/svdpi_src.h").to_owned(),
+        )?;
+        write(
             "celox_dpi_array.h",
             include_str!("sources/celox_dpi_array.h").to_owned(),
         )?;
