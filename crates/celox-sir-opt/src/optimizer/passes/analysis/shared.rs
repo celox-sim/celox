@@ -50,15 +50,19 @@ impl StateWritePositions {
     }
 }
 
-fn next_register_id(
-    register_map: &mut HashMap<RegisterId, RegisterType>,
+/// Register IDs need not be dense. Wrapping past usize::MAX can only
+/// visit occupied IDs once before reaching a gap in this finite map.
+pub(in crate::optimizer) fn next_register_id(
+    register_map: &HashMap<RegisterId, RegisterType>,
     counter: &mut usize,
 ) -> RegisterId {
-    *counter += 1;
-    while register_map.contains_key(&RegisterId(*counter)) {
-        *counter += 1;
+    loop {
+        *counter = counter.wrapping_add(1);
+        let candidate = RegisterId(*counter);
+        if !register_map.contains_key(&candidate) {
+            return candidate;
+        }
     }
-    RegisterId(*counter)
 }
 
 /// Append the canonical four-state-to-control conversion required by SIR
@@ -377,7 +381,7 @@ pub(in crate::optimizer) fn hoist_common_branch_loads(
             });
 
             let hoisted_reg = existing_reg.unwrap_or_else(|| {
-                let new_reg = next_register_id(&mut eu.register_map, &mut reg_counter);
+                let new_reg = next_register_id(&eu.register_map, &mut reg_counter);
                 eu.register_map.insert(new_reg, c.result_type.clone());
 
                 if let Some(pred_block) = eu.blocks.get_mut(&c.pred) {

@@ -1317,3 +1317,58 @@ fn logical_and_resolves_each_whole_operand_before_combining_them() {
         }
     }
 }
+
+#[test]
+fn sparse_registers_follow_frame_reuse_and_generation_wraparound() {
+    let low = RegisterId(0);
+    let high = RegisterId(usize::MAX);
+    let map = [
+        (
+            low,
+            RegisterType::Bit {
+                width: 1,
+                signed: false,
+            },
+        ),
+        (high, RegisterType::Logic { width: 65 }),
+    ]
+    .into_iter()
+    .collect();
+    let mut regs = Registers::new(&map, true);
+    regs.begin_execution();
+    let masked = SIRValue::new_four_state(1u8, BigUint::from(1u8) << 64usize);
+    regs.set(low, SIRValue::new(1u8));
+    regs.set(high, masked.clone());
+    assert_eq!(regs.get(high).unwrap().as_ref(), &masked);
+
+    // Generation one will be reused. Neither representation may expose
+    // its old value after the counter wraps back to that generation.
+    regs.generation = u64::MAX;
+    regs.begin_execution();
+    for reg in [low, high] {
+        assert_eq!(
+            regs.get(reg).unwrap_err(),
+            InterpError::MissingRegister(reg)
+        );
+    }
+    regs.rebuild(
+        &[(
+            high,
+            RegisterType::Bit {
+                width: 3,
+                signed: true,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        false,
+    );
+    regs.begin_execution();
+    regs.set(high, SIRValue::new(10u8));
+    assert_eq!(regs.get_small(high).unwrap(), Some(2));
+    assert!(regs.is_signed(high));
+    assert_eq!(
+        regs.get(low).unwrap_err(),
+        InterpError::MissingRegister(low)
+    );
+}

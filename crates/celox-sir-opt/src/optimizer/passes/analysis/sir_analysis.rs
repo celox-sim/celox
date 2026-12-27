@@ -238,6 +238,54 @@ pub(in crate::optimizer) fn collect_uses(
 pub(in crate::optimizer) fn known_two_state_registers<A>(
     eu: &ExecutionUnit<A>,
 ) -> HashSet<RegisterId> {
+    infer_two_state(eu, |_, _| false, |_| false, |_| false)
+}
+
+// Reserve linear space even for SIR whose IDs approach usize::MAX.
+struct RegisterSet {
+    dense: Vec<bool>,
+    sparse: HashSet<RegisterId>,
+}
+
+impl RegisterSet {
+    fn new(capacity: usize) -> Self {
+        Self {
+            dense: vec![false; capacity],
+            sparse: HashSet::default(),
+        }
+    }
+
+    fn insert(&mut self, reg: RegisterId) {
+        if let Some(bit) = self.dense.get_mut(reg.0) {
+            *bit = true;
+        } else {
+            self.sparse.insert(reg);
+        }
+    }
+
+    fn contains(&self, reg: RegisterId) -> bool {
+        self.dense
+            .get(reg.0)
+            .copied()
+            .unwrap_or_else(|| self.sparse.contains(&reg))
+    }
+
+    fn finish(mut self) -> HashSet<RegisterId> {
+        for (idx, flag) in self.dense.into_iter().enumerate() {
+            if flag {
+                self.sparse.insert(RegisterId(idx));
+            }
+        }
+        self.sparse
+    }
+}
+
+fn infer_two_state<A>(
+    eu: &ExecutionUnit<A>,
+    trusted_load: impl Fn(RegisterId, &A) -> bool,
+    trusted_call: impl Fn(RegisterId) -> bool,
+    guarded: impl Fn(RegisterId) -> bool,
+) -> HashSet<RegisterId> {
     // Reverse postorder so acyclic CFGs converge in a single pass.
     let mut rpo = Vec::with_capacity(eu.blocks.len());
     if eu.blocks.contains_key(&eu.entry_block_id) {
@@ -282,10 +330,9 @@ pub(in crate::optimizer) fn known_two_state_registers<A>(
         rpo.reverse();
     }
 
-    let max_reg = eu.register_map.keys().map(|r| r.0).max().unwrap_or(0);
-    let cap = max_reg + 1;
-    let mut known_bits = vec![false; cap];
-    let mut nonzero_imm = vec![false; cap];
+    let capacity = eu.register_map.len().saturating_mul(2);
+    let mut known_bits = RegisterSet::new(capacity);
+    let mut nonzero_imm = RegisterSet::new(capacity);
     let mut incoming: HashMap<(BlockId, usize), Vec<RegisterId>> = HashMap::default();
     let mut pred_count: HashMap<BlockId, usize> = HashMap::default();
     let mut has_phi_blocks = false;
@@ -297,19 +344,24 @@ pub(in crate::optimizer) fn known_two_state_registers<A>(
         }
         for inst in &block.instructions {
             match inst {
-                SIRInstruction::Imm(dst, val) if val.mask.is_zero() && dst.0 < cap => {
-                    known_bits[dst.0] = true;
+                SIRInstruction::Imm(dst, val) if val.mask.is_zero() => {
+                    known_bits.insert(*dst);
                     if !val.payload.is_zero() {
-                        nonzero_imm[dst.0] = true;
+                        nonzero_imm.insert(*dst);
                     }
                 }
-                SIRInstruction::Unary(dst, UnaryOp::ToTwoState, _) if dst.0 < cap => {
-                    known_bits[dst.0] = true;
+                SIRInstruction::Unary(dst, UnaryOp::ToTwoState, _)
+                | SIRInstruction::Binary(dst, _, BinaryOp::EqCase | BinaryOp::NeCase, _) => {
+                    known_bits.insert(*dst);
                 }
-                SIRInstruction::Binary(dst, _, BinaryOp::EqCase | BinaryOp::NeCase, _)
-                    if dst.0 < cap =>
+                SIRInstruction::Load(dst, addr, _, _) if trusted_load(*dst, addr) => {
+                    known_bits.insert(*dst);
+                }
+                SIRInstruction::ExternCall { dst: Some(dst), .. }
+                | SIRInstruction::Call { dst: Some(dst), .. }
+                    if trusted_call(*dst) =>
                 {
-                    known_bits[dst.0] = true;
+                    known_bits.insert(*dst);
                 }
                 _ => {}
             }
@@ -340,7 +392,6 @@ pub(in crate::optimizer) fn known_two_state_registers<A>(
         }
     }
 
-    let is_known = |bits: &[bool], reg: RegisterId| reg.0 < bits.len() && bits[reg.0];
     let mut is_first_pass = true;
     loop {
         let mut changed = false;
@@ -353,14 +404,14 @@ pub(in crate::optimizer) fn known_two_state_registers<A>(
                 && preds > 0
             {
                 for (idx, &param) in block.params.iter().enumerate() {
-                    if param.0 >= cap || known_bits[param.0] {
+                    if known_bits.contains(param) {
                         continue;
                     }
                     if let Some(args) = incoming.get(&(bid, idx))
                         && args.len() == preds
-                        && args.iter().all(|&arg| is_known(&known_bits, arg))
+                        && args.iter().all(|&arg| known_bits.contains(arg))
                     {
-                        known_bits[param.0] = true;
+                        known_bits.insert(param);
                         changed = true;
                     }
                 }
@@ -368,60 +419,54 @@ pub(in crate::optimizer) fn known_two_state_registers<A>(
             for inst in &block.instructions {
                 match inst {
                     SIRInstruction::Unary(dst, op, src)
-                        if dst.0 < cap
-                            && !known_bits[dst.0]
+                        if !known_bits.contains(*dst)
                             && !matches!(
                                 op,
                                 UnaryOp::FromPlanes | UnaryOp::ToPlanes | UnaryOp::Float { .. }
                             )
-                            && is_known(&known_bits, *src) =>
+                            && known_bits.contains(*src) =>
                     {
-                        known_bits[dst.0] = true;
+                        known_bits.insert(*dst);
                         changed = true;
                     }
-                    SIRInstruction::Binary(dst, lhs, op, rhs)
-                        if dst.0 < cap && !known_bits[dst.0] =>
-                    {
+                    SIRInstruction::Binary(dst, lhs, op, rhs) if !known_bits.contains(*dst) => {
                         let produces_two_state = match op {
                             BinaryOp::EqWildcard | BinaryOp::NeWildcard => {
-                                is_known(&known_bits, *lhs)
+                                known_bits.contains(*lhs)
                             }
                             BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS => {
-                                is_known(&known_bits, *lhs)
-                                    && is_known(&known_bits, *rhs)
-                                    && rhs.0 < cap
-                                    && nonzero_imm[rhs.0]
+                                known_bits.contains(*lhs)
+                                    && known_bits.contains(*rhs)
+                                    && (nonzero_imm.contains(*rhs) || guarded(*dst))
                             }
                             BinaryOp::Float { .. } => false,
-                            _ => is_known(&known_bits, *lhs) && is_known(&known_bits, *rhs),
+                            _ => known_bits.contains(*lhs) && known_bits.contains(*rhs),
                         };
                         if produces_two_state {
-                            known_bits[dst.0] = true;
+                            known_bits.insert(*dst);
                             changed = true;
                         }
                     }
                     SIRInstruction::Mux(dst, cond, true_val, false_val)
-                        if dst.0 < cap
-                            && !known_bits[dst.0]
-                            && is_known(&known_bits, *cond)
-                            && is_known(&known_bits, *true_val)
-                            && is_known(&known_bits, *false_val) =>
+                        if !known_bits.contains(*dst)
+                            && known_bits.contains(*cond)
+                            && known_bits.contains(*true_val)
+                            && known_bits.contains(*false_val) =>
                     {
-                        known_bits[dst.0] = true;
+                        known_bits.insert(*dst);
                         changed = true;
                     }
                     SIRInstruction::Slice(dst, src, ..)
-                        if dst.0 < cap && !known_bits[dst.0] && is_known(&known_bits, *src) =>
+                        if !known_bits.contains(*dst) && known_bits.contains(*src) =>
                     {
-                        known_bits[dst.0] = true;
+                        known_bits.insert(*dst);
                         changed = true;
                     }
                     SIRInstruction::Concat(dst, args)
-                        if dst.0 < cap
-                            && !known_bits[dst.0]
-                            && args.iter().all(|&arg| is_known(&known_bits, arg)) =>
+                        if !known_bits.contains(*dst)
+                            && args.iter().all(|&arg| known_bits.contains(arg)) =>
                     {
-                        known_bits[dst.0] = true;
+                        known_bits.insert(*dst);
                         changed = true;
                     }
                     _ => {}
@@ -436,13 +481,7 @@ pub(in crate::optimizer) fn known_two_state_registers<A>(
         is_first_pass = false;
     }
 
-    let mut known = HashSet::default();
-    for (idx, &flag) in known_bits.iter().enumerate() {
-        if flag {
-            known.insert(RegisterId(idx));
-        }
-    }
-    known
+    known_bits.finish()
 }
 
 /// Compute the set of registers proven to have an all-zero four-state mask
@@ -460,227 +499,21 @@ pub(in crate::optimizer) fn known_two_state_registers_for_options(
         return None;
     }
     Some(match options.known_two_state_objects.as_deref() {
-        Some(objects) => known_two_state_registers_from_objects(eu, objects),
+        Some(objects) => infer_two_state(
+            eu,
+            |_, addr| known_load(addr, objects),
+            |_| false,
+            |_| false,
+        ),
         None => known_two_state_registers(eu),
     })
 }
 
-fn known_two_state_registers_from_objects(
-    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
-    known_two_state_objects: &HashSet<AbsoluteAddr>,
-) -> HashSet<RegisterId> {
-    let mut rpo = Vec::with_capacity(eu.blocks.len());
-    if eu.blocks.contains_key(&eu.entry_block_id) {
-        let mut visited = HashSet::default();
-        let mut stack: Vec<(BlockId, bool)> = vec![(eu.entry_block_id, false)];
-        while let Some((bid, expanded)) = stack.pop() {
-            if expanded {
-                rpo.push(bid);
-                continue;
-            }
-            if !visited.insert(bid) {
-                continue;
-            }
-            let Some(block) = eu.blocks.get(&bid) else {
-                continue;
-            };
-            stack.push((bid, true));
-            let mut push = |target: BlockId| {
-                if !visited.contains(&target) && eu.blocks.contains_key(&target) {
-                    stack.push((target, false));
-                }
-            };
-            match &block.terminator {
-                SIRTerminator::Jump(target, _) => push(*target),
-                SIRTerminator::Branch {
-                    true_block,
-                    false_block,
-                    ..
-                } => {
-                    push(false_block.0);
-                    push(true_block.0);
-                }
-                SIRTerminator::Switch { cases, default, .. } => {
-                    push(*default);
-                    for case in cases.iter().rev() {
-                        push(case.target);
-                    }
-                }
-                SIRTerminator::Return | SIRTerminator::Error(_) => {}
-            }
-        }
-        rpo.reverse();
-    }
-
-    let max_reg = eu.register_map.keys().map(|r| r.0).max().unwrap_or(0);
-    let cap = max_reg + 1;
-    let mut known_bits = vec![false; cap];
-    let mut nonzero_imm = vec![false; cap];
-    let mut incoming: HashMap<(BlockId, usize), Vec<RegisterId>> = HashMap::default();
-    let mut pred_count: HashMap<BlockId, usize> = HashMap::default();
-    let mut has_phi_blocks = false;
-
-    for &bid in &rpo {
-        let block = &eu.blocks[&bid];
-        if bid != eu.entry_block_id && !block.params.is_empty() {
-            has_phi_blocks = true;
-        }
-        for inst in &block.instructions {
-            match inst {
-                SIRInstruction::Imm(dst, val) if val.mask.is_zero() && dst.0 < cap => {
-                    known_bits[dst.0] = true;
-                    if !val.payload.is_zero() {
-                        nonzero_imm[dst.0] = true;
-                    }
-                }
-                SIRInstruction::Unary(dst, UnaryOp::ToTwoState, _) if dst.0 < cap => {
-                    known_bits[dst.0] = true;
-                }
-                SIRInstruction::Binary(dst, _, BinaryOp::EqCase | BinaryOp::NeCase, _)
-                    if dst.0 < cap =>
-                {
-                    known_bits[dst.0] = true;
-                }
-                SIRInstruction::Load(dst, addr, _, _)
-                    if dst.0 < cap
-                        && matches!(
-                            addr.region,
-                            STABLE_REGION | WORKING_REGION | SPARSE_WORKING_REGION
-                        )
-                        && known_two_state_objects.contains(&addr.absolute_addr()) =>
-                {
-                    known_bits[dst.0] = true;
-                }
-                _ => {}
-            }
-        }
-        let mut record_edge = |target: BlockId, args: &[RegisterId]| {
-            *pred_count.entry(target).or_insert(0) += 1;
-            for (idx, &arg) in args.iter().enumerate() {
-                incoming.entry((target, idx)).or_default().push(arg);
-            }
-        };
-        match &block.terminator {
-            SIRTerminator::Jump(target, args) => record_edge(*target, args),
-            SIRTerminator::Branch {
-                true_block,
-                false_block,
-                ..
-            } => {
-                record_edge(true_block.0, &true_block.1);
-                record_edge(false_block.0, &false_block.1);
-            }
-            SIRTerminator::Switch { cases, default, .. } => {
-                for case in cases {
-                    *pred_count.entry(case.target).or_insert(0) += 1;
-                }
-                *pred_count.entry(*default).or_insert(0) += 1;
-            }
-            SIRTerminator::Return | SIRTerminator::Error(_) => {}
-        }
-    }
-
-    let is_known = |bits: &[bool], reg: RegisterId| reg.0 < bits.len() && bits[reg.0];
-    let mut is_first_pass = true;
-    loop {
-        let mut changed = false;
-        for &bid in &rpo {
-            let block = &eu.blocks[&bid];
-            if has_phi_blocks
-                && bid != eu.entry_block_id
-                && !block.params.is_empty()
-                && let Some(&preds) = pred_count.get(&bid)
-                && preds > 0
-            {
-                for (idx, &param) in block.params.iter().enumerate() {
-                    if param.0 >= cap || known_bits[param.0] {
-                        continue;
-                    }
-                    if let Some(args) = incoming.get(&(bid, idx))
-                        && args.len() == preds
-                        && args.iter().all(|&arg| is_known(&known_bits, arg))
-                    {
-                        known_bits[param.0] = true;
-                        changed = true;
-                    }
-                }
-            }
-            for inst in &block.instructions {
-                match inst {
-                    SIRInstruction::Unary(dst, op, src)
-                        if dst.0 < cap
-                            && !known_bits[dst.0]
-                            && !matches!(
-                                op,
-                                UnaryOp::FromPlanes | UnaryOp::ToPlanes | UnaryOp::Float { .. }
-                            )
-                            && is_known(&known_bits, *src) =>
-                    {
-                        known_bits[dst.0] = true;
-                        changed = true;
-                    }
-                    SIRInstruction::Binary(dst, lhs, op, rhs)
-                        if dst.0 < cap && !known_bits[dst.0] =>
-                    {
-                        let produces_two_state = match op {
-                            BinaryOp::EqWildcard | BinaryOp::NeWildcard => {
-                                is_known(&known_bits, *lhs)
-                            }
-                            BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS => {
-                                is_known(&known_bits, *lhs)
-                                    && is_known(&known_bits, *rhs)
-                                    && rhs.0 < cap
-                                    && nonzero_imm[rhs.0]
-                            }
-                            BinaryOp::Float { .. } => false,
-                            _ => is_known(&known_bits, *lhs) && is_known(&known_bits, *rhs),
-                        };
-                        if produces_two_state {
-                            known_bits[dst.0] = true;
-                            changed = true;
-                        }
-                    }
-                    SIRInstruction::Mux(dst, cond, true_val, false_val)
-                        if dst.0 < cap
-                            && !known_bits[dst.0]
-                            && is_known(&known_bits, *cond)
-                            && is_known(&known_bits, *true_val)
-                            && is_known(&known_bits, *false_val) =>
-                    {
-                        known_bits[dst.0] = true;
-                        changed = true;
-                    }
-                    SIRInstruction::Slice(dst, src, ..)
-                        if dst.0 < cap && !known_bits[dst.0] && is_known(&known_bits, *src) =>
-                    {
-                        known_bits[dst.0] = true;
-                        changed = true;
-                    }
-                    SIRInstruction::Concat(dst, args)
-                        if dst.0 < cap
-                            && !known_bits[dst.0]
-                            && args.iter().all(|&arg| is_known(&known_bits, arg)) =>
-                    {
-                        known_bits[dst.0] = true;
-                        changed = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if !changed || (!has_phi_blocks && is_first_pass) {
-            break;
-        }
-        is_first_pass = false;
-    }
-
-    let mut known = HashSet::default();
-    for (idx, &flag) in known_bits.iter().enumerate() {
-        if flag {
-            known.insert(RegisterId(idx));
-        }
-    }
-    known
+fn known_load(addr: &RegionedAbsoluteAddr, objects: &HashSet<AbsoluteAddr>) -> bool {
+    matches!(
+        addr.region,
+        STABLE_REGION | WORKING_REGION | SPARSE_WORKING_REGION
+    ) && objects.contains(&addr.absolute_addr())
 }
 
 /// Compute the set of SSA registers in `eu` whose four-state X/Z mask is
@@ -698,225 +531,13 @@ pub fn known_two_state_registers_with_objects(
     known_two_state_objects: &HashSet<AbsoluteAddr>,
     guarded_div_rems: &HashSet<RegisterId>,
 ) -> HashSet<RegisterId> {
-    let mut rpo = Vec::with_capacity(eu.blocks.len());
-    if eu.blocks.contains_key(&eu.entry_block_id) {
-        let mut visited = HashSet::default();
-        let mut stack: Vec<(BlockId, bool)> = vec![(eu.entry_block_id, false)];
-        while let Some((bid, expanded)) = stack.pop() {
-            if expanded {
-                rpo.push(bid);
-                continue;
-            }
-            if !visited.insert(bid) {
-                continue;
-            }
-            let Some(block) = eu.blocks.get(&bid) else {
-                continue;
-            };
-            stack.push((bid, true));
-            let mut push = |target: BlockId| {
-                if !visited.contains(&target) && eu.blocks.contains_key(&target) {
-                    stack.push((target, false));
-                }
-            };
-            match &block.terminator {
-                SIRTerminator::Jump(target, _) => push(*target),
-                SIRTerminator::Branch {
-                    true_block,
-                    false_block,
-                    ..
-                } => {
-                    push(false_block.0);
-                    push(true_block.0);
-                }
-                SIRTerminator::Switch { cases, default, .. } => {
-                    push(*default);
-                    for case in cases.iter().rev() {
-                        push(case.target);
-                    }
-                }
-                SIRTerminator::Return | SIRTerminator::Error(_) => {}
-            }
-        }
-        rpo.reverse();
-    }
-
-    let max_reg = eu.register_map.keys().map(|r| r.0).max().unwrap_or(0);
-    let cap = max_reg + 1;
-    let mut known_bits = vec![false; cap];
-    let mut nonzero_imm = vec![false; cap];
-    let mut incoming: HashMap<(BlockId, usize), Vec<RegisterId>> = HashMap::default();
-    let mut pred_count: HashMap<BlockId, usize> = HashMap::default();
-    let mut has_phi_blocks = false;
-
-    for &bid in &rpo {
-        let block = &eu.blocks[&bid];
-        if bid != eu.entry_block_id && !block.params.is_empty() {
-            has_phi_blocks = true;
-        }
-        for inst in &block.instructions {
-            match inst {
-                SIRInstruction::Imm(dst, val) if val.mask.is_zero() && dst.0 < cap => {
-                    known_bits[dst.0] = true;
-                    if !val.payload.is_zero() {
-                        nonzero_imm[dst.0] = true;
-                    }
-                }
-                SIRInstruction::Unary(dst, UnaryOp::ToTwoState, _) if dst.0 < cap => {
-                    known_bits[dst.0] = true;
-                }
-                SIRInstruction::Binary(dst, _, BinaryOp::EqCase | BinaryOp::NeCase, _)
-                    if dst.0 < cap =>
-                {
-                    known_bits[dst.0] = true;
-                }
-                SIRInstruction::Load(dst, addr, _, _) if dst.0 < cap => {
-                    if matches!(eu.register_map.get(dst), Some(RegisterType::Bit { .. }))
-                        || (matches!(
-                            addr.region,
-                            STABLE_REGION | WORKING_REGION | SPARSE_WORKING_REGION
-                        ) && known_two_state_objects.contains(&addr.absolute_addr()))
-                    {
-                        known_bits[dst.0] = true;
-                    }
-                }
-                SIRInstruction::ExternCall { dst: Some(dst), .. }
-                | SIRInstruction::Call { dst: Some(dst), .. }
-                    if dst.0 < cap
-                        && matches!(eu.register_map.get(dst), Some(RegisterType::Bit { .. })) =>
-                {
-                    known_bits[dst.0] = true;
-                }
-                _ => {}
-            }
-        }
-        let mut record_edge = |target: BlockId, args: &[RegisterId]| {
-            *pred_count.entry(target).or_insert(0) += 1;
-            for (idx, &arg) in args.iter().enumerate() {
-                incoming.entry((target, idx)).or_default().push(arg);
-            }
-        };
-        match &block.terminator {
-            SIRTerminator::Jump(target, args) => record_edge(*target, args),
-            SIRTerminator::Branch {
-                true_block,
-                false_block,
-                ..
-            } => {
-                record_edge(true_block.0, &true_block.1);
-                record_edge(false_block.0, &false_block.1);
-            }
-            SIRTerminator::Switch { cases, default, .. } => {
-                for case in cases {
-                    *pred_count.entry(case.target).or_insert(0) += 1;
-                }
-                *pred_count.entry(*default).or_insert(0) += 1;
-            }
-            SIRTerminator::Return | SIRTerminator::Error(_) => {}
-        }
-    }
-
-    let is_known = |bits: &[bool], reg: RegisterId| reg.0 < bits.len() && bits[reg.0];
-    let mut is_first_pass = true;
-    loop {
-        let mut changed = false;
-        for &bid in &rpo {
-            let block = &eu.blocks[&bid];
-            if has_phi_blocks
-                && bid != eu.entry_block_id
-                && !block.params.is_empty()
-                && let Some(&preds) = pred_count.get(&bid)
-                && preds > 0
-            {
-                for (idx, &param) in block.params.iter().enumerate() {
-                    if param.0 >= cap || known_bits[param.0] {
-                        continue;
-                    }
-                    if let Some(args) = incoming.get(&(bid, idx))
-                        && args.len() == preds
-                        && args.iter().all(|&arg| is_known(&known_bits, arg))
-                    {
-                        known_bits[param.0] = true;
-                        changed = true;
-                    }
-                }
-            }
-            for inst in &block.instructions {
-                match inst {
-                    SIRInstruction::Unary(dst, op, src)
-                        if dst.0 < cap
-                            && !known_bits[dst.0]
-                            && !matches!(
-                                op,
-                                UnaryOp::FromPlanes | UnaryOp::ToPlanes | UnaryOp::Float { .. }
-                            )
-                            && is_known(&known_bits, *src) =>
-                    {
-                        known_bits[dst.0] = true;
-                        changed = true;
-                    }
-                    SIRInstruction::Binary(dst, lhs, op, rhs)
-                        if dst.0 < cap && !known_bits[dst.0] =>
-                    {
-                        let produces_two_state = match op {
-                            BinaryOp::EqWildcard | BinaryOp::NeWildcard => {
-                                is_known(&known_bits, *lhs)
-                            }
-                            BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS => {
-                                is_known(&known_bits, *lhs)
-                                    && is_known(&known_bits, *rhs)
-                                    && ((rhs.0 < cap && nonzero_imm[rhs.0])
-                                        || guarded_div_rems.contains(dst))
-                            }
-                            BinaryOp::Float { .. } => false,
-                            _ => is_known(&known_bits, *lhs) && is_known(&known_bits, *rhs),
-                        };
-                        if produces_two_state {
-                            known_bits[dst.0] = true;
-                            changed = true;
-                        }
-                    }
-                    SIRInstruction::Mux(dst, cond, true_val, false_val)
-                        if dst.0 < cap
-                            && !known_bits[dst.0]
-                            && is_known(&known_bits, *cond)
-                            && is_known(&known_bits, *true_val)
-                            && is_known(&known_bits, *false_val) =>
-                    {
-                        known_bits[dst.0] = true;
-                        changed = true;
-                    }
-                    SIRInstruction::Slice(dst, src, ..)
-                        if dst.0 < cap && !known_bits[dst.0] && is_known(&known_bits, *src) =>
-                    {
-                        known_bits[dst.0] = true;
-                        changed = true;
-                    }
-                    SIRInstruction::Concat(dst, args)
-                        if dst.0 < cap
-                            && !known_bits[dst.0]
-                            && args.iter().all(|&arg| is_known(&known_bits, arg)) =>
-                    {
-                        known_bits[dst.0] = true;
-                        changed = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if !changed || (!has_phi_blocks && is_first_pass) {
-            break;
-        }
-        is_first_pass = false;
-    }
-
-    let mut known = HashSet::default();
-    for (idx, &flag) in known_bits.iter().enumerate() {
-        if flag {
-            known.insert(RegisterId(idx));
-        }
-    }
-    known
+    let bit = |reg| matches!(eu.register_map.get(&reg), Some(RegisterType::Bit { .. }));
+    infer_two_state(
+        eu,
+        |reg, addr| bit(reg) || known_load(addr, known_two_state_objects),
+        bit,
+        |reg| guarded_div_rems.contains(&reg),
+    )
 }
 
 #[cfg(test)]
