@@ -1,0 +1,11 @@
+Revision history for #7205:
+
+rev 3 (rebase) 2026-12-27 03:11 UTC
+rev 2 (rebase) 2026-12-27 02:25 UTC — Replay on the reviewed fix in 866c297805.
+rev 1 (initial) 2026-12-27 02:25 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7205,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"7bc61e4c66f32e6e3c65637e3d3ecf983d871def","timestamp_iso":"2026-12-27T02:25:25Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"7bc61e4c66f32e6e3c65637e3d3ecf983d871def","new_sha":"91d5b5f4a97921cc1b5e848b67b2159426da0726","timestamp_iso":"2026-12-27T02:25:25Z","reason":"Replay on the reviewed fix in 866c297805.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/7bc61e4c66f32e6e3c65637e3d3ecf983d871def...91d5b5f4a97921cc1b5e848b67b2159426da0726"},{"number":3,"change_type":"rebase","old_sha":"91d5b5f4a97921cc1b5e848b67b2159426da0726","new_sha":"76df232f453629980e4639bf9712161d05d9354e","timestamp_iso":"2026-12-27T03:11:52Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/91d5b5f4a97921cc1b5e848b67b2159426da0726...76df232f453629980e4639bf9712161d05d9354e"}]} -->
+
+Capture string array field selectors and their owner once before updating the selected element on ordinary task return.
+
+Replay on the reviewed fix in 4e71548bea.
