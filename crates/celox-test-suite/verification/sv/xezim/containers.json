@@ -1267,6 +1267,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::queue_indexed_slices_clip_the_selected_range at 3880:3: assert_eq good: expected 0x1f, got 0x10",
+      "expectation": "Simulation",
+      "name": "containers::queue_indexed_slices_clip_the_selected_range",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

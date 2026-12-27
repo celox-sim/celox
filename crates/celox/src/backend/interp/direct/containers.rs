@@ -507,10 +507,15 @@ impl Eval<'_> {
         }
         for (i, arg) in args.iter().enumerate().skip(usize::from(update)) {
             let v = self.expr(arg)?;
-            if matches!(method, ContainerMethod::Slice) && i > 0 {
-                // Preserve sign and unknowns before narrowing to the signed heap ABI.
+            if matches!(method, ContainerMethod::Slice) && i > 0
+                || matches!(method, ContainerMethod::Call(heap::INDEXED_SLICE)) && i == 1
+            {
+                // Keep the distance below zero when a slice starts
+                // before the queue, e.g. q[-2 +: 3] selects q[0].
                 let bound = if arg.signed && v.payload.bit(arg.width as u64 - 1) {
-                    u64::MAX
+                    let signed = num_bigint::BigInt::from(v.payload)
+                        - (num_bigint::BigInt::from(1u8) << arg.width);
+                    signed.to_i64().unwrap_or(i64::MIN) as u64
                 } else {
                     v.payload.to_u64().unwrap_or(u64::MAX).min(i64::MAX as u64)
                 };
@@ -592,7 +597,7 @@ impl Eval<'_> {
         let (b, bm) = arg(1);
         let (c, cm) = arg(2);
         let result = match method {
-            ContainerMethod::Call(heap::EXISTS) if bm != 0 => 0,
+            ContainerMethod::Call(heap::EXISTS | heap::INDEXED_SLICE) if bm != 0 => 0,
             ContainerMethod::Call(heap::FIRST | heap::LAST)
                 if self.backend.four_state && call(heap::LEN, a, 0, 0) == 0 =>
             {

@@ -160,8 +160,8 @@ impl Ff<'_, '_> {
     }
 
     /// Clamp arbitrary integral bounds before the signed 64-bit heap ABI.
-    /// Negative bounds need only retain their sign; positive overflow is past
-    /// every possible queue element. Unknown bounds make the range empty.
+    /// Preserve negative bases for indexed slices. Overflow on either
+    /// side remains out of range. Unknown bounds make the range empty.
     pub(super) fn queue_slice_bound(
         &mut self,
         expr: &sv::ir::Expr,
@@ -181,7 +181,7 @@ impl Ff<'_, '_> {
             else_expr: Box::new(else_expr),
         };
         let max = literal("64'sh7fffffffffffffff");
-        let negative = literal("64'shffffffffffffffff");
+        let min = literal("64'sh8000000000000000");
         let mut normalized = mux(
             binary(value.clone(), B::Gt, max.clone()),
             max.clone(),
@@ -193,8 +193,8 @@ impl Ff<'_, '_> {
         );
         if self.expr_signed(&value) {
             normalized = mux(
-                binary(value.clone(), B::Lt, literal("64'sd0")),
-                negative.clone(),
+                binary(value.clone(), B::Lt, min.clone()),
+                min.clone(),
                 normalized,
             );
         }
@@ -207,7 +207,7 @@ impl Ff<'_, '_> {
             literal("1'bx"),
         );
         self.integer_of_width(
-            &mux(unknown, if lower { max } else { negative }, normalized),
+            &mux(unknown, if lower { max } else { min }, normalized),
             64,
             true,
         )
@@ -430,6 +430,7 @@ impl Ff<'_, '_> {
                 | Convert
                 | Concat
                 | Slice
+                | IndexedSlice { .. }
                 | Bound { .. }
                 | BitSize { .. }
                 | Equal
@@ -466,6 +467,7 @@ impl Ff<'_, '_> {
                 | Convert
                 | Concat
                 | Slice
+                | IndexedSlice { .. }
                 | Bound { .. }
                 | Merge
         ) || element_result && layout.handle == Some(HandleProperty::Object)
@@ -548,6 +550,12 @@ impl Ff<'_, '_> {
             Convert if matches!(layout.kind, ContainerKind::Associative { .. }) => {
                 let source = self.handle(&args[0])?;
                 self.heap_call(code(heap::REF_VALUE), &[source])
+            }
+            IndexedSlice { span } => {
+                let source = self.handle(&args[0])?;
+                let base = self.queue_slice_bound(&args[1], true)?;
+                let count = self.constant64(span as u64);
+                self.heap_call(code(heap::INDEXED_SLICE), &[source, base, count])
             }
             Slice => {
                 let source = self.handle(&args[0])?;
@@ -1539,8 +1547,8 @@ pub(in crate::lowering) fn operand(op: ContainerOp, index: usize, count: usize) 
         Position { .. } => Operand::Key,
         New if index == 0 => Operand::Size,
         New => Operand::Container,
-        Slice if index == 0 => Operand::Container,
-        Slice => Operand::Bound,
+        Slice | IndexedSlice { .. } if index == 0 => Operand::Container,
+        Slice | IndexedSlice { .. } => Operand::Bound,
         First | Last | Next | Prev => Operand::Receiver,
         _ if index == 0 => Operand::Receiver,
         Set | Insert | PushFront | PushBack if index + 1 == count => Operand::Element,

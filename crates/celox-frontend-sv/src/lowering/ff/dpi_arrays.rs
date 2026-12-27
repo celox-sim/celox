@@ -135,6 +135,7 @@ fn array_bounds(
 /// that C could access. The source range may be empty or clipped (7.10.1).
 pub(super) struct QueueSlice {
     queue: Expr,
+    below_base: u64,
     start: Expr,
     selected: Expr,
 }
@@ -351,25 +352,34 @@ impl<'m> Ff<'_, 'm> {
             ..
         } = actual
             && let sv::ir::ObjectOp::Container {
-                op: sv::ir::ContainerOp::Slice,
+                op:
+                    slice_op @ (sv::ir::ContainerOp::Slice | sv::ir::ContainerOp::IndexedSlice { .. }),
                 ..
             } = op.as_ref()
-            && let [Some(base), Some(lo), Some(hi)] = args.as_slice()
+            && let [Some(base), Some(lo), ..] = args.as_slice()
         {
             use celox_design::ValueKind;
             let (mut target, queue, guards) = self.capture_system_actual(base)?;
-            // Evaluate the queue and then the two bounds exactly once.
+            // Evaluate the queue and then its bounds exactly once.
             // Keep the original location for a fresh read after any wait.
             let handle = self.heap_operand(&queue, None, Some(ValueKind::ObjRef))?;
             let start = self.heap_operand(lo, None, None)?;
+            let below_base = match slice_op {
+                sv::ir::ContainerOp::IndexedSlice { span } if *span < 0 => span.unsigned_abs() - 1,
+                _ => 0,
+            };
+            let mut args = args.clone();
+            args[0] = Some(handle);
+            args[1] = Some(start.clone());
             let slice = Expr::Call {
                 callee: sv::ir::Callee::Object(op.clone()),
-                args: vec![Some(handle), Some(start.clone()), Some(hi.clone())],
+                args,
                 arg_order: Vec::new(),
             };
             let selected = self.heap_operand(&slice, None, Some(ValueKind::ObjRef))?;
             target.queue_slice = Some(Box::new(QueueSlice {
                 queue,
+                below_base,
                 start,
                 selected: selected.clone(),
             }));
@@ -628,7 +638,7 @@ impl<'m> Ff<'_, 'm> {
                     }
                     (
                         ObjectOp::Container {
-                            op: ContainerOp::Slice,
+                            op: ContainerOp::Slice | ContainerOp::IndexedSlice { .. },
                             ..
                         },
                         [Some(base), ..],
@@ -834,7 +844,7 @@ impl<'m> Ff<'_, 'm> {
             let slice = matches!(source, Expr::Call {
                 callee: sv::ir::Callee::Object(op), ..
             } if matches!(op.as_ref(), sv::ir::ObjectOp::Container {
-                op: sv::ir::ContainerOp::Slice, ..
+                op: sv::ir::ContainerOp::Slice | sv::ir::ContainerOp::IndexedSlice { .. }, ..
             }));
             self.m
                 .dpi_sequence_layouts
@@ -1285,7 +1295,8 @@ impl<'m> Ff<'_, 'm> {
         let pair = Expr::Concat(vec![slice.selected.clone(), value.clone()]);
         let values = self.integer_of_width(&pair, 64, false)?;
         let current = self.handle(&current)?;
-        let result = self.heap_call(heap::WRITE_SLICE, &[current, values, start]);
+        let code = ops::encode(heap::WRITE_SLICE, slice.below_base);
+        let result = self.heap_call(code, &[current, values, start]);
         Ok(Expr::Ident(self.dpi_sequence_temp(result)))
     }
 }

@@ -5342,6 +5342,43 @@ int edit(const svOpenArrayHandle a, int *b, const svOpenArrayHandle c) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_indexed_queue_slices_capture_the_base_before_the_callback() {
+        let sv = r#"module top;
+    int q[$], i;
+    import "DPI-C" context task edit(inout int a[], output int b[2]);
+    export "DPI-C" task advance;
+    task automatic advance();
+        #1;
+        q[1] = 81;
+        q[4] = 84;
+        i = 0;
+    endtask
+    initial begin
+        q = {10, 11, 12, 13, 14};
+        i = 3;
+        edit(q[-2 +: 3], q[i-- -: 2]);
+        if ($time != 1 || i != 0 || q.size() != 5 ||
+            q[0] != 30 || q[1] != 81 || q[2] != 32 || q[3] != 33 || q[4] != 84)
+            $fatal(1, "indexed queue slice");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle a, int *b) {
+    int *p = svGetArrayPtr(a);
+    if (!p || svSize(a, 1) != 1 || p[0] != 10) return 1;
+    if (advance()) return 1;
+    p[0] = 30;
+    b[0] = 32;
+    b[1] = 33;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_queue_slice_rejects_a_sized_output_of_another_length() {
         let sv = r#"module top;
     int q[$:1];

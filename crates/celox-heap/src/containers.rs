@@ -34,6 +34,7 @@ pub fn is_container_value_op(code: u64) -> bool {
             | HANDLE_PATTERN
             | CONCAT
             | SLICE
+            | INDEXED_SLICE
             | WITH_DEFAULT
             | SHUFFLE
             | BOUND
@@ -155,8 +156,12 @@ pub const SWAP_NEXT: u64 = 185;
 pub const REF_COMMIT: u64 = 188;
 /// Copy sequence `b[31:0]` to existing elements of `a` starting at signed
 /// position `c`. The original slice in `b[63:32]` supplies its required size.
-/// Like a series of indexed writes this also refreshes live reference cells.
+/// The parameter is the offset from the base down to the first position
+/// for a descending indexed slice. Refresh live references as on SET.
 pub const WRITE_SLICE: u64 = 189;
+/// A queue slice starting at base b with signed span c, positive for
+/// `+:` or negative for `-:`. In either case return elements in order.
+pub const INDEXED_SLICE: u64 = 190;
 pub const STRING_BITS: u64 = u64::MAX;
 
 /// The [`EQUAL`] argument of containers whose elements, or those of their
@@ -1574,7 +1579,8 @@ impl Heap {
         else {
             return queue;
         };
-        let start = first.max(0) as usize;
+        // Clip 64-bit bounds before narrowing to a host index (e.g. wasm32).
+        let start = first.clamp(0, dst.len() as i64) as usize;
         let count = src.len().min(dst.len().saturating_sub(start));
         if count == 0 {
             return queue;
@@ -1662,7 +1668,8 @@ impl Heap {
                 self.record_fault(Fault::ArraySize);
                 return a;
             }
-            return self.write_slice(a as Handle, b as Handle, c as i64).into();
+            let first = (c as i64).saturating_sub(parameter as i64);
+            return self.write_slice(a as Handle, b as Handle, first).into();
         }
         if op == BIT_SIZE {
             return self.container_bits(a as Handle, b, c).into();
@@ -2008,7 +2015,7 @@ impl Heap {
                 }
                 return self.finish_container_from(handle, source) as u64;
             }
-            SLICE => {
+            SLICE | INDEXED_SLICE => {
                 let mut result = Container::empty(layout);
                 if let Contents::Sequence(dst) = &mut result.contents
                     && let Some(Container {
@@ -2016,8 +2023,16 @@ impl Heap {
                         ..
                     }) = existing.map(AsRef::as_ref)
                 {
-                    let lo = (b as i64).max(0) as usize;
-                    let hi = (c as i64).min(src.len() as i64 - 1);
+                    let (base, span) = (b as i64, c as i64);
+                    let (lo, hi) = if op == SLICE {
+                        (base, span)
+                    } else if span < 0 {
+                        (base.saturating_add(span + 1), base)
+                    } else {
+                        (base, base.saturating_add(span - 1))
+                    };
+                    let lo = lo.clamp(0, src.len() as i64) as usize;
+                    let hi = hi.min(src.len() as i64 - 1);
                     if hi >= 0 && lo <= hi as usize {
                         dst.extend(
                             src.iter()
@@ -3318,6 +3333,43 @@ mod tests {
     }
 
     #[test]
+    fn queue_slice_bounds_do_not_wrap_on_32_bit_hosts() {
+        let mut heap = Heap::new();
+        let p = parameter(8, false, 0, 1, 0, false, false, false);
+        let queue = call(&mut heap, INSERT, p, 0, 0, 3);
+        let value = call(&mut heap, INSERT, p, 0, 0, 9);
+        let first = 1_u64 << 32;
+        let range = call(&mut heap, SLICE, p, queue, first, first);
+        let indexed = call(&mut heap, INDEXED_SLICE, p, queue, first, 1);
+        let pair = (queue << 32) | value;
+        let written = call(&mut heap, WRITE_SLICE, 0, queue, pair, first);
+        assert_eq!((range, indexed, written), (0, 0, queue));
+    }
+
+    #[test]
+    fn indexed_queue_slices_preserve_the_base_and_clip_before_copying() {
+        let mut heap = Heap::new();
+        let p = parameter(8, false, 0, 1, 0, false, false, false);
+        let q = call(&mut heap, INSERT, p, 0, 0, 3);
+        let q = call(&mut heap, INSERT, p, q, 1, 4);
+        let q = call(&mut heap, INSERT, p, q, 2, 5);
+        let up = call(&mut heap, INDEXED_SLICE, p, q, (-2i64) as u64, 4);
+        let down = call(&mut heap, INDEXED_SLICE, p, q, 3, (-3i64) as u64);
+        assert_eq!(call(&mut heap, LEN, p, up, 0, 0), 2);
+        assert_eq!(call(&mut heap, GET, p, up, 1, 0), 4);
+        assert_eq!(call(&mut heap, LEN, p, down, 0, 0), 2);
+        assert_eq!(call(&mut heap, GET, p, down, 0, 0), 4);
+        let result = call(&mut heap, WRITE_SLICE, 2, q, (down << 32) | up, 3);
+        assert_eq!(call(&mut heap, GET, p, result, 2, 0), 4);
+        for (base, span) in [(i64::MIN, -4i64), (i64::MAX, 4)] {
+            assert_eq!(
+                call(&mut heap, INDEXED_SLICE, p, q, base as u64, span as u64),
+                0
+            );
+        }
+    }
+
+    #[test]
     fn slice_write_keeps_queue_neighbors_and_live_cells() {
         let mut heap = Heap::new();
         let p = parameter(8, false, 0, 1, 3, false, false, false);
@@ -3329,7 +3381,7 @@ mod tests {
         let b = call(&mut heap, INSERT, p, 0, 0, 255);
         let b = call(&mut heap, SET_MASK, p, b, 0, 7);
         let pair = (b << 32) | b;
-        let edited = call(&mut heap, WRITE_SLICE, p, bound, pair, 1);
+        let edited = call(&mut heap, WRITE_SLICE, 0, bound, pair, 1);
         assert_eq!(call(&mut heap, GET, p, edited, 0, 0), 17);
         assert_eq!(call(&mut heap, GET, p, edited, 1, 0), 255);
         assert_eq!(call(&mut heap, GET_MASK, p, edited, 1, 0), 7);
@@ -3338,16 +3390,16 @@ mod tests {
         assert_eq!(call(&mut heap, REF_INDEX, p, edited, cell, 0), 1);
         // Reference cells store both planes complemented.
         assert_eq!(heap.load(cell as Handle, 0, 2), 0xf800);
-        assert!(!is_container_value_op(encode(WRITE_SLICE, p)));
+        assert!(!is_container_value_op(encode(WRITE_SLICE, 0)));
         assert_eq!(heap.take_fault(), None);
         assert_eq!(
-            call(&mut heap, WRITE_SLICE, p, edited, (a << 32) | b, 0),
+            call(&mut heap, WRITE_SLICE, 0, edited, (a << 32) | b, 0),
             edited
         );
         assert_eq!(heap.take_fault(), Some(Fault::ArraySize));
-        assert_eq!(call(&mut heap, WRITE_SLICE, p, edited, pair, 3), edited);
-        assert_eq!(call(&mut heap, WRITE_SLICE, p, edited, 0, 0), edited);
-        let clipped = call(&mut heap, WRITE_SLICE, p, a, (edited << 32) | edited, 2);
+        assert_eq!(call(&mut heap, WRITE_SLICE, 0, edited, pair, 3), edited);
+        assert_eq!(call(&mut heap, WRITE_SLICE, 0, edited, 0, 0), edited);
+        let clipped = call(&mut heap, WRITE_SLICE, 0, a, (edited << 32) | edited, 2);
         assert_eq!(call(&mut heap, LEN, p, clipped, 0, 0), 3);
         assert_eq!(call(&mut heap, GET, p, clipped, 2, 0), 17);
     }

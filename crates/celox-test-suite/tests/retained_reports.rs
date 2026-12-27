@@ -1739,6 +1739,20 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "'with' function expects only up to one argument",
                         ),
+                        ("icarus", "containers::queue_indexed_slices_clip_the_selected_range") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x1f, got 0x0",
+                        ),
+                        (
+                            "verilator",
+                            "containers::queue_indexed_slices_clip_the_selected_range",
+                        ) => ("compile_error", "compile", "Illegal +: or -: select"),
+                        ("xezim", "containers::queue_indexed_slices_clip_the_selected_range") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x1f, got 0x10",
+                        ),
                         ("icarus", "containers::queue_slice_starting_at_last") => {
                             ("compile_error", "compile", "source_0.sv:5: syntax error")
                         }

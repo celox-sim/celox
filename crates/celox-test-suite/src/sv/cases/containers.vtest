@@ -3853,3 +3853,28 @@ endmodule
   (top Top)
   (run_until 0)
   (assert_eq good 15))
+
+(case queue_indexed_slices_clip_the_selected_range
+  (source "queue_indexed_slices.sv" #"
+    module Top(output bit [4:0] good);
+      localparam int N = 3;
+      int q[$], r[$], i;
+      initial begin
+        q = {10, 11, 12, 13, 14};
+        i = 1;
+        r = q[i++ +: N];
+        good[0] = i == 2 && r.size() == 3 && r[0] == 11 && r[2] == 13;
+        r = q[i++ -: N];
+        good[1] = i == 3 && r.size() == 3 && r[0] == 10 && r[2] == 12;
+        r = q[-2 +: N];
+        good[2] = r.size() == 1 && r[0] == 10;
+        r = q[5 -: N];
+        good[3] = r.size() == 2 && r[0] == 13 && r[1] == 14;
+        r = q[8 -: N];
+        good[4] = r.size() == 0;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 31))
