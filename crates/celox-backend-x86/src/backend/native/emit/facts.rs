@@ -18,6 +18,8 @@ enum Flags {
 pub(super) struct MachineFacts {
     next: usize,
     flags: Flags,
+    // One bit per physical GPR. Set iff we know bits 8..63 are all zero.
+    known_byte: u16,
 }
 
 struct Effect {
@@ -29,6 +31,7 @@ struct Effect {
 enum FlagEffect {
     Preserve,
     Zero(Register),
+    Clobber,
 }
 
 /// Only classify instructions whose sole possible GPR write is operand 0.
@@ -87,12 +90,43 @@ fn effect(i: &Instruction) -> Option<Effect> {
             // A 32-bit write also clears the high half, so ZF is valid for all 64 bits.
             FlagEffect::Zero(dst.full_register())
         }
+        M::Cmp | M::Test => {
+            return Some(Effect {
+                write: Register::None,
+                flags: FlagEffect::Clobber,
+            });
+        }
+        M::Shr | M::Shl | M::Not => FlagEffect::Clobber,
         _ => return None,
     };
     Some(Effect {
         write: dst.full_register(),
         flags,
     })
+}
+
+fn establishes_byte(i: &Instruction) -> bool {
+    use iced_x86::{Code, OpKind as K};
+    let dst = i.op0_register();
+    if !dst.is_gpr32() && !dst.is_gpr64() {
+        return false;
+    }
+    match i.mnemonic() {
+        M::Movzx => matches!(i.code(), Code::Movzx_r32_rm8 | Code::Movzx_r64_rm8),
+        M::Xor => i.op1_kind() == K::Register && i.op1_register() == dst,
+        M::And | M::Mov => {
+            // immediate() includes sign extension for the short encodings.
+            matches!(
+                i.op1_kind(),
+                K::Immediate8to32
+                    | K::Immediate8to64
+                    | K::Immediate32
+                    | K::Immediate32to64
+                    | K::Immediate64
+            ) && i.immediate(1) <= u8::MAX as u64
+        }
+        _ => false,
+    }
 }
 
 fn wide(reg: PhysReg) -> Register {
@@ -111,8 +145,17 @@ impl MachineFacts {
         for i in &instructions[self.next..] {
             let Some(Effect { write, flags }) = effect(i) else {
                 self.flags = Flags::Unknown;
+                self.known_byte = 0;
                 continue;
             };
+            if write.is_gpr64() {
+                let bit = 1 << write.number();
+                // Any partial or conditional write kills the old fact.
+                self.known_byte &= !bit;
+                if establishes_byte(i) {
+                    self.known_byte |= bit;
+                }
+            }
             self.flags = match flags {
                 FlagEffect::Preserve => match self.flags {
                     // Even a conditional write may replace the value.
@@ -120,9 +163,14 @@ impl MachineFacts {
                     _ => Flags::Unknown,
                 },
                 FlagEffect::Zero(reg) => Flags::Zero(reg),
+                FlagEffect::Clobber => Flags::Unknown,
             };
         }
         self.next = instructions.len();
+    }
+
+    pub(super) fn zero_above_byte(&self, reg: PhysReg) -> bool {
+        self.known_byte & (1 << wide(reg).number()) != 0
     }
 
     pub(super) fn record_comparison(&mut self, value: VReg, reg: PhysReg, kind: CmpKind) {
