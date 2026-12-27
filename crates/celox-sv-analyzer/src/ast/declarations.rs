@@ -635,7 +635,13 @@ pub(super) fn signals_from_body_item(
                     // Declarations precede function bodies. Discover return
                     // types and member shapes as for a data type query.
                     let context = dimensions::query_context_for_operand(id, tree, session, &scope)?;
-                    let Some(ty) = clocking::expression_type(id, tree, session, &context) else {
+                    let Some(ty) = type_binding::self_determined_type(
+                        id,
+                        tree.declarations(),
+                        tree,
+                        session,
+                        &context,
+                    ) else {
                         // Let elaboration resolve an as yet unbound path
                         // in the enclosing design.
                         if let Err(error) = expression_binding::bind(id, tree, session, &context) {

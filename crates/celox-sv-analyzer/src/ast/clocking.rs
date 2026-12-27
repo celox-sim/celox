@@ -521,53 +521,6 @@ pub(super) fn check_scope(tree: &AnalysisContext<'_>, id: ClockingId) -> Convert
     Ok(())
 }
 
-/// A clockvar associated with an expression has the expression's type
-/// (14.5). Keep its resolved ranges, including after a select, and the
-/// declaration that gives names to the members of a packed result.
-pub(super) fn expression_type(
-    id: celox_sv_syntax::ExprId,
-    tree: &AnalysisContext<'_>,
-    session: &mut Session,
-    context: &PackedDimensions,
-) -> Option<Type> {
-    use semantic_types::{PackedElement, TyData};
-
-    let native = tree.declarations();
-    let result = expression_types::type_of(tree, session, id, native, context).ok()?;
-    let bits = match session.types.data(result) {
-        TyData::Packed(bits) => bits,
-        TyData::Real => return type_binding::builtin_type("real", None),
-        TyData::Shortreal => return type_binding::builtin_type("shortreal", None),
-        TyData::String => return type_binding::builtin_type("string", None),
-        _ => return None,
-    };
-    let mut ty = Type::packed_bits(bits);
-    if matches!(bits.element, PackedElement::Bits) {
-        return Some(ty);
-    }
-    if let Some(enumeration) = semantic_types::EnumBinding::of(&session.types, result) {
-        ty.keep_enumeration(enumeration);
-        return Some(ty);
-    }
-
-    let id = expression_binding::ungroup(id, native);
-    let shape = match native.expression(id).kind {
-        celox_sv_syntax::ExprKind::Call { expression, .. } => {
-            let name = expression_binding::callable_name(tree, expression, native)?;
-            let declared = context
-                .function_return_types
-                .get(&name)?
-                .pattern_type
-                .as_ref()?;
-            procedural::dimensions_from_type(declared)
-        }
-        _ => dimensions::operand_shape(id, tree, session, context).ok()??,
-    };
-    ty.members = shape.members.clone();
-    ty.keep_enumeration(shape.retained_enumeration());
-    Some(ty)
-}
-
 /// The type of the variable that holds the sampled values of a clockvar
 /// whose signal has type `ty`.
 fn sample_type(ty: &Type) -> Type {

@@ -10,7 +10,7 @@ use celox_sv_syntax::{DataTypeKind, TypeId};
 #[cfg(test)]
 mod aggregates;
 pub(super) mod binding;
-pub(super) use binding::{bind, expression_type};
+pub(super) use binding::{bind, expression_type, self_determined_type};
 
 pub(super) fn port_direction(direction: celox_sv_syntax::Direction) -> PortDirection {
     match direction {
@@ -391,14 +391,82 @@ pub(super) fn alias_base_type(
     declarations: Option<&Arc<types::TypeDeclarations>>,
     defer_class_defaults: bool,
 ) -> Converted<Option<Type>> {
-    // A typedef of a type reference (IEEE 1800-2023 6.23) is not bound,
-    // rather than skipped as if it named nothing.
-    if matches!(native.data_type(id).kind, DataTypeKind::TypeOf(_)) {
-        return Err(unsupported("typedef of a type reference"));
-    }
     let mut context = PackedDimensions::new(HashMap::default(), env, aliases);
     context.type_declarations = declarations.cloned();
-    binding::bind_alias_in(id, native, tree, session, &context, defer_class_defaults)
+    let is_reference = if let DataTypeKind::TypeOf(operand) = native.data_type(id).kind {
+        // A type reference can name the type of a value declared in this
+        // scope. Discover its type without evaluating the operand (6.23).
+        if !matches!(
+            native.expression(operand).kind,
+            celox_sv_syntax::ExprKind::Type(_)
+        ) {
+            context = dimensions::type_reference_context(operand, tree, session, &context)?;
+            if !defer_class_defaults {
+                check_type_operand(operand, native, tree, session, &context)?;
+            }
+        }
+        true
+    } else {
+        false
+    };
+    let ty = binding::bind_alias_in(id, native, tree, session, &context, defer_class_defaults)?;
+    if is_reference && ty.is_none() && !defer_class_defaults {
+        return Err(unsupported("typedef of an unresolved type reference"));
+    }
+    Ok(ty)
+}
+
+/// A type reference cannot depend on a member or element of a
+/// dynamic object, even within a larger expression (6.23).
+fn check_type_operand(
+    root: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Converted<()> {
+    use celox_sv_syntax::ExprKind;
+    use semantic_types::{ArrayKind, TyData};
+    // Check references hidden by a cast, a known result type or an index.
+    // A lone name can also be a data type, resolved by the type binder.
+    if !matches!(
+        native
+            .expression(expression_binding::ungroup(root, native))
+            .kind,
+        ExprKind::Name(_)
+    ) {
+        dimensions::validate_query_actual(root, tree, session, context)?;
+    }
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        pending.extend(parameters::skipped::children(id, native));
+        let expression = match &native.expression(id).kind {
+            ExprKind::Select { expression, .. } => *expression,
+            ExprKind::Member {
+                expression,
+                separator,
+                ..
+            } if separator == "." => *expression,
+            _ => continue,
+        };
+        if let Ok(base) = expression_types::type_of(tree, session, expression, native, context)
+            && matches!(
+                session.types.data(base),
+                TyData::Class(_)
+                    | TyData::Array {
+                        kind: ArrayKind::Dynamic
+                            | ArrayKind::Queue { .. }
+                            | ArrayKind::Associative { .. },
+                        ..
+                    }
+            )
+        {
+            return Err(unsupported(
+                "type reference to an element of a dynamic object (IEEE 1800-2023 6.23)",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// [`builtin_type`], or the type of named events (IEEE 1800-2023 15.5), a
