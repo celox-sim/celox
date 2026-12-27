@@ -1167,6 +1167,12 @@ open array は import で使えます。`input` と `inout` には動的配列�
 `typedef int rows_t[][5:3];` と定義し、import の仮引数を `input rows_t data`
 と書くこともできます。外側の次元には実引数の範囲を使い、各行には `[5:3]` を使います。
 
+packed 次元の幅を省略するときは、スカラー型の別名も使えます。
+たとえば `typedef logic sample_t;` と定義すると、import の仮引数
+`inout sample_t [] a[]` に `logic [40:0] data[3:2]` を渡せます。
+C 側で `svSize(a, 0)` は 41、`svSize(a, 1)` は 2 を返します。
+別名の定義に別の packed 次元を含めることはできません。
+
 整数、文字列、`real`、`shortreal` をメンバに持つ unpacked 構造体も要素にできます。
 固定長配列メンバの要素には、整数、列挙型、packed 構造体、タグなしの packed 共用体、
 `real`、`shortreal`、`string`、`chandle` を使えます。構造体を要素にする場合は、2 状態と 4 状態の整数、
