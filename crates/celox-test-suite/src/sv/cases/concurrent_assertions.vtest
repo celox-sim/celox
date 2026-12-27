@@ -978,3 +978,36 @@ endmodule"#)
 endmodule"#)
  (top Top) (run_until 2)
  (assert_eq passes 1) (assert_eq failures 1))
+
+(case past_same_time_ticks
+  ; The second edge at time 2 follows an NBA update. Both edges see
+  ; the same prior steps and together add one sample (16.9.3).
+  (source "history.sv" #"
+module Top(output int ticks, last, older, gated, rises, changes);
+    bit clk, bounce, enable;
+    int data;
+    always @(posedge clk) begin
+        ticks++;
+        last = 10 * last + $past(data);
+        older = 10 * older + $past(data, 2);
+        gated = 10 * gated + $past(data, 1, enable);
+        if ($rose(data)) rises++;
+        if ($changed(data)) changes++;
+    end
+    always @(posedge bounce) begin
+        clk = 0;
+        #0 clk = 1;
+    end
+    initial begin
+        #1 data = 7; enable = 1;
+        #1 clk = 1; bounce <= 1;
+        #1 clk = 0; data = 3; enable = 0;
+        #1 clk = 1;
+        #1 clk = 0; data = 2;
+        #1 clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq ticks 4) (assert_eq last 73) (assert_eq older 7)
+  (assert_eq gated 77) (assert_eq rises 2) (assert_eq changes 4))

@@ -173,16 +173,22 @@ pub(super) struct Clock {
     pub alone: bool,
 }
 
-/// The sampled values of variable `name` at the previous ticks of the clock
-/// of a process: `chain[k - 1]` holds the value `k` ticks ago, counting
-/// only the ticks at which the gate held.
+/// Each entry retains the committed sample and its value at the start
+/// of this time step (IEEE 1800-2023 16.9.3).
+pub(super) struct HistoryStage {
+    pub register: String,
+    pub prior: String,
+}
+
+/// The sampled values of variable `name` in distinct prior time steps
+/// in which the clock ticked with the gate enabled.
 pub(super) struct History {
     pub name: String,
     pub gate: Option<sv::ir::Expr>,
     /// The hidden variable that holds the gate's value at the tick, before
     /// the body runs.
     pub gate_value: Option<String>,
-    pub chain: Vec<String>,
+    pub chain: Vec<HistoryStage>,
 }
 
 fn stable(var_id: SourceVarId) -> Addr {

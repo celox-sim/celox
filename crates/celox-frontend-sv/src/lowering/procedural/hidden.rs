@@ -174,24 +174,28 @@ impl ProcModule<'_> {
         {
             return Some(name.clone());
         }
+        Some(self.new_sampled_copy(id))
+    }
+
+    fn new_sampled_copy(&mut self, id: SourceVarId) -> String {
         let (copy, name) = self.shadow(id, "sampled", false);
         self.variables
             .get_mut(&copy)
             .expect("a new copy")
             .sampled_from = Some(id);
-        Some(name)
+        name
     }
 
-    /// A new hidden register of `$past` history for variable `id`, which
-    /// starts with the variable's value.
-    pub fn history_copy(&mut self, key: staging::HistoryId) -> String {
+    /// A new register of `$past` history, initialized from its source,
+    /// and a shadow that samples the register in the Preponed region.
+    pub fn history_copy(&mut self, key: staging::HistoryId) -> (String, String) {
         let id = key.variable;
         let (copy, name) = self.shadow(id, "past", false);
         self.variables
             .get_mut(&copy)
             .expect("a new copy")
             .history_of = Some(Box::new(key));
-        name
+        (name, self.new_sampled_copy(copy))
     }
 
     /// A hidden variable with the shape of `id`, two-state when `two_state`.

@@ -30,6 +30,7 @@ impl Sampling {
         module: &sv::ir::Module,
         pm: &mut procedural::ProcModule<'_>,
         copies: &mut Vec<(usize, usize)>,
+        shadows: &mut Vec<(usize, usize)>,
         names: &mut HashSet<String>,
     ) -> Option<Self> {
         let mut result = Self::default();
@@ -102,11 +103,13 @@ impl Sampling {
             } else {
                 module.initial_processes()[key.1].process_id()
             };
-            let (mut chains, _) = ff::sampled::allocate_history(pm, process, body, true).ok()?;
+            let mut chains = ff::sampled::allocate_history(pm, process, body, true).ok()?;
             for chain in &mut chains {
                 let src = pm.id(&chain.name)?.0 as usize;
-                for register in &chain.chain {
-                    copies.push((src, pm.id(register)?.0 as usize));
+                for stage in &chain.chain {
+                    let register = pm.id(&stage.register)?.0 as usize;
+                    copies.push((src, register));
+                    shadows.push((register, pm.id(&stage.prior)?.0 as usize));
                 }
                 if !key.0 && chain.gate.is_some() {
                     chain.gate_value = Some(pm.temp("history_gate", 1, false, true).1);
@@ -147,16 +150,7 @@ impl Sampling {
     pub fn updates(&self, sampled: &HashMap<String, String>) -> Option<Vec<Stmt>> {
         let mut result = Vec::new();
         for history in &self.active {
-            let mut updates = Vec::new();
-            let mut source = sampled.get(&history.name)?;
-            for destination in &history.chain {
-                updates.push(Stmt::Assign {
-                    lhs: LValue::Ident(destination.clone()),
-                    rhs: Expr::Ident(source.clone()),
-                    nonblocking: true,
-                });
-                source = destination;
-            }
+            let updates = history.updates(Expr::Ident(sampled.get(&history.name)?.clone()));
             if let Some(condition) = history
                 .gate_value
                 .clone()
@@ -200,7 +194,7 @@ impl Context<'_> {
                 .active
                 .iter()
                 .find(|h| h.name == name && h.gate == gate)?;
-            renames.insert(name, h.chain.get(depth - 1)?.clone());
+            renames.insert(name, h.chain.get(depth - 1)?.prior.clone());
         }
         let past = ff::rename_idents(operand, &renames);
         if function == SystemFunction::Past {
