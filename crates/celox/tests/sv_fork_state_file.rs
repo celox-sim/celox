@@ -391,6 +391,139 @@ endmodule"#;
 }
 
 #[test]
+fn lexical_disable_after_restore_cancels_forks_in_indirect_callees() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int q);
+    task automatic spawn_child();
+        fork
+            begin #90; q += 100; end
+        JOIN
+    endtask
+    task automatic helper();
+        spawn_child();
+        #99;
+        q += 1000;
+    endtask
+    task automatic work(input bit stop);
+        if (!stop) helper();
+        #3;
+        disable work;
+        q += 10000;
+    endtask
+    initial begin
+        fork
+            work(0);
+            work(1);
+        join
+        q++;
+    end
+endmodule"#;
+    for join in ["join", "join_any", "join_none"] {
+        let source = source.replace("JOIN", join);
+        let build =
+            || Simulation::from_sv_sources(vec![(source.as_str(), Path::new("helper.sv"))], "Top");
+        fn check<A: SimBackend, B: SimBackend>(
+            mut origin: Simulation<A>,
+            mut target: Simulation<B>,
+            join: &str,
+        ) {
+            // The helper's child is live when the other invocation disables work.
+            origin.run_until(1).unwrap();
+            target
+                .load_state(&bytes(&origin.save_state().unwrap()))
+                .unwrap();
+            target.run_until(4).unwrap();
+            assert_eq!(target.get(target.signal("q")), 1u8.into(), "{join}");
+            origin
+                .load_state(&bytes(&target.save_state().unwrap()))
+                .unwrap();
+            origin.run_until(200).unwrap();
+            assert_eq!(origin.get(origin.signal("q")), 1u8.into(), "{join}");
+        }
+        check(
+            build().build_interpreter().unwrap(),
+            build().build_interpreter().unwrap(),
+            join,
+        );
+        // Use the compiled interpreter for the native task frame layout.
+        check(
+            build().build_native().unwrap(),
+            build()
+                .scheduler_mode(celox::SchedulerMode::Differential)
+                .build_interpreter()
+                .unwrap(),
+            join,
+        );
+    }
+}
+
+#[test]
+fn task_disable_after_restore_ends_only_its_own_descendants() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int q);
+    task automatic watch();
+        fork
+            begin
+                fork
+                    begin #8; q += 100; end
+                join_none
+                #6;
+                q += 1000;
+            end
+            begin
+                #3;
+                disable watch;
+                q += 10000;
+            end
+        join
+        q += 100000;
+    endtask
+    initial begin
+        fork
+            begin #5; q++; end
+        join_none
+        #0;
+        watch();
+        q += 10;
+    end
+endmodule"#;
+    let build = || Simulation::from_sv_sources(vec![(source, Path::new("watch.sv"))], "Top");
+    fn check<A: SimBackend, B: SimBackend>(mut from: Simulation<A>, mut to: Simulation<B>) {
+        from.run_until(1).unwrap();
+        let file = bytes(&from.save_state().unwrap());
+        let mut bad = file.clone();
+        let child = bad
+            .schedule
+            .as_mut()
+            .unwrap()
+            .processes
+            .activations
+            .iter_mut()
+            .find(|a| a.watching_blocks.starts_with(&[0]))
+            .unwrap();
+        child.watching_blocks.truncate(1);
+        assert!(to.load_state(&bad).is_err());
+        to.load_state(&file).unwrap();
+        to.run_until(4).unwrap();
+        assert_eq!(to.get(to.signal("q")), 10u8.into());
+        from.load_state(&bytes(&to.save_state().unwrap())).unwrap();
+        from.run_until(10).unwrap();
+        assert_eq!(from.get(from.signal("q")), 11u8.into());
+    }
+    check(
+        build().build_interpreter().unwrap(),
+        build().build_interpreter().unwrap(),
+    );
+    check(
+        build().build_native().unwrap(),
+        build()
+            .scheduler_mode(celox::SchedulerMode::Differential)
+            .build_interpreter()
+            .unwrap(),
+    );
+}
+
+#[test]
 fn live_children_cross_backend() {
     let file = saved();
     let mut native = Simulation::from_sv_sources(vec![(SOURCE, Path::new("fork.sv"))], "Top")

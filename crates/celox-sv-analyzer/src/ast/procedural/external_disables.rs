@@ -18,14 +18,15 @@ use super::*;
 /// The named blocks of a scope that a `disable` reaches from outside them.
 #[derive(Default)]
 pub(in crate::ast) struct ExternalDisables {
-    /// Tasks that disable themselves from their own body.
-    pub(super) lexical_tasks: HashSet<String>,
     /// The block IDs marking `disable` statements that name a module task.
     /// Once all the callers are known, these stop every active call (9.6.2).
     task_stops: HashMap<u64, String>,
     /// An exported task can have callers in C outside the SV call graph.
     /// Track its activations inside the task (IEEE 1800-2023 35.9).
     exported_tasks: HashMap<String, u64>,
+    /// A context import can be reentered by a callback or from multiple
+    /// activations of the same call site. Watch each call in its caller.
+    imported_tasks: HashMap<String, u64>,
     /// One generation per task or named block per declaring instance.
     /// A hierarchical copy of the task must still reference that signal.
     pub(super) epochs: std::collections::BTreeSet<u64>,
@@ -401,20 +402,18 @@ impl BodyBuilder<'_, '_, '_> {
             ));
         }
         if module_task || self.module_task(&label, false)? {
+            if let Some(id) = self.context_import(&label) {
+                self.state.disables.epochs.insert(id);
+                self.state.disables.imported_tasks.insert(label, id);
+                return Ok(disable_calls(id));
+            }
             if let Some(id) = self.exported_task(&label) {
                 self.state.disables.epochs.insert(id);
                 self.state.disables.exported_tasks.insert(label, id);
                 // Disabling the export itself must resume its C caller
                 // normally. Notify all blocked activations and advance
                 // the same generation as a disable inside the task.
-                let notify = events::call(
-                    celox_design::ProcessOp::DisableBlock,
-                    vec![Expr::Literal(format!("64'd{id}"))],
-                );
-                return Ok(vec![Stmt::Block {
-                    id,
-                    body: vec![Stmt::Eval(notify), Stmt::DisableBlock(id)],
-                }]);
+                return Ok(disable_calls(id));
             }
             let id = self.block_id(site);
             self.state.disables.task_stops.insert(id, label);
@@ -426,6 +425,25 @@ impl BodyBuilder<'_, '_, '_> {
         let statement = stop(&label);
         self.state.disables.targets.push(label);
         Ok(vec![statement])
+    }
+
+    fn context_import(&self, label: &str) -> Option<u64> {
+        use celox_sv_syntax::BodyItemKind;
+        let syntax = self.syntax().declarations();
+        let unit = self.syntax().scope_handle().unit(syntax)?;
+        unit.items.iter().find_map(|item| {
+            let BodyItemKind::Subroutine(id) = syntax.body_item(*item).kind else {
+                return None;
+            };
+            let task = syntax.subroutine(id);
+            (task.name.value() == label
+                && task
+                    .ports
+                    .as_ref()?
+                    .iter()
+                    .any(|p| crate::ast::dpi::marked(p, syntax, "celox_dpi_caller")))
+            .then(|| super::subroutine_block_id(label, task.tokens.start))
+        })
     }
 
     fn exported_task(&self, label: &str) -> Option<u64> {
@@ -566,7 +584,7 @@ pub(super) fn timing_controls(
     }
     if timed {
         epochs.insert(id);
-        interruptible(id, body);
+        interruptible(id, body, false);
     }
 }
 
@@ -581,15 +599,29 @@ fn is_control(stmt: &Stmt) -> bool {
             | Stmt::Wait(_)
             | Stmt::WaitFork
             | Stmt::Call { .. }
+            | Stmt::Fork {
+                unseeded: false,
+                ..
+            }
     ) || events::blocks(stmt)
 }
 
-fn interruptible(id: u64, body: &mut Vec<Stmt>) {
+fn interruptible(id: u64, body: &mut Vec<Stmt>, branch: bool) {
     use celox_design::ProcessOp;
     let notify = |op| Stmt::Eval(events::call(op, vec![Expr::Literal(format!("64'd{id}"))]));
     for mut stmt in std::mem::take(body) {
+        if let Stmt::Fork {
+            branches,
+            unseeded: false,
+            ..
+        } = &mut stmt
+        {
+            for child in branches {
+                interruptible(id, child, true);
+            }
+        }
         match &mut stmt {
-            control if is_control(control) => {
+            control if !branch && is_control(control) => {
                 // Lexically nested blocks can enclose the same control.
                 // Register their IDs together so leaving that control
                 // does not also end a watch in its caller.
@@ -620,6 +652,12 @@ fn interruptible(id: u64, body: &mut Vec<Stmt>) {
                 continue;
             }
             Stmt::DisableBlock(target) if *target == id => {
+                if branch {
+                    // A child cannot jump to its parent. The scheduler
+                    // advances the generation and ends this child.
+                    body.push(notify(ProcessOp::DisableBlock));
+                    continue;
+                }
                 body.push(notify(ProcessOp::DisableBlock))
             }
             Stmt::If {
@@ -627,25 +665,25 @@ fn interruptible(id: u64, body: &mut Vec<Stmt>) {
                 else_body,
                 ..
             } => {
-                interruptible(id, then_body);
-                interruptible(id, else_body);
+                interruptible(id, then_body, branch);
+                interruptible(id, else_body, branch);
             }
             Stmt::Case { items, default, .. } => {
                 for item in items {
-                    interruptible(id, &mut item.body);
+                    interruptible(id, &mut item.body, branch);
                 }
                 if let Some(default) = default {
-                    interruptible(id, default);
+                    interruptible(id, default, branch);
                 }
             }
             Stmt::Loop {
                 init, step, body, ..
             } => {
-                interruptible(id, init);
-                interruptible(id, step);
-                interruptible(id, body);
+                interruptible(id, init, branch);
+                interruptible(id, step, branch);
+                interruptible(id, body, branch);
             }
-            Stmt::Block { body, .. } => interruptible(id, body),
+            Stmt::Block { body, .. } => interruptible(id, body, branch),
             _ => {}
         }
         body.push(stmt);
@@ -676,46 +714,6 @@ fn stop(label: &str) -> Stmt {
     }
 }
 
-/// A task can fork through a callee. Until forked children inherit
-/// their parent's block watches, a disable could leave them running.
-/// Walk each reachable definition once, including recursive calls.
-fn check_callees<'a>(
-    tasks: impl Iterator<Item = &'a str>,
-    known: &HashMap<&'a str, &'a Subroutine>,
-    export: Option<(&str, u64)>,
-) -> Converted<()> {
-    let mut calls: Vec<_> = tasks.collect();
-    let mut seen = HashSet::default();
-    while let Some(name) = calls.pop() {
-        if !seen.insert(name) {
-            continue;
-        }
-        let Some(task) = known.get(name) else {
-            continue;
-        };
-        let mut disables_caller = false;
-        for stmt in &task.body {
-            let mut forked = false;
-            stmt.walk(&mut |stmt| {
-                forked |= matches!(stmt, Stmt::Fork { .. });
-                if let (Some((owner, id)), Stmt::DisableBlock(target)) = (export, stmt) {
-                    disables_caller |= owner != task.name && *target == id;
-                }
-            });
-            if forked {
-                return Err(unsupported("disable of a task with forked processes"));
-            }
-        }
-        // A separately lowered callee cannot jump to the export's
-        // exit. Do not let it continue after disabling its caller.
-        if disables_caller {
-            return Err(unsupported("disable of an exported task from a callee"));
-        }
-        module_elaboration::subroutine_calls(task, &mut calls);
-    }
-    Ok(())
-}
-
 /// Each call site has at most one active call: a regular process runs
 /// sequentially even when it loops, and waits for every branch of a
 /// `fork`-`join` before returning to that site. Detached forks and calls
@@ -731,6 +729,15 @@ pub(in crate::ast) fn task_calls<'a>(
     processes: &mut [InitialProcess],
     counter: &mut usize,
 ) -> Converted<()> {
+    if !disables.imported_tasks.is_empty() {
+        for body in processes
+            .iter_mut()
+            .map(|p| &mut p.body)
+            .chain(local.iter_mut().map(|s| &mut s.body))
+        {
+            watch_imports(&disables.imported_tasks, body, counter);
+        }
+    }
     for (name, &id) in &disables.exported_tasks {
         let Some(task) = local
             .iter_mut()
@@ -750,24 +757,7 @@ pub(in crate::ast) fn task_calls<'a>(
             task.body.push(Stmt::Block { id, body });
         }
     }
-    let track_calls = !disables.task_stops.is_empty() || !disables.block_tasks.is_empty();
-    if !track_calls && disables.lexical_tasks.is_empty() && disables.exported_tasks.is_empty() {
-        return Ok(());
-    }
-    let known: HashMap<_, _> = local
-        .iter()
-        .chain(imported.iter().map(|s| &**s))
-        .map(|s| (s.name.as_str(), s))
-        .collect();
-    check_callees(
-        disables.lexical_tasks.iter().map(String::as_str),
-        &known,
-        None,
-    )?;
-    for (name, &id) in &disables.exported_tasks {
-        check_callees(std::iter::once(name.as_str()), &known, Some((name, id)))?;
-    }
-    if !track_calls {
+    if disables.task_stops.is_empty() && disables.block_tasks.is_empty() {
         return Ok(());
     }
     let dpi_imports: HashSet<_> = dpi_imports.collect();
@@ -799,8 +789,10 @@ pub(in crate::ast) fn task_calls<'a>(
         return Err(unsupported_call());
     }
     let mut untracked = Vec::new();
-    for subroutine in known.values() {
+    let mut known = HashMap::default();
+    for subroutine in local.iter().chain(imported.iter().map(|s| &**s)) {
         module_elaboration::subroutine_calls(subroutine, &mut untracked);
+        known.insert(subroutine.name.as_str(), subroutine);
     }
     for body in other_bodies {
         module_elaboration::stmt_calls(body, &mut untracked);
@@ -945,6 +937,55 @@ pub(in crate::ast) fn task_calls<'a>(
         return Err(unsupported_call());
     }
     Ok(())
+}
+
+/// Notify the scheduler and take a local exit in the same generation
+/// as the task's own disable. A callback can itself be inside the call.
+fn disable_calls(id: u64) -> Vec<Stmt> {
+    let notify = events::call(
+        celox_design::ProcessOp::DisableBlock,
+        vec![Expr::Literal(format!("64'd{id}"))],
+    );
+    vec![Stmt::Block {
+        id,
+        body: vec![Stmt::Eval(notify), Stmt::DisableBlock(id)],
+    }]
+}
+
+/// A context import participates in the caller's process. Register its
+/// watch before entering C to retain the outer host call, if any. Collect
+/// calls before replacing them so the walk never visits its own output.
+fn watch_imports(targets: &HashMap<String, u64>, body: &mut [Stmt], counter: &mut usize) {
+    let mut calls = HashMap::default();
+    for stmt in &mut *body {
+        stmt.walk_mut(&mut |s| {
+            if let Stmt::Call { name, .. } = s
+                && let Some(&id) = targets.get(name)
+            {
+                let key = *counter as u64;
+                *counter += 1;
+                let call = std::mem::replace(
+                    s,
+                    Stmt::Block {
+                        id: key,
+                        body: Vec::new(),
+                    },
+                );
+                let mut watched = vec![call];
+                interruptible(id, &mut watched, false);
+                calls.insert(key, Stmt::Block { id, body: watched });
+            }
+        });
+    }
+    for stmt in body {
+        stmt.walk_mut(&mut |s| {
+            if let Stmt::Block { id, .. } = s
+                && let Some(call) = calls.remove(id)
+            {
+                *s = call;
+            }
+        });
+    }
 }
 
 fn task_site(task: &str, index: usize) -> String {
@@ -1705,61 +1746,12 @@ mod tests {
     }
 
     #[test]
-    fn disabled_export_checks_helper_tasks() {
-        let source = |body: &str| {
-            format!(
-                r#"module top;
-                   export "DPI-C" task worker;
-                   int late;
-                   task automatic action; {body} endtask
-                   task automatic helper; action(); endtask
-                   task automatic worker; helper(); #20; endtask
-                   initial #1 disable top.worker;
-                 endmodule"#
-            )
-        };
-        analyze(&source("#10 late++;")).unwrap();
-        for (body, diagnostic) in [
-            ("fork #10 late++; join_none", "forked processes"),
-            ("disable worker; #10 late++;", "from a callee"),
-        ] {
-            let error = analyze(&source(body)).unwrap_err();
-            assert!(error.to_string().contains(diagnostic), "{body}: {error}");
-        }
-    }
-
-    #[test]
-    fn lexical_task_disable_checks_for_forks_in_callees() {
-        let source = |spawn: &str| {
-            format!(
-                "module Top;
-                   int late;
-                   task automatic spawn(); {spawn} endtask
-                   task automatic helper(); spawn(); endtask
-                   task automatic work(input bit stop);
-                     if (stop) begin #1; disable work; end
-                     else helper();
-                   endtask
-                   initial fork work(0); work(1); join
-                 endmodule"
-            )
-        };
-        analyze(&source("#90 late++;")).unwrap();
-        for join in ["join", "join_any", "join_none"] {
-            let error = analyze(&source(&format!("fork #90 late++; {join}"))).unwrap_err();
-            assert!(error.to_string().contains("forked processes"), "{error}");
-        }
-    }
-
-    #[test]
     fn task_disable_rejects_untracked_calls_and_changes_to_the_calling_process() {
         for (task, other) in [
             ("#5;", "task caller; worker(); endtask initial caller();"),
             ("#5;", "initial repeat (2) fork worker(); join_none"),
             ("#5;", "initial repeat (2) fork worker(); #1; join_any"),
-            ("fork #5; join", r#"export "DPI-C" task worker;"#),
             ("#5; worker();", ""),
-            ("fork #5; join disable worker;", ""),
             ("if (process::self() != null) #5;", ""),
             ("fork #5; join_none", ""),
             ("fork #5; join_any", ""),
@@ -1773,6 +1765,20 @@ mod tests {
             );
             let error = analyze(&source).unwrap_err();
             assert!(error.to_string().contains("disable"), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn task_disable_tracks_forked_children_inside_the_task() {
+        for (body, export) in [
+            ("fork #5; join disable worker;", ""),
+            ("fork #5; join", r#"export "DPI-C" task worker;"#),
+        ] {
+            let source = format!(
+                "module Top; task worker; {body} endtask {export}
+                 initial worker(); initial #1 disable worker; endmodule"
+            );
+            analyze(&source).unwrap();
         }
     }
 

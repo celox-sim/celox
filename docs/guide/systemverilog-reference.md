@@ -129,7 +129,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 
 | Construct | Not supported |
 | --- | --- |
-| **Named blocks and `disable` (9.3.4, 9.3.5, 9.6.2, 23.8)** | Forks with `join_none`, overlapping activations, process-sensitive operations, or multiple call sites for an enclosing task. Task targets outside module scope or with indirect, reentrant, detached, or process-sensitive calls. Labels on non-block statements and other hierarchical paths. Module-qualified targets in generate or subroutine scopes, under intervening named scopes, or with conflicting names |
+| **Named blocks and `disable` (9.3.4, 9.3.5, 9.6.2, 23.8)** | Forks with `join_none`, overlapping activations, process-sensitive operations, or multiple call sites for an enclosing task. Task targets outside module scope. For ordinary tasks without a DPI import or export, indirect, reentrant, detached, or process-sensitive calls. Labels on non-block statements and other hierarchical paths. Module-qualified targets in generate or subroutine scopes, under intervening named scopes, or with conflicting names |
 | **General `@(...)` event expressions** | Impure function calls and named-event `iff` conditions reading class properties or static task arguments |
 | **Class properties in `@(...)`** | Class properties inside a larger expression, through a function, or in a container held by a property; an `iff` on a property item reading anything written outside the waiting process; an expression item, or an `iff` other than a 1-bit variable, in the same event list as a property item |
 | **`wait (condition)`** | Conditions that read a static task argument, `rand_mode()`, or `constraint_mode()`. Conditions that read class properties and call a task or an effectful function, read the time, or use random numbers. Read-only calls to `mailbox.num()` and `process.status()` are supported |
@@ -1272,7 +1272,10 @@ target is the imported task or one of its callers, the exported task
 returns 1 and `svIsDisabledState()` returns 1. If the target is the
 exported task itself, both return 0 and the C caller can make another
 call. A disable applies to all active invocations of the target in
-the selected instance.
+the selected instance, including recursive calls through C. It ends
+the processes that those invocations started with `fork`, even after
+`join_none`. Processes that the caller started before entering the
+task keep running.
 
 For the exact 64-bit tick count, set `t.type = sv_sim_time` and call
 `svGetTime(NULL, &t)`. Combine `t.high` and `t.low` as unsigned words.
