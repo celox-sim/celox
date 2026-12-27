@@ -150,15 +150,20 @@ impl ProcModule<'_> {
         }
     }
 
-    /// The hidden copy that holds the sampled value of variable `id`
-    /// (IEEE 1800-2023 16.5.1), created on first use.
-    pub fn sampled_copy(&mut self, id: SourceVarId) -> Option<String> {
+    /// Whether a sampled value or history register can keep the
+    /// variable's value by copying its storage (16.5.1, 16.9.3).
+    pub fn can_sample_by_copy(&self, id: SourceVarId) -> bool {
         // A shadow retains a string value or a class handle across
         // rebinding and garbage collection. A mutable container would
         // instead need a copy of its contents.
-        if self.var(id).value_kind == celox_design::ValueKind::ObjRef
-            && !self.class_handles.contains(&id)
-        {
+        self.var(id).value_kind != celox_design::ValueKind::ObjRef
+            || self.class_handles.contains(&id)
+    }
+
+    /// The hidden copy that holds the sampled value of variable `id`
+    /// (IEEE 1800-2023 16.5.1), created on first use.
+    pub fn sampled_copy(&mut self, id: SourceVarId) -> Option<String> {
+        if !self.can_sample_by_copy(id) {
             return None;
         }
         if let Some((name, _)) = self
