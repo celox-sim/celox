@@ -1,0 +1,25 @@
+Revision history for #7188:
+
+rev 7 (rebase) 2026-12-27 03:54 UTC
+rev 6 (rebase) 2026-12-27 03:11 UTC
+rev 5 (rebase) 2026-12-27 02:25 UTC
+rev 4 (rebase) 2026-12-27 02:07 UTC
+rev 3 (rebase) 2026-12-27 01:31 UTC
+rev 2 (rebase) 2026-12-27 01:12 UTC — Replay on the reviewed fix in c9b541140d.  Replay on the reviewed fix in 9115c7d67d.
+rev 1 (initial) 2026-12-27 01:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7188,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"a5004f2742d02443bf05ae74aede3890af550111","timestamp_iso":"2026-12-27T01:12:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"a5004f2742d02443bf05ae74aede3890af550111","new_sha":"e8c8bd0dac1bbd0d83debc8da023ad793e8af344","timestamp_iso":"2026-12-27T01:12:12Z","reason":"Replay on the reviewed fix in c9b541140d.\n\nReplay on the reviewed fix in 9115c7d67d.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/a5004f2742d02443bf05ae74aede3890af550111...e8c8bd0dac1bbd0d83debc8da023ad793e8af344"},{"number":3,"change_type":"rebase","old_sha":"e8c8bd0dac1bbd0d83debc8da023ad793e8af344","new_sha":"e0f7675f90e59d80f5276566ff2fb34200a84053","timestamp_iso":"2026-12-27T01:31:32Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e8c8bd0dac1bbd0d83debc8da023ad793e8af344...e0f7675f90e59d80f5276566ff2fb34200a84053"},{"number":4,"change_type":"rebase","old_sha":"e0f7675f90e59d80f5276566ff2fb34200a84053","new_sha":"b0f01059b363ea580ed1f96f183fdb0b462d0f66","timestamp_iso":"2026-12-27T02:07:15Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e0f7675f90e59d80f5276566ff2fb34200a84053...b0f01059b363ea580ed1f96f183fdb0b462d0f66"},{"number":5,"change_type":"rebase","old_sha":"b0f01059b363ea580ed1f96f183fdb0b462d0f66","new_sha":"df7dd2690aa652718c674bf629e4c73af3559fc7","timestamp_iso":"2026-12-27T02:25:25Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b0f01059b363ea580ed1f96f183fdb0b462d0f66...df7dd2690aa652718c674bf629e4c73af3559fc7"},{"number":6,"change_type":"rebase","old_sha":"df7dd2690aa652718c674bf629e4c73af3559fc7","new_sha":"8d62ebc1a4ca1f41fe3850729c9c735b932b8d38","timestamp_iso":"2026-12-27T03:11:52Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/df7dd2690aa652718c674bf629e4c73af3559fc7...8d62ebc1a4ca1f41fe3850729c9c735b932b8d38"},{"number":7,"change_type":"rebase","old_sha":"8d62ebc1a4ca1f41fe3850729c9c735b932b8d38","new_sha":"425743d9da7182fe217c323ee1e5582972857e7c","timestamp_iso":"2026-12-27T03:54:54Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/8d62ebc1a4ca1f41fe3850729c9c735b932b8d38...425743d9da7182fe217c323ee1e5582972857e7c"}]} -->
+
+Sync the remaining DPI stack after PRs #7161 through #7163 landed on master.
+
+Sync the remaining DPI stack after PRs #7164 through #7166 landed on master.
+
+Sync the remaining DPI stack after PRs #7167 through #7172 landed on master.
+
+Sync the remaining DPI stack after PRs #7173 through #7175 landed on master.
+
+Sync the remaining DPI stack after PRs #7176 through #7178 landed on master.
+
+Sync the remaining DPI stack after PRs #7179 through #7184 landed on master.
+
+Sync the remaining DPI stack after PRs #7185 through #7187 landed on master.
