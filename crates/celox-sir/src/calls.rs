@@ -72,10 +72,12 @@ fn own_effects<A: Ord + Clone + Hash>(
                 callees.push(function.0 as usize);
                 continue;
             }
-            if let Some(access) = instruction.memory_read()
-                && !frame.contains(access.addr)
-            {
-                collected.reads.insert(access.addr.clone());
+            if let Some(reads) = instruction.state_reads().objects() {
+                for addr in reads {
+                    if !frame.contains(addr) {
+                        collected.reads.insert(addr.clone());
+                    }
+                }
             }
             if let Some(access) = instruction.memory_write()
                 && !frame.contains(access.addr)
@@ -606,7 +608,34 @@ mod tests {
         };
         program.summarize_calls();
         assert!(program.functions[0].effects.host.capture_flags);
+        assert_eq!(program.functions[0].effects.reads, [1]);
         assert_eq!(program.functions[0].effects.writes, [1]);
+    }
+
+    #[test]
+    fn trigger_only_store_reads_the_aliased_signal_through_calls() {
+        let check = SIRInstruction::Store(
+            7,
+            SIROffset::Static(0),
+            0,
+            RegisterId(0),
+            vec![TriggerIdWithKind {
+                id: 0,
+                kind: celox_design::DomainKind::Other,
+            }],
+            Vec::new(),
+        );
+        let mut program = SirProgram::<u32, u32> {
+            updates: crate::StateUpdates::from_groups(vec![unit(vec![call(0)])], None, []),
+            parallel: None,
+            processes: Vec::new(),
+            functions: vec![function(vec![call(1)], 100), function(vec![check], 101)],
+        };
+        program.summarize_calls();
+        for function in &program.functions {
+            assert_eq!(function.effects.reads, [7]);
+            assert_eq!(function.effects.triggers, [7]);
+        }
     }
 
     /// A call's host effects are its body's, from the same per-instruction

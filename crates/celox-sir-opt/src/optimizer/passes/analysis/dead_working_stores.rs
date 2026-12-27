@@ -16,15 +16,19 @@ impl WorkingKey {
         if access.addr.region != WORKING_REGION {
             return None;
         }
+        // Saturation would turn a nonempty range at usize::MAX into an
+        // empty one. Leave such writes in place and treat reads as unknown.
+        let offset = access.offset.constant_bit_offset()?;
+        offset.checked_add(access.width)?;
         Some(Self {
             addr: access.addr.absolute_addr(),
-            offset: access.offset.constant_bit_offset()?,
+            offset,
             bits: access.width,
         })
     }
 
     fn end(self) -> usize {
-        self.offset.saturating_add(self.bits)
+        self.offset + self.bits
     }
 
     fn overlaps(self, other: Self) -> bool {
@@ -41,7 +45,7 @@ fn read_working_key(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> Option<Worki
 }
 
 /// The WORKING ranges `inst` reads: its one static access, or every
-/// WORKING object a call's effects read, each whole.
+/// WORKING object observed by a call, a trigger or a capture, each whole.
 fn read_working_keys(
     inst: &SIRInstruction<RegionedAbsoluteAddr>,
 ) -> impl Iterator<Item = WorkingKey> + '_ {
@@ -66,7 +70,7 @@ fn read_working_keys(
 fn may_observe_untracked_working_bits(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> bool {
     matches!(inst.state_reads(), StateAccess::Everything)
         || inst.memory_read().is_some_and(|access| {
-            access.addr.region == WORKING_REGION && access.offset.constant_bit_offset().is_none()
+            access.addr.region == WORKING_REGION && WorkingKey::from_access(access).is_none()
         })
         || (inst.is_observable()
             && inst
@@ -598,6 +602,34 @@ mod tests {
         assert_eq!(kept, &expected);
         assert_eq!(eu.blocks[&BlockId(1)].instructions.len(), 890);
         assert_eq!(eu.blocks[&BlockId(2)].instructions.len(), 1025 - 128);
+    }
+
+    #[test]
+    fn end_overflow_does_not_hide_a_working_read_or_kill_its_source() {
+        let working = address(WORKING_REGION, 0);
+        let stable = address(STABLE_REGION, 0);
+        for (offset, bits) in [(usize::MAX, 1), (usize::MAX - 1, 2)] {
+            let mut eu = unit([BasicBlock {
+                id: BlockId(0),
+                params: Vec::new(),
+                instructions: vec![
+                    SIRInstruction::Imm(RegisterId(0), SIRValue::new(1u8)),
+                    store(working, offset, 1, 0),
+                    SIRInstruction::Commit(
+                        working,
+                        stable,
+                        SIROffset::Static(offset),
+                        bits,
+                        Vec::new(),
+                    ),
+                ],
+                terminator: SIRTerminator::Return,
+            }]);
+            eu.verify_result().unwrap();
+            let original = eu.blocks[&BlockId(0)].instructions.clone();
+            eliminate_dead_working_stores(&mut eu);
+            assert_eq!(eu.blocks[&BlockId(0)].instructions, original);
+        }
     }
 
     #[test]
