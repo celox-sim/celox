@@ -1932,6 +1932,45 @@ endmodule
   (assert_eq before_skew 225) (assert_eq first 1275)
   (assert_eq second 3125) (assert_eq previous 150))
 
+(case drive_pending_semaphore
+  ; A synchronous drive holds its evaluated RHS until it matures (14.16).
+  ; Allocate unrelated objects while the drive is the only remaining
+  ; reference to the semaphore.
+  (source "pending.sv" #"
+interface Bus(input bit clk);
+    semaphore token;
+    clocking cb @(posedge clk);
+        output #1 token;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output int keys);
+    bit clk;
+    Bus bus(clk);
+    virtual Bus.driver v;
+    initial begin
+        semaphore s;
+        v = bus;
+        s = new(2);
+        #1 v.cb.token <= ##1 s;
+        s = null;
+        #1 clk = 1;
+        #1 clk = 0;
+        repeat (30) begin
+            repeat (80) begin
+                semaphore garbage;
+                garbage = new;
+            end
+            #1;
+        end
+        clk = 1;
+        #2 keys = bus.token.try_get(2);
+    end
+endmodule
+"#)
+  (top Top) (run_until 36)
+  (assert_eq keys 1))
+
 (case drive_string_snapshot
   (source "string_drive.sv" #"
 module Top(output int flags);

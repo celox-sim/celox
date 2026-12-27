@@ -209,18 +209,26 @@ impl BodyBuilder<'_, '_, '_> {
         // real value or convert the contents of a string into bits.
         let scalar =
             shape.filter(|shape| shape.unpacked.is_empty() && matches!(lhs, LValue::Ident(_)));
-        let mut storage = Type::new(match scalar {
-            Some(shape) if shape.shortreal => TypeKind::Shortreal,
-            Some(shape) if shape.real => TypeKind::Real,
-            Some(shape) if shape.string => TypeKind::String,
-            _ if two_state => TypeKind::Bit,
-            _ => TypeKind::Logic,
-        });
-        storage.is_signed = ty.signed;
-        storage.packed_ranges.push(PackedRange::new(
-            ConstExpr::Literal((ty.width - 1).to_string()),
-            ConstExpr::Literal("0".into()),
-        ));
+        let storage =
+            if let Some(class) = scalar.and_then(|shape| shape.class_in(&self.session.types)) {
+                // The pending drive can be the only reference left to the
+                // object. Its saved handle must remain visible to collection.
+                classes::handle(&mut self.session.types, &class)
+            } else {
+                let mut storage = Type::new(match scalar {
+                    Some(shape) if shape.shortreal => TypeKind::Shortreal,
+                    Some(shape) if shape.real => TypeKind::Real,
+                    Some(shape) if shape.string => TypeKind::String,
+                    _ if two_state => TypeKind::Bit,
+                    _ => TypeKind::Logic,
+                });
+                storage.is_signed = ty.signed;
+                storage.packed_ranges.push(PackedRange::new(
+                    ConstExpr::Literal((ty.width - 1).to_string()),
+                    ConstExpr::Literal("0".into()),
+                ));
+                storage
+            };
         // The value is evaluated now, whenever the drive matures (14.16).
         // Each execution declares its own value and turn: the process of a
         // drive that matures later keeps those of its execution, as a fork
