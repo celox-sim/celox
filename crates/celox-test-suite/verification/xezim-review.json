@@ -1802,6 +1802,10 @@
     "sv_string_field_inout_selector_evaluation": {
       "title": "Copying an array element of a string field through an inout formal evaluates the receiver and selector too often",
       "standard": "IEEE 1800-2023 4.9.7, 13.5.1"
+    },
+    "sv_record_member_copy_out_owner": {
+      "title": "Selecting a class array element for a record member actual evaluates its receiver index twice per access",
+      "standard": "IEEE 1800-2023 4.9.7, 10.4.1, 13.5"
     }
   },
   "cases": [
@@ -8419,6 +8423,14 @@
       "classification": "xezim_bug",
       "bug": "sv_string_field_inout_selector_evaluation",
       "note": "xezim 0.11.7 calls owner() six times and next_index() three times. Each should run once on entry and once on return. The values of the original element, sibling and destination are correct."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::class_array_record_member_inout",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_member_copy_out_owner",
+      "note": "Two inout calls read and write one member each, so the receiver index and the element index each run four times. xezim 0.11.7 called the receiver index eight times and the element index four times. The member values passed (good=3)."
     }
   ]
 }
