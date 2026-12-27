@@ -204,10 +204,17 @@ impl BodyBuilder<'_, '_, '_> {
         } else {
             (0, false)
         };
-        let mut storage = Type::new(if two_state {
-            TypeKind::Bit
-        } else {
-            TypeKind::Logic
+        // The saved value undergoes assignment conversion when the
+        // drive is issued (14.16). An integral temporary would round a
+        // real value or convert the contents of a string into bits.
+        let scalar =
+            shape.filter(|shape| shape.unpacked.is_empty() && matches!(lhs, LValue::Ident(_)));
+        let mut storage = Type::new(match scalar {
+            Some(shape) if shape.shortreal => TypeKind::Shortreal,
+            Some(shape) if shape.real => TypeKind::Real,
+            Some(shape) if shape.string => TypeKind::String,
+            _ if two_state => TypeKind::Bit,
+            _ => TypeKind::Logic,
         });
         storage.is_signed = ty.signed;
         storage.packed_ranges.push(PackedRange::new(
