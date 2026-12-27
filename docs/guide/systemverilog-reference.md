@@ -1267,6 +1267,13 @@ disabled C task must return 1. A disabled C function must call
 the disable or missing the acknowledgement ends the simulation with
 an error (35.9).
 
+The target of `disable` determines how control returns to C. If the
+target is the imported task or one of its callers, the exported task
+returns 1 and `svIsDisabledState()` returns 1. If the target is the
+exported task itself, both return 0 and the C caller can make another
+call. A disable applies to all active invocations of the target in
+the selected instance.
+
 For the exact 64-bit tick count, set `t.type = sv_sim_time` and call
 `svGetTime(NULL, &t)`. Combine `t.high` and `t.low` as unsigned words.
 Passing a scope rounds the count to that scope's time unit. For a

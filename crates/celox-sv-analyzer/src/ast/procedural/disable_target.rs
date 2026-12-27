@@ -2,10 +2,19 @@
 use super::*;
 use celox_sv_syntax::{BodyItemKind, Declarations, StatementKind, TokenRange, UnitKind};
 
-/// The simple spelling of the target, including the special keyword `fork`.
-/// Both the external-block discovery pass and the statement must select
-/// the same declaration.
-pub(super) fn resolve(native: &Declarations, tokens: TokenRange) -> Result<&str, AnalyzerError> {
+/// A qualified task names a particular declaration, even when a
+/// nearer named block has the same spelling (9.6.2, 23.8).
+pub(super) enum Target<'a> {
+    Name(&'a str),
+    ModuleTask(&'a str, u64),
+}
+
+/// Resolve the same declaration for external-block discovery and
+/// statement lowering.
+pub(super) fn resolve(
+    native: &Declarations,
+    tokens: TokenRange,
+) -> Result<Target<'_>, AnalyzerError> {
     let mut words = native
         .token_slice()
         .range(tokens.range())
@@ -19,7 +28,7 @@ pub(super) fn resolve(native: &Declarations, tokens: TokenRange) -> Result<&str,
     let first = words.next().ok_or_else(malformed)?;
     let separator = words.next().ok_or_else(malformed)?;
     if separator.text == ";" && first.identifier().is_some() {
-        return Ok(first.text);
+        return Ok(Target::Name(first.text));
     }
     if !matches!(separator.text, "." | "::" | "[") {
         return Err(malformed());
@@ -29,9 +38,30 @@ pub(super) fn resolve(native: &Declarations, tokens: TokenRange) -> Result<&str,
         && let (Some(name), Some(end)) = (rest.next(), rest.next())
         && end.text == ";"
         && let (Some(module), Some(label)) = (first.identifier(), name.identifier())
-        && module_block(native, tokens, module, label)
+        && let Some(unit) = classes::enclosing_unit(native, tokens)
+        && unit.kind == UnitKind::Module
+        && unit.name.value() == module
+        && scope::module_name_unshadowed(native, unit)
     {
-        return Ok(name.text);
+        for item in &unit.items {
+            let BodyItemKind::Subroutine(id) = native.body_item(*item).kind else {
+                continue;
+            };
+            let task = native.subroutine(id);
+            if task.kind == celox_sv_syntax::SubroutineKind::Task
+                && task.scope.is_empty()
+                && !task.prototype
+                && task.name.value() == label
+            {
+                return Ok(Target::ModuleTask(
+                    name.text,
+                    super::subroutine_block_id(label, task.tokens.start),
+                ));
+            }
+        }
+        if module_block(native, unit, label) {
+            return Ok(Target::Name(name.text));
+        }
     }
     let path: String = [first, separator]
         .into_iter()
@@ -44,19 +74,8 @@ pub(super) fn resolve(native: &Declarations, tokens: TokenRange) -> Result<&str,
     )))
 }
 
-/// `module_name.label` can use the module's simple-name block machinery
-/// when it identifies one block, that block is visible at
-/// module scope, and a nearer scope cannot shadow the module name (23.8).
-fn module_block(native: &Declarations, tokens: TokenRange, module: &str, label: &str) -> bool {
-    let Some(unit) = classes::enclosing_unit(native, tokens) else {
-        return false;
-    };
-    if unit.kind != UnitKind::Module || unit.name.value() != module {
-        return false;
-    }
-    if !scope::module_name_unshadowed(native, unit) {
-        return false;
-    }
+/// Simple-name lookup suffices for a unique block visible at module scope.
+fn module_block(native: &Declarations, unit: &celox_sv_syntax::Unit, label: &str) -> bool {
     let within = |range: TokenRange| unit.body.start <= range.start && range.end <= unit.body.end;
     if native
         .statements

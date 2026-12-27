@@ -23,6 +23,9 @@ pub(in crate::ast) struct ExternalDisables {
     /// The block IDs marking `disable` statements that name a module task.
     /// Once all the callers are known, these stop every active call (9.6.2).
     task_stops: HashMap<u64, String>,
+    /// An exported task can have callers in C outside the SV call graph.
+    /// Track its activations inside the task (IEEE 1800-2023 35.9).
+    exported_tasks: HashMap<String, u64>,
     /// One generation per task or named block per declaring instance.
     /// A hierarchical copy of the task must still reference that signal.
     pub(super) epochs: std::collections::BTreeSet<u64>,
@@ -196,7 +199,8 @@ impl BodyBuilder<'_, '_, '_> {
             }
             for statement in scoped {
                 if let celox_sv_syntax::StatementKind::Disable(tokens) = &statement.kind
-                    && let Ok(name) = disable_target::resolve(native, *tokens)
+                    && let Ok(disable_target::Target::Name(name)) =
+                        disable_target::resolve(native, *tokens)
                     && name != "fork"
                 {
                     disables.push((instances::normalize_identifier(name), tokens.start));
@@ -381,6 +385,7 @@ impl BodyBuilder<'_, '_, '_> {
         &mut self,
         label: String,
         site: usize,
+        module_task: bool,
     ) -> Result<Vec<Stmt>, AnalyzerError> {
         // An external disable needs a process (9.6.2). A function or
         // task runs in the caller's process, including an exported
@@ -395,7 +400,21 @@ impl BodyBuilder<'_, '_, '_> {
                 "disable of a named block from outside it in a combinational procedure",
             ));
         }
-        if self.module_task(&label, false)? {
+        if module_task || self.module_task(&label, false)? {
+            if let Some(id) = self.exported_task(&label) {
+                self.state.disables.exported_tasks.insert(label, id);
+                // Disabling the export itself must resume its C caller
+                // normally. Notify all blocked activations and advance
+                // the same generation as a disable inside the task.
+                let notify = events::call(
+                    celox_design::ProcessOp::DisableBlock,
+                    vec![Expr::Literal(format!("64'd{id}"))],
+                );
+                return Ok(vec![Stmt::Block {
+                    id,
+                    body: vec![Stmt::Eval(notify), Stmt::DisableBlock(id)],
+                }]);
+            }
             let id = self.block_id(site);
             self.state.disables.task_stops.insert(id, label);
             return Ok(vec![Stmt::Block {
@@ -408,8 +427,34 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(vec![statement])
     }
 
+    fn exported_task(&self, label: &str) -> Option<u64> {
+        use celox_sv_syntax::BodyItemKind;
+        let syntax = self.syntax().declarations();
+        let unit = self.syntax().scope_handle().unit(syntax)?;
+        if !unit.items.iter().any(|item| {
+            let BodyItemKind::Dpi(id) = syntax.body_item(*item).kind else {
+                return false;
+            };
+            let declaration = syntax.dpi_declaration(id);
+            !declaration.import && declaration.name.value() == label
+        }) {
+            return None;
+        }
+        unit.items.iter().find_map(|item| {
+            let BodyItemKind::Subroutine(id) = syntax.body_item(*item).kind else {
+                return None;
+            };
+            let task = syntax.subroutine(id);
+            (task.name.value() == label
+                && task.kind == celox_sv_syntax::SubroutineKind::Task
+                && task.scope.is_empty()
+                && !task.prototype)
+                .then(|| super::subroutine_block_id(label, task.tokens.start))
+        })
+    }
+
     /// Bind only a task declared directly in this module. Keep other scopes,
-    /// shadowing declarations and external entry points out of the set of
+    /// shadowing declarations and indirect calls out of the set of
     /// calls whose activations we can account for.
     fn module_task(&self, label: &str, is_owner: bool) -> Converted<bool> {
         use celox_sv_syntax::{BodyItemKind, SubroutineKind, UnitKind};
@@ -459,10 +504,11 @@ impl BodyBuilder<'_, '_, '_> {
             || native.statements.iter().any(|s| {
                 within(s.tokens) && s.block_name().is_some_and(|name| name.value() == label)
             })
-            || native
-                .dpi_declarations
-                .iter()
-                .any(|dpi| within(dpi.tokens) && !dpi.import && dpi.name.value() == label)
+            || (self.exported_task(label).is_none()
+                && native
+                    .dpi_declarations
+                    .iter()
+                    .any(|dpi| within(dpi.tokens) && !dpi.import && dpi.name.value() == label))
         {
             return Err(unsupported(format!(
                 "disable statement targeting task `{label}`"
@@ -632,9 +678,10 @@ fn stop(label: &str) -> Stmt {
 /// A task can fork through a callee. Until forked children inherit
 /// their parent's block watches, a disable could leave them running.
 /// Walk each reachable definition once, including recursive calls.
-fn check_forks<'a>(
+fn check_callees<'a>(
     tasks: impl Iterator<Item = &'a str>,
     known: &HashMap<&'a str, &'a Subroutine>,
+    export: Option<(&str, u64)>,
 ) -> Converted<()> {
     let mut calls: Vec<_> = tasks.collect();
     let mut seen = HashSet::default();
@@ -645,12 +692,23 @@ fn check_forks<'a>(
         let Some(task) = known.get(name) else {
             continue;
         };
+        let mut disables_caller = false;
         for stmt in &task.body {
             let mut forked = false;
-            stmt.walk(&mut |stmt| forked |= matches!(stmt, Stmt::Fork { .. }));
+            stmt.walk(&mut |stmt| {
+                forked |= matches!(stmt, Stmt::Fork { .. });
+                if let (Some((owner, id)), Stmt::DisableBlock(target)) = (export, stmt) {
+                    disables_caller |= owner != task.name && *target == id;
+                }
+            });
             if forked {
                 return Err(unsupported("disable of a task with forked processes"));
             }
+        }
+        // A separately lowered callee cannot jump to the export's
+        // exit. Do not let it continue after disabling its caller.
+        if disables_caller {
+            return Err(unsupported("disable of an exported task from a callee"));
         }
         module_elaboration::subroutine_calls(task, &mut calls);
     }
@@ -672,8 +730,27 @@ pub(in crate::ast) fn task_calls<'a>(
     processes: &mut [InitialProcess],
     counter: &mut usize,
 ) -> Converted<()> {
+    for (name, &id) in &disables.exported_tasks {
+        let Some(task) = local
+            .iter_mut()
+            .find(|s| s.is_task && !s.class_member && s.name == *name)
+        else {
+            return Err(unsupported("disable of an unresolved exported task"));
+        };
+        let mut targeted = false;
+        for stmt in &task.body {
+            stmt.walk(&mut |s| {
+                targeted |= matches!(s, Stmt::Block { id: owner, .. } if *owner == id);
+            });
+        }
+        if !targeted {
+            let mut body = std::mem::take(&mut task.body);
+            timing_controls(id, &mut body, &mut disables.epochs);
+            task.body.push(Stmt::Block { id, body });
+        }
+    }
     let track_calls = !disables.task_stops.is_empty() || !disables.block_tasks.is_empty();
-    if !track_calls && disables.lexical_tasks.is_empty() {
+    if !track_calls && disables.lexical_tasks.is_empty() && disables.exported_tasks.is_empty() {
         return Ok(());
     }
     let known: HashMap<_, _> = local
@@ -681,7 +758,14 @@ pub(in crate::ast) fn task_calls<'a>(
         .chain(imported.iter().map(|s| &**s))
         .map(|s| (s.name.as_str(), s))
         .collect();
-    check_forks(disables.lexical_tasks.iter().map(String::as_str), &known)?;
+    check_callees(
+        disables.lexical_tasks.iter().map(String::as_str),
+        &known,
+        None,
+    )?;
+    for (name, &id) in &disables.exported_tasks {
+        check_callees(std::iter::once(name.as_str()), &known, Some((name, id)))?;
+    }
     if !track_calls {
         return Ok(());
     }
@@ -1620,6 +1704,30 @@ mod tests {
     }
 
     #[test]
+    fn disabled_export_checks_helper_tasks() {
+        let source = |body: &str| {
+            format!(
+                r#"module top;
+                   export "DPI-C" task worker;
+                   int late;
+                   task automatic action; {body} endtask
+                   task automatic helper; action(); endtask
+                   task automatic worker; helper(); #20; endtask
+                   initial #1 disable top.worker;
+                 endmodule"#
+            )
+        };
+        analyze(&source("#10 late++;")).unwrap();
+        for (body, diagnostic) in [
+            ("fork #10 late++; join_none", "forked processes"),
+            ("disable worker; #10 late++;", "from a callee"),
+        ] {
+            let error = analyze(&source(body)).unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{body}: {error}");
+        }
+    }
+
+    #[test]
     fn lexical_task_disable_checks_for_forks_in_callees() {
         let source = |spawn: &str| {
             format!(
@@ -1648,7 +1756,7 @@ mod tests {
             ("#5;", "task caller; worker(); endtask initial caller();"),
             ("#5;", "initial repeat (2) fork worker(); join_none"),
             ("#5;", "initial repeat (2) fork worker(); #1; join_any"),
-            ("#5;", r#"export "DPI-C" task worker;"#),
+            ("fork #5; join", r#"export "DPI-C" task worker;"#),
             ("#5; worker();", ""),
             ("fork #5; join disable worker;", ""),
             ("if (process::self() != null) #5;", ""),

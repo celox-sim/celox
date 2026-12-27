@@ -340,6 +340,12 @@ impl<'t> std::ops::Deref for BodyContext<'t> {
     }
 }
 
+/// The identity of a named block in a subroutine, including its own
+/// task body when a caller can end the whole task.
+fn subroutine_block_id(owner: &str, declaration: usize) -> u64 {
+    fxhash::hash64(&(owner, declaration)) | 1 << 63
+}
+
 /// Converts the statements of one procedural body.
 pub(super) struct BodyBuilder<'s, 't, 'a> {
     /// The context the body is analyzed in.
@@ -1237,7 +1243,7 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
     /// takes the next number of its module's analysis, top bit clear.
     pub(super) fn block_id(&mut self, declaration: usize) -> u64 {
         let id = match &self.owner {
-            Some(owner) => fxhash::hash64(&(owner.as_str(), declaration)) | 1 << 63,
+            Some(owner) => subroutine_block_id(owner, declaration),
             None => *self.state.counter as u64,
         };
         *self.state.counter += 1;
