@@ -34,7 +34,7 @@ pub enum StateAccess<'a, A> {
     None,
     /// One access, of known bits.
     Access(MemoryAccess<'a, A>),
-    /// Any part of these whole objects: the effects of a function call.
+    /// Any part of these objects, including implicit reads and call effects.
     Objects(&'a [A]),
     /// Any state: a native kernel, or a call that reaches one.
     Everything,
@@ -66,8 +66,10 @@ impl<A: PartialEq> StateAccess<'_, A> {
             StateAccess::Access(access) => {
                 access.addr == addr
                     && access.offset.constant_bit_offset().is_none_or(|offset| {
-                        offset < start.saturating_add(width)
-                            && start < offset.saturating_add(access.width)
+                        // Compare distances. An exclusive end might be one
+                        // past usize::MAX, even for a one-bit access.
+                        offset.saturating_sub(start) < width
+                            && start.saturating_sub(offset) < access.width
                     })
             }
             _ => self.touches(addr),
@@ -76,9 +78,8 @@ impl<A: PartialEq> StateAccess<'_, A> {
 }
 
 impl<'a, A> StateAccess<'a, A> {
-    /// The objects it may touch, each in part or whole: the one access's,
-    /// or a call's. `None` when it may touch any state, which no list
-    /// names.
+    /// Objects read or written in part or whole, including implicit reads.
+    /// Return None when the instruction may touch any state.
     pub fn objects(self) -> Option<impl Iterator<Item = &'a A>> {
         let (one, many): (Option<&'a A>, &'a [A]) = match self {
             StateAccess::None => (None, &[]),
@@ -268,7 +269,8 @@ impl<A> SIRInstruction<A> {
         }
     }
 
-    /// The simulation state the instruction reads.
+    /// The explicit memory operand read by a Load or Commit. Use
+    /// [`Self::state_reads`] for implicit reads and call effects as well.
     ///
     /// Runtime events and comb-capture instructions read only their register
     /// operands; what they write goes to host memory outside the simulation
@@ -303,6 +305,19 @@ impl<A> SIRInstruction<A> {
     pub fn state_reads(&self) -> StateAccess<'_, A> {
         if self.accesses_unknown_state() {
             return StateAccess::Everything;
+        }
+        // A capture compares the new bits to their pre-store contents.
+        // A zero-width trigger-only Store checks the aliased signal's
+        // first byte without writing it. Its nominal range is empty.
+        if let SIRInstruction::Store(addr, _, width, _, triggers, sites) = self {
+            let reads_old = if *width == 0 {
+                !triggers.is_empty()
+            } else {
+                !sites.is_empty()
+            };
+            if reads_old {
+                return StateAccess::Objects(std::slice::from_ref(addr));
+            }
         }
         match (self.memory_read(), self.call_effects()) {
             (Some(access), _) => StateAccess::Access(access),
@@ -773,5 +788,21 @@ mod tests {
         assert!(call(only_extern, true).host_effects().state_calls);
         assert_eq!(only_extern.union(state), state);
         assert!(only_extern.interacts_with_host());
+    }
+
+    #[test]
+    fn overlapping_ranges_can_include_the_last_addressable_bit() {
+        let last = usize::MAX;
+        let access = SIRInstruction::Load(RegisterId(0), 42u32, crate::SIROffset::Static(last), 1);
+        let read = access.state_reads();
+        assert!(read.overlaps(&42, last, 1));
+        assert!(read.overlaps(&42, last - 1, 2));
+        assert!(!read.overlaps(&42, last - 1, 1));
+        assert!(!read.overlaps(&42, last, 0));
+        assert!(!read.overlaps(&43, last, 1));
+
+        let access =
+            SIRInstruction::Load(RegisterId(0), 42u32, crate::SIROffset::Static(last - 1), 2);
+        assert!(access.state_reads().overlaps(&42, last, 1));
     }
 }
