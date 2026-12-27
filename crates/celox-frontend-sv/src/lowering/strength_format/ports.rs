@@ -74,6 +74,7 @@ fn register_sample(
         signed: false,
         is_4state: false,
         is_unpacked_struct: false,
+        embedded_strings: None,
         union_default: None,
         packed_ranges: vec![(width as i128 - 1, 0)],
         array_dims: Vec::new(),

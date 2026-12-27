@@ -2122,6 +2122,21 @@ fn schedule_sources_collecting(
                 .map(|(&module_id, lowered)| (module_id, lowered)),
             &package_states,
         )?;
+        let mut string_fields = HashMap::default();
+        for (module_id, module) in lowered_modules
+            .iter()
+            .map(|(&id, module)| (id, module))
+            .chain(package_states.iter().map(|(_, id, module)| (*id, module)))
+        {
+            for (&id, variable) in &module.variables {
+                if let Some(bits) = &variable.embedded_strings {
+                    string_fields
+                        .entry(module_id)
+                        .or_insert_with(Vec::new)
+                        .push((id, bits.clone()));
+                }
+            }
+        }
         let dump_ports = modules.values().any(|m| {
             m.host_request_sites.iter().any(|s| {
                 s.kind == celox_design::HostRequestKind::Vcd
@@ -2214,6 +2229,26 @@ fn schedule_sources_collecting(
         let error = match scheduled {
             Ok(mut scheduled) => {
                 let lookup = &scheduled.scheduled.frontend_lookup;
+                if !string_fields.is_empty() {
+                    for (&instance_id, module_id) in &lookup.instance_module {
+                        for &(var_id, ref bits) in
+                            string_fields.get(module_id).into_iter().flatten()
+                        {
+                            if let Some(address) =
+                                lookup.state_address(&celox_frontend_core::SourceAddr {
+                                    instance_id,
+                                    var_id,
+                                })
+                            {
+                                scheduled
+                                    .scheduled
+                                    .design
+                                    .embedded_strings
+                                    .insert(address, bits.to_vec());
+                            }
+                        }
+                    }
+                }
                 if dump_ports {
                     for (&instance_id, module_id) in &lookup.instance_module {
                         if let Some(ports) = ports.get(module_id) {
