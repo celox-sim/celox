@@ -93,20 +93,7 @@ pub(super) fn lvalue_expr_type(
         }
         LValue::Ident(name) => {
             let dimensions = packed_dimensions.get(name)?;
-            let width = dimensions
-                .packed
-                .iter()
-                .map(|dimension| &dimension.width)
-                .chain(dimensions.unpacked.iter().map(|dimension| &dimension.width))
-                .try_fold(1usize, |width, dimension| {
-                    let dimension_width =
-                        eval_ast_const_expr(functions, dimension, &packed_dimensions.const_env)?;
-                    width.checked_mul(usize::try_from(dimension_width).ok()?)
-                })?;
-            Some(ExprType {
-                width: width.max(1),
-                signed: dimensions.signed,
-            })
+            variable_expr_type(functions, dimensions, &packed_dimensions.const_env)
         }
         LValue::Select {
             msb, lsb, signed, ..
@@ -129,6 +116,27 @@ pub(super) fn lvalue_expr_type(
             })
         }
     }
+}
+
+/// The full stored width, including every fixed unpacked dimension.
+pub(super) fn variable_expr_type(
+    functions: &const_functions::ConstantFunctions,
+    dimensions: &VariableDimensions,
+    env: &ConstEnv,
+) -> Option<ExprType> {
+    let width = dimensions
+        .packed
+        .iter()
+        .map(|dimension| &dimension.width)
+        .chain(dimensions.unpacked.iter().map(|dimension| &dimension.width))
+        .try_fold(1usize, |width, dimension| {
+            let dimension_width = eval_ast_const_expr(functions, dimension, env)?;
+            width.checked_mul(usize::try_from(dimension_width).ok()?)
+        })?;
+    Some(ExprType {
+        width: width.max(1),
+        signed: dimensions.signed,
+    })
 }
 
 /// A bound of a selection as a run-time base and a constant offset from it:

@@ -326,13 +326,36 @@ pub(super) fn check_native_unpacked_assignment(
     context: impl Fn() -> String,
     dims: &PackedDimensions,
 ) -> Converted<()> {
+    let target = target.type_id(&mut session.types, &tree.functions, &dims.const_env);
     check_assignment(tree, session, id, target, &context, dims)
 }
+
+/// A clockvar names the signal through its block. The type of a
+/// selection already includes the bounds of any slice (7.4.5). Check
+/// the array assignment before the drive saves the payload as bits.
+pub(super) fn check_clockvar_drive(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    left: celox_sv_syntax::ExprId,
+    right: celox_sv_syntax::ExprId,
+    dims: &PackedDimensions,
+) -> Converted<()> {
+    let target = expression_types::type_of(tree, session, left, tree.declarations(), dims).ok();
+    check_assignment(
+        tree,
+        session,
+        right,
+        target,
+        &|| "synchronous drive".into(),
+        dims,
+    )
+}
+
 fn check_assignment(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     id: celox_sv_syntax::ExprId,
-    target: &VariableDimensions,
+    target: Option<semantic_types::TyId>,
     context: &dyn Fn() -> String,
     dims: &PackedDimensions,
 ) -> Converted<()> {
@@ -347,7 +370,6 @@ fn check_assignment(
         check_assignment(tree, session, *then_expression, target, context, dims)?;
         return check_assignment(tree, session, *else_expression, target, context, dims);
     }
-    let target = target.type_id(&mut session.types, &tree.functions, &dims.const_env);
     // A selection of a variable is typed through its declaration; any other
     // expression, such as a call returning an array, by its own type.
     let actual = native_unpacked_type(id, tree, session, dims)
@@ -389,11 +411,13 @@ fn check_assignment(
             });
         }
     }
-    note_packed_assignment(tree, session, expr, actual, target);
-    if !(array && fixed) {
-        return Ok(());
+    // Selecting the last unpacked dimension leaves a packed target.
+    // An array cannot drive that element even at the same bit width.
+    if array && (fixed || matches!(table.data(target), semantic_types::TyData::Packed(_))) {
+        return assignments::check_types(tree, session, dims, actual, target, context);
     }
-    assignments::check_types(tree, session, dims, actual, target, context)
+    note_packed_assignment(tree, session, expr, actual, target);
+    Ok(())
 }
 
 /// The bits of fixed-size unpacked array type `id` of packed elements.

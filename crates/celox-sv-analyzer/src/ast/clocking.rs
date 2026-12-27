@@ -819,14 +819,20 @@ pub(super) fn signals(
                 var.name, block.name
             ))
         })?;
-        // Their sampled variables would be aggregates, whose storage is
-        // their leaves (7.2, 7.4).
+        // A fixed array of integral elements already has contiguous
+        // storage. Keep its unpacked dimensions on the snapshot so a
+        // select uses the bounds of the original declaration (7.4, 14.13).
         if ty.is_unpacked_struct_in(table)
-            || !ty.unpacked_ranges().is_empty()
             || ty.container().is_some()
+            || (!ty.unpacked_ranges().is_empty()
+                && (ty.is_unpacked_union()
+                    || !matches!(
+                        ty.kind(),
+                        TypeKind::Bit | TypeKind::Logic | TypeKind::Reg | TypeKind::Implicit
+                    )))
         {
             return Err(unsupported(format!(
-                "clockvar `{}.{}` of an unpacked structure, an unpacked array or a container",
+                "clockvar `{}.{}` of an unpacked structure, an unpacked array of non-integral elements or a container",
                 block.name, var.name
             )));
         }
