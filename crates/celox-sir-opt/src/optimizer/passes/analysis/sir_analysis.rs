@@ -509,6 +509,58 @@ pub(in crate::optimizer) fn known_two_state_registers_for_options(
     })
 }
 
+/// Return proven mask-free registers. None means every register is clear.
+///
+/// Two-state execution discards masks on immediate values and narrow loads.
+/// Entry arguments, wide loads and function results can still supply masks.
+/// A Bit declaration alone does not certify any of those sources.
+pub(in crate::optimizer) fn proven_clear_registers(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    options: &crate::PassOptions,
+) -> Option<HashSet<RegisterId>> {
+    if options.four_state {
+        return known_two_state_registers_for_options(eu, options);
+    }
+    if eu
+        .blocks
+        .get(&eu.entry_block_id)
+        .is_none_or(|entry| entry.params.is_empty())
+        && !eu.blocks.values().any(|block| {
+            block.instructions.iter().any(|inst| {
+                matches!(
+                    inst,
+                    SIRInstruction::Load(_, _, _, 65..) | SIRInstruction::Call { dst: Some(_), .. }
+                )
+            })
+        })
+    {
+        return None;
+    }
+    Some(infer_two_state(
+        eu,
+        |dst, addr| {
+            eu.register_map.get(&dst).is_some_and(|ty| ty.width() <= 64)
+                || options
+                    .known_two_state_objects
+                    .as_deref()
+                    .is_some_and(|objects| known_load(addr, objects))
+        },
+        |_| false,
+        |_| true,
+    ))
+}
+
+/// A narrow two-state Load reads just the payload. A copy, slice or
+/// concatenation of stored registers would preserve any incoming mask.
+pub(in crate::optimizer) fn can_forward_planes(
+    four_state: bool,
+    load_width: usize,
+    source: RegisterId,
+    known: Option<&HashSet<RegisterId>>,
+) -> bool {
+    four_state || load_width > 64 || known.is_none_or(|set| set.contains(&source))
+}
+
 fn known_load(addr: &RegionedAbsoluteAddr, objects: &HashSet<AbsoluteAddr>) -> bool {
     matches!(
         addr.region,
