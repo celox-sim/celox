@@ -547,6 +547,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Dynamic array of type `11netuarray_t` is not yet supported",
                         ),
+                        ("icarus", "mixed_array_dimensions::fixed_row_slice_through_inout") => (
+                            "compile_error",
+                            "compile",
+                            "array of dynamic array type is not yet supported.",
+                        ),
+                        ("verilator", "mixed_array_dimensions::fixed_row_slice_through_inout") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x7, got 0x3",
+                        ),
+                        ("xezim", "mixed_array_dimensions::fixed_row_slice_through_inout") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x7, got 0x0",
+                        ),
                         ("verilator", "mixed_array_dimensions::fixed_array_of_queues") => (
                             "compile_error",
                             "compile",

@@ -1391,6 +1391,13 @@ elements to an open array. An imported task captures the object and both
 indices before entering C. If a callback changes other elements while the
 task is suspended, those changes survive the write back to the slice.
 
+Dynamic arrays, queues and associative arrays can hold fixed-size rows.
+For example, with `int rows[][3:0]`, passing `rows[i][2:1]` to
+`inout int a[]` gives C a two-element array. Indices 0 and 1 correspond
+to elements 2 and 1 of the selected row. With `int rows[string][3:0]`,
+`rows[key][2:1]` works the same way. The import keeps the original index
+or key across a callback.
+
 A scalar `output` or `inout` argument is a pointer to its C type (a pointer
 to `const char *` for `string`). A string or packed array passed to the
 function is valid until it returns; a string it returns or writes to an
