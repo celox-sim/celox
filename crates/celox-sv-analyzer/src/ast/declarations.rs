@@ -511,6 +511,45 @@ pub(super) fn declared_scope(
     Box::new(PackedDimensions::new(variables, env, aliases))
 }
 
+/// Bind both the type of a clockvar and its output connection in the
+/// scope of the clocking declaration (IEEE 1800-2023 14.5).
+pub(super) fn clocking_scope(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    env: &ConstEnv,
+    aliases: &TypeAliases,
+    declared: &[Signal],
+    ports: &[Port],
+) -> Box<PackedDimensions> {
+    let mut scope = declared_scope(tree, session, env, aliases, declared);
+    // Hierarchical names and interface members bind to signals
+    // imported by the scope (14.5, 23.6).
+    let imported = scope::imported(tree);
+    for (name, ty) in ports
+        .iter()
+        .chain(&imported.ports)
+        .map(|p| (p.name(), p.r#type()))
+        .chain(
+            imported
+                .state_signals
+                .iter()
+                .chain(&imported.signals)
+                .map(|s| (s.name(), s.r#type())),
+        )
+    {
+        if scope.get(name).is_none() {
+            let dimensions = procedural::bound_dimensions_from_type(
+                ty,
+                &tree.functions,
+                &mut session.types,
+                env,
+            );
+            scope.insert(name.to_owned(), dimensions);
+        }
+    }
+    scope
+}
+
 pub(super) fn signals_from_body_item(
     id: celox_sv_syntax::BodyItemId,
     tree: &AnalysisContext<'_>,
@@ -604,32 +643,8 @@ pub(super) fn signals_from_body_item(
         };
         let mut expressions = HashMap::default();
         if stored().any(|var| var.expression.is_some()) {
-            let mut scope = declared_scope(tree, session, env, aliases, declared);
-            // Hierarchical names and interface members bind to signals
-            // imported by the scope (14.5, 23.6).
+            let scope = clocking_scope(tree, session, env, aliases, declared, &ports);
             let imported = scope::imported(tree);
-            for (name, ty) in ports
-                .iter()
-                .chain(&imported.ports)
-                .map(|p| (p.name(), p.r#type()))
-                .chain(
-                    imported
-                        .state_signals
-                        .iter()
-                        .chain(&imported.signals)
-                        .map(|s| (s.name(), s.r#type())),
-                )
-            {
-                if scope.get(name).is_none() {
-                    let dimensions = procedural::bound_dimensions_from_type(
-                        ty,
-                        &tree.functions,
-                        &mut session.types,
-                        env,
-                    );
-                    scope.insert(name.to_owned(), dimensions);
-                }
-            }
             for var in stored() {
                 if let Some(id) = var.expression {
                     // Declarations precede function bodies. Discover return
