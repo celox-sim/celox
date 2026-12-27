@@ -670,10 +670,7 @@ pub(super) fn lower_with<'a>(
             if pm.is_hidden(id) {
                 continue;
             }
-            if pm.var(id).value_kind.is_handle() {
-                return None;
-            }
-            let copy = pm.sampled_copy(id);
+            let copy = pm.sampled_copy(id)?;
             sample_shadows.push((id.0 as usize, pm.id(&copy)?.0 as usize));
             sampled.insert(name, copy);
         }

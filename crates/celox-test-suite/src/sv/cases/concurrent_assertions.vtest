@@ -64,6 +64,27 @@ endmodule"#)
  (assert_eq failed 1) (assert_eq disabled_failed 1))
 
 
+(case sampled_string
+  (source "sample.sv" #"
+module Top(output int flags);
+    string text = "first";
+    initial begin
+        string snapshot;
+        #1 text = "second";
+        snapshot = $sampled(text);
+        if (snapshot == "first") flags = 1;
+        #1 text[0] = "S";
+        if (snapshot == "first") flags += 2;
+        snapshot = $sampled(text);
+        if (snapshot == "second") flags += 4;
+        #1 snapshot = $sampled(text);
+        if (snapshot == "Second") flags += 8;
+    end
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq flags 15))
+
 ; Each function owns its history; current operands use Preponed values even
 ; though the producer updates data in NBA before the Observed predicate.
 (case sampled_history_predicates

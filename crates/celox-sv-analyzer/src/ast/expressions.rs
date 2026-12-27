@@ -148,9 +148,12 @@ pub(super) fn numeric_system_function(
                 *ticks = Expr::Literal(value.to_string());
             }
             let argument = arguments.first().ok_or_else(operand_error)?;
-            // A real operand keeps its type: an integral resize would
-            // round it.
-            if expression_binding::real_value(argument, dimensions) {
+            // An integral resize would round a real operand or expose
+            // the handle of a sampled string as an integer.
+            if expression_binding::real_value(argument, dimensions)
+                || (function == SystemFunction::Sampled
+                    && expression_binding::string_value(argument, dimensions))
+            {
                 return Ok(Expr::Call {
                     callee: Callee::System(function),
                     args: arguments.into_iter().map(Some).collect(),
