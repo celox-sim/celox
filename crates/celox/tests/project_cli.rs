@@ -1346,6 +1346,63 @@ int check_site(const char *expected, int n) {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn dpi_logic_part_selects_accept_a_precompiled_pointer_and_both_cpp_forms() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::write(
+        root.join("top.sv"),
+        r#"module Top;
+    import "DPI-C" function int exercise();
+    initial if (exercise() != 0) $fatal(1, "packed part-select ABI");
+endmodule"#,
+    )
+    .unwrap();
+    // Compile against independent declarations, just like a prebuilt
+    // model using Verilator's svdpi.h. Exercise both sides of bit 32.
+    c_library(
+        root,
+        "model.so",
+        r#"#include <stdint.h>
+typedef struct { uint32_t c, d; } svLogicVec32;
+extern void svPutPartSelectLogic(void *, const svLogicVec32 *, int, int);
+extern void svPutPartSelectBit(void *, uint32_t, int, int);
+int exercise(void) {
+    svLogicVec32 dest[2] = {{3, 9}, {64, 32}};
+    const svLogicVec32 src = {0x65, 0xa6};
+    svPutPartSelectLogic(dest, &src, 29, 8);
+    if (dest[0].c != 0xa0000003u || dest[0].d != 0xc0000009u ||
+        dest[1].c != 0x4c || dest[1].d != 0x34) return 1;
+    uint32_t bits[2] = {3, 64};
+    svPutPartSelectBit(bits, 0x65, 29, 8);
+    if (bits[0] != 0xa0000003u || bits[1] != 0x4c) return 2;
+    return 0;
+}"#,
+    );
+    success(&invoke(
+        root,
+        &["run", "top.sv", "--top", "Top", "--dpi-lib", "model.so"],
+    ));
+    fs::write(
+        root.join("model.cpp"),
+        r#"#include "sv_dpi.h"
+extern "C" int exercise() {
+    svLogicVec32 words[2]{};
+    const svLogicVec32 part{0x65, 0xa6};
+    svPutPartSelectLogic(words, &part, 29, 8);
+    svPutPartSelectLogic(words, part, 8, 8);
+    return words[0].c != 0xa0006500u || words[0].d != 0xc000a600u ||
+           words[1].c != 0x0c || words[1].d != 0x14;
+}"#,
+    )
+    .unwrap();
+    success(&invoke(
+        root,
+        &["run", "top.sv", "--top", "Top", "--dpi-source", "model.cpp"],
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn dpi_library_calls_an_exported_function_in_its_import_scope() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
