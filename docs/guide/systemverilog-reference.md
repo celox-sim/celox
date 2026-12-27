@@ -1312,7 +1312,11 @@ must agree on types, directions and array bounds.
 
 Open arrays are permitted on imports. Dynamic arrays and queues can be
 passed to `input` and `inout` open arrays, including arrays of fixed-size
-rows such as `int data[][5:3]`. Elements can be unpacked structs with
+rows such as `int data[][5:3]`. The dimensions can come from a typedef.
+With `typedef int rows_t[][5:3];`, an imported formal `input rows_t data`
+keeps the caller's outer bounds and uses `[5:3]` for each row.
+
+Elements can be unpacked structs with
 integral, string, `real` or `shortreal` fields. A fixed-size array field may
 contain integers, enums, packed structs, untagged packed unions,
 `real`, `shortreal`, `string` or `chandle` values. It may also contain records whose fields are all

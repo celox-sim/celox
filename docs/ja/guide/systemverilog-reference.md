@@ -1153,6 +1153,9 @@ SV の `items[5]` は C の `items[1]` に対応します。
 
 open array は import で使えます。`input` と `inout` には動的配列とキューを渡せます。
 `int data[][5:3]` のように各行の長さが固定の多次元配列にも対応します。
+`typedef int rows_t[][5:3];` と定義し、import の仮引数を `input rows_t data`
+と書くこともできます。外側の次元には実引数の範囲を使い、各行には `[5:3]` を使います。
+
 整数、文字列、`real`、`shortreal` をメンバに持つ unpacked 構造体も要素にできます。
 固定長配列メンバの要素には、整数、列挙型、packed 構造体、タグなしの packed 共用体、
 `real`、`shortreal`、`string`、`chandle` を使えます。全メンバが 2 状態の整数または全メンバが 4 状態の整数である

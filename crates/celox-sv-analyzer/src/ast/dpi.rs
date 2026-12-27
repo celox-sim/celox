@@ -214,6 +214,7 @@ impl OpenArray {
         }
         let ty = native_dpi_type(port.data_type, tree, session, context, "argument")?;
         if !ty.open_packed
+            && !ty.dimensions.iter().any(Option::is_none)
             && !port
                 .dimensions
                 .iter()
@@ -941,8 +942,30 @@ fn native_dpi_type(
     // A byte is passed as a C char while a bit[7:0] is passed through a
     // pointer. Keep the original integer keyword to tell these apart (H.7.4).
     let mut ty = type_binding::bind(id, tree, session, context)?.ok_or_else(invalid)?;
-    if ty.container().is_some()
-        || role == "result" && !ty.unpacked_ranges.is_empty()
+    let mut dimensions = Vec::new();
+    // The unsized dimension in a typedef is an open dimension of an
+    // imported formal (35.5.6.1). The bound type stores fixed dimensions
+    // next to dynamic ones as nested containers, in declaration order.
+    while let Some(container) = ty.container() {
+        if role == "result"
+            || !matches!(
+                container.layout.kind,
+                system_functions::ContainerKind::Dynamic
+            )
+        {
+            return Err(invalid());
+        }
+        let range = match container.fixed {
+            Some((left, right)) => Some((
+                i32::try_from(left).map_err(|_| invalid())?,
+                i32::try_from(right).map_err(|_| invalid())?,
+            )),
+            None => None,
+        };
+        dimensions.push(range);
+        ty = container.element.clone();
+    }
+    if role == "result" && !ty.unpacked_ranges.is_empty()
         || ty.is_unpacked_union()
         || virtual_interfaces::holds_virtual_interface(
             &procedural::dimensions_from_type(&ty),
@@ -953,7 +976,6 @@ fn native_dpi_type(
     {
         return Err(invalid());
     }
-    let mut dimensions = Vec::new();
     if !ty.unpacked_ranges.is_empty() {
         let bound = |expr: &ConstExpr| {
             eval_ast_const_expr(&tree.functions, expr, &context.const_env)
@@ -1313,8 +1335,42 @@ mod tests {
     }
 
     #[test]
+    fn typedefs_contribute_open_dimensions_to_the_import_prototype() {
+        let source = crate::analyze_source(
+            r#"module m;
+                typedef int row_t[5:3];
+                typedef row_t rows_t[];
+                import "DPI-C" sum = function int first(input rows_t data[4:2]);
+                import "DPI-C" sum = function int second(input int a[4:2][][5:3]);
+            endmodule"#,
+            Path::new("open_typedef.sv"),
+        )
+        .unwrap();
+        let [first, second] = source.modules()[0].dpi_imports() else {
+            panic!("expected two imports");
+        };
+        assert!(first.same_prototype(second));
+        assert_eq!(
+            first.arguments()[0].dimensions(),
+            &[Some((4, 2)), None, Some((5, 3))]
+        );
+    }
+
+    #[test]
     fn native_prototypes_preserve_existing_unsupported_diagnostics() {
         for (declaration, want) in [
+            (
+                r#"typedef int queue_t[$]; import "DPI-C" function int f(input queue_t a);"#,
+                "DPI-C argument of type `queue_t`",
+            ),
+            (
+                r#"typedef int map_t[int]; import "DPI-C" function int f(input map_t a);"#,
+                "DPI-C argument of type `map_t`",
+            ),
+            (
+                r#"typedef int data_t[]; import "DPI-C" function data_t f();"#,
+                "DPI-C result of type `data_t`",
+            ),
             ("import \"DPI-C\" task f();", "DPI-C task import"),
             (
                 "import \"DPI-C\" function int f(); import \"DPI-C\" function int f();",
@@ -1417,6 +1473,11 @@ mod tests {
             (
                 "export \"DPI-C\" function f; function bit [7:0] f(); return 1; endfunction",
                 "invalid DPI-C result type",
+            ),
+            (
+                r#"typedef int data_t[]; export "DPI-C" function f;
+                   function int f(input data_t a); return 1; endfunction"#,
+                "an exported array must have fixed dimensions",
             ),
             (
                 "class C; endclass export \"DPI-C\" function f; \
