@@ -395,6 +395,12 @@ impl<'a> Context<'a> {
                     self.copy_member(target, value, &mut outputs, &mut deferred, &mut result)?;
                     continue;
                 }
+                // A plain member of an immutable record can be an output
+                // even without a real or string conversion around it.
+                if ff::process::record_member(actual).is_some() {
+                    self.copy_member(actual, value, &mut outputs, &mut deferred, &mut result)?;
+                    continue;
+                }
                 if defer(actual) {
                     deferred.push((
                         outputs.len(),
@@ -536,25 +542,35 @@ impl<'a> Context<'a> {
                         std::mem::replace(index, local),
                     ));
                 }
-                if let SourceExpr::Call {
+                let SourceExpr::Call {
                     callee: Callee::Object(op),
                     args,
                     ..
                 } = outer
-                    && matches!(
-                        op.as_ref(),
-                        ObjectOp::Container {
-                            op: ContainerOp::Get,
-                            ..
-                        }
-                    )
-                {
-                    receiver = args;
-                } else {
+                else {
                     break;
+                };
+                match op.as_ref() {
+                    ObjectOp::Container {
+                        op: ContainerOp::Get,
+                        ..
+                    } => receiver = args,
+                    ObjectOp::Load(_) => {
+                        // Both the read and the replacement use the same
+                        // property, even when a call selects its owner.
+                        let [Some(owner)] = args.as_mut_slice() else {
+                            return None;
+                        };
+                        if stage || !matches!(owner, SourceExpr::Ident(_)) || outputs.len() > first
+                        {
+                            *owner = self.capture_record_owner(owner, outputs, result)?;
+                        }
+                        break;
+                    }
+                    _ => break,
                 }
             }
-            // Resolve enclosing arrays before the indices inside them.
+            // Resolve the receiver and enclosing arrays before their indices.
             outputs[first..].reverse();
             let local = result(
                 self,

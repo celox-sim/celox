@@ -1346,6 +1346,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unpacked structs not supported.",
                         ),
+                        ("verilator", "unpacked_structs::class_array_record_member_inout") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x7, got 0x0",
+                        ),
+                        ("xezim", "unpacked_structs::class_array_record_member_inout") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x7, got 0x3",
+                        ),
                         ("verilator", "unpacked_structs::structure_array_dimensions") => (
                             "mismatch",
                             "execute",
@@ -1371,6 +1381,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::record_property_actual"
                             | "unpacked_structs::class_record_string_array_fields"
                             | "unpacked_structs::string_array_property_element_inout"
+                            | "unpacked_structs::class_array_record_member_inout"
                             | "unpacked_structs::string_fields_in_record_arrays"
                             | "floating_point::record_array_member_precision"
                             | "floating_point::record_output_member_index_effect"
