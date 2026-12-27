@@ -1287,17 +1287,26 @@ pub(super) fn indexed_select_bounds_values(
             (other, base)
         });
     };
-    let base = base_value;
-    let overflow = || unsupported("indexed part-select bounds");
-    let offset = width - 1;
+    let (left, right) = indexed_bounds(base_value, width, plus, ascending)
+        .ok_or_else(|| unsupported("indexed part-select bounds"))?;
+    Ok((const_expr_from_i128(left), const_expr_from_i128(right)))
+}
+
+/// An indexed selection has the direction of its array. The operator
+/// determines which endpoint the base identifies (7.4.5, 11.5.1).
+pub(super) fn indexed_bounds(
+    base: i128,
+    width: i128,
+    plus: bool,
+    ascending: bool,
+) -> Option<(i128, i128)> {
+    let offset = width.checked_sub(1).filter(|&offset| offset >= 0)?;
     let other = if plus {
-        base.checked_add(offset).ok_or_else(overflow)?
+        base.checked_add(offset)?
     } else {
-        base.checked_sub(offset).ok_or_else(overflow)?
+        base.checked_sub(offset)?
     };
-    let base = const_expr_from_i128(base);
-    let other = const_expr_from_i128(other);
-    Ok(if plus == ascending {
+    Some(if plus == ascending {
         (base, other)
     } else {
         (other, base)

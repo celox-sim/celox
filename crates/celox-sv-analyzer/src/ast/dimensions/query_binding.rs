@@ -762,7 +762,7 @@ pub(in crate::ast) fn query_value(
         }
         SystemFunction::ArrayQuery(query) => {
             let bounds = shape.as_ref().and_then(|shape| {
-                if part_selected(argument, tree) {
+                if shape.unpacked.is_empty() && part_selected(argument, tree) {
                     let width = shape
                         .unpacked
                         .iter()
@@ -1333,7 +1333,8 @@ pub(in crate::ast) fn shape(
         Enter(ExprId),
         /// An index, or `None` for `$`, the last element of a queue.
         Index(Option<ExprId>),
-        Range(ExprId, ExprId, bool),
+        /// Explicit endpoints, or a base and width with a +: or -: direction.
+        Range(ExprId, ExprId, Option<bool>),
         Member(String),
     }
     let native = tree.declarations();
@@ -1582,11 +1583,13 @@ pub(in crate::ast) fn shape(
                             DimensionKind::Index(index) => jobs.push(Job::Index(Some(index))),
                             DimensionKind::Queue(None) => jobs.push(Job::Index(None)),
                             DimensionKind::Range { left, right } => {
-                                jobs.push(Job::Range(left, right, false))
+                                jobs.push(Job::Range(left, right, None))
                             }
-                            DimensionKind::Indexed { base, width, .. } => {
-                                jobs.push(Job::Range(base, width, true))
-                            }
+                            DimensionKind::Indexed {
+                                base,
+                                width,
+                                ref operator,
+                            } => jobs.push(Job::Range(base, width, Some(operator == "+:"))),
                             _ => return Err(unsupported("query selection")),
                         }
                         jobs.push(Job::Enter(*expression));
@@ -1696,20 +1699,40 @@ pub(in crate::ast) fn shape(
                     return Err(unsupported("query selection of scalar"));
                 }
             }
-            Job::Range(left, right, indexed) => {
-                let left = if indexed {
+            Job::Range(left, right, plus) => {
+                let shape = values
+                    .last_mut()
+                    .ok_or_else(|| unsupported("query shape"))?;
+                let value = |expr: &ConstExpr| {
+                    eval_ast_const_expr(&tree.functions, expr, &context.const_env)
+                };
+                let left = if plus.is_some() {
                     validate_index(left, tree, session, context)?;
-                    None
+                    if shape.unpacked.is_empty() {
+                        None
+                    } else {
+                        // A variable base is legal. Only a constant one
+                        // contributes bounds to the type of the slice.
+                        constant_binding::bind_query(
+                            left, native, tree, session, context, &mut None,
+                        )
+                        .ok()
+                        .flatten()
+                        .as_ref()
+                        .and_then(value)
+                    }
                 } else {
                     constant_binding::bind(left, tree, session, context)?
+                        .as_ref()
+                        .and_then(value)
                 };
                 let right = constant_binding::bind(right, tree, session, context)?
-                    .and_then(|v| eval_ast_const_expr(&tree.functions, &v, &context.const_env));
-                let width = if indexed {
+                    .as_ref()
+                    .and_then(value);
+                let width = if plus.is_some() {
                     right
                 } else {
-                    left.and_then(|v| eval_ast_const_expr(&tree.functions, &v, &context.const_env))
-                        .zip(right)
+                    left.zip(right)
                         .and_then(|(l, r)| i128::try_from(l.abs_diff(r)).ok()?.checked_add(1))
                 };
                 let Some(width) = width
@@ -1718,13 +1741,19 @@ pub(in crate::ast) fn shape(
                 else {
                     return Err(unsupported("query part-select width"));
                 };
-                let shape = values
-                    .last_mut()
-                    .ok_or_else(|| unsupported("query shape"))?;
-                if !shape.unpacked.is_empty() {
+                if let Some(dim) = shape.unpacked.first() {
+                    let bounds = match plus {
+                        None => left.zip(right),
+                        Some(plus) => left.zip(value(&dim.left).zip(value(&dim.right))).and_then(
+                            |(base, (l, r))| {
+                                selects::indexed_bounds(base, width as i128, plus, l < r)
+                            },
+                        ),
+                    };
+                    let (left, right) = bounds.unwrap_or((width as i128 - 1, 0));
                     shape.unpacked_mut()[0] = UnpackedDimension {
-                        left: ConstExpr::Literal((width - 1).to_string()),
-                        right: ConstExpr::Literal("0".into()),
+                        left: types::bound_literal(left),
+                        right: types::bound_literal(right),
                         width: ConstExpr::Literal(width.to_string()),
                     };
                     continue;

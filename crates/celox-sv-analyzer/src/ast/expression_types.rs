@@ -555,11 +555,35 @@ pub(super) fn select(
             .ok()??;
         eval_ast_const_expr(&tree.functions, &value, &dims.const_env)
     };
-    let count = match *selection {
+    let fixed = match &data {
+        TyData::Array {
+            kind: ArrayKind::Fixed(dim),
+            ..
+        } => Some(*dim),
+        _ => None,
+    };
+    let mut slice = None;
+    let count = match selection {
         DimensionKind::Range { left, right } => {
-            constant(left)?.abs_diff(constant(right)?).checked_add(1)?
+            let (left, right) = (constant(*left)?, constant(*right)?);
+            slice = fixed.map(|_| Range { left, right });
+            left.abs_diff(right).checked_add(1)?
         }
-        DimensionKind::Indexed { width, .. } => u128::try_from(constant(width)?).ok()?,
+        DimensionKind::Indexed {
+            base,
+            width,
+            operator,
+        } => {
+            let width = constant(*width)?;
+            if let Some(dim) = fixed
+                && let Some(base) = constant(*base)
+            {
+                let (left, right) =
+                    selects::indexed_bounds(base, width, operator == "+:", dim.left < dim.right)?;
+                slice = Some(Range { left, right });
+            }
+            u128::try_from(width).ok()?
+        }
         _ => return None,
     };
     let last = i128::try_from(count.checked_sub(1)?).ok()?;
@@ -576,10 +600,12 @@ pub(super) fn select(
             element,
         })),
         TyData::Array { element, .. } => Some(session.types.intern(TyData::Array {
-            kind: ArrayKind::Fixed(Range {
+            // A constant slice of a fixed array retains the selected
+            // bounds. A dynamic array has no fixed source range.
+            kind: ArrayKind::Fixed(slice.unwrap_or(Range {
                 left: 0,
                 right: last,
-            }),
+            })),
             element,
         })),
         TyData::Packed(mut packed) if !packed.dims.is_empty() => {
