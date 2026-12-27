@@ -3830,3 +3830,26 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq skipped 123) (assert_eq packed_order 321))
+
+(case queue_slice_starting_at_last
+  (source "queue_slice_starting_at_last.sv" #"
+    module Top(output bit [3:0] good);
+      int q[$], r[$], hi;
+      initial begin
+        r = q[$:$];
+        good[0] = r.size() == 0;
+        q = {12, 34, 56};
+        r = q[$:$];
+        good[1] = r.size() == 1 && r[0] == 56;
+        hi = 1;
+        r = q[$:hi];
+        good[2] = r.size() == 0;
+        hi = 7;
+        r = q[$:hi];
+        good[3] = r.size() == 1 && r[0] == 56;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 15))

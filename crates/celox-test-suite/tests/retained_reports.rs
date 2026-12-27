@@ -1739,6 +1739,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "'with' function expects only up to one argument",
                         ),
+                        ("icarus", "containers::queue_slice_starting_at_last") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("verilator", "containers::queue_slice_starting_at_last") => (
+                            "runtime_error",
+                            "execute",
+                            "Assertion '__n < this->size()' failed.",
+                        ),
                         ("icarus", "containers::compound_element_assignments") => (
                             "compile_error",
                             "compile",

@@ -162,7 +162,7 @@ impl Ff<'_, '_> {
     /// Clamp arbitrary integral bounds before the signed 64-bit heap ABI.
     /// Negative bounds need only retain their sign; positive overflow is past
     /// every possible queue element. Unknown bounds make the range empty.
-    fn queue_slice_bound(
+    pub(super) fn queue_slice_bound(
         &mut self,
         expr: &sv::ir::Expr,
         lower: bool,
