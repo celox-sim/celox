@@ -90,10 +90,16 @@ PACKED_ACCESS(Logic, svLogicVec32)
 void svPutPartSelectBit(svBitPackedArrRef out, svBitVec32 value, int i, int w) {
     putPartSelectBit(out, &value, i, w);
 }
+#ifdef CELOX_DPI_LOGIC_PART_SELECT_BY_VALUE
+void svPutPartSelectLogic(svLogicPackedArrRef out, svLogicVec32 value, int i, int w) {
+    putPartSelectLogic(out, &value, i, w);
+}
+#else
 #undef svPutPartSelectLogic
 void svPutPartSelectLogic(svLogicPackedArrRef out, const svLogicVec32 *value, int i, int w) {
     putPartSelectLogic(out, value, i, w);
 }
+#endif
 
 svBitVec32 svGetBits(const svBitPackedArrRef in, int i, int w) {
     svBitVec32 result;

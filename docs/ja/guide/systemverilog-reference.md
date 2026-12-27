@@ -1082,10 +1082,18 @@ glibc を使う Linux では、シミュレーションごとにコールバッ�
 その依存先を別々のローダー名前空間に読み込みます。ほかの Linux 環境では、
 同じコールバック用ライブラリを使うシミュレーションを別プロセスで実行してください。
 
-SV3.1a の `svPutPartSelectLogic` のバイナリインターフェースでは、
-Verilator の `svdpi.h` と同じく、第 2 引数に `const svLogicVec32 *` を取ります。
-Celox のヘッダーは C11 と C++ で IEEE 1800-2023 H.14.2 の値渡しにも対応します。
-値渡しを使うモデルは `--dpi-source` などで Celox のヘッダーを使って再コンパイルしてください。
+SV3.1a の非推奨関数 `svPutPartSelectLogic` には 2 種類の ABI があります。
+既定では Verilator の `svdpi.h` と同じく、第 2 引数に
+`const svLogicVec32 *` を取ります。C11 と C++ では Celox のヘッダーを
+使ってコンパイルすると、値を渡す呼び出しもこの ABI に変換されます。
+
+IEEE 1800-2023 H.14.2 に従い第 2 引数を値で渡すコンパイル済みの
+Linux モデルには、
+`celox run top.sv --dpi-lib model.so --dpi-logic-part-select value`
+を使います。Rust では `DpiSources::prepare_with_logic_part_select_abi` に
+`DpiLogicPartSelectAbi::Value` を渡します。この指定は `--dpi-source` の
+関数宣言にも反映されます。ABI が異なるとプロセスが異常終了する場合が
+あるため、同じシミュレーション内のすべての呼び出し元で ABI を統一してください。
 `svPutPartSelectBit` の第 2 引数は常に値渡しです。
 
 | 観点 | 対応範囲 |
