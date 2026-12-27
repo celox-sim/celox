@@ -311,19 +311,24 @@ pub(super) fn call(
     let mut save = |ctx: &mut Context<'_>, slot: direct::CopySlot<'_>| {
         let name = match slot {
             direct::CopySlot::Result(name) => name,
-            direct::CopySlot::Scratch { width, signed } => {
+            direct::CopySlot::Receiver | direct::CopySlot::Scratch { .. } => {
+                let (width, signed, kind) = match slot {
+                    direct::CopySlot::Receiver => (
+                        celox_design::HANDLE_WIDTH,
+                        false,
+                        celox_design::ValueKind::ObjRef,
+                    ),
+                    direct::CopySlot::Scratch { width, signed } => {
+                        (width, signed, celox_design::ValueKind::Bits)
+                    }
+                    _ => unreachable!(),
+                };
                 let bits = Expr {
                     width,
                     signed,
                     op: Op::Const(0u8.into(), 0u8.into()),
                 };
-                let (_, read) = host::cell(
-                    plan,
-                    process,
-                    "copy_out",
-                    &bits,
-                    celox_design::ValueKind::Bits,
-                )?;
+                let (_, read) = host::cell(plan, process, "copy_out", &bits, kind)?;
                 return ctx.temporary(plan, read, None);
             }
         };

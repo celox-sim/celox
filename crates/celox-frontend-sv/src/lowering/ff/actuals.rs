@@ -518,7 +518,7 @@ impl Ff<'_, '_> {
                 place: Some(SystemPlace {
                     local,
                     load,
-                    store,
+                    stores: vec![store],
                     element_bits,
                     guards,
                 }),
@@ -699,7 +699,9 @@ impl Ff<'_, '_> {
             parts => self.assign_concat(parts, value)?,
         }
         if let Some(place) = &actual.place {
-            self.store_place(&place.store)?;
+            for store in &place.stores {
+                self.store_place(store)?;
+            }
         }
         Ok(())
     }
@@ -795,12 +797,130 @@ fn two_state_member(expr: &sv::ir::Expr) -> bool {
 }
 
 /// The local of a place an output actual writes, its read of the place,
-/// its store into it, and the checks of the tags its selection crosses,
+/// its stores into it, and the checks of the tags its selection crosses,
 /// which read the local.
 pub(super) struct SystemPlace {
     pub(super) local: String,
     pub(super) load: sv::ir::Expr,
-    pub(super) store: sv::ir::Expr,
+    stores: Vec<sv::ir::Expr>,
     element_bits: Option<sv::ir::SystemFunction>,
     pub(super) guards: Vec<sv::ir::Expr>,
+}
+
+/// An unpacked structure stored as the individual properties of one object.
+/// Only use this for a structure formal. Equal receivers in an ordinary
+/// concatenation need not be a single evaluation of the same expression.
+pub(in crate::lowering) struct PropertyRecord<'a> {
+    pub(in crate::lowering) owner: &'a sv::ir::Expr,
+    fields: Vec<sv::ir::ObjectField>,
+}
+
+impl<'a> PropertyRecord<'a> {
+    pub(in crate::lowering) fn from_actual(expr: &'a sv::ir::Expr) -> Option<Self> {
+        let sv::ir::Expr::Concat(parts) = expr else {
+            return None;
+        };
+        let (owner, _) = super::process::property_load(parts.first()?)?;
+        let fields = parts
+            .iter()
+            .map(|part| {
+                let (receiver, field) = super::process::property_load(part)?;
+                (receiver == owner).then_some(field)
+            })
+            .collect::<Option<_>>()?;
+        Some(Self { owner, fields })
+    }
+
+    pub(in crate::lowering) fn read(&self, owner: &sv::ir::Expr) -> sv::ir::Expr {
+        use sv::ir::{Callee, Expr, ObjectOp};
+        Expr::Concat(
+            self.fields
+                .iter()
+                .map(|field| Expr::Call {
+                    callee: Callee::Object(Box::new(ObjectOp::Load(*field))),
+                    args: vec![Some(owner.clone())],
+                    arg_order: Vec::new(),
+                })
+                .collect(),
+        )
+    }
+
+    pub(in crate::lowering) fn stores(
+        &self,
+        owner: &sv::ir::Expr,
+        value: &sv::ir::Expr,
+    ) -> Vec<sv::ir::Expr> {
+        use sv::ir::{Callee, Expr, ObjectOp};
+        let mut lsb = self.width();
+        self.fields
+            .iter()
+            .map(|field| {
+                lsb -= field.width as usize;
+                Expr::Call {
+                    callee: Callee::Object(Box::new(ObjectOp::Store(*field))),
+                    args: vec![
+                        Some(owner.clone()),
+                        Some(property_member(value, lsb, field)),
+                    ],
+                    arg_order: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
+    fn width(&self) -> usize {
+        self.fields.iter().map(|field| field.width as usize).sum()
+    }
+}
+
+/// A flat formal contains the IEEE representation of a floating-point
+/// property. Store its typed value so the write doesn't convert bits to
+/// a number a second time.
+pub(super) fn property_member(
+    value: &sv::ir::Expr,
+    lsb: usize,
+    field: &sv::ir::ObjectField,
+) -> sv::ir::Expr {
+    use sv::ir::{ConstExpr, Expr, SystemFunction};
+    let bits = Expr::Select {
+        expr: Box::new(value.clone()),
+        msb: ConstExpr::Literal((lsb + field.width as usize - 1).to_string()),
+        lsb: ConstExpr::Literal(lsb.to_string()),
+        signed: false,
+    };
+    match floating::field_precision(field) {
+        None => bits,
+        Some(precision) => super::locators::system(
+            match precision {
+                celox_sir::FloatPrecision::F32 => SystemFunction::Bitstoshortreal,
+                celox_sir::FloatPrecision::F64 => SystemFunction::Bitstoreal,
+            },
+            bits,
+        ),
+    }
+}
+
+impl Ff<'_, '_> {
+    pub(super) fn capture_record_property(
+        &mut self,
+        record: PropertyRecord<'_>,
+    ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
+        use sv::ir::{Expr, LValue};
+        let owner = self.capture_handle(record.owner)?;
+        let load = record.read(&owner);
+        let four_state = self.m.four_state && record.fields.iter().any(|f| f.four_state);
+        let (_, local) = self
+            .m
+            .temp("actual_record", record.width(), false, four_state);
+        let stores = record.stores(&owner, &Expr::Ident(local.clone()));
+        let mut target = SystemActual::variables(vec![LValue::Ident(local.clone())]);
+        target.place = Some(SystemPlace {
+            local,
+            load: load.clone(),
+            stores,
+            element_bits: None,
+            guards: Vec::new(),
+        });
+        Ok((target, load, Vec::new()))
+    }
 }

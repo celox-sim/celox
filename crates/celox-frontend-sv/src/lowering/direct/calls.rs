@@ -133,6 +133,7 @@ pub(in crate::lowering) enum DeferredOutput {
 /// hold the current destination record and its indices during copy-out.
 pub(in crate::lowering) enum CopySlot<'a> {
     Result(&'a str),
+    Receiver,
     Scratch { width: usize, signed: bool },
 }
 
@@ -257,6 +258,24 @@ impl<'a> Context<'a> {
         )
     }
 
+    fn capture_record_owner(
+        &mut self,
+        owner: &SourceExpr,
+        statements: &mut Vec<SourceStmt>,
+        result: &mut impl FnMut(&mut Self, CopySlot<'_>) -> Option<SourceExpr>,
+    ) -> Option<SourceExpr> {
+        let saved = result(self, CopySlot::Receiver)?;
+        let SourceExpr::Ident(name) = &saved else {
+            return None;
+        };
+        statements.push(SourceStmt::Assign {
+            lhs: sv::ir::LValue::Ident(name.clone()),
+            rhs: owner.clone(),
+            nonblocking: false,
+        });
+        Some(saved)
+    }
+
     pub(in crate::lowering) fn bind_outputs(
         &mut self,
         task: &Subroutine,
@@ -290,9 +309,30 @@ impl<'a> Context<'a> {
                             .is_some_and(|v| matches!(v, Some(SourceExpr::Ident(_)))),
                 )
                 .ok()?;
+            let mut actual = actual;
+            let mut record_input = None;
+            // A DPI wrapper needs the original receiver for copy-out.
+            // An ordinary subroutine resolves it anew at return.
+            if !param.leaves.is_empty()
+                && !param.direction.is_reference()
+                && let Some(record) = actual.as_ref().and_then(ff::PropertyRecord::from_actual)
+                && (param.r#type.is_dpi_scalar_output()
+                    || (param.direction.is_read() && !matches!(record.owner, SourceExpr::Ident(_))))
+            {
+                let handle = self.capture_record_owner(record.owner, &mut inputs, &mut result)?;
+                let bound = record.read(&handle);
+                if param.r#type.is_dpi_scalar_output() {
+                    actual = Some(bound);
+                } else {
+                    record_input = Some(bound);
+                }
+            }
             let arg = actual.as_ref();
             let init = match param.direction {
-                Input | Inout => Some(procedural::argument_value(param, arg?.clone())),
+                Input | Inout => Some(procedural::argument_value(
+                    param,
+                    record_input.as_ref().or(arg)?.clone(),
+                )),
                 Output => None,
                 Ref | ConstRef => {
                     for (name, part) in reference_members(param, arg?)? {
@@ -360,6 +400,22 @@ impl<'a> Context<'a> {
                         outputs.len(),
                         DeferredOutput::Element(Box::new((actual.clone(), value))),
                     ));
+                    continue;
+                }
+                if !param.leaves.is_empty()
+                    && let Some(record) = ff::PropertyRecord::from_actual(actual)
+                {
+                    let owner = if matches!(record.owner, SourceExpr::Ident(_)) {
+                        record.owner.clone()
+                    } else {
+                        self.capture_record_owner(record.owner, &mut outputs, &mut result)?
+                    };
+                    outputs.extend(
+                        record
+                            .stores(&owner, &value)
+                            .into_iter()
+                            .map(SourceStmt::Eval),
+                    );
                     continue;
                 }
                 if let Some(store) = self.place_output(actual, &value) {

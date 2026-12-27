@@ -1368,6 +1368,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::real_array_class_property"
                             | "unpacked_structs::string_array_member_slices"
                             | "unpacked_structs::record_element_property_actual"
+                            | "unpacked_structs::record_property_actual"
                             | "unpacked_structs::string_fields_in_record_arrays"
                             | "floating_point::record_array_member_precision"
                             | "floating_point::record_output_member_index_effect"

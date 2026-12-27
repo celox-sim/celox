@@ -77,11 +77,7 @@ pub(super) fn enter_method_call(
             .or_else(|| copied_in_target(tree, session, dimensions, &name, first + position))
             .cloned()
             .map(Arc::new)
-            .map(if direction == Some(ParamDirection::Output) {
-                Destination::copied_out
-            } else {
-                Destination::receiving
-            });
+            .map(|shape| Destination::argument(shape, ungroup(value, native), direction));
         children.push((value, shape));
     }
     Ok((
@@ -682,11 +678,11 @@ fn enter_subroutine_call(
         .enumerate()
         .filter_map(|(position, id)| {
             id.map(|id| {
-                let output = dimensions
+                let direction = dimensions
                     .subroutine_directions
                     .get(&name)
                     .and_then(|directions| directions.get(position))
-                    .is_some_and(|direction| matches!(direction, ParamDirection::Output));
+                    .copied();
                 (
                     id,
                     dimensions
@@ -702,11 +698,7 @@ fn enter_subroutine_call(
                         .map(Arc::new)
                         // An output actual is not a value
                         // assigned to the formal.
-                        .map(if output {
-                            Destination::copied_out
-                        } else {
-                            Destination::receiving
-                        }),
+                        .map(|shape| Destination::argument(shape, ungroup(id, native), direction)),
                 )
             })
         })
