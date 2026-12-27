@@ -126,6 +126,14 @@ pub(super) fn member(
 }
 
 impl Property {
+    /// A fixed string array inside a record occupies one handle per
+    /// element in the object itself. Its indices select whole handles
+    /// before any further index selects a character (6.16, 7.4).
+    pub fn string_array_field(&self) -> bool {
+        self.field.handle == Some(HandleProperty::String)
+            && !self.r#type.unpacked_ranges().is_empty()
+    }
+
     /// A rand object handle: the variables and constraints of the object it
     /// refers to are solved with those of the object that holds it (IEEE
     /// 1800-2023 18.4).
@@ -931,12 +939,8 @@ impl Class {
         let handles = self
             .properties
             .iter()
-            .filter_map(|property| {
-                property
-                    .field
-                    .handle
-                    .map(|handle| (property.field.offset, handle))
-            })
+            .filter_map(|property| property.field.handle.map(|kind| (property.field, kind)))
+            .flat_map(|(field, kind)| field.handle_slots().map(move |slot| (slot.offset, kind)))
             .collect();
         object_call(
             ObjectOp::New {
@@ -1775,7 +1779,9 @@ fn lay_out_shared_class(
                         leaf.r#type.bind(&session.types, id);
                     }
                     let mut field = field(&tree.functions, &leaf.r#type, env, size)?;
-                    if field.real && !leaf.r#type.unpacked_ranges().is_empty() {
+                    if (field.real || field.handle == Some(HandleProperty::String))
+                        && !leaf.r#type.unpacked_ranges().is_empty()
+                    {
                         // The record layout uses decimal bounds. Runtime
                         // selections need signed SV literals for negative ones.
                         types::freeze_bounds(&mut leaf.r#type, &tree.functions, env);

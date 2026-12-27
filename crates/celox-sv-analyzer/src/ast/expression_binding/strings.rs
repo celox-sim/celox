@@ -484,6 +484,7 @@ pub(in crate::ast) fn native_string(
             .flatten()
             .is_some_and(|(property, _)| {
                 property.field.handle == Some(crate::system_functions::HandleProperty::String)
+                    && !property.string_array_field()
             }),
     }
 }
@@ -564,6 +565,11 @@ pub(in crate::ast) fn fixed_array_element(
             && let Some(ty) = dimensions.get(&name)
         {
             return ty.string && ty.unpacked.len() == indices;
+        }
+        if let Ok(Some((property, _))) = objects::property(tree, session, id, native, dimensions)
+            && property.string_array_field()
+        {
+            return property.r#type.unpacked_ranges().len() == indices;
         }
         if let Ok(Some((ty, _))) = containers::element_member(id, native, tree, session, dimensions)
         {
