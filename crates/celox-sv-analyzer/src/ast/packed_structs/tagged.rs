@@ -265,6 +265,48 @@ pub(in crate::ast) fn effectful_address(mut place: &Expr) -> bool {
     inlining::effectful(place)
 }
 
+/// A selection can use its receiver in several checks as well as the
+/// payload. Sample a receiver with side effects before any of those uses.
+pub(in crate::ast) fn checked_source(value: Expr, ty: &Type) -> (Expr, Option<Expr>) {
+    if expression_binding::holds_tagged(ty) && inlining::effectful(&value) {
+        (Expr::Ident(crate::ir::TAGGED_VALUE.into()), Some(value))
+    } else {
+        (value, None)
+    }
+}
+
+pub(in crate::ast) fn sampled_member(
+    source: Option<Expr>,
+    guards: Vec<Expr>,
+    value: Expr,
+    tree: &AnalysisContext<'_>,
+    dims: &PackedDimensions,
+) -> Converted<Expr> {
+    let checked = checked_value(guards, value, tree, dims)?;
+    let Some(source) = source else {
+        return Ok(checked);
+    };
+    let Expr::Call {
+        callee: Callee::Checked { width, signed, .. },
+        ..
+    } = &checked
+    else {
+        return Ok(inlining::substitute_expr_idents(
+            checked,
+            &[(crate::ir::TAGGED_VALUE.into(), source)]
+                .into_iter()
+                .collect(),
+        ));
+    };
+    Ok(classes::object_call(
+        ObjectOp::TaggedAccess {
+            width: *width,
+            signed: *signed,
+        },
+        vec![source, checked],
+    ))
+}
+
 pub(in crate::ast) fn checked_value(
     guards: Vec<Expr>,
     value: Expr,

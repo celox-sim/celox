@@ -9,8 +9,9 @@ mod selects;
 mod tagged;
 pub(in crate::ast) use equality::{comparison, comparison_type};
 pub(in crate::ast) use tagged::{
-    Construction, checked_real, checked_typed_value, checked_value, construct, construction_member,
-    effectful_address, element_guards, member_access, member_guards, real_leaf,
+    Construction, checked_real, checked_source, checked_typed_value, checked_value, construct,
+    construction_member, effectful_address, element_guards, member_access, member_guards,
+    real_leaf, sampled_member,
 };
 #[cfg(test)]
 mod tests;

@@ -1706,6 +1706,12 @@ pub enum ObjectOp {
     TaggedEquality {
         width: usize,
     },
+    /// Evaluate the first operand once. The second selects its checked
+    /// payload, referring to the saved value by `ir::TAGGED_VALUE`.
+    TaggedAccess {
+        width: usize,
+        signed: bool,
+    },
     Randomize(celox_heap::randomization::Program),
     /// Solve the random variables in the arguments of the functions the
     /// constraints of the program call, as [`ObjectOp::Randomize`] takes its
@@ -2198,7 +2204,8 @@ impl ObjectOp {
             Self::ContainerValue => (32, false),
             Self::ArrayDimension => (32, true),
             Self::Container { op, layout } => op.result_type(layout),
-            Self::ProjectedReduction { width, signed, .. } => (*width, *signed),
+            Self::ProjectedReduction { width, signed, .. }
+            | Self::TaggedAccess { width, signed } => (*width, *signed),
             Self::Random | Self::RandomCyclic { .. } => (64, false),
             Self::ProgramRegistered(_) | Self::TaggedEquality { .. } => (1, false),
             Self::ArgumentValue(_) => (64, false),
@@ -2250,6 +2257,7 @@ impl fmt::Display for ObjectOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::TaggedEquality { .. } => "tagged union comparison",
+            Self::TaggedAccess { .. } => "tagged union member selection",
             Self::ArrayDimension => "array dimension query",
             Self::ContainerValue => "container value",
             Self::Container { .. } => "container operation",
