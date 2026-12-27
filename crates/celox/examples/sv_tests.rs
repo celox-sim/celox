@@ -3858,6 +3858,57 @@ int edit(item_t *value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_timed_string_element_keeps_its_receiver_and_refreshes_neighbors() {
+        let sv = r#"module top;
+    typedef struct { int tag; string names[5:4]; } record_t;
+    class Holder;
+        record_t item;
+    endclass
+    Holder a, b, active;
+    int index = 4;
+    int calls;
+    function automatic int select_name();
+        calls++;
+        return index;
+    endfunction
+    import "DPI-C" context task edit(inout string name);
+    export "DPI-C" task change;
+    task automatic change();
+        #1;
+        active = b;
+        index = 5;
+        a.item.names[5] = "changed";
+    endtask
+    initial begin
+        a = new;
+        b = new;
+        active = a;
+        a.item.tag = 42;
+        a.item.names[4] = "initial";
+        a.item.names[5] = "neighbor";
+        b.item.names[5] = "other";
+        edit(active.item.names[select_name()]);
+        if ($time != 1 || calls != 1 || a.item.tag != 42 ||
+            a.item.names[4] != "returned" || a.item.names[5] != "changed" ||
+            b.item.names[5] != "other")
+            $fatal(1, "wrong receiver, index or member during copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int edit(const char **name) {
+    if (!*name || strcmp(*name, "initial")) return 0;
+    if (change()) return 1;
+    *name = "returned";
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_record_property_has_a_handle_per_string_array_element() {
         let sv = r#"module top;
     typedef struct {

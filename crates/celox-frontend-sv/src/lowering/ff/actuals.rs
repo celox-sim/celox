@@ -321,9 +321,10 @@ impl Ff<'_, '_> {
             return Ok(None);
         };
         let (store, args, width, four_state) = match (&**op, args.as_slice()) {
-            // A property holding a handle is written whole.
+            // A fixed string array field can select one handle. Object
+            // handles themselves are always written whole.
             (ObjectOp::Load(field), [Some(handle)])
-                if field.handle.is_none() || select.is_none() =>
+                if field.handle != Some(sv::ir::HandleProperty::Object) || select.is_none() =>
             {
                 let object = self.capture_request_handle(handle, slots)?;
                 (
@@ -668,7 +669,14 @@ impl Ff<'_, '_> {
         if let Some(place) = &actual.place
             && matches!(actual.parts.as_slice(), [sv::ir::LValue::Select { .. }])
         {
-            self.assign(&sv::ir::LValue::Ident(place.local.clone()), &place.load)?;
+            // Restore the whole field as raw storage before replacing the
+            // selected bits. Converting a row of string handles as one
+            // scalar string would overwrite its other elements.
+            self.assign_value(
+                &sv::ir::LValue::Ident(place.local.clone()),
+                &place.load,
+                false,
+            )?;
             self.check_tagged_guards(&place.guards)?;
         }
         // A selection in a flattened record stores the raw bits, even

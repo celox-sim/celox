@@ -1008,3 +1008,44 @@ endmodule
 "#)
   (top Top) (run_until 7)
   (assert_eq sampled 1) (assert_eq delayed 1) (assert_eq triggered 1) (assert_eq blocking_ok 1))
+
+(case string_array_field_selector_copy_out
+  (source "string_array_field_selector_copy_out.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { int tag; string names[5:4]; } record_t;
+    class Holder;
+        record_t item;
+    endclass
+    Holder a, b, active;
+    int index = 4;
+    int calls, owners;
+    function automatic Holder owner();
+        owners++;
+        return active;
+    endfunction
+    function automatic int next_index();
+        calls++;
+        if (calls == 2) active.item.names[4] = "sibling";
+        return index;
+    endfunction
+    task automatic edit(inout string name);
+        active = b;
+        index = 5;
+        name = {name, "!"};
+    endtask
+    initial begin
+        a = new;
+        b = new;
+        active = a;
+        a.item.names[4] = "original";
+        b.item.names[4] = "neighbor";
+        b.item.names[5] = "other";
+        edit(owner().item.names[next_index()]);
+        good[0] = a.item.names[4] == "original" && calls == 2 && owners == 2;
+        good[1] = b.item.names[4] == "sibling";
+        good[2] = b.item.names[5] == "original!";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))
