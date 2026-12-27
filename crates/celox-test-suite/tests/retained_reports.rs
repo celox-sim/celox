@@ -1390,7 +1390,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::real_member_port_patterns"
                             | "unpacked_structs::real_member_property_references"
                             | "unpacked_structs::real_member_subroutine"
-                            | "unpacked_structs::real_members_copy_and_patterns",
+                            | "unpacked_structs::real_members_copy_and_patterns"
+                            | "wide_container_elements::bits_of_popped_record_and_vector",
                         ) => ("compile_error", "compile", "Unpacked structs not supported"),
                         ("verilator", "unpacked_structs::real_members_copy_and_patterns") => (
                             "mismatch",

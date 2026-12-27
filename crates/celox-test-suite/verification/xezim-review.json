@@ -8315,6 +8315,14 @@
       "classification": "xezim_bug",
       "bug": "sv_new-X9",
       "note": "xezim 0.11.7 expects a semicolon before the payload literal in tagged Full 21. Compilation ends before the checks of receiver and index evaluation."
+    },
+    {
+      "suite": "sv",
+      "name": "wide_container_elements::bits_of_popped_record_and_vector",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bits_evaluates_operand",
+      "note": "In xezim 0.11.7 the two $bits calls on popped records and the one on a wide integer leave both queues empty. The selected 71-bit field also reports 32. The record and vector themselves report the expected 75 and 90."
     }
   ]
 }
