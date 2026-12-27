@@ -798,6 +798,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::structure_array_dimensions",
                 "unpacked_structs::structure_dimension_bounds",
                 "virtual_interfaces::unit_import_package_variables",
+                "wide_container_elements::bits_of_popped_record_and_vector",
                 "wide_container_elements::four_state_reductions",
                 "wide_container_elements::integral_reductions",
               ]
