@@ -163,7 +163,12 @@ pub(super) fn properties<'a>(
     let mut layouts = HashMap::<_, Type>::default();
     let mut ambiguous = HashSet::default();
     for property in classes.flat_map(|class| &class.properties) {
-        if let Some(storage) = property.array_storage() {
+        // An associative array cannot be passed as a sequence, but
+        // indexing one can expose a fixed row with declared bounds.
+        if let Some(storage) = property
+            .array_storage()
+            .or_else(|| property.r#type.container())
+        {
             let ty = layouts
                 .entry(property.field)
                 .or_insert_with(|| containers::of((**storage).clone()));

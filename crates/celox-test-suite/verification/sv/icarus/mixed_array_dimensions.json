@@ -35,6 +35,17 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 9; see <case>/build.log\n<case>/source_0.sv:3: sorry: array of dynamic array type is not yet supported.\n<case>/source_0.sv:9: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:19: warning: ignoring out of bounds l-value array access rows[0].\n<case>/source_0.sv:19: error: can not select part of scalar array word: rows[32'sd0]\n<case>/source_0.sv:20: warning: ignoring out of bounds l-value array access rows[0].\n<case>/source_0.sv:20: error: can not select part of scalar array word: rows[32'sd0]\n<case>/source_0.sv:21: warning: ignoring out of bounds l-value array access rows[1].\n<case>/source_0.sv:21: error: can not select part of scalar array word: rows[32'sd1]\n<case>/source_0.sv:22: warning: ignoring out of bounds l-value array access rows[1].\n<case>/source_0.sv:22: error: can not select part of scalar array word: rows[32'sd1]\n<case>/source_0.sv:23: error: the type of the variable 'rows[idx()]['sd4:'sd3]' doesn't match the context type.\n<case>/source_0.sv:23:      : variable type=netvector_t:logic unsigned\n<case>/source_0.sv:23:      : context type=11netuarray_t\n<case>/source_0.sv:25: error: can not select part of scalar array word: rows[celox_suite_tb.dut.idx()]\n<case>/source_0.sv:25: error: can not select part of scalar array word: rows[celox_suite_tb.dut.idx()]\n<case>/source_0.sv:25: error: I give up on task port 1 expression: rows[idx()]['sd4:'sd3]\n<case>/source_0.sv:26: warning: returning 'bx for out of bounds array access rows[0].\n<case>/source_0.sv:26: warning: returning 'bx for out of bounds array access rows[0].\n<case>/source_0.sv:27: warning: returning 'bx for out of bounds array access rows[0].\n<case>/source_0.sv:27: warning: returning 'bx for out of bounds array access rows[0].\n<case>/source_0.sv:28: warning: returning 'bx for out of bounds array access rows[1].\n<case>/source_0.sv:28: warning: returning 'bx for out of bounds array access rows[1].\n9 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "mixed_array_dimensions::fixed_row_slice_through_inout",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 134; see <case>/build.log\n:0: sorry: array of queue type is not yet supported.\n<case>/source_0.sv:7: Sorry: Dynamic array of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:8: error: Type names are not valid expressions here.\n<case>/source_0.sv:8: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:8:               : Expression is: <type>\n<case>/source_0.sv:8:               : Expression type: 10PETypename\n<case>/source_0.sv:8: error: Dimensions must be constant.\n<case>/source_0.sv:8       : This size expression violates the rule: <type>\n<case>/source_0.sv:13: assert: elab_lval.cc:722: failed assertion name_tail.index.size() == 1\nAborted (core dumped)\n",
       "expectation": "Simulation",
       "name": "mixed_array_dimensions::multiple_fixed_outer_dimensions",
