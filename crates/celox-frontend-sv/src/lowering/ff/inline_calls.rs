@@ -301,6 +301,13 @@ impl Ff<'_, '_> {
             // Each member of a formal of unpacked structure type refers to
             // the matching member of the actual, which the analyzer binds as
             // the concatenation of its members.
+            let actual = if let Some(record) = actual.as_ref().and_then(PropertyRecord::from_actual)
+                && !matches!(record.owner, sv::ir::Expr::Ident(_))
+            {
+                Some(record.read(&self.capture_handle(record.owner)?))
+            } else {
+                actual
+            };
             let parts = match actual {
                 Some(sv::ir::Expr::Concat(parts)) if parts.len() == param.leaves.len() => parts,
                 _ => {
@@ -744,7 +751,9 @@ impl Ff<'_, '_> {
         }
         for (value, actual) in outputs.places {
             let value = self.hoist(&value)?;
-            let (captured, _, _) = if let Some(record) = PropertyRecord::from_actual(&actual) {
+            let (captured, _, _) = if let Some(record) =
+                PropertyRecord::from_actual(&actual).or_else(|| PropertyRecord::from_array(&actual))
+            {
                 self.capture_record_property(record)?
             } else if scalar_selection(&actual).1.is_some() {
                 self.capture_scalar_actual(&actual, false)?
@@ -808,9 +817,7 @@ impl Ff<'_, '_> {
         // including when its inout value is read before a callback.
         let value = procedural::argument_value(param, sv::ir::Expr::Ident(formal.clone()));
         let record = super::process::unboxed_element(reference).is_some();
-        if !param.leaves.is_empty()
-            && let Some(property) = PropertyRecord::from_actual(reference)
-        {
+        if let Some(property) = PropertyRecord::from_output(param, reference) {
             if param.r#type.is_dpi_scalar_output() {
                 let (target, read, guards) = self.capture_record_property(property)?;
                 outputs.targets.push((value, target, guards, false));
@@ -862,7 +869,10 @@ impl Ff<'_, '_> {
         let properties: HashMap<_, _> = aliases
             .iter()
             .filter_map(|alias| match &alias.target {
-                references::Target::Property { field, .. } => Some((alias.formal.as_str(), field)),
+                references::Target::Property { field, .. }
+                | references::Target::RecordArray { bits: field, .. } => {
+                    Some((alias.formal.as_str(), field))
+                }
                 references::Target::QueueRow { .. } | references::Target::Element { .. } => None,
             })
             .collect();
@@ -931,7 +941,8 @@ impl Ff<'_, '_> {
         param: &sv::ir::SubroutineParam,
         actual: Option<sv::ir::Expr>,
     ) -> Result<Reference, sv::AnalyzerError> {
-        let actual = actual.map(into_element_place);
+        let mut actual = actual.map(into_element_place);
+        let array = actual.as_mut().and_then(references::take_array);
         match actual {
             Some(sv::ir::Expr::Ident(actual)) => self
                 .m
@@ -1091,15 +1102,14 @@ impl Ff<'_, '_> {
                 Ok(Reference::Alias(Box::new(references::Alias {
                     formal: param.name.clone(),
                     source_name: param.source_name.clone(),
-                    target: references::Target::Property {
-                        handle: handle_name,
+                    target: references::Target::property(
+                        handle_name,
                         field,
-                        array_precision: self
-                            .m
+                        self.m
                             .id(&param.name)
                             .and_then(|id| floating::array_precision(self.m.var(id))),
-                        queue: None,
-                    },
+                        array,
+                    ),
                 })))
             }
             // An element of a fixed-size unpacked array, which the analyzer

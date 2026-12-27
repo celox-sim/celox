@@ -3858,6 +3858,60 @@ int edit(item_t *value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_timed_record_array_property_captures_its_owner_once() {
+        let sv = r#"module top;
+    typedef struct { int n; string text; logic [4:0] flag; } row_t;
+    typedef struct { shortint head; row_t rows[5:4]; byte tail; } data_t;
+    class Holder;
+        data_t item;
+    endclass
+    Holder banks[2];
+    int active;
+    int owners;
+    function automatic int item_owner();
+        owners++;
+        return active;
+    endfunction
+    import "DPI-C" context task edit(inout data_t x);
+    export "DPI-C" task pause_here;
+    task automatic pause_here(); active = 1; #1; endtask
+    initial begin
+        banks[0] = new;
+        banks[1] = new;
+        active = 0;
+        banks[0].item.head = 12;
+        banks[0].item.rows[5].text = "alpha";
+        banks[0].item.rows[5].n = 31;
+        banks[0].item.rows[5].flag = 5'b1x0z0;
+        banks[0].item.rows[4].text = "beta";
+        banks[0].item.rows[4].n = 7;
+        banks[0].item.tail = 9;
+        banks[1].item.rows[4].text = "other";
+        edit(banks[item_owner()].item);
+        if (owners != 1 || $time != 1 || banks[0].item.head != 18 || banks[0].item.tail != 9 ||
+            banks[0].item.rows[5].n != 32 || banks[0].item.rows[4].n != 7 ||
+            banks[0].item.rows[5].flag !== 5'b1x0z0 ||
+            banks[0].item.rows[5].text != "beta" || banks[0].item.rows[4].text != "new" ||
+            banks[1].item.rows[4].text != "other")
+            $fatal(1, "record array copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int edit(data_t *x) {
+    if (pause_here()) return 1;
+    if (x->head == 12 && !strcmp(x->rows[0].text, "beta")
+        && !strcmp(x->rows[1].text, "alpha")) x->head = 18;
+    x->rows[1].text = x->rows[0].text;
+    x->rows[0].text = "new";
+    x->rows[1].n++;
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_timed_string_element_keeps_its_receiver_and_refreshes_neighbors() {
         let sv = r#"module top;
     typedef struct { int tag; string names[5:4]; } record_t;

@@ -1806,6 +1806,22 @@
     "sv_record_member_copy_out_owner": {
       "title": "Selecting a class array element for a record member actual evaluates its receiver index twice per access",
       "standard": "IEEE 1800-2023 4.9.7, 10.4.1, 13.5"
+    },
+    "sv_class_record_array_member_copy_out": {
+      "title": "Output and inout arguments leave arrays of records inside class properties unchanged",
+      "standard": "IEEE 1800-2023 4.9.7, 7.6, 13.5.1"
+    },
+    "sv_record_array_member_ref_receiver": {
+      "title": "A reference to an array inside a class property follows a reassigned receiver",
+      "standard": "IEEE 1800-2023 13.5.2"
+    },
+    "sv_class_record_array_property_patterns": {
+      "title": "Keyed assignment patterns leave an array of records in a class property unchanged",
+      "standard": "IEEE 1800-2023 10.9.1"
+    },
+    "sv_whole_record_property_array_references": {
+      "title": "A reference to a whole record property evaluates its receiver more than once",
+      "standard": "IEEE 1800-2023 13.5.2"
     }
   },
   "cases": [
@@ -8431,6 +8447,38 @@
       "classification": "xezim_bug",
       "bug": "sv_record_member_copy_out_owner",
       "note": "Two inout calls read and write one member each, so the receiver index and the element index each run four times. xezim 0.11.7 called the receiver index eight times and the element index four times. The member values passed (good=3)."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::nested_record_array_property_copy",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_record_array_member_copy_out",
+      "note": "xezim 0.11.7 leaves the row values at 20 and \"beta\" and the grid cell at 30 after edit_members. The expected values are 21, \"edited\" and 21. The method also leaves the other label at \"beta\" instead of \"method\". Copying the class preserves the original values independently."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::nested_record_array_property_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_array_member_ref_receiver",
+      "note": "The array references should keep the original object. xezim 0.11.7 writes 17 and \"after\" to the replacement object. The original retains 7 and \"before\", while the direct write of 21 to its second row succeeds."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::nested_record_array_property_patterns",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_record_array_property_patterns",
+      "note": "The default should fill all three rows with 7. Index keys then select 6, 5 and 9 in declaration order. xezim 0.11.7 leaves all three at zero and also leaves the nested entries at their initial values."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::whole_record_property_array_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_whole_record_property_array_references",
+      "note": "The actual current().item must identify one object for the entire call. xezim 0.11.7 calls current 23 times and leaves the first row at 7 and the string at \"before\" instead of 17 and \"after\"."
     }
   ]
 }

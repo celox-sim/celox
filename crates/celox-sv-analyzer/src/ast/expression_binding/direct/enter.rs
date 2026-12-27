@@ -698,7 +698,7 @@ fn enter_kind(
             let handle = objects::receiver(tree, session, receiver, native, dimensions)?;
             let value = if target
                 .as_ref()
-                .is_some_and(|dest| dest.captures_receiver(id))
+                .is_some_and(|dest| dest.captures_receiver(id, &session.types))
             {
                 Expr::Concat(objects::aggregate_parts(
                     &aggregate,
