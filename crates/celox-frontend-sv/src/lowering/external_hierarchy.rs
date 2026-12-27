@@ -235,7 +235,7 @@ fn prepare_external_hierarchy_collecting(
     let force_out_of_line = analysis_options.force_out_of_line_calls;
     let (analyzed, bound_names) = analyze_sources_with_requests(
         sources,
-        foreign,
+        Some(foreign),
         declarations,
         requests,
         Some(&root_names.iter().map(String::as_str).collect::<Vec<_>>()),

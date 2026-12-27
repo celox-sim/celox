@@ -99,7 +99,11 @@ pub(super) fn module_variables(
         let mut variables = HashMap::default();
         let mut paths: HashMap<Vec<String>, Option<SourceVarId>> = HashMap::default();
         for (source_id, variable) in std::mem::take(&mut module.variables) {
-            if !owns_variable(&module, source_id, variable.kind) {
+            let owned = owns_variable(&module, source_id, variable.kind);
+            // A structured ref is an interface member. Its port path
+            // names the actual variable without allocating another cell.
+            let view = variable.kind == crate::VariableKind::Ref && variable.path.len() > 1;
+            if !owned && !view {
                 continue;
             }
             // Only module-scope variables are externally addressable. Locals
@@ -115,6 +119,9 @@ pub(super) fn module_variables(
                         e.insert(None);
                     }
                 }
+            }
+            if !owned {
+                continue;
             }
             variables.insert(
                 source_id,

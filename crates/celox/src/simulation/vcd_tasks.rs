@@ -181,18 +181,9 @@ impl<B: SimBackend> Simulator<B> {
                     } else {
                         instance_dump_components(instance, &top)
                     };
-                    for address in instance.state_addresses() {
-                        let Some(variable) = self.program.design.variable(address) else {
-                            continue;
-                        };
-                        if !instance.resolves_path_to(&variable.path, variable.address) {
-                            continue;
-                        }
-                        let name = variable.path.join(".");
-                        // resolves_path_to above uses the frontend's module-affiliation
-                        // metadata; hidden compiler slots are absent from that index.
-                        let variable_components = variable
-                            .path
+                    for (path, address) in instance.ordered_paths() {
+                        let name = path.join(".");
+                        let variable_components = path
                             .iter()
                             .flat_map(|part| generated_dump_components(part))
                             .collect::<Vec<_>>();

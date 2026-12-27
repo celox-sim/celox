@@ -183,7 +183,7 @@ fn prepare_direct_collecting(
     let temporaries = analysis_options.shared_always_temporaries;
     let (analyzed, bound_names) = analyze_sources_with_requests(
         sources,
-        foreign,
+        Some(foreign),
         declarations,
         requests,
         Some(&root_names.iter().map(String::as_str).collect::<Vec<_>>()),
