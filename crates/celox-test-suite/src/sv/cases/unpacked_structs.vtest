@@ -2687,3 +2687,54 @@ endmodule
 "#)
   (four_state) (top Top) (run_until 0)
   (assert_eq good 15))
+
+(case string_array_member_slices
+  (source "string_array_member_slices.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { byte code; string words[5:4]; } item_t;
+    typedef struct { item_t items[2]; } row_t;
+    typedef struct { row_t rows[2]; } packet_t;
+    packet_t p;
+    string pair[2];
+    int i = 0;
+    initial begin
+        p.rows[0].items[0].words[5] = "left";
+        p.rows[0].items[0].words[4] = "right";
+        pair = p.rows[0].items[0].words[5:4];
+        good[0] = pair[0] == "left" && pair[1] == "right";
+        pair = p.rows[i].items[i].words[5 -: 2];
+        good[1] = pair[0] == "left" && pair[1] == "right";
+        good[2] = p.rows[i].items[i].words[4] == "right";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))
+
+(case string_fields_in_record_arrays
+  (source "string_fields_in_record_arrays.sv" #"
+module Top(output bit [3:0] good);
+    typedef struct { byte code; string label; string words[5:4]; } item_t;
+    typedef struct { int id; item_t items[9:8]; byte tail; } packet_t;
+    packet_t p, previous;
+    int i = 8;
+    task automatic edit(inout string word);
+        word = {word, "!"};
+    endtask
+    initial begin
+        p.items[i].label = "left";
+        p.items[9].words[4] = "right";
+        p.items[i].code = 42;
+        p.items[9].words[5] = "other";
+        previous = p;
+        edit(p.items[i].label);
+        edit(p.items[9].words[4]);
+        good[0] = p.items[8].label == "left!" && p.items[8].code == 42;
+        good[1] = p.items[9].words[4] == "right!" && p.items[9].words[5] == "other";
+        good[2] = previous.items[8].label == "left" && previous.items[9].words[4] == "right";
+        good[3] = p.items[9].label.len() == 0 && p.items[i].words[4] == "";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 15))

@@ -59,7 +59,7 @@ pub(in crate::ast) struct Selection {
     pub(in crate::ast) lvalue: LValue,
     pub(in crate::ast) guards: Vec<Expr>,
     pub(in crate::ast) scope: PackedDimensions,
-    real_kind: Option<TypeKind>,
+    member_kind: Option<TypeKind>,
 }
 
 /// The indices and member names after a record-array leaf, e.g.
@@ -141,6 +141,15 @@ pub(in crate::ast) fn selection(
             ))),
         })
         .collect::<Converted<Vec<_>>>()?;
+    // Every unpacked dimension must be consumed by an element index.
+    // A range, even one of length one, still selects an array (7.4.5).
+    let scalar_kind = |ty: &Type| {
+        (suffix.len() == ty.unpacked_ranges().len()
+            && suffix
+                .iter()
+                .all(|dim| matches!(dim, DimensionKind::Index(_))))
+        .then(|| ty.kind())
+    };
     if let Some(end) = indexed {
         let element = indexed_records(key, &steps[..=end])?;
         if element.first.indices.len() != ty.unpacked_ranges().len() {
@@ -181,24 +190,21 @@ pub(in crate::ast) fn selection(
         let mut lvalue = direct::indexed_members::lvalue(
             element, &suffix, native, tree, session, &scope, false,
         )?;
-        let real_kind = (suffix.len() == current.unpacked_ranges().len()).then(|| current.kind());
-        member_state(&mut lvalue, real_kind);
+        let member_kind = scalar_kind(&current);
+        member_state(&mut lvalue, member_kind);
         return Ok(Selection {
             lvalue,
             guards,
             scope,
-            real_kind,
+            member_kind,
         });
     }
-    let (guards, real_kind) = if parts.len() > 1 {
+    let (guards, member_kind) = if parts.len() > 1 {
         packed_structs::member_guards(&parts, value, &scope)?
-            .map(|(guards, ty)| {
-                (
-                    guards,
-                    (suffix.len() == ty.unpacked_ranges().len()).then(|| ty.kind()),
-                )
-            })
+            .map(|(guards, ty)| (guards, scalar_kind(&ty)))
             .unwrap_or_default()
+    } else if ty.kind() == TypeKind::String {
+        (Vec::new(), scalar_kind(ty))
     } else {
         (Vec::new(), None)
     };
@@ -228,16 +234,18 @@ pub(in crate::ast) fn selection(
         lvalue,
         guards,
         scope,
-        real_kind,
+        member_kind,
     })
 }
 
-/// A real's stored bits are two-state even when another member gives
+/// Real values and string handles are two-state even when another member gives
 /// the record four-state storage. Convert an invalid selection to the
 /// member's default before decoding the bits (IEEE 1800-2023 7.4.5).
 pub(super) fn member_state(lvalue: &mut LValue, kind: Option<TypeKind>) {
-    if matches!(kind, Some(TypeKind::Real | TypeKind::Shortreal))
-        && let LValue::Select { is_2state, .. } = lvalue
+    if matches!(
+        kind,
+        Some(TypeKind::Real | TypeKind::Shortreal | TypeKind::String)
+    ) && let LValue::Select { is_2state, .. } = lvalue
     {
         *is_2state = true;
     }
@@ -256,7 +264,7 @@ pub(in crate::ast) fn read(
     // `$` starts no identifier, so the key names no declaration.
     const KEY: &str = "$value";
     let (value, source) = packed_structs::checked_source(value, ty);
-    let selection = selection(
+    let mut selection = selection(
         KEY,
         value.clone(),
         ty,
@@ -266,6 +274,12 @@ pub(in crate::ast) fn read(
         session,
         dimensions,
     )?;
+    // An invalid index into a string array reads the empty string. Apply
+    // the conversion to the read only. A write into a typed string local
+    // must keep its string type through assignment sizing.
+    if selection.member_kind == Some(TypeKind::String) {
+        member_state(&mut selection.lvalue, selection.member_kind);
+    }
     // An unguarded member needs no saved receiver. Give the selection
     // its original source so an out-of-bounds read that folds to a
     // default still evaluates the receiver once (e.g. q.pop_front()).
@@ -283,5 +297,11 @@ pub(in crate::ast) fn read(
     );
     let bits =
         packed_structs::sampled_member(source, selection.guards, read, tree, &selection.scope)?;
-    Ok(unpacked_structs::real_from_bits(selection.real_kind, bits))
+    if selection.member_kind == Some(TypeKind::String) {
+        return Ok(strings::call(StringOp::FromHandle, vec![bits]));
+    }
+    Ok(unpacked_structs::real_from_bits(
+        selection.member_kind,
+        bits,
+    ))
 }

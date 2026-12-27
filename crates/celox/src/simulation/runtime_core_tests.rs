@@ -2744,6 +2744,92 @@ endmodule"#;
 }
 
 #[test]
+fn portable_nested_string_members_keep_their_handles() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int q);
+    typedef struct { int n; string text; logic [4:0] code; } item_t;
+    typedef struct { byte tag; item_t items[5:4]; byte tail; } packet_t;
+    packet_t p;
+    item_t src;
+    bit clk;
+    int i = 4;
+    always @(posedge clk) p.items[i] <= src;
+    initial begin
+        src.text = $sformatf("%0d", 40+i);
+        src.code = 7;
+        #1 clk = 1;
+        #1;
+        src.text = "";
+        p.items[5].text = $sformatf("%0d", 1000+i);
+        #1;
+        #1;
+        #1;
+        q = p.items[i].text.atoi() + p.items[5].text.atoi() + p.items[i].code;
+    end
+endmodule"#;
+    fn check<B: SimBackend>(mut sim: Simulation<B>, mut target: Simulation<B>) {
+        sim.run_until(3).unwrap();
+        // Clear stale formatting temporaries. Only the two members of the
+        // fixed array may keep their contents alive across the suspension.
+        let slots: Vec<_> = sim
+            .simulator
+            .program
+            .design
+            .state_objects
+            .iter()
+            .filter(|(_, metadata)| metadata.value_kind == celox_design::ValueKind::StrRef)
+            .map(|(address, _)| sim.simulator.backend.resolve_signal(address))
+            .collect();
+        for slot in slots {
+            sim.simulator.backend.set(slot, 0u8);
+        }
+        let file = sim.save_state().unwrap();
+        let before = sim.simulator.backend.heap().collections();
+        for i in 0..1100 {
+            sim.simulator
+                .backend
+                .heap_mut()
+                .intern(format!("host-{i}").as_bytes());
+        }
+        sim.run_until(4).unwrap();
+        assert!(sim.simulator.backend.heap().collections() > before);
+        sim.run_until(6).unwrap();
+        assert_eq!(sim.get(sim.signal("q")), 1055u32.into());
+        assert!(file.strings.iter().any(|s| s == b"44"));
+        assert!(file.strings.iter().any(|s| s == b"1004"));
+        target.simulator.backend.heap_mut().intern(b"foreign");
+        let mut invalid = file.clone();
+        invalid.strings.clear();
+        assert!(target.load_state(&invalid).is_err());
+        target.load_state(&file).unwrap();
+        target.run_until(6).unwrap();
+        assert_eq!(target.get(target.signal("q")), 1055u32.into());
+    }
+    for four_state in [false, true] {
+        let build = || {
+            Simulation::from_sv_sources(vec![(source, std::path::Path::new("nested.sv"))], "Top")
+                .four_state(four_state)
+        };
+        macro_rules! exercise {
+            ($backend:ident) => {
+                check(build().$backend().unwrap(), build().$backend().unwrap());
+            };
+        }
+        exercise!(build_interpreter);
+        #[cfg(feature = "cranelift")]
+        exercise!(build_cranelift);
+        #[cfg(feature = "wasm-runtime")]
+        exercise!(build_wasm);
+        exercise!(build_tiered);
+        #[cfg(any(
+            all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+        ))]
+        exercise!(build_native);
+    }
+}
+
+#[test]
 fn portable_fork_strings_include_roots_absent_from_backend_memory() {
     // Explicitly erase stale backend scratch references: the portable table
     // must discover the child's value through its shared lexical cell alone.

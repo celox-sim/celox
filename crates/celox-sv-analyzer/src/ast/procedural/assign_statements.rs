@@ -457,7 +457,7 @@ impl BodyBuilder<'_, '_, '_> {
         });
         let payload = match flat_member {
             Some(TypeKind::Real) => Some(vector_type(64, false)),
-            Some(TypeKind::Shortreal) => Some(vector_type(32, false)),
+            Some(TypeKind::Shortreal | TypeKind::String) => Some(vector_type(32, false)),
             _ => None,
         };
         let mut rhs = if chandle {

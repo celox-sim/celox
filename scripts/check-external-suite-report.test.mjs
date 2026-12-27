@@ -802,6 +802,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::string_array_field_equality",
                 "unpacked_structs::string_array_fields",
                 "unpacked_structs::string_array_fields_bit_size",
+                "unpacked_structs::string_array_member_slices",
+                "unpacked_structs::string_fields_in_record_arrays",
                 "unpacked_structs::structure_array_dimensions",
                 "unpacked_structs::structure_dimension_bounds",
                 "virtual_interfaces::unit_import_package_variables",

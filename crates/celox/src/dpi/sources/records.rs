@@ -228,3 +228,51 @@ pub(super) fn declare(bindings: &mut Bindings, header: &mut String) -> Result<()
     }
     Ok(())
 }
+
+/// C stores successive records at the padded record stride. Only the
+/// innermost string array consists of adjacent pointers. Generate a loop
+/// for each enclosing array, independent of the actual element counts.
+pub(super) fn copy_strings(
+    c: &mut String,
+    strides: &[Vec<celox_sv_analyzer::ir::DpiRecordArray>],
+    record: &celox_sv_analyzer::ir::DpiStructure,
+    index: usize,
+    open: u8,
+    handle: &str,
+    elements: &str,
+) {
+    let size = |dims: &[(i32, i32)]| {
+        dims.iter()
+            .map(|(l, r)| l.abs_diff(*r) as usize + 1)
+            .product::<usize>()
+    };
+    for (i, field) in record.fields.iter().enumerate() {
+        if field.ty != celox_sv_analyzer::ir::DpiType::String {
+            continue;
+        }
+        let mut offset = field.byte_offset.to_string();
+        let mut dims = field.bounds.as_slice();
+        let arrays = strides.get(i).map_or(&[][..], Vec::as_slice);
+        for (depth, array) in arrays.iter().rev().enumerate() {
+            let (outer, rest) = dims.split_at(array.rank);
+            dims = rest;
+            let count = size(outer);
+            write!(
+                c,
+                " for (size_t k{depth}=0; k{depth}<{count}; ++k{depth}) {{"
+            )
+            .unwrap();
+            write!(offset, " + k{depth}*{}", array.bytes).unwrap();
+        }
+        write!(
+            c,
+            " copy_strings({handle}, {index}, {elements}, {open}, {}, {offset}, {});",
+            record.bytes,
+            size(dims)
+        )
+        .unwrap();
+        for _ in arrays {
+            c.push_str(" }");
+        }
+    }
+}
