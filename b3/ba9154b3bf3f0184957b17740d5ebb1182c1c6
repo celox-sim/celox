@@ -1,0 +1,8 @@
+Revision history for #7252:
+
+rev 2 (content) 2026-12-27 13:41 UTC — Address #7252 review by preserving reversed output slices for class methods and testing copy-out to the original array.
+rev 1 (initial) 2026-12-27 13:41 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7252,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"ac29c95f57cd5e585b2eccdebfc9df299ff3c1b3","timestamp_iso":"2026-12-27T13:41:58Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"ac29c95f57cd5e585b2eccdebfc9df299ff3c1b3","new_sha":"a089529c7777d6610d062f1253f7ea3c123cf9fd","timestamp_iso":"2026-12-27T13:41:58Z","reason":"Address #7252 review by preserving reversed output slices for class methods and testing copy-out to the original array.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/ac29c95f57cd5e585b2eccdebfc9df299ff3c1b3...a089529c7777d6610d062f1253f7ea3c123cf9fd"}]} -->
+
+Address #7252 review by retaining two-state conversions on reversed slices and writing slices of indexed record members back to their original storage.
