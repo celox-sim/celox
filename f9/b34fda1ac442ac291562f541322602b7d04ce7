@@ -1,0 +1,11 @@
+Revision history for #7216:
+
+rev 3 (content) 2026-12-27 03:54 UTC
+rev 2 (content) 2026-12-27 03:11 UTC — Replay on the reviewed fix in 2b2df28b00.  Preserve the self-determined arithmetic width of unsigned slice positions before extending for overlap checks.
+rev 1 (initial) 2026-12-27 03:11 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7216,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"d0fe414db17c6e7a7628298195494735964afe3b","timestamp_iso":"2026-12-27T03:11:52Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"d0fe414db17c6e7a7628298195494735964afe3b","new_sha":"5e7f260d7158666de26f0b0468c985e75218aa40","timestamp_iso":"2026-12-27T03:11:52Z","reason":"Replay on the reviewed fix in 2b2df28b00.\n\nPreserve the self-determined arithmetic width of unsigned slice positions before extending for overlap checks.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/d0fe414db17c6e7a7628298195494735964afe3b...5e7f260d7158666de26f0b0468c985e75218aa40"},{"number":3,"change_type":"content","old_sha":"5e7f260d7158666de26f0b0468c985e75218aa40","new_sha":"6bfa5a6d4d2bd814b8bc891cb04da1a69adb5734","timestamp_iso":"2026-12-27T03:54:54Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/5e7f260d7158666de26f0b0468c985e75218aa40...6bfa5a6d4d2bd814b8bc891cb04da1a69adb5734"}]} -->
+
+Replay on the reviewed fix in 7e3fb81bc6.
+
+Keep the captured array marker when narrowing a row to a one-element real or shortreal slice so copy-out never converts its bits numerically.
