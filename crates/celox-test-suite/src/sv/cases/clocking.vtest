@@ -1892,6 +1892,73 @@ endmodule
   (top Top) (run_until 6)
   (assert_eq seen 41))
 
+(case drive_real_modport
+  ; Capture the value at issue time, keeping the destination's real
+  ; type through the wait for the edge and the output skew (14.16).
+  (source "real_drive.sv" #"
+interface Bus(input bit clk);
+    real level = 2.25;
+    shortreal offset = 1.5;
+    clocking cb @(posedge clk);
+        default output #2;
+        inout level, offset;
+    endclocking
+    modport writer(clocking cb);
+endinterface
+module Writer(Bus.writer bus);
+    real value = 12.75;
+    initial begin
+        #1 bus.cb.level <= value;
+        value = 6.5;
+    end
+endmodule
+module Top(output int before_skew, first, second, previous);
+    bit clk;
+    Bus bus(clk);
+    Writer w(bus);
+    virtual Bus.writer v;
+    always #5 clk = ~clk;
+    initial begin
+        v = bus;
+        #1 v.cb.offset <= 3.125;
+        #5 before_skew = int'(bus.level * 100.0);
+        previous = int'(v.cb.offset * 100.0);
+        #2 first = int'(bus.level * 100.0);
+        second = int'(bus.offset * 1000.0);
+    end
+endmodule
+"#)
+  (top Top) (run_until 9)
+  (assert_eq before_skew 225) (assert_eq first 1275)
+  (assert_eq second 3125) (assert_eq previous 150))
+
+(case drive_string_snapshot
+  (source "string_drive.sv" #"
+module Top(output int flags);
+    bit clk;
+    string text = "old";
+    string message = "abc";
+    clocking cb @(posedge clk);
+        input #0 output text;
+    endclocking
+    always #5 clk = ~clk;
+    initial begin
+        string previous;
+        #1 cb.text <= message;
+        message = "new";
+        #5 previous = cb.text;
+        if (text == "abc") flags += 1;
+        if (previous == "old") flags += 2;
+        cb.text <= {message, "!"};
+        #10 previous = cb.text;
+        if (text == "new!") flags += 4;
+        if (previous == "abc") flags += 8;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq flags 15))
+
 (case static_clocking_real_skew
   ; Keep real-valued parameters in the interface's delay context.
   ; The client's drive arrives after the interface skew (14.4, 25.9.1).
