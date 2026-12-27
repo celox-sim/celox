@@ -3,7 +3,7 @@ mod builder;
 pub(crate) mod checkpoint;
 mod error;
 #[cfg(feature = "host-runtime")]
-mod heap;
+pub(crate) mod heap;
 pub(crate) mod mixed;
 #[cfg(feature = "host-runtime")]
 mod state_file;

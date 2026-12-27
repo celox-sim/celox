@@ -146,13 +146,9 @@ impl<B: SimBackend> Simulator<B> {
                 .ok_or_else(|| mismatch("a call stack the design did not save"))?;
             let mut stack = saved.stack.clone();
             for (offset, kind) in handles {
-                let element: &mut [u8; celox_heap::HANDLE_BYTES] = (&mut stack
-                    [offset..offset + celox_heap::HANDLE_BYTES])
-                    .try_into()
-                    .expect("one handle");
+                let handle = read_handle(&stack, offset);
                 match kind {
                     celox_design::ValueKind::ObjRef => {
-                        let handle = celox_heap::Handle::from_le_bytes(*element);
                         if handle == celox_heap::NULL {
                             continue;
                         }
@@ -185,9 +181,13 @@ impl<B: SimBackend> Simulator<B> {
                                 id
                             }
                         };
-                        *element = id.to_le_bytes();
+                        write_handle(&mut stack, offset, id);
                     }
-                    celox_design::ValueKind::StrRef => self.capture_string(element, strings)?,
+                    celox_design::ValueKind::StrRef => {
+                        let mut bytes = handle.to_le_bytes();
+                        self.capture_string(&mut bytes, strings)?;
+                        write_handle(&mut stack, offset, u32::from_le_bytes(bytes));
+                    }
                     celox_design::ValueKind::Bits => {}
                 }
             }
@@ -1159,8 +1159,7 @@ impl<B: SimBackend> Simulator<B> {
         for (&index, saved) in &mut stacks {
             let kernel = state.activations.get(index).map_or(index, |a| a.kernel);
             for (offset, kind) in self.saved_frame_handles(kernel, saved).unwrap_or_default() {
-                let element = &mut saved.stack[offset..offset + celox_heap::HANDLE_BYTES];
-                let id = u32::from_le_bytes(element.try_into().expect("one handle")) as usize;
+                let id = read_handle(&saved.stack, offset) as usize;
                 if kind == celox_design::ValueKind::ObjRef {
                     let Some(position) = id.checked_sub(1) else {
                         continue;
@@ -1189,7 +1188,7 @@ impl<B: SimBackend> Simulator<B> {
                             handle
                         }
                     };
-                    element.copy_from_slice(&handle.to_le_bytes());
+                    write_handle(&mut saved.stack, offset, handle);
                     continue;
                 }
                 if kind != celox_design::ValueKind::StrRef {
@@ -1199,7 +1198,11 @@ impl<B: SimBackend> Simulator<B> {
                     .checked_sub(1)
                     .and_then(|i| strings.get(i))
                     .map_or(&[][..], Vec::as_slice);
-                element.copy_from_slice(&self.backend.heap_mut().intern(content).to_le_bytes());
+                write_handle(
+                    &mut saved.stack,
+                    offset,
+                    self.backend.heap_mut().intern(content),
+                );
             }
         }
         state.call_stacks = stacks;

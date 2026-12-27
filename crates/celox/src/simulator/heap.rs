@@ -7,10 +7,31 @@ use celox_heap::{HANDLE_BYTES, Handle, HandleKind, Root};
 use super::host::Simulator;
 use crate::backend::SimBackend;
 
+/// Handles in a flattened record may start partway through a byte. The
+/// five-byte window includes at most seven bits on either side of the ID.
+pub(crate) fn read_handle(bytes: &[u8], bit: usize) -> Handle {
+    let shift = bit % 8;
+    let len = HANDLE_BYTES + usize::from(shift != 0);
+    let mut word = [0u8; 8];
+    word[..len].copy_from_slice(&bytes[bit / 8..][..len]);
+    (u64::from_le_bytes(word) >> shift) as Handle
+}
+
+pub(crate) fn write_handle(bytes: &mut [u8], bit: usize, handle: Handle) {
+    let shift = bit % 8;
+    let len = HANDLE_BYTES + usize::from(shift != 0);
+    let dest = &mut bytes[bit / 8..][..len];
+    let mut word = [0u8; 8];
+    word[..len].copy_from_slice(dest);
+    let keep = u64::from_le_bytes(word) & !(u64::from(Handle::MAX) << shift);
+    let merged = keep | (u64::from(handle) << shift);
+    dest.copy_from_slice(&merged.to_le_bytes()[..len]);
+}
+
 /// The heap handles of the design state and of running processes.
 #[derive(Default)]
 pub(crate) struct HeapRoots {
-    /// Byte offsets of every handle slot in the stable and working
+    /// Bit offsets of every handle slot in the stable and working
     /// regions, with what its handles refer to, sorted by offset.
     pub(super) handle_slots: Arc<[(usize, celox_heap::HandleKind)]>,
     /// Set while handles live outside state memory, where no collection
@@ -63,7 +84,9 @@ fn handle_slots<B: SimBackend>(
                 .map(|offset| layout.working_base_offset + offset),
         );
         for base in bases {
-            slots.extend((0..elements).map(|index| (base + index * HANDLE_BYTES, kind)));
+            slots.extend(
+                (0..elements).map(|index| (base * 8 + index * celox_design::HANDLE_WIDTH, kind)),
+            );
         }
     }
     slots.sort_unstable_by_key(|&(offset, _)| offset);
@@ -110,14 +133,14 @@ impl<B: SimBackend> Simulator<B> {
         &self.heap.handle_slots
     }
 
-    /// Byte offsets of every handle slot in the stable and working regions,
+    /// Bit offsets of every handle slot in the stable and working regions,
     /// with what its handles refer to, sorted by offset.
     pub(crate) fn handle_slots(&self) -> Arc<[(usize, HandleKind)]> {
         self.heap.handle_slots.clone()
     }
 
     /// The heap handle slots of the frames an activation of `kernel` is
-    /// suspended inside, by byte offset in `saved`'s stack, with what each
+    /// suspended inside, by bit offset in `saved`'s stack, with what each
     /// holds. The first frame is the callee of the kernel's call at its
     /// resume point, each next one the callee of the call its caller is
     /// suspended in (see [`celox_design::FunctionFrame`]). `None` when the
@@ -134,7 +157,7 @@ impl<B: SimBackend> Simulator<B> {
                 frame
                     .handles
                     .iter()
-                    .map(|&(offset, kind)| (base + offset, kind)),
+                    .map(|&(offset, kind)| ((base + offset) * 8, kind)),
             );
         })?;
         Some(handles)
@@ -225,28 +248,24 @@ impl<B: SimBackend> Simulator<B> {
         (base == stack.len()).then_some(())
     }
 
-    /// The handles held by the handle slots of state memory.
-    pub(crate) fn handle_roots(&self) -> Vec<Root> {
+    /// Trace the handles in state memory. Differential comparison limits
+    /// this to stable data, so select slots before discarding null handles.
+    pub(crate) fn handle_roots(&self, bytes: std::ops::Range<usize>) -> Vec<Root> {
         let (memory, len) = self.backend.memory_as_ptr();
-        self.handle_slots()
+        self.handle_slot_slice()
             .iter()
-            .filter(|&&(offset, _)| offset + HANDLE_BYTES <= len)
-            .map(|&(offset, kind)| {
-                let mut bytes = [0; HANDLE_BYTES];
-                // SAFETY: the slot lies inside the `len` bytes of the image.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        memory.add(offset),
-                        bytes.as_mut_ptr(),
-                        HANDLE_BYTES,
-                    );
+            .filter_map(|&(bit, kind)| {
+                let start = bit / 8;
+                let width = HANDLE_BYTES + usize::from(!bit.is_multiple_of(8));
+                if !bytes.contains(&start) || start + width > len {
+                    return None;
                 }
-                Root {
-                    kind,
-                    handle: Handle::from_le_bytes(bytes),
-                }
+                // SAFETY: only the bytes covering this slot are read, and the
+                // bounds check above includes any partial trailing byte.
+                let window = unsafe { std::slice::from_raw_parts(memory.add(start), width) };
+                let handle = read_handle(window, bit % 8);
+                (handle != 0).then_some(Root { kind, handle })
             })
-            .filter(|root| root.handle != 0)
             .collect()
     }
 
@@ -279,12 +298,32 @@ impl<B: SimBackend> Simulator<B> {
         if self.heap.process_roots_pending || !self.backend.heap().should_collect() {
             return;
         }
-        let roots = self.handle_roots();
+        let roots = self.handle_roots(0..usize::MAX);
         self.backend.heap_mut().collect(
             roots
                 .into_iter()
                 .chain(self.heap.process_roots.iter().copied())
                 .chain(extra_roots),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unaligned_handle_updates_preserve_surrounding_bits() {
+        for bit in 0..=32 {
+            let initial = 0x51cc_fad0_97a0_12edu64;
+            let mut bytes = initial.to_le_bytes();
+            assert_eq!(read_handle(&bytes, bit), (initial >> bit) as Handle);
+            for id in [0xdead_beef, 0, Handle::MAX] {
+                write_handle(&mut bytes, bit, id);
+                assert_eq!(read_handle(&bytes, bit), id);
+                let mask = u64::from(Handle::MAX) << bit;
+                assert_eq!(u64::from_le_bytes(bytes) & !mask, initial & !mask);
+            }
+        }
     }
 }
