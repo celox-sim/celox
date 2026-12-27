@@ -1208,6 +1208,15 @@ impl<B: SimBackend> Simulator<B> {
             }
             call_stacks.insert(index, calls);
         }
+        for (index, activation) in activations.iter().enumerate() {
+            if !self.valid_block_calls(
+                kernel(index),
+                &activation.control.block_calls,
+                call_stacks.get(&index),
+            ) {
+                unknown.push(format!("watched call of activation {index}"));
+            }
+        }
         // A string box holds one of the file's strings.
         for (index, saved) in record.boxes.iter().enumerate() {
             let valid = match saved.kind {

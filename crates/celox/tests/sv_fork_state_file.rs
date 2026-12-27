@@ -284,6 +284,113 @@ fn forked_memory_dumps_have_private_arguments() {
 }
 
 #[test]
+fn caller_watches_survive_a_nested_disable_across_backends() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int q);
+ task automatic inner(input int id);
+   begin : waiting
+     if (id == 0) #80;
+     else #2;
+     if (id == 1) disable waiting;
+     disable inner;
+   end
+ endtask
+ task automatic middle(input int id);
+   inner(id);
+   q++;
+   #100;
+   q+=100;
+ endtask
+ task automatic outer(input int id);
+   if (id < 2) middle(id);
+   else #4;
+   disable outer;
+ endtask
+ initial begin
+   fork outer(0); outer(1); outer(2); join
+   q+=10;
+ end
+endmodule"#;
+    let build = || Simulation::from_sv_sources(vec![(source, Path::new("nested.sv"))], "Top");
+    fn check<A: SimBackend, B: SimBackend>(mut origin: Simulation<A>, mut target: Simulation<B>) {
+        origin.run_until(1).unwrap();
+        // Both the inner task and its named block enclose the first wait.
+        let file = bytes(&origin.save_state().unwrap());
+        let mut bad = file.clone();
+        let watches = bad
+            .schedule
+            .as_mut()
+            .unwrap()
+            .processes
+            .activations
+            .iter_mut()
+            .find(|a| !a.watching_blocks.is_empty())
+            .unwrap();
+        watches.watching_blocks.push(0);
+        assert!(target.load_state(&bad).is_err());
+        for invalid in [
+            celox_runtime::BlockCall {
+                resume: u64::MAX,
+                ..Default::default()
+            },
+            celox_runtime::BlockCall {
+                outer: usize::MAX,
+                ..Default::default()
+            },
+            celox_runtime::BlockCall {
+                depth: usize::MAX,
+                ..Default::default()
+            },
+            celox_runtime::BlockCall {
+                host_call: 1,
+                ..Default::default()
+            },
+            celox_runtime::BlockCall {
+                unit: Some((usize::MAX, 1)),
+                top: 8,
+                ..Default::default()
+            },
+        ] {
+            let mut bad = file.clone();
+            let watches = bad
+                .schedule
+                .as_mut()
+                .unwrap()
+                .processes
+                .activations
+                .iter_mut()
+                .find(|a| !a.watching_blocks.is_empty())
+                .unwrap();
+            watches.block_calls = vec![invalid];
+            assert!(target.load_state(&bad).is_err());
+        }
+        target.load_state(&file).unwrap();
+        target.run_until(3).unwrap();
+        assert_eq!(target.get(target.signal("q")), 2u8.into());
+        // A disable of the inner block must leave the outer calls armed.
+        origin
+            .load_state(&bytes(&target.save_state().unwrap()))
+            .unwrap();
+        origin.run_until(5).unwrap();
+        assert_eq!(origin.get(origin.signal("q")), 12u8.into());
+        origin.run_until(110).unwrap();
+        assert_eq!(origin.get(origin.signal("q")), 12u8.into());
+    }
+    check(
+        build().build_interpreter().unwrap(),
+        build().build_interpreter().unwrap(),
+    );
+    // The compiled interpreter and native backend share a task frame layout.
+    check(
+        build().build_native().unwrap(),
+        build()
+            .scheduler_mode(celox::SchedulerMode::Differential)
+            .build_interpreter()
+            .unwrap(),
+    );
+}
+
+#[test]
 fn live_children_cross_backend() {
     let file = saved();
     let mut native = Simulation::from_sv_sources(vec![(SOURCE, Path::new("fork.sv"))], "Top")
