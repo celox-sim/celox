@@ -230,7 +230,7 @@ impl DeclarationTemplate {
             })?;
         Ok((
             values.into(),
-            members_of(&module, &properties.enumerations),
+            members_of(&module, &properties),
             properties.clocking_outputs,
         ))
     }
@@ -247,11 +247,11 @@ impl DeclarationTemplate {
 }
 
 /// The members of the interface whose signature `module` is: its ports
-/// `<port>$<member>`, typed with its constants, a member of an enumeration
-/// type of `enumerations` with that type (IEEE 1800-2023 6.19.3).
+/// `<port>$<member>` and any private clocking targets, typed with the
+/// interface constants and enumeration declarations (6.19.3, 14.5).
 fn members_of(
     module: &crate::ir::Module,
-    enumerations: &[(String, Type)],
+    properties: &interface_ast::SignatureMembers,
 ) -> Vec<VirtualInterfaceMember> {
     // Member bounds may name the interface's constants, and those of the
     // packages it uses, through their imports too (IEEE 1800-2023 26.3).
@@ -261,12 +261,13 @@ fn members_of(
         .chain(module.parameters())
         .filter_map(|parameter| Some((parameter.name().to_owned(), parameter.resolved_value()?)))
         .collect::<ConstEnv>();
-    module
+    let mut members: Vec<_> = module
         .ports()
         .iter()
         .filter_map(|port| {
             let (_, name) = port.name().split_once('$')?;
-            let enumeration = enumerations
+            let enumeration = properties
+                .enumerations
                 .iter()
                 .find(|(member, _)| member == name)
                 .map(|(_, r#type)| r#type.clone());
@@ -279,7 +280,34 @@ fn members_of(
                 is_net: port.is_net(),
             })
         })
-        .collect()
+        .collect();
+    // A virtual drive also needs a placeholder for each target of
+    // a hierarchical output connection. The signature keeps nested
+    // variables as internal signals, outside the interface's ports.
+    let targets = properties
+        .clocking_outputs
+        .values()
+        .flat_map(|vars| vars.values())
+        .flat_map(|output| &output.parts)
+        .map(|part| part.name.as_str())
+        .collect::<HashSet<_>>();
+    if !targets.is_empty() {
+        members.extend(module.signals().iter().filter_map(|signal| {
+            let name = signal.name();
+            if !targets.contains(name) {
+                return None;
+            }
+            let MemberType::Value(ty) = resolved_type(signal.r#type(), &constants)? else {
+                return None;
+            };
+            Some(VirtualInterfaceMember {
+                name: name.to_owned(),
+                r#type: MemberType::ClockingTarget(ty),
+                is_net: signal.is_net(),
+            })
+        }));
+    }
+    members
 }
 
 /// The name an interface declares the parameter `name` of its signature by:
@@ -328,6 +356,8 @@ pub struct VirtualInterfaceMember {
 pub(crate) enum MemberType {
     /// A type that names no class.
     Value(Type),
+    /// A nested variable reachable through a clocking block only.
+    ClockingTarget(Type),
     /// A handle or fixed array of handles (IEEE 1800-2023 8.4, 9.7).
     /// Each reader binds the class in its own table. Each dimension
     /// has already been resolved in the declaring scope.
@@ -344,7 +374,7 @@ impl VirtualInterfaceMember {
     /// The type of the member, bound in `table` if it is a class handle.
     pub(super) fn type_in(&self, table: &mut semantic_types::TyTable) -> Type {
         match &self.r#type {
-            MemberType::Value(ty) => ty.clone(),
+            MemberType::Value(ty) | MemberType::ClockingTarget(ty) => ty.clone(),
             MemberType::Handle(class, ranges) => {
                 let mut ty = classes::handle(table, class);
                 ty.unpacked_ranges_mut().clone_from(ranges);
@@ -356,7 +386,9 @@ impl VirtualInterfaceMember {
 
 impl VirtualInterfaceDeclaration {
     fn member(&self, name: &str) -> Option<&VirtualInterfaceMember> {
-        self.members.iter().find(|member| member.name == name)
+        self.members.iter().find(|member| {
+            member.name == name && !matches!(member.r#type, MemberType::ClockingTarget(_))
+        })
     }
 }
 
@@ -405,7 +437,7 @@ impl VirtualInterfaces {
                     source: Arc::new(source),
                 })
             });
-            let members = members_of(module, &properties.enumerations);
+            let members = members_of(module, &properties);
             let covergroups = module
                 .ports()
                 .iter()

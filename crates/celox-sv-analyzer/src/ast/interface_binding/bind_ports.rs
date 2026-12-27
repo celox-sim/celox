@@ -254,9 +254,11 @@ impl ModuleBinding<'_> {
                     .retain(|name| name.contains("::") || functions.contains(name));
                 bound.comb_processes.clear();
                 bound.ff_processes.clear();
+                let targets = clocking_targets(port, symbols, None);
                 let members = port
                     .all_members
                     .iter()
+                    .chain(targets.iter().map(|(name, _)| name))
                     .map(|name| names[name].clone())
                     .collect::<HashSet<_>>();
                 // Declaration initializers of interface variables belong to the
@@ -270,7 +272,7 @@ impl ModuleBinding<'_> {
                             .is_some_and(|site| site.construct == covergroups::SAMPLING)
                         && procedural::written_names(&process.body).is_disjoint(&members)
                 });
-                for (member, direction) in &port.members {
+                for (member, direction) in port.members.iter().chain(&targets) {
                     let signal = bound
                         .signals
                         .iter()

@@ -7,6 +7,35 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
 }
 
 #[test]
+fn nested_clocking_output_does_not_declare_a_flattened_virtual_member() {
+    let source = r#"
+        interface Channel;
+            bit data;
+        endinterface
+        interface Bus(input bit clk);
+            Channel ch();
+            clocking cb @(posedge clk);
+                output tx = ch.data;
+            endclocking
+        endinterface
+        module Top;
+            bit clk;
+            Bus b(clk);
+            virtual Bus v;
+            initial begin
+                v = b;
+                v.ch$data = 1;
+            end
+        endmodule
+    "#;
+    let Err(error) = simulation(source).build_interpreter() else {
+        panic!("the internal name of a nested clocking target is not a declared member");
+    };
+    let error = error.to_string();
+    assert!(error.contains("member `ch$data`"), "{error}");
+}
+
+#[test]
 fn virtual_clockvars_check_directions_and_block_event_uses() {
     for (statement, issue) in [
         ("v.cb.d <= 1;", "no output clockvar"),
