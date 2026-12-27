@@ -139,7 +139,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations (14.3, 14.4)** | `$global_clock` (14.14). Edge skews on complex clocking events. Property, sequence and `let` declarations in a clocking block. Clocking blocks in generate blocks. |
-| **Clockvars (14.5)** | Unpacked structures and containers. Unpacked arrays of real numbers, strings, events, class handles or unpacked unions. A slice of an unpacked array as a clockvar connection. Nonconstant selects in output and inout connections. |
+| **Clockvars (14.5)** | Unpacked structures and containers. Unpacked arrays of real numbers, strings, events, class handles or unpacked unions. Nonconstant selects in output and inout connections. |
 
 ### Named events and mailboxes {#named-events}
 

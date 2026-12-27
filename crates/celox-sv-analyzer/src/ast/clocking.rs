@@ -1575,7 +1575,7 @@ pub(super) fn select_origin(
     Ok((0, false))
 }
 
-/// Resolve a packed output connection in the declaration's scope. An
+/// Resolve an output connection in the declaration's scope. An
 /// imported modport sees these same bits even with different local
 /// parameters, array ranges or names.
 pub(super) fn output_parts(
@@ -1591,7 +1591,7 @@ pub(super) fn output_parts(
         let Some(id) = leaf.expression else { continue };
         let lhs = expression_binding::variable_lvalue(id, native, tree, session, dims, false)?;
         let unsupported_part =
-            || unsupported("nonconstant or unpacked clocking output connection (14.5)");
+            || unsupported("nonconstant or reversed clocking output connection (14.5)");
         let name = lhs.name().to_owned();
         let shape = dims.get(&name).ok_or_else(unsupported_part)?;
         let value = |expr: &ConstExpr| {
@@ -1600,9 +1600,12 @@ pub(super) fn output_parts(
         let (origin, ascending) = select_origin(shape, tree, dims)?;
         let (right, is_2state, window) = match &lhs {
             LValue::Ident(_) if shape.unpacked.is_empty() => (origin, false, None),
+            // For an unpacked slice in declaration order the first
+            // element occupies the lowest bits on both sides. The
+            // flattened offset also covers the entire element stride.
             LValue::Select {
                 lsb,
-                array_slice_width: None,
+                array_slice_reversed: false,
                 is_2state,
                 window,
                 ..

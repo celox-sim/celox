@@ -1039,6 +1039,47 @@ endmodule
   (top Top) (run_until 1)
   (assert_eq first 1) (assert_eq second 1) (assert_eq result 5))
 
+(case type_of_fixed_slice
+  ; The operand is a slice of an unpacked array. The selected dimensions
+  ; and the element type both belong to the result (6.23, 7.4.5).
+  (source "slices.sv" #"
+module Top(output int outer_bounds, inner_bounds, packed_bounds, width);
+    logic [9:5] data [-3:5][7:4];
+    typedef type(data[-2:1]) window_t;
+    window_t words;
+    initial begin
+        outer_bounds = ($left(words)+10)*100 + $right(words)+10;
+        inner_bounds = $left(words,2)*10 + $right(words,2);
+        packed_bounds = $left(words,3)*10 + $right(words,3);
+        width = $bits(words);
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq outer_bounds 811) (assert_eq inner_bounds 74)
+  (assert_eq packed_bounds 95) (assert_eq width 80))
+
+(case type_of_indexed_slice
+  (source "indexed.sv" #"
+module Top(output int bounds, first, last, whole);
+    typedef enum bit [3:0] {Idle, Sent = 5} state_t;
+    state_t data[9:2];
+    typedef type(data[6 +: 2]) pair_t;
+    pair_t pair;
+    initial begin
+        pair[7] = Sent;
+        pair[6] = Idle;
+        bounds = $left(pair)*10 + $right(pair);
+        first = int'(pair[7]);
+        last = int'(pair[6]);
+        whole = $bits(pair);
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq bounds 76) (assert_eq first 5)
+  (assert_eq last 0) (assert_eq whole 8))
+
 (case type_alias_packed_result
   (source "packed.sv" #"
 module Top(output int left_bound, right_bound, result);

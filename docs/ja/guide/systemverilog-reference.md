@@ -138,7 +138,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | 項目 | 未対応 |
 | --- | --- |
 | **宣言（14.3、14.4）** | `$global_clock`（14.14）。単一信号以外のクロックイベントに対するスキューのエッジ指定。clocking ブロック内の property、sequence、`let` 宣言。generate ブロック内の clocking ブロック |
-| **clockvar（14.5）** | unpacked 構造体とコンテナ。実数、文字列、イベント、クラスハンドル、unpacked 共用体を要素とする unpacked 配列。宣言時の接続先に指定する unpacked 配列のスライス。実行時に位置が決まる選択への output、inout の接続 |
+| **clockvar（14.5）** | unpacked 構造体とコンテナ。実数、文字列、イベント、クラスハンドル、unpacked 共用体を要素とする unpacked 配列。実行時に位置が決まる選択への output、inout の接続 |
 
 ### named event と mailbox {#named-events}
 

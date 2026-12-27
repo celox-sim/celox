@@ -1285,6 +1285,44 @@ endmodule
   (top Top) (run_until 2)
   (assert_eq mismatch 1) (assert_eq count 1) (assert_eq value 7))
 
+(case clockvar_slice_modport
+  ; A slice is an unpacked array with its own bounds (7.4.5, 14.5).
+  ; A drive to its second element must leave both neighbors alone.
+  (source "window.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] data[-2:1] = '{8'h12, 8'h34, 8'h56, 8'h78};
+    clocking cb @(posedge clk);
+        inout lanes = data[-1 +: 2];
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output int bounds, old_value, new_value, output bit [31:0] result);
+    bit clk;
+    Bus bus(clk);
+    virtual Bus.driver v;
+    bit [7:0] src[1:0] = '{8'haa, 8'hbb};
+    int index = 0;
+    always #5 clk = ~clk;
+    initial begin
+        v = bus;
+        #1 v.cb.lanes <= src;
+        src[1] = 0;
+        @(v.cb);
+        bounds = $size(v.cb.lanes) * 100 + $left(v.cb.lanes) * 10 + $right(v.cb.lanes);
+        old_value = {v.cb.lanes[-1], v.cb.lanes[index]};
+        #1 v.cb.lanes[index] <= 8'hcc;
+        index = -1;
+        @(v.cb);
+        new_value = {v.cb.lanes[-1], v.cb.lanes[0]};
+        #1 result = {bus.data[-2], bus.data[-1], bus.data[0], bus.data[1]};
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq bounds 190)
+  (assert_eq old_value 0x3456) (assert_eq new_value 0xaabb)
+  (assert_eq result 0x12aacc78))
+
 (case reject_array_to_clockvar_element
   (source "element.sv" #"
 module Top;
