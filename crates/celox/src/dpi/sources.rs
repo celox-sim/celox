@@ -1657,14 +1657,21 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
         let set_process =
             *unsafe { library.get::<unsafe extern "C" fn(usize)>(b"celox_dpi_set_process") }
                 .map_err(|e| super::DpiError::Sources(e.to_string()))?;
-        // SAFETY: runtime.c takes a size_t ID and uint64_t tick count,
+        // SAFETY: runtime.c takes a size_t ID and returns a uint64_t token.
+        let current_call = *unsafe {
+            library.get::<unsafe extern "C" fn(usize) -> u64>(b"celox_dpi_current_call")
+        }
+        .map_err(|e| super::DpiError::Sources(e.to_string()))?;
+        // SAFETY: runtime.c takes a size_t ID, uint64_t token and tick count,
         // returning an int cancellation status.
         let disable_process = *unsafe {
-            library.get::<unsafe extern "C" fn(usize, u64) -> i32>(b"celox_dpi_disable_process")
+            library
+                .get::<unsafe extern "C" fn(usize, u64, u64) -> i32>(b"celox_dpi_disable_process")
         }
         .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         Ok(Some(Instance {
             set_process,
+            current_call,
             disable_process,
             record_layouts: self.record_layouts.clone(),
             library,
@@ -1716,7 +1723,8 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
 #[derive(Debug)]
 pub(crate) struct Instance {
     set_process: unsafe extern "C" fn(usize),
-    disable_process: unsafe extern "C" fn(usize, u64) -> i32,
+    current_call: unsafe extern "C" fn(usize) -> u64,
+    disable_process: unsafe extern "C" fn(usize, u64, u64) -> i32,
     record_layouts: Arc<RecordLayouts>,
     library: libloading::Library,
     _dir: tempfile::TempDir,
@@ -1730,9 +1738,19 @@ impl Instance {
         unsafe { (self.set_process)(process.unwrap_or(usize::MAX)) }
     }
 
-    pub(crate) fn disable_process(&self, process: usize, now: u64) -> Result<(), &'static str> {
+    pub(crate) fn current_call(&self, process: usize) -> u64 {
+        // SAFETY: the scheduler owns this runtime's active calls.
+        unsafe { (self.current_call)(process) }
+    }
+
+    pub(crate) fn disable_process(
+        &self,
+        process: usize,
+        keep: u64,
+        now: u64,
+    ) -> Result<(), &'static str> {
         // SAFETY: as above. Only the scheduler cancels suspended calls.
-        match unsafe { (self.disable_process)(process, now) } {
+        match unsafe { (self.disable_process)(process, keep, now) } {
             0 => Ok(()),
             2 => Err("DPI-C import called an export after disable"),
             _ => Err("DPI-C import did not acknowledge disable"),

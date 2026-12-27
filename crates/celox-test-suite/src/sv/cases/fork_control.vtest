@@ -1056,3 +1056,190 @@ endmodule
   (top Top)
   (run_until 5)
   (assert_eq seen 3) (assert_eq resumed 2))
+
+; The inner task has two simultaneous callers. Ending both inner
+; activations must leave their outer callers interruptible.
+(case task_disable_nested_controls
+  (source "disable_nested.sv" #"
+module Top(output int finished, output int resumed, output int late);
+  task automatic inner(input int id);
+    if (id == 0) begin #80; late++; end
+    else #1;
+    disable inner;
+  endtask
+  task automatic middle(input int id);
+    inner(id);
+    resumed++;
+    #100;
+    late++;
+  endtask
+  task automatic outer(input int id);
+    if (id < 2) middle(id);
+    else #2;
+    disable outer;
+  endtask
+  initial fork
+    begin outer(0); finished++; end
+    begin outer(1); finished++; end
+    begin outer(2); finished++; end
+  join
+endmodule
+"#)
+  (top Top)
+  (run_until 3)
+  (assert_eq resumed 2) (assert_eq finished 3) (assert_eq late 0))
+
+(case task_disable_inside_and_outside_the_task
+  (source "disable_task.sv" #"
+module Top(output int calls, output int done, output int escaped);
+  task worker;
+    calls++;
+    #5;
+    disable worker;
+    escaped++;
+  endtask
+  initial begin
+    worker();
+    done++;
+    worker();
+    done++;
+  end
+  initial #1 disable worker;
+endmodule
+"#)
+  (top Top)
+  (run_until 2)
+  (assert_eq calls 2) (assert_eq done 1) (assert_eq escaped 0)
+  (run_until 7)
+  (assert_eq calls 2) (assert_eq done 2) (assert_eq escaped 0))
+
+(case task_disables_all_its_activations
+  (source "disable_self.sv" #"
+module Top(output int finished, output int escaped);
+  task automatic work(input int delay);
+    #delay;
+    disable work;
+    escaped++;
+  endtask
+  initial fork
+    begin work(4); finished++; end
+    begin work(1); finished++; end
+  join
+endmodule
+"#)
+  (top Top)
+  (run_until 2)
+  (assert_eq finished 2) (assert_eq escaped 0))
+
+(case recursive_disable_releases_the_call_watch
+  (source "recursive_disable.sv" #"
+module Top(output int returned, output int finished, output int escaped);
+  task automatic work(input int depth);
+    if (depth != 0) begin
+      work(depth - 1);
+      escaped++;
+    end else begin
+      #1;
+      disable work;
+    end
+  endtask
+  task automatic call_work();
+    work(1);
+    returned++;
+  endtask
+  initial begin
+    call_work();
+    #20;
+    finished = $time;
+  end
+  initial begin
+    #4;
+    work(0);
+    returned++;
+  end
+endmodule
+"#)
+  (top Top)
+  (run_until 6)
+  (assert_eq returned 2) (assert_eq finished 0) (assert_eq escaped 0)
+  (run_until 22)
+  (assert_eq returned 2) (assert_eq finished 21))
+
+(case recursive_disable_unwinds_intervening_tasks
+  (source "recursive_disable_unwinds_intervening_tasks.sv" #"
+module Top(output int returned, output int escaped);
+  task automatic work(input bit outer);
+    if (outer) begin
+      helper();
+      escaped++;
+    end else begin
+      #1;
+      disable work;
+    end
+  endtask
+  task automatic helper();
+    work(0);
+    escaped++;
+    #90;
+  endtask
+  initial begin
+    work(1);
+    returned = $time;
+  end
+endmodule
+"#)
+  (top Top)
+  (run_until 2)
+  (assert_eq escaped 0) (assert_eq returned 1))
+
+(case task_disable_interrupts_wait_fork
+  (source "task_disable_interrupts_wait_fork.sv" #"
+module Top(output int returned, output int child, output int finished, output int escaped);
+  task automatic work(input bit stop);
+    if (stop) begin
+      #1;
+      disable work;
+    end else begin
+      wait fork;
+      escaped++;
+    end
+  endtask
+  initial begin
+    fork #6 child = $time; join_none
+    work(0);
+    returned = $time;
+    #10;
+    finished = $time;
+  end
+  initial work(1);
+endmodule
+"#)
+  (top Top)
+  (run_until 2)
+  (assert_eq returned 1) (assert_eq child 0) (assert_eq escaped 0)
+  (run_until 7)
+  (assert_eq child 6) (assert_eq finished 0)
+  (run_until 12)
+  (assert_eq finished 11) (assert_eq escaped 0))
+
+(case task_disable_uses_declaring_instance
+  (source "task_disable_uses_declaring_instance.sv" #"
+module Worker #(parameter int DELAY = 1);
+  task automatic work(input int ticks);
+    #ticks;
+    disable work;
+  endtask
+  initial work(DELAY);
+endmodule
+module Top(output int first, output int second);
+  Worker #(1) u();
+  Worker #(5) v();
+  initial begin u.work(90); first = $time; end
+  initial begin v.work(90); second = $time; end
+endmodule
+"#)
+  (top Top)
+  (run_until 2)
+  (assert_eq first 1) (assert_eq second 0)
+  (run_until 6)
+  (assert_eq first 1) (assert_eq second 5))

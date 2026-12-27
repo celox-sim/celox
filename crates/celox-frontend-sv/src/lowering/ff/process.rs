@@ -60,7 +60,18 @@ impl Ff<'_, '_> {
             return Err(unsupported("process.await task called from a function"));
         }
         let mut values = Vec::new();
+        let mut blocks = Vec::new();
         for (index, arg) in args.iter().enumerate() {
+            if matches!(op, ProcessOp::WatchBlock | ProcessOp::DisableBlock)
+                && let Some((name, block)) = arg.as_ref().and_then(procedural::block_counter)
+            {
+                let id = self
+                    .m
+                    .id(name)
+                    .ok_or_else(|| unsupported("missing task disable counter"))?;
+                values.push(procedural::block_argument(id, block, index, &mut blocks));
+                continue;
+            }
             let arg = self.hoist(
                 arg.as_ref()
                     .ok_or_else(|| unsupported("missing process argument"))?,
@@ -150,7 +161,7 @@ impl Ff<'_, '_> {
                 value_kind,
                 float_precision: None,
             }],
-            strings: Vec::new(),
+            strings: blocks,
             scope: None,
             home: None,
         });

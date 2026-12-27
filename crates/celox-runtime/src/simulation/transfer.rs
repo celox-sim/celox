@@ -120,6 +120,28 @@ impl<B: SimBackend> SimulationState<B> {
         )
     }
 
+    /// Translate the continuations of watched calls after replacing the
+    /// direct scheduler's activation frames by native call stacks.
+    #[doc(hidden)]
+    pub fn translate_block_calls<E>(
+        &mut self,
+        mut translate: impl FnMut(
+            usize,
+            &mut super::BlockCall,
+            Option<&super::SavedCalls>,
+        ) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let state = &mut self.process_state;
+        for (index, activation) in state.activations.iter_mut().enumerate() {
+            if activation.live {
+                for call in &mut activation.control.block_calls {
+                    translate(activation.kernel, call, state.call_stacks.get(&index))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Inspect a suspended chain from its innermost call out. Each call's
     /// first binding of a lexical local saved the previous cell, so each
     /// visitor sees the bindings visible at that depth, even for recursion.
