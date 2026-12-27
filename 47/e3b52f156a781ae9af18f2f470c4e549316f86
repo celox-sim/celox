@@ -1,0 +1,12 @@
+Revision history for #7167:
+
+rev 4 (rebase) 2026-12-27 03:11 UTC
+rev 3 (rebase) 2026-12-27 01:31 UTC
+rev 2 (content) 2026-12-27 01:12 UTC — Replay on the reviewed fix in c9b541140d.  Defer killing an ancestor of a nested issuer and inspect DPI argument defaults before moving calls into tracked branches.
+rev 1 (initial) 2026-12-27 01:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7167,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"a0817d315785786faaa6cdf633cb15e16070e49f","timestamp_iso":"2026-12-27T01:12:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"a0817d315785786faaa6cdf633cb15e16070e49f","new_sha":"66a0872ffc940b71ac2a44460e79492879868886","timestamp_iso":"2026-12-27T01:12:12Z","reason":"Replay on the reviewed fix in c9b541140d.\n\nDefer killing an ancestor of a nested issuer and inspect DPI argument defaults before moving calls into tracked branches.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/a0817d315785786faaa6cdf633cb15e16070e49f...66a0872ffc940b71ac2a44460e79492879868886"},{"number":3,"change_type":"rebase","old_sha":"66a0872ffc940b71ac2a44460e79492879868886","new_sha":"c26f093647dbd20737bf71ae6ba463d7483743d8","timestamp_iso":"2026-12-27T01:31:32Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/66a0872ffc940b71ac2a44460e79492879868886...c26f093647dbd20737bf71ae6ba463d7483743d8"},{"number":4,"change_type":"rebase","old_sha":"c26f093647dbd20737bf71ae6ba463d7483743d8","new_sha":"6961056e9351844e94a2ac0d90cc6993f1c81082","timestamp_iso":"2026-12-27T03:11:52Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c26f093647dbd20737bf71ae6ba463d7483743d8...6961056e9351844e94a2ac0d90cc6993f1c81082"}]} -->
+
+Replay on the reviewed fix in 4e71548bea.
+
+Include current master clocking and x86 changes in the reviewed stack before checking slice and disable behavior.

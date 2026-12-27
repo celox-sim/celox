@@ -1,0 +1,12 @@
+Revision history for #7212:
+
+rev 2 (rebase) 2026-12-27 03:11 UTC — Replay on the reviewed fix in 2b2df28b00.
+rev 1 (initial) 2026-12-27 03:11 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7212,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f43874ae0435c94063d336a43e2c5e33f260ed0c","timestamp_iso":"2026-12-27T03:11:52Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"f43874ae0435c94063d336a43e2c5e33f260ed0c","new_sha":"c440dad067cecd43028f4cac23416e1eb6ce48a3","timestamp_iso":"2026-12-27T03:11:52Z","reason":"Replay on the reviewed fix in 2b2df28b00.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f43874ae0435c94063d336a43e2c5e33f260ed0c...c440dad067cecd43028f4cac23416e1eb6ce48a3"}]} -->
+
+Replay on the reviewed fix in 76df232f45.
+
+Replay on the reviewed fix in 4e71548bea.
+
+Include current master clocking and x86 changes in the reviewed stack before checking slice and disable behavior.

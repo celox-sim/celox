@@ -1,0 +1,11 @@
+Revision history for #7203:
+
+rev 3 (rebase) 2026-12-27 03:11 UTC
+rev 2 (rebase) 2026-12-27 02:25 UTC — Replay on the reviewed fix in 866c297805.
+rev 1 (initial) 2026-12-27 02:25 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7203,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"5c77fba33259b924cee4b1f8f5e0cb2ad191de90","timestamp_iso":"2026-12-27T02:25:25Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"5c77fba33259b924cee4b1f8f5e0cb2ad191de90","new_sha":"856b63fade7f0510622caf88a2f0b21ab9feac62","timestamp_iso":"2026-12-27T02:25:25Z","reason":"Replay on the reviewed fix in 866c297805.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/5c77fba33259b924cee4b1f8f5e0cb2ad191de90...856b63fade7f0510622caf88a2f0b21ab9feac62"},{"number":3,"change_type":"rebase","old_sha":"856b63fade7f0510622caf88a2f0b21ab9feac62","new_sha":"e37e96284ff099cd87b5946fab9028720b687b12","timestamp_iso":"2026-12-27T03:11:52Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/856b63fade7f0510622caf88a2f0b21ab9feac62...e37e96284ff099cd87b5946fab9028720b687b12"}]} -->
+
+Replay on the reviewed fix in 4e71548bea.
+
+Include current master clocking and x86 changes in the reviewed stack before checking slice and disable behavior.
