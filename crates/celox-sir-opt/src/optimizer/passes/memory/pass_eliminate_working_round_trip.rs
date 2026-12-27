@@ -12,7 +12,7 @@ use crate::ir::*;
 /// Eliminate the WORKING memory round-trip for independent variables.
 ///
 /// `eu_boundary_blocks`: block IDs that start a new original EU (after SIR merge).
-/// Empty for pre-merge (single EU) — all variables are trivially independent.
+/// Analysis covers the whole CFG in both single and merged units.
 pub fn eliminate_working_round_trip(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     _eu_boundary_blocks: &[BlockId],
@@ -49,173 +49,102 @@ fn eliminate_working_round_trip_impl(eu: &mut ExecutionUnit<RegionedAbsoluteAddr
         return;
     }
 
-    // Phase 1: Scan — collect info about each WORKING variable
-    struct VarInfo {
-        stable_addr: RegionedAbsoluteAddr,
-        seed_locs: Vec<(BlockId, usize)>,  // Commit(STABLE→WORKING)
-        apply_locs: Vec<(BlockId, usize)>, // Commit(WORKING→STABLE)
-        has_dynamic_commit: bool,
-    }
+    // Redirect one whole object at a time. An independently written STABLE
+    // value could invalidate an earlier seed even before any pending Store.
+    // A foreign Commit or a notification can still observe the private slot.
+    let mut blocked = crate::HashSet::default();
+    let mut dense = crate::HashSet::default();
+    let mut sparse_stores = crate::HashSet::default();
+    let mut stable_addrs = HashMap::default();
+    let mut sparse_stable_addrs = HashMap::default();
 
-    struct SparseVarInfo {
-        stable_addr: Option<RegionedAbsoluteAddr>,
-        has_store: bool,
-        invalid_apply: bool,
-    }
-
-    let mut vars: HashMap<AbsoluteAddr, VarInfo> = HashMap::default();
-    let mut sparse_vars: HashMap<AbsoluteAddr, SparseVarInfo> = HashMap::default();
-    let mut working_loads = crate::HashSet::default();
-    let mut working_stores = crate::HashSet::default();
-
-    for (&bid, block) in &eu.blocks {
-        for (ii, inst) in block.instructions.iter().enumerate() {
-            match inst {
-                SIRInstruction::Commit(src, dst, offset, _bits, triggers) => {
-                    let abs = src.absolute_addr();
-                    if src.region == STABLE_REGION && dst.region == WORKING_REGION {
-                        // Seed: STABLE → WORKING
-                        let has_dynamic = offset.is_dynamic();
-                        let entry = vars.entry(abs).or_insert_with(|| VarInfo {
-                            stable_addr: *src,
-                            seed_locs: Vec::new(),
-                            apply_locs: Vec::new(),
-                            has_dynamic_commit: false,
-                        });
-                        entry.seed_locs.push((bid, ii));
-                        if has_dynamic {
-                            entry.has_dynamic_commit = true;
-                        }
-                    } else if src.region == WORKING_REGION && dst.region == STABLE_REGION {
-                        // Apply: WORKING → STABLE
-                        let abs_w = src.absolute_addr();
-                        let has_dynamic = offset.is_dynamic();
-                        let entry = vars.entry(abs_w).or_insert_with(|| VarInfo {
-                            stable_addr: *dst,
-                            seed_locs: Vec::new(),
-                            apply_locs: Vec::new(),
-                            has_dynamic_commit: false,
-                        });
-                        entry.apply_locs.push((bid, ii));
-                        if has_dynamic {
-                            entry.has_dynamic_commit = true;
-                        }
-                    } else if src.region == SPARSE_WORKING_REGION && dst.region == STABLE_REGION {
-                        let invalid_apply = src.absolute_addr() != dst.absolute_addr()
-                            || !matches!(offset, SIROffset::Static(0))
-                            || !triggers.is_empty();
-                        let entry = sparse_vars.entry(abs).or_insert(SparseVarInfo {
-                            stable_addr: None,
-                            has_store: false,
-                            invalid_apply: false,
-                        });
-                        if entry.stable_addr.is_some_and(|stable| stable != *dst) {
-                            entry.invalid_apply = true;
-                        }
-                        entry.stable_addr = Some(*dst);
-                        entry.invalid_apply |= invalid_apply;
+    for inst in eu.blocks.values().flat_map(|b| &b.instructions) {
+        // The hazard sets use half-open ranges with usize endpoints.
+        // Saturating an end can hide a nonempty store or publication.
+        if let Some(access) = inst.memory_read().or(inst.memory_write())
+            && let Some(start) = access.offset.constant_bit_offset()
+            && start.checked_add(access.width).is_none()
+        {
+            blocked.insert(access.addr.absolute_addr());
+        }
+        match inst {
+            SIRInstruction::Commit(src, dst, offset, _, triggers) => {
+                let abs = src.absolute_addr();
+                if abs != dst.absolute_addr() || !triggers.is_empty() || offset.is_dynamic() {
+                    blocked.insert(abs);
+                    blocked.insert(dst.absolute_addr());
+                    continue;
+                }
+                match (src.region, dst.region) {
+                    (STABLE_REGION, WORKING_REGION) => {
+                        dense.insert(abs);
+                    }
+                    (WORKING_REGION, STABLE_REGION) => {
+                        dense.insert(abs);
+                        stable_addrs.insert(abs, *dst);
+                    }
+                    (SPARSE_WORKING_REGION, STABLE_REGION)
+                        if !partial && matches!(offset, SIROffset::Static(0)) =>
+                    {
+                        sparse_stable_addrs.insert(abs, *dst);
+                    }
+                    _ => {
+                        blocked.insert(abs);
                     }
                 }
-                SIRInstruction::Load(_, addr, _, _) if addr.region == WORKING_REGION => {
-                    let abs = addr.absolute_addr();
-                    working_loads.insert(abs);
+            }
+            SIRInstruction::Load(_, addr, ..) if addr.region == WORKING_REGION => {
+                dense.insert(addr.absolute_addr());
+            }
+            SIRInstruction::Load(_, addr, ..) if addr.region == SPARSE_WORKING_REGION => {
+                blocked.insert(addr.absolute_addr());
+            }
+            SIRInstruction::Store(addr, _, _, _, triggers, sites) => {
+                let abs = addr.absolute_addr();
+                if addr.region == STABLE_REGION || !triggers.is_empty() || !sites.is_empty() {
+                    blocked.insert(abs);
+                } else if addr.region == WORKING_REGION {
+                    dense.insert(abs);
+                } else if addr.region == SPARSE_WORKING_REGION {
+                    sparse_stores.insert(abs);
                 }
-                SIRInstruction::Store(addr, _, _, _, _, _) if addr.region == WORKING_REGION => {
-                    let abs = addr.absolute_addr();
-                    working_stores.insert(abs);
+            }
+            _ => {
+                if let Some(effects) = inst.call_effects() {
+                    blocked.extend(effects.writes.iter().map(|addr| addr.absolute_addr()));
                 }
-                SIRInstruction::Store(addr, _, _, _, _, _)
-                    if addr.region == SPARSE_WORKING_REGION =>
-                {
-                    let abs = addr.absolute_addr();
-                    sparse_vars
-                        .entry(abs)
-                        .or_insert(SparseVarInfo {
-                            stable_addr: None,
-                            has_store: false,
-                            invalid_apply: false,
-                        })
-                        .has_store = true;
-                }
-                _ => {}
             }
         }
     }
 
-    // Phase 2: Determine eligible variables
-    let eligible: crate::HashSet<AbsoluteAddr> = vars
-        .iter()
-        .filter(|(abs, info)| {
-            // A seeded slot may retain its old value on paths without a
-            // Store. If StateSSA already proved the seed dead, direct
-            // publication is still valid when the slot is fully defined and
-            // no operation reads the private WORKING value.
-            if info.apply_locs.is_empty()
-                || (info.seed_locs.is_empty()
-                    && (!working_stores.contains(*abs) || working_loads.contains(*abs)))
-            {
-                return false;
-            }
-            // Removing a partial dynamically addressed seed/apply would change
-            // which bytes are initialized or published.  Dynamic data accesses
-            // themselves are safe: the CFG memory-dependence analysis below
-            // uses a conservative alias envelope and rejects every path with
-            // an intervening STABLE observation or competing write.
-            if info.has_dynamic_commit {
-                return false;
-            }
-            true
-        })
-        .map(|(abs, _)| *abs)
-        .collect();
-
-    let unsafe_after_store = super::commit_ops::direct_stable_store_hazards(eu);
-    let uninitialized = (partial && !eligible.is_empty())
-        .then(|| super::commit_ops::uninitialized_working_observations(eu));
-    let eligible: crate::HashSet<AbsoluteAddr> = eligible
-        .into_iter()
-        .filter(|addr| {
-            !unsafe_after_store.contains_addr(*addr)
-                && !uninitialized
-                    .as_ref()
-                    .is_some_and(|undefined| undefined.contains_addr(*addr))
-        })
-        .collect();
-
-    // Sparse state has no per-EU seed: every producer writes the same pending
-    // value in merged event order.  Therefore producer count is not a safety
-    // condition; only an observation/competing write before the tail Commit is.
-    let sparse_eligible: crate::HashSet<AbsoluteAddr> = sparse_vars
-        .iter()
-        .filter(|(addr, info)| {
-            !partial
-                && info.has_store
-                && info.stable_addr.is_some()
-                && !info.invalid_apply
-                && !unsafe_after_store.contains_addr(**addr)
-        })
-        .map(|(addr, _)| *addr)
-        .collect();
-
-    if eligible.is_empty() && sparse_eligible.is_empty() {
+    // A sparse publication may use a lazy copy of the stable slot.
+    // Do not mix the dense and sparse protocols on the same object.
+    stable_addrs.retain(|addr, _| {
+        !blocked.contains(addr)
+            && !sparse_stores.contains(addr)
+            && !sparse_stable_addrs.contains_key(addr)
+    });
+    sparse_stable_addrs.retain(|addr, _| {
+        !blocked.contains(addr) && !dense.contains(addr) && sparse_stores.contains(addr)
+    });
+    if stable_addrs.is_empty() && sparse_stable_addrs.is_empty() {
         return;
     }
 
-    // Build AbsoluteAddr → stable RegionedAbsoluteAddr mapping
-    let stable_addrs: HashMap<AbsoluteAddr, RegionedAbsoluteAddr> = eligible
-        .iter()
-        .filter_map(|abs| vars.get(abs).map(|info| (*abs, info.stable_addr)))
-        .collect();
-    let sparse_stable_addrs: HashMap<AbsoluteAddr, RegionedAbsoluteAddr> = sparse_eligible
-        .iter()
-        .filter_map(|abs| {
-            sparse_vars
-                .get(abs)
-                .and_then(|info| info.stable_addr.map(|stable| (*abs, stable)))
-        })
-        .collect();
+    let unsafe_after_store = super::commit_ops::direct_stable_store_hazards(eu);
+    stable_addrs.retain(|addr, _| !unsafe_after_store.contains_addr(*addr));
+    sparse_stable_addrs.retain(|addr, _| !unsafe_after_store.contains_addr(*addr));
+    if !stable_addrs.is_empty() {
+        // A complete event can also leave part of a WORKING slot undefined.
+        // Every read and publication must have a seed or a covering write
+        // on every path, including branches and loop entry.
+        let undefined = super::commit_ops::uninitialized_working_observations(eu);
+        stable_addrs.retain(|addr, _| !undefined.contains_addr(*addr));
+    }
+    if stable_addrs.is_empty() && sparse_stable_addrs.is_empty() {
+        return;
+    }
 
-    // Phase 3: Rewrite — redirect WORKING → STABLE, remove Commits
     for block in eu.blocks.values_mut() {
         block.instructions.retain_mut(|inst| {
             match inst {
@@ -223,19 +152,19 @@ fn eliminate_working_round_trip_impl(eu: &mut ExecutionUnit<RegionedAbsoluteAddr
                 SIRInstruction::Commit(src, dst, _, _, _) => {
                     if src.region == STABLE_REGION && dst.region == WORKING_REGION {
                         let abs = src.absolute_addr();
-                        if eligible.contains(&abs) {
+                        if stable_addrs.contains_key(&abs) {
                             return false;
                         } // remove seed
                     }
                     if src.region == WORKING_REGION && dst.region == STABLE_REGION {
                         let abs = src.absolute_addr();
-                        if eligible.contains(&abs) {
+                        if stable_addrs.contains_key(&abs) {
                             return false;
                         } // remove apply
                     }
                     if src.region == SPARSE_WORKING_REGION && dst.region == STABLE_REGION {
                         let abs = src.absolute_addr();
-                        if sparse_eligible.contains(&abs) {
+                        if sparse_stable_addrs.contains_key(&abs) {
                             return false;
                         }
                     }

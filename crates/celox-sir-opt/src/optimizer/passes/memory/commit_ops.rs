@@ -421,8 +421,8 @@ fn update_segments(bits: &mut [u64], range: std::ops::Range<usize>, set: bool) {
     }
 }
 
-/// A partial event can read pending values produced by another task. Such
-/// values cannot be redirected to STABLE or have their publication removed.
+/// Untouched fragments can come from a different initial WORKING value,
+/// including a producer outside a partial event. Keep their publications.
 /// Track possibly uninitialized access fragments, rather than bits of the
 /// declared object, so large arrays with sparse accesses remain sparse.
 pub(crate) fn uninitialized_working_observations(
@@ -442,48 +442,32 @@ pub(crate) fn uninitialized_working_observations(
         let block = &eu.blocks[&id];
         let mut undefined = incoming[&id].clone();
         for instruction in &block.instructions {
-            let observed = match instruction {
-                SIRInstruction::Load(_, address, offset, width)
-                    if address.region == WORKING_REGION =>
-                {
-                    Some((*address, offset, *width))
+            match instruction.state_reads() {
+                StateAccess::Access(access) if access.addr.region == WORKING_REGION => {
+                    let (start, end) =
+                        instruction_range(&eu.register_map, access.offset, access.width);
+                    segments.record_observation(
+                        &mut hazards,
+                        &undefined,
+                        access.addr.absolute_addr(),
+                        start,
+                        end,
+                    );
                 }
-                SIRInstruction::Commit(source, _, offset, width, _)
-                    if source.region == WORKING_REGION =>
-                {
-                    Some((*source, offset, *width))
-                }
-                _ => None,
-            };
-            if let Some((address, offset, width)) = observed {
-                let (start, end) = instruction_range(&eu.register_map, offset, width);
-                segments.record_observation(
-                    &mut hazards,
-                    &undefined,
-                    address.absolute_addr(),
-                    start,
-                    end,
-                );
-            }
-            // A call may read any part of the WORKING objects its effects
-            // list; what it writes is not counted as defined.
-            if instruction.has_opaque_state_access() {
-                match instruction.state_reads() {
-                    StateAccess::Objects(objects) => {
-                        for object in objects {
-                            if object.region == WORKING_REGION {
-                                segments.record_observation(
-                                    &mut hazards,
-                                    &undefined,
-                                    object.absolute_addr(),
-                                    0,
-                                    usize::MAX,
-                                );
-                            }
-                        }
+                // Calls and change detection may observe the previous value.
+                StateAccess::Objects(objects) => {
+                    for object in objects.iter().filter(|a| a.region == WORKING_REGION) {
+                        segments.record_observation(
+                            &mut hazards,
+                            &undefined,
+                            object.absolute_addr(),
+                            0,
+                            usize::MAX,
+                        );
                     }
-                    _ => segments.record_pending(&mut hazards, &undefined),
                 }
+                StateAccess::Everything => segments.record_pending(&mut hazards, &undefined),
+                _ => {}
             }
             let defined = match instruction {
                 SIRInstruction::Store(address, offset, width, ..)
@@ -647,6 +631,10 @@ pub(crate) fn direct_stable_store_hazards(
             .cloned()
             .unwrap_or_else(|| vec![0; word_count]);
         for inst in &block.instructions {
+            // A failing call may leave the event before publication.
+            if inst.may_fail() {
+                segments.record_pending(&mut hazards, &written);
+            }
             // Record old-state reads before updating the pending-write state
             // for this instruction.
             match inst {
