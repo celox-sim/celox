@@ -9,10 +9,13 @@ impl ProcModule<'_> {
     pub fn expr_is_string(&self, expr: &sv::ir::Expr) -> bool {
         match expr {
             sv::ir::Expr::Call {
-                callee: sv::ir::Callee::System(sv::ir::SystemFunction::Sampled),
+                callee:
+                    sv::ir::Callee::System(
+                        sv::ir::SystemFunction::Sampled | sv::ir::SystemFunction::Past,
+                    ),
                 args,
                 ..
-            } => matches!(args.as_slice(), [Some(arg)] if self.expr_is_string(arg)),
+            } => matches!(args.first(), Some(Some(arg)) if self.expr_is_string(arg)),
             sv::ir::Expr::Call {
                 callee:
                     sv::ir::Callee::System(sv::ir::SystemFunction::Process(

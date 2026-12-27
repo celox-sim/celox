@@ -462,10 +462,14 @@ pub(in crate::lowering) fn allocate_history(
             if module.is_hidden(id) {
                 continue;
             }
-            if module.var(id).value_kind.is_handle() {
-                return Err(unsupported(format!(
-                    "`{function}` of a string or class handle"
-                )));
+            // $past keeps the sampled value. $stable and $changed can
+            // compare interned strings and class identities directly.
+            // A handle's low bit has no meaning for $rose or $fell.
+            if !module.can_sample_by_copy(id)
+                || (module.var(id).value_kind.is_handle()
+                    && matches!(function, SystemFunction::Rose | SystemFunction::Fell))
+            {
+                return Err(unsupported(format!("`{function}` of a heap value")));
             }
             if !module.var(id).array_dims.is_empty() && module.var(id).float.is_some() {
                 return Err(unsupported(format!(

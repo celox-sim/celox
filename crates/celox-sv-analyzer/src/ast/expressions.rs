@@ -151,8 +151,7 @@ pub(super) fn numeric_system_function(
             // An integral resize would round a real operand or expose
             // the handle of a sampled string as an integer.
             if expression_binding::real_value(argument, dimensions)
-                || (function == SystemFunction::Sampled
-                    && expression_binding::string_value(argument, dimensions))
+                || expression_binding::string_value(argument, dimensions)
             {
                 return Ok(Expr::Call {
                     callee: Callee::System(function),
