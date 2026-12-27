@@ -1559,6 +1559,51 @@ void edit(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_arrays_keep_fixed_dimensions_from_package_typedefs() {
+        let sv = r#"package types;
+    typedef int row_t[-1:1];
+    typedef row_t tile_t[5:4];
+endpackage
+module top;
+    types::tile_t bank[7:6];
+    types::row_t rows[$], temp;
+    import "DPI-C" context function int total(input types::tile_t data[]);
+    import "DPI-C" context task edit(inout types::row_t data[]);
+    initial begin
+        bank[7][5][-1] = 14;
+        bank[6][4][1] = 28;
+        if (total(bank) != 42) $fatal(1, "typedef bounds");
+        temp[0] = 11;
+        rows.push_back(temp);
+        rows.push_back(temp);
+        edit(rows);
+        if (rows[0][0] != 13 || rows[1][1] != 19 || rows[1][0] != 11)
+            $fatal(1, "typedef copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int total(const svOpenArrayHandle data) {
+    if (svDimensions(data) != 3 || svLeft(data, 1) != 7 || svRight(data, 1) != 6 ||
+        svLeft(data, 2) != 5 || svRight(data, 2) != 4 ||
+        svLeft(data, 3) != -1 || svRight(data, 3) != 1) return -1;
+    return *(int *)svGetArrElemPtr3(data, 7, 5, -1) +
+           *(int *)svGetArrElemPtr3(data, 6, 4, 1);
+}
+int edit(const svOpenArrayHandle data) {
+    if (svDimensions(data) == 2 && svSize(data, 1) == 2 &&
+        svLeft(data, 2) == -1 && svRight(data, 2) == 1) {
+        *(int *)svGetArrElemPtr2(data, 0, 0) += 2;
+        *(int *)svGetArrElemPtr2(data, 1, 1) = 19;
+    }
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_arrays_of_fixed_rows_keep_queue_bounds_and_element_width() {
         let sv = r#"module top;
     import "DPI-C" context function void edit(inout logic [] data[][4:3]);
