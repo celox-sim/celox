@@ -40,7 +40,44 @@ fn effect(i: &Instruction) -> Option<Effect> {
         Register::None
     };
     let flags = match i.mnemonic() {
-        M::Mov | M::Movzx | M::Movsx | M::Movsxd | M::Movq | M::Lea => {
+        // A narrow TEST leaves the upper bits unchanged, so its ZF
+        // cannot answer a full-width query.
+        M::Test
+            if dst.is_gpr64()
+                && i.op1_kind() == iced_x86::OpKind::Register
+                && i.op1_register() == dst =>
+        {
+            return Some(Effect {
+                write: Register::None,
+                flags: FlagEffect::Zero(dst),
+            });
+        }
+        M::Mov
+        | M::Movzx
+        | M::Movsx
+        | M::Movsxd
+        | M::Movq
+        | M::Lea
+        | M::Cmove
+        | M::Cmovne
+        | M::Cmovb
+        | M::Cmovbe
+        | M::Cmova
+        | M::Cmovae
+        | M::Cmovl
+        | M::Cmovle
+        | M::Cmovg
+        | M::Cmovge
+        | M::Sete
+        | M::Setne
+        | M::Setb
+        | M::Setbe
+        | M::Seta
+        | M::Setae
+        | M::Setl
+        | M::Setle
+        | M::Setg
+        | M::Setge => {
             debug_assert_eq!(i.rflags_modified(), 0);
             FlagEffect::Preserve
         }
@@ -78,7 +115,8 @@ impl MachineFacts {
             };
             self.flags = match flags {
                 FlagEffect::Preserve => match self.flags {
-                    Flags::Comparison(_, reg, _) if reg != write => self.flags,
+                    // Even a conditional write may replace the value.
+                    Flags::Comparison(_, reg, _) | Flags::Zero(reg) if reg != write => self.flags,
                     _ => Flags::Unknown,
                 },
                 FlagEffect::Zero(reg) => Flags::Zero(reg),

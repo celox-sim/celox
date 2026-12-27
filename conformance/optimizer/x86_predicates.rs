@@ -102,3 +102,58 @@ fn formal_x86_predicate_select() {
     bad.cmovne(r8, r9).unwrap();
     assert!(check_select(&bad.assemble(0).unwrap(), true).is_err());
 }
+
+fn check_zero_selects(code: &[u8]) -> Result<(), String> {
+    let mut q = Query::default();
+    let mut before = Path::new();
+    let mut after = before.clone();
+    let x = before.load(&mut q, "rcx", 0, 64);
+    let yes = before.load(&mut q, "r9", 0, 64);
+    let mut first = before.load(&mut q, "r8", 0, 64);
+    let mut second = before.load(&mut q, "rax", 0, 64);
+    before.store(&mut q, "first", 0, &Bv::select(&x.nonzero(), &yes, &first));
+    before.store(
+        &mut q,
+        "second",
+        0,
+        &Bv::select(&x.nonzero(), &yes, &second),
+    );
+
+    let mut nz = None;
+    for i in Decoder::new(64, code, DecoderOptions::NONE) {
+        match (i.mnemonic(), i.op0_register(), i.op1_register()) {
+            (M::Test, R::RCX, R::RCX) => nz = Some(x.nonzero()),
+            (M::Test, R::ECX, R::ECX) => nz = Some(x.extract(0, 32).nonzero()),
+            (M::Cmovne, R::R8, R::R9) => first = Bv::select(nz.as_ref().unwrap(), &yes, &first),
+            (M::Cmovne, R::RAX, R::R9) => second = Bv::select(nz.as_ref().unwrap(), &yes, &second),
+            _ => panic!("unmodeled instruction {i:?}"),
+        }
+    }
+    after.store(&mut q, "first", 0, &first);
+    after.store(&mut q, "second", 0, &second);
+    q.check(&[before.exit(0)], &[after.exit(0)])
+}
+
+#[test]
+#[ignore = "requires z3"]
+fn formal_x86_zero_selects() {
+    for narrow in [false, true] {
+        let mut asm = EmitAssembler::new(64).unwrap();
+        if narrow {
+            asm.test(ecx, ecx).unwrap();
+        } else {
+            asm.test(rcx, rcx).unwrap();
+        }
+        asm.test_zero(PhysReg::RCX).unwrap();
+        asm.cmovne(r8, r9).unwrap();
+        asm.test_zero(PhysReg::RCX).unwrap();
+        asm.cmovne(rax, r9).unwrap();
+        check_zero_selects(&asm.assemble(0).unwrap()).unwrap();
+    }
+
+    let mut bad = EmitAssembler::new(64).unwrap();
+    bad.test(ecx, ecx).unwrap();
+    bad.cmovne(r8, r9).unwrap();
+    bad.cmovne(rax, r9).unwrap();
+    assert!(check_zero_selects(&bad.assemble(0).unwrap()).is_err());
+}
