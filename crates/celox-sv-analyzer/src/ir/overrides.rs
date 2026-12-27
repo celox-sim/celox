@@ -655,6 +655,7 @@ impl Module {
                     Ok((
                         classes.key.clone(),
                         crate::ast::virtual_interfaces::VirtualInterfaceMember {
+                            clocking_input: None,
                             name: member.to_owned(),
                             r#type,
                             is_net: *is_net,

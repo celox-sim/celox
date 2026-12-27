@@ -295,6 +295,7 @@ impl Source {
                                         signal.paths.first().map_or("", String::as_str)
                                     )),
                                     shared_process_control: false,
+                                    clocking_input: None,
                                     force_control: None,
                                     site: None,
                                 });
@@ -321,6 +322,7 @@ impl Source {
                             package_variable: None,
                             hierarchical: signal.paths.first().cloned(),
                             shared_process_control: false,
+                            clocking_input: None,
                             force_control: None,
                             site: None,
                         });
