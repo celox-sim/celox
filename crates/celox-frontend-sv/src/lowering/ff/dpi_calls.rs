@@ -100,10 +100,20 @@ impl Ff<'_, '_> {
                 continue;
             }
             let read = if argument.is_output() {
-                let (target, read, guards) =
-                    self.capture_scalar_actual(actual, argument.is_input())?;
+                let (target, read, guards) = if argument.structure().is_some()
+                    && let Some(record) = PropertyRecord::from_actual(actual)
+                {
+                    self.capture_record_property(record)?
+                } else {
+                    self.capture_scalar_actual(actual, argument.is_input())?
+                };
                 targets[position] = Some((target, guards));
                 read
+            } else if argument.structure().is_some()
+                && let Some(record) = PropertyRecord::from_actual(actual)
+                && !matches!(record.owner, sv::ir::Expr::Ident(_))
+            {
+                record.read(&self.capture_handle(record.owner)?)
             } else {
                 actual.clone()
             };

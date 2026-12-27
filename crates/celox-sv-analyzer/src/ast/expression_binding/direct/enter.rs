@@ -696,12 +696,20 @@ fn enter_kind(
                 objects::aggregate_property(tree, session, id, native, dimensions)?
                     .expect("checked by the guard");
             let handle = objects::receiver(tree, session, receiver, native, dimensions)?;
-            values.push(objects::aggregate_load(
-                &aggregate,
-                &class,
-                &handle,
-                &session.types,
-            )?);
+            let value = if target
+                .as_ref()
+                .is_some_and(|dest| dest.captures_receiver(id))
+            {
+                Expr::Concat(objects::aggregate_parts(
+                    &aggregate,
+                    &class,
+                    &handle,
+                    &session.types,
+                )?)
+            } else {
+                objects::aggregate_load(&aggregate, &class, &handle, &session.types)?
+            };
+            values.push(value);
             return Ok(());
         }
         ExprKind::Member { .. }
