@@ -399,7 +399,7 @@ impl<'a> Context<'a> {
                 // A plain member of an immutable record can be an output
                 // even without a real or string conversion around it.
                 if ff::process::record_member(actual).is_some()
-                    || ff::PropertyRecord::fixed_slice(actual)
+                    || ff::fixed_slice(actual)
                     || property && !param.r#type.unpacked_ranges().is_empty()
                 {
                     self.copy_member(actual, value, &mut outputs, &mut deferred, &mut result)?;
@@ -499,14 +499,12 @@ impl<'a> Context<'a> {
         let mut update = None;
         // Materialize the fixed array after capturing its owner and
         // indices. A call in the slice position may change a sibling.
-        if let Some((record, _, width)) =
-            ff::PropertyRecord::fixed_array(base).or_else(|| ff::PropertyRecord::flat_array(base))
-        {
+        if let Some(record) = ff::PropertyRecord::array_base(base) {
             let owner = self.capture_record_owner(record.owner, outputs, result)?;
             let local = result(
                 self,
                 CopySlot::Scratch {
-                    width,
+                    width: record.width(),
                     signed: false,
                 },
             )?;
@@ -517,21 +515,13 @@ impl<'a> Context<'a> {
             let load = assign(LValue::Ident(name.clone()), record.read(&owner));
             *base = local;
             update = Some((load, SourceStmt::Eval(store)));
-        } else if let SourceExpr::Call {
-            callee: Callee::Object(unbox),
-            args,
-            ..
-        } = base
-            && let ObjectOp::Unbox(record) = unbox.as_ref()
-        {
-            let record = record.clone();
-            let [
-                Some(SourceExpr::Call {
-                    callee: Callee::Object(get),
-                    args,
-                    ..
-                }),
-            ] = args.as_mut_slice()
+        } else if let Some((read, element)) = ff::StoredElement::from_expr(base) {
+            let mut read = read.clone();
+            let SourceExpr::Call {
+                callee: Callee::Object(get),
+                args,
+                ..
+            } = &mut read
             else {
                 return None;
             };
@@ -597,7 +587,7 @@ impl<'a> Context<'a> {
             let local = result(
                 self,
                 CopySlot::Scratch {
-                    width: record.width(),
+                    width: element.width(),
                     signed: false,
                 },
             )?;
@@ -605,11 +595,7 @@ impl<'a> Context<'a> {
                 return None;
             };
             let mut parts = args.clone();
-            parts.push(Some(SourceExpr::Call {
-                callee: Callee::Object(Box::new(ObjectOp::Box(record))),
-                args: vec![Some(local.clone())],
-                arg_order: vec![],
-            }));
+            parts.push(Some(element.store(local.clone())));
             let store = SourceStmt::Eval(SourceExpr::Call {
                 callee: Callee::Object(Box::new(ObjectOp::Container {
                     op: ContainerOp::Set,
@@ -618,7 +604,8 @@ impl<'a> Context<'a> {
                 args: parts,
                 arg_order: vec![],
             });
-            let load = assign(LValue::Ident(name.clone()), std::mem::replace(base, local));
+            let load = assign(LValue::Ident(name.clone()), element.read(read));
+            *base = local;
             update = Some((load, store));
         }
         let [lhs]: [LValue; 1] = procedural::lvalue_from_expr(&target)?.try_into().ok()?;

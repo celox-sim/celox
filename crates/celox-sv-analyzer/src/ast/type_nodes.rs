@@ -138,6 +138,12 @@ impl Type {
         matches!(layout.kind, crate::ir::ContainerKind::Queue { .. }).then_some(layout)
     }
 
+    /// The type selected by one container index, including an
+    /// associative key. The selected element may itself be an array.
+    pub fn container_element_type(&self) -> Option<&Self> {
+        Some(&self.container()?.element)
+    }
+
     /// An unpacked dimension stored as a sequence, its fixed bounds (if
     /// any), and the type one index selects, including any inner dimensions.
     pub fn sequence_dimension(&self) -> Option<(Option<(i128, i128)>, &Self)> {

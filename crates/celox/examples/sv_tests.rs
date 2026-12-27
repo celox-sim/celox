@@ -1782,6 +1782,77 @@ void edit(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_slices_of_fixed_rows_capture_indices_and_preserve_neighbors() {
+        let sv = r#"module top;
+    class Holder;
+        int data[][5:2];
+        int by_name[string][5:2];
+    endclass
+    Holder h, saved;
+    int q[$][5:2], row, owners, visits;
+    string key;
+    function automatic Holder owner();
+        ++owners;
+        return h;
+    endfunction
+    function automatic int idx();
+        ++visits;
+        return row;
+    endfunction
+    import "DPI-C" context task edit(inout int a[], inout int b[2], inout int c[]);
+    export "DPI-C" task advance;
+    task automatic advance();
+        #1;
+        row = 0;
+        h.data[1][5] = 55;
+        q[1][2] = 82;
+        h.by_name[key][5] = 45;
+        key = "other";
+        h = new;
+    endtask
+    initial begin
+        h = new;
+        saved = h;
+        h.data = new[2];
+        h.data[0][4] = 4;
+        h.data[1][4] = 14;
+        h.data[1][3] = 13;
+        q.push_back('{5, 4, 3, 2});
+        q.push_back('{65, 64, 63, 62});
+        key = "slot";
+        h.by_name[key] = '{35, 34, 33, 32};
+        row = 1;
+        edit(owner().data[idx()][4:3], q[idx()][3:4], h.by_name[key][4:3]);
+        if (owners != 1 || visits != 2 || $time != 1 ||
+            saved.data[1][4] != 24 || saved.data[1][3] != 23 ||
+            saved.data[1][5] != 55 || saved.data[0][4] != 4 ||
+            q[1][4] != 74 || q[1][3] != 73 || q[1][2] != 82 ||
+            q[0][4] != 4 || q.size() != 2 ||
+            saved.by_name["slot"][5] != 45 || saved.by_name["slot"][4] != 44 ||
+            saved.by_name["slot"][3] != 43 || saved.by_name.exists(key))
+            $fatal(1, "fixed row slice copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle a, int *b, const svOpenArrayHandle c) {
+    int *p = svGetArrayPtr(a);
+    int *r = svGetArrayPtr(c);
+    if (!r || svLeft(c, 1) != 0 || svRight(c, 1) != 1 || r[0] != 34 || r[1] != 33) return 1;
+    if (!p || svDimensions(a) != 1 || svLeft(a, 1) != 0 || svRight(a, 1) != 1 ||
+        p[0] != 14 || p[1] != 13 || b[0] != 63 || b[1] != 64) return 1;
+    if (advance()) return 1;
+    p[0] += 10; p[1] += 10;
+    b[0] += 10; b[1] += 10;
+    r[0] += 10; r[1] += 10;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_ragged_three_dimensions() {
         let sv = r#"module top;
     import "DPI-C" context function void edit(inout int data[][][]);

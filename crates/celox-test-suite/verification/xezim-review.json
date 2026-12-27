@@ -1834,6 +1834,10 @@
     "sv_reversed_property_slice": {
       "title": "A reversed unpacked slice reevaluates both its receiver and its row index",
       "standard": "IEEE 1800-2023 4.9.7, 7.4.5, 7.6, 13.5"
+    },
+    "sv_fixed_row_slice": {
+      "title": "A slice of a fixed row in a dynamic array reads zeros and evaluates its index repeatedly on copy-out",
+      "standard": "IEEE 1800-2023 4.9.7, 7.4.5, 7.6, 13.5"
     }
   },
   "cases": [
@@ -8515,6 +8519,14 @@
       "classification": "xezim_bug",
       "bug": "sv_reversed_property_slice",
       "note": "xezim 0.11.7 accepts the reversed unpacked range but calls owner() 14 times and idx() 7 times across the read, copy-in and copy-out. It reads two zeros into pair, passes unknown values to edit and leaves both selected elements at zero. Each of the three evaluations should call each function once."
+    },
+    {
+      "suite": "sv",
+      "name": "mixed_array_dimensions::fixed_row_slice_through_inout",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_row_slice",
+      "note": "xezim 0.11.7 reads two zeros for the slice and for the inout argument even though rows[1][4] and rows[1][3] hold 14 and 13. It calls idx() five times across the read, copy-in and copy-out. The three evaluations should each call idx() once, with copy-out writing 24 and 23 to row zero. Both destinations remain zero."
     }
   ]
 }

@@ -21,6 +21,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "mixed_array_dimensions::fixed_row_slice_through_inout at 159:3: assert_eq good: expected 0x7, got 0x3",
+      "expectation": "Simulation",
+      "name": "mixed_array_dimensions::fixed_row_slice_through_inout",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
