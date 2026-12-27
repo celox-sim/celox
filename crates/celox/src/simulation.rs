@@ -603,13 +603,8 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
     }
 
     fn needs_process_value(&self, signal: SignalSlot) -> bool {
-        let start = signal.offset;
-        !slots_within(
-            self.handle_slot_slice(),
-            start,
-            start + signal.width.div_ceil(8),
-        )
-        .is_empty()
+        let start = signal.offset * 8;
+        !slots_within(self.handle_slot_slice(), start, start + signal.width).is_empty()
     }
 
     fn retain_process_values(&mut self, values: &[(SignalSlot, celox_runtime::timing::Value)]) {
@@ -631,7 +626,7 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
         roots.clear();
         let slots = self.handle_slot_slice();
         visit(self, &mut |slot, value| {
-            retain_handle_slots(&mut roots, slots, slot.offset, slot.width, &value.0);
+            retain_handle_slots(&mut roots, slots, slot.offset * 8, slot.width, &value.0);
         });
         self.heap.process_roots = roots;
         self.heap.process_roots_pending = false;
@@ -646,11 +641,11 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
             return;
         }
         for update in updates {
-            if update.string_index.is_none() && update.lsb.is_multiple_of(8) {
+            if update.string_index.is_none() {
                 retain_handle_slots(
                     &mut self.heap.process_roots,
                     &slots,
-                    update.target.offset + update.lsb / 8,
+                    update.target.offset * 8 + update.lsb,
                     update.width,
                     &update.value.0,
                 );
@@ -668,9 +663,7 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
                     celox_design::ValueKind::ObjRef => celox_heap::HandleKind::Object,
                     celox_design::ValueKind::Bits => continue,
                 };
-                let mut raw = [0; celox_heap::HANDLE_BYTES];
-                raw.copy_from_slice(&saved.stack[offset..offset + celox_heap::HANDLE_BYTES]);
-                let handle = celox_heap::Handle::from_le_bytes(raw);
+                let handle = crate::simulator::heap::read_handle(&saved.stack, offset);
                 if handle != 0 {
                     self.heap
                         .process_roots
@@ -2156,7 +2149,8 @@ impl Simulation<crate::backend::TieredBackend> {
     }
 }
 
-fn retain_handle_slots(
+/// The slots and the start of this value are both measured in bits.
+pub(crate) fn retain_handle_slots(
     roots: &mut Vec<celox_heap::Root>,
     slots: &[(usize, celox_heap::HandleKind)],
     start: usize,
@@ -2171,14 +2165,14 @@ fn retain_handle_slots(
         return;
     };
     let mut base = start;
-    let end = start + width.div_ceil(8);
+    let end = start + width;
     for &(offset, kind) in slots_within(slots, start, end) {
-        while offset - base >= celox_heap::HANDLE_BYTES {
+        while offset - base >= celox_design::HANDLE_WIDTH {
             let Some(next) = digits.next() else { return };
             word = next;
-            base += celox_heap::HANDLE_BYTES;
+            base += celox_design::HANDLE_WIDTH;
         }
-        let shift = (offset - base) * 8;
+        let shift = offset - base;
         let mut handle = word >> shift;
         if shift != 0 {
             handle |= digits.peek().copied().unwrap_or(0) << (u32::BITS as usize - shift);
@@ -2225,7 +2219,8 @@ mod slots_within_tests {
         for len in 0..=bytes.len() {
             let value = num_bigint::BigUint::from_bytes_le(&bytes[..len]);
             let mut roots = Vec::new();
-            super::retain_handle_slots(&mut roots, &slots, 11, 96, &value);
+            let bits = slots.map(|(offset, kind)| (offset * 8, kind));
+            super::retain_handle_slots(&mut roots, &bits, 11 * 8, 96, &value);
             let expected: Vec<_> = slots
                 .iter()
                 .filter_map(|&(offset, kind)| {
@@ -2240,6 +2235,19 @@ mod slots_within_tests {
                 .collect();
             assert_eq!(roots, expected, "input bytes: {len}");
         }
+    }
+
+    #[test]
+    fn unaligned_nba_retains_only_the_selected_handles() {
+        let slots = [
+            (6, HandleKind::String),
+            (41, HandleKind::String),
+            (75, HandleKind::String),
+        ];
+        let value = num_bigint::BigUint::from(0xdead_beefu32) << 5usize;
+        let mut roots = Vec::new();
+        super::retain_handle_slots(&mut roots, &slots, 36, 37, &value);
+        assert_eq!(roots, [celox_heap::Root::string(0xdead_beef)]);
     }
 
     #[test]

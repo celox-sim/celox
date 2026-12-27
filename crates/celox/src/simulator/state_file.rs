@@ -22,6 +22,7 @@ use num_bigint::BigUint;
 mod activations;
 
 use super::checkpoint::CheckpointError;
+use super::heap::{read_handle, write_handle};
 use super::host::Simulator;
 use crate::RuntimeErrorCode;
 use crate::backend::{EventHandle, SimBackend};
@@ -1191,11 +1192,7 @@ impl<B: SimBackend> Simulator<B> {
                 .saved_frame_handles(kernel(index), &calls)
                 .is_some_and(|handles| {
                     handles.iter().all(|&(offset, kind)| {
-                        let word = u32::from_le_bytes(
-                            calls.stack[offset..offset + celox_heap::HANDLE_BYTES]
-                                .try_into()
-                                .expect("one handle"),
-                        ) as usize;
+                        let word = read_handle(&calls.stack, offset) as usize;
                         match kind {
                             celox_design::ValueKind::ObjRef => word <= record.boxes.len(),
                             celox_design::ValueKind::StrRef => word <= file.strings.len(),
