@@ -150,23 +150,30 @@ impl ProcModule<'_> {
         }
     }
 
-    /// A hidden variable with the shape of `id`, two-state when `two_state`.
     /// The hidden copy that holds the sampled value of variable `id`
     /// (IEEE 1800-2023 16.5.1), created on first use.
-    pub fn sampled_copy(&mut self, id: SourceVarId) -> String {
+    pub fn sampled_copy(&mut self, id: SourceVarId) -> Option<String> {
+        // A shadow retains a string value or a class handle across
+        // rebinding and garbage collection. A mutable container would
+        // instead need a copy of its contents.
+        if self.var(id).value_kind == celox_design::ValueKind::ObjRef
+            && !self.class_handles.contains(&id)
+        {
+            return None;
+        }
         if let Some((name, _)) = self
             .name_to_id
             .iter()
             .find(|(_, copy)| self.variables[copy].sampled_from == Some(id))
         {
-            return name.clone();
+            return Some(name.clone());
         }
         let (copy, name) = self.shadow(id, "sampled", false);
         self.variables
             .get_mut(&copy)
             .expect("a new copy")
             .sampled_from = Some(id);
-        name
+        Some(name)
     }
 
     /// A new hidden register of `$past` history for variable `id`, which
@@ -181,6 +188,7 @@ impl ProcModule<'_> {
         name
     }
 
+    /// A hidden variable with the shape of `id`, two-state when `two_state`.
     pub fn shadow(
         &mut self,
         id: SourceVarId,

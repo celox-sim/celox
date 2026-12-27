@@ -44,10 +44,10 @@ impl Ff<'_, '_> {
             if self.m.is_hidden(id) {
                 continue;
             }
-            if self.m.var(id).value_kind.is_handle() {
-                return Err(unsupported("$sampled of a string or class handle"));
-            }
-            let copy = self.m.sampled_copy(id);
+            let copy = self
+                .m
+                .sampled_copy(id)
+                .ok_or_else(|| unsupported("$sampled of a mutable container"))?;
             self.record_element_width(self.m.id(&copy).expect("a sampled copy"));
             renames.insert(name, copy);
         }

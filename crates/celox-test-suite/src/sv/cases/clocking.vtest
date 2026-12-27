@@ -253,6 +253,90 @@ endmodule
   (top Top) (run_until 7)
   (assert_eq result 8) (assert_eq tail 6))
 
+(case default_skew_string_modport
+  (source "snapshot.sv" #"
+interface Bus(input bit clk);
+    string text = "start";
+    clocking cb @(posedge clk);
+        input text;
+    endclocking
+    modport reader(clocking cb);
+endinterface
+
+module Reader(Bus.reader bus, output int hits);
+    initial begin
+        string snapshot;
+        @(bus.cb);
+        snapshot = bus.cb.text;
+        if (snapshot == "first") hits = 1;
+        @(bus.cb);
+        snapshot = bus.cb.text;
+        if (snapshot == "second") hits += 2;
+    end
+endmodule
+
+module Top(output int hits, signaled);
+    bit clk;
+    Bus bus(clk);
+    Reader reader(bus, hits);
+    virtual Bus.reader v;
+    always #5 clk = ~clk;
+    initial begin
+        v = bus;
+        #2 bus.text = "first";
+        #3 bus.text = "second";
+        #10 bus.text = "third";
+    end
+    initial begin
+        string snapshot;
+        #6 snapshot = v.cb.text;
+        if (snapshot == "first") signaled = 1;
+        #10 snapshot = v.cb.text;
+        if (snapshot == "second") signaled += 2;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq hits 3) (assert_eq signaled 3))
+
+(case input_mailbox_handle
+  ; The clockvar sees the mailbox bound before the edge. The reference
+  ; remains usable after the interface variable is rebound (14.13).
+  (source "channel.sv" #"
+interface Channel(input bit clk);
+    mailbox request;
+    clocking cb @(posedge clk);
+        input request;
+    endclocking
+    modport reader(clocking cb);
+endinterface
+module Reader(Channel.reader channel, output int value, matched);
+    initial begin
+        mailbox snapshot;
+        @(channel.cb);
+        snapshot = channel.cb.request;
+        matched = snapshot.try_get(value);
+    end
+endmodule
+module Top(output int value, matched, live);
+    bit clk;
+    Channel bus(clk);
+    Reader reader(bus, value, matched);
+    initial begin
+        mailbox next_box;
+        next_box = new;
+        bus.request = new;
+        bus.request.put(int'(42));
+        next_box.put(int'(19));
+        #5 clk = 1;
+        bus.request = next_box;
+        #1 bus.request.get(live);
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq value 42) (assert_eq matched 1) (assert_eq live 19))
+
 (case output_connection_mixed_state
   ; When a packed structure has both kinds of members, read the
   ; entire structure to observe the bits stored by the drive (7.2.1).

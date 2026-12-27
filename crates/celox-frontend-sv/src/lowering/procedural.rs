@@ -196,6 +196,9 @@ pub(super) struct ProcModule<'a> {
     /// expressions the module's processes wait on, by target.
     pub event_assignments: Vec<(SourceVarId, Vec<sv::ir::Stmt>)>,
     pub(super) queue_events: HashSet<SourceVarId>,
+    /// Declared class handles, distinguished from the heap objects
+    /// that implement value types such as queues.
+    class_handles: HashSet<SourceVarId>,
     /// Declared element layout for empty arrays and wide packed values.
     pub(super) dpi_sequence_layouts: HashMap<SourceVarId, &'a sv::ast::Type>,
     pub(super) dpi_properties: HashMap<sv::ir::ObjectField, &'a sv::ast::Type>,
@@ -693,6 +696,7 @@ impl<'a> ProcModule<'a> {
                     .map(|local| (local.name.as_str(), &local.r#type)),
             );
         let mut queue_events = HashSet::default();
+        let mut class_handles = HashSet::default();
         let mut dpi_sequence_layouts = HashMap::default();
         let dpi_arrays = module.dpi_imports().iter().any(|import| {
             import
@@ -711,6 +715,9 @@ impl<'a> ProcModule<'a> {
                     .is_some_and(|ty| ty.contains_element_references())
             {
                 queue_events.insert(id);
+            }
+            if r#type.class().is_some() && r#type.container().is_none() {
+                class_handles.insert(id);
             }
             if dpi_arrays && let Some(layout) = r#type.container() {
                 dpi_sequence_layouts.insert(id, layout);
@@ -797,6 +804,7 @@ impl<'a> ProcModule<'a> {
             event_assignments: Vec::new(),
             fixed_memories,
             queue_events,
+            class_handles,
             dpi_sequence_layouts,
             dpi_properties: module.dpi_properties().collect(),
             warnings,

@@ -44,6 +44,11 @@ impl Context<'_> {
 
     pub(in crate::lowering) fn is_string(&self, expr: &SourceExpr) -> bool {
         match expr {
+            SourceExpr::Call {
+                callee: Callee::System(sv::ir::SystemFunction::Sampled),
+                args,
+                ..
+            } => matches!(args.as_slice(), [Some(arg)] if self.is_string(arg)),
             // Reordering a fixed string array reads each handle as a
             // flattened select. Converting it from packed bytes would
             // intern the numeric handle itself as a new string.

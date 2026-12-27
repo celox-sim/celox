@@ -12,6 +12,11 @@ use super::*;
 pub(in crate::ast) fn string_value(expr: &Expr, dimensions: &PackedDimensions) -> bool {
     match expr {
         Expr::Call {
+            callee: Callee::System(crate::system_functions::SystemFunction::Sampled),
+            args,
+            ..
+        } => matches!(args.as_slice(), [Some(arg)] if string_value(arg, dimensions)),
+        Expr::Call {
             callee:
                 Callee::System(crate::system_functions::SystemFunction::Process(
                     celox_design::ProcessOp::GetRandstate,
