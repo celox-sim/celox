@@ -1170,9 +1170,20 @@ pub struct TranLink {
     pub other_bit: usize,
 }
 
+/// The distinction needed when a sampled-value expression reads an
+/// input clockvar (IEEE 1800-2023 16.5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockingInputSkew {
+    /// The clocking block supplies the value sampled with `#1step`.
+    OneStep,
+    /// Other skews may be read directly but cannot be sampled again.
+    Other,
+}
+
 #[derive(Debug, Clone, Eq)]
 pub struct Port {
     pub(crate) tran_links: Vec<TranLink>,
+    pub(crate) clocking_input: Option<ClockingInputSkew>,
     name: String,
     direction: PortDirection,
     r#type: Type,
@@ -1188,6 +1199,7 @@ pub struct Port {
 impl PartialEq for Port {
     fn eq(&self, other: &Self) -> bool {
         self.tran_links == other.tran_links
+            && self.clocking_input == other.clocking_input
             && self.name == other.name
             && self.direction == other.direction
             && self.r#type == other.r#type
@@ -1211,6 +1223,7 @@ pub struct Signal {
     package_variable: Option<(String, String)>,
     hierarchical: Option<String>,
     pub(crate) shared_process_control: bool,
+    pub(crate) clocking_input: Option<ClockingInputSkew>,
     force_control: Option<ForceControl>,
     site: Option<SourceSpan>,
 }
@@ -1226,6 +1239,7 @@ impl PartialEq for Signal {
             && self.package_variable == other.package_variable
             && self.hierarchical == other.hierarchical
             && self.shared_process_control == other.shared_process_control
+            && self.clocking_input == other.clocking_input
             && self.force_control == other.force_control
     }
 }
@@ -1283,6 +1297,7 @@ impl Signal {
             package_variable: None,
             hierarchical: None,
             shared_process_control: false,
+            clocking_input: None,
             force_control: None,
             site: None,
         }
@@ -1358,6 +1373,11 @@ impl Signal {
         &self.r#type
     }
 
+    /// The input skew if this declaration carries a clocking block sample.
+    pub fn clocking_input(&self) -> Option<ClockingInputSkew> {
+        self.clocking_input
+    }
+
     pub(crate) fn with_const(mut self, is_const: bool) -> Self {
         self.is_const = is_const;
         self
@@ -1402,6 +1422,7 @@ impl Port {
     pub(crate) fn new(name: String, direction: PortDirection, r#type: Type, is_net: bool) -> Self {
         Self {
             tran_links: Vec::new(),
+            clocking_input: None,
             name,
             direction,
             r#type,
@@ -1481,6 +1502,11 @@ impl Port {
 
     pub fn r#type(&self) -> &Type {
         &self.r#type
+    }
+
+    /// The input skew if this declaration carries a clocking block sample.
+    pub fn clocking_input(&self) -> Option<ClockingInputSkew> {
+        self.clocking_input
     }
 
     pub fn is_net(&self) -> bool {
