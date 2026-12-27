@@ -12,8 +12,16 @@ pub(super) fn request(
 ) -> Option<Expr> {
     use ProcessOp::*;
     let mut values = Vec::with_capacity(args.len());
+    let mut blocks = Vec::new();
     for (index, arg) in args.iter().enumerate() {
         let arg = arg.as_ref()?;
+        if matches!(op, WatchBlock | DisableBlock)
+            && let Some((name, block)) = procedural::block_counter(arg)
+        {
+            let id = context.lookup(name)?;
+            values.push(procedural::block_argument(id, block, index, &mut blocks));
+            continue;
+        }
         let string = op == SetRandstate && index == 1;
         let value = if string {
             context.string_value(arg)?
@@ -66,7 +74,7 @@ pub(super) fn request(
         op as u32,
         values,
         vec![output],
-        vec![],
+        blocks,
     )?;
     context.locations.direct_request(plan, process);
     // A named event may already have fired. Only discard deferred

@@ -707,6 +707,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq checks: expected 0x2, got 0x0",
                         ),
+                        (
+                            "icarus" | "verilator",
+                            "fork_control::task_disable_interrupts_wait_fork",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq returned: expected 0x1, got 0x0",
+                        ),
                         ("verilator", "fork_control::process_status_wait_and_disable") => (
                             "mismatch",
                             "execute",

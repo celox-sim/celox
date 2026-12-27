@@ -357,7 +357,7 @@ impl Locations {
         }
     }
     pub fn request(&mut self, op: ProcessOp, pc: usize, site: u32) {
-        if self.enabled && SuspensionKind::blocking(op) {
+        if self.enabled && (SuspensionKind::blocking(op) || op == ProcessOp::WatchBlock) {
             let count = self.requests.entry((self.statement, op)).or_default();
             let id = *count;
             *count += 1;

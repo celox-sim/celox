@@ -321,16 +321,11 @@ impl Scope {
     ) -> Option<()> {
         // Every live call of the same named block exits when one disables
         // it. A later invocation takes a fresh snapshot of the shared epoch.
-        let mut disabled = false;
-        if !context.active_tasks.is_empty() {
-            for stmt in body {
-                stmt.walk(&mut |s| {
-                    disabled |= matches!(s, Stmt::DisableBlock(block) if *block == id)
-                });
-            }
-        }
-        let epoch = if disabled {
-            let epoch = if let Some(&epoch) = context.disable_epochs.get(&id) {
+        let disabled = procedural::disable_epoch(id, body, !context.active_tasks.is_empty());
+        let epoch = if let Some(binding) = disabled {
+            let epoch = if let Some(counter) = binding.counter {
+                context.lookup(&counter)?
+            } else if let Some(&epoch) = context.disable_epochs.get(&id) {
                 epoch
             } else {
                 let (index, _) = slot(plan, &integer(64, 0), "disable_epoch")?;

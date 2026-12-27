@@ -45,11 +45,11 @@ pub use reflection::{
 pub use schedule::{ResolvedSchedule, host_watch};
 pub use signal_table::{ResolvedSignal, SignalRef, SignalSlot, SignalSlotFlags, SignalTable};
 pub use simulation::{
-    Activation, ActivationCall, CallBindings, CompiledSlots, EventInfo, FrameImage, HostBoundary,
-    ImageLayout, KernelSchedule, PersistedSimulationSnapshot, ProcessControl, ProcessEntry,
-    ProcessStop, SavedCalls, ScheduleKey, ScheduleParts, SchedulerMode, SchedulerStats,
-    SimulationExecutor, SimulationSnapshot, SimulationState, StepObserver, SuspendedProcess,
-    UnitExecutor,
+    Activation, ActivationCall, BlockCall, CallBindings, CompiledSlots, EventInfo, FrameImage,
+    HostBoundary, ImageLayout, KernelSchedule, PersistedSimulationSnapshot, ProcessControl,
+    ProcessEntry, ProcessStop, SavedCalls, ScheduleKey, ScheduleParts, SchedulerMode,
+    SchedulerStats, SimulationExecutor, SimulationSnapshot, SimulationState, StepObserver,
+    SuspendedProcess, UnitExecutor,
 };
 pub use state_file::{
     ActivationCallRecord, ActivationRecord, BaselineRecord, BoxRecord, CallStackRecord,
