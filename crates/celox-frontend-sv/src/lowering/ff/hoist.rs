@@ -19,14 +19,16 @@ impl Ff<'_, '_> {
         if !self.m.const_calls(expr) {
             return Ok(expr.clone());
         }
+        // Copies of an index also share any condition saved before an
+        // operand ran. Its bounds must still name the very same position.
+        if let Some((_, result)) = calls.iter().find(|(call, _)| call == expr) {
+            return Ok(result.clone());
+        }
         let operand = |expr: &ConstExpr| {
             expr_from_const_expr(expr).ok_or_else(|| unsupported("operand in a select"))
         };
         Ok(match expr {
             ConstExpr::Function { callee, args, .. } if self.m.is_callee(callee) => {
-                if let Some((_, result)) = calls.iter().find(|(call, _)| call == expr) {
-                    return Ok(result.clone());
-                }
                 let mut lowered = Vec::with_capacity(args.len());
                 for (index, arg) in args.iter().enumerate() {
                     // Sampled/history functions must resolve their operands
@@ -116,13 +118,20 @@ impl Ff<'_, '_> {
                     && self.m.const_calls(right) =>
             {
                 let left = self.hoist_const(left, calls)?;
+                let left = if procedural::const_may_write(right) {
+                    ConstExpr::Ident(self.save_truth(&operand(&left)?)?)
+                } else {
+                    left
+                };
                 let right = self
                     .short_circuit(*op, &operand(&left)?, |this| this.hoist_const(right, calls))?;
-                ConstExpr::Binary {
+                let result = ConstExpr::Binary {
                     left: Box::new(left),
                     op: *op,
                     right: Box::new(right),
-                }
+                };
+                calls.push((expr.clone(), result.clone()));
+                result
             }
             ConstExpr::Binary { left, op, right } => ConstExpr::Binary {
                 left: Box::new(self.hoist_const(left, calls)?),
@@ -134,9 +143,14 @@ impl Ff<'_, '_> {
                 then_expr,
                 else_expr,
             } => {
-                let condition = self.hoist_const(condition, calls)?;
+                let mut condition = self.hoist_const(condition, calls)?;
                 let (then_expr, else_expr) =
                     if self.m.const_calls(then_expr) || self.m.const_calls(else_expr) {
+                        if procedural::const_may_write(then_expr)
+                            || procedural::const_may_write(else_expr)
+                        {
+                            condition = ConstExpr::Ident(self.save_truth(&operand(&condition)?)?);
+                        }
                         // A part of both arms is a copy the flattening of a
                         // select made, which runs whichever arm is taken.
                         for shared in self.m.shared_calls(then_expr, else_expr) {
@@ -153,11 +167,13 @@ impl Ff<'_, '_> {
                     } else {
                         ((**then_expr).clone(), (**else_expr).clone())
                     };
-                ConstExpr::Mux {
+                let result = ConstExpr::Mux {
                     condition: Box::new(condition),
                     then_expr: Box::new(then_expr),
                     else_expr: Box::new(else_expr),
-                }
+                };
+                calls.push((expr.clone(), result.clone()));
+                result
             }
             ConstExpr::Literal(_) | ConstExpr::Ident(_) => expr.clone(),
         })
@@ -750,6 +766,7 @@ impl Ff<'_, '_> {
                     && self.m.calls(right) =>
             {
                 let left = self.hoist(left)?;
+                let left = if procedural::may_write(right) { Expr::Ident(self.save_truth(&left)?) } else { left };
                 let right = self.short_circuit(*op, &left, |this| this.hoist(right))?;
                 Expr::Binary {
                     left: Box::new(left),
@@ -763,6 +780,7 @@ impl Ff<'_, '_> {
                 else_expr,
             } if self.m.calls(then_expr) || self.m.calls(else_expr) => {
                 let condition = self.hoist(condition)?;
+                let condition = if procedural::may_write(then_expr) || procedural::may_write(else_expr) { Expr::Ident(self.save_truth(&condition)?) } else { condition };
                 let (then_expr, else_expr) = self.mux_arms(
                     &condition,
                     &mut (),
