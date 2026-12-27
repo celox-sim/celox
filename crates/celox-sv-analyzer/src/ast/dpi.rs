@@ -172,6 +172,15 @@ pub(super) fn properties<'a>(
             if ty.container() != Some(storage) {
                 ambiguous.insert(property.field);
             }
+        } else if !property.r#type.unpacked_ranges().is_empty() {
+            // Array members of a class record can occupy a single flat
+            // field. Its width alone cannot recover the declared bounds.
+            let ty = layouts
+                .entry(property.field)
+                .or_insert_with(|| property.r#type.clone());
+            if ty != &property.r#type {
+                ambiguous.insert(property.field);
+            }
         }
     }
     for field in ambiguous {

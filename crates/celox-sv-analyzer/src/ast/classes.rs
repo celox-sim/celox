@@ -1781,10 +1781,13 @@ fn lay_out_shared_class(
                     // Use the same typed elements and GC roots as a standalone
                     // fixed array property. Handles inside an arbitrary-width
                     // flat record need not start at a byte boundary.
-                    let storage = if leaf.r#type.unpacked_struct().is_some()
-                        && !leaf.r#type.unpacked_ranges().is_empty()
-                    {
+                    let array = !leaf.r#type.unpacked_ranges().is_empty();
+                    if array {
+                        // Runtime selections need signed SV literals for
+                        // negative bounds, including array members.
                         types::freeze_bounds(&mut leaf.r#type, &tree.functions, env);
+                    }
+                    let storage = if array && leaf.r#type.unpacked_struct().is_some() {
                         Some(containers::fixed_storage(
                             &procedural::scoped_type(leaf.r#type.clone(), env),
                             &session.types,
@@ -1795,18 +1798,16 @@ fn lay_out_shared_class(
                     } else {
                         None
                     };
-                    let layout = storage
-                        .as_ref()
-                        .map_or_else(|| leaf.r#type.clone(), |c| containers::of((**c).clone()));
-                    let mut field = field(&tree.functions, &layout, env, size)?;
-                    if (field.real || field.handle == Some(HandleProperty::String))
-                        && !leaf.r#type.unpacked_ranges().is_empty()
-                    {
-                        // The record layout uses decimal bounds. Runtime
-                        // selections need signed SV literals for negative ones.
-                        types::freeze_bounds(&mut leaf.r#type, &tree.functions, env);
-                        unpacked_structs::set_array_layout(&mut field, leaf.width)?;
-                    }
+                    let mut field = match storage.as_deref() {
+                        Some(c) => field(&tree.functions, &containers::of(c.clone()), env, size)?,
+                        None => unpacked_structs::flat_field(
+                            &tree.functions,
+                            &leaf.r#type,
+                            env,
+                            size,
+                            leaf.width,
+                        )?,
+                    };
                     size = field.offset + field.storage();
                     let leaf_name = leaf.name(&property_name);
                     field.key = crate::system_functions::ChangeKey::Property(property_key(

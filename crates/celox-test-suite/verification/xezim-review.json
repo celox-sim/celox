@@ -1822,6 +1822,10 @@
     "sv_whole_record_property_array_references": {
       "title": "A reference to a whole record property evaluates its receiver more than once",
       "standard": "IEEE 1800-2023 13.5.2"
+    },
+    "sv_class_record_array_inout": {
+      "title": "An array field of a class record loses both copy-in and copy-out at an inout call",
+      "standard": "IEEE 1800-2023 7.6, 13.5"
     }
   },
   "cases": [
@@ -8479,6 +8483,14 @@
       "classification": "xezim_bug",
       "bug": "sv_whole_record_property_array_references",
       "note": "The actual current().item must identify one object for the entire call. xezim 0.11.7 calls current 23 times and leaves the first row at 7 and the string at \"before\" instead of 17 and \"after\"."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::class_record_integral_array_fields",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_record_array_inout",
+      "note": "xezim 0.11.7 shows -3 and 10 before the call, reads 0 and 0 in the task and leaves the caller's elements unchanged. With 3 in place of -3 the task still sees zeros. The other fields retain their values."
     }
   ]
 }
