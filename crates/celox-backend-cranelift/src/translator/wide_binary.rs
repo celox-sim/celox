@@ -749,66 +749,22 @@ fn wide_logical_mask(
     num_chunks: usize,
     final_num_chunks: usize,
 ) -> Vec<Value> {
-    // IEEE 1800 dominant-value: 0 for &&, 1 for ||
-    let mut l_val_or = state.builder.ins().iconst(types::I64, 0);
-    let mut r_val_or = state.builder.ins().iconst(types::I64, 0);
-    let mut l_mask_or = state.builder.ins().iconst(types::I64, 0);
-    let mut r_mask_or = state.builder.ins().iconst(types::I64, 0);
-    for i in 0..num_chunks {
-        let lv = get_chunk_as_i64(state.builder, l_chunks, i);
-        let rv = get_chunk_as_i64(state.builder, r_chunks, i);
-        let lm = get_chunk_as_i64(state.builder, l_masks, i);
-        let rm = get_chunk_as_i64(state.builder, r_masks, i);
-        l_val_or = state.builder.ins().bor(l_val_or, lv);
-        r_val_or = state.builder.ins().bor(r_val_or, rv);
-        l_mask_or = state.builder.ins().bor(l_mask_or, lm);
-        r_mask_or = state.builder.ins().bor(r_mask_or, rm);
-    }
-
-    let zero = state.builder.ins().iconst(types::I64, 0);
-    let any_x_all = state.builder.ins().bor(l_mask_or, r_mask_or);
-    let has_x = state.builder.ins().icmp(IntCC::NotEqual, any_x_all, zero);
-    let all_ones = state.builder.ins().iconst(types::I64, -1i64);
-    let conservative = state.builder.ins().select(has_x, all_ones, zero);
-
-    let dominant = if matches!(op, BinaryOp::LogicAnd) {
-        // 0 is dominant: check if either operand is definite false
-        // definite false = (v | m) == 0
-        let l_vm = state.builder.ins().bor(l_val_or, l_mask_or);
-        let r_vm = state.builder.ins().bor(r_val_or, r_mask_or);
-        let l_def_false = state.builder.ins().icmp(IntCC::Equal, l_vm, zero);
-        let r_def_false = state.builder.ins().icmp(IntCC::Equal, r_vm, zero);
-        state.builder.ins().bor(l_def_false, r_def_false)
-    } else {
-        // 1 is dominant: check if either operand is definite true
-        // definite true = (v & ~m) != 0 — only definite-1 bits count
-        let mut l_definite_or = state.builder.ins().iconst(types::I64, 0);
-        let mut r_definite_or = state.builder.ins().iconst(types::I64, 0);
+    let reduce = |state: &mut TranslationState, values: &[Value], masks: &[Value]| {
+        let zero = state.builder.ins().iconst(types::I64, 0);
+        let (mut possible, mut known) = (zero, zero);
         for i in 0..num_chunks {
-            let lv = get_chunk_as_i64(state.builder, l_chunks, i);
-            let lm = get_chunk_as_i64(state.builder, l_masks, i);
-            let rv = get_chunk_as_i64(state.builder, r_chunks, i);
-            let rm = get_chunk_as_i64(state.builder, r_masks, i);
-            let not_lm = state.builder.ins().bnot(lm);
-            let l_def = state.builder.ins().band(lv, not_lm);
-            let not_rm = state.builder.ins().bnot(rm);
-            let r_def = state.builder.ins().band(rv, not_rm);
-            l_definite_or = state.builder.ins().bor(l_definite_or, l_def);
-            r_definite_or = state.builder.ins().bor(r_definite_or, r_def);
+            let value = get_chunk_as_i64(state.builder, values, i);
+            let mask = get_chunk_as_i64(state.builder, masks, i);
+            let (p, k) = super::binary::truth_bounds(state, value, mask);
+            possible = state.builder.ins().bor(possible, p);
+            known = state.builder.ins().bor(known, k);
         }
-        let l_def_true = state
-            .builder
-            .ins()
-            .icmp(IntCC::NotEqual, l_definite_or, zero);
-        let r_def_true = state
-            .builder
-            .ins()
-            .icmp(IntCC::NotEqual, r_definite_or, zero);
-        state.builder.ins().bor(l_def_true, r_def_true)
+        (possible, known)
     };
-
-    let mask_val = state.builder.ins().select(dominant, zero, conservative);
-    vec![mask_val; final_num_chunks]
+    let lhs = reduce(state, l_chunks, l_masks);
+    let rhs = reduce(state, r_chunks, r_masks);
+    let mask = super::binary::logical_mask(state, op, lhs, rhs, types::I64);
+    vec![mask; final_num_chunks]
 }
 
 /// The mask of the remaining wide operations (arithmetic, division and
