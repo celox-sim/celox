@@ -1,0 +1,6 @@
+Revision history for #7234:
+
+rev 2 (content) 2026-12-27 11:39 UTC — Restore VPI and signal-access names for read-only interface port aliases after the scoped CI failures in basic_vpi and signal_access.
+rev 1 (initial) 2026-12-27 11:39 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7234,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"abcb8b820d8f76307700ca6ee42339bf0784ab1b","timestamp_iso":"2026-12-27T11:39:43Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"abcb8b820d8f76307700ca6ee42339bf0784ab1b","new_sha":"7a34ac5e8e639ace6923b046a7df272d2332d817","timestamp_iso":"2026-12-27T11:39:43Z","reason":"Restore VPI and signal-access names for read-only interface port aliases after the scoped CI failures in basic_vpi and signal_access.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/abcb8b820d8f76307700ca6ee42339bf0784ab1b...7a34ac5e8e639ace6923b046a7df272d2332d817"}]} -->
