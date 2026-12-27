@@ -968,6 +968,100 @@ endmodule
   "#)
   (four_state) (top Top) (run_until 0) (assert_eq ok 1))
 
+(case type_alias_mailbox
+  ; A typedef of a type reference is another name for the same
+  ; enumeration. A typeless mailbox checks identity at run time.
+  (source "alias.sv" #"
+module Top(output int matched, wrong, depth, result);
+    typedef enum logic [2:0] {Idle, Done = 5} state_t;
+    state_t state;
+    typedef type(state) value_t;
+    mailbox m = new;
+    initial begin
+        value_t message = Done;
+        typedef type(message) local_t;
+        local_t received = Idle;
+        logic [2:0] raw;
+        m.put(message);
+        wrong = m.try_get(raw) == -1;
+        depth = m.num();
+        matched = m.try_get(received);
+        result = int'(received);
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq matched 1) (assert_eq wrong 1) (assert_eq depth 1) (assert_eq result 5))
+
+(case type_alias_unevaluated
+  (source "types.sv" #"
+module Top(output int bounds, total, count);
+    localparam int L = 4;
+    typedef type(bit [L+3:L]) word_t;
+    word_t word;
+    typedef type(word) row_t [3:1];
+    row_t row;
+    initial begin
+        int index = 2;
+        typedef type(index++) number_t;
+        number_t acc = 4;
+        bounds = $left(row, 2) * 10 + $right(row, 2);
+        row[index] = 4'hd;
+        acc += row[2];
+        total = acc + $bits(row);
+        count = index;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq bounds 74) (assert_eq total 29) (assert_eq count 2))
+
+(case type_alias_anonymous_enum
+  ; A reference to an anonymous enumeration or one of its members
+  ; preserves the identity of the original declaration (6.19, 6.22.1).
+  (source "enum.sv" #"
+module Top(output int first, second, result);
+    enum logic [6:2] {Open = 3, Closed = 5} state;
+    typedef type(state) state_t;
+    typedef type(Open) member_t;
+    mailbox m = new;
+    initial begin
+        state_t a;
+        member_t b;
+        m.put(Closed);
+        first = m.try_get(a);
+        m.put(a);
+        second = m.try_get(b);
+        result = int'(b);
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq first 1) (assert_eq second 1) (assert_eq result 5))
+
+(case type_alias_packed_result
+  (source "packed.sv" #"
+module Top(output int left_bound, right_bound, result);
+    typedef struct packed { bit [8:4] payload; bit valid; } packet_t;
+    typedef type(make_packet()) record_t;
+    record_t record_value;
+    typedef type(record_value.payload) data_t;
+    data_t data;
+    function automatic packet_t make_packet();
+        return '0;
+    endfunction
+    initial begin
+        record_value.payload = 5'h1b;
+        data = record_value.payload;
+        left_bound = $left(data);
+        right_bound = $right(data);
+        result = data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq left_bound 8) (assert_eq right_bound 4) (assert_eq result 27))
+
 ; The type operator (IEEE 1800-2023 6.23) declares variables of an
 ; expression's or a type's type, and compares types at elaboration, also as
 ; the expression of a case statement or a case generate construct, a
