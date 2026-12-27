@@ -20,6 +20,8 @@ use celox_sv_syntax::{
     DpiProperty, SourceItemKind, TokenRange, TypeId, UnitKind,
 };
 
+mod records;
+
 const RUNTIME: &str = include_str!("sources/runtime.c");
 const SV_HELPERS: &str = r#"
 import "DPI-C" function int celox_dpi_register(int declaration, string path, int units, int prec, int global_prec);
@@ -40,7 +42,7 @@ import "DPI-C" function void celox_dpi_end(longint handle);
 #[derive(Default)]
 struct DataType {
     // Unpacked structs require a C declaration in sv_dpi.h.
-    records: Vec<(String, String)>,
+    record_position: Option<usize>,
     shape: Option<CallbackType>,
     enumeration: bool,
     sv: String,
@@ -161,7 +163,7 @@ impl Source<'_> {
         scope: &mut CallbackScope,
         id: Option<TypeId>,
         dimensions: &[Dimension],
-        port: Option<(&str, usize)>,
+        port: Option<usize>,
         anonymous: Option<&AnonymousRecord>,
     ) -> Result<DataType, String> {
         let Some(id) = id else {
@@ -183,30 +185,27 @@ impl Source<'_> {
         let shape = scope
             .resolve(id, dimensions, port.is_none())
             .map_err(|e| e.to_string())?;
-        let mut records = Vec::new();
-        let record = !shape.fields.is_empty();
-        let c = if record {
-            // A scope separator can be part of an escaped name. Use the
-            // parsed path, falling back to the same convention as inline
-            // structs when there is no usable C spelling.
-            let name = if let DataTypeKind::Named(path) = &ty.kind
+        let record_position = if shape.fields.is_empty() {
+            None
+        } else {
+            Some(port.ok_or("DPI-C structure result")?)
+        };
+        let c = if record_position.is_some() {
+            // Use the parsed name. An escaped name can contain separators.
+            if let DataTypeKind::Named(path) = &ty.kind
                 && let Some(segment) = path.last()
-                && let Ok(name) = c_identifier(&segment.name.spelling)
             {
-                name.to_owned()
+                segment.name.spelling.clone()
             } else {
-                let (entry, index) = port.ok_or("DPI-C structure result")?;
-                format!("celox_dpi_{entry}_{index}_t")
-            };
-            declare_record(&mut records, &name, &shape)?;
-            name
+                String::new()
+            }
         } else {
             c_type(shape.abi)?.into()
         };
         let open = shape.open_packed || shape.unpacked.iter().any(Option::is_none);
         Ok(DataType {
             enumeration: shape.enumeration,
-            records,
+            record_position,
             sv,
             c,
             by_pointer: shape.abi.is_vector() || !shape.unpacked.is_empty(),
@@ -268,47 +267,6 @@ fn c_type(ty: DpiType) -> Result<&'static str, String> {
     })
 }
 
-// Emit dependencies first. A packed member occupies one canonical C word
-// per 32 SV bits, including the one-word case (IEEE 1800-2023 H.7.8).
-fn declare_record(
-    records: &mut Vec<(String, String)>,
-    name: &str,
-    shape: &CallbackType,
-) -> Result<(), String> {
-    let mut body = String::new();
-    for member in &shape.fields {
-        let field = c_identifier(&member.name)?;
-        let ty = &member.ty;
-        let c = if ty.fields.is_empty() {
-            c_type(ty.abi)?.to_owned()
-        } else {
-            let nested = ty
-                .record_name
-                .as_deref()
-                .and_then(|n| n.rsplit([':', '.']).next())
-                .filter(|n| c_identifier(n).is_ok())
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("{name}_{field}_t"));
-            declare_record(records, &nested, ty)?;
-            nested
-        };
-        write!(body, "    {c} {field}").unwrap();
-        for dim in &ty.unpacked {
-            let (left, right) = dim.ok_or("unsized DPI-C structure member")?;
-            write!(body, "[{}]", left.abs_diff(right) as usize + 1).unwrap();
-        }
-        if ty.fields.is_empty() && ty.abi.is_vector() {
-            write!(body, "[{}]", ty.abi.width().div_ceil(32)).unwrap();
-        }
-        body.push_str(";\n");
-    }
-    records.push((
-        name.into(),
-        format!("typedef struct {{\n{body}}} {name};\n"),
-    ));
-    Ok(())
-}
-
 impl DataType {
     fn field(&self) -> &'static str {
         if self.by_pointer {
@@ -339,7 +297,7 @@ impl DataType {
             // An open array carries its size in the handle.
             return "0".into();
         }
-        if !self.records.is_empty() && self.rank == 0 {
+        if self.record_position.is_some() && self.rank == 0 {
             return "1".into();
         }
         if self.rank == 0 {
@@ -768,13 +726,8 @@ impl Bindings {
                         } else {
                             None
                         };
-                        let ty = src.data_type(
-                            types,
-                            ty,
-                            dimensions,
-                            Some((&c, type_position)),
-                            anonymous,
-                        )?;
+                        let ty =
+                            src.data_type(types, ty, dimensions, Some(type_position), anonymous)?;
                         if ty.open && !decl.import {
                             return Err(format!("unsupported DPI-C callback array {name}"));
                         }
@@ -1241,7 +1194,7 @@ endfunction
         sv
     }
 
-    fn glue(&self, layouts: &mut RecordLayouts) -> Result<(String, String), String> {
+    fn glue(&mut self, layouts: &mut RecordLayouts) -> Result<(String, String), String> {
         let mut header = String::from(
             "#pragma once\n#include \"svdpi.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n",
         );
@@ -1264,20 +1217,7 @@ endfunction
             self.imports.len()
         )
         .unwrap();
-        let mut records = BTreeMap::new();
-        for sub in self.imports.iter().chain(&self.exports) {
-            for ty in sub.ports.iter().map(|port| &port.ty) {
-                for (name, record) in &ty.records {
-                    match records.insert(name, record) {
-                        Some(old) if old != record => {
-                            return Err(format!("incompatible DPI-C callback types named {name}"));
-                        }
-                        Some(_) => {}
-                        None => header.push_str(record),
-                    }
-                }
-            }
-        }
+        records::declare(self, &mut header)?;
 
         let mut signatures = BTreeMap::new();
         for sub in self.imports.iter().chain(&self.exports) {
