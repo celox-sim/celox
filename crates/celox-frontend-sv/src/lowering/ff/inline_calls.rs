@@ -796,12 +796,13 @@ impl Ff<'_, '_> {
         // wrapper must use the same selection as a direct import,
         // including when its inout value is read before a callback.
         let value = procedural::argument_value(param, sv::ir::Expr::Ident(formal.clone()));
-        if param.r#type.is_dpi_scalar_output() && param.leaves.is_empty() {
+        let record = super::process::unboxed_element(reference).is_some();
+        if param.r#type.is_dpi_scalar_output() && (param.leaves.is_empty() || record) {
             let (target, read, guards) =
                 self.capture_scalar_actual(reference, param.direction.is_read())?;
             outputs.targets.push((value, target, guards, false));
             *actual = Some(read);
-        } else if place_actual(reference) || scalar_selection(reference).1.is_some() {
+        } else if record || place_actual(reference) || scalar_selection(reference).1.is_some() {
             outputs.places.push((value, reference.clone()));
         } else if let Some(store) = forwarded_property(reference, value.clone()) {
             outputs.properties.push(store);

@@ -2738,3 +2738,36 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 15))
+
+(case record_element_property_actual
+  (source "record_element_property_actual.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { int n; string label; real gain; } item_t;
+    class Holder;
+        item_t fields[3:2];
+    endclass
+    Holder a, b, active;
+    int selected = 2;
+    task automatic edit(inout item_t t);
+        active = b;
+        selected = 3;
+        t.n += 5;
+        t.label = {t.label, "!"};
+        t.gain -= 0.5;
+    endtask
+    initial begin
+        a = new;
+        b = new;
+        active = a;
+        a.fields[2].n = 37;
+        a.fields[2].label = "hello";
+        a.fields[2].gain = 1.25;
+        edit(active.fields[selected]);
+        good[0] = a.fields[2].n == 37 && a.fields[2].label == "hello";
+        good[1] = b.fields[3].n == 42 && b.fields[3].label == "hello!";
+        good[2] = a.fields[2].gain == 1.25 && b.fields[3].gain == 0.75;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))

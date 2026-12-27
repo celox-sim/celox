@@ -554,6 +554,10 @@ impl<'a> Context<'a> {
         use sv::ir::{Callee, ContainerOp, ObjectOp};
         let mut rhs = value.clone();
         let mut target = actual;
+        if let Some((element, record)) = ff::process::unboxed_element(actual) {
+            rhs = record.updated(None, rhs, false)?;
+            target = element;
+        }
         let decoded = floating::decoded_element(actual);
         if let Some((place, encode)) = decoded {
             target = place;
