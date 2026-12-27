@@ -16,6 +16,8 @@ struct Key {
     /// The first token of the procedural block whose local constants
     /// [`local_constants`] binds, apart from the queries of its scope.
     block: Option<usize>,
+    /// A typedef sees only variables declared before it (6.21).
+    before: Option<usize>,
 }
 #[derive(Default)]
 pub(in crate::ast) struct State {
@@ -458,7 +460,7 @@ fn declaration(
                 // The typedef names its type, as when the scope's typedefs
                 // are bound; that of a generate block is named by the path
                 // of its elaborated scope.
-                if top {
+                if top && !types::is_type_reference(native, alias) {
                     let scope = types::declaring_scope(
                         classes::enclosing_unit(tree.declarations(), alias.tokens),
                         tree.declarations(),
@@ -1310,6 +1312,7 @@ pub(in crate::ast) fn local_constants(
         scope: tree.scope_handle(),
         path: Vec::new(),
         block: Some(body.start),
+        before: None,
     };
     let result = lexical_scopes(&roots, target, tree, None).and_then(|scopes| {
         for lexical in scopes {
@@ -1917,11 +1920,21 @@ fn settle_published(
     key: &Key,
     mut context: PackedDimensions,
 ) -> Converted<PackedDimensions> {
-    let frames = owners
+    let mut frames = owners
         .frames
         .iter()
         .map(|items| direct(items, tree))
         .collect::<Converted<Vec<_>>>()?;
+    if let Some(before) = key.before {
+        // A variable must precede a simple reference to it (6.21).
+        // Retain subroutine signatures even for calls to later functions.
+        for frame in &mut frames {
+            frame.retain(|id| {
+                let item = tree.declarations().body_item(*id);
+                item.tokens.end <= before || matches!(item.kind, BodyItemKind::Subroutine(_))
+            });
+        }
+    }
     // A class's signatures are bound in the scope that declares it, from
     // that scope's declarations alone, once for all of its queries.
     let base = context.clone();
@@ -1949,6 +1962,16 @@ pub(in crate::ast) fn query_operand_dimensions_id(
     session: &mut Session,
     input: &PackedDimensions,
 ) -> Converted<PackedDimensions> {
+    discover_operand(root, tree, session, input, None)
+}
+
+pub(super) fn discover_operand(
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    input: &PackedDimensions,
+    before: Option<usize>,
+) -> Converted<PackedDimensions> {
     if input.scope_types_complete {
         return Ok(finish(input.clone()));
     }
@@ -1962,6 +1985,7 @@ pub(in crate::ast) fn query_operand_dimensions_id(
         scope: tree.scope_handle(),
         path: owners.path.clone(),
         block: None,
+        before,
     };
     if let Some(partial) = session.dimensions.partial.get(&key).cloned() {
         return Ok(finish(overlaid(&mut session.dimensions, partial, input)));
@@ -1987,6 +2011,9 @@ pub(in crate::ast) fn query_operand_dimensions_id(
         .map(|settled| settled.context.clone());
     let mut context = match settled {
         Some(context) => context,
+        // A typedef has its own prefix. Avoid keeping a snapshot of
+        // every prefix for the lifetime of the scope.
+        None if before.is_some() => settle_scope(tree, session, &owners, &key, &own)?,
         None => {
             let context = settle_scope(tree, session, &owners, &key, &own)?;
             let specializations = session.class_specializations.len();
@@ -2104,7 +2131,8 @@ fn query_published(
     // A hierarchical operand can name a declaration in an active generate
     // branch. Use the same explicit specialization as normal elaboration;
     // typed wide/four-state overrides must remain parameter literals.
-    if let Some((wanted, _)) = type_binding::argument_alias(root, native)
+    if key.before.is_none()
+        && let Some((wanted, _)) = type_binding::argument_alias(root, native)
         && wanted.contains('.')
         && context.get(&wanted).is_none()
     {

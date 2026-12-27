@@ -1652,6 +1652,7 @@ fn push_operand_type(
     session: &mut Session,
     context: &PackedDimensions,
 ) -> bool {
+    let id = expression_binding::ungroup(id, native);
     let ty = match &native.expression(id).kind {
         ExprKind::Name(name)
             if context
@@ -1676,7 +1677,7 @@ fn push_operand_type(
             .expect("a declared type")
             .clone()
         }
-        _ => match type_of_expression(id, native, tree, session, context) {
+        _ => match self_determined_type(id, native, tree, session, context) {
             Some(ty) => ty,
             None => return false,
         },
@@ -1685,37 +1686,49 @@ fn push_operand_type(
     true
 }
 
-/// The data type of the self-determined type of value expression `id`, for
-/// a type operator applied to it (IEEE 1800-2023 6.23): an integral vector
-/// of its width and signing, a real, a shortreal or a string.
-fn type_of_expression(
+/// A type reference (6.23) and a clockvar associated with an expression
+/// (14.5) both need the self-determined type. Keep the ranges after a
+/// select and the declaration behind the members of a packed result.
+pub(in crate::ast) fn self_determined_type(
     id: ExprId,
     native: &celox_sv_syntax::Declarations,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     context: &PackedDimensions,
 ) -> Option<Type> {
-    let ty = super::super::expression_types::type_of(tree, session, id, native, context).ok()?;
-    Some(match session.types.data(ty) {
-        semantic_types::TyData::Packed(packed) => {
-            let mut ty = Type::new(if packed.four_state {
-                TypeKind::Logic
-            } else {
-                TypeKind::Bit
-            });
-            ty.is_signed = packed.signed;
-            let bits = packed.bits();
-            if bits > 1 {
-                ty.packed_ranges = vec![PackedRange::new(
-                    ConstExpr::Literal((bits - 1).to_string()),
-                    ConstExpr::Literal("0".into()),
-                )];
-            }
-            ty
-        }
-        semantic_types::TyData::Real => builtin_type("real", None)?,
-        semantic_types::TyData::Shortreal => builtin_type("shortreal", None)?,
-        semantic_types::TyData::String => builtin_type("string", None)?,
+    use semantic_types::{PackedElement, TyData};
+
+    let result = expression_types::type_of(tree, session, id, native, context).ok()?;
+    let bits = match session.types.data(result) {
+        TyData::Packed(bits) => bits,
+        TyData::Real => return builtin_type("real", None),
+        TyData::Shortreal => return builtin_type("shortreal", None),
+        TyData::String => return builtin_type("string", None),
         _ => return None,
-    })
+    };
+    let mut ty = Type::packed_bits(bits);
+    if matches!(bits.element, PackedElement::Bits) {
+        return Some(ty);
+    }
+    if let Some(enumeration) = semantic_types::EnumBinding::of(&session.types, result) {
+        ty.keep_enumeration(enumeration);
+        return Some(ty);
+    }
+
+    let id = expression_binding::ungroup(id, native);
+    let shape = match native.expression(id).kind {
+        celox_sv_syntax::ExprKind::Call { expression, .. } => {
+            let name = expression_binding::callable_name(tree, expression, native)?;
+            let declared = context
+                .function_return_types
+                .get(&name)?
+                .pattern_type
+                .as_ref()?;
+            procedural::dimensions_from_type(declared)
+        }
+        _ => dimensions::operand_shape(id, tree, session, context).ok()??,
+    };
+    ty.members = shape.members.clone();
+    ty.keep_enumeration(shape.retained_enumeration());
+    Some(ty)
 }

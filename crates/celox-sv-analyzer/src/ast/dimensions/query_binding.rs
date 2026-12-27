@@ -296,6 +296,36 @@ pub(in crate::ast) fn query_context_for_operand(
     operand_context(root, None, tree, session, context, None)
 }
 
+/// In a typedef the operand of a type reference can see earlier values
+/// but cannot refer to the hierarchy (6.21, 6.23).
+pub(in crate::ast) fn type_reference_context(
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Converted<PackedDimensions> {
+    let native = tree.declarations();
+    if literal_operand(root, native) || bound_type_operand(root, tree, context)? {
+        return Ok(context.clone());
+    }
+    let before = native.expression(root).tokens.start;
+    // A pass revisiting typedefs can already have the final values of
+    // parameters declared later. Hide those until declared (6.5).
+    let mut prefix = context.clone();
+    if let Ok(unit) = tree.root_unit() {
+        for parameter in &unit.body_parameters {
+            if parameter.tokens.start > before {
+                let name = instances::normalize_identifier(&parameter.name.spelling);
+                for key in parameters::binding_keys(&name, &prefix.const_env, 0) {
+                    prefix.const_env.remove(&key);
+                }
+            }
+        }
+    }
+    let declarations = discovery::discover_operand(root, tree, session, &prefix, Some(before))?;
+    Ok(query_context(tree, &declarations, &[root]))
+}
+
 /// The leaves of one assignment pattern share a lexical scope and an
 /// immutable input. Discover that scope on demand, then derive the names
 /// and signedness of each leaf separately. Keep the cache local to this
