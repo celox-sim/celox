@@ -4614,6 +4614,25 @@ const char *check(const char *label, svLogicVecVal *v) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_qualified_class_member_type_loads_its_package() {
+        let sv = r#"package model;
+    class Types;
+        typedef bit [35:0] data_t;
+    endclass
+endpackage
+module top;
+    import "DPI-C" context function int read_word(input model::Types::data_t data);
+    initial if (read_word(36'ha_0000_0005) != 15) $fatal(1, "class member type");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_word(const svBitVecVal *data) {
+    return (int)data[0] + (int)(data[1] & 15);
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callbacks_keep_packed_dimensions_on_intermediate_typedefs() {
         let sv = r#"module top;
     typedef bit bit_t;

@@ -902,6 +902,9 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "class::package_constant_type_arguments") => {
                             ("compile_error", "compile", "source_0.sv:5: syntax error")
                         }
+                        ("icarus", "class::package_referenced_only_by_a_class_member_type") => {
+                            ("compile_error", "compile", "source_0.sv:8: syntax error")
+                        }
                         ("icarus", "class::type_alias_members") => {
                             ("compile_error", "compile", "source_0.sv:3: syntax error")
                         }

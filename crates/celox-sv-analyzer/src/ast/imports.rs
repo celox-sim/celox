@@ -223,7 +223,9 @@ impl ScopeImports {
             let ty = native.data_type(id);
             if in_ranges(ty.tokens.start, &ranges)
                 && let celox_sv_syntax::DataTypeKind::Named(path) = &ty.kind
-                && let [package, name] = path.as_slice()
+                // A member type such as p::C::item_t also needs p::C
+                // when no handle or import mentions the class (8.23, 26.3).
+                && let [package, name, ..] = path.as_slice()
                 // `C::T` names a type of class `C` (IEEE 1800-2023 8.23).
                 && !(package.name.spelling == "std"
                     && matches!(name.name.spelling.as_str(), "process" | "semaphore" | "mailbox"))
