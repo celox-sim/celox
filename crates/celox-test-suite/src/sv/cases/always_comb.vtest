@@ -480,3 +480,33 @@
   (top Top)
   (run_to_finish)
   (expect_output "101010101 xxxxxxxxx 0\n0xxxxxxxx 0xxxxxxxx 1\n0xxxxxxx1 0xxxxxxx1 2\n0xxxxxxx1 0xxxxxxx1 2\n0xxxxxxxx 0xxxxxxxx 3\n0xxxxxxxz 0xxxxxxxz 4\n1xxxxxxxz 1xxxxxxxz 5\n"))
+
+(case conditions_with_caller_owned_writes
+  (source "caller_owned.sv" #"
+module Top(input bit [1:0] seed, output bit [4:0] checks, output int calls);
+    bit [1:0] flag;
+    bit [1:0] values;
+    bit either, chosen;
+    function automatic bit change(input bit next_value, input bit result);
+        flag = {1'b0, next_value};
+        calls++;
+        return result;
+    endfunction
+    always_comb begin
+        calls = 0;
+        flag = seed;
+        values = 2'b10;
+        checks[0] = flag && change(0, 1);
+        either = !(flag || change(1, 0));
+        chosen = flag ? change(0, 1) : 0;
+        checks[2:1] = {chosen, either};
+        checks[3] = values[flag ? 0 : change(1, 1)];
+        checks[4] = values[flag && change(0, 1)];
+    end
+endmodule
+"#)
+  (top Top)
+  (modify (set seed 2))
+  (assert_eq checks 31) (assert_eq calls 5)
+  (modify (set seed 0))
+  (assert_eq checks 30) (assert_eq calls 4))
