@@ -1696,15 +1696,44 @@ pub(in crate::ast) fn self_determined_type(
     session: &mut Session,
     context: &PackedDimensions,
 ) -> Option<Type> {
-    use semantic_types::{PackedElement, TyData};
+    use semantic_types::{ArrayKind, TyData};
 
-    let result = expression_types::type_of(tree, session, id, native, context).ok()?;
-    let bits = match session.types.data(result) {
-        TyData::Packed(bits) => bits,
-        TyData::Real => return builtin_type("real", None),
-        TyData::Shortreal => return builtin_type("shortreal", None),
-        TyData::String => return builtin_type("string", None),
+    let mut element = expression_types::type_of(tree, session, id, native, context).ok()?;
+    // Each fixed dimension surrounds the entire element type. A slice
+    // keeps the bounds selected from the source array (7.4.5).
+    let mut ranges = Vec::new();
+    while let TyData::Array {
+        kind: ArrayKind::Fixed(range),
+        element: inner,
+    } = session.types.data(element)
+    {
+        ranges.push(UnpackedRange::new(
+            types::bound_literal(range.left),
+            types::bound_literal(range.right),
+        ));
+        element = *inner;
+    }
+    let ty = match session.types.data(element) {
+        TyData::Real => builtin_type("real", None)?,
+        TyData::Shortreal => builtin_type("shortreal", None)?,
+        TyData::String => builtin_type("string", None)?,
+        TyData::Packed(_) => packed_result(id, native, tree, session, context, element)?,
         _ => return None,
+    };
+    types::type_with_unpacked_ranges(ty, ranges).ok()
+}
+
+fn packed_result(
+    id: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+    result: semantic_types::TyId,
+) -> Option<Type> {
+    use semantic_types::{PackedElement, TyData};
+    let TyData::Packed(bits) = session.types.data(result) else {
+        return None;
     };
     let mut ty = Type::packed_bits(bits);
     if matches!(bits.element, PackedElement::Bits) {
