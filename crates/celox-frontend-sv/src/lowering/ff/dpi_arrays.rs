@@ -343,10 +343,16 @@ impl<'m> Ff<'_, 'm> {
             return Ok((target, permute_slice(stream, read), guards));
         }
         let (source, slice) = array_payload(actual);
-        if let Some((record, _, width)) = PropertyRecord::fixed_array(source) {
-            // Capture the receiver now, then refresh unselected elements
-            // from its current property when the callback returns.
-            let (mut target, read, guards) = self.capture_record_property(record)?;
+        if let Some((storage, array)) = sv::ir::RecordArray::from_fixed(source) {
+            // Capture the location now, then reload the current row to
+            // preserve unselected elements changed by an exported callback.
+            let width = array.width();
+            let (mut target, read, guards) =
+                if let Some(record) = PropertyRecord::from_expansion((storage, array)) {
+                    self.capture_record_property(record)?
+                } else {
+                    self.capture_system_actual(source)?
+                };
             let [LValue::Ident(name)] = target.parts.as_slice() else {
                 unreachable!()
             };
@@ -388,10 +394,10 @@ impl<'m> Ff<'_, 'm> {
         {
             return self.capture_system_actual(source);
         }
-        // A fixed array property carries its complete layout even in
-        // an ordinary task, where DPI declarations may be absent.
-        if let Some((_, _, width)) = PropertyRecord::fixed_array(array_payload(expr).0) {
-            return self.capture_dpi_member_actual(source, width, &[]);
+        // A fixed array carries its complete layout even in an
+        // ordinary task, where DPI declarations may be absent.
+        if let Some((_, array)) = sv::ir::RecordArray::from_fixed(array_payload(expr).0) {
+            return self.capture_dpi_member_actual(source, array.width(), &[]);
         }
         // An indexed slice carries its enclosing row as an inner select.
         // Keep the row when freezing the slice so both read and write clip to it.
@@ -598,9 +604,10 @@ impl<'m> Ff<'_, 'm> {
             }
         };
         let layout = property.or_else(|| self.m.dpi_sequence_layouts.get(&self.m.declared(id?)));
-        let layout = layout.and_then(|&ty| {
-            (0..levels).try_fold(ty, |ty, _| ty.sequence_dimension().map(|(_, row)| row))
-        });
+        // An associative index can select a fixed row. Its key is
+        // part of the address, not a dimension of the DPI argument.
+        let layout =
+            layout.and_then(|&ty| (0..levels).try_fold(ty, |ty, _| ty.container_element_type()));
         Ok((id, layout))
     }
 
@@ -610,9 +617,13 @@ impl<'m> Ff<'_, 'm> {
     /// can have the same field offset and width but different bounds.
     fn dpi_member_layout(&self, expr: &Expr) -> Option<(sv::ast::Type, usize)> {
         let (expr, _) = array_payload(array_storage(expr));
-        if let Some((_, field, width)) = PropertyRecord::fixed_array(expr) {
-            let ty = self.m.dpi_properties.get(&field)?.fixed_sequence_type()?;
-            return Some((ty, width));
+        if let Some((storage, array)) = sv::ir::RecordArray::from_fixed(expr) {
+            let ty = self
+                .dpi_array_source(storage)
+                .ok()?
+                .1?
+                .fixed_sequence_type()?;
+            return Some((ty, array.width()));
         }
         use sv::ir::{Callee, ContainerOp, ObjectOp};
         fn object(value: &Expr) -> Option<(&ObjectOp, &[Option<Expr>])> {

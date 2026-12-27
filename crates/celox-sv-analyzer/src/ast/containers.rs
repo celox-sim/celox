@@ -2229,12 +2229,21 @@ fn fixed_slice(
     dims: &PackedDimensions,
 ) -> Converted<Expr> {
     use expression_binding::value_selects;
+    // A dynamic, queue or associative index loads a separate row.
+    // Only the contiguous fixed dimensions belong to its bit layout.
     let mut base = id;
+    let mut fixed = None;
     while let ExprKind::Select { expression, .. } = native.expression(base).kind {
-        base = expression_binding::ungroup(expression, native);
+        let parent = expression_binding::ungroup(expression, native);
+        let Some(target) =
+            native_type(parent, native, tree, session, dims)?.filter(|ty| ty.fixed.is_some())
+        else {
+            break;
+        };
+        fixed = Some(target);
+        base = parent;
     }
-    let target = native_type(base, native, tree, session, dims)?
-        .ok_or_else(|| unsupported("fixed array slice receiver"))?;
+    let target = fixed.ok_or_else(|| unsupported("fixed array slice receiver"))?;
     let ty = target
         .fixed_type()
         .ok_or_else(|| unsupported("slice of a nested container"))?;

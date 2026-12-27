@@ -1280,6 +1280,24 @@ fn array_member_select(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Option<Expr>> {
+    // Each fixed row of a variable-size sequence is stored as a
+    // separate array. Keep the expansion bound by fixed_slice.
+    if let ExprKind::Select {
+        expression,
+        dimension,
+    } = &native.expression(ungroup(id, native)).kind
+        && matches!(
+            dimension.kind,
+            DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
+        )
+        && containers::native_type(*expression, native, tree, session, dimensions)?
+            .is_some_and(|ty| ty.fixed.is_some())
+    {
+        if written {
+            containers::check_written_storage(*expression, tree, session, dimensions)?;
+        }
+        return Ok(None);
+    }
     let mut base = ungroup(id, native);
     while let ExprKind::Select { expression, .. } = native.expression(base).kind {
         base = ungroup(expression, native);
@@ -1288,21 +1306,6 @@ fn array_member_select(
         || !matches!(native.expression(base).kind, ExprKind::Member { .. })
         || unpacked_structs::native_member(base, native, &session.types, dimensions).is_some()
     {
-        return Ok(None);
-    }
-    // Fixed array properties already select the flattened contents
-    // of a sequence. Rebinding to the object field would select its handle.
-    if let ExprKind::Select { dimension, .. } = &native.expression(ungroup(id, native)).kind
-        && matches!(
-            dimension.kind,
-            DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
-        )
-        && containers::native_type(base, native, tree, session, dimensions)?
-            .is_some_and(|ty| ty.fixed.is_some())
-    {
-        if written {
-            containers::check_written_storage(base, tree, session, dimensions)?;
-        }
         return Ok(None);
     }
     // A flat array can be a property of an unpacked class record.

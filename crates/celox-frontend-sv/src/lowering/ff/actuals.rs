@@ -305,11 +305,10 @@ impl Ff<'_, '_> {
         } else {
             (place, None)
         };
-        // Heap records are immutable. Keep the container address, then
-        // unbox its current element and replace it with a fresh record at
-        // copy-out so that copies and other members remain independent.
-        let (place, record) = match super::process::unboxed_element(place) {
-            Some((get, access)) => (get, Some(access.record)),
+        // Capture the container and index. Reload the current record
+        // or fixed row before replacing its selected bits at copy-out.
+        let (place, element) = match StoredElement::from_expr(place) {
+            Some((get, access)) => (get, Some(access)),
             None => (place, None),
         };
         let Expr::Call {
@@ -340,7 +339,7 @@ impl Ff<'_, '_> {
                     layout,
                 },
                 [Some(container), Some(index)],
-            ) if record.is_some()
+            ) if element.is_some()
                 || member.is_some()
                 || layout.handle.is_none()
                 || select.is_none() =>
@@ -404,19 +403,14 @@ impl Ff<'_, '_> {
             ObjectOp::Container {
                 op: ContainerOp::Set,
                 layout,
-            } if record.is_none() => Some(layout),
+            } if element.is_none() => Some(layout),
             _ => None,
         };
-        let wrap = |op, expr| Expr::Call {
-            callee: Callee::Object(Box::new(op)),
-            args: vec![Some(expr)],
-            arg_order: Vec::new(),
-        };
-        let (load, width, four_state) = if let Some(record) = record {
+        let (load, width, four_state) = if let Some(element) = element {
             (
-                wrap(ObjectOp::Unbox(record.clone()), load),
-                record.width(),
-                self.m.four_state && record.fields.iter().any(|f| f.four_state),
+                element.read(load),
+                element.width(),
+                self.m.four_state && element.four_state(),
             )
         } else {
             (load, width, four_state)
@@ -445,7 +439,7 @@ impl Ff<'_, '_> {
             ObjectOp::Container { layout, .. } => layout.handle,
             _ => None,
         };
-        if let Some(handle) = handle.filter(|_| record.is_none() && member.is_none()) {
+        if let Some(handle) = handle.filter(|_| element.is_none() && member.is_none()) {
             variable.value_kind = match handle {
                 sv::ir::HandleProperty::Object => celox_design::ValueKind::ObjRef,
                 sv::ir::HandleProperty::String => celox_design::ValueKind::StrRef,
@@ -491,8 +485,8 @@ impl Ff<'_, '_> {
                 .ok_or_else(|| unsupported("record member output actual"))?,
             None => value,
         };
-        let value = match (record, layout) {
-            (Some(record), _) => wrap(ObjectOp::Box(record.clone()), value),
+        let value = match (element, layout) {
+            (Some(element), _) => element.store(value),
             (_, Some(layout)) => layout.encode_element(value, super::locators::system),
             _ => value,
         };
@@ -815,6 +809,90 @@ pub(super) struct SystemPlace {
     pub(super) guards: Vec<sv::ir::Expr>,
 }
 
+/// A record or fixed row stored by handle in a container. Both kinds
+/// expose their bits for a partial write and replace the whole element.
+#[derive(Clone, Copy)]
+pub(in crate::lowering) enum StoredElement<'a> {
+    Record(&'a sv::system_functions::Record),
+    Row(sv::ir::RecordArray<'a>),
+}
+
+impl<'a> StoredElement<'a> {
+    pub(in crate::lowering) fn from_expr(
+        expr: &'a sv::ir::Expr,
+    ) -> Option<(&'a sv::ir::Expr, Self)> {
+        use sv::ir::{Callee, ContainerOp, Expr, ObjectOp};
+        if let Some((get, access)) = super::process::unboxed_element(expr) {
+            return Some((get, Self::Record(access.record)));
+        }
+        let (get, array) = fixed_expansion(expr)?;
+        matches!(get, Expr::Call { callee: Callee::Object(op), .. }
+            if matches!(op.as_ref(), ObjectOp::Container { op: ContainerOp::Get, .. }))
+        .then_some((get, Self::Row(array)))
+    }
+
+    pub(in crate::lowering) fn width(self) -> usize {
+        match self {
+            Self::Record(record) => record.width(),
+            Self::Row(array) => array.width(),
+        }
+    }
+
+    fn four_state(self) -> bool {
+        match self {
+            Self::Record(record) => record.fields.iter().any(|f| f.four_state),
+            Self::Row(array) => array.four_state(),
+        }
+    }
+
+    fn wrap(op: sv::ir::ObjectOp, value: sv::ir::Expr) -> sv::ir::Expr {
+        sv::ir::Expr::Call {
+            callee: sv::ir::Callee::Object(Box::new(op)),
+            args: vec![Some(value)],
+            arg_order: Vec::new(),
+        }
+    }
+
+    pub(in crate::lowering) fn read(self, handle: sv::ir::Expr) -> sv::ir::Expr {
+        match self {
+            Self::Record(record) => Self::wrap(sv::ir::ObjectOp::Unbox(record.clone()), handle),
+            Self::Row(array) => array.read(&handle),
+        }
+    }
+
+    pub(in crate::lowering) fn store(self, value: sv::ir::Expr) -> sv::ir::Expr {
+        match self {
+            Self::Record(record) => Self::wrap(sv::ir::ObjectOp::Box(record.clone()), value),
+            Self::Row(array) => array.store(&value, 0),
+        }
+    }
+}
+
+/// Real array selections can wrap the storage to keep its raw bits.
+fn fixed_expansion(expr: &sv::ir::Expr) -> Option<(&sv::ir::Expr, sv::ir::RecordArray<'_>)> {
+    let expr = match expr {
+        sv::ir::Expr::Concat(parts) if parts.len() == 1 => &parts[0],
+        _ => expr,
+    };
+    sv::ir::RecordArray::from_fixed(expr)
+}
+
+pub(in crate::lowering) fn fixed_slice(mut actual: &sv::ir::Expr) -> bool {
+    use sv::ir::Expr;
+    let Expr::Select { .. } = actual else {
+        return false;
+    };
+    while let Expr::Select { expr, .. } = actual {
+        // A fixed array member may be selected from a record
+        // in a container. Update the member in the current record.
+        if super::process::record_member(expr).is_some() {
+            return true;
+        }
+        actual = expr;
+    }
+    fixed_expansion(actual).is_some()
+}
+
 /// An unpacked structure stored as the individual properties of one object.
 /// Only use this for a structure formal. Equal receivers in an ordinary
 /// concatenation need not be a single evaluation of the same expression.
@@ -865,48 +943,17 @@ impl<'a> PropertyRecord<'a> {
         Self::from_expansion(sv::ir::RecordArray::from_fixed(expr)?)
     }
 
-    pub(in crate::lowering) fn fixed_slice(mut actual: &'a sv::ir::Expr) -> bool {
-        use sv::ir::Expr;
-        let Expr::Select { .. } = actual else {
-            return false;
-        };
-        while let Expr::Select { expr, .. } = actual {
-            // A fixed array member may be selected from a record
-            // in a container. Update the member in the current record.
-            if super::process::record_member(expr).is_some() {
-                return true;
-            }
-            actual = expr;
+    /// The base of a partial write is either a heap-backed array
+    /// property or a flat array field of a record property.
+    pub(in crate::lowering) fn array_base(expr: &'a sv::ir::Expr) -> Option<Self> {
+        if let Some(expansion) = fixed_expansion(expr) {
+            return Self::from_expansion(expansion);
         }
-        PropertyRecord::fixed_array(actual).is_some()
-    }
-
-    /// A field of a record property can already be stored as raw bits.
-    /// Its owner and contents must also be captured before a partial write.
-    pub(in crate::lowering) fn flat_array(
-        expr: &'a sv::ir::Expr,
-    ) -> Option<(Self, sv::ir::ObjectField, usize)> {
         let (owner, field) = super::process::property_load(expr)?;
-        let property = Self {
+        Some(Self {
             owner,
             fields: vec![PropertyField { field, array: None }],
-        };
-        Some((property, field, field.width as usize))
-    }
-
-    /// A flattened fixed-array property retains its storage load as
-    /// the first argument. Only accept the corresponding element reads.
-    pub(in crate::lowering) fn fixed_array(
-        expr: &'a sv::ir::Expr,
-    ) -> Option<(Self, sv::ir::ObjectField, usize)> {
-        let expr = match expr {
-            sv::ir::Expr::Concat(parts) if parts.len() == 1 => &parts[0],
-            _ => expr,
-        };
-        let record = Self::from_array(expr)?;
-        let field = record.fields[0].field;
-        let width = record.width();
-        Some((record, field, width))
+        })
     }
 
     pub(super) fn from_expansion(
@@ -984,7 +1031,7 @@ impl<'a> PropertyRecord<'a> {
             .collect()
     }
 
-    fn width(&self) -> usize {
+    pub(in crate::lowering) fn width(&self) -> usize {
         self.fields.iter().map(PropertyField::width).sum()
     }
 }
