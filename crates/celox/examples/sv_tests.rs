@@ -3800,6 +3800,64 @@ int edit(item_t *value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_timed_record_captures_the_property_owner() {
+        let sv = r#"module top;
+    typedef struct { int n; real gain; string label; logic [4:0] bits; } item_t;
+    class Holder;
+        item_t item;
+        int adjacent;
+    endclass
+    Holder a, b, bank[2];
+    int which, handles;
+    function automatic int owner();
+        handles++;
+        return which;
+    endfunction
+    import "DPI-C" context task edit(inout item_t value);
+    export "DPI-C" task change;
+    task automatic change();
+        #1;
+        which = 1;
+        a.adjacent++;
+    endtask
+    initial begin
+        a = new;
+        b = new;
+        bank[0] = a;
+        bank[1] = b;
+        a.item.n = 12;
+        a.item.gain = 2.75;
+        a.item.label = "source";
+        a.item.bits = 5'b1xz01;
+        b.item.n = 101;
+        a.adjacent = 20;
+        edit(bank[owner()].item);
+        if ($time != 1 || a.adjacent != 21 || handles != 1 ||
+            a.item.n != 19 || b.item.n != 101 ||
+            a.item.gain != -3.5 || a.item.label != "written" ||
+            a.item.bits !== 5'b0zx11)
+            $fatal(1, "record copy or receiver changed during callback");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int edit(item_t *value) {
+    if (value->n != 12 || value->gain != 2.75 || !value->label ||
+        strcmp(value->label, "source") || value->bits[0].aval != 25 ||
+        value->bits[0].bval != 12) return 0;
+    if (change()) return 1;
+    value->n = 19;
+    value->gain = -3.5;
+    value->label = "written";
+    value->bits[0].aval = 7;
+    value->bits[0].bval = 12;
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_timed_callback_updates_typed_fields_in_repeated_records() {
         let sv = r#"module top;
     typedef struct { int n; real x; logic v; shortreal y; } item_t;
