@@ -1,3 +1,6 @@
-Replay on the reviewed fix in c9b541140d.
+Revision history for #7167:
 
-Defer killing an ancestor of a nested issuer and inspect DPI argument defaults before moving calls into tracked branches.
+rev 2 (content) 2026-12-27 01:12 UTC — Replay on the reviewed fix in c9b541140d.  Defer killing an ancestor of a nested issuer and inspect DPI argument defaults before moving calls into tracked branches.
+rev 1 (initial) 2026-12-27 01:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7167,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"a0817d315785786faaa6cdf633cb15e16070e49f","timestamp_iso":"2026-12-27T01:12:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"a0817d315785786faaa6cdf633cb15e16070e49f","new_sha":"66a0872ffc940b71ac2a44460e79492879868886","timestamp_iso":"2026-12-27T01:12:12Z","reason":"Replay on the reviewed fix in c9b541140d.\n\nDefer killing an ancestor of a nested issuer and inspect DPI argument defaults before moving calls into tracked branches.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/a0817d315785786faaa6cdf633cb15e16070e49f...66a0872ffc940b71ac2a44460e79492879868886"}]} -->
