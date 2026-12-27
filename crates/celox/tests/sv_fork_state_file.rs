@@ -737,6 +737,80 @@ endmodule"#;
 }
 
 #[test]
+fn nested_record_strings_in_pending_assignments_use_portable_ids() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int q);
+    typedef struct { int n; string text; logic [4:0] code; } item_t;
+    typedef struct { byte tag; item_t items[5:4]; byte tail; } packet_t;
+    packet_t p;
+    int i = 4;
+    initial begin
+        p.items[i].text <= #3 $sformatf("%0d", 40 + i);
+        p.items[5].text <= #3 $sformatf("%0d", 1000 + i);
+        p.items[i].code <= #3 5'b1x0z1;
+        #4;
+        q = p.items[i].text.atoi() + p.items[5].text.atoi()
+            + (p.items[i].code === 5'b1x0z1);
+    end
+endmodule"#;
+    let build = || {
+        Simulation::from_sv_sources(vec![(source, Path::new("pending.sv"))], "Top").four_state(true)
+    };
+    let mut sim = build().build_native().unwrap();
+    sim.run_until(1).unwrap();
+    let file = bytes(&sim.save_state().unwrap());
+    let pending = &file.schedule.as_ref().unwrap().processes.delayed_nba;
+    let refs = pending
+        .iter()
+        .filter(|(_, _, update)| update.string_ids)
+        .count();
+    assert_eq!(refs, 2);
+    let mut target = build().build_native().unwrap();
+    let mut bad = file.clone();
+    let update = bad
+        .schedule
+        .as_mut()
+        .unwrap()
+        .processes
+        .delayed_nba
+        .iter_mut()
+        .find(|(_, _, update)| update.string_ids)
+        .unwrap();
+    update.2.value.fill(0xff);
+    target.load_state(&bad).unwrap_err();
+    target.load_state(&file).unwrap();
+    target.run_until(4).unwrap();
+    assert_eq!(target.get(target.signal("q")), 1049u32.into());
+}
+
+#[test]
+fn nested_record_strings_in_forked_and_suspended_tasks_round_trip() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int q);
+    typedef struct { string value; bit [2:0] code; } item_t;
+    typedef struct { byte tag; item_t items[5:4]; byte tail; } packet_t;
+    task automatic copy(input int index);
+        packet_t p;
+        p.items[index].value = $sformatf("%0d", 40 + index);
+        p.items[index].code = 3;
+        fork
+            begin #2; q = p.items[index].value.atoi(); end
+        join
+        #1; q += p.items[index].code;
+    endtask
+    initial copy(5);
+endmodule"#;
+    let build = || Simulation::from_sv_sources(vec![(source, Path::new("shared.sv"))], "Top");
+    let mut sim = build().build_native().unwrap();
+    sim.run_until(1).unwrap();
+    let file = bytes(&sim.save_state().unwrap());
+    let mut target = build().build_native().unwrap();
+    target.load_state(&file).unwrap();
+    target.run_until(3).unwrap();
+    assert_eq!(target.get(target.signal("q")), 48u32.into());
+}
+
+#[test]
 fn pending_string_character_updates_resume_in_queue_order() {
     let source = r#"`timescale 1ns/1ns
 module Top(output bit same);

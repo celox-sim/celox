@@ -224,15 +224,17 @@ file-local parent/child and shared-local references. This includes pending
 joins, random streams and all active/reactive scheduling queues. Graph, slot
 and continuation validation happens before loading changes the simulator.
 
-Activation state files preserve strings in suspended private frames and shared
-automatic locals. They reject non-null class objects, and nonempty string/object
-values in queued NBA writes, host writes or event-wait baselines. Use checkpoints
-for those states. Host filesystem and external-effect restore restrictions remain
-the same as for other state files.
+A state file saves strings by content, including strings in suspended calls,
+shared automatic locals and pending nonblocking assignments. For a fixed
+array of unpacked structs, the loader restores each string field and keeps
+the bits and X/Z masks of neighboring fields. Use a checkpoint for live
+class handles, nonempty dynamic containers, or pending host writes and
+event-wait baselines that hold heap references.
 
-Files requiring activation or reactive-region records use format version 3.
-Files without those records continue to use version 1 or 2; both remain readable.
-Older Celox builds cannot read version 3.
+The writer selects a format version based on the saved state. For example,
+pending assignments with string IDs use at least version 11. A loader
+rejects versions newer than it understands. Rebuild native program images
+made before the addition of string fields in arrays of records.
 
 The `celox` command line tool inspects state files:
 

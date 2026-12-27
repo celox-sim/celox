@@ -1321,8 +1321,12 @@ keeps the caller's outer bounds and uses `[5:3]` for each row.
 Elements can be unpacked structs with
 integral, string, `real` or `shortreal` fields. A fixed-size array field may
 contain integers, enums, packed structs, untagged packed unions,
-`real`, `shortreal`, `string` or `chandle` values. An array of records can mix two-state and
-four-state integers, `real`, `shortreal` and `chandle` in each element.
+`real`, `shortreal`, `string` or `chandle` values. An array of records can mix
+two-state and four-state integers, `real`, `shortreal`, `chandle` and `string`
+in each element. For example, if each record contains `string words[5:4]`,
+`items[5].words[4]` in SV maps to `items[1].words[0]` in C for the declaration
+above. Celox preserves the strings across a timed callback and copies back
+the updated fields when the call returns.
 Inner dimensions can also have variable length. When rows differ in length,
 `svGetArrayPtr` returns null and `svSizeOfArray` returns zero. Access each
 element by its indices, for example with `svGetArrElemPtr2`. An index
@@ -1355,7 +1359,7 @@ On Linux, precompiled libraries referencing the array API also need `cc`.
 
 Fixed-size unpacked arrays use C layout, with the lowest index first along
 each dimension. An array element can be an unpacked struct that combines
-two-state and four-state fields, floating-point values or `chandle` fields.
+two-state and four-state fields, floating-point values, strings and `chandle` fields.
 A dynamic array or queue can be passed to a fixed-size
 formal with an equivalent element type. The length must match on entry
 for `input` and `inout`. An `output` replaces the contents on return.
