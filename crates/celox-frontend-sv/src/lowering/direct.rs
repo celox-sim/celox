@@ -662,7 +662,13 @@ pub(super) fn lower_with<'a>(
             &mut warnings,
         );
         let mut names = HashSet::default();
-        sampling = history::Sampling::declare(module, &mut pm, &mut initial_copies, &mut names)?;
+        sampling = history::Sampling::declare(
+            module,
+            &mut pm,
+            &mut initial_copies,
+            &mut sample_shadows,
+            &mut names,
+        )?;
         let mut names: Vec<_> = names.into_iter().collect();
         names.sort_unstable();
         for name in names {
