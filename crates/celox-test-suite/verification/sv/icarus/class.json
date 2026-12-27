@@ -2423,6 +2423,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:33: error: Syntax error in task arguments.\n<case>/source_0.sv:33: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::fixed_property_slice_through_inout",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

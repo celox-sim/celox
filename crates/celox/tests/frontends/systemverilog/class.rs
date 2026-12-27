@@ -6488,6 +6488,28 @@ fn fixed_size_array_properties_are_not_written_through_other_places() {
     );
 }
 
+// The interpreter must size the concatenation around a flattened real
+// array from the payload, even though its heap handle has just 32 bits.
+#[test]
+fn interpreter_preserves_high_elements_of_real_property_slices() {
+    let source = "class C; real data[3]; endclass
+        module Top(output bit good);
+            C c;
+            real pair[2];
+            initial begin
+                c = new;
+                c.data = '{1.25, 2.5, -3.75};
+                pair = c.data[1:2];
+                good = pair[0] == 2.5 && pair[1] == -3.75;
+            end
+        endmodule";
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("class.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("good")), 1u8.into());
+}
+
 #[test]
 fn fixed_size_array_properties_meet_ordinary_arrays() {
     // An ordinary array of as many elements of an equivalent type is
@@ -6508,39 +6530,29 @@ fn fixed_size_array_properties_meet_ordinary_arrays() {
             $display(\"%0d %0d %0d %0d\", c.tab == m, m == c.tab, c.tab != m, c.tab == d);
             c.tab = d;
             $display(\"%p %0d %0d\", c.tab, c.tab[0], $bits(c.pairs));
+            m = c.tab[1:0];
+            $display(\"%0d %0d\", m[1], m[2]);
         end
     endmodule";
     assert_eq!(
         super::hierarchical_references::displayed(source),
-        ["1 1 0 0", "'{5, 6} 5 80"]
+        ["1 1 0 0", "'{5, 6} 5 80", "6 5"]
     );
-    for (statement, message) in [
-        (
-            "m = c.tab[1:0];",
-            "slice of a fixed-size array class property",
-        ),
-        (
-            "t(c.tab);",
-            "fixed-size array class property as a ref or const ref argument",
-        ),
-    ] {
-        let source = format!(
-            "class C; int tab[2]; endclass
-            module Top;
-                C c;
-                int m[2];
-                task automatic t(ref int a[2]); endtask
-                initial begin c = new; {statement} end
-            endmodule"
-        );
-        let error = celox::Simulation::from_sv_sources(
-            vec![(source.as_str(), Path::new("class.sv"))],
-            "Top",
-        )
+    let source = "class C; int tab[2]; endclass
+        module Top;
+            C c;
+            task automatic t(ref int a[2]); endtask
+            initial begin c = new; t(c.tab); end
+        endmodule";
+    let error = celox::Simulation::from_sv_sources(vec![(source, Path::new("class.sv"))], "Top")
         .build()
-        .expect_err(statement);
-        assert!(error.to_string().contains(message), "{statement}: {error}");
-    }
+        .expect_err("t(c.tab)");
+    assert!(
+        error
+            .to_string()
+            .contains("fixed-size array class property as a ref or const ref argument"),
+        "{error}"
+    );
 }
 
 #[test]

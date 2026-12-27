@@ -695,6 +695,17 @@
     },
     {
       "category": "Types",
+      "detail": "class::fixed_property_slice_through_inout at 9008:3: assert_eq good: expected 0x7, got 0x3",
+      "expectation": "Simulation",
+      "name": "class::fixed_property_slice_through_inout",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "class::foreign_generic_constructor_lexical_scope at 4535:26: assert_eq result: expected 0x17, got 0x14",
       "expectation": "Simulation",
       "name": "class::foreign_generic_constructor_lexical_scope",

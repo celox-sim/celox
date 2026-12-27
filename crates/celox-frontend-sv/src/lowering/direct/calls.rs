@@ -397,7 +397,9 @@ impl<'a> Context<'a> {
                 }
                 // A plain member of an immutable record can be an output
                 // even without a real or string conversion around it.
-                if ff::process::record_member(actual).is_some() {
+                if ff::process::record_member(actual).is_some()
+                    || ff::PropertyRecord::fixed_slice(actual)
+                {
                     self.copy_member(actual, value, &mut outputs, &mut deferred, &mut result)?;
                     continue;
                 }
@@ -493,7 +495,25 @@ impl<'a> Context<'a> {
             base = expr;
         }
         let mut update = None;
-        if let SourceExpr::Call {
+        // Materialize the fixed array after capturing its owner and
+        // indices. A call in the slice position may change a sibling.
+        if let Some((record, _, width)) = ff::PropertyRecord::fixed_array(base) {
+            let owner = self.capture_record_owner(record.owner, outputs, result)?;
+            let local = result(
+                self,
+                CopySlot::Scratch {
+                    width,
+                    signed: false,
+                },
+            )?;
+            let SourceExpr::Ident(name) = &local else {
+                return None;
+            };
+            let [store]: [_; 1] = record.stores(&owner, &local).try_into().ok()?;
+            let load = assign(LValue::Ident(name.clone()), record.read(&owner));
+            *base = local;
+            update = Some((load, SourceStmt::Eval(store)));
+        } else if let SourceExpr::Call {
             callee: Callee::Object(unbox),
             args,
             ..
