@@ -234,6 +234,7 @@ fn called_in(expr: &Expr, called: &mut HashSet<String>) {
 pub(super) fn build(
     packages: &packages::Packages,
     declarations: &mut virtual_interfaces::VirtualInterfaces,
+    design: &mut packages::Design,
 ) -> Converted<Subroutines> {
     let mut built = Subroutines::default();
     let mut pending = Vec::new();
@@ -248,14 +249,8 @@ pub(super) fn build(
         .collect();
     interfaces.sort_by(|left, right| left.0.cmp(right.0));
     for (key, declaration) in interfaces {
-        let (subroutines, outward) = specialization(
-            packages,
-            &mut packages.design(),
-            key,
-            declaration,
-            &HashMap::default(),
-            &[],
-        )?;
+        let (subroutines, outward) =
+            specialization(packages, design, key, declaration, &HashMap::default(), &[])?;
         built.extend(subroutines);
         if !outward.is_empty() {
             pending.push((key.clone(), outward));
