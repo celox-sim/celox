@@ -871,9 +871,27 @@ impl<'a> PropertyRecord<'a> {
             return false;
         };
         while let Expr::Select { expr, .. } = actual {
+            // A fixed array member may be selected from a record
+            // in a container. Update the member in the current record.
+            if super::process::record_member(expr).is_some() {
+                return true;
+            }
             actual = expr;
         }
         PropertyRecord::fixed_array(actual).is_some()
+    }
+
+    /// A field of a record property can already be stored as raw bits.
+    /// Its owner and contents must also be captured before a partial write.
+    pub(in crate::lowering) fn flat_array(
+        expr: &'a sv::ir::Expr,
+    ) -> Option<(Self, sv::ir::ObjectField, usize)> {
+        let (owner, field) = super::process::property_load(expr)?;
+        let property = Self {
+            owner,
+            fields: vec![PropertyField { field, array: None }],
+        };
+        Some((property, field, field.width as usize))
     }
 
     /// A flattened fixed-array property retains its storage load as

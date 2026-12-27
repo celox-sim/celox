@@ -1685,6 +1685,17 @@
     },
     {
       "category": "Types",
+      "detail": "class::reversed_property_slice_through_inout at 9052:3: assert_eq good: expected 0x7, got 0x0",
+      "expectation": "Simulation",
+      "name": "class::reversed_property_slice_through_inout",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "class::scalar_class_handle_dimensions at 8249:3: assert_eq types_ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "class::scalar_class_handle_dimensions",

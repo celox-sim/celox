@@ -73,6 +73,7 @@ use num_traits::{ToPrimitive, Zero};
 
 pub(super) use actuals::*;
 use assign::*;
+pub(super) use dpi_arrays::{reversed_slice, slice_output};
 pub(super) use edge_process::*;
 use events::*;
 use inline_calls::*;

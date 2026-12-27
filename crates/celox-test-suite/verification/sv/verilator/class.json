@@ -1051,6 +1051,39 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:31:40: Slice selection '[3:4]' has reversed range order versus data type's '[5:3]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   31 |         pair = owner().item.data[idx()][3:4];\n      |                                        ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:33:38: Slice selection '[3:4]' has reversed range order versus data type's '[5:3]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   33 |         edit(owner().item.data[idx()][3:4]);\n      |                                      ^\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "class::reversed_property_slice_through_inout",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:23:17: Slice selection '[1:0]' has reversed range order versus data type's '[0:3]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   23 |         h.edit(a[1:0]);\n      |                 ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:26:26: Slice selection '[3:2]' has reversed range order versus data type's '[0:3]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   26 |         Editor::fill(.x(a[3:2]));\n      |                          ^\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "class::reversed_slice_through_class_method",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:25:31: Slice selection '[1:0]' has reversed range order versus data type's '[0:3]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   25 |         h.bump(packets[1].data[1:0]);\n      |                               ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:27:31: Slice selection '[1:0]' has reversed range order versus data type's '[0:3]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   27 |         h.bump(packets[i].data[1:0]);\n      |                               ^\n%Error: <case>/source_0.sv:28:29: Slice selection '[1:0]' has reversed range order versus data type's '[0:3]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   28 |         edit(packets[i].data[1:0]);\n      |                             ^\n%Error: <case>/source_0.sv:34:27: Slice selection '[1:0]' has reversed range order versus data type's '[0:3]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   34 |         edit(mixed[i].data[1:0]);\n      |                           ^\n%Error: Exiting due to 4 error(s)\n",
+      "expectation": "Simulation",
+      "name": "class::reversed_two_state_member_through_inout",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
