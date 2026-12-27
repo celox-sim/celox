@@ -101,7 +101,6 @@ A bind directive binds once however many instances of the module holding it the 
 | Aspect | Not supported |
 | --- | --- |
 | **Storage and contexts** | Nets, parameters, and `static`, `rand`, or `const` class properties |
-| **Scalar and nested members** | Equality comparisons between dynamic containers of structs containing `real` or `shortreal` members. |
 | **Fixed-size array members** | Arrays of tagged unions or class handles. For arrays of unpacked structs, elements with non-integral fields, mixed two-state and four-state fields or member initializers. Initial values on array members. Structs with array members used as ports, class properties, reference arguments or subroutine results. |
 | **Dynamic container members (7.2.1)** | Declared initial values on container members; fixed-size arrays of dynamic containers (`int a[2][$]`); `%p` of a struct with a container member; fixed-size arrays of such structs; mutating a container member of a struct stored inside another container (`q[i].m.push_back(x)`, `q[i].m[j] = x`, `q[i].m = x` — read-only there) |
 | **Fixed-size arrays of structs** | Module ports, member initializers and arrays of structs with dynamic containers or class handles |
@@ -179,7 +178,7 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | **Element types** | Named `event` elements |
 | **Associative array keys** | Wildcard `[*]` and key types other than integral types, `string`, class handles, `process` handles or virtual interfaces |
 | **Literals, `new[]`, and assignments** | Dynamic-array slices and writes to queue slices. Keyed patterns for dynamic arrays and queues, except the default-only constructor form. Associative arrays as sequences in concatenations. Nonblocking element writes. Compound element assignments with side effects in the receiver or index, or with string, handle, or container elements. |
-| **Ordering and comparison (7.12.2)** | `sort`/`rsort` without `with` on unpacked structs or class handles; ordering multidimensional fixed arrays or fixed array variables of unpacked structs; comparison of containers of unpacked structs with dynamic-array, queue, or associative-array members; `==`/`!=` on containers of unpacked structs that mix 2-state and 4-state members or have 4-state members wider than 64 bits in all |
+| **Ordering and comparison (7.12.2)** | `sort`/`rsort` without `with` on unpacked structs or class handles; ordering multidimensional fixed arrays or fixed array variables of unpacked structs; comparison of containers of unpacked structs with dynamic-array, queue, or associative-array members |
 | **Queries and subroutine formals** | Type queries (`$bits`, …) on `string`- or class-valued queue pop results; queries selecting a nested variable-size dimension or using a nonconstant dimension number on mixed arrays. Inner-dimension queries on other dynamic containers. Associative bound queries; function return values of container type; class properties or container elements as `output`/`inout` actuals; actuals whose element type differs from the formal's |
 
 ### Reference arguments {#reference-arguments}

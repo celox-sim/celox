@@ -2638,3 +2638,27 @@ endmodule
   (assert_eq fixed_value 23) (assert_eq field_value 31)
   (assert_eq first 31) (assert_eq second 47) (assert_eq invalid 1) (assert_eq remaining 0)
   (assert_eq calls 3) (assert_eq rows 1))
+
+(case record_comparison_unknown_and_unequal_fields
+  (source "record_comparison_unknown.sv" #"
+module Top(output bit [3:0] good);
+    typedef struct { int id; logic [68:0] v; } word_t;
+    word_t a[$], b[$], x;
+    initial begin
+        x.id = 3;
+        x.v = 69'hf_0000_0000_0000_x001;
+        a.push_back(x);
+        b.push_back(x);
+        good[0] = (a == b) === 1'bx && a === b;
+        b[0].v = 69'hf_0000_0000_0000_z001;
+        good[1] = (a != b) === 1'bx && a !== b;
+        b[0].v = 69'he_0000_0000_0000_x001;
+        good[2] = (a == b) === 1'b0 && a !== b;
+        b[0].v = a[0].v;
+        b[0].id = 4;
+        good[3] = (a == b) === 1'b0 && a !== b;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 0)
+  (assert_eq good 15))

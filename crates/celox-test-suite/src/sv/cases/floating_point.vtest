@@ -1016,3 +1016,25 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 7))
+
+(case record_array_value_comparison
+  (source "record_array_value_comparison.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { real channel[2]; int count; } sample_t;
+    sample_t a[], b[];
+    initial begin
+        a = new[2];
+        b = new[2];
+        a[1].channel[0] = 0.0;
+        b[1].channel[0] = $bitstoreal(64'h8000000000000000);
+        good[0] = a == b && a === b;
+        a[0].count = 7;
+        good[1] = a != b && a !== b;
+        a[1].channel[1] = $bitstoreal(64'h7ff8000000000001);
+        b = a;
+        good[2] = a != b && a !== b;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))

@@ -635,10 +635,14 @@ impl Eval<'_> {
             }
             ContainerMethod::Equal { case } => {
                 let raw = call(
-                    if case { heap::CASE_EQUAL } else { heap::EQUAL },
+                    if case || !self.backend.four_state {
+                        heap::CASE_EQUAL
+                    } else {
+                        heap::EQUAL
+                    },
                     a,
                     b,
-                    if self.backend.four_state { c } else { 0 },
+                    c,
                 );
                 return Ok(element(raw, raw >> 1));
             }
