@@ -986,6 +986,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::dynamic_array_slices_keep_missing_slots at 3905:3: assert_eq good: expected 0x1f, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::dynamic_array_slices_keep_missing_slots",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

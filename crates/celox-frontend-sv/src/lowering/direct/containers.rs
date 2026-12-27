@@ -236,7 +236,11 @@ impl Context<'_> {
             Concat => Method::Call(heap::CONCAT),
             Merge => Method::Call(heap::MERGE),
             Slice => Method::Slice,
-            IndexedSlice { .. } => Method::Call(heap::INDEXED_SLICE),
+            IndexedSlice { reverse, .. } => Method::Call(if reverse {
+                heap::REVERSED_SLICE
+            } else {
+                heap::INDEXED_SLICE
+            }),
             Convert if associative => Method::Call(heap::REF_VALUE),
             Convert => Method::Convert,
             Literal => Method::Literal,
@@ -362,7 +366,7 @@ impl Context<'_> {
                 values.push(constant(element_bits.map_or(heap::STRING_BITS, u64::from)));
             }
             Bound { depth } => values.push(constant(depth.into())),
-            IndexedSlice { span } => values.push(constant(span as u64)),
+            IndexedSlice { span, .. } => values.push(constant(span as u64)),
             Shuffle => values.push(self.random(sv::ir::SystemFunction::Urandom, &[])?),
             _ => {}
         }
@@ -407,11 +411,15 @@ impl Context<'_> {
                 values,
             ),
         };
-        Some(if matches!(op, New | Merge) {
-            fill_rows(result, layout, self.four_state)
-        } else {
-            result
-        })
+        Some(
+            if matches!(op, New | Merge)
+                || layout.kind == ContainerKind::Dynamic && matches!(op, IndexedSlice { .. })
+            {
+                fill_rows(result, layout, self.four_state)
+            } else {
+                result
+            },
+        )
     }
 
     pub(in crate::lowering) fn container_receiver(

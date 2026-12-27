@@ -161,8 +161,8 @@ impl Ff<'_, '_> {
 
     /// Clamp arbitrary integral bounds before the signed 64-bit heap ABI.
     /// Preserve negative bases for indexed slices. Overflow on either
-    /// side remains out of range. Unknown bounds make the range empty.
-    pub(super) fn queue_slice_bound(
+    /// side remains out of range. Unknown bounds select no valid indices.
+    pub(super) fn slice_bound(
         &mut self,
         expr: &sv::ir::Expr,
         lower: bool,
@@ -551,16 +551,26 @@ impl Ff<'_, '_> {
                 let source = self.handle(&args[0])?;
                 self.heap_call(code(heap::REF_VALUE), &[source])
             }
-            IndexedSlice { span } => {
+            IndexedSlice { span, reverse } => {
                 let source = self.handle(&args[0])?;
-                let base = self.queue_slice_bound(&args[1], true)?;
+                let base = self.slice_bound(&args[1], true)?;
                 let count = self.constant64(span as u64);
-                self.heap_call(code(heap::INDEXED_SLICE), &[source, base, count])
+                let opcode = if reverse {
+                    heap::REVERSED_SLICE
+                } else {
+                    heap::INDEXED_SLICE
+                };
+                let result = self.heap_call(code(opcode), &[source, base, count]);
+                if layout.kind == ContainerKind::Dynamic {
+                    self.fill_fixed_elements(&layout, result)
+                } else {
+                    result
+                }
             }
             Slice => {
                 let source = self.handle(&args[0])?;
-                let lo = self.queue_slice_bound(&args[1], true)?;
-                let hi = self.queue_slice_bound(&args[2], false)?;
+                let lo = self.slice_bound(&args[1], true)?;
+                let hi = self.slice_bound(&args[2], false)?;
                 self.heap_call(code(heap::SLICE), &[source, lo, hi])
             }
             Keyed { default } => {

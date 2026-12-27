@@ -238,7 +238,7 @@ impl Ff<'_, '_> {
                 place: None,
                 two_state: two_state_member(place),
                 encoded: None,
-                queue_slice: None,
+                sequence_slice: None,
             },
             read,
             guards,
@@ -511,7 +511,7 @@ impl Ff<'_, '_> {
                 parts: vec![part],
                 two_state: false,
                 encoded: None,
-                queue_slice: None,
+                sequence_slice: None,
                 place: Some(SystemPlace {
                     local,
                     load,
@@ -662,10 +662,10 @@ impl Ff<'_, '_> {
         actual: &SystemActual,
         value: &sv::ir::Expr,
     ) -> Result<(), sv::AnalyzerError> {
-        let queue;
-        let value = if let Some(slice) = &actual.queue_slice {
-            queue = self.write_dpi_queue_slice(slice, value)?;
-            &queue
+        let sequence;
+        let value = if let Some(slice) = &actual.sequence_slice {
+            sequence = self.write_dpi_sequence_slice(slice, value)?;
+            &sequence
         } else {
             value
         };
@@ -745,7 +745,7 @@ pub(in crate::lowering) struct SystemActual {
     /// Scalar type encoded by a selection of record or array storage.
     encoded: Option<sv::ir::DpiType>,
     /// The queue and range selected before calling a DPI import.
-    pub(super) queue_slice: Option<Box<super::dpi_arrays::QueueSlice>>,
+    pub(super) sequence_slice: Option<Box<super::dpi_arrays::SequenceSlice>>,
 }
 
 impl SystemActual {
@@ -756,7 +756,7 @@ impl SystemActual {
             place: None,
             two_state: false,
             encoded: None,
-            queue_slice: None,
+            sequence_slice: None,
         }
     }
 }

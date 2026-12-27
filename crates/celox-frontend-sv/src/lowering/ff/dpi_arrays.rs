@@ -131,11 +131,11 @@ fn array_bounds(
     Ok(bounds)
 }
 
-/// Copy-out reloads the captured queue and replaces only the elements
-/// that C could access. The source range may be empty or clipped (7.10.1).
-pub(super) struct QueueSlice {
-    queue: Expr,
-    below_base: u64,
+/// Copy-out reloads the captured sequence. Queue ranges are clipped
+/// (7.10.1). Dynamic array slices retain all their indices (7.4.5).
+pub(super) struct SequenceSlice {
+    sequence: Expr,
+    write_parameter: u64,
     start: Expr,
     selected: Expr,
 }
@@ -359,13 +359,20 @@ impl<'m> Ff<'_, 'm> {
             && let [Some(base), Some(lo), ..] = args.as_slice()
         {
             use celox_design::ValueKind;
-            let (mut target, queue, guards) = self.capture_system_actual(base)?;
-            // Evaluate the queue and then its bounds exactly once.
+            let (mut target, sequence, guards) = self.capture_system_actual(base)?;
+            // Evaluate the sequence and then its bounds exactly once.
             // Keep the original location for a fresh read after any wait.
-            let handle = self.heap_operand(&queue, None, Some(ValueKind::ObjRef))?;
+            let handle = self.heap_operand(&sequence, None, Some(ValueKind::ObjRef))?;
             let start = self.heap_operand(lo, None, None)?;
-            let below_base = match slice_op {
-                sv::ir::ContainerOp::IndexedSlice { span } if *span < 0 => span.unsigned_abs() - 1,
+            let write_parameter = match slice_op {
+                sv::ir::ContainerOp::IndexedSlice { span, reverse } if *span < 0 => {
+                    let offset = span.unsigned_abs() - 1;
+                    if *reverse {
+                        offset | celox_heap::containers::REVERSE_SLICE_ORDER
+                    } else {
+                        offset
+                    }
+                }
                 _ => 0,
             };
             let mut args = args.clone();
@@ -377,9 +384,9 @@ impl<'m> Ff<'_, 'm> {
                 arg_order: Vec::new(),
             };
             let selected = self.heap_operand(&slice, None, Some(ValueKind::ObjRef))?;
-            target.queue_slice = Some(Box::new(QueueSlice {
-                queue,
-                below_base,
+            target.sequence_slice = Some(Box::new(SequenceSlice {
+                sequence,
+                write_parameter,
                 start,
                 selected: selected.clone(),
             }));
@@ -936,7 +943,11 @@ impl<'m> Ff<'_, 'm> {
             // fields. Its bounds still come from the SV declaration.
             let fixed = actual_type
                 .and_then(|ty| ty.sequence_dimension())
-                .is_some_and(|(bounds, _)| bounds.is_some());
+                .is_some_and(|(bounds, _)| bounds.is_some())
+                // A slice of a dynamic array has fixed size and can
+                // supply an unsized output formal (7.4.5, 7.7).
+                || sequence.is_some_and(|s| s.slice && s.ty.sequence_layout()
+                    .is_some_and(|layout| layout.kind == sv::ir::ContainerKind::Dynamic));
             let mut output_bound = None;
             let output = if !formal.is_input() && !fixed {
                 // A sized output is assigned to the caller on return. Its
@@ -1281,21 +1292,21 @@ impl<'m> Ff<'_, 'm> {
         name
     }
 
-    pub(super) fn write_dpi_queue_slice(
+    pub(super) fn write_dpi_sequence_slice(
         &mut self,
-        slice: &QueueSlice,
+        slice: &SequenceSlice,
         value: &Expr,
     ) -> Result<Expr, sv::AnalyzerError> {
         use celox_heap::containers as heap;
         let current =
-            self.heap_operand(&slice.queue, None, Some(celox_design::ValueKind::ObjRef))?;
-        let start = self.queue_slice_bound(&slice.start, true)?;
+            self.heap_operand(&slice.sequence, None, Some(celox_design::ValueKind::ObjRef))?;
+        let start = self.slice_bound(&slice.start, true)?;
         // Keep both handles so the heap can check the original slice's
         // length before changing any elements or live reference cells.
         let pair = Expr::Concat(vec![slice.selected.clone(), value.clone()]);
         let values = self.integer_of_width(&pair, 64, false)?;
         let current = self.handle(&current)?;
-        let code = ops::encode(heap::WRITE_SLICE, slice.below_base);
+        let code = ops::encode(heap::WRITE_SLICE, slice.write_parameter);
         let result = self.heap_call(code, &[current, values, start]);
         Ok(Expr::Ident(self.dpi_sequence_temp(result)))
     }
