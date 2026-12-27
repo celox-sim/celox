@@ -3508,19 +3508,27 @@ fn flattens_unpacked_array_range_selections() {
     );
     assert!(*array_slice_reversed);
     let ir::Expr::Concat(parts) = assignment.rhs() else {
-        panic!("expected an element-ordered unpacked range expression");
+        panic!("expected an anonymous array");
     };
-    assert_eq!(parts.len(), 2);
-    let ir::Expr::Select { msb, lsb, .. } = &parts[0] else {
-        panic!("expected the first unpacked range element selection");
+    let [
+        ir::Expr::Call {
+            callee: ir::Callee::Stream(stream),
+            args,
+            ..
+        },
+    ] = parts.as_slice()
+    else {
+        panic!("expected a permutation of the unpacked range");
     };
-    assert_eq!(eval_test_const_expr(msb), Some(7));
-    assert_eq!(eval_test_const_expr(lsb), Some(0));
-    let ir::Expr::Select { msb, lsb, .. } = &parts[1] else {
-        panic!("expected the second unpacked range element selection");
+    let [Some(ir::Expr::Select { expr, msb, lsb, .. })] = args.as_slice() else {
+        panic!("expected a single read of the selected range");
     };
+    assert!(matches!(&**expr, ir::Expr::Ident(name) if name == "source"));
     assert_eq!(eval_test_const_expr(msb), Some(15));
-    assert_eq!(eval_test_const_expr(lsb), Some(8));
+    assert_eq!(eval_test_const_expr(lsb), Some(0));
+    assert_eq!(stream.width(), 16);
+    assert_eq!(stream.blocks(16), [(0, 8), (8, 8)]);
+    assert_eq!(stream.evaluate(&[0x12ab]), Some(0xab12));
 }
 
 #[test]

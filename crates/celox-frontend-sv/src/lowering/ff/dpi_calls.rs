@@ -254,7 +254,9 @@ impl Ff<'_, '_> {
             }
             let (target, guards) = targets[position].as_ref().expect("an output has a target");
             self.check_tagged_guards(guards)?;
-            self.write_system_actual(target, &sv::ir::Expr::Ident(value))?;
+            let actual = args[position].as_ref().expect("an output has an actual");
+            let (_, value) = slice_output(actual, sv::ir::Expr::Ident(value));
+            self.write_system_actual(target, &value)?;
             self.observe_assignment(&target.parts)?;
         }
         result
