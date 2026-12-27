@@ -5,7 +5,7 @@ use crate::ir::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::block_opt::{aggregate_static_offset, store_concat_source};
+use super::block_opt::{aggregate_static_offset, coalescible_store, store_concat_source};
 use super::pass_manager::ExecutionUnitPass;
 
 pub(in crate::optimizer) struct CoalesceStoresPass {
@@ -53,7 +53,6 @@ struct StoreCandidate {
     offset: usize,
     width: usize,
     src_reg: RegisterId,
-    comb_capture_sites: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -79,7 +78,7 @@ fn coalesce_block(
     let mut sealed_groups: Vec<Vec<StoreCandidate>> = Vec::new();
 
     for (i, inst) in block.instructions.iter().enumerate() {
-        if inst.is_host_interaction() {
+        if inst.is_host_interaction() || inst.may_fail() {
             for (_, group) in groups.drain() {
                 if group.candidates.len() >= 2 {
                     sealed_groups.push(group.candidates);
@@ -88,7 +87,7 @@ fn coalesce_block(
         }
         match inst {
             SIRInstruction::Store(addr, SIROffset::Static(off), width, src, triggers, sites)
-                if triggers.is_empty() && sites.is_empty() =>
+                if coalescible_store(*width, triggers, sites) =>
             {
                 let Some(end) = off.checked_add(*width) else {
                     seal_group(&mut groups, addr, &mut sealed_groups);
@@ -112,7 +111,6 @@ fn coalesce_block(
                     offset: *off,
                     width: *width,
                     src_reg: *src,
-                    comb_capture_sites: sites.clone(),
                 });
             }
             SIRInstruction::Load(_, addr, _, _) => {
@@ -212,11 +210,7 @@ fn coalesce_block(
                 let removed_indices: Vec<usize> = sub_run.iter().map(|c| c.inst_index).collect();
 
                 // Allocate new register for Concat result
-                *reg_counter += 1;
-                while register_map.contains_key(&RegisterId(*reg_counter)) {
-                    *reg_counter += 1;
-                }
-                let concat_reg = RegisterId(*reg_counter);
+                let concat_reg = super::shared::next_register_id(register_map, reg_counter);
                 register_map.insert(
                     concat_reg,
                     RegisterType::Bit {
@@ -240,25 +234,7 @@ fn coalesce_block(
                         )
                     })
                     .collect();
-                let mut comb_capture_sites = Vec::new();
-                for site_id in sub_run
-                    .iter()
-                    .flat_map(|c| c.comb_capture_sites.iter().copied())
-                {
-                    if !comb_capture_sites.contains(&site_id) {
-                        comb_capture_sites.push(site_id);
-                    }
-                }
-
-                // Get the addr from the first candidate (all share the same addr)
-                let addr = if let SIRInstruction::Store(addr, _, _, _, _, _) =
-                    &block.instructions[sub_run[0].inst_index]
-                {
-                    *addr
-                } else {
-                    unreachable!()
-                };
-
+                let addr = sub_run[0].addr;
                 let Some(offset) = aggregate_static_offset(
                     merged_lsb,
                     total_width,
@@ -275,7 +251,7 @@ fn coalesce_block(
                         total_width,
                         concat_reg,
                         Vec::new(),
-                        comb_capture_sites,
+                        Vec::new(),
                     ),
                 ]);
 
