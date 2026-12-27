@@ -382,7 +382,9 @@ impl BodyBuilder<'_, '_, '_> {
                     Some(&dimensions_from_type(&property.r#type)),
                 )?,
             };
-            if property.field.handle == Some(system_functions::HandleProperty::String) {
+            if property.field.handle == Some(system_functions::HandleProperty::String)
+                && !property.string_array_field()
+            {
                 value = expression_binding::string_operand(value, &self.dims);
             }
             self.rename_expr(&mut value);

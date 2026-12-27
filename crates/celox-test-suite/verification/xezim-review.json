@@ -1794,6 +1794,10 @@
     "sv_nested_record_array_invalid_index": {
       "title": "Invalid indices retain writes to members of an embedded record array",
       "standard": "IEEE 1800-2023 7.4.5, Table 7-1"
+    },
+    "sv_class_record_string_array_inout": {
+      "title": "Passing a class property with a string array to an inout structure formal produces incorrect member values",
+      "standard": "IEEE 1800-2023 7.2, 7.4, 13.5"
     }
   },
   "cases": [
@@ -8395,6 +8399,14 @@
       "classification": "xezim_bug",
       "bug": "sv_nested_record_array_invalid_index",
       "note": "In xezim 0.11.7 the flags are 11 instead of 15. Index -19 is outside [4:3]. After writes at that index, the logic and int members read back 0 and 7 instead of X and 0."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::class_record_string_array_fields",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_record_string_array_inout",
+      "note": "The task copies text to names[4], copies names[5] to text and replaces names[5]. xezim 0.11.7 returns good = 4 at time 0, failing both the scalar and string array member checks."
     }
   ]
 }

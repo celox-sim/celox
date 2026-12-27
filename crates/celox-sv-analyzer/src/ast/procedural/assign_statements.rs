@@ -1075,7 +1075,9 @@ impl BodyBuilder<'_, '_, '_> {
             _ if op == "=" => bind(self.session, right)?,
             _ => expression_binding::value(right, native, &self.tree, self.session, &self.dims)?,
         };
-        if property.field.handle == Some(system_functions::HandleProperty::String) {
+        if property.field.handle == Some(system_functions::HandleProperty::String)
+            && !property.string_array_field()
+        {
             if op != "=" {
                 return Err(unsupported(format!("operator `{op}` on a string")));
             }
