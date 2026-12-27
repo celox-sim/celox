@@ -2661,3 +2661,27 @@ endmodule
   (modify (set sel (fourstate 3 1)))
   (assert_eq y (fourstate 0 2))
   (assert_eq same (fourstate 0 2)))
+
+(case conditions_survive_operand_side_effects
+  (source "saved_conditions.sv" #"
+module Top(output bit [4:0] checks, output int calls);
+    bit [1:0] flag;
+    bit [1:0] values = 2'b10;
+    function automatic bit change(input bit next_value, input bit result);
+        flag = {1'b0, next_value};
+        calls++;
+        return result;
+    endfunction
+    initial begin
+        calls = 0;
+        flag = 2;
+        checks[0] = flag && change(0, 1);
+        checks[1] = !(flag || change(1, 0));
+        checks[2] = flag ? change(0, 1) : 0;
+        checks[3] = values[flag ? 0 : change(1, 1)];
+        checks[4] = values[flag && change(0, 1)];
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq checks 31) (assert_eq calls 5))
