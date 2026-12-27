@@ -2907,6 +2907,109 @@ int begin(int a, int b) { return sum(a + b); }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_generated_header_avoids_cpp_keywords_and_field_collisions() {
+        let sv = r#"module top;
+    typedef struct {
+        int template;
+        int \item-id ;
+        int sv_x;
+        int celox_dpi_field_0;
+    } double;
+    import "DPI-C" context function int sum(input double a, input double b);
+    initial begin
+        if (sum('{23,7,4,3}, '{5,0,0,0}) != 42) $fatal(1, "C++ fields");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int sum(const celox_dpi_sum_0_t *a, const celox_dpi_sum_0_t *b) {
+    return a->celox_dpi_field_0_ + a->celox_dpi_field_1 + a->celox_dpi_field_2 +
+           a->celox_dpi_field_0 + b->celox_dpi_field_0_;
+}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let mut options =
+            fixture_options(vec![fixture(dir.path(), "top.sv", sv)], Mode::Simulation);
+        options.native.push(fixture(dir.path(), "model.cpp", c));
+        run(&options).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_generated_header_keeps_renamed_nested_types_visible() {
+        // The adapter reserves a0 for the first argument. Its fallback
+        // typedef outer_child_t must remain visible after the int member.
+        let sv = r#"module top;
+    typedef struct { int x; } a0;
+    typedef struct { int outer_child_t; a0 child; } outer;
+    import "DPI-C" context function int sum(input outer a);
+    initial begin
+        outer arg;
+        arg.outer_child_t = 23;
+        arg.child.x = 19;
+        if (sum(arg) != 42) $fatal(1, "nested typedef");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int sum(const outer *a) {
+    return a->celox_dpi_field_0 + a->child.x;
+}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let mut options =
+            fixture_options(vec![fixture(dir.path(), "top.sv", sv)], Mode::Simulation);
+        options.native.push(fixture(dir.path(), "model.cpp", c));
+        run(&options).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_generated_header_distinguishes_same_named_package_records() {
+        let sv = r#"package alpha;
+    typedef struct { int item; } data_t;
+    typedef struct { data_t nested; } body_t;
+    import "DPI-C" context function void adjust_left(inout body_t a);
+endpackage
+package beta;
+    typedef struct { byte tag; int count; } data_t;
+    typedef struct { data_t nested; } body_t;
+    import "DPI-C" context function void adjust_right(inout body_t b);
+endpackage
+module top;
+    alpha::body_t a;
+    beta::body_t b;
+    initial begin
+        a.nested.item = 1;
+        b.nested.count = 5;
+        b.nested.tag = 3;
+        alpha::adjust_left(a);
+        beta::adjust_right(b);
+        if (a.nested.item != 2 || b.nested.count != 8) $fatal(1, "unrelated SV typedefs");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void adjust_left(celox_dpi_adjust_left_0_t *a) { a->nested.item++; }
+void adjust_right(celox_dpi_adjust_right_0_t *b) { b->nested.count += b->nested.tag; }"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_generated_header_reserves_linkage_and_existing_typedefs() {
+        let sv = r#"module top;
+    typedef struct { int n; } step;
+    typedef struct { int v; } celox_dpi_step_0_t;
+    import "DPI-C" context step = function int f(input step one, input celox_dpi_step_0_t two);
+    initial begin
+        if (f('{40}, '{2}) != 42) $fatal(1, "alias");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int step(const celox_dpi_step_0_t_ *a, const celox_dpi_step_0_t *b) {
+    return a->n + b->v;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_wrappers_name_escaped_record_types_once() {
         let sv = r#"module top;
     typedef struct { int n; } \strange::type ;
