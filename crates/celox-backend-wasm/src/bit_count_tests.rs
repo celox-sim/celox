@@ -569,6 +569,102 @@ fn shifted_scalar_stores_preserve_spill_bits_and_neighbors() {
     }
 }
 
+#[test]
+fn dynamic_stores_preserve_unaligned_fields_and_both_neighbors() {
+    const BITS: usize = 320;
+    let pattern = |byte| BigUint::from_bytes_le(&[byte; BITS / 8]);
+    let destination = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address());
+    for four_state in [false, true] {
+        for (offset, width) in [
+            (7usize, 1usize),
+            (7, 3),
+            (13, 32),
+            (7, 58),
+            (15, 60),
+            (1, 63),
+            (0, 64),
+            (1, 64),
+            (7, 64),
+            (3, 65),
+            (7, 69),
+            (0, 123),
+            (6, 123),
+            (15, 129),
+            (19, 261),
+        ] {
+            let field = (BigUint::from(1u8) << width) - 1u8;
+            let initial = pattern(0xa5);
+            let initial_mask = pattern(0x5a);
+            let value = pattern(0xd3) & &field;
+            let mask = pattern(0xe6) & &field;
+            let block = BasicBlock {
+                id: BlockId(0),
+                params: Vec::new(),
+                instructions: vec![
+                    SIRInstruction::Imm(
+                        RegisterId(0),
+                        SIRValue::new_four_state(initial.clone(), initial_mask.clone()),
+                    ),
+                    SIRInstruction::Store(
+                        destination,
+                        SIROffset::Static(0),
+                        BITS,
+                        RegisterId(0),
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    SIRInstruction::Imm(
+                        RegisterId(1),
+                        SIRValue::new_four_state(value.clone(), mask.clone()),
+                    ),
+                    SIRInstruction::Imm(RegisterId(2), SIRValue::new(offset)),
+                    SIRInstruction::Store(
+                        destination,
+                        SIROffset::Dynamic(RegisterId(2)),
+                        width,
+                        RegisterId(1),
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                ],
+                terminator: SIRTerminator::Return,
+            };
+            let unit = ExecutionUnit {
+                entry_block_id: BlockId(0),
+                blocks: [(BlockId(0), block)].into_iter().collect(),
+                register_map: [
+                    (RegisterId(0), RegisterType::Logic { width: BITS }),
+                    (RegisterId(1), RegisterType::Logic { width }),
+                    (
+                        RegisterId(2),
+                        RegisterType::Bit {
+                            width: 32,
+                            signed: false,
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            };
+            let memory = run_wasm(&unit, &layout(BITS, four_state), four_state);
+            let keep = pattern(0xff) ^ (field << offset);
+            let replace = |old: BigUint, new: BigUint| (old & &keep) | (new << offset);
+            assert_eq!(
+                read_bits(&memory, 0, BITS),
+                replace(initial, value),
+                "offset={offset}, width={width}, four_state={four_state}"
+            );
+            if four_state {
+                assert_eq!(
+                    read_bits_at(&memory, OUTPUT_OFFSET + BITS / 8, 0, BITS),
+                    replace(initial_mask, mask),
+                    "mask at offset={offset}, width={width}"
+                );
+            }
+        }
+    }
+}
+
 fn assert_results(cases: &[CountCase], memory: &[u8]) {
     for (case_index, case) in cases.iter().enumerate() {
         for (op_index, expected) in case.expected.iter().copied().enumerate() {
