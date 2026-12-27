@@ -1255,6 +1255,31 @@ fn resolve_alias(mut reg: VReg, aliases: &HashMap<VReg, VReg>) -> VReg {
     reg
 }
 
+/// Blocks can appear before their dominators in layout order. Only after
+/// collecting all copies can each use be redirected to a surviving definition.
+fn collapse_copy_chains(aliases: &mut [Option<VReg>]) {
+    let mut path = Vec::new();
+    for i in 0..aliases.len() {
+        let Some(src) = aliases[i] else { continue };
+        if aliases[src.0 as usize].is_none() {
+            continue;
+        }
+
+        // Each indirect edge becomes direct on the first traversal. Taking
+        // visited edges also bounds the walk on malformed cyclic input.
+        let mut root = VReg(i as u32);
+        while let Some(next) = aliases[root.0 as usize].take() {
+            path.push(root);
+            root = next;
+        }
+        for reg in path.drain(..) {
+            if reg != root {
+                aliases[reg.0 as usize] = Some(root);
+            }
+        }
+    }
+}
+
 /// Copy propagation: replace every full-word copy, and every `Mov32` whose
 /// source is already structurally proven zero-extended to 32 bits, with its
 /// source throughout the function. A `Mov32` from an arbitrary 64-bit source
@@ -1293,18 +1318,13 @@ fn copy_propagate(func: &mut MFunction) {
                 }
                 _ => None,
             };
-            if let Some((dst, src)) = copy {
-                // Resolve transitively: if src is itself an alias, follow the chain
+            if let Some((dst, src)) = copy
+                && dst != src
+            {
                 if aliases.is_empty() {
                     aliases.resize(count, None);
                 }
-                let mut target = src;
-                while let Some(next) = aliases[target.0 as usize] {
-                    target = next;
-                }
-                if dst != target {
-                    aliases[dst.0 as usize] = Some(target);
-                }
+                aliases[dst.0 as usize] = Some(src);
             }
         }
     }
@@ -1312,6 +1332,7 @@ fn copy_propagate(func: &mut MFunction) {
     if aliases.is_empty() {
         return;
     }
+    collapse_copy_chains(&mut aliases);
 
     // Rewrite surviving uses and drop the copies in one traversal.
     let lookup = |v: VReg| aliases[v.0 as usize];

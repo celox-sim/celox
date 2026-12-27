@@ -350,3 +350,60 @@ fn sparse_copy_chains_rewrite_phi_inputs_but_retain_truncations() {
         func.verify();
     }
 }
+
+#[test]
+fn copy_propagates_backwards_layout_chains_into_stores_and_phi_edges() {
+    // Execution order is 0 -> 3 -> 2 -> 1 -> 4. This is valid SSA even
+    // though the alias for each source is recorded after the alias using it.
+    let mut func = make_func(
+        vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 0,
+                size: OpSize::S64,
+            },
+            MInst::Jump { target: BlockId(3) },
+        ],
+        5,
+    );
+    for n in 1..=3 {
+        let dst = VReg(4 - n);
+        let mut insts = vec![MInst::Mov {
+            dst,
+            src: VReg(3 - n),
+        }];
+        if n == 1 {
+            insts.push(MInst::Store {
+                base: BaseReg::SimState,
+                offset: 8,
+                src: dst,
+                size: OpSize::S64,
+            });
+        }
+        insts.push(MInst::Jump {
+            target: BlockId(if n == 1 { 4 } else { n - 1 }),
+        });
+        func.push_block(MBlock {
+            id: BlockId(n),
+            phis: vec![],
+            insts,
+        });
+    }
+    func.push_block(MBlock {
+        id: BlockId(4),
+        phis: vec![PhiNode {
+            dst: VReg(4),
+            sources: vec![(BlockId(1), VReg(3))],
+        }],
+        insts: vec![MInst::Return],
+    });
+    func.verify();
+    copy_propagate(&mut func);
+    func.verify();
+    assert!(matches!(
+        func.blocks[1].insts[0],
+        MInst::Store { src: VReg(0), .. }
+    ));
+    assert_eq!(func.blocks[4].phis[0].sources, [(BlockId(1), VReg(0))]);
+}
