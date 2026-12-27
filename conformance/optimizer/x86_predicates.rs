@@ -27,6 +27,11 @@ fn check_select(code: &[u8], byte_only: bool) -> Result<(), String> {
     let mut selected = no.clone();
     for i in Decoder::new(64, code, DecoderOptions::NONE) {
         match (i.mnemonic(), i.op0_register(), i.op1_register()) {
+            (M::And, R::RAX, R::None) if i.op1_kind() != iced_x86::OpKind::Memory => {
+                acc = acc.binary("bvand", &Bv::literal(64, i.immediate(1)));
+                carry = Some("false".into());
+                nonzero = Some(acc.nonzero());
+            }
             (M::Cmp, R::RCX, R::RDX) => {
                 carry = Some(pred.clone());
                 nonzero = Some(format!("(distinct {left} {right})"));
@@ -78,19 +83,24 @@ fn formal_x86_predicate_select() {
     assignment.set(no, PhysReg::R8);
     for byte_only in [true, false] {
         for clobber in [true, false] {
-            let mut asm = EmitAssembler::new(64).unwrap();
-            if byte_only {
-                asm.predicates.byte_only.insert(cond);
+            for mask in [None, Some(255), Some(-1)] {
+                let mut asm = EmitAssembler::new(64).unwrap();
+                if let Some(mask) = mask {
+                    asm.and(rax, mask).unwrap();
+                }
+                if byte_only {
+                    asm.predicates.byte_only.insert(cond);
+                }
+                asm.cmp(rcx, rdx).unwrap();
+                asm.predicate_value(&assignment, cond, CmpKind::LtU)
+                    .unwrap();
+                if clobber {
+                    asm.xor(esi, esi).unwrap();
+                }
+                let kind = asm.predicate_flags(&assignment, cond).unwrap();
+                asm.select_flags(&assignment, no, yes, no, kind).unwrap();
+                check_select(&asm.assemble(0).unwrap(), byte_only).unwrap();
             }
-            asm.cmp(rcx, rdx).unwrap();
-            asm.predicate_value(&assignment, cond, CmpKind::LtU)
-                .unwrap();
-            if clobber {
-                asm.xor(esi, esi).unwrap();
-            }
-            let kind = asm.predicate_flags(&assignment, cond).unwrap();
-            asm.select_flags(&assignment, no, yes, no, kind).unwrap();
-            check_select(&asm.assemble(0).unwrap(), byte_only).unwrap();
         }
     }
 
