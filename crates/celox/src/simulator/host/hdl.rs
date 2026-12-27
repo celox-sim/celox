@@ -3,6 +3,21 @@ use super::*;
 use celox_design::{HostRequestSite, PortTypeKind, ValueKind};
 use celox_runtime::{Halt, SimulatorErrorCode};
 
+/// A partly selected memory has a size but no integral value to read.
+enum HdlSelection {
+    Array(usize),
+    Bits(SignalSlot, usize, usize),
+}
+
+impl HdlSelection {
+    fn size(self) -> usize {
+        match self {
+            Self::Array(count) => count,
+            Self::Bits(_, _, width) => width,
+        }
+    }
+}
+
 impl<B: SimBackend> Simulator<B> {
     pub(crate) fn run_hdl_read_request(
         &mut self,
@@ -28,7 +43,7 @@ impl<B: SimBackend> Simulator<B> {
                     u32::from(selected.is_some())
                 } else {
                     selected
-                        .and_then(|(_, _, width)| u32::try_from(width).ok())
+                        .and_then(|selection| u32::try_from(selection.size()).ok())
                         .unwrap_or(0)
                 };
                 self.backend.set(status.id, result);
@@ -37,7 +52,10 @@ impl<B: SimBackend> Simulator<B> {
             }
             _ => return Err(SimulatorErrorCode::InternalError.into()),
         };
-        let success = selected.is_some_and(|(signal, offset, width)| {
+        let success = selected.is_some_and(|selection| {
+            let HdlSelection::Bits(signal, offset, width) = selection else {
+                return false;
+            };
             if width > output.width {
                 return false;
             }
@@ -55,7 +73,7 @@ impl<B: SimBackend> Simulator<B> {
         Ok(())
     }
 
-    fn hdl_selection(&mut self, path: &str) -> Option<(SignalSlot, usize, usize)> {
+    fn hdl_selection(&mut self, path: &str) -> Option<HdlSelection> {
         let path = path.strip_prefix("$root.").unwrap_or(path);
         // Brackets in an instance path belong to that instance. Selections
         // of the final signal are interpreted in its declared index space.
@@ -81,8 +99,7 @@ impl<B: SimBackend> Simulator<B> {
             address
         };
         let metadata = self.program.design.semantic().state_objects.get(&address)?;
-        if !metadata.array_dims.is_empty()
-            || metadata.value_kind != ValueKind::Bits
+        if metadata.value_kind != ValueKind::Bits
             || matches!(
                 metadata.type_kind,
                 PortTypeKind::Real | PortTypeKind::ShortReal | PortTypeKind::String
@@ -90,10 +107,45 @@ impl<B: SimBackend> Simulator<B> {
         {
             return None;
         }
-        let signal = self.backend.resolve_signal(&address);
+        let mut signal = self.backend.resolve_signal(&address);
         let variable = self.program.design.variable(&address)?;
         let mut width = signal.width;
-        let mut offset = 0;
+        let mut offset = 0usize;
+        if variable.unpacked_ranges.len() != metadata.array_dims.len() {
+            return None;
+        }
+        // Unpacked elements are stored starting at the left bound.
+        // Packed dimensions below count from their right bound instead.
+        for (&(left, right), &count) in variable.unpacked_ranges.iter().zip(&metadata.array_dims) {
+            if selectors.is_empty() {
+                return Some(HdlSelection::Array(count));
+            }
+            let (index, rest) = selectors.strip_prefix('[')?.split_once(']')?;
+            let index = index.trim().parse::<i128>().ok()?;
+            if !(left.min(right)..=left.max(right)).contains(&index) {
+                return None;
+            }
+            let position = usize::try_from(index.abs_diff(left)).ok()?;
+            width = width.checked_div(count)?;
+            offset = offset.checked_add(position.checked_mul(width)?)?;
+            selectors = rest;
+        }
+        // A strided memory can be read one element at a time. Preserve the
+        // original plane size, which locates the matching X/Z bits.
+        if !metadata.array_dims.is_empty()
+            && let Some(layout) = &mut signal.array_layout
+        {
+            let index = offset.checked_div(width)?;
+            if layout.element_width != width || index >= layout.element_count {
+                return None;
+            }
+            signal.offset = signal
+                .offset
+                .checked_add(index.checked_mul(layout.element_stride)?)?;
+            signal.width = width;
+            layout.element_count = 1;
+            offset = 0;
+        }
         let mut bounds = variable.packed_ranges.iter().copied();
         let mut implicit = variable.packed_ranges.is_empty();
         while !selectors.is_empty() {
@@ -120,6 +172,6 @@ impl<B: SimBackend> Simulator<B> {
             }
             selectors = rest;
         }
-        Some((signal, offset, width))
+        Some(HdlSelection::Bits(signal, offset, width))
     }
 }
