@@ -1260,16 +1260,8 @@ pub(super) fn interface_outputs(
             continue;
         };
         let dims = dimensions.get_or_insert_with(|| {
-            let mut dims = declarations::declared_scope(tree, session, env, aliases, signals);
-            for port in ports {
-                let dimensions = procedural::bound_dimensions_from_type(
-                    port.r#type(),
-                    &tree.functions,
-                    &mut session.types,
-                    env,
-                );
-                dims.insert(port.name().to_owned(), dimensions);
-            }
+            let mut dims =
+                declarations::clocking_scope(tree, session, env, aliases, signals, ports);
             // Real values and four-state literals do not fit in ConstEnv.
             dims.parameter_values = parameter_values(session).into();
             dims

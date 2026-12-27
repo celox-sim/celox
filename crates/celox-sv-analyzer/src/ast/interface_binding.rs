@@ -622,6 +622,43 @@ fn instance_symbols(
     bound
 }
 
+/// A clocking block can write variables of nested instances (14.5).
+/// These are outside the port's declared members. Share exactly those
+/// variables by reference with the owning instance, after resolving the
+/// output connections with its actual parameters (25.5.5).
+fn clocking_targets(
+    port: &interfaces::NativePortPlan,
+    scope: &scope::ScopeSymbols,
+    handle: Option<&str>,
+) -> Vec<(String, PortDirection)> {
+    let mut targets = Vec::new();
+    if scope.clocking_outputs.is_empty() {
+        return targets;
+    }
+    for (member, _) in &port.members {
+        let event = match handle {
+            Some(handle) => {
+                let Some(name) = scope.interface_members.get(&format!("{handle}.{member}")) else {
+                    continue;
+                };
+                name
+            }
+            None => member,
+        };
+        let Some(outputs) = scope.clocking_outputs.get(event) else {
+            continue;
+        };
+        for part in outputs.values().flat_map(|output| &output.parts) {
+            if !port.all_members.contains(&part.name) {
+                targets.push((part.name.clone(), PortDirection::Ref));
+            }
+        }
+    }
+    targets.sort_by(|a, b| a.0.cmp(&b.0));
+    targets.dedup();
+    targets
+}
+
 fn binding_names(
     module: &Module,
     symbols: &scope::ScopeSymbols,
