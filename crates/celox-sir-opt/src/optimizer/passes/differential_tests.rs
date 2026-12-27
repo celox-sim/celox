@@ -1,7 +1,10 @@
 //! Differential tests run each pass on verified SIR and use the tier-0
 //! interpreter for both executions. Keep storage independent of layout.
 
-use super::{CoalesceStoresPass, ControlFlowSimplifyPass};
+use super::{
+    CoalesceStoresPass, ControlFlowSimplifyPass, PartialForwardPass, ReschedulePass,
+    StoreLoadForwardingPass,
+};
 use crate::PassOptions;
 use crate::ir::*;
 use crate::optimizer::pipeline::pass_manager::ExecutionUnitPass;
@@ -153,9 +156,14 @@ impl InterpMachine<Addr> for Machine {
     }
 }
 
-fn finish(mut builder: SIRBuilder<Addr>) -> Unit {
+fn finish(builder: SIRBuilder<Addr>) -> Unit {
+    finish_with_params(builder, vec![])
+}
+
+fn finish_with_params(mut builder: SIRBuilder<Addr>, params: Vec<RegisterId>) -> Unit {
     builder.seal_block(SIRTerminator::Return);
-    let (blocks, register_map, _) = builder.drain();
+    let (mut blocks, register_map, _) = builder.drain();
+    blocks.get_mut(&BlockId(0)).unwrap().params = params;
     let unit = Unit {
         entry_block_id: BlockId(0),
         blocks,
@@ -185,11 +193,119 @@ fn check(unit: &mut Unit, four: bool, pass: &impl ExecutionUnitPass) {
     assert_eq!(run(unit, four), expected, "{}", pass.name());
 }
 
+#[test]
+fn idempotent_or_does_not_change_subsequent_sign_extension() {
+    for op in [BinaryOp::Or, BinaryOp::LogicOr] {
+        for four in [false, true] {
+            let mut builder = SIRBuilder::new();
+            let bit = builder.alloc_bit(1, true);
+            let unsigned = builder.alloc_bit(1, false);
+            let wide = builder.alloc_bit(8, false);
+            builder.emit(SIRInstruction::Imm(bit, SIRValue::new(1u8)));
+            builder.emit(SIRInstruction::Binary(unsigned, bit, op, bit));
+            builder.emit(SIRInstruction::Unary(wide, UnaryOp::Ident, unsigned));
+            builder.emit(SIRInstruction::RuntimeEvent {
+                site_id: 0,
+                args: vec![wide],
+            });
+            check(&mut finish(builder), four, &StoreLoadForwardingPass);
+        }
+    }
+}
+
 fn object(region: u32) -> Addr {
     Addr {
         region,
         instance_id: InstanceId(0),
         var_id: StateObjectId::from_raw(0),
+    }
+}
+
+#[test]
+fn forwarding_partitions_repeated_overwrites_across_a_word_boundary() {
+    for four in [false, true] {
+        for width in [8, 64, 65, 137] {
+            let mut builder = SIRBuilder::new();
+            let slot = object(STABLE_REGION);
+            let value = builder.alloc_logic(16);
+            let bit = builder.alloc_logic(1);
+            let base = builder.alloc_logic(width);
+            let read = builder.alloc_bit(width, true);
+            let next = builder.alloc_logic(width);
+            let k = 61;
+            builder.emit(SIRInstruction::Imm(
+                value,
+                SIRValue::new_four_state(0x96adu16, 0x9c66u16),
+            ));
+            builder.emit(SIRInstruction::Imm(bit, SIRValue::new_four_state(1u8, 1u8)));
+            builder.emit(SIRInstruction::Load(
+                base,
+                slot,
+                SIROffset::Static(k),
+                width,
+            ));
+            builder.emit(SIRInstruction::Store(
+                slot,
+                SIROffset::Static(k + 1),
+                6,
+                value,
+                vec![],
+                vec![7],
+            ));
+            builder.emit(SIRInstruction::Store(
+                slot,
+                SIROffset::Static(k + 3),
+                1,
+                bit,
+                vec![],
+                vec![],
+            ));
+            builder.emit(SIRInstruction::Store(
+                slot,
+                SIROffset::Static(k + 4),
+                1,
+                bit,
+                vec![],
+                vec![],
+            ));
+            builder.emit(SIRInstruction::Load(
+                read,
+                slot,
+                SIROffset::Static(k),
+                width,
+            ));
+            builder.emit(SIRInstruction::Store(
+                slot,
+                SIROffset::Static(k + width - 3),
+                3,
+                value,
+                vec![],
+                vec![],
+            ));
+            builder.emit(SIRInstruction::Load(
+                next,
+                slot,
+                SIROffset::Static(k),
+                width,
+            ));
+            builder.emit(SIRInstruction::RuntimeEvent {
+                site_id: 8,
+                args: vec![read, next],
+            });
+            let mut unit = finish(builder);
+            check(&mut unit, four, &PartialForwardPass);
+            assert_eq!(
+                unit.blocks[&BlockId(0)]
+                    .instructions
+                    .iter()
+                    .filter(|i| matches!(i, SIRInstruction::Load(..)))
+                    .count(),
+                1
+            );
+            check(&mut unit, four, &CoalesceStoresPass::default());
+            check(&mut unit, four, &ReschedulePass);
+            check(&mut unit, four, &StoreLoadForwardingPass);
+        }
     }
 }
 
@@ -332,5 +448,124 @@ fn sparse_ids_execute_before_and_after_optimization() {
         let mut unit = sparse_ids();
         check(&mut unit, four, &CoalesceStoresPass::default());
         check(&mut unit, four, &ControlFlowSimplifyPass);
+    }
+}
+
+fn check_caller(
+    u: &Unit,
+    arg: &SIRValue,
+    four_state: bool,
+    pass: &impl ExecutionUnitPass,
+) -> Vec<Event> {
+    let eval = |unit: &Unit| {
+        unit.verify_result().unwrap();
+        let mut m = Machine::default();
+        let result = execute_unit(unit, &mut m, std::slice::from_ref(arg), four_state);
+        assert_eq!(result, Ok(UnitExit::Return));
+        m
+    };
+    let expected = eval(u);
+    let mut optimized = u.clone();
+    pass.run(
+        &mut optimized,
+        &PassOptions {
+            four_state,
+            ..Default::default()
+        },
+    );
+    assert_eq!(eval(&optimized), expected, "{}", pass.name());
+    expected.events
+}
+
+fn store_argument(write: usize, read: usize) -> Unit {
+    let mut b = SIRBuilder::new();
+    let arg = b.alloc_logic(write);
+    let before = b.alloc_logic(read);
+    let after = b.alloc_logic(read);
+    b.emit(SIRInstruction::Load(
+        before,
+        object(0),
+        SIROffset::Static(0),
+        read,
+    ));
+    b.emit(SIRInstruction::Store(
+        object(0),
+        SIROffset::Static(0),
+        write,
+        arg,
+        vec![],
+        vec![],
+    ));
+    b.emit(SIRInstruction::Load(
+        after,
+        object(0),
+        SIROffset::Static(0),
+        read,
+    ));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 19,
+        args: vec![before, after],
+    });
+    finish_with_params(b, vec![arg])
+}
+
+#[test]
+fn forwarding_respects_the_load_mask_plane() {
+    let argument = SIRValue::new_four_state(1u8, 1u8);
+    for (write, read) in [(1, 1), (65, 64), (65, 65)] {
+        let u = store_argument(write, read);
+        for four in [false, true] {
+            let actual = check_caller(&u, &argument, four, &super::StoreLoadForwardingPass);
+            let value = if four || read > 64 {
+                argument.clone()
+            } else {
+                SIRValue::new(1u8)
+            };
+            assert_eq!(
+                actual,
+                [Event::Runtime(19, vec![SIRValue::new(0u8), value])]
+            );
+        }
+    }
+}
+
+#[test]
+fn partial_forwarding_respects_the_load_mask_plane() {
+    let argument = SIRValue::new_four_state(1u8, 1u8);
+    for read in [2, 64, 65] {
+        let u = store_argument(1, read);
+        for four in [false, true] {
+            check_caller(&u, &argument, four, &super::PartialForwardPass);
+        }
+    }
+}
+
+#[test]
+fn forwarding_requires_evidence_for_algebraic_identities() {
+    let mut b = SIRBuilder::new();
+    let arg = b.alloc_bit(1, false);
+    let zero = b.alloc_bit(1, false);
+    let xor = b.alloc_bit(1, false);
+    let reduce = b.alloc_bit(1, false);
+    let clear = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
+    b.emit(SIRInstruction::Binary(xor, arg, BinaryOp::Xor, zero));
+    b.emit(SIRInstruction::Unary(reduce, UnaryOp::Or, arg));
+    b.emit(SIRInstruction::Unary(clear, UnaryOp::ToTwoState, arg));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 20,
+        args: vec![xor, reduce, clear],
+    });
+    let u = finish_with_params(b, vec![arg]);
+    for four in [true, false] {
+        for payload in [0u8, 1] {
+            let value = SIRValue::new_four_state(payload, 1u8);
+            let actual = check_caller(&u, &value, four, &super::StoreLoadForwardingPass);
+            let x = SIRValue::new_four_state(1u8, 1u8);
+            assert_eq!(
+                actual,
+                [Event::Runtime(20, vec![x.clone(), x, SIRValue::new(0u8)])]
+            );
+        }
     }
 }

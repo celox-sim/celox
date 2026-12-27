@@ -17,8 +17,7 @@ impl ExecutionUnitPass for StoreLoadForwardingPass {
     }
 
     fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
-        let known_two_state =
-            super::sir_analysis::known_two_state_registers_for_options(eu, options);
+        let known_two_state = super::sir_analysis::proven_clear_registers(eu, options);
         let register_map = &eu.register_map;
         let mut aliases = HashMap::default();
         for block in eu.blocks.values_mut() {
@@ -161,11 +160,18 @@ fn forward_and_simplify_with_known_two_state(
                 if offset.constant_bit_offset().is_some() =>
             {
                 let off = offset.constant_bit_offset().unwrap();
-                let store_end = off.saturating_add(*width);
+                let Some(store_end) = off.checked_add(*width) else {
+                    known_stores.remove(addr);
+                    continue;
+                };
+                if *width == 0 {
+                    // A trigger-only Store writes nothing and need not have a source.
+                    continue;
+                }
                 let ranges = known_stores.entry(*addr).or_default();
                 let mut overlapping = Vec::new();
                 if let Some((&start, entry)) = ranges.range(..=off).next_back()
-                    && start.saturating_add(entry.width) > off
+                    && start + entry.width > off
                 {
                     overlapping.push(start);
                 }
@@ -198,11 +204,19 @@ fn forward_and_simplify_with_known_two_state(
                 if offset.constant_bit_offset().is_some() =>
             {
                 let off = offset.constant_bit_offset().unwrap();
-                let load_end = off.saturating_add(*width);
+                let Some(load_end) = off.checked_add(*width) else {
+                    continue;
+                };
                 if let Some((&store_offset, entry)) = known_stores
                     .get(addr)
                     .and_then(|ranges| ranges.range(..=off).next_back())
-                    && load_end <= store_offset.saturating_add(entry.width)
+                    && load_end <= store_offset + entry.width
+                    && super::sir_analysis::can_forward_planes(
+                        four_state,
+                        *width,
+                        entry.src,
+                        known_two_state,
+                    )
                 {
                     if store_offset == off
                         && entry.width == *width
@@ -262,7 +276,13 @@ fn forward_and_simplify_with_known_two_state(
                         }
                         BinaryOp::Or | BinaryOp::LogicOr => {
                             if lhs == rhs {
-                                aliases.insert(*dst, *lhs);
+                                // The truth value is unchanged, but a widening
+                                // user also observes the result's signedness.
+                                if register_map.get(dst) == register_map.get(lhs) {
+                                    aliases.insert(*dst, *lhs);
+                                } else {
+                                    boolean_definitions.insert(*dst, BooleanExpression::Same(*lhs));
+                                }
                             } else if let Some((cond, yes, no)) =
                                 boolean_selection(&boolean_definitions, *lhs, *rhs)
                             {
@@ -291,16 +311,14 @@ fn forward_and_simplify_with_known_two_state(
                     // These operations normalize Z to X (and arithmetic
                     // propagates unknowns), so only two-state inputs are identities.
                     (BinaryOp::Or | BinaryOp::Add | BinaryOp::Xor, _, Some(0))
-                        if !four_state
-                            || matches!(register_map.get(lhs), Some(RegisterType::Bit { .. })) =>
+                        if is_two_state(*lhs) =>
                     {
                         if register_map.get(dst) == register_map.get(lhs) {
                             aliases.insert(*dst, *lhs);
                         }
                     }
                     (BinaryOp::Or | BinaryOp::Add | BinaryOp::Xor, Some(0), _)
-                        if !four_state
-                            || matches!(register_map.get(rhs), Some(RegisterType::Bit { .. })) =>
+                        if is_two_state(*rhs) =>
                     {
                         if register_map.get(dst) == register_map.get(rhs) {
                             aliases.insert(*dst, *rhs);
@@ -335,8 +353,7 @@ fn forward_and_simplify_with_known_two_state(
                 // signedness of a one-bit source to later width extension.
                 if register_map.get(src).is_some_and(|ty| ty.width() == 1)
                     && register_map.get(dst) == register_map.get(src)
-                    && (!four_state
-                        || matches!(register_map.get(src), Some(RegisterType::Bit { .. })))
+                    && known_two_state.is_none_or(|known| known.contains(src))
                 {
                     aliases.insert(*dst, *src);
                 }
