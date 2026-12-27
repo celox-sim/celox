@@ -839,6 +839,15 @@ add = ["interpreter", "tiered"]
 [sv.cases."latch::same_activation_change_return"]
 add = ["tiered"]
 
+[sv.cases."mailboxes::record_field_object"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::record_field_real"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."mailboxes::record_field_string"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."mailboxes::reference_map_allocated_at_entry"]
 add = ["interpreter", "tiered"]
 
