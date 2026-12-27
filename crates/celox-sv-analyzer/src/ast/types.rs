@@ -651,6 +651,14 @@ fn check_forward_typedef(
     })
 }
 
+pub(super) fn is_type_reference(
+    native: &celox_sv_syntax::Declarations,
+    alias: &celox_sv_syntax::TypeAlias,
+) -> bool {
+    matches!(alias.target, TypeAliasTarget::DataType(id)
+        if matches!(native.data_type(id).kind, celox_sv_syntax::DataTypeKind::TypeOf(_)))
+}
+
 /// The type typedef `alias` declares, of a module, class, generate scope or
 /// procedural body: its base type bound in `const_env`, named by `name`
 /// before dimensions bound in `dimension_env` hold it, or `None` for a
@@ -733,7 +741,11 @@ pub(super) fn bind_alias(
         syntax_tree.generate_scope.as_deref(),
         session,
     );
-    base.name_declaration(scope, name);
+    // An expression's type already has an identity, even when
+    // the expression names an anonymous enumeration (6.22.1, 6.23).
+    if !is_type_reference(syntax_tree.declarations(), alias) {
+        base.name_declaration(scope, name);
+    }
     let context = PackedDimensions::new(HashMap::default(), dimension_env, aliases);
     let mut ty =
         containers::with_dimensions(base, &alias.dimensions, syntax_tree, session, &context)?;
@@ -1246,6 +1258,28 @@ mod tests {
     /// is a forward typedef whose scope does not define it. Typedefs that do
     /// not bind for other reasons, such as an unsupported union, are not.
     #[test]
+    fn typedef_type_references_check_unevaluated_operands() {
+        for declarations in [
+            "typedef type(x) T; int x;",
+            "initial begin typedef type(x) T; T t; end int x;",
+            "typedef type(N) T; localparam int N = 4;",
+            "typedef type(int'(missing)) T;",
+            "bit [7:0] v; typedef type(v[missing]) T;",
+            "int v; typedef type(int'(test.v)) T;",
+            "class C; int n; endclass C c; typedef type(c.n) T;",
+            "int a[]; typedef type(a[0] + 1) T;",
+            "int q[$]; typedef type(q[0]) T;",
+        ] {
+            let source = format!("module test; {declarations} endmodule\n");
+            let error = module_error(&source).unwrap_or_else(|| panic!("accepted {source}"));
+            assert!(
+                error.contains("type reference") || error.contains("semantic type"),
+                "{source}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn typedefs_bind_their_targets() {
         for (typedef, name) in [
             ("typedef some_other_type myalias;", "some_other_type"),
@@ -1494,10 +1528,9 @@ mod tests {
                 panic!("{source}: {error}");
             }
         }
-        // A typedef of a type reference is not supported, rather than
-        // skipped.
+        // A type reference must resolve even in an unused typedef (6.23).
         let error = module_error("module test; typedef type(no_such_name) Alias; endmodule\n")
-            .expect("a typedef of a type reference is accepted");
+            .expect("an unresolved type reference is accepted");
         assert!(error.contains("type reference"), "{error}");
         // An interface-based typedef must name an interface port in this scope.
         let error = module_error("module test; typedef Missing.word View; endmodule\n")
