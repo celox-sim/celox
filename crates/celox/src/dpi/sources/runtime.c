@@ -80,6 +80,9 @@ typedef struct dpi_invocation {
 
 // The scheduler thread owns the list. A worker only touches its own call.
 static _Thread_local dpi_invocation *active;
+
+// A suspended worker owns a native stack outside the SV memory image.
+int celox_dpi_has_calls(void) { return active != NULL; }
 static _Thread_local unsigned long long serial;
 static _Thread_local size_t dpi_process = SIZE_MAX;
 

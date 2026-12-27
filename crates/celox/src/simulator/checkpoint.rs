@@ -137,8 +137,10 @@ pub enum CheckpointError {
     /// Source-driven files, waveform controls and shell commands have host
     /// effects that are not represented in the saved HDL memory image.
     /// Portable state files also cannot preserve pending postponed output.
+    /// Neither checkpoints nor state files can resume a C worker suspended
+    /// in an exported SystemVerilog task.
     #[error(
-        "the saved state does not include restorable external file I/O, VCD or shell command state, or pending postponed output"
+        "the saved state cannot restore external file I/O, VCD, shell commands, pending postponed output or a suspended DPI import"
     )]
     ExternalSystemTasks,
     #[error("the checkpoint was taken from a different design")]
@@ -169,6 +171,7 @@ impl<B: SimBackend> Simulator<B> {
     /// Inputs written since the last evaluation are part of the saved state;
     /// combinational logic is settled again after a restore.
     pub fn checkpoint(&self) -> Result<Checkpoint, CheckpointError> {
+        self.check_dpi_stack()?;
         Ok(Checkpoint {
             image: StateImage::capture(&self.backend, self.state_fingerprint()),
             comb_observer_snapshots: self.comb_observers.snapshots.clone(),
@@ -220,6 +223,7 @@ impl<B: SimBackend> Simulator<B> {
 
     /// Check every precondition of [`Self::restore`] without changing state.
     pub(crate) fn validate_restore(&self, checkpoint: &Checkpoint) -> Result<(), CheckpointError> {
+        self.check_dpi_stack()?;
         if !checkpoint.image.matches(self.state_fingerprint()) {
             return Err(CheckpointError::DesignMismatch);
         }
@@ -236,6 +240,13 @@ impl<B: SimBackend> Simulator<B> {
     /// through which the memory files the code loads are read too.
     pub fn replace_file_io(&mut self, file_io: celox_runtime::file_io::FileIo) {
         *self.files_mut() = file_io;
+    }
+
+    pub(crate) fn check_dpi_stack(&self) -> Result<(), CheckpointError> {
+        if self.dpi.as_ref().is_some_and(|dpi| dpi.has_calls()) {
+            return Err(CheckpointError::ExternalSystemTasks);
+        }
+        Ok(())
     }
 
     pub(crate) fn check_host_restore_support(&self) -> Result<(), CheckpointError> {
