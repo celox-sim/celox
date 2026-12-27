@@ -3858,6 +3858,47 @@ int edit(item_t *value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_record_property_has_a_handle_per_string_array_element() {
+        let sv = r#"module top;
+    typedef struct {
+        byte id;
+        string text;
+        string names[5:4];
+        logic [4:0] code;
+    } item_t;
+    class Holder;
+        item_t item;
+    endclass
+    Holder h;
+    import "DPI-C" context function void edit(inout item_t t);
+    initial begin
+        h = new;
+        h.item.id = 5;
+        h.item.text = "word";
+        h.item.names[5] = "hi";
+        h.item.names[4] = "lo";
+        h.item.code = 5'b1xz01;
+        edit(h.item);
+        if (h.item.id != 6 || h.item.text != "hi" ||
+            h.item.names[4] != "word" || h.item.names[5] != "new" ||
+            h.item.code !== 5'b1xz01)
+            $fatal(1, "overlapping string array elements");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+void edit(item_t *t) {
+    if (t->names[0] && t->names[1] &&
+        !strcmp(t->names[0], "lo") && !strcmp(t->names[1], "hi")) t->id++;
+    t->names[0] = t->text;
+    t->text = t->names[1];
+    t->names[1] = "new";
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_timed_callback_updates_typed_fields_in_repeated_records() {
         let sv = r#"module top;
     typedef struct { int n; real x; logic v; shortreal y; } item_t;
