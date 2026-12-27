@@ -17,6 +17,29 @@ pub(super) struct Assertions {
     pub(super) history: Vec<History>,
 }
 
+impl History {
+    /// Both reads and shifts use the Preponed image. Another tick after
+    /// the NBA region in this time step must see the same history and
+    /// must not shift the same sample into a second stage (16.9.3).
+    pub(in crate::lowering) fn updates(&self, current: sv::ir::Expr) -> Vec<sv::ir::Stmt> {
+        use sv::ir::{Expr, LValue, Stmt};
+        let sources = std::iter::once(current).chain(
+            self.chain
+                .iter()
+                .map(|stage| Expr::Ident(stage.prior.clone())),
+        );
+        self.chain
+            .iter()
+            .zip(sources)
+            .map(|(stage, rhs)| Stmt::Assign {
+                lhs: LValue::Ident(stage.register.clone()),
+                rhs,
+                nonblocking: true,
+            })
+            .collect()
+    }
+}
+
 impl Ff<'_, '_> {
     /// The operand of `$sampled` (IEEE 1800-2023 16.9.3) with each static
     /// variable read through its sampled copy. Automatic variables and the
@@ -63,24 +86,26 @@ impl Ff<'_, '_> {
         process: sv::ir::ProcessId,
         body: &[sv::ir::Stmt],
     ) -> Result<(), sv::AnalyzerError> {
-        let (history, registers) = allocate_history(
+        let history = allocate_history(
             self.m,
             process,
             body,
             self.assertions.inferred_clock.is_some(),
         )?;
-        self.assertions.history = history;
-        for register in registers {
+        for stage in history.iter().flat_map(|h| &h.chain) {
+            let register = &stage.register;
+            self.record_element_width(self.m.id(&stage.prior).expect("a new history shadow"));
             // A hidden variable is no target of its own: the
             // history is state the process commits at each tick.
             self.record_target(&sv::ir::LValue::Ident(register.clone()), false);
-            let copy = self.m.id(&register).expect("a new history register");
+            let copy = self.m.id(register).expect("a new history register");
             self.record_element_width(copy);
             let width = self.m.var(copy).width;
             self.writes
                 .targets
                 .push((copy, BitAccess::new(0, width - 1)));
         }
+        self.assertions.history = history;
         Ok(())
     }
 
@@ -117,7 +142,7 @@ impl Ff<'_, '_> {
                         "`{function}` outside an edge-triggered process whose clock it infers"
                     ))
                 })?;
-            renames.insert(name, history.chain[depth - 1].clone());
+            renames.insert(name, history.chain[depth - 1].prior.clone());
         }
         Ok(rename_idents(&operand, &renames))
     }
@@ -150,7 +175,7 @@ impl Ff<'_, '_> {
     }
 
     pub(super) fn history_updates(&self) -> Vec<sv::ir::Stmt> {
-        use sv::ir::{Expr, LValue, Stmt};
+        use sv::ir::{Expr, Stmt};
         let sampled = |expr: Expr| Expr::Call {
             callee: sv::ir::Callee::System(sv::ir::SystemFunction::Sampled),
             args: vec![Some(expr)],
@@ -161,20 +186,7 @@ impl Ff<'_, '_> {
             return stmts;
         }
         for history in &self.assertions.history {
-            let mut updates: Vec<Stmt> = history
-                .chain
-                .windows(2)
-                .map(|pair| Stmt::Assign {
-                    lhs: LValue::Ident(pair[1].clone()),
-                    rhs: Expr::Ident(pair[0].clone()),
-                    nonblocking: true,
-                })
-                .collect();
-            updates.push(Stmt::Assign {
-                lhs: LValue::Ident(history.chain[0].clone()),
-                rhs: sampled(Expr::Ident(history.name.clone())),
-                nonblocking: true,
-            });
+            let updates = history.updates(sampled(Expr::Ident(history.name.clone())));
             match &history.gate_value {
                 None => stmts.extend(updates),
                 Some(gate) => stmts.push(Stmt::If {
@@ -380,9 +392,8 @@ pub(in crate::lowering) fn allocate_history(
     process: sv::ir::ProcessId,
     body: &[sv::ir::Stmt],
     clocked: bool,
-) -> Result<(Vec<History>, Vec<String>), sv::AnalyzerError> {
+) -> Result<Vec<History>, sv::AnalyzerError> {
     let mut history: Vec<History> = Vec::new();
-    let mut registers = Vec::new();
     use sv::ir::SystemFunction;
     let (calls, body_calls) = history_calls(module, body);
     for (position, (callee, args)) in calls.into_iter().enumerate() {
@@ -497,7 +508,7 @@ pub(in crate::lowering) fn allocate_history(
                 }
             };
             while history[index].chain.len() < depth {
-                let register = module.history_copy(staging::HistoryId {
+                let (register, prior) = module.history_copy(staging::HistoryId {
                     variable: id,
                     site: staging::HistorySite::Procedure {
                         process,
@@ -505,12 +516,11 @@ pub(in crate::lowering) fn allocate_history(
                         depth: history[index].chain.len(),
                     },
                 });
-                registers.push(register.clone());
-                history[index].chain.push(register);
+                history[index].chain.push(HistoryStage { register, prior });
             }
         }
     }
-    Ok((history, registers))
+    Ok(history)
 }
 
 pub(in crate::lowering) fn change_predicate(
