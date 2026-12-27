@@ -667,6 +667,10 @@ pub(super) fn lower_with<'a>(
         names.sort_unstable();
         for name in names {
             let Some(id) = pm.id(&name) else { continue };
+            if pm.clocking_sample(id).ok()? {
+                sampled.insert(name.clone(), name);
+                continue;
+            }
             if pm.is_hidden(id) {
                 continue;
             }

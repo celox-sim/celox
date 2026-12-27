@@ -162,6 +162,7 @@ pub(super) fn identity_signal() -> Signal {
         package_variable: None,
         hierarchical: None,
         shared_process_control: false,
+        clocking_input: None,
         force_control: None,
         site: None,
     }

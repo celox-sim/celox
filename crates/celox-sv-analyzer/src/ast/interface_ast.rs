@@ -128,6 +128,7 @@ fn analyze_body(
             package_variable: None,
             hierarchical: signal.paths.first().cloned(),
             shared_process_control: false,
+            clocking_input: None,
             force_control: None,
             site: None,
         });
@@ -514,6 +515,7 @@ fn signature_from(
                     rename.r#type(port.r#type.clone()),
                     port.is_net,
                 )
+                .with_clocking_input(port.clocking_input)
                 .with_unresolved_net(port.unresolved_net)
                 .with_net_resolution(port.net_resolution));
             }
@@ -527,6 +529,7 @@ fn signature_from(
                 rename.r#type(signal.r#type.clone()),
                 signal.is_net,
             )
+            .with_clocking_input(signal.clocking_input)
             .with_unresolved_net(signal.unresolved_net)
             .with_net_resolution(signal.net_resolution))
         })

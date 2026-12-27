@@ -804,33 +804,39 @@ pub(super) fn signals(
 ) -> Converted<Vec<Signal>> {
     let event = classes::handle(table, events::CLASS);
     let mut signals = Vec::new();
-    let mut push = |name: String, ty: Type| {
-        if selected.is_none_or(|selected| selected == name) {
-            signals.push(Signal::new(name, ty));
+    let mut push = |signal: Signal| {
+        if selected.is_none_or(|selected| selected == signal.name) {
+            signals.push(signal);
         }
     };
-    push(block.name.clone(), event);
-    push(marker(&block.name), timestamp_type());
+    push(Signal::new(block.name.clone(), event));
+    push(Signal::new(marker(&block.name), timestamp_type()));
     for edge in output_edges(block) {
-        push(edge_marker(&block.name, edge), Type::new(TypeKind::Bit));
+        push(Signal::new(
+            edge_marker(&block.name, edge),
+            Type::new(TypeKind::Bit),
+        ));
     }
     for edge in input_edges(block) {
-        push(input_edge_stamp(&block.name, edge), timestamp_type());
+        push(Signal::new(
+            input_edge_stamp(&block.name, edge),
+            timestamp_type(),
+        ));
     }
     let mut count = Type::new(TypeKind::Bit);
     count.packed_ranges.push(PackedRange::new(
         ConstExpr::Literal("63".into()),
         ConstExpr::Literal("0".into()),
     ));
-    push(drives_issued(&block.name), count.clone());
-    push(drives_matured(&block.name), count);
+    push(Signal::new(drives_issued(&block.name), count.clone()));
+    push(Signal::new(drives_matured(&block.name), count));
     for var in &block.vars {
         for leaf in var.drivers() {
             let ty = expressions
                 .get(leaf.target())
                 .or_else(|| signal_type(&leaf.signal, ports, declared))
                 .ok_or_else(|| unsupported("clocking output net declaration"))?;
-            push(leaf.target().to_owned(), sample_type(ty));
+            push(Signal::new(leaf.target().to_owned(), sample_type(ty)));
         }
         if var.expression.is_some() {
             // The declarations-only pass discovers the child instances
@@ -839,16 +845,16 @@ pub(super) fn signals(
             let Some(ty) = expressions.get(&var.signal) else {
                 continue;
             };
-            push(var.signal.clone(), ty.clone());
+            push(Signal::new(var.signal.clone(), ty.clone()));
         }
-        if var.input.is_none() {
+        let Some(input) = var.input else {
             continue;
-        }
+        };
         let name = sampled(&block.name, &var.name);
         let skew = skewed(&block.name, &var.name);
-        let delayed = var.input.and_then(InputSkew::delay).is_some();
+        let delayed = input.delay().is_some();
         let captured = edge_sample(&block.name, &var.name);
-        let edge = matches!(var.input, Some(InputSkew::Edge { .. }));
+        let edge = matches!(input, InputSkew::Edge { .. });
         if selected.is_some_and(|selected| {
             selected != name && (!delayed || selected != skew) && (!edge || selected != captured)
         }) {
@@ -872,12 +878,19 @@ pub(super) fn signals(
             )));
         }
         if delayed {
-            push(skew, sample_type(ty));
+            push(Signal::new(skew, sample_type(ty)));
         }
         if edge {
-            push(captured, sample_type(ty));
+            push(Signal::new(captured, sample_type(ty)));
         }
-        push(name, sample_type(ty));
+        // Only the published input is already a clocking sample. The
+        // intermediate captures for delayed and edge skews are private.
+        let mut signal = Signal::new(name, sample_type(ty));
+        signal.clocking_input = Some(match input {
+            InputSkew::Step => crate::ir::ClockingInputSkew::OneStep,
+            _ => crate::ir::ClockingInputSkew::Other,
+        });
+        push(signal);
     }
     Ok(signals)
 }

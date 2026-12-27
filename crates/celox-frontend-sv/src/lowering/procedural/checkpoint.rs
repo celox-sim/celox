@@ -89,6 +89,7 @@ impl ProcModule<'_> {
             box_changes,
             event_assignments,
             // Filled before any lowering.
+            clocking_inputs: _,
             fixed_memories: _,
             queue_events: _,
             // The declaration layouts are permanent. Temporary copies
