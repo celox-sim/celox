@@ -618,6 +618,7 @@ impl Bindings {
                 } = group;
                 let scope = self.scopes.len();
                 let mut types = None;
+                let mut import_names = BTreeSet::new();
                 for item in &group {
                     let BodyItemKind::Dpi(id) = syntax.body_item(*item).kind else {
                         continue;
@@ -641,6 +642,12 @@ impl Bindings {
                         if types.is_none() {
                             break;
                         }
+                    }
+                    // A context wrapper replaces its import with an SV
+                    // subroutine. Check names before that separates plain
+                    // and context imports into different tables (35.5.4).
+                    if decl.import && !import_names.insert(decl.name.value()) {
+                        return Err(format!("duplicate DPI-C import `{name}` in the same scope"));
                     }
                     let c = c_identifier(decl.c_name.as_ref().unwrap_or(&decl.name).value())?
                         .to_owned();
@@ -806,7 +813,9 @@ impl Bindings {
                                 _ => None,
                             })
                             .find(|sub| {
-                                sub.name.spelling == *name && sub.scope.is_empty() && !sub.prototype
+                                sub.name.value() == decl.name.value()
+                                    && sub.scope.is_empty()
+                                    && !sub.prototype
                             })
                             .ok_or_else(|| format!("unknown DPI-C export {name}"))?;
                         type_site = type_site.min(src.range(sub.tokens).start);
