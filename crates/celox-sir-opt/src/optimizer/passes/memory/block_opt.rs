@@ -1,4 +1,4 @@
-use super::shared::{def_reg, replace_reg_in_terminator};
+use super::shared::{def_reg, next_register_id, replace_reg_in_terminator};
 use crate::ir::*;
 use crate::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,24 +17,20 @@ pub(in crate::optimizer) fn store_concat_source<A>(
     if register_map[&source].width() == width {
         return source;
     }
-    *counter += 1;
-    while register_map.contains_key(&RegisterId(*counter)) {
-        *counter += 1;
-    }
-    let narrowed = RegisterId(*counter);
+    let narrowed = next_register_id(register_map, counter);
     register_map.insert(narrowed, RegisterType::Logic { width });
     instructions.push(SIRInstruction::Slice(narrowed, source, 0, width));
     narrowed
 }
 
-fn union_u32<I: IntoIterator<Item = u32>>(items: I) -> Vec<u32> {
-    let mut out = Vec::new();
-    for item in items {
-        if !out.contains(&item) {
-            out.push(item);
-        }
-    }
-    out
+/// Widening a store would widen the range observed by a trigger or change
+/// detector. A trigger-only store need not even have a defined source.
+pub(super) fn coalescible_store(
+    width: usize,
+    triggers: &[TriggerIdWithKind],
+    sites: &[u32],
+) -> bool {
+    width != 0 && triggers.is_empty() && sites.is_empty()
 }
 
 pub(in crate::optimizer) fn aggregate_static_offset(
@@ -75,10 +71,9 @@ fn collect_used_regs<A>(inst: &SIRInstruction<A>, out: &mut Vec<RegisterId>) {
 }
 
 fn is_memory_barrier<A>(inst: &SIRInstruction<A>) -> bool {
-    // This pass tracks loads and stores precisely but not commits, so a
-    // commit orders every state access here. State accesses are not moved
-    // across host interactions either.
-    inst.is_host_interaction() || matches!(inst, SIRInstruction::Commit(..))
+    // Notifications are ordered, and failure can expose the preceding
+    // writes. The single-access index cannot describe both sides of a commit.
+    inst.is_observable() || inst.may_fail() || matches!(inst, SIRInstruction::Commit(..))
 }
 
 /// Forget the facts `facts` keeps about the objects `inst` may write
@@ -144,7 +139,9 @@ fn ranges_alias(
     width_b: usize,
 ) -> bool {
     match (off_a, off_b) {
-        (Some(a), Some(b)) => a < b + width_b && b < a + width_a,
+        // Compare distances so an interval can include usize::MAX
+        // without overflowing its exclusive end.
+        (Some(a), Some(b)) => a.saturating_sub(b) < width_b && b.saturating_sub(a) < width_a,
         _ => true,
     }
 }
@@ -407,7 +404,10 @@ fn coalesce_static_stores<A: Clone + std::fmt::Debug + PartialEq + Ord + std::ha
     let mut groups: HashMap<StoreGroupKey<A>, Vec<usize>> = HashMap::default();
 
     for (idx, inst) in instructions.iter().enumerate() {
-        if let SIRInstruction::Store(addr, SIROffset::Static(_), _, _, _, _) = inst {
+        if let SIRInstruction::Store(addr, SIROffset::Static(off), width, _, triggers, sites) = inst
+            && coalescible_store(*width, triggers, sites)
+            && off.checked_add(*width).is_some()
+        {
             let key = addr.clone();
             groups.entry(key).or_default().push(idx);
         }
@@ -478,22 +478,16 @@ fn coalesce_static_stores<A: Clone + std::fmt::Debug + PartialEq + Ord + std::ha
             width: usize,
             index: usize,
             src: RegisterId,
-            triggers: Vec<crate::ir::TriggerIdWithKind>,
-            comb_capture_sites: Vec<u32>,
         }
         let mut details: Vec<StoreInfo> = Vec::new();
 
         for &idx in &indices {
-            if let SIRInstruction::Store(_, SIROffset::Static(o), w, s, t, sites) =
-                &instructions[idx]
-            {
+            if let SIRInstruction::Store(_, SIROffset::Static(o), w, s, _, _) = &instructions[idx] {
                 details.push(StoreInfo {
                     offset: *o,
                     width: *w,
                     index: idx,
                     src: *s,
-                    triggers: t.clone(),
-                    comb_capture_sites: sites.clone(),
                 });
             }
         }
@@ -589,14 +583,7 @@ fn coalesce_static_stores<A: Clone + std::fmt::Debug + PartialEq + Ord + std::ha
                         let first = accesses.partition_point(|&(idx, _, _)| idx <= s.index);
                         let end = accesses.partition_point(|&(idx, _, _)| idx <= insert_at_index);
                         !accesses[first..end].iter().any(|&(_, load_off, load_w)| {
-                            match load_off {
-                                None => true, // dynamic offset — conservatively unsafe
-                                Some(lo) => {
-                                    let range1 = s.offset..(s.offset + s.width);
-                                    let range2 = lo..(lo + load_w);
-                                    range1.start < range2.end && range2.start < range1.end
-                                }
-                            }
+                            ranges_alias(Some(s.offset), s.width, load_off, load_w)
                         })
                     })
                 } else {
@@ -614,19 +601,7 @@ fn coalesce_static_stores<A: Clone + std::fmt::Debug + PartialEq + Ord + std::ha
                             store_concat_source(s.src, s.width, register_map, next_id, &mut new_ops)
                         })
                         .collect();
-                    let triggers: Vec<crate::ir::TriggerIdWithKind> =
-                        segment.iter().flat_map(|s| s.triggers.clone()).collect();
-                    let comb_capture_sites = union_u32(
-                        segment
-                            .iter()
-                            .flat_map(|s| s.comb_capture_sites.iter().copied()),
-                    );
-
-                    *next_id += 1;
-                    while register_map.contains_key(&RegisterId(*next_id)) {
-                        *next_id += 1;
-                    }
-                    let new_reg_id = RegisterId(*next_id);
+                    let new_reg_id = next_register_id(register_map, next_id);
                     register_map.insert(new_reg_id, RegisterType::Logic { width: total_width });
 
                     for s in segment {
@@ -648,8 +623,8 @@ fn coalesce_static_stores<A: Clone + std::fmt::Debug + PartialEq + Ord + std::ha
                             offset,
                             total_width,
                             new_reg_id,
-                            triggers,
-                            comb_capture_sites,
+                            Vec::new(),
+                            Vec::new(),
                         ),
                     ]);
 
@@ -990,14 +965,6 @@ fn coalesce_static_loads<A: Clone + std::fmt::Debug + PartialEq + Ord + std::has
         loads: Vec<LoadInfo>,
     }
 
-    fn next_reg_id(map: &HashMap<RegisterId, RegisterType>, counter: &mut usize) -> RegisterId {
-        *counter += 1;
-        while map.contains_key(&RegisterId(*counter)) {
-            *counter += 1;
-        }
-        RegisterId(*counter)
-    }
-
     let mut segments: Vec<Segment<A>> = Vec::new();
     let mut active: HashMap<A, usize> = HashMap::default();
 
@@ -1061,7 +1028,7 @@ fn coalesce_static_loads<A: Clone + std::fmt::Debug + PartialEq + Ord + std::has
         });
         let mut by_word: HashMap<(usize, usize), Vec<LoadInfo>> = HashMap::default();
         for ld in seg.loads {
-            if ld.width == 0 || ld.width > 64 {
+            if ld.width == 0 || ld.width > 64 || ld.offset.checked_add(ld.width).is_none() {
                 continue;
             }
             let (word_base, word_width) = if element_width.is_some_and(|element_width| {
@@ -1136,7 +1103,7 @@ fn coalesce_static_loads<A: Clone + std::fmt::Debug + PartialEq + Ord + std::has
             let Some(offset) = aggregate_static_offset(word_base, word_width, element_width) else {
                 continue;
             };
-            let wide_reg = next_reg_id(register_map, reg_counter);
+            let wide_reg = next_register_id(register_map, reg_counter);
             register_map.insert(wide_reg, RegisterType::Logic { width: word_width });
             insertions
                 .entry(insert_idx)
@@ -1214,14 +1181,14 @@ impl KnownAddressValues {
         };
 
         self.other_values.clear();
-        let store_end = *store_start + width;
+        let last = store_start.saturating_add(width.saturating_sub(1));
         let earliest_overlap = store_start.saturating_sub(self.max_static_width.saturating_sub(1));
         let invalidated = self
             .static_values
-            .range(earliest_overlap..store_end)
+            .range(earliest_overlap..=last)
             .filter_map(|(&load_start, &(_, load_width))| {
-                let load_end = load_start + load_width;
-                (*store_start < load_end && load_start < store_end).then_some(load_start)
+                ranges_alias(Some(load_start), load_width, Some(*store_start), width)
+                    .then_some(load_start)
             })
             .collect::<Vec<_>>();
         for start in invalidated {
