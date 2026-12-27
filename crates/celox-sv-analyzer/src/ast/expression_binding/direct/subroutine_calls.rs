@@ -1290,6 +1290,21 @@ fn dpi_member_select(
     {
         return Ok(None);
     }
+    // Fixed array properties already select the flattened contents
+    // of a sequence. Rebinding to the object field would select its handle.
+    if let ExprKind::Select { dimension, .. } = &native.expression(ungroup(id, native)).kind
+        && matches!(
+            dimension.kind,
+            DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
+        )
+        && containers::native_type(base, native, tree, session, dimensions)?
+            .is_some_and(|ty| ty.fixed.is_some())
+    {
+        if written {
+            containers::check_written_storage(base, tree, session, dimensions)?;
+        }
+        return Ok(None);
+    }
     // A flat array can be a property of an unpacked class record.
     let Some(ty) = target_type(base, native, tree, session, dimensions)? else {
         return Ok(None);

@@ -484,10 +484,32 @@ pub(in crate::lowering) fn lvalue_from_expr(expr: &sv::ir::Expr) -> Option<Vec<s
                     sv::ir::ConstExpr::Literal(value) => value.parse::<u32>().ok(),
                     _ => None,
                 };
+                use sv::ir::{BinaryOp, ConstExpr, SelectWindow};
                 let window = if literal(msb).is_some() && literal(lsb).is_some() {
                     None
+                } else if let (
+                    ConstExpr::Binary {
+                        left: row,
+                        op: BinaryOp::Add,
+                        right: low,
+                    },
+                    ConstExpr::Binary {
+                        left: other,
+                        op: BinaryOp::Add,
+                        right: high,
+                    },
+                ) = (base, top)
+                    && row == other
+                {
+                    // The analyzer represents an indexed array slice as
+                    // a selection within the row at this shared offset.
+                    Some(SelectWindow {
+                        lsb: literal(low)?,
+                        msb: literal(high)?,
+                        at: Some(row.clone()),
+                    })
                 } else {
-                    Some(sv::ir::SelectWindow::bits(literal(base)?, literal(top)?))
+                    Some(SelectWindow::bits(literal(base)?, literal(top)?))
                 };
                 Some(vec![sv::ir::LValue::Select {
                     name: name.clone(),

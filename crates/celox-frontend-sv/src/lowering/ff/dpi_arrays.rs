@@ -271,6 +271,23 @@ impl<'m> Ff<'_, 'm> {
         actual: &Expr,
     ) -> Result<(SystemActual, Expr, Vec<Expr>), sv::AnalyzerError> {
         let (source, slice) = array_payload(actual);
+        if let Some((record, _, width)) = PropertyRecord::fixed_array(source) {
+            // Capture the receiver now, then refresh unselected elements
+            // from its current property when the callback returns.
+            let (mut target, read, guards) = self.capture_record_property(record)?;
+            let [LValue::Ident(name)] = target.parts.as_slice() else {
+                unreachable!()
+            };
+            target.parts[0] = LValue::Select {
+                name: name.clone(),
+                msb: ConstExpr::Literal((width - 1).to_string()),
+                lsb: ConstExpr::Literal("0".into()),
+                array_slice_width: None,
+                array_slice_reversed: false,
+                window: None,
+            };
+            return Ok((target, read, guards));
+        }
         let Expr::Select { expr, signed, .. } = source else {
             return self.capture_system_actual(actual);
         };
@@ -297,6 +314,11 @@ impl<'m> Ff<'_, 'm> {
         } if matches!(op.as_ref(), sv::ir::ObjectOp::Load(field) if !field.nullable))
         {
             return self.capture_system_actual(source);
+        }
+        // A fixed array property carries its complete layout even in
+        // an ordinary task, where DPI declarations may be absent.
+        if let Some((_, _, width)) = PropertyRecord::fixed_array(array_payload(expr).0) {
+            return self.capture_dpi_member_actual(source, width, &[]);
         }
         // An indexed slice carries its enclosing row as an inner select.
         // Keep the row when freezing the slice so both read and write clip to it.
@@ -520,6 +542,10 @@ impl<'m> Ff<'_, 'm> {
             expr = inner;
         }
         let (expr, _) = array_payload(expr);
+        if let Some((_, field, width)) = PropertyRecord::fixed_array(expr) {
+            let ty = self.m.dpi_properties.get(&field)?.fixed_sequence_type()?;
+            return Some((ty, width));
+        }
         use sv::ir::{Callee, ContainerOp, ObjectOp};
         fn object(value: &Expr) -> Option<(&ObjectOp, &[Option<Expr>])> {
             match value {

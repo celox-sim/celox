@@ -1,5 +1,5 @@
-//! A fixed array of records in a class property is held in a heap
-//! sequence. A whole structure value instead contains the elements' bits.
+//! A fixed array in a class property is held in a heap sequence.
+//! A whole structure or slice instead contains the elements' bits.
 //! Use the same mapping for assignments and subroutine copy-in/copy-out.
 use super::{Callee, ConstExpr, ContainerLayout, ContainerOp, Expr, ObjectOp, Record};
 
@@ -37,8 +37,16 @@ impl<'a> RecordArray<'a> {
         }
     }
 
+    pub(crate) fn checked_width(self) -> Option<usize> {
+        let width = match self.inner() {
+            Some(inner) => inner.checked_width()?,
+            None => self.element_width(),
+        };
+        self.count.checked_mul(width)
+    }
+
     pub fn width(self) -> usize {
-        self.count * self.element_width()
+        self.checked_width().expect("validated fixed array width")
     }
 
     pub fn four_state(self) -> bool {

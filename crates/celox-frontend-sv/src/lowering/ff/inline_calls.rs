@@ -755,6 +755,9 @@ impl Ff<'_, '_> {
                 PropertyRecord::from_actual(&actual).or_else(|| PropertyRecord::from_array(&actual))
             {
                 self.capture_record_property(record)?
+            } else if PropertyRecord::fixed_slice(&actual) {
+                // An ordinary formal computes the destination at copy-out.
+                self.capture_dpi_array_actual(&sv::ir::Expr::Concat(vec![actual]))?
             } else if scalar_selection(&actual).1.is_some() {
                 self.capture_scalar_actual(&actual, false)?
             } else {
@@ -830,7 +833,11 @@ impl Ff<'_, '_> {
                 self.capture_scalar_actual(reference, param.direction.is_read())?;
             outputs.targets.push((value, target, guards, false));
             *actual = Some(read);
-        } else if record || place_actual(reference) || scalar_selection(reference).1.is_some() {
+        } else if record
+            || place_actual(reference)
+            || PropertyRecord::fixed_slice(reference)
+            || scalar_selection(reference).1.is_some()
+        {
             outputs.places.push((value, reference.clone()));
         } else if let Some(store) = forwarded_property(reference, value.clone()) {
             outputs.properties.push(store);
