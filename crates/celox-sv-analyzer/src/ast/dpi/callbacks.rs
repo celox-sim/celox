@@ -101,7 +101,7 @@ impl CallbackScopes {
                         .or_default()
                         .push((file, handle));
                 }
-                if !unit.dpi_declarations.is_empty() && unit.name.spelling != "uvm_pkg" {
+                if !unit.dpi_declarations.is_empty() {
                     selected.push((file, handle));
                 }
             }
@@ -414,6 +414,30 @@ impl CallbackScope {
             }
         }
         Ok(first.expect("at least one active instance"))
+    }
+
+    /// Leave UVM context functions on the ordinary import path. Bind the
+    /// prototype in its declaring scope so even a shadowed typedef has
+    /// exactly the same meaning here and during normal analysis.
+    pub fn is_builtin_import(&mut self, id: celox_sv_syntax::DpiId) -> Converted<bool> {
+        self.bind(
+            |tree, session, dims| {
+                let declaration = tree.declarations().dpi_declaration(id);
+                if !declaration.import || declaration.kind == celox_sv_syntax::DpiKind::Task {
+                    return Ok(false);
+                }
+                let name = declaration
+                    .c_name
+                    .as_ref()
+                    .unwrap_or(&declaration.name)
+                    .value();
+                if !BUILTINS.iter().any(|(candidate, ..)| *candidate == name) {
+                    return Ok(false);
+                }
+                Ok(import(id, tree, session, dims)?.builtin().is_some())
+            },
+            PartialEq::eq,
+        )
     }
 
     /// A lone prototype identifier names a port unless a type is visible.

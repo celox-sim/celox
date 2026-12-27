@@ -361,8 +361,8 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 - **program 外の `$exit` は警告します。** program スレッド以外からの `$exit` は
   24.7 どおり無視しますが、Celox はコンパイル警告（[`[diagnostics]`](./celox-toml.md#diagnostics) の
   `exit_outside_program`）も出します（未使用関数の宣言内呼び出しも含みます）。
-- **UVM の DPI 関数は組み込みです。** UVM の `src/dpi` の C 名での import は
-  ユーザー C 関数ではなく Celox の実装に束縛します。[DPI-C imports](#dpi-c-imports)を参照してください。
+- **UVM の DPI 関数は組み込みです。** Celox はインポートの C 名と UVM の
+  プロトタイプで判定します。[DPI-C インポート](#dpi-c-imports)を参照してください。
 - **オプトインの互換モード。** [`[compatibility]`](./celox-toml.md#compatibility) の
   `legacy_empty_reductions` や `shared_always_temporary` などのオプションは、
   既定では IEEE 1800-2023 準拠の挙動を保ち、明示的に有効化したときだけ逸脱します。
@@ -1213,7 +1213,10 @@ open array は方向にかかわらず `svOpenArrayHandle` で渡します。
 import を呼ぶ `always @*` ブロックは読み取り対象の変化時にのみ実行し（9.4.2.2）、
 SystemVerilog 側の引数が変わらなければ C 関数の結果が変わっても再呼び出しされません。
 
-UVM の C ライブラリ関数は Celox が提供し、同名のユーザー実装を覆い隠します。
+どのスコープでも、C 名とプロトタイプが UVM の関数に一致するインポートは、
+ユーザーの C 実装よりも Celox の組み込み実装が優先されます。
+`uvm_pkg` を含む同じスコープ内で、ほかの `context` インポートや
+エクスポートにネイティブコードを使えます。
 `uvm_re_*` は Rust の `regex` クレートを使うため、まれな構文で POSIX 拡張正規表現と異なります。
 `uvm_dpi_get_next_arg_c` は `celox` と plusargs を返し、`uvm_dpi_get_tool_name_c` は `Celox` を返します。
 `uvm_hdl_read` は階層名で整数信号を読み出せます。packed 配列のビット選択・部分選択にも対応します。
