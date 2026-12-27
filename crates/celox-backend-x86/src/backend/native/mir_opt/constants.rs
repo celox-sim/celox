@@ -130,9 +130,10 @@ pub(super) fn constant_fold(func: &mut MFunction) {
                     MInst::Bsf { dst, src } => consts
                         .get(src)
                         .and_then(|&v| (v != 0).then_some((*dst, v.trailing_zeros() as u64))),
+                    // A guarded BSR can see zero. Its unused result is unspecified.
                     MInst::Bsr { dst, src } => consts
                         .get(src)
-                        .and_then(|&v| (v != 0).then_some((*dst, 63 - v.leading_zeros() as u64))),
+                        .and_then(|v| v.checked_ilog2().map(|bit| (*dst, u64::from(bit)))),
                     MInst::BsrOr {
                         dst,
                         src,
@@ -140,11 +141,7 @@ pub(super) fn constant_fold(func: &mut MFunction) {
                     } => consts.get(src).map(|&v| {
                         (
                             *dst,
-                            if v == 0 {
-                                *zero_value as u64
-                            } else {
-                                63 - v.leading_zeros() as u64
-                            },
+                            u64::from(v.checked_ilog2().unwrap_or(u32::from(*zero_value))),
                         )
                     }),
                     // Comparison with both constant

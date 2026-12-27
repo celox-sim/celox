@@ -545,3 +545,74 @@ fn optimize_shares_repeated_immediate_index_calculation() {
     assert_eq!(stored.len(), 2);
     assert_eq!(stored[0], stored[1]);
 }
+
+#[test]
+fn constant_fold_preserves_guarded_bit_scans_on_zero() {
+    for value in [0, 1, 12, 1 << 63, u64::MAX] {
+        let src = VReg(0);
+        let forward = MInst::Bsf { dst: VReg(1), src };
+        let reverse = MInst::Bsr { dst: VReg(2), src };
+        let mut f = make_func(
+            vec![
+                MInst::LoadImm { dst: src, value },
+                forward.clone(),
+                reverse.clone(),
+                MInst::BsrOr {
+                    dst: VReg(3),
+                    src,
+                    zero_value: 255,
+                },
+                MInst::Select {
+                    dst: VReg(4),
+                    cond: src,
+                    true_val: VReg(1),
+                    false_val: VReg(3),
+                },
+                MInst::Select {
+                    dst: VReg(5),
+                    cond: src,
+                    true_val: VReg(2),
+                    false_val: VReg(4),
+                },
+                MInst::Store {
+                    base: BaseReg::SimState,
+                    offset: 0,
+                    size: OpSize::S64,
+                    src: VReg(5),
+                },
+                MInst::Return,
+            ],
+            6,
+        );
+        f.verify();
+        constant_fold(&mut f);
+        f.verify();
+        let instructions = &f.blocks[0].insts;
+        if value == 0 {
+            assert_eq!(instructions[1], forward);
+            assert_eq!(instructions[2], reverse);
+        } else {
+            assert_eq!(
+                instructions[1],
+                MInst::LoadImm {
+                    dst: VReg(1),
+                    value: value.trailing_zeros().into()
+                }
+            );
+            assert_eq!(
+                instructions[2],
+                MInst::LoadImm {
+                    dst: VReg(2),
+                    value: value.ilog2().into()
+                }
+            );
+        }
+        assert_eq!(
+            instructions[3],
+            MInst::LoadImm {
+                dst: VReg(3),
+                value: value.checked_ilog2().unwrap_or(255).into()
+            }
+        );
+    }
+}
