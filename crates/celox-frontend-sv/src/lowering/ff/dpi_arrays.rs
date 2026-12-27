@@ -290,6 +290,14 @@ impl<'m> Ff<'_, 'm> {
             };
             return Ok((SystemActual::variables(vec![target]), read, Vec::new()));
         }
+        // A flat property is already a single field. Its selection is
+        // relative to the captured load, including for a slice.
+        if matches!(&**expr, Expr::Call {
+            callee: sv::ir::Callee::Object(op), ..
+        } if matches!(op.as_ref(), sv::ir::ObjectOp::Load(field) if !field.nullable))
+        {
+            return self.capture_system_actual(source);
+        }
         // Capture the enclosing record before the row index. A write to
         // an invalid row must stay within this member's clipping window.
         let Some((_, width)) = self.dpi_member_layout(expr) else {
