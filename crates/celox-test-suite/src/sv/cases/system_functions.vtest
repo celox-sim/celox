@@ -575,6 +575,41 @@ a=0a  10
   (assert_eq shadowed 20)
   (assert_eq parameter_value 23))
 
+(case fixed_slice_bounds
+  ; A slice keeps the following dimensions, even if only one
+  ; element is selected in the first dimension (7.4.5, 20.7).
+  (source "bounds.sv" #"
+module Top(output int ends, inner, single_element);
+    logic [6:3] data [8:2][4:1];
+    localparam int L = $left(data[6:4]);
+    initial begin
+        ends = L * 10 + $right(data[6:4]);
+        inner = $left(data[6:4], 2) * 100 + $left(data[6:4], 3) * 10
+              + $size(data[6:4], 3);
+        single_element = $left(data[5][3:3]) * 100
+                       + $right(data[5][3:3]) * 10 + $size(data[5][3:3]);
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq ends 64) (assert_eq inner 464) (assert_eq single_element 331))
+
+(case fixed_slice_indexed_bounds
+  (source "indexed.sv" #"
+module Top(output int up, down, signs);
+    localparam int P = -3;
+    int asc[-6:1];
+    int desc[5:-2];
+    initial begin
+        up = ($left(asc[P +: 3]) + 10) * 100 + $right(asc[P +: 3]) + 10;
+        down = $left(desc[4 -: 2]) * 10 + $right(desc[4 -: 2]);
+        signs = $increment(desc[2 +: 3]) - $increment(asc[-1 -: 2]);
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq up 709) (assert_eq down 43) (assert_eq signs 2))
+
 (case array_queries_handle_runtime_dimensions
   (four_state)
   (source "runtime_queries.sv" #"
