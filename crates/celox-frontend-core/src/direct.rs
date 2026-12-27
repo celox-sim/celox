@@ -278,7 +278,9 @@ impl Process {
         }
         let request = host_request_site(&self.frame.as_ref()?.requests, kind, index)?;
         let op = ProcessOp::from_code(request.operation & 0xff)?;
-        SuspensionKind::blocking(op).then_some((op, index))
+        // A watched call can return to this request when a disable
+        // abandons the suspended callee.
+        (SuspensionKind::blocking(op) || op == ProcessOp::WatchBlock).then_some((op, index))
     }
 
     // A fork reserves consecutive entries for its children, followed by

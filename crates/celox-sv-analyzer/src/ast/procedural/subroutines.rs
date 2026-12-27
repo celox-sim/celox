@@ -1397,7 +1397,32 @@ pub(in crate::ast) fn lower_subroutine(
         )),
         None => {
             body.extend(aggregate_prologue);
-            body.extend(builder.native_body(&items, &native.authored_statements)?);
+            // Disabling a task ends all its active invocations (9.6.2).
+            // Like a named block inside a task it needs a shared generation
+            // and a separate snapshot for each suspended call.
+            if builder.task_timing && class.is_none() {
+                let id = builder.block_id(native.tokens.start);
+                builder.named_blocks.push((name.clone(), id, false));
+            }
+            let mut statements = builder.native_body(&items, &native.authored_statements)?;
+            if let Some((_, id, true)) = builder.named_blocks.pop() {
+                builder
+                    .state
+                    .disables
+                    .lexical_tasks
+                    .insert(qualified_name.clone());
+                external_disables::timing_controls(
+                    id,
+                    &mut statements,
+                    &mut builder.state.disables.epochs,
+                );
+                body.push(Stmt::Block {
+                    id,
+                    body: statements,
+                });
+            } else {
+                body.extend(statements);
+            }
         }
     }
     if !aggregate_epilogue.is_empty() {

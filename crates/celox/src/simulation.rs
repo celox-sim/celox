@@ -298,8 +298,22 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
 
     fn disable_process(&mut self, process: usize, now: u64) -> Result<(), Halt> {
         self.cancel_deferred_assertion_process(process);
+        self.unwind_host_calls(process, 0, now)
+    }
+
+    fn unit_continuation(&self, kernel: usize, resume: u64, top: usize) -> Option<(usize, u64)> {
+        let mut stack = Vec::with_capacity(top);
+        self.backend.save_call_stack(top, &mut stack);
+        self.saved_continuation(kernel, &celox_runtime::SavedCalls { resume, stack })
+    }
+
+    fn current_host_call(&self, process: usize) -> u64 {
+        self.dpi.as_ref().map_or(0, |dpi| dpi.current_call(process))
+    }
+
+    fn unwind_host_calls(&mut self, process: usize, keep: u64, now: u64) -> Result<(), Halt> {
         if let Some(dpi) = &self.dpi
-            && let Err(message) = dpi.disable_process(process, now)
+            && let Err(message) = dpi.disable_process(process, keep, now)
         {
             return Err(Halt::Error(RuntimeErrorCode::Runtime {
                 message: message.into(),
