@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798392967476,
+  "lastUpdate": 1798395402696,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -502000,6 +502000,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-veryl-tiered-aarch64/heliodor_suite_66_smp_linux_boot_4hart_end_to_end",
             "unit": "ms",
             "value": 4916029.649792
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "67ce260a77678479cd222c87d4c5d25420281e67",
+          "message": "chore(deps): Bump brace-expansion from 5.0.7 to 5.1.6 (#6906)",
+          "timestamp": "2026-12-25T07:29:33Z",
+          "url": "https://github.com/celox-sim/celox/commit/67ce260a77678479cd222c87d4c5d25420281e67"
+        },
+        "date": 1798395402696,
+        "cpu": "Neoverse-N2",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-cc-aarch64/heliodor_suite_71_linux_boot_compilation",
+            "unit": "ms",
+            "value": 52779.631901
+          },
+          {
+            "name": "heliodor-veryl-cc-aarch64/heliodor_suite_71_linux_boot_execution",
+            "unit": "ms",
+            "value": 104788.679663
           }
         ]
       }
