@@ -923,6 +923,68 @@ endmodule
   (run_until 6) (assert_eq q 0)
   (run_until 16) (assert_eq q 2))
 
+(case nested_clocking_modport
+  ; The driver only sees the clocking block. A partial drive must
+  ; reach the actual inner variable, even if it has an initializer.
+  (source "nested_driver.sv" #"
+interface Channel;
+    logic [7:0] data = 8'h12;
+endinterface
+interface Bus(input bit clk);
+    Channel ch();
+    clocking cb @(posedge clk);
+        inout tx = ch.data[5:2];
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Producer(Bus.driver b);
+    initial #1 b.cb.tx <= 4'hb;
+endmodule
+module Top(output bit [7:0] first, second, output int previous);
+    bit clk;
+    Bus bus(clk);
+    Producer send(bus);
+    virtual Bus.driver v;
+    always #5 clk = ~clk;
+    initial begin
+        v = bus;
+        #6 first = bus.ch.data;
+        previous = v.cb.tx;
+        v.cb.tx[2:1] <= 2'b10;
+        #10 second = bus.ch.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq first 46) (assert_eq previous 4) (assert_eq second 54))
+
+(case nested_clocking_concat
+  (source "channels.sv" #"
+interface Channel #(parameter int L = 0);
+    bit [L+3:L] value;
+endinterface
+interface Bus(input bit clk);
+    Channel #(.L(2)) a();
+    Channel #(.L(6)) b();
+    clocking cb @(posedge clk);
+        output tx = {a.value[4:3], b.value[7:6]};
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Top(output bit [3:0] high_bits, low_bits);
+    bit clk;
+    Bus bus(clk);
+    always #5 clk = ~clk;
+    initial begin
+        #1 bus.cb.tx <= 4'b1011;
+        #5 high_bits = bus.a.value;
+        low_bits = bus.b.value;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq high_bits 4) (assert_eq low_bits 3))
+
 (case clockvar_nested_interface_member
   ; The clocking block exposes the sampled value of its internal
   ; interface instance without exposing that instance to the reader.

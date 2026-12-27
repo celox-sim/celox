@@ -203,9 +203,19 @@ fn analyze_body(
             .cloned(),
     );
     symbols.parameters = parameters;
-    let tree = &tree.with_functions(module.constant_functions.clone());
+    let mut tree = tree.with_functions(module.constant_functions.clone());
+    // Output lvalues can name members of nested instances (14.5).
+    if !tree.declarations().clockings.is_empty() && !symbols.interface_members.is_empty() {
+        let scope = Arc::make_mut(&mut tree.imported);
+        scope
+            .interface_members
+            .extend(symbols.interface_members.clone());
+        scope
+            .interface_arrays
+            .extend(symbols.interface_arrays.clone());
+    }
     symbols.clocking_outputs.extend(clocking::interface_outputs(
-        tree,
+        &tree,
         session,
         &symbols.const_env,
         &symbols.type_aliases,
