@@ -718,6 +718,9 @@ add = ["native-image"]
 [sv.cases."aggregate_regressions::wide_unpacked_ff_array_masks"]
 add = ["interpreter"]
 
+[sv.cases."always_comb::conditions_with_caller_owned_writes"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."class::nested_package_specialization_storage"]
 add = ["interpreter", "tiered"]
 
