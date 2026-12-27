@@ -1,5 +1,115 @@
 use super::*;
 
+fn materialize_rax(asm: &mut EmitAssembler, kind: CmpKind) {
+    let mut assignment = AssignmentMap::default();
+    assignment.set(VReg(0), PhysReg::RAX);
+    asm.predicate_value(&assignment, VReg(0), kind).unwrap();
+}
+
+#[test]
+fn setcc_omits_movzx_only_with_known_zero_upper_bits() {
+    fn check(setup: impl FnOnce(&mut EmitAssembler), omit: bool) {
+        let mut asm = EmitAssembler::new(64).unwrap();
+        setup(&mut asm);
+        asm.cmp(rcx, rdx).unwrap();
+        materialize_rax(&mut asm, CmpKind::LtU);
+        let last = asm.instructions().last().unwrap().mnemonic();
+        assert_eq!(
+            last,
+            if omit {
+                Mnemonic::Setb
+            } else {
+                Mnemonic::Movzx
+            }
+        );
+    }
+
+    check(|a| a.movzx(eax, cl).unwrap(), true);
+    check(|a| a.movzx(rax, byte_ptr(rcx)).unwrap(), true);
+    check(|a| a.and(rax, 255).unwrap(), true);
+    check(|a| a.mov(eax, 255).unwrap(), true);
+    check(|a| a.xor(eax, eax).unwrap(), true);
+    check(
+        |a| {
+            a.and(eax, 7).unwrap();
+            for _ in 0..16 {
+                a.mov(rcx, rax).unwrap();
+            }
+            a.mov(byte_ptr(rdi), al).unwrap();
+        },
+        true,
+    );
+    check(
+        |a| {
+            a.and(eax, 7).unwrap();
+            a.test(rax, rax).unwrap();
+        },
+        true,
+    );
+    check(|a| a.and(eax, -128).unwrap(), false);
+    check(|a| a.movzx(eax, cx).unwrap(), false);
+    check(|a| a.and(rax, -1).unwrap(), false);
+    check(|a| a.mov(eax, 256).unwrap(), false);
+    check(|a| a.xor(eax, ecx).unwrap(), false);
+    check(|a| a.and(ax, 1).unwrap(), false);
+    check(
+        |a| {
+            a.xor(rax, rax).unwrap();
+            a.mov(ah, 1).unwrap();
+        },
+        false,
+    );
+    check(
+        |a| {
+            a.and(eax, 1).unwrap();
+            a.mov(rax, rcx).unwrap();
+        },
+        false,
+    );
+    check(
+        |a| {
+            a.xor(eax, eax).unwrap();
+            a.mul(rcx).unwrap(); // implicit RAX write
+        },
+        false,
+    );
+    check(
+        |a| {
+            a.mov(eax, 0).unwrap();
+            let mut label = a.create_label();
+            a.set_label(&mut label).unwrap();
+        },
+        false,
+    );
+}
+
+#[test]
+fn setcc_returns_a_full_width_boolean_with_or_without_movzx() {
+    for mask in [7, -1] {
+        for input in [0, 1] {
+            let mut asm = EmitAssembler::new(64).unwrap();
+            asm.mov(rax, u64::MAX).unwrap();
+            asm.and(rax, mask).unwrap();
+            asm.mov(ecx, input).unwrap();
+            asm.test(ecx, ecx).unwrap();
+            materialize_rax(&mut asm, CmpKind::Ne);
+            let last = asm.instructions().last().unwrap().mnemonic();
+            assert_eq!(
+                last,
+                if mask == 7 {
+                    Mnemonic::Setne
+                } else {
+                    Mnemonic::Movzx
+                }
+            );
+            asm.ret().unwrap();
+            let jit = JitCode::new(&asm.assemble(0).unwrap()).unwrap();
+            // SAFETY: the leaf uses only caller-saved registers and returns in RAX.
+            assert_eq!(unsafe { jit.call(&mut [0; 8]) }, i64::from(input));
+        }
+    }
+}
+
 #[test]
 fn truncation_masks_use_one_instruction_for_all_registers() {
     use crate::native::regalloc::assignment::ALLOCATABLE_REGS;
