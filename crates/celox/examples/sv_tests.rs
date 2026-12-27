@@ -5282,6 +5282,89 @@ int edit(const svOpenArrayHandle a, int *b, const svOpenArrayHandle c) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_queue_slices_keep_their_selected_range_across_a_callback() {
+        let sv = r#"module top;
+    class Holder;
+        int data[$:5];
+    endclass
+    Holder h, saved;
+    int q[$];
+    int left, right, owners, bounds;
+    function automatic Holder owner();
+        ++owners;
+        return h;
+    endfunction
+    function automatic int bound(input int n);
+        ++bounds;
+        return n;
+    endfunction
+    import "DPI-C" context task edit(inout int a[], inout int b[4:3], inout int c[]);
+    export "DPI-C" task advance;
+    task automatic advance();
+        #1;
+        h.data[0] = 81;
+        h.data[2] = 82;
+        h.data.push_back(85);
+        q[2] = 77;
+        left = 0;
+        right = 0;
+        h = new;
+    endtask
+    initial begin
+        h = new;
+        saved = h;
+        h.data = '{10, 11, 12, 13};
+        q = '{20, 21, 22};
+        left = 1;
+        right = 2;
+        edit(owner().data[bound(left):bound(right)], q[-1:1], saved.data[3:1]);
+        if ($time != 1 || owners != 1 || bounds != 2 || h.data.size() != 0 ||
+            saved.data.size() != 5 || saved.data[0] != 81 || saved.data[1] != 31 ||
+            saved.data[2] != 32 || saved.data[3] != 13 || saved.data[4] != 85 ||
+            q.size() != 3 || q[0] != 40 || q[1] != 41 || q[2] != 77)
+            $fatal(1, "queue slice copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle a, int *b, const svOpenArrayHandle c) {
+    int *p = svGetArrayPtr(a);
+    if (!p || svLeft(a, 1) != 0 || svRight(a, 1) != 1 || svSize(c, 1) != 0 ||
+        p[0] != 11 || p[1] != 12 || b[0] != 21 || b[1] != 20) return 1;
+    if (advance()) return 1;
+    p[0] = 31; p[1] = 32;
+    b[0] = 41; b[1] = 40;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_queue_slice_rejects_a_sized_output_of_another_length() {
+        let sv = r#"module top;
+    int q[$:1];
+    import "DPI-C" function void fill(output int data[3]);
+    initial begin
+        q = {10, 11};
+        fill(q[0:$]);
+        if (q.size() != 2 || q[0] != 10 || q[1] != 11)
+            $fatal(1, "changed a slice on size mismatch");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void fill(int *data) {
+    data[0] = 30;
+    data[1] = 31;
+    data[2] = 32;
+}"#;
+        let error = run_dpi(sv, c, false).unwrap_err();
+        assert!(error.contains("differ in size"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_array_wrappers_check_rank_and_element_type() {
         let c = r#"#include "sv_dpi.h"
 void inspect(svOpenArrayHandle values) { (void)values; }"#;

@@ -212,6 +212,14 @@ struct FixedMemory<'a> {
     structure: Option<&'a sv::ast::Type>,
 }
 
+/// A DPI slice keeps the element layout of its source, but a slice of a
+/// bounded queue is not itself subject to that bound (7.6, 7.10.1).
+#[derive(Clone, Copy)]
+pub(super) struct DpiSequence<'a> {
+    pub(super) ty: &'a sv::ast::Type,
+    pub(super) slice: bool,
+}
+
 /// The variables and subroutines of the module being lowered.
 pub(super) struct ProcModule<'a> {
     pub variables: &'a mut HashMap<SourceVarId, SvVariable>,
@@ -278,7 +286,7 @@ pub(super) struct ProcModule<'a> {
     /// that implement value types such as queues.
     class_handles: HashSet<SourceVarId>,
     /// Declared element layout for empty arrays and wide packed values.
-    pub(super) dpi_sequence_layouts: HashMap<SourceVarId, &'a sv::ast::Type>,
+    pub(super) dpi_sequence_layouts: HashMap<SourceVarId, DpiSequence<'a>>,
     pub(super) dpi_properties: HashMap<sv::ir::ObjectField, &'a sv::ast::Type>,
     /// Published clocking inputs, including interface ports and members.
     clocking_inputs: HashMap<SourceVarId, sv::ir::ClockingInputSkew>,
@@ -804,7 +812,13 @@ impl<'a> ProcModule<'a> {
                 class_handles.insert(id);
             }
             if dpi_arrays && let Some(layout) = r#type.container() {
-                dpi_sequence_layouts.insert(id, layout);
+                dpi_sequence_layouts.insert(
+                    id,
+                    DpiSequence {
+                        ty: layout,
+                        slice: false,
+                    },
+                );
             }
             let bounds: Option<Vec<_>> = r#type
                 .unpacked_ranges()

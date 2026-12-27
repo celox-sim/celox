@@ -177,7 +177,7 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | **Container and nesting shapes** | Container ports; `const` containers |
 | **Element types** | Named `event` elements |
 | **Associative array keys** | Wildcard `[*]` and key types other than integral types, `string`, class handles, `process` handles or virtual interfaces |
-| **Literals, `new[]`, and assignments** | Dynamic-array slices and writes to queue slices. Keyed patterns for dynamic arrays and queues, except the default-only constructor form. Associative arrays as sequences in concatenations. Nonblocking element writes. Compound element assignments with side effects in the receiver or index, or with string, handle, or container elements. |
+| **Literals, `new[]`, and assignments** | Dynamic-array slices and assignments to queue slices outside DPI-C calls. Keyed patterns for dynamic arrays and queues, except the default-only constructor form. Associative arrays as sequences in concatenations. Nonblocking element writes. Compound element assignments with side effects in the receiver or index, or with string, handle, or container elements. |
 | **Ordering and comparison (7.12.2)** | `sort`/`rsort` without `with` on unpacked structs or class handles; ordering multidimensional fixed arrays or fixed array variables of unpacked structs; comparison of containers of unpacked structs with dynamic-array, queue, or associative-array members |
 | **Queries and subroutine formals** | Type queries (`$bits`, …) on `string`- or class-valued queue pop results; queries selecting a nested variable-size dimension or using a nonconstant dimension number on mixed arrays. Inner-dimension queries on other dynamic containers. Associative bound queries; function return values of container type; class properties or container elements as `output`/`inout` actuals; actuals whose element type differs from the formal's |
 
@@ -1396,6 +1396,13 @@ For example, with `int rows[][3:0]`, passing `rows[i][2:1]` to
 to elements 2 and 1 of the selected row. With `int rows[string][3:0]`,
 `rows[key][2:1]` works the same way. The import keeps the original index
 or key across a callback.
+
+A queue slice such as `q[first:last]` can supply an `inout` argument.
+The range is clipped to the queue. A reversed range or an unknown
+bound gives C an empty array. On return Celox writes back to the
+original range, preserving changes to other elements made during
+a callback. A fixed-size `output` must have exactly as many elements
+as the selected slice, even for a bounded queue.
 
 A scalar `output` or `inout` argument is a pointer to its C type (a pointer
 to `const char *` for `string`). A string or packed array passed to the

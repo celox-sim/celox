@@ -825,8 +825,10 @@ pub(super) fn native_type(
         .kind
         && let Some(outer) = native_type(*expression, native, tree, session, dims)?
     {
-        if matches!(dimension.kind, DimensionKind::Range { .. })
-            && matches!(outer.layout.kind, ContainerKind::Queue { .. })
+        if matches!(
+            dimension.kind,
+            DimensionKind::Range { .. } | DimensionKind::Queue(Some(_))
+        ) && matches!(outer.layout.kind, ContainerKind::Queue { .. })
         {
             let mut slice = (*outer).clone();
             slice.layout.kind = ContainerKind::Queue { capacity: 0 };
@@ -2388,13 +2390,24 @@ pub(super) fn value(
             {
                 return fixed_slice(id, native, tree, session, dims).map(Some);
             }
-            if let DimensionKind::Range { left, right } = dimension.kind
+            // In an expression, the parser's bounded queue dimension
+            // represents a range whose left bound is `$`, e.g. q[$:$].
+            let range = match dimension.kind {
+                DimensionKind::Range { left, right } => Some((Some(left), right)),
+                DimensionKind::Queue(Some(right)) => Some((None, right)),
+                _ => None,
+            };
+            if let Some((left, right)) = range
                 && matches!(target.layout.kind, ContainerKind::Queue { .. })
             {
                 let receiver =
                     expression_binding::array_value(*expression, native, tree, session, dims)?;
                 let mut args = vec![receiver];
-                for id in [left, right] {
+                for id in [left, Some(right)] {
+                    let Some(id) = id else {
+                        args.push(last_index(&target, args[0].clone())?);
+                        continue;
+                    };
                     let bound = index_value(id, *expression, tree, session, dims, &target)?;
                     if expression_binding::real_value(&bound, dims)
                         || expression_binding::native_string(tree, session, id, native, dims)
