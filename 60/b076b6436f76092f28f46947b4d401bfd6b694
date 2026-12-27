@@ -1,0 +1,8 @@
+Revision history for #7166:
+
+rev 2 (rebase) 2026-12-27 01:12 UTC — Replay on the reviewed fix in c9b541140d.
+rev 1 (initial) 2026-12-27 01:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7166,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"67b61aaba2f21cdfb5b6fe965379fe5237a34446","timestamp_iso":"2026-12-27T01:12:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"67b61aaba2f21cdfb5b6fe965379fe5237a34446","new_sha":"f3ace5e1d6addce9433a95991111af98b44f6f7a","timestamp_iso":"2026-12-27T01:12:12Z","reason":"Replay on the reviewed fix in c9b541140d.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/67b61aaba2f21cdfb5b6fe965379fe5237a34446...f3ace5e1d6addce9433a95991111af98b44f6f7a"}]} -->
+
+Replay on the reviewed fix in b1a4978c66.
