@@ -241,6 +241,7 @@ pub(in crate::ast) fn read(
 ) -> Converted<Expr> {
     // `$` starts no identifier, so the key names no declaration.
     const KEY: &str = "$value";
+    let (value, source) = packed_structs::checked_source(value, ty);
     let selection = selection(
         KEY,
         value.clone(),
@@ -251,12 +252,14 @@ pub(in crate::ast) fn read(
         session,
         dimensions,
     )?;
-    // A check reads the value once more.
-    if !selection.guards.is_empty() && inlining::effectful(&value) {
-        return Err(unsupported(
-            "tagged union member of a value read with a side effect",
-        ));
-    }
+    // An unguarded member needs no saved receiver. Give the selection
+    // its original source so an out-of-bounds read that folds to a
+    // default still evaluates the receiver once (e.g. q.pop_front()).
+    let (value, source) = if selection.guards.is_empty() {
+        (source.unwrap_or(value), None)
+    } else {
+        (value, source)
+    };
     let read = statements::expr_from_selection(
         tree,
         &session.types,
@@ -264,6 +267,7 @@ pub(in crate::ast) fn read(
         &selection.lvalue,
         &selection.scope,
     );
-    let bits = packed_structs::checked_value(selection.guards, read, tree, &selection.scope)?;
+    let bits =
+        packed_structs::sampled_member(source, selection.guards, read, tree, &selection.scope)?;
     Ok(unpacked_structs::real_from_bits(selection.real_kind, bits))
 }

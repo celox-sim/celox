@@ -28,21 +28,23 @@ impl Ff<'_, '_> {
                     return Ok(result.clone());
                 }
                 let mut lowered = Vec::with_capacity(args.len());
-                for arg in args {
+                for (index, arg) in args.iter().enumerate() {
                     // Sampled/history functions must resolve their operands
                     // before nested calls hide the original inputs behind
-                    // temporaries holding current-slot values.
-                    let arg = if matches!(
-                        callee,
-                        sv::ir::Callee::System(
-                            sv::ir::SystemFunction::Sampled
-                                | sv::ir::SystemFunction::Past
-                                | sv::ir::SystemFunction::Rose
-                                | sv::ir::SystemFunction::Fell
-                                | sv::ir::SystemFunction::Stable
-                                | sv::ir::SystemFunction::Changed
-                        )
-                    ) {
+                    // temporaries holding current-slot values. A tag check
+                    // similarly requires the value bound by its parent.
+                    let arg = if !callee.tagged_bindings(index).is_empty()
+                        || matches!(
+                            callee,
+                            sv::ir::Callee::System(
+                                sv::ir::SystemFunction::Sampled
+                                    | sv::ir::SystemFunction::Past
+                                    | sv::ir::SystemFunction::Rose
+                                    | sv::ir::SystemFunction::Fell
+                                    | sv::ir::SystemFunction::Stable
+                                    | sv::ir::SystemFunction::Changed
+                            )
+                        ) {
                         arg.clone()
                     } else {
                         self.hoist_const(arg, calls)?
