@@ -345,6 +345,7 @@ impl Heap {
             op @ (crate::containers::NEW..=crate::containers::RSORT
             | crate::containers::CONCAT
             | crate::containers::SLICE
+            | crate::containers::WRITE_SLICE
             | crate::containers::WITH_DEFAULT
             | crate::containers::SHUFFLE
             | crate::containers::BOUND

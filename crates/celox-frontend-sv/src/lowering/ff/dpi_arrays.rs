@@ -131,6 +131,14 @@ fn array_bounds(
     Ok(bounds)
 }
 
+/// Copy-out reloads the captured queue and replaces only the elements
+/// that C could access. The source range may be empty or clipped (7.10.1).
+pub(super) struct QueueSlice {
+    queue: Expr,
+    start: Expr,
+    selected: Expr,
+}
+
 pub(super) struct Array<'a> {
     formal: &'a DpiArgument,
     pub(super) target: LValue,
@@ -258,14 +266,14 @@ impl<'m> Ff<'_, 'm> {
         let Some(target) = self.m.id(actual) else {
             return Ok(None);
         };
-        let Some(&ty) = self.m.dpi_sequence_layouts.get(&self.m.declared(target)) else {
+        let Some(&sequence) = self.m.dpi_sequence_layouts.get(&self.m.declared(target)) else {
             return Ok(None);
         };
         let (id, name) = self.call_result_temp(target);
-        self.m.dpi_sequence_layouts.insert(id, ty);
+        self.m.dpi_sequence_layouts.insert(id, sequence);
         let value = |name: &str| {
             let value = Expr::Ident(name.to_owned());
-            if ty.contains_element_references() {
+            if sequence.ty.contains_element_references() {
                 value.container_value()
             } else {
                 value
@@ -337,6 +345,36 @@ impl<'m> Ff<'_, 'm> {
         &mut self,
         actual: &Expr,
     ) -> Result<(SystemActual, Expr, Vec<Expr>), sv::AnalyzerError> {
+        if let Expr::Call {
+            callee: sv::ir::Callee::Object(op),
+            args,
+            ..
+        } = actual
+            && let sv::ir::ObjectOp::Container {
+                op: sv::ir::ContainerOp::Slice,
+                ..
+            } = op.as_ref()
+            && let [Some(base), Some(lo), Some(hi)] = args.as_slice()
+        {
+            use celox_design::ValueKind;
+            let (mut target, queue, guards) = self.capture_system_actual(base)?;
+            // Evaluate the queue and then the two bounds exactly once.
+            // Keep the original location for a fresh read after any wait.
+            let handle = self.heap_operand(&queue, None, Some(ValueKind::ObjRef))?;
+            let start = self.heap_operand(lo, None, None)?;
+            let slice = Expr::Call {
+                callee: sv::ir::Callee::Object(op.clone()),
+                args: vec![Some(handle), Some(start.clone()), Some(hi.clone())],
+                arg_order: Vec::new(),
+            };
+            let selected = self.heap_operand(&slice, None, Some(ValueKind::ObjRef))?;
+            target.queue_slice = Some(Box::new(QueueSlice {
+                queue,
+                start,
+                selected: selected.clone(),
+            }));
+            return Ok((target, selected, guards));
+        }
         if let Some((stream, value)) = reversed_slice(actual) {
             let (target, read, guards) =
                 self.capture_dpi_array_actual(&Expr::Concat(vec![value.clone()]))?;
@@ -590,6 +628,13 @@ impl<'m> Ff<'_, 'm> {
                     }
                     (
                         ObjectOp::Container {
+                            op: ContainerOp::Slice,
+                            ..
+                        },
+                        [Some(base), ..],
+                    ) => source = base,
+                    (
+                        ObjectOp::Container {
                             op: ContainerOp::Get | ContainerOp::RefValue,
                             ..
                         },
@@ -603,11 +648,13 @@ impl<'m> Ff<'_, 'm> {
                 _ => break (None, None),
             }
         };
-        let layout = property.or_else(|| self.m.dpi_sequence_layouts.get(&self.m.declared(id?)));
+        let layout = property
+            .copied()
+            .or_else(|| Some(self.m.dpi_sequence_layouts.get(&self.m.declared(id?))?.ty));
         // An associative index can select a fixed row. Its key is
         // part of the address, not a dimension of the DPI argument.
         let layout =
-            layout.and_then(|&ty| (0..levels).try_fold(ty, |ty, _| ty.container_element_type()));
+            layout.and_then(|ty| (0..levels).try_fold(ty, |ty, _| ty.container_element_type()));
         Ok((id, layout))
     }
 
@@ -784,7 +831,14 @@ impl<'m> Ff<'_, 'm> {
         };
         let (result, name, value) = self.prepare_heap_operand(read, None, kind)?;
         if let Some(ty) = layout {
-            self.m.dpi_sequence_layouts.insert(result, ty);
+            let slice = matches!(source, Expr::Call {
+                callee: sv::ir::Callee::Object(op), ..
+            } if matches!(op.as_ref(), sv::ir::ObjectOp::Container {
+                op: sv::ir::ContainerOp::Slice, ..
+            }));
+            self.m
+                .dpi_sequence_layouts
+                .insert(result, DpiSequence { ty, slice });
         } else if let Some(id) = id {
             let var = self.m.var(id);
             let bounds = array_bounds(
@@ -862,11 +916,12 @@ impl<'m> Ff<'_, 'm> {
             let element = formal.r#type();
             // An unallocated array has a null heap handle. The declaration
             // supplies the packed width even when there is no container.
-            let mut actual_type = self
+            let sequence = self
                 .m
                 .dpi_sequence_layouts
                 .get(&self.m.declared(id))
                 .copied();
+            let mut actual_type = sequence.map(|sequence| sequence.ty);
             // A fixed array can use a heap sequence to trace its record
             // fields. Its bounds still come from the SV declaration.
             let fixed = actual_type
@@ -885,10 +940,14 @@ impl<'m> Ff<'_, 'm> {
                 // bound only on assignment to the actual (7.10.5).
                 if let sv::ir::ContainerKind::Queue { capacity } = layout.kind
                     && capacity != 0
-                    && left.abs_diff(right) >= capacity
                 {
-                    output_bound = Some((self.container_parameter(&layout), capacity));
-                    layout.kind = sv::ir::ContainerKind::Queue { capacity: 0 };
+                    if sequence.is_some_and(|sequence| sequence.slice) {
+                        // Slices require an exact size match on copy-out.
+                        layout.kind = sv::ir::ContainerKind::Queue { capacity: 0 };
+                    } else if left.abs_diff(right) >= capacity {
+                        output_bound = Some((self.container_parameter(&layout), capacity));
+                        layout.kind = sv::ir::ContainerKind::Queue { capacity: 0 };
+                    }
                 }
                 Some(Expr::Call {
                     callee: sv::ir::Callee::Object(Box::new(sv::ir::ObjectOp::Container {
@@ -1167,12 +1226,7 @@ impl<'m> Ff<'_, 'm> {
                     &[result, depth],
                 );
             }
-            let width = celox_design::HANDLE_WIDTH;
-            let (temp, name) = self.m.temp("dpi_sequence", width, false, false);
-            self.m.variables.get_mut(&temp).unwrap().value_kind = celox_design::ValueKind::ObjRef;
-            let narrow = self.b.alloc_bit(width, false);
-            self.b.emit(SIRInstruction::Slice(narrow, result, 0, width));
-            self.store(temp, SIROffset::Static(0), width, narrow);
+            let name = self.dpi_sequence_temp(result);
             if let Some((_, capacity)) = array.output_bound {
                 self.system_task(
                     sv::ir::SystemTask::Severity(sv::ir::Severity::Warning),
@@ -1205,5 +1259,33 @@ impl<'m> Ff<'_, 'm> {
             self.store(temp, SIROffset::Static(slot * width), width, value);
         }
         Ok(name)
+    }
+
+    fn dpi_sequence_temp(&mut self, result: RegisterId) -> String {
+        let width = celox_design::HANDLE_WIDTH;
+        let (temp, name) = self.m.temp("dpi_sequence", width, false, false);
+        self.m.variables.get_mut(&temp).unwrap().value_kind = celox_design::ValueKind::ObjRef;
+        let narrow = self.b.alloc_bit(width, false);
+        self.b.emit(SIRInstruction::Slice(narrow, result, 0, width));
+        self.store(temp, SIROffset::Static(0), width, narrow);
+        name
+    }
+
+    pub(super) fn write_dpi_queue_slice(
+        &mut self,
+        slice: &QueueSlice,
+        value: &Expr,
+    ) -> Result<Expr, sv::AnalyzerError> {
+        use celox_heap::containers as heap;
+        let current =
+            self.heap_operand(&slice.queue, None, Some(celox_design::ValueKind::ObjRef))?;
+        let start = self.queue_slice_bound(&slice.start, true)?;
+        // Keep both handles so the heap can check the original slice's
+        // length before changing any elements or live reference cells.
+        let pair = Expr::Concat(vec![slice.selected.clone(), value.clone()]);
+        let values = self.integer_of_width(&pair, 64, false)?;
+        let current = self.handle(&current)?;
+        let result = self.heap_call(heap::WRITE_SLICE, &[current, values, start]);
+        Ok(Expr::Ident(self.dpi_sequence_temp(result)))
     }
 }

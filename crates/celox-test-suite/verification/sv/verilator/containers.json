@@ -380,6 +380,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "native testbench failed: signal: 6 (SIGABRT); see runtime.log and protocol.log\n/nix/store/8SJGD7Q3MDKS1RB7RBCV0SALLHVRHAI5-gcc-15.3.0/include/c++/15.3.0/bits/stl_deque.h:1452: std::deque<_Tp, _Alloc>::const_reference std::deque<_Tp, _Alloc>::operator[](size_type) const [with _Tp = unsigned int; _Alloc = std::allocator<unsigned int>; const_reference = const unsigned int&; size_type = long unsigned int]: Assertion '__n < this->size()' failed.\ntimeout: the monitored command dumped core\n",
+      "expectation": "Simulation",
+      "name": "containers::queue_slice_starting_at_last",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

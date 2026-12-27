@@ -153,6 +153,10 @@ pub const REF_VALUE: u64 = 184;
 pub const SWAP_NEXT: u64 = 185;
 /// Write through cell b if its element is still in associative array a.
 pub const REF_COMMIT: u64 = 188;
+/// Copy sequence `b[31:0]` to existing elements of `a` starting at signed
+/// position `c`. The original slice in `b[63:32]` supplies its required size.
+/// Like a series of indexed writes this also refreshes live reference cells.
+pub const WRITE_SLICE: u64 = 189;
 pub const STRING_BITS: u64 = u64::MAX;
 
 /// The [`EQUAL`] argument of containers whose elements, or those of their
@@ -1556,6 +1560,37 @@ impl Heap {
         self.write(cell, 0, &planes[..2 * bytes]);
     }
 
+    /// A callback can change the length of the original queue. Retain
+    /// its current contents outside the part still selected (7.10.1).
+    fn write_slice(&mut self, queue: Handle, values: Handle, first: i64) -> Handle {
+        let (Some(current), Some(source)) =
+            (self.containers.get(&queue), self.containers.get(&values))
+        else {
+            return queue;
+        };
+        let mut updated = (**current).clone();
+        let (Contents::Sequence(dst), Contents::Sequence(src)) =
+            (&mut updated.contents, &source.contents)
+        else {
+            return queue;
+        };
+        let start = first.max(0) as usize;
+        let count = src.len().min(dst.len().saturating_sub(start));
+        if count == 0 {
+            return queue;
+        }
+        for (index, value) in src.iter().take(count).enumerate() {
+            dst[start + index] = *value;
+        }
+        if let Some(cells) = &updated.references {
+            let layout = Layout(updated.layout);
+            for (&i, &cell) in cells.range(start as u64..(start + count) as u64) {
+                self.refresh_reference(layout, cell, dst[i as usize]);
+            }
+        }
+        self.publish_container(updated, true)
+    }
+
     /// Update the element still attached to the cell. All 64-bit keys
     /// (including all ones) are valid, so REF_INDEX's sentinel cannot
     /// distinguish a detached cell here. String and wide keys are already
@@ -1619,8 +1654,15 @@ impl Heap {
         if !matches!(op, NEW | WITH_DEFAULT | HANDLE_PATTERN) {
             self.materialize(a as Handle);
         }
-        if matches!(op, EQUAL | CASE_EQUAL | CONCAT | NEW | MERGE) {
+        if matches!(op, EQUAL | CASE_EQUAL | CONCAT | NEW | MERGE | WRITE_SLICE) {
             self.materialize(b as Handle);
+        }
+        if op == WRITE_SLICE {
+            if self.sequence_len((b >> 32) as Handle) != self.sequence_len(b as Handle) {
+                self.record_fault(Fault::ArraySize);
+                return a;
+            }
+            return self.write_slice(a as Handle, b as Handle, c as i64).into();
         }
         if op == BIT_SIZE {
             return self.container_bits(a as Handle, b, c).into();
@@ -3273,6 +3315,41 @@ mod tests {
             assert_eq!(call(&mut heap, SLICE, p, a, lo, hi), 0);
         }
         assert_eq!(call(&mut heap, SLICE, p, 0, 0, 0), 0);
+    }
+
+    #[test]
+    fn slice_write_keeps_queue_neighbors_and_live_cells() {
+        let mut heap = Heap::new();
+        let p = parameter(8, false, 0, 1, 3, false, false, false);
+        let a = call(&mut heap, INSERT, p, 0, 0, 17);
+        let a = call(&mut heap, INSERT, p, a, 1, 23);
+        let a = call(&mut heap, INSERT, p, a, 2, 42);
+        let cell = call(&mut heap, REF_CELL, p, a, 1, 0);
+        let bound = call(&mut heap, REF_ATTACH, p, a, 1, cell);
+        let b = call(&mut heap, INSERT, p, 0, 0, 255);
+        let b = call(&mut heap, SET_MASK, p, b, 0, 7);
+        let pair = (b << 32) | b;
+        let edited = call(&mut heap, WRITE_SLICE, p, bound, pair, 1);
+        assert_eq!(call(&mut heap, GET, p, edited, 0, 0), 17);
+        assert_eq!(call(&mut heap, GET, p, edited, 1, 0), 255);
+        assert_eq!(call(&mut heap, GET_MASK, p, edited, 1, 0), 7);
+        assert_eq!(call(&mut heap, GET, p, edited, 2, 0), 42);
+        assert_eq!(call(&mut heap, GET, p, a, 1, 0), 23);
+        assert_eq!(call(&mut heap, REF_INDEX, p, edited, cell, 0), 1);
+        // Reference cells store both planes complemented.
+        assert_eq!(heap.load(cell as Handle, 0, 2), 0xf800);
+        assert!(!is_container_value_op(encode(WRITE_SLICE, p)));
+        assert_eq!(heap.take_fault(), None);
+        assert_eq!(
+            call(&mut heap, WRITE_SLICE, p, edited, (a << 32) | b, 0),
+            edited
+        );
+        assert_eq!(heap.take_fault(), Some(Fault::ArraySize));
+        assert_eq!(call(&mut heap, WRITE_SLICE, p, edited, pair, 3), edited);
+        assert_eq!(call(&mut heap, WRITE_SLICE, p, edited, 0, 0), edited);
+        let clipped = call(&mut heap, WRITE_SLICE, p, a, (edited << 32) | edited, 2);
+        assert_eq!(call(&mut heap, LEN, p, clipped, 0, 0), 3);
+        assert_eq!(call(&mut heap, GET, p, clipped, 2, 0), 17);
     }
 
     #[test]
