@@ -1,0 +1,3 @@
+Replay on the reviewed fix in c9b541140d.
+
+Preserve module-qualified task identities under block shadowing. Check forked callees and helpers that disable an exported caller before accepting the call graph.
