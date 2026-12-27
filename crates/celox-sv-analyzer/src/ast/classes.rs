@@ -1778,7 +1778,27 @@ fn lay_out_shared_class(
                     {
                         leaf.r#type.bind(&session.types, id);
                     }
-                    let mut field = field(&tree.functions, &leaf.r#type, env, size)?;
+                    // Use the same typed elements and GC roots as a standalone
+                    // fixed array property. Handles inside an arbitrary-width
+                    // flat record need not start at a byte boundary.
+                    let storage = if leaf.r#type.unpacked_struct().is_some()
+                        && !leaf.r#type.unpacked_ranges().is_empty()
+                    {
+                        types::freeze_bounds(&mut leaf.r#type, &tree.functions, env);
+                        Some(containers::fixed_storage(
+                            &procedural::scoped_type(leaf.r#type.clone(), env),
+                            &session.types,
+                            tree,
+                            &context,
+                            "class property member",
+                        )?)
+                    } else {
+                        None
+                    };
+                    let layout = storage
+                        .as_ref()
+                        .map_or_else(|| leaf.r#type.clone(), |c| containers::of((**c).clone()));
+                    let mut field = field(&tree.functions, &layout, env, size)?;
                     if (field.real || field.handle == Some(HandleProperty::String))
                         && !leaf.r#type.unpacked_ranges().is_empty()
                     {
@@ -1803,7 +1823,7 @@ fn lay_out_shared_class(
                         rand: false,
                         randc: false,
                         initializer: None,
-                        storage: None,
+                        storage,
                         hidden: false,
                     });
                 }

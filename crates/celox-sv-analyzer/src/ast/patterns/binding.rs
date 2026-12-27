@@ -98,9 +98,15 @@ fn indexed_items(
                                     "assignment pattern index {index} outside the target"
                                 ))
                             })?;
-                        *slot = Some((value, false));
+                        if slot.replace((value, false)).is_some() {
+                            return Err(unsupported("duplicate assignment pattern key"));
+                        }
                     }
-                    Key::Default => default = Some((value, true)),
+                    Key::Default => {
+                        if default.replace((value, true)).is_some() {
+                            return Err(unsupported("duplicate assignment pattern key"));
+                        }
+                    }
                     Key::Type(_) => {
                         return Err(unsupported("type key in an integer assignment pattern"));
                     }
@@ -470,15 +476,31 @@ pub(in crate::ast) fn bind_native(
     dims: &PackedDimensions,
     shape: Option<&VariableDimensions>,
 ) -> Converted<Expr> {
+    bind_pattern(root, native, tree, session, dims, shape, None)
+}
+
+/// Use the same keys, index ranges, contextual conversions and defaults
+/// for an array held as a sequence as for an ordinary flat variable.
+/// A sequence keeps declaration order and singleton dimensions (10.9.1).
+pub(in crate::ast) fn bind_pattern(
+    root: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    shape: Option<&VariableDimensions>,
+    storage: Option<&ContainerType>,
+) -> Converted<Expr> {
     enum Job<'a> {
-        Pattern(ExprId, Shape<'a>),
-        Value(Selected<'a>),
+        Pattern(ExprId, Shape<'a>, Option<&'a ContainerType>),
+        Value(Selected<'a>, Option<&'a ContainerType>),
         Finish {
             count: usize,
             reverse: bool,
             keep: bool,
+            storage: Option<&'a ContainerType>,
         },
-        Broadcast(usize),
+        Broadcast(usize, Option<&'a ContainerType>),
     }
     let owned = typed_shape(root, tree, dims)?;
     let shape = owned.as_ref().or(shape).ok_or_else(|| {
@@ -490,12 +512,12 @@ pub(in crate::ast) fn bind_native(
         }
         unsupported(format!("assignment pattern without target shape: `{text}`"))
     })?;
-    let mut jobs = vec![Job::Pattern(root, Shape::Borrowed(shape))];
+    let mut jobs = vec![Job::Pattern(root, Shape::Borrowed(shape), storage)];
     let mut operand = dimensions::pattern_operands(tree, dims);
     let mut values = Vec::new();
     while let Some(job) = jobs.pop() {
         match job {
-            Job::Pattern(id, shape) => {
+            Job::Pattern(id, shape, storage) => {
                 let plan = bound_patterns::prepare_native(id, tree, session, dims, Some(&shape))?;
                 let (items, reverse, keep) = select(
                     tree,
@@ -510,15 +532,20 @@ pub(in crate::ast) fn bind_native(
                     count: items.len(),
                     reverse,
                     keep,
+                    storage,
                 });
-                jobs.extend(items.into_iter().rev().map(Job::Value));
+                let inner = storage.and_then(|s| s.element.container().map(AsRef::as_ref));
+                jobs.extend(items.into_iter().rev().map(|item| Job::Value(item, inner)));
             }
-            Job::Value(Selected {
-                value: id,
-                shape,
-                default,
-                check,
-            }) => {
+            Job::Value(
+                Selected {
+                    value: id,
+                    shape,
+                    default,
+                    check,
+                },
+                storage,
+            ) => {
                 let mut id = id;
                 while let ExprKind::Group(inner) = native.expression(id).kind {
                     id = inner;
@@ -535,19 +562,40 @@ pub(in crate::ast) fn bind_native(
                 let pattern = matches!(native.expression(id).kind, ExprKind::Pattern { .. });
                 if default
                     && let Some(dim) = shape.unpacked.first()
-                    && !pattern
-                    && native_rank(id, native, tree, session, dims)? < shape.unpacked.len()
+                    && if pattern {
+                        typed_shape(id, tree, dims)?
+                            .is_some_and(|ty| ty.unpacked.len() < shape.unpacked.len())
+                    } else {
+                        native_rank(id, native, tree, session, dims)? < shape.unpacked.len()
+                    }
                 {
                     let (_, _, count) =
                         dimension_bounds(&tree.functions, &dim.left, &dim.right, dims)?;
                     let sub = Shape::Owned(Arc::new(shape.unpacked_element(&session.types)));
-                    jobs.push(Job::Broadcast(count));
-                    jobs.push(Job::Value(Selected {
-                        value: id,
-                        shape: sub,
-                        default: true,
-                        check: false,
-                    }));
+                    jobs.push(Job::Broadcast(count, storage));
+                    let inner = storage.and_then(|s| s.element.container().map(AsRef::as_ref));
+                    jobs.push(Job::Value(
+                        Selected {
+                            value: id,
+                            shape: sub,
+                            default: true,
+                            check: false,
+                        },
+                        inner,
+                    ));
+                    continue;
+                }
+                // A row given as a variable or a typed pattern is a
+                // whole array assignment, with its own type checks.
+                if let Some(storage) = storage
+                    && !matches!(
+                        native.expression(id).kind,
+                        ExprKind::Pattern { target: None, .. }
+                    )
+                {
+                    values.push(containers::fixed_assignment(
+                        id, tree, session, dims, storage,
+                    )?);
                     continue;
                 }
                 // A nondefault item receives the selected member or element's
@@ -610,18 +658,22 @@ pub(in crate::ast) fn bind_native(
                             count: members.len(),
                             reverse: false,
                             keep: true,
+                            storage: None,
                         });
                         jobs.extend(members.iter().rev().map(|member| {
-                            Job::Value(Selected {
-                                value: id,
-                                shape: Shape::Owned(Arc::new(shape.member_shape(
-                                    &session.types,
-                                    &member.name,
-                                    &member.r#type,
-                                ))),
-                                default: true,
-                                check: false,
-                            })
+                            Job::Value(
+                                Selected {
+                                    value: id,
+                                    shape: Shape::Owned(Arc::new(shape.member_shape(
+                                        &session.types,
+                                        &member.name,
+                                        &member.r#type,
+                                    ))),
+                                    default: true,
+                                    check: false,
+                                },
+                                None,
+                            )
                         }));
                         continue;
                     }
@@ -699,6 +751,7 @@ pub(in crate::ast) fn bind_native(
                         typed
                             .map(|shape| Shape::Owned(Arc::new(shape)))
                             .unwrap_or(shape),
+                        storage,
                     ));
                 } else {
                     let chandle = shape.chandle && shape.unpacked.is_empty();
@@ -738,9 +791,14 @@ pub(in crate::ast) fn bind_native(
                 count,
                 reverse,
                 keep,
+                storage,
             } => {
                 let start = values.len().checked_sub(count).ok_or_else(mismatch)?;
                 let mut parts = values.split_off(start);
+                if let Some(storage) = storage {
+                    values.push(containers::fixed_pattern_literal(storage, parts));
+                    continue;
+                }
                 if reverse {
                     parts.reverse();
                 }
@@ -750,9 +808,11 @@ pub(in crate::ast) fn bind_native(
                     Expr::Concat(parts)
                 });
             }
-            Job::Broadcast(count) => {
+            Job::Broadcast(count, storage) => {
                 let value = values.pop().ok_or_else(mismatch)?;
-                values.push(if count == 1 {
+                values.push(if let Some(storage) = storage {
+                    containers::fixed_pattern_literal(storage, vec![value; count])
+                } else if count == 1 {
                     value
                 } else {
                     Expr::Concat(vec![value; count])

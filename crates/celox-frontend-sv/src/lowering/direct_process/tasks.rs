@@ -765,7 +765,9 @@ fn capture_alias(
         };
         Some(name)
     };
-    let target = match ff::into_element_place(actual) {
+    let mut actual = ff::into_element_place(actual);
+    let array = ff::references::take_array(&mut actual);
+    let target = match actual {
         SourceExpr::Select {
             expr, lsb, signed, ..
         } => {
@@ -802,15 +804,15 @@ fn capture_alias(
                     };
                     let value = context.expr(receiver, Some(32))?;
                     let handle = capture(process, plan, context, value, true)?;
-                    Target::Property {
+                    Target::property(
                         handle,
                         field,
-                        array_precision: context
+                        context
                             .variables
                             .get(&declaration)
                             .and_then(floating::array_precision),
-                        queue: None,
-                    }
+                        array,
+                    )
                 }
                 ObjectOp::Container {
                     op: method @ (ContainerOp::Get | ContainerOp::RefValue),

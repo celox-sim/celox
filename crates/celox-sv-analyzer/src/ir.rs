@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 pub(crate) mod flat;
 mod overrides;
+mod record_array;
 pub use crate::ast::module_overrides::MODULE_HANDLE;
 pub use overrides::{ExportedOverride, ModuleClasses, ModuleMethods, OverrideArm, merge_overrides};
+pub use record_array::RecordArray;
 
 /// What expanding the instances of an elaborated design repeats analyzed
 /// accesses for (see [`Module::expand_instances`]).

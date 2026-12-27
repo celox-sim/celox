@@ -817,6 +817,39 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::nested_record_array_property_copy at 2973:3: assert_eq good: expected 0x7f, got 0x2f",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::nested_record_array_property_copy",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::nested_record_array_property_patterns at 2942:3: assert_eq good: expected 0xf, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::nested_record_array_property_patterns",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::nested_record_array_property_references at 2952:3: assert_eq good: expected 0x1f, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::nested_record_array_property_references",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::real_fields_in_fixed_record_arrays at 2263:27: assert_eq good: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "unpacked_structs::real_fields_in_fixed_record_arrays",
@@ -1130,6 +1163,17 @@
       "name": "unpacked_structs::subroutine_arguments_and_results",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::whole_record_property_array_references at 2981:3: assert_eq good: expected 0x1f, got 0x1",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::whole_record_property_array_references",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

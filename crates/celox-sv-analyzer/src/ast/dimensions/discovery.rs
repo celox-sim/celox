@@ -547,6 +547,18 @@ fn formal_types(
                 .or(renamed)
                 .ok_or_else(|| unsupported("subroutine argument without a name"))?;
             declared = Some((n.clone(), base.clone()));
+            // A method call can use the discovered signature before its
+            // body binds. Keep the same storage as subroutine_formals:
+            // a managed array formal receives a handle, not flat bits.
+            if base.unpacked_struct().is_some() && !base.unpacked_ranges.is_empty() {
+                semantic_types::bind_declared(
+                    &mut session.types,
+                    &tree.functions,
+                    &mut base,
+                    &local.const_env,
+                );
+                base = unpacked_structs::record_array_storage(base, tree, &session.types, &local)?;
+            }
             result.push((
                 FunctionArgumentMetadata {
                     name: n,

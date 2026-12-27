@@ -742,7 +742,9 @@ pub(in crate::ast) fn aggregate_load(
     let parts = aggregate_parts(aggregate, class, handle, table)?;
     // Each member is read through the receiver, so it must not change: a
     // subroutine call, pop or `$urandom` would be made once per member.
-    if parts.len() > 1 && inlining::effectful(handle) {
+    if (parts.len() > 1 || matches!(parts.first(), Some(Expr::Concat(_))))
+        && inlining::effectful(handle)
+    {
         return Err(unsupported(
             "whole unpacked structure property read through a receiver with a side effect",
         ));
@@ -769,7 +771,11 @@ pub(in crate::ast) fn aggregate_parts(
             let property = class
                 .property(&leaf.name(&aggregate.name))
                 .ok_or_else(|| unsupported("unpacked structure property member"))?;
-            Ok(load(property, handle.clone()))
+            let value = load(property, handle.clone());
+            Ok(match &property.storage {
+                Some(storage) => storage.record_array().read(&value.into()).into(),
+                None => value,
+            })
         })
         .collect()
 }

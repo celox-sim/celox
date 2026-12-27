@@ -1145,6 +1145,18 @@ add = ["interpreter", "tiered"]
 [sv.cases."unpacked_structs::class_array_record_member_inout"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."unpacked_structs::nested_record_array_property_patterns"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::whole_record_property_array_references"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::nested_record_array_property_references"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."unpacked_structs::nested_record_array_property_copy"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."unpacked_structs::real_array_fields"]
 add = ["interpreter", "tiered"]
 
