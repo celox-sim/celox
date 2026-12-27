@@ -59,8 +59,14 @@ impl EmitAssembler {
     ) -> Result<(), IcedError> {
         let reg = resolve(assignment, dst);
         let byte = preg_to_reg8(reg);
+        // SETcc preserves bits 8..63. Query the old physical destination
+        // before appending it, even when it also holds a comparison input.
+        let extend = match self.predicates.operand(dst, reg) {
+            Predicate::LowByte(_) => false,
+            Predicate::Full(reg) => !self.machine_facts().zero_above_byte(reg),
+        };
         emit_setcc(self, byte, kind)?;
-        if let Predicate::Full(reg) = self.predicates.operand(dst, reg) {
+        if extend {
             self.movzx(preg_to_reg32(reg), byte)?;
         }
         self.machine_facts().record_comparison(dst, reg, kind);
