@@ -8,6 +8,7 @@ use crate::{HashMap, HashSet, OptimizationContext};
 /// - It is in `externally_live` (user-specified observable signals), OR
 /// - Any execution unit Loads from it (or Commits from it), or calls a
 ///   function that may read it, OR
+/// - A comb capture or a trigger-only Store reads its previous contents, OR
 /// - It has a dynamic offset (conservative), OR
 /// - The store has non-empty triggers (edge-detection side effect), OR
 /// - The store has non-empty comb capture sites (observer activation side effect).
@@ -114,7 +115,7 @@ pub(crate) fn eliminate_dead_stores(
                         loaded_addrs.insert(key);
                         dynamic_addrs.insert(key);
                     }
-                    // A call reads any part of the objects its effects list.
+                    // Implicit reads by a Store and reads through calls.
                     other => match other.state_reads() {
                         StateAccess::Objects(objects) => {
                             loaded_addrs
@@ -224,21 +225,9 @@ mod tests {
         }
     }
 
-    /// The stores of objects 1 to 4 that survive when a call reads object 2
-    /// and a function unit loads object 3.
-    fn surviving_stores() -> Vec<u32> {
+    fn surviving_stores(code: Vec<SIRInstruction<RegionedAbsoluteAddr>>) -> Vec<u32> {
         let mut sir = SirProgram {
-            updates: celox_sir::StateUpdates::from_groups(
-                vec![unit(vec![
-                    store(1),
-                    store(2),
-                    store(3),
-                    store(4),
-                    call(vec![address(2)]),
-                ])],
-                None,
-                [],
-            ),
+            updates: celox_sir::StateUpdates::from_groups(vec![unit(code)], None, []),
             parallel: None,
             processes: Vec::new(),
             functions: vec![celox_sir::FunctionUnit {
@@ -277,6 +266,55 @@ mod tests {
 
     #[test]
     fn stores_read_by_a_call_or_a_function_unit_stay() {
-        assert_eq!(surviving_stores(), [2, 3]);
+        let code = vec![
+            store(1),
+            store(2),
+            store(3),
+            store(4),
+            call(vec![address(2)]),
+        ];
+        assert_eq!(surviving_stores(code), [2, 3]);
+    }
+
+    #[test]
+    fn capture_reads_the_previous_store_even_without_a_load() {
+        let mut capture = store(1);
+        let SIRInstruction::Store(_, _, _, _, _, sites) = &mut capture else {
+            unreachable!()
+        };
+        sites.push(0);
+        // Writing the same value twice must not activate the capture.
+        // Without the first write, a different initial value would activate it.
+        let code = vec![
+            SIRInstruction::Imm(RegisterId(0), SIRValue::new(1u8)),
+            store(1),
+            capture,
+            store(2),
+        ];
+        assert_eq!(unit(code.clone()).verify_result(), Ok(()));
+        assert_eq!(surviving_stores(code), [1, 1]);
+    }
+
+    #[test]
+    fn zero_width_trigger_observes_the_first_byte() {
+        let check = SIRInstruction::Store(
+            address(1),
+            SIROffset::Static(0),
+            0,
+            RegisterId(0),
+            vec![TriggerIdWithKind {
+                id: 0,
+                kind: DomainKind::Other,
+            }],
+            Vec::new(),
+        );
+        let code = vec![
+            SIRInstruction::Imm(RegisterId(0), SIRValue::new(1u8)),
+            store(1),
+            check,
+            store(2),
+        ];
+        assert_eq!(unit(code.clone()).verify_result(), Ok(()));
+        assert_eq!(surviving_stores(code), [1, 1]);
     }
 }
