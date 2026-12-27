@@ -153,7 +153,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 | --- | --- |
 | **Parameters and specializations (8.25)** | Anonymous enum, struct, or union types as value or type parameters; named 4-state or `string` constants of a module or package as class parameter values; module-local classes as type arguments to package-class specializations |
 | **Properties and member access** | `real` properties; `const` dynamic container properties; packed-struct members of a property; whole unpacked-struct property reads through a receiver with side effects outside argument binding; bit/part-select reads outside constraints on properties not declared `[N-1:0]` |
-| **Array properties with only fixed dimensions** | `static` or `randc` fixed-size array properties; > 1 unpacked dimension, negative bounds, or bounds outside `int`; a fixed array of unpacked structs without container storage as an assignment source; comparing with arrays other than another such property or a directly named non-struct array variable; keyed assignment patterns; unpacked array concatenations containing an array item; slices; passing a whole fixed array property to a SystemVerilog `ref`, `output` or `inout` formal; unpacked-struct locator methods when the range is not `[0:N-1]` |
+| **Array properties with only fixed dimensions** | `static` or `randc` fixed-size array properties; bounds outside `int`; a fixed array of unpacked structs without container storage as an assignment source; comparing with arrays other than another such property or a directly named non-struct array variable; keyed assignment patterns; unpacked array concatenations containing an array item; direct assignments to slices; passing a whole fixed array property to a SystemVerilog `ref`, `output` or `inout` formal; unpacked-struct locator methods when the range is not `[0:N-1]` |
 | **Assignments, arguments, and overrides** | Nonblocking assignments to properties; whole fixed array properties as `output` or `inout` arguments to SystemVerilog subroutines; virtual method overrides of classes declared outside the module that read module variables/ports other than scalar integrals, packed integral vectors or class handles, static variables, or call module subroutines reading module variables |
 | **Virtual method dispatch (8.20)** | A virtual method call, in another scope, on an object of a class a module declares or of a specialization a module makes of a package class template: a fatal error naming the method, and the `$cast` of such an object fails |
 | **`$cast` (6.24.2)** | `$cast` to a variable that is not a class handle |
@@ -1383,6 +1383,12 @@ Passing `bank[i]` from `int bank[2][5:3]` preserves the row's bounds
 `[5:3]`. Passing a slice such as `bank[i][5:4]` gives a new range
 `[0:1]`. For a writable selection, Celox evaluates the index once
 and writes the result back to that selection when the call returns.
+
+A fixed-size array property can also supply a slice. For example, given
+`int data[2][6:3]` in a class, `obj.data[row][start -: 2]` passes two
+elements to an open array. An imported task captures the object and both
+indices before entering C. If a callback changes other elements while the
+task is suspended, those changes survive the write back to the slice.
 
 A scalar `output` or `inout` argument is a pointer to its C type (a pointer
 to `const char *` for `string`). A string or packed array passed to the

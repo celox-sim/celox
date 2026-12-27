@@ -1826,6 +1826,10 @@
     "sv_class_record_array_inout": {
       "title": "An array field of a class record loses both copy-in and copy-out at an inout call",
       "standard": "IEEE 1800-2023 7.6, 13.5"
+    },
+    "sv_fixed_property_slice_copy_out": {
+      "title": "A fixed property slice used as an inout argument is not resolved again on return",
+      "standard": "IEEE 1800-2023 4.9.7, 10.4.1, 13.5"
     }
   },
   "cases": [
@@ -8491,6 +8495,14 @@
       "classification": "xezim_bug",
       "bug": "sv_class_record_array_inout",
       "note": "xezim 0.11.7 shows -3 and 10 before the call, reads 0 and 0 in the task and leaves the caller's elements unchanged. With 3 in place of -3 the task still sees zeros. The other fields retain their values."
+    },
+    {
+      "suite": "sv",
+      "name": "class::fixed_property_slice_through_inout",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_property_slice_copy_out",
+      "note": "xezim 0.11.7 calls owner() and base() once each, reports good=3 and leaves the new owner's array at 99, 98, 97, 96. Copy-out should evaluate each again after the task changes h and start, writing 7, 8 to the selected slice and 11 to the sibling modified by base()."
     }
   ]
 }

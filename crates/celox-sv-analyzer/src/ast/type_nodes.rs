@@ -150,6 +150,11 @@ impl Type {
         .then_some((container.fixed, &container.element))
     }
 
+    /// The original unpacked dimensions of a heap-backed fixed array.
+    pub fn fixed_sequence_type(&self) -> Option<Self> {
+        self.container()?.fixed_type()
+    }
+
     /// The heap layout used to allocate a new sequence for copy-out.
     pub fn sequence_layout(&self) -> Option<&crate::ir::ContainerLayout> {
         self.sequence_dimension()?;

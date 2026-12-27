@@ -2218,6 +2218,47 @@ pub(super) fn element_records(target: &ContainerType, op: ContainerOp) -> Conver
     ])))
 }
 
+/// A fixed property lives in heap storage, but a slice has the same
+/// layout as a slice of a fixed variable (7.4.5). Bind every index in
+/// that layout and evaluate the receiver once, even across several rows.
+fn fixed_slice(
+    id: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Expr> {
+    use expression_binding::value_selects;
+    let mut base = id;
+    while let ExprKind::Select { expression, .. } = native.expression(base).kind {
+        base = expression_binding::ungroup(expression, native);
+    }
+    let target = native_type(base, native, tree, session, dims)?
+        .ok_or_else(|| unsupported("fixed array slice receiver"))?;
+    let ty = target
+        .fixed_type()
+        .ok_or_else(|| unsupported("slice of a nested container"))?;
+    let array = target.record_array();
+    if !matches!(
+        array.checked_width(),
+        Some(1..=constant_folding::MAX_CONSTANT_VALUE_BITS)
+    ) {
+        return Err(unsupported("fixed array slice storage width"));
+    }
+    let source = expression_binding::array_value(base, native, tree, session, dims)?;
+    let bits = array.read(&source.clone().into()).into();
+    let value = call(
+        ContainerOp::Fixed {
+            count: array.count as u32,
+        },
+        target.layout.clone(),
+        vec![source, bits],
+    );
+    let steps = value_selects::steps(id, base, native)
+        .ok_or_else(|| unsupported("fixed array slice selection"))?;
+    value_selects::read(value, &ty, &steps, native, tree, session, dims)
+}
+
 pub(super) fn value(
     id: ExprId,
     native: &celox_sv_syntax::Declarations,
@@ -2330,10 +2371,13 @@ pub(super) fn value(
             let Some(target) = native_type(*expression, native, tree, session, dims)? else {
                 return Ok(None);
             };
-            // A slice of a fixed-size array (7.4.5) would be an array of the
-            // range, which no container holds here.
-            if target.fixed.is_some() && !matches!(dimension.kind, DimensionKind::Index(_)) {
-                return Err(unsupported("slice of a fixed-size array class property"));
+            if target.fixed.is_some()
+                && matches!(
+                    dimension.kind,
+                    DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
+                )
+            {
+                return fixed_slice(id, native, tree, session, dims).map(Some);
             }
             if let DimensionKind::Range { left, right } = dimension.kind
                 && matches!(target.layout.kind, ContainerKind::Queue { .. })

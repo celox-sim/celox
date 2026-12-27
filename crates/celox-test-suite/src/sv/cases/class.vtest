@@ -8963,3 +8963,46 @@ endmodule
 "#)
   (top Top) (run_until 3)
   (assert_eq ok 1))
+
+(case fixed_property_slice_through_inout
+  (source "fixed_property_slice_through_inout.sv" #"
+module Top(output bit [2:0] good);
+    class Holder;
+        int tab[6:3];
+    endclass
+    Holder h, next;
+    int calls, start, positions;
+    int pair[2];
+    function automatic Holder owner();
+        calls++;
+        return h;
+    endfunction
+    function automatic int base();
+        positions++;
+        if (positions == 2) h.tab[3] = 11;
+        return start;
+    endfunction
+    task automatic update(inout int vals[2]);
+        good[1] = vals[0] == 41 && vals[1] == 31 && calls == 1;
+        vals[0] = 7;
+        vals[1] = 8;
+        h = next;
+        start = 6;
+    endtask
+    initial begin
+        h = new;
+        next = new;
+        h.tab = '{61,51,41,31};
+        next.tab = '{99,98,97,96};
+        pair = h.tab[5:4];
+        good[0] = pair[0] == 51 && pair[1] == 41;
+        start = 4;
+        update(owner().tab[base() -: 2]);
+        good[2] = next.tab[6] == 7 && next.tab[5] == 8 &&
+                  next.tab[4] == 97 && next.tab[3] == 11 && calls == 2 && positions == 2;
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 7))

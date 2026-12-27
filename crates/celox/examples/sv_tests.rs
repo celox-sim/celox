@@ -5077,6 +5077,73 @@ void edit(const svOpenArrayHandle a, const svOpenArrayHandle b) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_timed_property_slices_keep_original_storage_and_refresh_neighbors() {
+        let sv = r#"module top;
+    int first_index, flag_index;
+    class Holder;
+        int data[2][6:3]; logic [8:0] flags[-2:1]; int tail;
+    endclass
+    Holder h, saved, other;
+    int owner_calls, index_calls, start;
+    function automatic Holder owner();
+        owner_calls++;
+        return h;
+    endfunction
+    function automatic int pos();
+        index_calls++;
+        return start;
+    endfunction
+    import "DPI-C" context task edit(inout int data[5:4], inout logic [8:0] flags[]);
+    export "DPI-C" task switch_owner;
+    task automatic switch_owner();
+        #1;
+        h.data[1][3] = 17;
+        h.flags[1] = 9'd23;
+        h.tail = 41;
+        start = 0;
+        h = other;
+    endtask
+    initial begin
+        first_index = 5;
+        flag_index = -1;
+        h = new;
+        saved = h;
+        other = new;
+        other.data[1][4] = -11;
+        start = 1;
+        h.data[0][4] = 77;
+        h.data[1][4] = 10;
+        h.data[1][5] = -3;
+        h.flags[-1] = 9'b1x00z0110;
+        h.flags[0] = 9'd25;
+        edit(owner().data[pos()][first_index -: 2], owner().flags[flag_index +: 2]);
+        if ($time != 1 || owner_calls != 2 || index_calls != 1 ||
+            saved.data[1][4] != 11 || saved.data[1][5] != -3 ||
+            saved.data[1][3] != 17 || saved.tail != 41 || saved.data[0][4] != 77 ||
+            saved.flags[-1] !== 9'b1x00z0110 || saved.flags[0] !== 9'b1000x01z1 ||
+            saved.flags[1] !== 9'd23 || h.data[1][4] != -11)
+            $fatal(1, "copy-out to array slices");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(int *data, const svOpenArrayHandle flags) {
+    svLogicVecVal word;
+    if (svLeft(flags, 1) != 0 || svRight(flags, 1) != 1) return 1;
+    svGetLogicArrElem1VecVal(&word, flags, 0);
+    if (word.aval != 0x186 || word.bval != 0x90 ||
+        data[0] != 10 || data[1] != -3) return 1;
+    if (switch_owner()) return 1;
+    word.aval = 0x115;
+    word.bval = 0x12;
+    svPutLogicArrElem1VecVal(flags, &word, 1);
+    ++data[0];
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_array_wrappers_check_rank_and_element_type() {
         let c = r#"#include "sv_dpi.h"
 void inspect(svOpenArrayHandle values) { (void)values; }"#;
