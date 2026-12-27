@@ -1,0 +1,8 @@
+Revision history for #7161:
+
+rev 4 (content) 2026-12-27 03:54 UTC
+rev 3 (content) 2026-12-27 03:11 UTC
+rev 2 (content) 2026-12-27 01:12 UTC — Retire watches when a disabled recursive call returns and account for forked descendants of helper tasks.
+rev 1 (initial) 2026-12-27 01:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7161,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c9b541140d8f8a90f45a08dc97ee7efbdba53850","timestamp_iso":"2026-12-27T01:12:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"c9b541140d8f8a90f45a08dc97ee7efbdba53850","new_sha":"2b2df28b00ddafc2b868f3e5f4a1d2b4343a2a29","timestamp_iso":"2026-12-27T01:12:12Z","reason":"Retire watches when a disabled recursive call returns and account for forked descendants of helper tasks.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c9b541140d8f8a90f45a08dc97ee7efbdba53850...2b2df28b00ddafc2b868f3e5f4a1d2b4343a2a29"},{"number":3,"change_type":"content","old_sha":"2b2df28b00ddafc2b868f3e5f4a1d2b4343a2a29","new_sha":"4e71548beaae6257dd8fd9fd4a0158179e4d17a2","timestamp_iso":"2026-12-27T03:11:52Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/2b2df28b00ddafc2b868f3e5f4a1d2b4343a2a29...4e71548beaae6257dd8fd9fd4a0158179e4d17a2"},{"number":4,"change_type":"content","old_sha":"4e71548beaae6257dd8fd9fd4a0158179e4d17a2","new_sha":"9c7661cb374ac3732ca97645a546e07ca053b2dd","timestamp_iso":"2026-12-27T03:54:54Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4e71548beaae6257dd8fd9fd4a0158179e4d17a2...9c7661cb374ac3732ca97645a546e07ca053b2dd"}]} -->
