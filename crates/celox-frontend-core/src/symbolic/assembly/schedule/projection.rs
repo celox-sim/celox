@@ -172,6 +172,7 @@ pub(super) fn project_design(
         .collect();
     let design = ElaboratedDesign {
         evcd_ports: HashMap::default(),
+        embedded_strings: HashMap::default(),
         time_precision,
         instance_time_scales,
         state_objects,

@@ -387,6 +387,7 @@ impl Ff<'_, '_> {
             width: variable.width,
             four_state: variable.is_4state && self.m.four_state,
             kind: variable.value_kind,
+            embedded_strings: variable.embedded_strings.clone(),
             element_width: super::super::super::unpacked_element_width(variable),
         }
     }

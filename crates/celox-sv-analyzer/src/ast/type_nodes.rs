@@ -161,6 +161,69 @@ impl Type {
         self.container()?.record.as_ref()
     }
 
+    /// Bit positions of the string handles in a flat record or a fixed
+    /// array of them. A scalar record normally has separate leaf variables,
+    /// but an array member uses a single bit vector for all its elements.
+    pub fn embedded_strings(&self, width: usize) -> Result<Vec<usize>, crate::AnalyzerError> {
+        let Some(record) = self.unpacked_struct() else {
+            return Ok(Vec::new());
+        };
+        let mut pending = vec![record];
+        let mut found = false;
+        while let Some(ty) = pending.pop() {
+            for member in ty.members() {
+                if member.r#type.kind() == TypeKind::String {
+                    found = true;
+                    break;
+                }
+                if let Some(child) = member.r#type.unpacked_struct() {
+                    pending.push(child);
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        if !found {
+            return Ok(Vec::new());
+        }
+        let mut offsets = Vec::new();
+        let mut bit = 0usize;
+        for field in record.stored_members()?.into_iter().rev() {
+            let end = bit
+                .checked_add(field.width)
+                .ok_or_else(|| unsupported("record size overflow"))?;
+            if field.r#type.kind() == TypeKind::String {
+                if !field.width.is_multiple_of(celox_design::HANDLE_WIDTH)
+                    || (offsets.len() + field.width / celox_design::HANDLE_WIDTH) as u128
+                        > containers::MAX_FIXED_PROPERTY_ELEMENTS
+                {
+                    return Err(unsupported("invalid size of a string field in a record"));
+                }
+                offsets.extend((bit..end).step_by(celox_design::HANDLE_WIDTH));
+            }
+            bit = end;
+        }
+        if bit == 0 || !width.is_multiple_of(bit) {
+            return Err(unsupported(
+                "inconsistent storage for a record with string members",
+            ));
+        }
+        let count = offsets.len();
+        if (width / bit)
+            .checked_mul(count)
+            .is_none_or(|n| n as u128 > containers::MAX_FIXED_PROPERTY_ELEMENTS)
+        {
+            return Err(unsupported("too many string fields in a record array"));
+        }
+        for start in (bit..width).step_by(bit) {
+            for i in 0..count {
+                offsets.push(start + offsets[i]);
+            }
+        }
+        Ok(offsets)
+    }
+
     /// An unpacked array occupying a whole leaf of a flattened structure
     /// element. Its declared range remains visible through DPI open arrays.
     pub fn fixed_array_member(&self, offset: usize, width: usize) -> Option<Self> {

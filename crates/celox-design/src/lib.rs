@@ -1677,6 +1677,9 @@ pub struct FunctionFrame {
     pub calls: Vec<CallResume>,
     /// The byte offset and kind of each heap handle slot.
     pub handles: Vec<(usize, ValueKind)>,
+    /// Bit offsets of string handles inside mixed record slots.
+    #[serde(default)]
+    pub embedded_strings: Vec<usize>,
 }
 
 impl<A> ProcessSlots<A> {
@@ -2952,6 +2955,10 @@ pub struct ElaboratedDesign<A> {
     pub memory_file_bases: Vec<MemoryFileBase>,
     #[serde(default)]
     pub evcd_ports: HashMap<InstanceId, Vec<EvcdPort<A>>>,
+    /// Bit offsets of string handles within otherwise integral state objects.
+    /// Entries are present only for objects with such fields.
+    #[serde(default)]
+    pub embedded_strings: HashMap<A, Vec<usize>>,
 }
 
 impl<A> Default for ElaboratedDesign<A> {
@@ -2965,6 +2972,7 @@ impl<A> Default for ElaboratedDesign<A> {
             hidden_root: false,
             memory_file_bases: Vec::new(),
             evcd_ports: HashMap::default(),
+            embedded_strings: HashMap::default(),
         }
     }
 }

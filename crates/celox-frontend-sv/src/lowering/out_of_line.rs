@@ -240,6 +240,7 @@ pub(super) struct Slot {
     /// What the slot holds: a heap handle, which the collector scans, or
     /// bits.
     pub kind: celox_design::ValueKind,
+    pub embedded_strings: Option<std::sync::Arc<[usize]>>,
     /// The width of an element when it holds an unpacked array, which the
     /// unit accesses at positions computed at run time.
     pub element_width: Option<usize>,
@@ -656,6 +657,20 @@ impl OutOfLine {
                     )
                 }),
                 calls: function.calls.clone(),
+                // Saved frames store array elements consecutively, without
+                // the padding that state memory may put between them.
+                embedded_strings: function
+                    .slots
+                    .iter()
+                    .zip(&function.offsets)
+                    .flat_map(|(slot, &offset)| {
+                        slot.embedded_strings
+                            .as_deref()
+                            .unwrap_or_default()
+                            .iter()
+                            .map(move |&bit| offset * 8 + bit)
+                    })
+                    .collect(),
                 // Each element of an unpacked array of handles is a handle
                 // slot, as in state memory.
                 handles: function

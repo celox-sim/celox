@@ -279,6 +279,7 @@ fn prepare_external_hierarchy_collecting(
                         signed: variable.signed,
                         is_4state: variable.metadata.is_4state,
                         is_unpacked_struct: false,
+                        embedded_strings: None,
                         union_default: None,
                         packed_ranges: variable
                             .packed_dims

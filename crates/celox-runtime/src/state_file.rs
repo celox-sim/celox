@@ -70,7 +70,8 @@
 //! 1 Re-NBA, 2 future) | index u32 in that queue.
 //! Version 10 adds the ordered list of activation references for pending event-controlled NBAs.
 //! In version 11 each queued assignment carries a flag after its mask. A set flag
-//! identifies an array of little-endian string IDs referring to the strings section.
+//! identifies little-endian string IDs referring to the strings section.
+//! The design locates them in a string array or in fields of a mixed record.
 //! Version 12 adds an optional 64-bit character offset to queued NBA records.
 //! Version 13 adds the active call frames after an activation's join.
 //! Each frame lists its u32 continuation and the local bindings it shadows.
@@ -271,7 +272,8 @@ impl ProcessRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NbaRecord {
     pub target: String,
-    /// The value stores portable string IDs, one per handle-sized element.
+    /// The value contains portable string IDs at the string slots of the
+    /// assigned range. In a mixed record, other fields retain their bits.
     pub string_ids: bool,
     /// A sampled subscript for a string character update. Its value holds one byte.
     pub string_index: Option<u64>,

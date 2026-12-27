@@ -256,6 +256,7 @@ struct SvVariable {
     is_4state: bool,
     /// Flat structure storage is selected only through analyzer-checked member windows.
     is_unpacked_struct: bool,
+    embedded_strings: Option<std::sync::Arc<[usize]>>,
     /// Initial value of an unpacked union or fixed array of unions (7.3).
     union_default: Option<std::sync::Arc<sv::typecheck::IntegralLiteral>>,
     packed_ranges: Vec<(i128, i128)>,
