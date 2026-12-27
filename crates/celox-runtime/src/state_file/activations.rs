@@ -54,6 +54,10 @@ pub struct ActivationCallRecord {
 /// One execution of a named kernel. All numeric references are file-local IDs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivationRecord {
+    /// Lexical blocks enclosing pending controls, separated by zero between calls.
+    pub watching_blocks: Vec<u64>,
+    /// Continuations for groups surrounding a call.
+    pub block_calls: Vec<crate::BlockCall>,
     pub calls: Vec<ActivationCallRecord>,
     pub id: u64,
     pub root: bool,
@@ -219,6 +223,26 @@ pub(super) fn put_extension(w: &mut impl Write, p: &ProcessRecord, version: u16)
                 }
             }
         }
+        if version >= 14 {
+            put_ids(w, &a.watching_blocks)?;
+            put_len(w, a.block_calls.len())?;
+            for call in &a.block_calls {
+                if call.host_call != 0 || (call.top == 0) != call.unit.is_none() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "invalid watched call",
+                    ));
+                }
+                put_len(w, call.outer)?;
+                put_u64(w, call.resume)?;
+                put_len(w, call.depth)?;
+                put_len(w, call.top)?;
+                if let Some((offset, point)) = call.unit {
+                    put_len(w, offset)?;
+                    put_u64(w, point)?;
+                }
+            }
+        }
     }
     put_len(w, p.cells.len())?;
     for cell in &p.cells {
@@ -278,7 +302,37 @@ pub(super) fn get_extension(
                     calls.push(ActivationCallRecord { resume, shadowed });
                 }
             }
+            let mut watching_blocks = Vec::new();
+            let mut block_calls = Vec::new();
+            if version >= 14 {
+                watching_blocks = get_ids(r)?;
+                let count = get_u32(r)? as usize;
+                if count > watching_blocks.len() {
+                    return Err(StateFileError::Malformed("too many watched calls".into()));
+                }
+                for _ in 0..count {
+                    let outer = get_u32(r)? as usize;
+                    let resume = get_u64(r)?;
+                    let depth = get_u32(r)? as usize;
+                    let top = get_u32(r)? as usize;
+                    let unit = if top == 0 {
+                        None
+                    } else {
+                        Some((get_u32(r)? as usize, get_u64(r)?))
+                    };
+                    block_calls.push(crate::BlockCall {
+                        outer,
+                        resume,
+                        depth,
+                        top,
+                        unit,
+                        host_call: 0,
+                    });
+                }
+            }
             Ok(ActivationRecord {
+                watching_blocks,
+                block_calls,
                 calls,
                 id,
                 root,

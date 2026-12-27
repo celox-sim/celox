@@ -345,6 +345,15 @@ impl<B: SimBackend> Simulator<B> {
             if activation.control.exposed {
                 return Err(StateError::Objects("built-in process handles".into()));
             }
+            if activation.live
+                && activation
+                    .control
+                    .block_calls
+                    .iter()
+                    .any(|call| call.host_call != 0)
+            {
+                return Err(StateError::Objects("suspended host calls".into()));
+            }
 
             let status = statuses
                 .get(activation.kernel)
@@ -441,6 +450,16 @@ impl<B: SimBackend> Simulator<B> {
                 }
             }
             record.activations.push(ActivationRecord {
+                block_calls: if activation.live {
+                    activation.control.block_calls.clone()
+                } else {
+                    Vec::new()
+                },
+                watching_blocks: if activation.live {
+                    activation.control.watching_blocks.clone()
+                } else {
+                    Vec::new()
+                },
                 calls,
                 id: index as u64,
                 root: index < statuses.len(),
@@ -562,6 +581,8 @@ impl<B: SimBackend> Simulator<B> {
             if !a.live
                 && (!a.private.is_empty()
                     || !a.locals.is_empty()
+                    || !a.watching_blocks.is_empty()
+                    || !a.block_calls.is_empty()
                     || !a.calls.is_empty()
                     || !a.pending.is_empty()
                     || a.join.is_some())
@@ -637,6 +658,22 @@ impl<B: SimBackend> Simulator<B> {
                 }
                 use celox_design::ProcessStatus;
                 let status = ProcessStatus::from_code(status as u8);
+                for (i, call) in a.block_calls.iter().enumerate() {
+                    if call.outer >= a.watching_blocks.len()
+                        || (call.outer != 0 && a.watching_blocks[call.outer] != 0)
+                        || (i > 0
+                            && (a.block_calls[i - 1].outer >= call.outer
+                                || a.block_calls[i - 1].depth > call.depth
+                                || a.block_calls[i - 1].top > call.top))
+                        || call.host_call != 0
+                        || call.depth > a.calls.len()
+                        || (call.top == 0) != call.unit.is_none()
+                        || call.resume >= frame.resume_count as u64
+                        || is_probe(call.resume)
+                    {
+                        return Err(bad("invalid watched call"));
+                    }
+                }
                 let valid = match status {
                     None => control(&slots.status)? == 0,
                     Some(ProcessStatus::EventProbe) => false,
@@ -837,9 +874,22 @@ impl<B: SimBackend> Simulator<B> {
                 }
                 _ => Default::default(),
             };
+            if !a.watching_blocks.is_empty()
+                && (a
+                    .watching_blocks
+                    .split(|&id| id == 0)
+                    .any(|group| group.is_empty())
+                    || a.watching_blocks.iter().any(|&id| id != 0 && id >> 63 == 0))
+            {
+                return Err(bad("invalid watched blocks"));
+            }
             decoded[index] = Some(Activation {
                 calls,
-                control: Default::default(),
+                control: celox_runtime::ProcessControl {
+                    block_calls: a.block_calls.clone(),
+                    watching_blocks: a.watching_blocks.clone(),
+                    ..Default::default()
+                },
                 kernel,
                 parent: a.parent.map(|id| mapping[&id].0),
                 private,
