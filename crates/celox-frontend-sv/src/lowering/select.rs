@@ -173,7 +173,7 @@ pub(super) fn dynamic_packed_write(
         name,
         msb,
         lsb,
-        array_slice_width: None,
+        array_slice_width,
         window: member,
         ..
     } = lvalue
@@ -182,6 +182,9 @@ pub(super) fn dynamic_packed_write(
     };
     let id = *name_to_id.get(name)?;
     let variable = variables.get(&id)?;
+    if array_slice_width.is_some() && member.is_none() {
+        return None;
+    }
     let moving = match member {
         Some(sv::ir::SelectWindow {
             lsb,
@@ -206,7 +209,7 @@ pub(super) fn dynamic_packed_write(
         parameter_types,
         true,
         false,
-        moving.is_some(),
+        member.is_some(),
     )?;
     if moving.is_some() {
         return Some(DynamicPackedWrite {
