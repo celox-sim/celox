@@ -1,0 +1,9 @@
+Revision history for #7168:
+
+rev 3 (rebase) 2026-12-27 01:31 UTC
+rev 2 (content) 2026-12-27 01:12 UTC — Replay on the reviewed fix in c9b541140d.  Preserve module-qualified task identities under block shadowing. Check forked callees and helpers that disable an exported caller before accepting the call graph.
+rev 1 (initial) 2026-12-27 01:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7168,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"3605348fc111471bf7c9f30dbe3aad634953812a","timestamp_iso":"2026-12-27T01:12:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"3605348fc111471bf7c9f30dbe3aad634953812a","new_sha":"597b5cc8c3afaa90e70fbd77f09112542b685130","timestamp_iso":"2026-12-27T01:12:12Z","reason":"Replay on the reviewed fix in c9b541140d.\n\nPreserve module-qualified task identities under block shadowing. Check forked callees and helpers that disable an exported caller before accepting the call graph.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3605348fc111471bf7c9f30dbe3aad634953812a...597b5cc8c3afaa90e70fbd77f09112542b685130"},{"number":3,"change_type":"rebase","old_sha":"597b5cc8c3afaa90e70fbd77f09112542b685130","new_sha":"aa73c09fa2d8253768fd45396dd492e3f1a95312","timestamp_iso":"2026-12-27T01:31:32Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/597b5cc8c3afaa90e70fbd77f09112542b685130...aa73c09fa2d8253768fd45396dd492e3f1a95312"}]} -->
+
+Replay on the reviewed fix in 2b2df28b00.
