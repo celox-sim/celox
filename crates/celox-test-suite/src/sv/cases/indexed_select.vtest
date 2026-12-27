@@ -1,5 +1,51 @@
 (group indexed_select (category arrays))
 
+(case stored_selects_keep_declared_bounds
+  ; The value on the right of a blocking assignment uses the declaration's
+  ; coordinates, even after a constant write (IEEE 1800-2023 11.5.1).
+  (source "stored.sv" #"
+module Top(output int upper, lower, first, middle);
+    bit [8:4] down;
+    bit [4:8] up;
+    bit [2:-2] across;
+    initial begin
+        down = 5'b11011;
+        upper = down[8:6];
+        first = down[8];
+    end
+    initial begin
+        up = 5'b11011;
+        lower = up[6:8];
+    end
+    initial begin
+        across = 5'b11011;
+        middle = across[1:-1];
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq upper 6) (assert_eq lower 3)
+  (assert_eq first 1) (assert_eq middle 5))
+
+(case stored_indexed_selects_keep_declared_direction
+  (source "indexed.sv" #"
+module Top(output int high_down, low_down, high_up, low_up);
+    logic [8:4] down = 5'b11011;
+    logic [0:4] up = 5'b11011;
+    int position;
+    initial begin
+        position = 6;
+        high_down = down[position +: 3];
+        low_down = down[position -: 3];
+        high_up = up[0 +: 3];
+        low_up = up[4 -: 3];
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq high_down 6) (assert_eq low_down 3)
+  (assert_eq high_up 6) (assert_eq low_up 3))
+
 (case indexed_select_reads_and_writes_both_declaration_directions
   (source "indexed_directions.sv" #"
                 module Top(input logic [15:0] data, input logic [3:0] replacement,

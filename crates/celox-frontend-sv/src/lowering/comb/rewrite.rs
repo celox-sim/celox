@@ -114,33 +114,12 @@ fn substitute(
             lsb,
             signed,
         } => {
-            fn has_ident(expr: &sv::ir::ConstExpr) -> bool {
-                use sv::ir::ConstExpr;
-                match expr {
-                    ConstExpr::Ident(_) => true,
-                    ConstExpr::Literal(_) => false,
-                    ConstExpr::SelectRange { expr, msb, lsb, .. } => {
-                        has_ident(expr) || has_ident(msb) || has_ident(lsb)
-                    }
-                    ConstExpr::Select { expr, bit } => has_ident(expr) || has_ident(bit),
-                    ConstExpr::Function { args, .. } => args.iter().any(has_ident),
-                    ConstExpr::Resize { expr, .. } | ConstExpr::Unary { expr, .. } => {
-                        has_ident(expr)
-                    }
-                    ConstExpr::Binary { left, right, .. } => has_ident(left) || has_ident(right),
-                    ConstExpr::Mux {
-                        condition,
-                        then_expr,
-                        else_expr,
-                    } => has_ident(condition) || has_ident(then_expr) || has_ident(else_expr),
-                }
-            }
             let msb = constant(msb, literals);
             let lsb = constant(lsb, literals);
-            // A select at a run-time position reads its base variable, whose
-            // value comes from the store; a literal base cannot be selected
-            // at a run-time position.
-            let base = if matches!(**expr, Expr::Ident(_)) && (has_ident(&msb) || has_ident(&lsb)) {
+            // Keep the base variable even when the position is constant.
+            // A literal would turn a declared range such as [8:4] into
+            // [4:0] before mapping the select to storage (11.5.1).
+            let base = if matches!(**expr, Expr::Ident(_)) {
                 (**expr).clone()
             } else {
                 go(expr)
