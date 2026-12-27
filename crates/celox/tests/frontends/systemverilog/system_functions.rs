@@ -2804,6 +2804,25 @@ fn unpacked_dimensions_rejects_omitted_required_arguments() {
 }
 
 #[test]
+fn queue_index_queries_still_check_the_remaining_terms() {
+    for (array, index) in [
+        ("q[$]", "$-missing"),
+        ("q[$]", "$-(missing == 1)"),
+        ("q[$]", "$-f(1)"),
+        ("q[4]", "$-1"),
+        ("q[]", "$-1"),
+        ("q[int]", "$-1"),
+    ] {
+        for query in ["$bits", "$dimensions"] {
+            build_error(&format!(
+                "module Top(output int n); int {array}; function int f(); return 1; endfunction
+                 initial n = {query}(q[{index}]); endmodule"
+            ));
+        }
+    }
+}
+
+#[test]
 fn dimension_queries_reject_invalid_indices() {
     for query in ["$unpacked_dimensions", "$dimensions"] {
         for index in [
