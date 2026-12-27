@@ -2685,3 +2685,31 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq checks 31) (assert_eq calls 5))
+
+; IEEE 1800-2023 11.4.7. A known one makes a whole operand true,
+; even when another bit in the same operand is X or Z.
+(case multibit_logical_and_resolves_each_operand
+  (four_state)
+  (source "truth.sv" #"
+    module Top(input logic [1:0] a, b,
+               output logic both, wide, identity_l, identity_r);
+      assign both = a && b;
+      assign wide = {a[1], 63'b0, a[0]} && {b[1], 63'b0, b[0]};
+      assign identity_l = 1'b1 && a;
+      assign identity_r = a && 1'b1;
+    endmodule
+  "#)
+  (top Top)
+  (for (lhs rhs result truth)
+       (list
+         ((fourstate 3 1) (fourstate 1 2) (fourstate 1 0) (fourstate 1 0))
+         ((fourstate 2 1) (fourstate 3 2) (fourstate 1 0) (fourstate 1 0))
+         ((fourstate 2 1) (fourstate 1 1) (fourstate 1 1) (fourstate 1 0))
+         ((fourstate 0 1) 1 (fourstate 1 1) (fourstate 1 1))
+         ((fourstate 3 1) 0 (fourstate 0 0) (fourstate 1 0))
+         (0 (fourstate 1 1) (fourstate 0 0) (fourstate 0 0)))
+    (modify (set a lhs) (set b rhs))
+    (assert_eq both result)
+    (assert_eq wide result)
+    (assert_eq identity_l truth)
+    (assert_eq identity_r truth)))

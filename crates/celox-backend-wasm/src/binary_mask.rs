@@ -2,6 +2,43 @@
 
 use super::*;
 
+/// A logical result is one bit. It is unknown exactly when possible
+/// and definite truth differ. Both zero tests invert the result, so use
+/// De Morgan's laws and cancel the inversions in the final XOR.
+fn emit_logical_mask(
+    instrs: &mut Vec<Instruction<'static>>,
+    op: &BinaryOp,
+    operands: [(&RegLocal, u32); 2],
+    dst_mask: u32,
+) {
+    for known in [false, true] {
+        for (reg, mask) in operands {
+            instrs.push(Instruction::I64Const(0));
+            for c in 0..reg.num_chunks as u32 {
+                instrs.push(Instruction::LocalGet(reg.value_idx + c));
+                instrs.push(Instruction::LocalGet(mask + c));
+                if known {
+                    instrs.push(Instruction::I64Const(-1));
+                    instrs.push(Instruction::I64Xor);
+                    instrs.push(Instruction::I64And);
+                } else {
+                    instrs.push(Instruction::I64Or);
+                }
+                instrs.push(Instruction::I64Or);
+            }
+            instrs.push(Instruction::I64Eqz);
+        }
+        instrs.push(if matches!(op, BinaryOp::LogicAnd) {
+            Instruction::I32Or
+        } else {
+            Instruction::I32And
+        });
+    }
+    instrs.push(Instruction::I32Xor);
+    instrs.push(Instruction::I64ExtendI32U);
+    instrs.push(Instruction::LocalSet(dst_mask));
+}
+
 pub(super) fn compile_binary_mask_narrow(
     dst: &RegLocal,
     lhs: &RegLocal,
@@ -61,97 +98,8 @@ pub(super) fn compile_binary_mask_narrow(
             emit_mask_to_width(instrs, d_width);
             instrs.push(Instruction::LocalSet(dst_mask));
         }
-        BinaryOp::LogicAnd => {
-            let l_vm = locals.alloc(1);
-            let r_vm = locals.alloc(1);
-            let any_x = locals.alloc(1);
-
-            instrs.push(Instruction::LocalGet(lhs.value_idx));
-            instrs.push(Instruction::LocalGet(lhs_mask));
-            instrs.push(Instruction::I64Or);
-            instrs.push(Instruction::LocalSet(l_vm));
-            instrs.push(Instruction::LocalGet(rhs.value_idx));
-            instrs.push(Instruction::LocalGet(rhs_mask));
-            instrs.push(Instruction::I64Or);
-            instrs.push(Instruction::LocalSet(r_vm));
-            instrs.push(Instruction::LocalGet(lhs_mask));
-            instrs.push(Instruction::LocalGet(rhs_mask));
-            instrs.push(Instruction::I64Or);
-            instrs.push(Instruction::LocalSet(any_x));
-
-            instrs.push(Instruction::LocalGet(l_vm));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask));
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::LocalGet(r_vm));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask));
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::LocalGet(any_x));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask));
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::I64Const(
-                chunk_mask_for_width(0, 1, d_width) as i64
-            ));
-            instrs.push(Instruction::LocalSet(dst_mask));
-            instrs.push(Instruction::End);
-            instrs.push(Instruction::End);
-            instrs.push(Instruction::End);
-        }
-        BinaryOp::LogicOr => {
-            let l_def_true = locals.alloc(1);
-            let r_def_true = locals.alloc(1);
-            let any_x = locals.alloc(1);
-
-            instrs.push(Instruction::LocalGet(lhs.value_idx));
-            instrs.push(Instruction::LocalGet(lhs_mask));
-            instrs.push(Instruction::I64Const(-1));
-            instrs.push(Instruction::I64Xor);
-            instrs.push(Instruction::I64And);
-            instrs.push(Instruction::LocalSet(l_def_true));
-            instrs.push(Instruction::LocalGet(rhs.value_idx));
-            instrs.push(Instruction::LocalGet(rhs_mask));
-            instrs.push(Instruction::I64Const(-1));
-            instrs.push(Instruction::I64Xor);
-            instrs.push(Instruction::I64And);
-            instrs.push(Instruction::LocalSet(r_def_true));
-            instrs.push(Instruction::LocalGet(lhs_mask));
-            instrs.push(Instruction::LocalGet(rhs_mask));
-            instrs.push(Instruction::I64Or);
-            instrs.push(Instruction::LocalSet(any_x));
-
-            instrs.push(Instruction::LocalGet(l_def_true));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::LocalGet(r_def_true));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::LocalGet(any_x));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask));
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::I64Const(
-                chunk_mask_for_width(0, 1, d_width) as i64
-            ));
-            instrs.push(Instruction::LocalSet(dst_mask));
-            instrs.push(Instruction::End);
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask));
-            instrs.push(Instruction::End);
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask));
-            instrs.push(Instruction::End);
+        BinaryOp::LogicAnd | BinaryOp::LogicOr => {
+            emit_logical_mask(instrs, op, [(lhs, lhs_mask), (rhs, rhs_mask)], dst_mask);
         }
         BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar => {
             let rhs_has_x = locals.alloc(1);
@@ -350,139 +298,13 @@ pub(super) fn compile_binary_mask_wide(
                 instrs.push(Instruction::LocalSet(dst_mask.value_idx + c as u32));
             }
         }
-        BinaryOp::LogicAnd => {
-            let l_vm = locals.alloc(1);
-            let r_vm = locals.alloc(1);
-            let any_x = locals.alloc(1);
-
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(l_vm));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(r_vm));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(any_x));
-
-            for c in 0..lhs.num_chunks.max(rhs.num_chunks) {
-                emit_wide_get_chunk(instrs, lhs, c);
-                emit_wide_get_chunk(instrs, &lhs_mask, c);
-                instrs.push(Instruction::I64Or);
-                instrs.push(Instruction::LocalGet(l_vm));
-                instrs.push(Instruction::I64Or);
-                instrs.push(Instruction::LocalSet(l_vm));
-
-                emit_wide_get_chunk(instrs, rhs, c);
-                emit_wide_get_chunk(instrs, &rhs_mask, c);
-                instrs.push(Instruction::I64Or);
-                instrs.push(Instruction::LocalGet(r_vm));
-                instrs.push(Instruction::I64Or);
-                instrs.push(Instruction::LocalSet(r_vm));
-
-                emit_wide_get_chunk(instrs, &lhs_mask, c);
-                emit_wide_get_chunk(instrs, &rhs_mask, c);
-                instrs.push(Instruction::I64Or);
-                instrs.push(Instruction::LocalGet(any_x));
-                instrs.push(Instruction::I64Or);
-                instrs.push(Instruction::LocalSet(any_x));
-            }
-
-            instrs.push(Instruction::LocalGet(l_vm));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask.value_idx));
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::LocalGet(r_vm));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask.value_idx));
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::LocalGet(any_x));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask.value_idx));
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::I64Const(
-                chunk_mask_for_width(0, 1, d_width) as i64
-            ));
-            instrs.push(Instruction::LocalSet(dst_mask.value_idx));
-            instrs.push(Instruction::End);
-            instrs.push(Instruction::End);
-            instrs.push(Instruction::End);
-            for c in 1..dst.num_chunks {
-                instrs.push(Instruction::I64Const(0));
-                instrs.push(Instruction::LocalSet(dst_mask.value_idx + c as u32));
-            }
-        }
-        BinaryOp::LogicOr => {
-            let l_def_true = locals.alloc(1);
-            let r_def_true = locals.alloc(1);
-            let any_x = locals.alloc(1);
-
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(l_def_true));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(r_def_true));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(any_x));
-
-            for c in 0..lhs.num_chunks.max(rhs.num_chunks) {
-                emit_wide_get_chunk(instrs, lhs, c);
-                emit_wide_get_chunk(instrs, &lhs_mask, c);
-                instrs.push(Instruction::I64Const(-1));
-                instrs.push(Instruction::I64Xor);
-                instrs.push(Instruction::I64And);
-                instrs.push(Instruction::LocalGet(l_def_true));
-                instrs.push(Instruction::I64Or);
-                instrs.push(Instruction::LocalSet(l_def_true));
-
-                emit_wide_get_chunk(instrs, rhs, c);
-                emit_wide_get_chunk(instrs, &rhs_mask, c);
-                instrs.push(Instruction::I64Const(-1));
-                instrs.push(Instruction::I64Xor);
-                instrs.push(Instruction::I64And);
-                instrs.push(Instruction::LocalGet(r_def_true));
-                instrs.push(Instruction::I64Or);
-                instrs.push(Instruction::LocalSet(r_def_true));
-
-                emit_wide_get_chunk(instrs, &lhs_mask, c);
-                emit_wide_get_chunk(instrs, &rhs_mask, c);
-                instrs.push(Instruction::I64Or);
-                instrs.push(Instruction::LocalGet(any_x));
-                instrs.push(Instruction::I64Or);
-                instrs.push(Instruction::LocalSet(any_x));
-            }
-
-            instrs.push(Instruction::LocalGet(l_def_true));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::LocalGet(r_def_true));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::LocalGet(any_x));
-            instrs.push(Instruction::I64Eqz);
-            instrs.push(Instruction::If(wasm_encoder::BlockType::Empty));
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask.value_idx));
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::I64Const(
-                chunk_mask_for_width(0, 1, d_width) as i64
-            ));
-            instrs.push(Instruction::LocalSet(dst_mask.value_idx));
-            instrs.push(Instruction::End);
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask.value_idx));
-            instrs.push(Instruction::End);
-            instrs.push(Instruction::Else);
-            instrs.push(Instruction::I64Const(0));
-            instrs.push(Instruction::LocalSet(dst_mask.value_idx));
-            instrs.push(Instruction::End);
-            for c in 1..dst.num_chunks {
-                instrs.push(Instruction::I64Const(0));
-                instrs.push(Instruction::LocalSet(dst_mask.value_idx + c as u32));
-            }
+        BinaryOp::LogicAnd | BinaryOp::LogicOr => {
+            emit_logical_mask(
+                instrs,
+                op,
+                [(lhs, lhs_mask_idx), (rhs, rhs_mask_idx)],
+                dst_mask_idx,
+            );
         }
         BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar => {
             let rhs_has_x = locals.alloc(1);

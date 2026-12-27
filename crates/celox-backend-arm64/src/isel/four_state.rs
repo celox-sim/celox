@@ -275,6 +275,37 @@ pub(super) fn equality_result_mask(
     result
 }
 
+/// Return (possibly true, definitely true) as one-bit values. The
+/// known-one test must exclude masked bits before the nonzero test.
+fn truth_bounds(
+    ctx: &mut ISelContext,
+    block: &mut MBlock,
+    value: VReg,
+    mask: VReg,
+) -> (VReg, VReg) {
+    let possible = ctx.alloc_vreg(SpillDesc::transient());
+    block.push(MInst::Or {
+        dst: possible,
+        lhs: value,
+        rhs: mask,
+    });
+    let clear = ctx.alloc_vreg(SpillDesc::transient());
+    block.push(MInst::BitNot {
+        dst: clear,
+        src: mask,
+    });
+    let known = ctx.alloc_vreg(SpillDesc::transient());
+    block.push(MInst::And {
+        dst: known,
+        lhs: value,
+        rhs: clear,
+    });
+    (
+        lower_bool_value(ctx, block, possible),
+        lower_bool_value(ctx, block, known),
+    )
+}
+
 /// Compute result mask for a binary operation.
 ///
 /// Mask formulas (from IEEE 1800 / Cranelift backend):
@@ -290,7 +321,7 @@ pub(super) fn equality_result_mask(
 /// - Arithmetic (Add/Sub/Mul/Div/Rem): any X → all-X; Div/Rem by zero → all-X
 /// - Equality: known mismatch → definite result; otherwise any X → result X
 /// - Ordered comparison: any X → result X (1-bit mask)
-/// - LogicAnd: dominant-false (v|m==0) → mask=0; else if any X → mask=all-X
+/// - LogicAnd: unknown if the conjunction can be true but is not definitely true.
 /// - LogicOr: dominant-true (v&~m!=0) → mask=0; else if any X → mask=all-X
 pub(super) fn lower_binary_mask(
     ctx: &mut ISelContext,
@@ -468,86 +499,27 @@ pub(super) fn lower_binary_mask(
             }
         }
         BinaryOp::LogicAnd => {
-            // Dominant false: if either operand is definite false (v|m == 0) → mask=0
-            // else if any X → mask = all-X
-            let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-            block.push(MInst::LoadImm {
-                dst: zero,
-                value: 0,
+            let (l_possible, l_known) = truth_bounds(ctx, block, lv, lm);
+            let (r_possible, r_known) = truth_bounds(ctx, block, rv, rm);
+            let possible = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::And {
+                dst: possible,
+                lhs: l_possible,
+                rhs: r_possible,
             });
-            let l_vm = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Or {
-                dst: l_vm,
-                lhs: lv,
-                rhs: lm,
+            let known = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::And {
+                dst: known,
+                lhs: l_known,
+                rhs: r_known,
             });
-            let r_vm = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Or {
-                dst: r_vm,
-                lhs: rv,
-                rhs: rm,
+            let mask = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Xor {
+                dst: mask,
+                lhs: possible,
+                rhs: known,
             });
-            let l_def_false = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Cmp {
-                dst: l_def_false,
-                lhs: l_vm,
-                rhs: zero,
-                kind: CmpKind::Eq,
-            });
-            let r_def_false = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Cmp {
-                dst: r_def_false,
-                lhs: r_vm,
-                rhs: zero,
-                kind: CmpKind::Eq,
-            });
-            let either_false = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Or {
-                dst: either_false,
-                lhs: l_def_false,
-                rhs: r_def_false,
-            });
-            // any X?
-            let l_has_x = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Cmp {
-                dst: l_has_x,
-                lhs: lm,
-                rhs: zero,
-                kind: CmpKind::Ne,
-            });
-            let r_has_x = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Cmp {
-                dst: r_has_x,
-                lhs: rm,
-                rhs: zero,
-                kind: CmpKind::Ne,
-            });
-            let any_x = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Or {
-                dst: any_x,
-                lhs: l_has_x,
-                rhs: r_has_x,
-            });
-            let all_ones = ctx.alloc_vreg(SpillDesc::remat(mask_for_width(d_width)));
-            block.push(MInst::LoadImm {
-                dst: all_ones,
-                value: mask_for_width(d_width),
-            });
-            let conservative = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Select {
-                dst: conservative,
-                cond: any_x,
-                true_val: all_ones,
-                false_val: zero,
-            });
-            let res = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Select {
-                dst: res,
-                cond: either_false,
-                true_val: zero,
-                false_val: conservative,
-            });
-            res
+            mask
         }
         BinaryOp::LogicOr => {
             // Dominant true: if either operand is definite true → mask=0

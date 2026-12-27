@@ -917,6 +917,9 @@ add = ["interpreter", "tiered"]
 [sv.cases."operators::conditions_survive_operand_side_effects"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."operators::multibit_logical_and_resolves_each_operand"]
+add = ["native-image", "interpreter", "tiered"]
+
 [sv.cases."operators::signing_functions_preserve_operand_evaluation"]
 add = ["interpreter", "tiered"]
 
