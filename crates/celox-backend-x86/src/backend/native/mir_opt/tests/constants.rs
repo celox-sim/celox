@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn helper_allocation_is_atomic_on_vreg_exhaustion() {
+    let mut regs = VRegAllocator::new();
+    let mut spills = Vec::new();
+    assert_eq!(
+        try_alloc_helper(&mut regs, &mut spills, SpillDesc::remat(23)),
+        Some(VReg(0))
+    );
+    assert!(matches!(spills[0].kind, SpillKind::Remat { value: 23 }));
+
+    // Exercise the allocator boundary without materializing 2^32 slots.
+    regs.set_next_for_test(u32::MAX);
+    assert_eq!(
+        try_alloc_helper(&mut regs, &mut spills, SpillDesc::transient()),
+        None
+    );
+    assert_eq!(regs.count(), u32::MAX);
+    assert_eq!(spills.len(), 1);
+    assert!(matches!(spills[0].kind, SpillKind::Remat { value: 23 }));
+}
+
+#[test]
 fn or_absorbs_and_subset_without_losing_word_extension() {
     for and32 in [false, true] {
         for or32 in [false, true] {

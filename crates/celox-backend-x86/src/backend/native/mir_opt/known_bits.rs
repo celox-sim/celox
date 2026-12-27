@@ -539,8 +539,13 @@ pub(super) fn fold(func: &mut MFunction) {
                         imm: mask,
                     }
                 } else {
-                    let rhs = func.vregs.alloc();
-                    func.spill_descs.push(SpillDesc::remat(mask));
+                    let Some(rhs) = try_alloc_helper(
+                        &mut func.vregs,
+                        &mut func.spill_descs,
+                        SpillDesc::remat(mask),
+                    ) else {
+                        continue;
+                    };
                     before(MInst::LoadImm {
                         dst: rhs,
                         value: mask,
@@ -615,8 +620,13 @@ pub(super) fn fold(func: &mut MFunction) {
                         rhs: false_val,
                     };
                 } else if true_bits.value() == Some(0) && is_boolean(false_bits) {
-                    let inverted = func.vregs.alloc();
-                    func.spill_descs.push(SpillDesc::transient());
+                    let Some(inverted) = try_alloc_helper(
+                        &mut func.vregs,
+                        &mut func.spill_descs,
+                        SpillDesc::transient(),
+                    ) else {
+                        continue;
+                    };
                     if func.target_features.bmi1() && is_boolean(condition) {
                         before(MInst::BitNot {
                             dst: inverted,
@@ -667,8 +677,13 @@ pub(super) fn fold(func: &mut MFunction) {
                                 .checked_add(*imm as u64)
                                 .is_some() =>
                     {
-                        let shifted = func.vregs.alloc();
-                        func.spill_descs.push(SpillDesc::transient());
+                        let Some(shifted) = try_alloc_helper(
+                            &mut func.vregs,
+                            &mut func.spill_descs,
+                            SpillDesc::transient(),
+                        ) else {
+                            continue;
+                        };
                         before(MInst::ShrImm {
                             dst: shifted,
                             src: *src,
@@ -701,8 +716,13 @@ pub(super) fn fold(func: &mut MFunction) {
                                     .checked_mul(factor)
                                     .is_some()
                             {
-                                let scale = func.vregs.alloc();
-                                func.spill_descs.push(SpillDesc::remat(factor >> shift));
+                                let Some(scale) = try_alloc_helper(
+                                    &mut func.vregs,
+                                    &mut func.spill_descs,
+                                    SpillDesc::remat(factor >> shift),
+                                ) else {
+                                    break;
+                                };
                                 before(MInst::LoadImm {
                                     dst: scale,
                                     value: factor >> shift,
