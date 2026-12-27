@@ -9,3 +9,5 @@ rev 1 (initial) 2026-12-27 02:25 UTC
 Capture string array field selectors and their owner once before updating the selected element on ordinary task return.
 
 Replay on the reviewed fix in 4e71548bea.
+
+Include current master clocking and x86 changes in the reviewed stack before checking slice and disable behavior.
