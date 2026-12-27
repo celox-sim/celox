@@ -33,7 +33,7 @@ pub(super) use direct::{
     check_queue_argument, copied_in_target, formal_arguments, format_arguments,
     hierarchical_callee, hierarchical_function_name, holds_tagged, member_context, object_place,
     place_output, real_value, remove_real_division_guards, scoped_name, string_literal_bytes,
-    string_literal_content, targets_tagged_union, ungroup, writable_system_actual,
+    string_literal_content, target_type, targets_tagged_union, ungroup, writable_system_actual,
 };
 pub(super) use enums::{domain as enum_domain, membership as enum_membership};
 pub(in crate::ast) use format_patterns::ScopeName;

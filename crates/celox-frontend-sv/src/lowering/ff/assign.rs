@@ -380,7 +380,10 @@ impl Ff<'_, '_> {
                     constants,
                     parameter_types,
                 ) && let Some(moving) = &write.moving
-                    && !self.m.var(id).array_dims.is_empty()
+                    // A moving row may span several elements. The general
+                    // masked write below preserves its complete window.
+                    && unpacked_element_width(self.m.var(id))
+                        .is_some_and(|width| moving.width <= width)
                 {
                     return self.write_in_moving_element(id, &write, moving, width, arena, node);
                 }

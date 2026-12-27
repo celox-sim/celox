@@ -1346,6 +1346,18 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unpacked structs not supported.",
                         ),
+                        (
+                            "icarus",
+                            "indexed_select::unpacked_indexed_slice_preserves_order_and_position",
+                        ) => ("compile_error", "compile", "doesn't match the context type"),
+                        (
+                            "verilator",
+                            "indexed_select::unpacked_indexed_slice_preserves_order_and_position",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: Slice of non-constant bounds",
+                        ),
                         ("verilator", "unpacked_structs::class_array_record_member_inout") => (
                             "mismatch",
                             "execute",

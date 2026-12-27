@@ -281,6 +281,24 @@ pub(super) fn expr_from_lvalue(
     }
 }
 
+// An indexed slice spells both bounds as row + offset
+// (possibly + width - 1). Only the inner select should
+// evaluate a side-effecting row index.
+fn row_offset(position: &ConstExpr, row: &ConstExpr) -> Option<ConstExpr> {
+    let ConstExpr::Binary {
+        left,
+        op: BinaryOp::Add,
+        right,
+    } = position
+    else {
+        return None;
+    };
+    if **left == *row {
+        return Some((**right).clone());
+    }
+    Some(selects::add_expr(row_offset(left, row)?, (**right).clone()))
+}
+
 /// The value of selection `lhs` of a variable, applied to `base`, the value
 /// of that variable: a value of the variable's type, whose layout
 /// `packed_dimensions` holds under the variable's name.
@@ -357,10 +375,19 @@ pub(in crate::ast) fn expr_from_selection(
                             None => literal,
                         }
                     };
-                    let within = |position: &ConstExpr| ConstExpr::Binary {
-                        left: Box::new(position.clone()),
-                        op: BinaryOp::Sub,
-                        right: Box::new(bound(window.lsb)),
+                    let within = |position: &ConstExpr| {
+                        if array_slice_width.is_some()
+                            && window.lsb == 0
+                            && let Some(row) = &window.at
+                            && let Some(offset) = row_offset(position, row)
+                        {
+                            return offset;
+                        }
+                        ConstExpr::Binary {
+                            left: Box::new(position.clone()),
+                            op: BinaryOp::Sub,
+                            right: Box::new(bound(window.lsb)),
+                        }
                     };
                     Expr::Select {
                         expr: Box::new(Expr::Select {

@@ -4908,6 +4908,175 @@ int swap_handles(const svOpenArrayHandle items) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_indexed_slices_capture_and_clip_each_row_across_a_callback() {
+        let sv = r#"module top;
+    typedef struct { int data[3][3:0]; int tail; } packet_t;
+    class Holder;
+        packet_t item;
+    endclass
+    Holder h, saved;
+    int rows[3][3:0];
+    int start, row_calls, pos_calls;
+    int unsigned col;
+    longint unsigned wide;
+    import "DPI-C" function void wrap(inout int a[], inout int b[2]);
+    function automatic int row();
+        row_calls++;
+        return 1;
+    endfunction
+    function automatic int pos();
+        pos_calls++;
+        return start;
+    endfunction
+    import "DPI-C" context task edit(inout int a[], inout int b[2]);
+    export "DPI-C" task tick;
+    task automatic tick();
+        #1;
+        start = 2;
+        rows[1][3] = 77;
+        h.item.tail = 19;
+        h = new;
+    endtask
+    initial begin
+        h = new;
+        saved = h;
+        h.item.data[1][0] = 4;
+        h.item.data[2][3] = 23;
+        rows[1][0] = 6;
+        rows[2][3] = 31;
+        start = 0;
+        edit(h.item.data[row()][pos() -: 2], rows[row()][pos() -: 2]);
+        if ($time != 1 || row_calls != 2 || pos_calls != 2 ||
+            saved.item.data[1][0] != 41 || saved.item.data[2][3] != 23 ||
+            saved.item.tail != 19 || h.item.data[1][0] != 0 ||
+            rows[1][0] != 61 || rows[1][3] != 77 || rows[2][3] != 31)
+            $fatal(1, "indexed slice crossed a row or repeated a call");
+        // An unsigned base of zero overlaps the signed lower limit
+        // for +: 2. A large base must not wrap into the row at bit stride 32.
+        col = 0;
+        saved.item.data[1][col +: 2] = '{71, 72};
+        col = 32'h40000000;
+        saved.item.data[1][col +: 2] = '{81, 82};
+        if (saved.item.data[1][1] != 71 || saved.item.data[1][0] != 72)
+            $fatal(1, "unsigned slice bounds");
+        // Each addition wraps at the width of the original expression.
+        col = 32'hffff_ffff;
+        wide = 64'hffff_ffff_ffff_ffff;
+        wrap(saved.item.data[1][(col + 1) +: 2], rows[1][(wide + 1) +: 2]);
+        if (saved.item.data[1][1] != 73 || rows[1][0] != 63)
+            $fatal(1, "index widened before arithmetic");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void wrap(const svOpenArrayHandle a, int *b) {
+    int *data = svGetArrayPtr(a);
+    if (data && data[0] == 71 && data[1] == 72 && b[1] == 61) {
+        data[0] = 73;
+        b[1] = 63;
+    }
+}
+int edit(const svOpenArrayHandle a, int *b) {
+    int *data = svGetArrayPtr(a);
+    if (!data || svLeft(a, 1) != 0 || svRight(a, 1) != 1 ||
+        data[0] != 4 || data[1] != 0 || b[0] != 6 || b[1] != 0) return 1;
+    if (tick()) return 1;
+    data[0] = 41; data[1] = 42;
+    b[0] = 61; b[1] = 62;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_single_element_float_slices_preserve_the_returned_bits() {
+        let sv = r#"module top;
+    real values[5:3];
+    shortreal weights[2:4];
+    int start;
+    import "DPI-C" function void edit(inout real src[], output shortreal dst[1]);
+    initial begin
+        start = 4;
+        values[5] = 6.25;
+        values[4] = -1.5;
+        values[3] = 0.5;
+        weights[2] = 2.75;
+        weights[3] = -1.0;
+        weights[4] = 4.5;
+        edit(values[start +: 1], weights[start - 1 -: 1]);
+        if (values[5] != 6.25 || values[4] != -3.25 || values[3] != 0.5 ||
+            weights[2] != 2.75 || $shortrealtobits(weights[3]) != 32'h8000_0000 ||
+            weights[4] != 4.5)
+            $fatal(1, "one-element slice %f %h", values[4], $shortrealtobits(weights[3]));
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle src, float *dst) {
+    double *p = svGetArrayPtr(src);
+    if (!p || svSize(src, 1) != 1 || p[0] != -1.5) return;
+    p[0] = -3.25;
+    dst[0] = -0.0f;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_unpacked_slices_at_signed_index_limits() {
+        let sv = r#"module top;
+    import "DPI-C" function void edit(inout int a[], inout int b[]);
+    int high[2147483647:2147483644], low[-2147483648:-2147483645];
+    int hi, lo, first[4], second[4];
+    longint above, below;
+    initial begin
+        high = '{1,2,3,4};
+        low = '{5,6,7,8};
+        hi = 2147483647;
+        lo = -2147483648;
+        edit(high[hi -: 2], low[lo +: 2]);
+        first = high;
+        second = low;
+        if (first[0] != 11 || first[1] != 12 || first[2] != 3 || first[3] != 4 ||
+            second[0] != 15 || second[1] != 16 || second[2] != 7 || second[3] != 8)
+            $fatal(1, "slice at signed boundary");
+        // Evaluate the int arithmetic before widening for the overlap checks.
+        edit(high[(lo - 1) -: 2], low[(hi + 1) +: 2]);
+        first = high;
+        second = low;
+        if (first[0] != 21 || first[1] != 22 || second[0] != 25 || second[1] != 26)
+            $fatal(1, "wrapped index");
+
+        // Only the second element of each slice lies in the array.
+        above = 64'sd2147483648;
+        below = -64'sd2147483649;
+        edit(high[above -: 2], low[below +: 2]);
+        first = high;
+        second = low;
+        if (first[0] != 31 || first[1] != 22 || second[0] != 35 || second[1] != 26)
+            $fatal(1, "partially overlapping slice");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(const svOpenArrayHandle a, const svOpenArrayHandle b) {
+    int *x = svGetArrayPtr(a);
+    int *y = svGetArrayPtr(b);
+    if (!x || !y || svSize(a, 1) != 2 || svSize(b, 1) != 2) return;
+    for (int i = 0; i < 2; ++i) {
+        x[i] += 10;
+        y[i] += 10;
+    }
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_array_wrappers_check_rank_and_element_type() {
         let c = r#"#include "sv_dpi.h"
 void inspect(svOpenArrayHandle values) { (void)values; }"#;

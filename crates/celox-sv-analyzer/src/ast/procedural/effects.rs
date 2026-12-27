@@ -1503,6 +1503,21 @@ impl BodyBuilder<'_, '_, '_> {
                 classes::handle_type(&self.tree, self.session, &class)
                     .ok_or_else(|| unsupported(format!("class `{class}`")))?
             }
+            // A slice of a fixed-size array property is saved before its
+            // receiver and indices. Use the slice's own bounds (4.9.3).
+            semantic_types::TyData::Array {
+                kind: semantic_types::ArrayKind::Fixed(_),
+                ..
+            } if matches!(
+                native
+                    .expression(expression_binding::ungroup(id, native))
+                    .kind,
+                ExprKind::Select { .. }
+            ) =>
+            {
+                expression_binding::target_type(id, native, &self.tree, self.session, &self.dims)?
+                    .ok_or_else(|| unsupported("a saved array selection"))?
+            }
             _ => return Err(unsupported("a saved value of this type")),
         };
         Ok(self.hidden(ty))
