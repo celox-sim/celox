@@ -1161,6 +1161,166 @@ endmodule
   (top Top) (run_until 4)
   (assert_eq small_word 335) (assert_eq large_word 2687) (assert_eq width 12))
 
+(case fixed_array_input
+  ; #1step sees the array before the clock edge. #0 sees the updates
+  ; made in NBA. Later writes do not change either sample (14.4, 14.13).
+  (source "sampling.sv" #"
+module Top(output bit [23:0] early, late, output int bounds);
+    bit clk;
+    logic [7:0] data[3:1] = '{8'h12, 8'h34, 8'h56};
+    clocking cb @(posedge clk);
+        input pre = data;
+        input #0 post = data;
+    endclocking
+    logic [7:0] copy[0:2];
+    int idx = 2;
+    initial begin
+        #3 clk = 1;
+        data[2] <= 8'hab;
+        #1 data[3] = 0;
+        copy = cb.pre;
+        early = {copy[0], copy[1], copy[2]};
+        late = {cb.post[3], cb.post[idx], cb.post[1]};
+        bounds = $left(cb.pre) * 10 + $right(cb.post);
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq early 1193046) (assert_eq late 1223510) (assert_eq bounds 31))
+
+(case fixed_array_inout_modport
+  (source "lanes.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] data[2:4] = '{8'h12, 8'h34, 8'h56};
+    clocking cb @(posedge clk);
+        inout lanes = data;
+    endclocking
+    modport driver(clocking cb);
+endinterface
+module Producer(Bus.driver b, output bit [7:0] old_mid);
+    int i = 3;
+    initial begin
+        #1 b.cb.lanes[i] <= 8'hab;
+        i = 2;
+        @(b.cb);
+        old_mid = b.cb.lanes[3];
+    end
+endmodule
+module Top(output bit [7:0] old_mid, next_mid, output bit [23:0] final_value);
+    bit clk;
+    Bus bus(clk);
+    Producer p(bus, old_mid);
+    virtual Bus.driver v;
+    bit [7:0] payload[1:3] = '{8'hff, 8'h01, 8'hfa};
+    always #5 clk = ~clk;
+    initial begin
+        v = bus;
+        #6 v.cb.lanes <= payload;
+        payload[1] = 0;
+        #10 next_mid = v.cb.lanes[3];
+        final_value = {bus.data[2], bus.data[3], bus.data[4]};
+    end
+endmodule
+"#)
+  (top Top) (run_until 17)
+  (assert_eq old_mid 52) (assert_eq next_mid 171) (assert_eq final_value 16712186))
+
+(case reject_incompatible_clocking_array
+  ; Equal widths do not make arrays of bit and logic assignment
+  ; compatible. The element types must be equivalent (7.6, 14.16).
+  (source "incompatible.sv" #"
+interface Lines(input bit clk);
+    bit [7:0] data[2];
+    clocking cb @(posedge clk);
+        output data;
+    endclocking
+    modport drive(clocking cb);
+endinterface
+module Top;
+    bit clk;
+    Lines lines(clk);
+    virtual Lines.drive v;
+    logic [7:0] values[2];
+    initial begin
+        v = lines;
+        v.cb.data <= values;
+    end
+endmodule
+"#)
+  (top Top) (expect reject))
+
+(case clockvar_array_mailbox
+  ; Each sampled element of the array has its own declared signedness.
+  (source "sample.sv" #"
+interface Serial(input bit clk);
+    bit signed [7:0] data[3:1] = '{8'h12, 8'hfd, 8'h31};
+    clocking cb @(posedge clk);
+        input data;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Top(output int mismatch, count, value);
+    bit clk;
+    Serial bus(clk);
+    virtual Serial.monitor v;
+    mailbox m = new;
+    bit [7:0] wrong;
+    byte actual;
+    int i = 2;
+    initial begin
+        v = bus;
+        @(v.cb);
+        m.put(v.cb.data[i]);
+        mismatch = m.try_get(wrong) < 0;
+        count = m.num();
+        m.get(actual);
+        value = actual + 10;
+    end
+    initial begin
+        #1 clk = 1;
+        bus.data[2] <= 8'h34;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq mismatch 1) (assert_eq count 1) (assert_eq value 7))
+
+(case reject_array_to_clockvar_element
+  (source "element.sv" #"
+module Top;
+    bit clk;
+    bit [7:0] data[2];
+    bit [3:0] nibbles[2];
+    clocking cb @(posedge clk);
+        output data;
+    endclocking
+    initial cb.data[1] <= nibbles;
+endmodule
+"#)
+  (top Top) (expect reject))
+
+(case reject_clockvar_mailbox_target
+  ; A mailbox receive would bypass the synchronous drive (14.16).
+  (source "receive.sv" #"
+interface Channel(input bit clk);
+    bit [7:0] data[2];
+    clocking cb @(posedge clk);
+        inout data;
+    endclocking
+endinterface
+module Top;
+    bit clk;
+    Channel bus(clk);
+    mailbox m = new;
+    bit [7:0] value = 42;
+    initial begin
+        m.put(value);
+        m.get(bus.cb.data[1]);
+    end
+endmodule
+"#)
+  (top Top) (expect reject))
+
 (case clockvar_nested_parameter
   ; Type the nested parameter in each specialization. The indexed
   ; part-select has a constant width and an expression for its base.
