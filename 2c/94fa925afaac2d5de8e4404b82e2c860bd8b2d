@@ -1,0 +1,13 @@
+Revision history for #7175:
+
+rev 5 (rebase) 2026-12-27 03:54 UTC
+rev 4 (rebase) 2026-12-27 03:11 UTC
+rev 3 (rebase) 2026-12-27 01:31 UTC
+rev 2 (rebase) 2026-12-27 01:12 UTC — Replay on the reviewed fix in c9b541140d.  Replay on the reviewed fix in 9115c7d67d.
+rev 1 (initial) 2026-12-27 01:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7175,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"55bd658952f2d23a45a544a8f984174d408e753f","timestamp_iso":"2026-12-27T01:12:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"55bd658952f2d23a45a544a8f984174d408e753f","new_sha":"9138426a780318a7ba464a78ad711917800b438f","timestamp_iso":"2026-12-27T01:12:12Z","reason":"Replay on the reviewed fix in c9b541140d.\n\nReplay on the reviewed fix in 9115c7d67d.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/55bd658952f2d23a45a544a8f984174d408e753f...9138426a780318a7ba464a78ad711917800b438f"},{"number":3,"change_type":"rebase","old_sha":"9138426a780318a7ba464a78ad711917800b438f","new_sha":"7d6e1c6b9956da62568698d54291fa91da905a3c","timestamp_iso":"2026-12-27T01:31:32Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/9138426a780318a7ba464a78ad711917800b438f...7d6e1c6b9956da62568698d54291fa91da905a3c"},{"number":4,"change_type":"rebase","old_sha":"7d6e1c6b9956da62568698d54291fa91da905a3c","new_sha":"24648c8d1ed39ba101d1239356de8946717cf132","timestamp_iso":"2026-12-27T03:11:52Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/7d6e1c6b9956da62568698d54291fa91da905a3c...24648c8d1ed39ba101d1239356de8946717cf132"},{"number":5,"change_type":"rebase","old_sha":"24648c8d1ed39ba101d1239356de8946717cf132","new_sha":"896ec4e54f3c18e706ce1785ec6f609a8fb247ff","timestamp_iso":"2026-12-27T03:54:54Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/24648c8d1ed39ba101d1239356de8946717cf132...896ec4e54f3c18e706ce1785ec6f609a8fb247ff"}]} -->
+
+Sync the remaining DPI stack after PRs #7161 through #7163 landed on master.
+
+Sync the remaining DPI stack after PRs #7164 through #7166 landed on master.
