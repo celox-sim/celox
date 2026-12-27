@@ -268,9 +268,11 @@ impl RuntimeDesign {
     pub(crate) fn allocate_testbench_copy(&mut self, source: AbsoluteAddr) -> AbsoluteAddr {
         let info = self.semantic.state_objects[&source].clone();
         let address = self.allocate_testbench_slot(info.width, false);
-        Arc::make_mut(&mut self.semantic)
-            .state_objects
-            .insert(address, info);
+        let design = Arc::make_mut(&mut self.semantic);
+        design.state_objects.insert(address, info);
+        if let Some(bits) = design.embedded_strings.get(&source) {
+            design.embedded_strings.insert(address, bits.clone());
+        }
         address
     }
 
@@ -578,6 +580,27 @@ impl RuntimeDesign {
                 self.semantic.state_objects.len(),
                 self.variables.len()
             ));
+        }
+        // The collector and portable reader rely on nonoverlapping
+        // handles in increasing order, within this object's value plane.
+        for (address, slots) in &self.semantic.embedded_strings {
+            let valid = self
+                .semantic
+                .state_objects
+                .get(address)
+                .is_some_and(|object| {
+                    object.value_kind == celox_design::ValueKind::Bits
+                        && slots.windows(2).all(|pair| {
+                            pair[0].saturating_add(celox_design::HANDLE_WIDTH) <= pair[1]
+                        })
+                        && slots.last().is_some_and(|bit| {
+                            bit.checked_add(celox_design::HANDLE_WIDTH)
+                                .is_some_and(|end| end <= object.width)
+                        })
+                });
+            if !valid {
+                return Err(format!("invalid string fields for {address:?}"));
+            }
         }
         if self.instance_ids.len() != self.instances.len() {
             return Err(format!(

@@ -1359,6 +1359,12 @@ impl Plan {
             self.instances.push(instance);
         }
         self.evcd_ports.append(&mut child.evcd_ports);
+        self.embedded_strings.extend(
+            child
+                .embedded_strings
+                .into_iter()
+                .map(|(id, bits)| (base + id, bits)),
+        );
         append_child(&mut self.variables, child.variables);
         self.imports
             .extend(child.imports.into_iter().map(|(i, p, v)| (base + i, p, v)));

@@ -100,6 +100,7 @@ impl<B: SimBackend> Simulator<B> {
         };
         let metadata = self.program.design.semantic().state_objects.get(&address)?;
         if metadata.value_kind != ValueKind::Bits
+            || self.program.design.embedded_strings.contains_key(&address)
             || matches!(
                 metadata.type_kind,
                 PortTypeKind::Real | PortTypeKind::ShortReal | PortTypeKind::String

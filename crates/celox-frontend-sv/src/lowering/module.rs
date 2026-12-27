@@ -250,6 +250,7 @@ pub(super) fn declare_variables(
             signed: type_info.signed,
             is_4state: type_info.is_4state,
             is_unpacked_struct: type_info.is_unpacked_struct,
+            embedded_strings: type_info.embedded_strings,
             union_default: type_info.union_default,
             packed_ranges: type_info.packed_ranges,
             array_dims: type_info.array_dims,
@@ -344,6 +345,7 @@ pub(super) fn declare_variables(
             signed: type_info.signed,
             is_4state: type_info.is_4state,
             is_unpacked_struct: type_info.is_unpacked_struct,
+            embedded_strings: type_info.embedded_strings,
             union_default: type_info.union_default,
             packed_ranges: type_info.packed_ranges,
             array_dims: type_info.array_dims,
@@ -436,6 +438,7 @@ pub(super) fn declare_variables(
                 signed,
                 is_4state: true,
                 is_unpacked_struct: false,
+                embedded_strings: None,
                 union_default: None,
                 packed_ranges: vec![(width as i128 - 1, 0)],
                 array_dims: Vec::new(),
@@ -756,7 +759,7 @@ fn lower_module_with_overrides(
         }
         // Whole packed variables only. Array elements require a separately
         // specified addressing contract rather than a guessed flat offset.
-        if !target.array_dims.is_empty() {
+        if !target.array_dims.is_empty() || target.embedded_strings.is_some() {
             continue;
         }
         for (prefix, width, is_4state) in [

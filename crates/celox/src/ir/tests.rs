@@ -446,7 +446,11 @@ fn cloning_the_scheduler_design_shares_source_tables_until_mutation() {
     )
     .unwrap();
     let mut original = program.runtime.design;
-    let slot = original.allocate_testbench_logic_slot(8);
+    let slot = original.allocate_testbench_logic_slot(72);
+    Arc::make_mut(&mut original.semantic)
+        .embedded_strings
+        .insert(slot, vec![3, 39]);
+    original.validate().unwrap();
     let mut copy = original.clone();
     assert!(std::ptr::eq(original.semantic(), copy.semantic()));
     assert!(std::ptr::eq(
@@ -455,6 +459,19 @@ fn cloning_the_scheduler_design_shares_source_tables_until_mutation() {
     ));
     let n = original.state_objects.len();
     let clone_slot = copy.allocate_testbench_copy(slot);
+    assert_eq!(copy.embedded_strings[&clone_slot], vec![3, 39]);
+    assert!(!original.embedded_strings.contains_key(&clone_slot));
+    for invalid in [vec![3, 32], vec![45], vec![39, 3]] {
+        let mut bad = copy.clone();
+        Arc::make_mut(&mut bad.semantic)
+            .embedded_strings
+            .insert(clone_slot, invalid);
+        assert!(
+            bad.validate()
+                .unwrap_err()
+                .contains("invalid string fields")
+        );
+    }
     copy.name_frame_slot(slot, "other".into());
     assert_eq!(original.state_objects.len(), n);
     assert_eq!(copy.state_objects.len(), n + 1);
