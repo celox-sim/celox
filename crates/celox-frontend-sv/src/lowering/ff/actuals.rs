@@ -85,6 +85,75 @@ impl Ff<'_, '_> {
         Ok(())
     }
 
+    /// Keep the selected location and the tag check together, including
+    /// across a context callback that changes the original index.
+    pub(super) fn capture_dpi_value_actual(
+        &mut self,
+        expr: &sv::ir::Expr,
+        input: bool,
+    ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
+        use sv::ir::{Callee, Expr};
+        let (expr, decode) = dpi_selection(expr);
+        let saved = std::mem::replace(&mut self.activation.frame_positions, true);
+        let capture = (|| {
+            let mut bound = expr.clone();
+            let mut calls = Vec::new();
+            let mut copies = HashMap::default();
+            procedural::checked_positions(&mut bound, |position, _| {
+                let value = self.hoist_const(position, &mut calls)?;
+                *position = self.freeze_const(&value, &mut copies)?;
+                Ok::<_, sv::AnalyzerError>(())
+            })?;
+            let mut value = &bound;
+            while let Expr::Call {
+                callee: Callee::Checked { .. },
+                args,
+                ..
+            } = value
+                && let [Some(_), Some(payload)] = args.as_slice()
+            {
+                value = payload;
+            }
+            if let Expr::Select { expr, .. } = value
+                && let Expr::Select { expr: base, .. } = &**expr
+                && matches!(
+                    &**base,
+                    Expr::Call {
+                        callee: Callee::Object(_),
+                        ..
+                    }
+                )
+            {
+                let width = self
+                    .m
+                    .comparison_width(expr, expr)
+                    .ok_or_else(|| unsupported("DPI-C record member width"))?;
+                return self.capture_dpi_member_actual(value, width, &tagged_actual_guards(&bound));
+            }
+            self.capture_system_actual(&bound)
+        })();
+        self.activation.frame_positions = saved;
+        let (mut target, mut read, guards) = capture?;
+        if let Some((callee, ty)) = decode {
+            target.encoded = Some(ty);
+            read = Expr::Call {
+                callee: callee.clone(),
+                args: vec![Some(read)],
+                arg_order: Vec::new(),
+            };
+        }
+        // The captured record is loaded again at copy-out to preserve
+        // any changes a callback made to its other fields.
+        if input
+            && let Some(place) = &target.place
+            && !place.guards.is_empty()
+        {
+            self.assign(&sv::ir::LValue::Ident(place.local.clone()), &place.load)?;
+            self.check_tagged_guards(&place.guards)?;
+        }
+        Ok((target, read, guards))
+    }
+
     /// Capture an inout/output actual's reference before reading or writing
     /// it, including selectors changed by the call or by other selectors.
     /// A class property or a container element, or a select of one, is
@@ -161,6 +230,7 @@ impl Ff<'_, '_> {
                 parts: captured,
                 place: None,
                 two_state: two_state_member(place),
+                encoded: None,
             },
             read,
             guards,
@@ -455,6 +525,7 @@ impl Ff<'_, '_> {
             SystemActual {
                 parts: vec![part],
                 two_state: false,
+                encoded: None,
                 place: Some(SystemPlace {
                     local,
                     load,
@@ -611,6 +682,16 @@ impl Ff<'_, '_> {
             self.assign(&sv::ir::LValue::Ident(place.local.clone()), &place.load)?;
             self.check_tagged_guards(&place.guards)?;
         }
+        // A selection in a flattened record stores the raw bits, even
+        // when the formal has a different precision from the actual.
+        let bits;
+        let value = if let Some(ty) = actual.encoded {
+            let scalar = self.dpi_input(value, ty)?;
+            bits = self.sampled_value(scalar);
+            &bits
+        } else {
+            value
+        };
         let converted;
         let value = if let Some(encode) = actual.place.as_ref().and_then(|p| p.element_bits) {
             converted = super::locators::system(encode, value.clone());
@@ -659,6 +740,8 @@ pub(in crate::lowering) struct SystemActual {
     /// The actual is a two-state member of a four-state structure, read
     /// through a conversion to two states, which its writes apply too.
     pub(super) two_state: bool,
+    /// Scalar type encoded by a selection of record or array storage.
+    encoded: Option<sv::ir::DpiType>,
 }
 
 impl SystemActual {
@@ -668,8 +751,29 @@ impl SystemActual {
             parts,
             place: None,
             two_state: false,
+            encoded: None,
         }
     }
+}
+
+/// Separate the decoder from an addressable selection. A whole heap
+/// element already carries its type through `capture_place_actual`.
+fn dpi_selection(
+    expr: &sv::ir::Expr,
+) -> (&sv::ir::Expr, Option<(&sv::ir::Callee, sv::ir::DpiType)>) {
+    use sv::ir::{Callee, DpiType, Expr, StringOp, SystemFunction};
+    if let Expr::Call { callee, args, .. } = expr
+        && let [Some(select @ Expr::Select { .. })] = args.as_slice()
+    {
+        let ty = match callee {
+            Callee::System(SystemFunction::Bitstoreal) => DpiType::Real,
+            Callee::System(SystemFunction::Bitstoshortreal) => DpiType::Shortreal,
+            Callee::String(StringOp::FromHandle) => DpiType::String,
+            _ => return (expr, None),
+        };
+        return (select, Some((callee, ty)));
+    }
+    (expr, None)
 }
 
 /// Whether output actual `expr` is read through a conversion to two states,

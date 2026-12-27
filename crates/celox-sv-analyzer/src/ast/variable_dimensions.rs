@@ -14,6 +14,8 @@ pub(super) struct VariableDimensions {
     /// A fixed-size DPI array can receive a dynamic array or queue
     /// directly, without a conversion to a bit stream.
     pub(super) dpi_sized: bool,
+    /// Keep a generated wrapper's output selection through the C call.
+    pub(super) dpi_scalar_output: bool,
     /// Final parameter of a generated context wrapper with caller information.
     pub(super) dpi_caller: bool,
     // Copies share the immutable declaration until the first shape edit.
@@ -52,6 +54,7 @@ impl VariableDimensions {
         Self {
             dpi_open: None,
             dpi_sized: false,
+            dpi_scalar_output: false,
             dpi_caller: false,
             shape: Arc::new(shape),
             binding: None,
@@ -68,6 +71,7 @@ impl VariableDimensions {
         let mut bound = Self {
             dpi_open: None,
             dpi_sized: false,
+            dpi_scalar_output: false,
             dpi_caller: false,
             shape: Arc::new(shape),
             binding: ty.binding.retained(),
@@ -469,6 +473,7 @@ impl PartialEq for VariableDimensions {
         // enumerated type by its declaration (see `Type`).
         self.dpi_open == other.dpi_open
             && self.dpi_sized == other.dpi_sized
+            && self.dpi_scalar_output == other.dpi_scalar_output
             && self.dpi_caller == other.dpi_caller
             && self.shape == other.shape
             && self.element.as_ref().and_then(|element| element.identity())
