@@ -76,7 +76,7 @@ pub(super) fn lower(
             // current field only when the conversion succeeds.
             let precision = context.precision(target)?;
             let mut actual = target.clone();
-            requests::capture_float_selection(plan, context, process, &mut actual)?;
+            requests::capture_field_selection(plan, context, process, &mut actual)?;
             let shape = control::integer(precision.width(), 0);
             let (mut output, read) = cell(plan, process, "scan_value", &shape, ValueKind::Bits)?;
             output.float_precision = Some(precision);

@@ -1370,6 +1370,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::record_element_property_actual"
                             | "unpacked_structs::record_property_actual"
                             | "unpacked_structs::class_record_string_array_fields"
+                            | "unpacked_structs::string_array_property_element_inout"
                             | "unpacked_structs::string_fields_in_record_arrays"
                             | "floating_point::record_array_member_precision"
                             | "floating_point::record_output_member_index_effect"
@@ -2060,6 +2061,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "string::current_string_array_queries_invalid_dimension") => {
                             ("runtime_error", "execute", "native testbench failed")
                         }
+                        ("icarus", "string::string_array_field_selector_copy_out") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("verilator", "string::string_array_field_selector_copy_out") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x7, got 0x0",
+                        ),
+                        ("xezim", "string::string_array_field_selector_copy_out") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x7, got 0x6",
+                        ),
                         ("verilator", "string::current_string_array_queries") => (
                             "mismatch",
                             "execute",

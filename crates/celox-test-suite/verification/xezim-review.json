@@ -1798,6 +1798,10 @@
     "sv_class_record_string_array_inout": {
       "title": "Passing a class property with a string array to an inout structure formal produces incorrect member values",
       "standard": "IEEE 1800-2023 7.2, 7.4, 13.5"
+    },
+    "sv_string_field_inout_selector_evaluation": {
+      "title": "Copying an array element of a string field through an inout formal evaluates the receiver and selector too often",
+      "standard": "IEEE 1800-2023 4.9.7, 13.5.1"
     }
   },
   "cases": [
@@ -8407,6 +8411,14 @@
       "classification": "xezim_bug",
       "bug": "sv_class_record_string_array_inout",
       "note": "The task copies text to names[4], copies names[5] to text and replaces names[5]. xezim 0.11.7 returns good = 4 at time 0, failing both the scalar and string array member checks."
+    },
+    {
+      "suite": "sv",
+      "name": "string::string_array_field_selector_copy_out",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_field_inout_selector_evaluation",
+      "note": "xezim 0.11.7 calls owner() six times and next_index() three times. Each should run once on entry and once on return. The values of the original element, sibling and destination are correct."
     }
   ]
 }

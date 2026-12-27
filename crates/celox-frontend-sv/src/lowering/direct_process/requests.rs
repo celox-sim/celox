@@ -359,16 +359,25 @@ pub(super) fn capture_receiver(
 
 /// Capture an element or row before constructing its read-modify-write.
 /// Both the receiver and the offset can be used more than once by the store.
-pub(super) fn capture_float_selection(
+pub(super) fn capture_field_selection(
     plan: &mut Plan,
     context: &mut Context<'_>,
     process: &mut Process,
     actual: &mut SourceExpr,
 ) -> Option<()> {
-    let selected = match actual {
+    let mut selected = match actual {
         SourceExpr::Call { args, .. } => args.first_mut()?.as_mut()?,
         row => row,
     };
+    // Match the implicit two-state conversions peeled by scalar_selection.
+    while let SourceExpr::Resize { expr, .. }
+    | SourceExpr::Unary {
+        op: sv::ir::UnaryOp::ToTwoState,
+        expr,
+    } = selected
+    {
+        selected = expr;
+    }
     let SourceExpr::Select { expr, .. } = selected else {
         return None;
     };
