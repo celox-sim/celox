@@ -489,6 +489,15 @@ impl Ff<'_, '_> {
                         param.source_name
                     ))
                 })?;
+                let actual = if !param.leaves.is_empty()
+                    && !param.r#type.is_dpi_scalar_output()
+                    && let Some(record) = PropertyRecord::from_actual(&actual)
+                    && !matches!(record.owner, sv::ir::Expr::Ident(_))
+                {
+                    record.read(&self.capture_handle(record.owner)?)
+                } else {
+                    actual
+                };
                 let actual = if param.direction.is_written() {
                     procedural::argument_value(param, actual)
                 } else {
@@ -735,7 +744,9 @@ impl Ff<'_, '_> {
         }
         for (value, actual) in outputs.places {
             let value = self.hoist(&value)?;
-            let (captured, _, _) = if scalar_selection(&actual).1.is_some() {
+            let (captured, _, _) = if let Some(record) = PropertyRecord::from_actual(&actual) {
+                self.capture_record_property(record)?
+            } else if scalar_selection(&actual).1.is_some() {
                 self.capture_scalar_actual(&actual, false)?
             } else {
                 self.capture_system_actual(&actual)?
@@ -797,7 +808,17 @@ impl Ff<'_, '_> {
         // including when its inout value is read before a callback.
         let value = procedural::argument_value(param, sv::ir::Expr::Ident(formal.clone()));
         let record = super::process::unboxed_element(reference).is_some();
-        if param.r#type.is_dpi_scalar_output() && (param.leaves.is_empty() || record) {
+        if !param.leaves.is_empty()
+            && let Some(property) = PropertyRecord::from_actual(reference)
+        {
+            if param.r#type.is_dpi_scalar_output() {
+                let (target, read, guards) = self.capture_record_property(property)?;
+                outputs.targets.push((value, target, guards, false));
+                *actual = Some(read);
+            } else {
+                outputs.places.push((value, reference.clone()));
+            }
+        } else if param.r#type.is_dpi_scalar_output() && (param.leaves.is_empty() || record) {
             let (target, read, guards) =
                 self.capture_scalar_actual(reference, param.direction.is_read())?;
             outputs.targets.push((value, target, guards, false));
@@ -1286,16 +1307,7 @@ pub(super) fn forwarded_members(actual: &sv::ir::Expr, formal: &str) -> Option<V
     };
     let fields = parts
         .iter()
-        .map(|part| match part {
-            sv::ir::Expr::Call {
-                callee: sv::ir::Callee::Object(op),
-                ..
-            } => match &**op {
-                sv::ir::ObjectOp::Load(field) => Some(field),
-                _ => None,
-            },
-            _ => None,
-        })
+        .map(|part| super::process::property_load(part).map(|(_, field)| field))
         .collect::<Option<Vec<_>>>()?;
     let mut lsb = fields
         .iter()
@@ -1307,25 +1319,7 @@ pub(super) fn forwarded_members(actual: &sv::ir::Expr, formal: &str) -> Option<V
         .map(|(part, field)| {
             let width = field.width as usize;
             lsb -= width;
-            let bits = sv::ir::Expr::Select {
-                expr: Box::new(sv::ir::Expr::Ident(formal.to_owned())),
-                msb: sv::ir::ConstExpr::Literal((lsb + width - 1).to_string()),
-                lsb: sv::ir::ConstExpr::Literal(lsb.to_string()),
-                signed: false,
-            };
-            // Copy-out selects the field's IEEE encoding from the flat
-            // formal, while an object property store takes its typed value.
-            let value = match floating::field_precision(field) {
-                None => bits,
-                Some(precision) => sv::ir::Expr::Call {
-                    callee: sv::ir::Callee::System(match precision {
-                        celox_sir::FloatPrecision::F32 => sv::ir::SystemFunction::Bitstoshortreal,
-                        celox_sir::FloatPrecision::F64 => sv::ir::SystemFunction::Bitstoreal,
-                    }),
-                    args: vec![Some(bits)],
-                    arg_order: Vec::new(),
-                },
-            };
+            let value = property_member(&sv::ir::Expr::Ident(formal.to_owned()), lsb, &field);
             forwarded_property(part, value)
         })
         .collect()

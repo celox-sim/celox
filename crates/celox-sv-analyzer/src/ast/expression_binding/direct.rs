@@ -778,27 +778,38 @@ struct MethodCall {
 #[derive(Debug, Clone)]
 pub(super) struct Destination {
     shape: Arc<VariableDimensions>,
-    copied_out: bool,
+    argument: Option<(ExprId, ParamDirection)>,
 }
 
 impl Destination {
     pub(super) fn receiving(shape: Arc<VariableDimensions>) -> Self {
         Self {
             shape,
-            copied_out: false,
+            argument: None,
         }
     }
 
-    pub(super) fn copied_out(shape: Arc<VariableDimensions>) -> Self {
+    fn argument(
+        shape: Arc<VariableDimensions>,
+        id: ExprId,
+        direction: Option<ParamDirection>,
+    ) -> Self {
         Self {
             shape,
-            copied_out: true,
+            argument: direction.map(|dir| (id, dir)),
         }
     }
 
-    /// Whether the destination is the formal of an output argument.
-    pub(super) fn is_copied_out(&self) -> bool {
-        self.copied_out
+    fn is_copied_out(&self) -> bool {
+        matches!(self.argument, Some((_, ParamDirection::Output)))
+    }
+
+    /// Only a whole value argument has a call boundary where the receiver
+    /// of the expanded property can be evaluated once. Do not propagate
+    /// that permission to a conditional branch or another subexpression.
+    fn captures_receiver(&self, id: ExprId) -> bool {
+        self.argument
+            .is_some_and(|(actual, direction)| actual == id && !direction.is_reference())
     }
 }
 

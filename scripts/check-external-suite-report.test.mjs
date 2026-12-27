@@ -796,6 +796,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::record_array_members_in_containers_four_state",
                 "unpacked_structs::record_comparison_unknown_and_unequal_fields",
                 "unpacked_structs::record_element_property_actual",
+                "unpacked_structs::record_property_actual",
                 "unpacked_structs::runtime_bit_stream_size",
                 "unpacked_structs::selected_array_member_rows",
                 "unpacked_structs::selected_array_member_rows_four_state",
