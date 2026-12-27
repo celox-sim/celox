@@ -83,6 +83,7 @@ fn array_slices_preserve_the_enum_declaration_of_their_elements() {
             panic!("not an array")
         };
         assert_eq!(range.size(), 2);
+        assert_eq!((range.left, range.right), (1, 2), "{select}");
         assert!(matches!(
             session.types.data(*element),
             TyData::Packed(semantic_types::Packed {
@@ -494,6 +495,7 @@ fn slice_constants_belong_to_the_supplied_native_arena() {
         panic!("a slice lost its array type")
     };
     assert_eq!(range.size(), 4);
+    assert_eq!((range.left, range.right), (1, 4));
     assert_eq!(session.types.data(*element), &TyData::String);
 }
 
