@@ -402,6 +402,7 @@ impl BodyBuilder<'_, '_, '_> {
         }
         if module_task || self.module_task(&label, false)? {
             if let Some(id) = self.exported_task(&label) {
+                self.state.disables.epochs.insert(id);
                 self.state.disables.exported_tasks.insert(label, id);
                 // Disabling the export itself must resume its C caller
                 // normally. Notify all blocked activations and advance
