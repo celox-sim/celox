@@ -91,6 +91,12 @@ pub(in crate::lowering) enum Target {
         array_precision: Option<celox_sir::FloatPrecision>,
         queue: Option<(Box<Expr>, Box<sv::ir::ContainerLayout>)>,
     },
+    /// The caller's property holds a sequence while the formal uses a
+    /// flat bit vector. The receiver in this expansion is already frozen.
+    RecordArray {
+        actual: Box<Expr>,
+        bits: sv::ir::ObjectField,
+    },
     /// A queue stored in a fixed array backed by a heap container. Its
     /// position stays fixed even if the caller replaces the whole array.
     QueueRow {
@@ -106,6 +112,53 @@ pub(in crate::lowering) enum Target {
         width: usize,
         total: usize,
     },
+}
+
+/// Expose the property load to the existing address capture code in
+/// both execution paths. Keep its conversion for subsequent reads.
+pub(in crate::lowering) fn take_array(actual: &mut Expr) -> Option<(Expr, sv::ir::ObjectField)> {
+    let (load, array) = sv::ir::RecordArray::from_argument(actual)?;
+    let (_, field) = super::process::property_load(load)?;
+    let bits = sv::ir::ObjectField {
+        width: u32::try_from(array.width()).ok()?,
+        signed: false,
+        four_state: array.four_state(),
+        handle: None,
+        ..field
+    };
+    let load = load.clone();
+    Some((std::mem::replace(actual, load), bits))
+}
+
+impl Target {
+    pub(in crate::lowering) fn property(
+        handle: String,
+        field: sv::ir::ObjectField,
+        array_precision: Option<celox_sir::FloatPrecision>,
+        array: Option<(Expr, sv::ir::ObjectField)>,
+    ) -> Self {
+        let Some((actual, bits)) = array else {
+            return Self::Property {
+                handle,
+                field,
+                array_precision,
+                queue: None,
+            };
+        };
+        let (load, _) = sv::ir::RecordArray::from_argument(&actual).expect("fixed array actual");
+        // Replace the complete load so no other operand of the
+        // expansion can be mistaken for the original receiver.
+        let captured = Expr::Call {
+            callee: sv::ir::Callee::Object(Box::new(ObjectOp::Load(field))),
+            args: vec![Some(Expr::Ident(handle))],
+            arg_order: Vec::new(),
+        };
+        let read = super::containers::replace_expr(&actual, load, &captured);
+        Self::RecordArray {
+            actual: Box::new(read),
+            bits,
+        }
+    }
 }
 
 impl Alias {
@@ -128,6 +181,7 @@ impl Alias {
                 args: vec![Some(Expr::Ident(handle.clone()))],
                 arg_order: Vec::new(),
             },
+            Target::RecordArray { actual, .. } => (**actual).clone(),
             Target::QueueRow {
                 array,
                 index,
@@ -189,6 +243,11 @@ impl Alias {
                 args: vec![ConstExpr::Ident(handle.clone())],
                 site: None,
             },
+            Target::RecordArray { actual, .. } => {
+                let (load, array) =
+                    sv::ir::RecordArray::from_argument(actual).expect("fixed array actual");
+                array.index_value(load)
+            }
             Target::QueueRow { .. } => self.load().to_const().expect("captured row position"),
             Target::Element {
                 element, signed, ..
@@ -230,6 +289,17 @@ impl Alias {
                 args: vec![Some(Expr::Ident(handle.clone())), Some(value)],
                 arg_order: Vec::new(),
             }),
+            Target::RecordArray { actual, .. } => {
+                let record = sv::ir::RecordArray::from_argument(actual)
+                    .and_then(super::PropertyRecord::from_expansion)
+                    .expect("fixed array property");
+                Stmt::Eval(
+                    record
+                        .stores(record.owner, &value)
+                        .pop()
+                        .expect("one property"),
+                )
+            }
             Target::QueueRow {
                 array,
                 index,
@@ -298,7 +368,7 @@ impl Alias {
                     lhs: LValue::Ident(name),
                     rhs,
                     nonblocking,
-                } if *name == self.formal => {
+                } if *name == self.formal && !matches!(self.target, Target::RecordArray { .. }) => {
                     let value = std::mem::replace(rhs, Expr::Literal(String::new()));
                     *stmt = self.store(value, *nonblocking);
                 }
@@ -310,7 +380,10 @@ impl Alias {
                 Stmt::Assign {
                     lhs, nonblocking, ..
                 } if lhs.name() == self.formal
-                    && matches!(self.target, Target::Property { .. }) =>
+                    && matches!(
+                        self.target,
+                        Target::Property { .. } | Target::RecordArray { .. }
+                    ) =>
                 {
                     if *nonblocking {
                         error.get_or_insert_with(unsupported_write);
@@ -326,7 +399,10 @@ impl Alias {
                 Stmt::AssignConcat {
                     parts, nonblocking, ..
                 } if parts.iter().any(|part| part.name() == self.formal)
-                    && matches!(self.target, Target::Property { .. }) =>
+                    && matches!(
+                        self.target,
+                        Target::Property { .. } | Target::RecordArray { .. }
+                    ) =>
                 {
                     if *nonblocking {
                         error.get_or_insert_with(unsupported_write);
@@ -398,24 +474,23 @@ impl Alias {
             .collect())
     }
 
-    /// `write`, an assignment to part of a property formal, as a load of
-    /// the property into `value` (made by `scratch` on first use), the
-    /// assignment to the same part of `value`, and a whole write of the
-    /// formal from `value`. `None` for a property no bits variable holds:
-    /// a string, a handle or a real.
+    /// Stage a property update in `value` (made by `scratch` on first
+    /// use). Partial writes load the current value first. A flat record
+    /// array always needs a temporary before rebuilding its sequence.
     fn part_write(
         &self,
         write: &mut Stmt,
         value: &mut Option<String>,
         scratch: &mut dyn FnMut(&sv::ir::ObjectField) -> Option<String>,
     ) -> Option<Stmt> {
-        let Target::Property {
-            field,
-            array_precision,
-            ..
-        } = &self.target
-        else {
-            return None;
+        let (field, array_precision) = match &self.target {
+            Target::Property {
+                field,
+                array_precision,
+                ..
+            } => (field, *array_precision),
+            Target::RecordArray { bits, .. } => (bits, None),
+            _ => return None,
         };
         if field.handle.is_some() || field.real {
             return None;
@@ -424,6 +499,15 @@ impl Alias {
             Some(name) => name.clone(),
             None => value.insert(scratch(field)?).clone(),
         };
+        // Stage even a whole array assignment: rebuilding each element
+        // from a repeated RHS could repeat a function call.
+        let whole = matches!(
+            write,
+            Stmt::Assign {
+                lhs: LValue::Ident(_),
+                ..
+            }
+        );
         let mut write = std::mem::replace(write, Stmt::Break);
         let rename = |lvalue: &mut LValue| match lvalue {
             LValue::Ident(name) | LValue::Select { name, .. } if *name == self.formal => {
@@ -456,21 +540,19 @@ impl Alias {
             Stmt::AssignConcat { parts, .. } => parts.iter_mut().for_each(rename),
             _ => unreachable!("a write to part of the formal"),
         }
+        let mut then_body = Vec::new();
+        if !whole {
+            then_body.push(Stmt::Assign {
+                lhs: LValue::Ident(value.clone()),
+                rhs: Expr::Ident(self.formal.clone()),
+                nonblocking: false,
+            });
+        }
+        then_body.push(write);
+        then_body.push(self.store(Expr::Ident(value), false));
         Some(Stmt::If {
             condition: Expr::Literal("1'b1".into()),
-            then_body: vec![
-                Stmt::Assign {
-                    lhs: LValue::Ident(value.clone()),
-                    rhs: Expr::Ident(self.formal.clone()),
-                    nonblocking: false,
-                },
-                write,
-                Stmt::Assign {
-                    lhs: LValue::Ident(self.formal.clone()),
-                    rhs: Expr::Ident(value),
-                    nonblocking: false,
-                },
-            ],
+            then_body,
             else_body: Vec::new(),
         })
     }

@@ -126,12 +126,18 @@ pub(in crate::ast) fn port_formals<'a>(
         if ty.unpacked_struct().is_some() && !ty.unpacked_ranges.is_empty() {
             ty = unpacked_structs::array_storage(ty, tree, &session.types, context)?;
         }
-        // This restriction applies to SV references. A forwarded open
-        // array above aliases the entire actual only for DPI copy-in/out.
+        // A reference to a structure binds its members independently.
+        // Record arrays have a property alias for their sequence storage.
+        // Keep other array members behind the existing restriction.
         if direction.is_reference()
             && ty
                 .unpacked_struct_in(&session.types)
-                .is_some_and(|aggregate| aggregate.has_array_members())
+                .is_some_and(|aggregate| {
+                    aggregate.leaves().iter().any(|leaf| {
+                        !leaf.r#type.unpacked_ranges.is_empty()
+                            && leaf.r#type.unpacked_struct().is_none()
+                    })
+                })
         {
             return Err(unsupported(
                 "unpacked structure array members in subroutine interfaces",

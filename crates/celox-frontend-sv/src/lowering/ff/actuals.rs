@@ -820,22 +820,79 @@ pub(super) struct SystemPlace {
 /// concatenation need not be a single evaluation of the same expression.
 pub(in crate::lowering) struct PropertyRecord<'a> {
     pub(in crate::lowering) owner: &'a sv::ir::Expr,
-    fields: Vec<sv::ir::ObjectField>,
+    fields: Vec<PropertyField<'a>>,
+}
+
+struct PropertyField<'a> {
+    field: sv::ir::ObjectField,
+    array: Option<sv::ir::RecordArray<'a>>,
+}
+
+impl<'a> PropertyField<'a> {
+    fn from_part(part: &'a sv::ir::Expr) -> Option<(&'a sv::ir::Expr, Self)> {
+        let (load, array) = match sv::ir::RecordArray::from_read(part) {
+            Some((load, array)) => (load, Some(array)),
+            None => (part, None),
+        };
+        let (owner, field) = super::process::property_load(load)?;
+        Some((owner, Self { field, array }))
+    }
+
+    fn width(&self) -> usize {
+        self.array.map_or(self.field.width as usize, |a| a.width())
+    }
+
+    fn four_state(&self) -> bool {
+        self.array.map_or(self.field.four_state, |a| a.four_state())
+    }
 }
 
 impl<'a> PropertyRecord<'a> {
+    /// A flat array formal writes the entire record-array property.
+    /// A structure formal can span several independent properties.
+    pub(in crate::lowering) fn from_output(
+        param: &sv::ir::SubroutineParam,
+        expr: &'a sv::ir::Expr,
+    ) -> Option<Self> {
+        if param.leaves.is_empty() {
+            Self::from_array(expr)
+        } else {
+            Self::from_actual(expr)
+        }
+    }
+
+    pub(super) fn from_array(expr: &'a sv::ir::Expr) -> Option<Self> {
+        Self::from_expansion(sv::ir::RecordArray::from_fixed(expr)?)
+    }
+
+    pub(super) fn from_expansion(
+        (load, array): (&'a sv::ir::Expr, sv::ir::RecordArray<'a>),
+    ) -> Option<Self> {
+        let (owner, field) = super::process::property_load(load)?;
+        Some(Self {
+            owner,
+            fields: vec![PropertyField {
+                field,
+                array: Some(array),
+            }],
+        })
+    }
+
     pub(in crate::lowering) fn from_actual(expr: &'a sv::ir::Expr) -> Option<Self> {
         let sv::ir::Expr::Concat(parts) = expr else {
             return None;
         };
-        let (owner, _) = super::process::property_load(parts.first()?)?;
-        let fields = parts
-            .iter()
-            .map(|part| {
-                let (receiver, field) = super::process::property_load(part)?;
-                (receiver == owner).then_some(field)
-            })
-            .collect::<Option<_>>()?;
+        let (first, rest) = parts.split_first()?;
+        let (owner, field) = PropertyField::from_part(first)?;
+        let mut fields = Vec::with_capacity(parts.len());
+        fields.push(field);
+        for part in rest {
+            let (receiver, field) = PropertyField::from_part(part)?;
+            if receiver != owner {
+                return None;
+            }
+            fields.push(field);
+        }
         Some(Self { owner, fields })
     }
 
@@ -844,10 +901,16 @@ impl<'a> PropertyRecord<'a> {
         Expr::Concat(
             self.fields
                 .iter()
-                .map(|field| Expr::Call {
-                    callee: Callee::Object(Box::new(ObjectOp::Load(*field))),
-                    args: vec![Some(owner.clone())],
-                    arg_order: Vec::new(),
+                .map(|member| {
+                    let load = Expr::Call {
+                        callee: Callee::Object(Box::new(ObjectOp::Load(member.field))),
+                        args: vec![Some(owner.clone())],
+                        arg_order: Vec::new(),
+                    };
+                    match member.array {
+                        Some(array) => array.read(&load),
+                        None => load,
+                    }
                 })
                 .collect(),
         )
@@ -862,14 +925,15 @@ impl<'a> PropertyRecord<'a> {
         let mut lsb = self.width();
         self.fields
             .iter()
-            .map(|field| {
-                lsb -= field.width as usize;
+            .map(|member| {
+                lsb -= member.width();
+                let part = match member.array {
+                    Some(array) => array.store(value, lsb),
+                    None => property_member(value, lsb, &member.field),
+                };
                 Expr::Call {
-                    callee: Callee::Object(Box::new(ObjectOp::Store(*field))),
-                    args: vec![
-                        Some(owner.clone()),
-                        Some(property_member(value, lsb, field)),
-                    ],
+                    callee: Callee::Object(Box::new(ObjectOp::Store(member.field))),
+                    args: vec![Some(owner.clone()), Some(part)],
                     arg_order: Vec::new(),
                 }
             })
@@ -877,7 +941,7 @@ impl<'a> PropertyRecord<'a> {
     }
 
     fn width(&self) -> usize {
-        self.fields.iter().map(|field| field.width as usize).sum()
+        self.fields.iter().map(PropertyField::width).sum()
     }
 }
 
@@ -916,7 +980,7 @@ impl Ff<'_, '_> {
         use sv::ir::{Expr, LValue};
         let owner = self.capture_handle(record.owner)?;
         let load = record.read(&owner);
-        let four_state = self.m.four_state && record.fields.iter().any(|f| f.four_state);
+        let four_state = self.m.four_state && record.fields.iter().any(PropertyField::four_state);
         let (_, local) = self
             .m
             .temp("actual_record", record.width(), false, four_state);

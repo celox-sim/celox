@@ -298,6 +298,15 @@ impl BodyBuilder<'_, '_, '_> {
             // A fixed-size array property holds its elements in a container
             // of its own (see `classes::Property::storage`).
             if let Some(storage) = property.storage.as_deref() {
+                // A structure initializer already stored the array with
+                // its other members, even if this is a later leaf.
+                if class.aggregates.iter().any(|aggregate| {
+                    aggregate.owner == property.owner
+                        && aggregate.initializer.is_some()
+                        && property.name.starts_with(&format!("{}.", aggregate.name))
+                }) {
+                    continue;
+                }
                 let mut value = match property.initializer {
                     Some(initializer) => containers::fixed_assignment(
                         initializer,
