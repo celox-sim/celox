@@ -1409,11 +1409,6 @@ pub(in crate::ast) fn lower_subroutine(
             }
             let mut statements = builder.native_body(&items, &native.authored_statements)?;
             if let Some((_, id, true)) = builder.named_blocks.pop() {
-                builder
-                    .state
-                    .disables
-                    .lexical_tasks
-                    .insert(qualified_name.clone());
                 external_disables::timing_controls(
                     id,
                     &mut statements,
