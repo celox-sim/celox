@@ -7,11 +7,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797918764,
-        "narHash": "sha256-UcKH5tLXXDyRTgkND9CBIL72MFNoatoYNHAEXaMmMGQ=",
+        "lastModified": 1798366840,
+        "narHash": "sha256-WnbESxtXXD+m2HAq/zsBBdTKooJsORhlSNqbnU2cbl0=",
         "owner": "tignear",
         "repo": "nix-packages",
-        "rev": "20f7bc8dd1fec8698a80d33f3a54b1e4d10a0c04",
+        "rev": "6f5683cb4ab100b771690aa6cc331a26436975c5",
         "type": "github"
       },
       "original": {
