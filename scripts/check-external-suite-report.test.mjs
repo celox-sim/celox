@@ -783,6 +783,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::real_members_copy_and_patterns",
                 "unpacked_structs::record_array_bit_stream_size",
                 "unpacked_structs::record_array_checked_indices",
+                "unpacked_structs::record_array_checked_receivers",
                 "unpacked_structs::record_array_leaf_in_tagged_payload",
                 "unpacked_structs::record_array_leaf_initializer",
                 "unpacked_structs::record_array_members_in_containers",

@@ -91,6 +91,16 @@ impl Ff<'_, '_> {
         op: &ObjectOp,
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        if let ObjectOp::TaggedAccess { .. } = op {
+            let [Some(actual), Some(member)] = args else {
+                return Err(unsupported("tagged union access operands"));
+            };
+            let saved = self.heap_operand(actual, None, None)?;
+            let member = member
+                .substitute(sv::ir::TAGGED_VALUE, &saved)
+                .ok_or_else(|| unsupported("tagged union receiver"))?;
+            return self.hoist(&member);
+        }
         if let ObjectOp::TaggedEquality { width } = op {
             let [Some(left), Some(right), Some(predicate)] = args else {
                 return Err(unsupported("tagged union comparison operands"));
@@ -154,7 +164,9 @@ impl Ff<'_, '_> {
             }
         }
         let result = match op {
-            ObjectOp::TaggedEquality { .. } => unreachable!("handled before evaluating arguments"),
+            ObjectOp::TaggedEquality { .. } | ObjectOp::TaggedAccess { .. } => {
+                unreachable!("handled before evaluating arguments")
+            }
             ObjectOp::ScopeRandomize(_) => unreachable!("lowered by `scope_randomize`"),
             ObjectOp::ArgumentValue(index) => self.heap_call(
                 ops::encode(ops::OBJECT_ARGUMENT_VALUE, u64::from(*index)),
@@ -541,6 +553,7 @@ impl Ff<'_, '_> {
             | ObjectOp::ModeSelected(_)
             | ObjectOp::ModeSet(_)
             | ObjectOp::TaggedEquality { .. }
+            | ObjectOp::TaggedAccess { .. }
             | ObjectOp::NewEvent => None,
         };
         if let Some(kind) = kind {

@@ -8307,6 +8307,14 @@
       "classification": "xezim_bug",
       "bug": "sv_task_disable_suspended_call",
       "note": "Disabling work in u must end both the local and the hierarchical call of u.work at time 1 (9.6.2, 23.8). xezim 0.11.7 reports first = 0 at time 2."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::record_array_checked_receivers",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "xezim 0.11.7 expects a semicolon before the payload literal in tagged Full 21. Compilation ends before the checks of receiver and index evaluation."
     }
   ]
 }

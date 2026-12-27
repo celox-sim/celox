@@ -2676,6 +2676,47 @@ int start(int *result) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_input_evaluates_a_checked_receiver_once() {
+        let sv = r#"module top;
+    typedef union tagged packed { void Empty; logic [7:0] Full; } variant_t;
+    typedef struct { variant_t u; logic [78:0] neighbor; } item_t;
+    typedef struct { item_t items[2]; } packet_t;
+    packet_t q[$], selector[$], blank;
+    int calls, rows;
+    function automatic int choose();
+        calls++;
+        return 1;
+    endfunction
+    function automatic int row();
+        return rows++;
+    endfunction
+    import "DPI-C" context function int read_byte(input logic [7:0] b);
+    initial begin
+        q.push_back(blank);
+        q.push_back(blank);
+        q[0].items[0].u = tagged Empty;
+        q[0].items[1].u = tagged Full 31;
+        q[1].items[1].u = tagged Full 57;
+        if (q.size() == 0 && read_byte(q.pop_front().items[0].u.Full))
+            $fatal(1, "short-circuited argument evaluated");
+        if (read_byte(q[row()].items[choose()].u.Full) != 31 || rows != 1 || calls != 1)
+            $fatal(1, "wrong row or index count");
+        selector.push_back(blank);
+        selector[0].items[0].u = tagged Full 1;
+        if (read_byte(q.pop_front().items[selector.pop_front().items[0].u.Full].u.Full) != 31 ||
+            q.size() != 1 || selector.size() != 0)
+            $fatal(1, "queue consumed more than once");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_byte(const svLogicVecVal *v) { return v->aval & 255; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_record_arrays_keep_c_padding_and_numeric_index_order() {
         let sv = r#"module top;
     typedef struct { byte tag; int value; byte kind; } item_t;
