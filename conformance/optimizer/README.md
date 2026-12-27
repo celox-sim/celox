@@ -47,7 +47,10 @@ must be total, and all register reads must be listed.
 byte of an arbitrary 64-bit destination. It proves that the byte store and
 byte test observe the intended Boolean, that MOVZX produces its canonical
 full-width value, and that a full-width test of a byte-only result can fail.
-The choice of consumers is a separate obligation of the emitter.
+It also proves that a mask or zero-extension to a byte bounds the old
+destination by 255, which suffices to elide MOVZX even for full-width uses.
+The choice of consumers and propagation of bounds are separate obligations
+of the emitter.
 
 [X86Zero.lean](X86Zero.lean) checks the ZF conditions for full-width
 self-tests and zero-extended results. It also proves preservation through

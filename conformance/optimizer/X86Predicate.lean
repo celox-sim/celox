@@ -22,8 +22,35 @@ theorem movzx_sound (old : BitVec 64) (p : Bool) :
 
 theorem full_test_counterexample : setcc 256 false ≠ canonical false := by decide
 
+theorem clean_setcc (old : BitVec 64) (p : Bool) (h : old ≤ 255) :
+    setcc old p = canonical p := by
+  have lo : old &&& 255 = old := by
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_and]
+    exact Nat.and_two_pow_sub_one_of_lt_two_pow (n := 8) (by
+      rw [BitVec.le_def] at h
+      change old.toNat ≤ 255 at h
+      omega)
+  unfold setcc
+  rw [← lo, BitVec.and_assoc]
+  simp
+
+theorem masked_byte (x mask : BitVec 64) (h : mask ≤ 255) :
+    (x &&& mask) ≤ 255 := by
+  rw [BitVec.le_def, BitVec.toNat_and]
+  exact Nat.le_trans Nat.and_le_right (BitVec.le_def.mp h)
+
+theorem extended_byte (x : BitVec 8) : x.zeroExtend 64 ≤ 255 := by
+  rw [BitVec.le_def]
+  simp
+  have h := x.isLt
+  omega
+
 end Optimizer.X86
 
 #print axioms Optimizer.X86.low_byte_sound
 #print axioms Optimizer.X86.movzx_sound
 #print axioms Optimizer.X86.full_test_counterexample
+#print axioms Optimizer.X86.clean_setcc
+#print axioms Optimizer.X86.masked_byte
+#print axioms Optimizer.X86.extended_byte
