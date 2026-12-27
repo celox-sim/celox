@@ -74,12 +74,17 @@
 //! Version 12 adds an optional 64-bit character offset to queued NBA records.
 //! Version 13 adds the active call frames after an activation's join.
 //! Each frame lists its u32 continuation and the local bindings it shadows.
-//! Files without suspended activation calls keep their existing version.
+//! Version 14 follows the calls with a count and u64 IDs of watched blocks.
+//! An ID of zero separates nested groups. Then come the watched calls, with
+//! their outer watch length, resume point, call depth and stack byte count.
+//! A nonempty stack names a unit resume slot and its continuation.
+//! Files without watches or suspended activation calls keep their earlier
+//! encoding.
 
 use std::io::{self, Read, Write};
 
 const MAGIC: &[u8; 8] = b"CXSTATE\0";
-const VERSION: u16 = 13;
+const VERSION: u16 = 14;
 
 mod activations;
 use activations::*;
@@ -331,7 +336,12 @@ impl StateFile {
             .map(|schedule| &schedule.processes)
             .filter(|processes| **processes != ProcessRecord::default());
         let version = processes.map_or(1, |p| {
-            if p.activations.iter().any(|a| !a.calls.is_empty()) {
+            if p.activations
+                .iter()
+                .any(|a| !a.watching_blocks.is_empty() || !a.block_calls.is_empty())
+            {
+                14
+            } else if p.activations.iter().any(|a| !a.calls.is_empty()) {
                 13
             } else if p.queued_nbas().any(|n| n.string_index.is_some()) {
                 12
@@ -1145,6 +1155,8 @@ mod tests {
         assert_eq!(bytes[8..10], 2u16.to_le_bytes());
         let process = &mut file.schedule.as_mut().unwrap().processes;
         process.activations.push(ActivationRecord {
+            block_calls: Vec::new(),
+            watching_blocks: Vec::new(),
             calls: Vec::new(),
             id: 100,
             root: true,
@@ -1188,10 +1200,12 @@ mod tests {
     }
 
     #[test]
-    fn suspended_call_bindings_round_trip_in_v13() {
+    fn suspended_calls_use_v13_without_watches_and_v14_with_watches() {
         let mut file = sample();
         let p = &mut file.schedule.as_mut().unwrap().processes;
         p.activations.push(ActivationRecord {
+            block_calls: Vec::new(),
+            watching_blocks: Vec::new(),
             id: 0,
             root: true,
             kernel: "process".into(),
@@ -1226,6 +1240,28 @@ mod tests {
         assert_eq!(bytes[8..10], 13u16.to_le_bytes());
         assert_eq!(StateFile::read_from(bytes.as_slice()).unwrap(), file);
         assert!(StateFile::read_from(&bytes[..bytes.len() - 1]).is_err());
+
+        file.schedule.as_mut().unwrap().processes.activations[0].watching_blocks =
+            vec![u64::MAX, 0, 1 << 63, (1 << 63) + 2];
+        file.schedule.as_mut().unwrap().processes.activations[0].block_calls =
+            vec![crate::BlockCall {
+                resume: 2,
+                unit: Some((6, 12)),
+                top: 24,
+                ..Default::default()
+            }];
+        bytes.clear();
+        file.write_to(&mut bytes).unwrap();
+        assert_eq!(bytes[8..10], 14u16.to_le_bytes());
+        assert_eq!(StateFile::read_from(bytes.as_slice()).unwrap(), file);
+        assert!(StateFile::read_from(&bytes[..bytes.len() - 1]).is_err());
+
+        // Process-local C stack identities cannot be serialized.
+        file.schedule.as_mut().unwrap().processes.activations[0].block_calls[0].host_call = 1;
+        assert_eq!(
+            file.write_to(Vec::new()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[test]
