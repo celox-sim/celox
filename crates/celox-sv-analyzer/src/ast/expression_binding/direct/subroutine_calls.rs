@@ -1163,6 +1163,21 @@ pub(super) fn finish_subroutine_call(
                     || *direction == ParamDirection::Ref
                         && formal.is_some_and(|shape| shape.dpi_open.is_some())
             });
+        // A conversion written by the caller is never a writable selection.
+        // Reject it before introducing the same decoder for a real member.
+        let scalar_output = formal.is_some_and(|shape| shape.dpi_scalar_output);
+        if let Some(id) = id
+            && scalar_output
+            && matches!(
+                native.expression(ungroup(id, native)).kind,
+                ExprKind::Call { .. } | ExprKind::Cast { .. }
+            )
+        {
+            return Err(unsupported(format!(
+                "non-writable DPI-C argument {} of `{name}`",
+                position + 1
+            )));
+        }
         if let Some(id) = id
             && array
             && let Some(selected) =
@@ -1173,7 +1188,12 @@ pub(super) fn finish_subroutine_call(
             && written
             && let Some(place) = object_place(id, native, tree, session, dimensions)?
         {
-            value = Some(place_output(&place, tree, dimensions)?);
+            let target = place_output(&place, tree, dimensions)?;
+            value = Some(if scalar_output {
+                dpi_member_output(target, value)
+            } else {
+                target
+            });
         }
         // An unpacked slice is an anonymous array starting at zero, even
         // if the slice covers the entire dimension. Keep the selected
@@ -1208,6 +1228,36 @@ pub(super) fn finish_subroutine_call(
         values.push(value);
     }
     calls::subroutine(call, name, values, order, native, dimensions)
+}
+
+/// A writable record member uses a selection of the whole record instead
+/// of the original field load. Keep the scalar decoder of that load so the
+/// adapter can convert the selected value in both directions.
+fn dpi_member_output(target: Expr, read: Option<Expr>) -> Expr {
+    use crate::system_functions::HandleProperty;
+    if !matches!(target, Expr::Select { .. }) {
+        return target;
+    }
+    let callee = match read {
+        Some(Expr::Call {
+            callee:
+                callee @ (Callee::System(SystemFunction::Bitstoreal | SystemFunction::Bitstoshortreal)
+                | Callee::String(StringOp::FromHandle)),
+            ..
+        }) => callee,
+        Some(Expr::Call {
+            callee: Callee::Object(op),
+            ..
+        }) if matches!(*op, ObjectOp::Load(field) if field.handle == Some(HandleProperty::String)) => {
+            Callee::String(StringOp::FromHandle)
+        }
+        _ => return target,
+    };
+    Expr::Call {
+        callee,
+        args: vec![Some(target)],
+        arg_order: Vec::new(),
+    }
 }
 
 /// Keep the field and its local selection separate. Flattening both into

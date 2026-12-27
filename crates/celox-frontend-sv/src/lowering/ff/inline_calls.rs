@@ -4,6 +4,17 @@
 use super::actuals::SystemActual;
 use super::*;
 
+/// Output assignments waiting for a call to return. An ordinary place
+/// is evaluated at return, while a DPI selection already has a target.
+#[derive(Default)]
+struct CallOutputs {
+    targets: Vec<(sv::ir::Expr, SystemActual, Vec<sv::ir::Expr>, bool)>,
+    places: Vec<(sv::ir::Expr, sv::ir::Expr)>,
+    properties: Vec<sv::ir::Stmt>,
+    /// Each out-of-line formal and the caller's temporary that receives it.
+    copies: Vec<(SourceVarId, SourceVarId)>,
+}
+
 /// The subroutine bodies being lowered, innermost last: the calls being
 /// inlined, under the function of a unit when one is lowered.
 #[derive(Default)]
@@ -208,17 +219,12 @@ impl Ff<'_, '_> {
         };
         // Evaluate every input before any formal is written: an argument may
         // read a formal of an enclosing call of another subroutine.
-        let mut outputs = Vec::new();
+        let mut outputs = CallOutputs::default();
         let mut inputs = Vec::new();
         let mut references = Vec::new();
         let mut aliases = Vec::new();
         // The name of each `ref` formal's actual that is a variable.
         let mut actual_names: HashMap<String, String> = HashMap::default();
-        let mut property_outputs = Vec::new();
-        let mut place_outputs = Vec::new();
-        // The formals an out-of-line call copies back, each with the
-        // temporary that receives it from the callee's frame.
-        let mut copies = Vec::new();
         let positions: Vec<_> = if arg_order.is_empty() {
             (0..subroutine.params.len()).collect()
         } else {
@@ -266,13 +272,13 @@ impl Ff<'_, '_> {
                     references.push((param.name.clone(), id, self.m.id(temp).unwrap()));
                     actual_names.insert(param.name.clone(), temp.clone());
                     if let Some((target, guards)) = target {
-                        outputs.push((value, target, guards, false));
+                        outputs.targets.push((value, target, guards, false));
                     }
                     continue;
                 }
                 if let Some(sv::ir::Expr::Ident(actual)) = &actual {
                     if let Some(copy) = self.dpi_sequence_copy(param, actual)? {
-                        outputs.push((
+                        outputs.targets.push((
                             copy.output,
                             SystemActual::variables(vec![sv::ir::LValue::Ident(actual.clone())]),
                             Vec::new(),
@@ -467,60 +473,14 @@ impl Ff<'_, '_> {
                 .m
                 .id(&param.name)
                 .ok_or_else(|| unsupported(format!("argument `{}`", param.source_name)))?;
-            let actual = subroutine
+            let mut actual = subroutine
                 .actual(position, args, receiver_kept)
                 .map_err(unsupported)?;
             // A value-result formal and its caller have separate queue elements
             // (IEEE 1800-2023 7.10.3 and 13.5). Preserve element references
             // on neither copy, including when the callee leaves the queue alone.
-            let queue_copy = |value| procedural::argument_value(param, value);
             if param.direction.is_written() {
-                let reference = actual
-                    .as_ref()
-                    .ok_or_else(|| unsupported("missing output argument"))?;
-                // An out-of-line call copies a formal of its frame back from
-                // a temporary of the caller.
-                let declared = self.m.declared(id);
-                let formal = match out_of_line {
-                    Some(index)
-                        if self.m.out_of_line().is_some_and(|functions| {
-                            functions.functions[index].slot(declared).is_some()
-                        }) =>
-                    {
-                        let (temp, name) = self.call_result_temp(id);
-                        copies.push((id, temp));
-                        name
-                    }
-                    _ => param.name.clone(),
-                };
-                // A place actual, a class property, a select or member of
-                // one or a container element, is assigned when the call
-                // returns: "Execution of the return from the subroutine shall
-                // pass values from the output and inout type arguments to
-                // the corresponding variables in the subroutine call" (IEEE
-                // 1800-2023 13.5). The place is found then, as the
-                // assignment `actual = formal` there would find it.
-                let value = queue_copy(sv::ir::Expr::Ident(formal.clone()));
-                if place_actual(reference) {
-                    place_outputs.push((value, reference.clone()));
-                } else if let Some(store) = forwarded_property(reference, value.clone()) {
-                    property_outputs.push(store);
-                } else if let Some(stores) = forwarded_members(reference, &formal) {
-                    property_outputs.extend(stores);
-                } else {
-                    let lvalues = self.argument_lvalues(reference).ok_or_else(|| {
-                        unsupported(format!(
-                            "output argument `{}` of `{name}`",
-                            param.source_name
-                        ))
-                    })?;
-                    let guards = tagged_actual_guards(reference);
-                    self.check_tagged_guards(&guards)?;
-                    // The members of an unpacked structure take the formal's
-                    // bits, even a single string or handle member.
-                    let concat = matches!(reference, sv::ir::Expr::Concat(_));
-                    outputs.push((value, SystemActual::variables(lvalues), guards, concat));
-                }
+                self.capture_call_output(name, param, id, out_of_line, &mut actual, &mut outputs)?;
             }
             if param.direction.is_read() {
                 let actual = actual.ok_or_else(|| {
@@ -530,7 +490,7 @@ impl Ff<'_, '_> {
                     ))
                 })?;
                 let actual = if param.direction.is_written() {
-                    queue_copy(actual)
+                    procedural::argument_value(param, actual)
                 } else {
                     actual
                 };
@@ -659,15 +619,19 @@ impl Ff<'_, '_> {
                     }
                     Place::Frame { id, name } => {
                         inputs.push((ids[0], Err(name.clone())));
-                        copies.push((ids[0], *id));
+                        outputs.copies.push((ids[0], *id));
                     }
                 }
             }
         }
         let called = match out_of_line {
-            Some(index) => {
-                Some(self.call_out_of_line(index, declaration, &subroutine, inputs, &copies)?)
-            }
+            Some(index) => Some(self.call_out_of_line(
+                index,
+                declaration,
+                &subroutine,
+                inputs,
+                &outputs.copies,
+            )?),
             None => {
                 for (id, value) in inputs {
                     let value = match value {
@@ -759,7 +723,7 @@ impl Ff<'_, '_> {
                 None
             }
         };
-        for (value, target, guards, concat) in outputs {
+        for (value, target, guards, concat) in outputs.targets {
             self.check_tagged_guards(&guards)?;
             let value = self.hoist(&value)?;
             if concat {
@@ -769,12 +733,12 @@ impl Ff<'_, '_> {
             }
             self.observe_assignment(&target.parts)?;
         }
-        for (value, actual) in place_outputs {
+        for (value, actual) in outputs.places {
             let value = self.hoist(&value)?;
             let (captured, _, _) = self.capture_system_actual(&actual)?;
             self.write_system_actual(&captured, &value)?;
         }
-        for store in property_outputs {
+        for store in outputs.properties {
             self.exec_block(&[store])?;
         }
         let result = match called {
@@ -792,6 +756,70 @@ impl Ff<'_, '_> {
         }
         self.m.activation_bindings.truncate(bindings_before);
         Ok(result)
+    }
+
+    /// Prepare copy-out before lowering the body. Keep the temporary
+    /// selection expressions off the stack of nested inlined calls.
+    fn capture_call_output(
+        &mut self,
+        name: &str,
+        param: &sv::ir::SubroutineParam,
+        id: SourceVarId,
+        out_of_line: Option<usize>,
+        actual: &mut Option<sv::ir::Expr>,
+        outputs: &mut CallOutputs,
+    ) -> Result<(), sv::AnalyzerError> {
+        let reference = actual
+            .as_ref()
+            .ok_or_else(|| unsupported("missing output argument"))?;
+        // An out-of-line call copies a formal of its frame back from
+        // a temporary of the caller.
+        let declared = self.m.declared(id);
+        let formal = match out_of_line {
+            Some(index)
+                if self.m.out_of_line().is_some_and(|functions| {
+                    functions.functions[index].slot(declared).is_some()
+                }) =>
+            {
+                let (temp, name) = self.call_result_temp(id);
+                outputs.copies.push((id, temp));
+                name
+            }
+            _ => param.name.clone(),
+        };
+        // Ordinary SV calls locate a property or element when assigning
+        // the returned value (IEEE 1800-2023 13.5). A generated DPI
+        // wrapper must use the same selection as a direct import,
+        // including when its inout value is read before a callback.
+        let value = procedural::argument_value(param, sv::ir::Expr::Ident(formal.clone()));
+        if param.r#type.is_dpi_scalar_output() && param.leaves.is_empty() {
+            let (target, read, guards) =
+                self.capture_dpi_value_actual(reference, param.direction.is_read())?;
+            outputs.targets.push((value, target, guards, false));
+            *actual = Some(read);
+        } else if place_actual(reference) {
+            outputs.places.push((value, reference.clone()));
+        } else if let Some(store) = forwarded_property(reference, value.clone()) {
+            outputs.properties.push(store);
+        } else if let Some(stores) = forwarded_members(reference, &formal) {
+            outputs.properties.extend(stores);
+        } else {
+            let lvalues = self.argument_lvalues(reference).ok_or_else(|| {
+                unsupported(format!(
+                    "output argument `{}` of `{name}`",
+                    param.source_name
+                ))
+            })?;
+            let guards = tagged_actual_guards(reference);
+            self.check_tagged_guards(&guards)?;
+            // The members of an unpacked structure take the formal's
+            // bits, even a single string or handle member.
+            let concat = matches!(reference, sv::ir::Expr::Concat(_));
+            outputs
+                .targets
+                .push((value, SystemActual::variables(lvalues), guards, concat));
+        }
+        Ok(())
     }
 
     /// Rewrite each assignment in `body` to a concatenation that has members
