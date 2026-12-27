@@ -1115,10 +1115,33 @@ pub(super) fn analyze(
             }
         }
 
+        // A modport input aliases the owner's variable to observe its
+        // value, including overrides (10.6.2, 25.5). It cannot bypass the
+        // owner's force controls. Check every ref edge in the group.
+        let only_input_views = || {
+            members
+                .iter()
+                .filter(|m| ref_edges.contains_key(*m))
+                .all(|(path, name)| {
+                    ir_module(
+                        inst_modules[path],
+                        keys,
+                        analyses,
+                        discovery_analyses,
+                        forced_discovery,
+                    )
+                    .is_some_and(|module| {
+                        is_const_var(module, name)
+                            && module.home_handles().iter().any(|h| {
+                                h.port && h.members.iter().any(|(_, signal)| signal == name)
+                            })
+                    })
+                })
+        };
         let mut vars_by_inst: HashMap<&InstPath, Vec<&str>> = HashMap::default();
         for (inst_path, var_name) in &members {
             let mod_id = inst_modules[inst_path];
-            if forced
+            let forced_member = forced
                 .get(&mod_id)
                 .is_some_and(|names| names.contains(var_name))
                 || ir_module(mod_id, keys, analyses, discovery_analyses, forced_discovery)
@@ -1128,8 +1151,8 @@ pub(super) fn analyze(
                                 .force_control()
                                 .is_some_and(|ctrl| ctrl.target == *var_name)
                         })
-                    })
-            {
+                    });
+            if forced_member && !only_input_views() {
                 return Err(sv::AnalyzerError::Unsupported(format!(
                     "force or release of `{root_name}`, which is aliased by a ref port"
                 ))

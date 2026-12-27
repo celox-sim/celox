@@ -1787,12 +1787,20 @@ pub(super) fn validate_signal_access(
     program: &LaidOutProgram,
     access: &crate::SignalAccessOptions,
 ) -> Result<(), SimulatorError> {
-    for path in access.live_signals.iter().chain(&access.force_signals) {
-        if program.hierarchical_signal_addr(path).is_none() {
-            return Err(crate::CodegenError::message(format!(
-                "unknown or ambiguous signal `{path}`"
-            ))
-            .into());
+    for (paths, force) in [(&access.live_signals, false), (&access.force_signals, true)] {
+        for path in paths {
+            let Some((instance, address)) = program.hierarchical_signal(path) else {
+                return Err(crate::CodegenError::message(format!(
+                    "unknown or ambiguous signal `{path}`"
+                ))
+                .into());
+            };
+            if force && instance != address.instance_id {
+                return Err(crate::CodegenError::message(format!(
+                    "force signal `{path}` is a structured port alias; select the owning interface variable"
+                ))
+                .into());
+            }
         }
     }
     Ok(())

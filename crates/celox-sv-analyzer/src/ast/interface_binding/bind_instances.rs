@@ -370,7 +370,29 @@ impl ModuleBinding<'_> {
                     &port_symbols.const_env,
                     &port_symbols.type_aliases,
                 );
+                let mut references = HashMap::default();
                 for port in &module.ports {
+                    // An interface can itself have an interface port (25.3).
+                    // Both instances are in this scope, so bind the member
+                    // directly to its owner's signal without a second declaration.
+                    if port.direction == PortDirection::Ref
+                        && module.home_handles().iter().any(|h| {
+                            h.port && h.members.iter().any(|(_, signal)| *signal == port.name)
+                        })
+                    {
+                        let Some(Expr::Ident(actual)) = connections
+                            .iter()
+                            .find(|c| c.formal == port.name)
+                            .and_then(|c| c.actual_expr.as_ref())
+                        else {
+                            return Err(unsupported(format!(
+                                "interface member connection `{}`",
+                                port.name
+                            )));
+                        };
+                        references.insert(port.name.clone(), actual.clone());
+                        continue;
+                    }
                     let signal = Signal {
                         name: port.name.clone(),
                         r#type: port.r#type.clone(),
@@ -506,7 +528,14 @@ impl ModuleBinding<'_> {
                     self.port_assignments.push(assignment);
                 }
                 let symbols = module.symbols.as_ref().unwrap();
-                let mut names = binding_names(&module, symbols, &handle, &mut self.imported);
+                let mut names = binding_names(
+                    &module,
+                    symbols,
+                    &handle,
+                    &handle,
+                    &mut self.imported,
+                    references,
+                );
                 // The placeholders of the scope's objects stay, or name the
                 // scope's own signal they alias.
                 names.retain(|name, _| !outward.iter().any(|signal| signal.name == *name));

@@ -5362,7 +5362,8 @@ fn separates_type_names_unit_subroutines_and_macros_by_file() {
     ])
     .unwrap();
     let module = sources.iter().find(|module| module.name() == "M").unwrap();
-    assert_eq!(module.ports()[0].direction(), ir::PortDirection::Input);
+    assert_eq!(module.ports()[0].direction(), ir::PortDirection::Ref);
+    assert!(module.ports()[0].is_const());
     let module = native_interface_module(
         "`define DRIVE assign x = 1;\ninterface I; logic x; `DRIVE endinterface module M(); I h(); endmodule",
         "M",
