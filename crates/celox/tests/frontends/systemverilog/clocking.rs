@@ -26,6 +26,11 @@ fn virtual_clockvars_check_directions_and_block_event_uses() {
             "v.cb.packet_in.data[1] <= 1;",
             "other than by a synchronous drive",
         ),
+        (
+            "v.cb.text.putc(0, 65);",
+            "other than by a synchronous drive",
+        ),
+        ("$display(v.cb.reply.len());", "no input clockvar"),
         ("$display(v.cb.packet_out.data);", "no input clockvar"),
         ("v.cb.q = 1;", "other than by a synchronous drive"),
         ("v.cb.q <= #1 1;", "intra-assignment delay"),
@@ -37,10 +42,12 @@ fn virtual_clockvars_check_directions_and_block_event_uses() {
                 bit d, q;
                 typedef struct packed {{ bit [1:0] data; }} packet_t;
                 packet_t packet_in, packet_out;
+                string text, reply;
                 packet_t [1:0] words;
                 clocking cb @(posedge clk);
+                    input #0 text;
                     input d, packet_in, words;
-                    output q, packet_out;
+                    output q, packet_out, reply;
                 endclocking
             endinterface
             module Top;
