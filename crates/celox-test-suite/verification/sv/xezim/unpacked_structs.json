@@ -68,6 +68,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::class_record_integral_array_fields at 2961:3: assert_eq good: expected 0x7, got 0x6",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::class_record_integral_array_fields",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::class_record_string_array_fields at 2817:3: assert_eq good: expected 0x7, got 0x4",
       "expectation": "Simulation",
       "name": "unpacked_structs::class_record_string_array_fields",

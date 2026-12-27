@@ -3072,3 +3072,36 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 127))
+
+(case class_record_integral_array_fields
+  (source "class_record_integral_array_fields.sv" #"
+module Top(output bit [2:0] good);
+    typedef struct { shortint n; int data[5:4]; bit [6:0] flags[2]; byte tail; } packet_t;
+    class Holder;
+        packet_t item;
+    endclass
+    Holder a, b;
+    packet_t snapshot;
+    task automatic edit(inout int values[5:4]);
+        values[4] += values[5];
+    endtask
+    initial begin
+        a = new;
+        b = new;
+        a.item.n = 8;
+        a.item.data[5] = -3;
+        a.item.data[4] = 10;
+        a.item.flags[0] = 7'd17;
+        a.item.flags[1] = 7'd95;
+        a.item.tail = 9;
+        snapshot = a.item;
+        b.item = snapshot;
+        edit(b.item.data);
+        good[0] = b.item.data[4] == 7 && b.item.data[5] == -3;
+        good[1] = b.item.flags[0] == 7'd17 && b.item.flags[1] == 7'd95;
+        good[2] = b.item.n == 8 && b.item.tail == 9 && a.item.data[4] == 10;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq good 7))

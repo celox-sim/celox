@@ -812,6 +812,12 @@ fn fixed_array_pattern_rows_require_compatible_arrays() {
 
 #[test]
 fn integral_array_member_boundaries_are_explicit() {
+    let source = "typedef struct { int values[2]; } t;
+        module Top; class C; t value; endclass C c; endmodule";
+    Simulator::from_sv_sources(vec![(source, Path::new("array_members.sv"))], "Top")
+        .build_cranelift()
+        .expect("array member of a class record");
+
     for (body, expected) in [
         (
             "module Top(input t value); endmodule",
@@ -820,10 +826,6 @@ fn integral_array_member_boundaries_are_explicit() {
         (
             "module Top; function automatic void f(ref t value); endfunction endmodule",
             "array members in subroutine interfaces",
-        ),
-        (
-            "module Top; class C; t value; endclass C c; endmodule",
-            "class property type",
         ),
     ] {
         let source = format!("typedef struct {{ int values[2]; }} t; {body}");

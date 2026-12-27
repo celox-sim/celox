@@ -56,17 +56,29 @@ pub(in crate::ast) struct Leaf {
     pub(in crate::ast) width: usize,
 }
 
-/// Store a fixed array in one field. Only a selected element can be
-/// treated as a scalar real or a signed value.
-pub(in crate::ast) fn set_array_layout(
-    field: &mut crate::system_functions::ObjectField,
+/// Lay out a structure leaf in a class or a boxed record. The element
+/// determines the state planes and handle type for an array. The first
+/// declared index starts at bit 0. Only an element can be signed or real.
+pub(in crate::ast) fn flat_field(
+    functions: &const_functions::ConstantFunctions,
+    ty: &Type,
+    env: &ConstEnv,
+    offset: u32,
     width: usize,
-) -> Converted<()> {
+) -> Converted<crate::system_functions::ObjectField> {
+    if ty.unpacked_ranges.is_empty() {
+        return classes::field(functions, ty, env, offset);
+    }
+    let mut element = ty.clone();
+    element.unpacked_ranges_mut().clear();
+    // A record with any four-state member uses two planes for the cell.
+    element.forget_structure();
+    let mut field = classes::field(functions, &element, env, offset)?;
     field.width =
         u32::try_from(width).map_err(|_| unsupported("array member too large for a record"))?;
     field.signed = false;
     field.real = false;
-    Ok(())
+    Ok(field)
 }
 
 impl Leaf {
@@ -1560,20 +1572,7 @@ pub(in crate::ast) fn record(
     let mut size = 0;
     let mut fields = Vec::new();
     for leaf in &leaves {
-        let mut field = if leaf.r#type.unpacked_ranges.is_empty() {
-            classes::field(functions, &leaf.r#type, env, size)?
-        } else {
-            // A fixed array occupies one leaf. The element type determines
-            // its state planes, and the first declared index starts at bit 0.
-            let mut element = leaf.r#type.clone();
-            element.unpacked_ranges_mut().clear();
-            // The layout stores the flat bits of the element. A record
-            // with any four-state member uses two planes for the cell.
-            element.forget_structure();
-            let mut field = classes::field(functions, &element, env, size)?;
-            set_array_layout(&mut field, leaf.width)?;
-            field
-        };
+        let mut field = flat_field(functions, &leaf.r#type, env, size, leaf.width)?;
         field.nullable = true;
         size = field.offset + field.storage();
         fields.push(field);
