@@ -113,6 +113,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::bits_of_popped_record_and_vector",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
