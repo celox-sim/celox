@@ -165,6 +165,17 @@ impl ScopeElaboration<'_> {
             reference_sites = sites.references;
             (subroutines, comb_processes, ff_processes, initial_processes)
         };
+        // Bind omitted import arguments before walking the calls. A
+        // default can depend on the calling process or its random stream.
+        procedural::dpi_reports::wrap_defaults(
+            syntax_tree,
+            session,
+            &mut body_state,
+            &self.packed_dimensions,
+            &self.dpi_items,
+            &mut self.dpi_imports,
+            &mut self.subroutines,
+        )?;
         // Named blocks and task calls that a `disable` ends from outside
         // keep their processes in variables of the scope (9.6.2).
         let mut disables = std::mem::take(&mut body_state.disables);
@@ -191,9 +202,12 @@ impl ScopeElaboration<'_> {
         let (other, own) = self.initial_processes.split_at_mut(first_scope_process);
         procedural::external_disables::task_calls(
             &mut disables,
-            self.subroutines
+            &mut self.subroutines,
+            &self.imported.subroutines,
+            self.dpi_imports
                 .iter()
-                .chain(self.imported.subroutines.iter().map(|sub| &**sub)),
+                .chain(&self.imported.dpi_imports)
+                .map(crate::ir::DpiImport::name),
             self.comb_processes
                 .iter()
                 .map(|p| p.body.as_slice())
@@ -433,15 +447,6 @@ impl ScopeElaboration<'_> {
                 &self.subroutine_directions,
             )?;
         }
-        procedural::dpi_reports::wrap_defaults(
-            syntax_tree,
-            session,
-            &mut body_state,
-            &self.packed_dimensions,
-            &self.dpi_items,
-            &mut self.dpi_imports,
-            &mut self.subroutines,
-        )?;
         // The functions of UVM's C library that Celox provides report
         // through the UVM package (see `procedural::dpi_reports`).
         procedural::dpi_reports::report_through_uvm(

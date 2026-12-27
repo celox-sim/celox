@@ -356,6 +356,25 @@ impl<B: SimBackend> SimulationState<B> {
             }
             return Ok(true);
         }
+        // A kill of any ancestor would cancel the issuer along with
+        // its siblings. Let a multi-site disable defer that entire branch
+        // until it has visited all other sites. A disarmed site can pass
+        // a null handle here.
+        if op == ProcessOp::SelfHandleInternal
+            && let [arg] = request.args.as_slice()
+        {
+            let [result] = request.results.as_slice() else {
+                return Err(SimulatorErrorCode::InternalError.into());
+            };
+            let handle = executor.backend().get_as::<u32>(arg.id);
+            let activations = &self.process_state.activations;
+            let enclosing = std::iter::successors(Some(current), |&id| activations[id].parent)
+                .any(|id| activations[id].control.handle == Some(handle));
+            executor
+                .backend_mut()
+                .set(result.id, if enclosing { handle } else { celox_heap::NULL });
+            return Ok(true);
+        }
         let count = match op {
             ProcessOp::SelfHandle | ProcessOp::SelfHandleInternal | ProcessOp::Observe => 0,
             ProcessOp::Srandom | ProcessOp::SetRandstate => 2,

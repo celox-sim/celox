@@ -4603,6 +4603,92 @@ int status(void) { return observed; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_export_disables_all_active_imports() {
+        let sv = r#"module top;
+    import "DPI-C" context task work(input int n);
+    import "DPI-C" function int status();
+    export "DPI-C" task pause_here;
+    task automatic pause_here(input int n);
+        if (n == 0) begin
+            #1;
+            disable work;
+        end else #50;
+        $fatal(1, "active callback");
+    endtask
+    initial begin
+        fork work(0); work(1); join
+        if ($time != 1 || status() != 3) $fatal(1, "callers active");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int work(int n) {
+    int rc = pause_here(n);
+    if (rc && svIsDisabledState()) seen |= 1 << n;
+    return rc;
+}
+int status(void) { return seen; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+            let reversed = sv.replace("work(0); work(1);", "work(1); work(0);");
+            run_dpi(&reversed, c, four_state).unwrap();
+            let nested = sv.replace("disable work;", "fork begin disable work; end join");
+            run_dpi(&nested, c, four_state).unwrap();
+            let reversed = nested.replace("work(0); work(1);", "work(1); work(0);");
+            run_dpi(&reversed, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disable_of_import_cancels_waits_and_allows_later_calls() {
+        let sv = r#"module top;
+    import "DPI-C" context task work(input int id);
+    import "DPI-C" function int completed();
+    export "DPI-C" task pause_here;
+    event release_waiters;
+    int returned;
+    task automatic pause_here(input int id);
+        if (id == 0) @release_waiters;
+        else if (id == 1) #23;
+        else #2;
+        if (id < 2) $fatal(1, "cancelled callback resumed");
+        returned++;
+    endtask
+    initial begin
+        #1;
+        disable work;
+        #1;
+        ->release_waiters;
+    end
+    initial begin
+        fork work(0); work(1); join
+        if ($time != 1 || completed() != 3)
+            $fatal(1, "cancelled callers %d at %t", completed(), $time);
+        work(2);
+        #25;
+        if (completed() != 7 || returned != 1)
+            $fatal(1, "call status %d returns %d", completed(), returned);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int seen;
+int work(int id) {
+    int rc = pause_here(id);
+    if (id < 2) {
+        if (rc != 1 || !svIsDisabledState()) return 0;
+    } else if (rc || svIsDisabledState()) return 1;
+    seen |= 1 << id;
+    return rc;
+}
+int completed(void) { return seen; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_exported_task_disables_its_callers_named_block() {
         let sv = r#"module top;
     import "DPI-C" context task launch();

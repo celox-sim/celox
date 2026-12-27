@@ -1130,7 +1130,8 @@ pub enum ProcessOp {
     /// `disable` of a named block records in one: it may control the
     /// process (kill it) but never reaches user code, and the variable
     /// releases it when the block ends, so its activation is reused
-    /// once it finishes.
+    /// once it finishes. With one argument, return that internal handle
+    /// if it names the caller or an ancestor and null otherwise.
     SelfHandleInternal,
     /// Suspend until the listed events occur in order or an event occurs out of order (15.5.4).
     WaitOrder = 28,

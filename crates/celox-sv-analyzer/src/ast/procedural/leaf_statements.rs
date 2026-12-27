@@ -583,7 +583,7 @@ impl BodyBuilder<'_, '_, '_> {
                 } else {
                     // A block outside the statement, which the
                     // scope checks it has (see `external_disables`).
-                    self.external_disable(name)
+                    self.external_disable(name, tokens.start)
                 }
             }
             StatementKind::Parallel { .. } => Err(unsupported("fork-join block")),
