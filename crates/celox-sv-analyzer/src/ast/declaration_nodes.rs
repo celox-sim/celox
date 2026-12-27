@@ -300,6 +300,7 @@ impl Signal {
             package_variable: None,
             hierarchical: None,
             shared_process_control: false,
+            clocking_input: None,
             force_control: None,
             site: None,
         }
@@ -317,6 +318,7 @@ impl Signal {
             package_variable: None,
             hierarchical: None,
             shared_process_control: false,
+            clocking_input: None,
             force_control: None,
             site: None,
         }
@@ -334,6 +336,7 @@ impl Signal {
     pub(super) fn process_control(name: String, r#type: Type) -> Self {
         Self {
             shared_process_control: true,
+            clocking_input: None,
             ..Self::new(name, r#type)
         }
     }
@@ -422,6 +425,14 @@ impl Signal {
 }
 
 impl Port {
+    pub(super) fn with_clocking_input(
+        mut self,
+        input: Option<crate::ir::ClockingInputSkew>,
+    ) -> Self {
+        self.clocking_input = input;
+        self
+    }
+
     pub(super) fn new(name: String, direction: PortDirection, r#type: Type, is_net: bool) -> Self {
         Self {
             name,
@@ -429,6 +440,7 @@ impl Port {
             r#type,
             randomizable: !is_net,
             tran_links: Vec::new(),
+            clocking_input: None,
             is_const: false,
             is_net,
             unresolved_net: false,

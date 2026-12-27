@@ -41,7 +41,7 @@ impl Ff<'_, '_> {
             let Some(id) = self.m.id(&name) else {
                 continue;
             };
-            if self.m.is_hidden(id) {
+            if self.m.is_hidden(id) || self.m.clocking_sample(id)? {
                 continue;
             }
             let copy = self

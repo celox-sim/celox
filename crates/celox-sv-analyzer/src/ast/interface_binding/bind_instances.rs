@@ -382,6 +382,7 @@ impl ModuleBinding<'_> {
                         package_variable: None,
                         hierarchical: None,
                         shared_process_control: false,
+                        clocking_input: port.clocking_input,
                         force_control: None,
                         site: port.site.clone(),
                     };

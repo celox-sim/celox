@@ -202,6 +202,8 @@ pub(super) struct ProcModule<'a> {
     /// Declared element layout for empty arrays and wide packed values.
     pub(super) dpi_sequence_layouts: HashMap<SourceVarId, &'a sv::ast::Type>,
     pub(super) dpi_properties: HashMap<sv::ir::ObjectField, &'a sv::ast::Type>,
+    /// Published clocking inputs, including interface ports and members.
+    clocking_inputs: HashMap<SourceVarId, sv::ir::ClockingInputSkew>,
     fixed_memories: HashMap<SourceVarId, FixedMemory<'a>>,
     /// Where the warnings found while lowering go. A process lowered more
     /// than once repeats its warnings; the frontend reports each once.
@@ -682,18 +684,18 @@ impl<'a> ProcModule<'a> {
         let declarations = module
             .ports()
             .iter()
-            .map(|port| (port.name(), port.r#type()))
+            .map(|port| (port.name(), port.r#type(), port.clocking_input()))
             .chain(
                 module
                     .signals()
                     .iter()
-                    .map(|signal| (signal.name(), signal.r#type())),
+                    .map(|signal| (signal.name(), signal.r#type(), signal.clocking_input())),
             )
             .chain(
                 module
                     .locals()
                     .iter()
-                    .map(|local| (local.name.as_str(), &local.r#type)),
+                    .map(|local| (local.name.as_str(), &local.r#type, None)),
             );
         let mut queue_events = HashSet::default();
         let mut class_handles = HashSet::default();
@@ -704,11 +706,15 @@ impl<'a> ProcModule<'a> {
                 .iter()
                 .any(|arg| !arg.dimensions().is_empty())
         });
+        let mut clocking_inputs = HashMap::default();
         let mut fixed_memories = HashMap::default();
-        for (name, r#type) in declarations {
+        for (name, r#type, clocking_input) in declarations {
             let Some(&id) = name_to_id.get(name) else {
                 continue;
             };
+            if let Some(skew) = clocking_input {
+                clocking_inputs.insert(id, skew);
+            }
             if r#type.unpacked_ranges().is_empty()
                 && r#type
                     .container()
@@ -802,6 +808,7 @@ impl<'a> ProcModule<'a> {
             function_sites: FunctionSites::default(),
             box_changes: Vec::new(),
             event_assignments: Vec::new(),
+            clocking_inputs,
             fixed_memories,
             queue_events,
             class_handles,
@@ -912,6 +919,19 @@ impl<'a> ProcModule<'a> {
 
     pub fn var(&self, id: SourceVarId) -> &SvVariable {
         &self.variables[&id]
+    }
+
+    /// A clocking input supplies the value its clocking block sampled.
+    /// A second Preponed copy would read the preceding edge (16.5.1).
+    pub fn clocking_sample(&self, id: SourceVarId) -> Result<bool, sv::AnalyzerError> {
+        use sv::ir::ClockingInputSkew;
+        match self.clocking_inputs.get(&id) {
+            None => Ok(false),
+            Some(ClockingInputSkew::OneStep) => Ok(true),
+            Some(ClockingInputSkew::Other) => Err(sv::AnalyzerError::InvalidClocking(
+                "a sampled clocking input requires #1step skew (IEEE 1800-2023 16.5.1)".into(),
+            )),
+        }
     }
 
     pub fn is_hidden(&self, id: SourceVarId) -> bool {
