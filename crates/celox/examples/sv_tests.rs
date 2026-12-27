@@ -2655,6 +2655,44 @@ int edit(svLogicVecVal *value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_wrappers_match_an_escaped_export_to_its_simple_name() {
+        let sv = r#"module top;
+    import "DPI-C" context function int invoke();
+    export "DPI-C" function \sum ;
+    export "DPI-C" function adjust;
+    export "DPI-C" task \notify ;
+    import "DPI-C" context task visit();
+    int result;
+    function automatic int sum(int x); return x + 2; endfunction
+    function automatic int \adjust (int x); return x - 1; endfunction
+    task automatic notify(input int x); result = x; endtask
+    initial begin
+        if (invoke() != 42) $fatal(1, "function lookup");
+        visit();
+        if (result != 101) $fatal(1, "task lookup");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int invoke(void) { return adjust(sum(41)); }
+int visit(void) { return notify(101); }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_wrappers_detect_duplicate_imports_before_rewriting() {
+        let sv = r#"module top;
+    import "DPI-C" function int read_value(input int x);
+    import "DPI-C" context get = function int \read_value (input int y);
+endmodule"#;
+        let error = run_dpi(sv, "", false).unwrap_err();
+        assert!(error.contains("duplicate DPI-C import"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_wrappers_terminate_escaped_identifiers_before_punctuation() {
         let sv = r#"package \with ;
     import "DPI-C" context function int \begin (input int \handle , \v.2 );
