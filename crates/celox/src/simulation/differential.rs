@@ -268,15 +268,10 @@ fn difference<B: SimBackend>(
 /// contents (including RNG state) of every reachable object.
 fn live_heap<B: SimBackend>(sim: &Simulator<B>) -> celox_heap::Heap {
     let mut heap = sim.backend.heap().clone();
-    let slots = sim.handle_slots();
-    let roots = sim.handle_roots();
     let stable = sim.backend.layout().stable_data_range();
     heap.collect(
-        slots
-            .iter()
-            .zip(roots)
-            .filter(|((offset, _), _)| stable.contains(offset))
-            .map(|(_, root)| root)
+        sim.handle_roots(stable)
+            .into_iter()
             .chain(sim.heap.process_roots.iter().copied()),
     );
     heap
