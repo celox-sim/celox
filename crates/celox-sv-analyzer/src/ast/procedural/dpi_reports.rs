@@ -239,6 +239,7 @@ fn wrapper(
             r#type: ir(session, r#type).with_dpi_formal(
                 argument.is_array() && !argument.is_open(),
                 argument.is_open().then_some(argument.dimensions().len()),
+                false,
             ),
             default: None,
             leaves: Vec::new(),

@@ -915,6 +915,8 @@ impl Bindings {
                     "(* celox_dpi_open_array *) "
                 } else if p.ty.rank != 0 {
                     "(* celox_dpi_sized_array *) "
+                } else if !matches!(p.dir, Direction::Input) {
+                    "(* celox_dpi_scalar_output *) "
                 } else {
                     ""
                 };
