@@ -1461,6 +1461,76 @@ endmodule
   (top Top) (run_until 3)
   (assert_eq tag_bits 5) (assert_eq active 1))
 
+(case sampled_clockvar
+  ; Sampling an input clockvar uses the value produced by the clocking
+  ; block at this edge (16.5.1).
+  (source "same.sv" #"
+module Top(output int first, second, direct);
+    bit clk;
+    bit [7:0] data;
+    clocking cb @(posedge clk);
+        input msg = data;
+    endclocking
+    initial begin
+        @(cb);
+        first = $sampled(cb.msg);
+        direct = cb.msg;
+        @(cb);
+        second = $sampled(cb.msg);
+    end
+    initial begin
+        #1 data = 7;
+        #1 clk = 1;
+        data = 10;
+        #1 clk = 0;
+        #1 clk = 1;
+        data = 13;
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq direct 7) (assert_eq first 7) (assert_eq second 10))
+
+(case sampled_clockvar_modport
+  ; Only the clockvar uses the published sample. The ordinary signal
+  ; in the expression still uses its Preponed value (16.5.1).
+  (source "port.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] data;
+    clocking cb @(posedge clk);
+        input #1step msg = data;
+    endclocking
+    modport monitor(clocking cb);
+endinterface
+module Monitor(Bus.monitor p, input int extra, output int total);
+    initial begin
+        @(p.cb);
+        total = $sampled(p.cb.msg + extra);
+    end
+endmodule
+module Top(output int total, last);
+    bit clk;
+    int extra;
+    Bus bus(clk);
+    Monitor m(bus, extra, total);
+    virtual Bus.monitor v;
+    initial begin
+        v = bus;
+        @(v.cb);
+        last = $sampled(v.cb.msg[3:1]);
+    end
+    initial begin
+        #1 bus.data = 7;
+        extra = 5;
+        #1 clk = 1;
+        bus.data = 10;
+        extra = 4;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq total 12) (assert_eq last 3))
+
 (case clockvar_alias_local
   (source "local.sv" #"
 module Top(output bit [7:0] out, sampled, prior);

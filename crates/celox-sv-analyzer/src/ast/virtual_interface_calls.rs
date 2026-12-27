@@ -375,6 +375,7 @@ pub(super) fn resolve_outward(
             declaration
                 .members
                 .push(virtual_interfaces::VirtualInterfaceMember {
+                    clocking_input: None,
                     name,
                     r#type: virtual_interfaces::MemberType::Value(r#type.clone()),
                     is_net: *is_net,

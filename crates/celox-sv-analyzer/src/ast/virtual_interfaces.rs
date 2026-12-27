@@ -273,6 +273,7 @@ fn members_of(
                 .map(|(_, r#type)| r#type.clone());
             Some(VirtualInterfaceMember {
                 name: name.to_string(),
+                clocking_input: port.clocking_input,
                 r#type: match enumeration {
                     Some(r#type) => MemberType::Value(r#type),
                     None => resolved_type(port.r#type(), &constants)?,
@@ -302,6 +303,7 @@ fn members_of(
             };
             Some(VirtualInterfaceMember {
                 name: name.to_owned(),
+                clocking_input: None,
                 r#type: MemberType::ClockingTarget(ty),
                 is_net: signal.is_net(),
             })
@@ -346,6 +348,7 @@ impl VirtualInterfaceDeclaration {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualInterfaceMember {
+    pub(crate) clocking_input: Option<crate::ir::ClockingInputSkew>,
     pub name: String,
     pub(crate) r#type: MemberType,
     pub is_net: bool,
@@ -1140,6 +1143,7 @@ pub(super) fn member_signals(
             package_variable: None,
             hierarchical: None,
             shared_process_control: false,
+            clocking_input: member.clocking_input,
             force_control: None,
             site: None,
         }));
@@ -1152,6 +1156,7 @@ pub(super) fn member_signals(
         signals.push(Signal {
             hierarchical: Some(instance.clone()),
             shared_process_control: false,
+            clocking_input: None,
             force_control: None,
             name: instance,
             r#type: value_type(
@@ -1181,6 +1186,7 @@ pub(super) fn member_signals(
             Signal {
                 hierarchical: Some(name.clone()),
                 shared_process_control: false,
+                clocking_input: member.clocking_input,
                 force_control: None,
                 name,
                 r#type: member.type_in(table),
@@ -1836,6 +1842,7 @@ pub(super) fn identity_signal(
         package_variable: None,
         hierarchical: None,
         shared_process_control: false,
+        clocking_input: None,
         force_control: None,
         site: None,
     })

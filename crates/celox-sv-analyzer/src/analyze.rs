@@ -189,6 +189,7 @@ fn publish(
             )
             .with_site(port.site());
             published.tran_links.clone_from(&port.tran_links);
+            published.clocking_input = port.clocking_input;
             ports.push(published);
         }
         let member_ports = ports
@@ -254,6 +255,7 @@ fn publish(
                 .with_force_control(signal.force_role())
                 .with_site(signal.site());
                 declared.shared_process_control = signal.shared_process_control;
+                declared.clocking_input = signal.clocking_input;
                 declared
             })
             .collect();
