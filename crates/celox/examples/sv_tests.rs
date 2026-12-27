@@ -3678,6 +3678,174 @@ int shift(const svOpenArrayHandle h) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_scalar_outputs_preserve_member_storage_types() {
+        let sv = r#"module top;
+    typedef struct {
+        int head;
+        real values[2:1];
+        shortreal scale;
+        string title;
+        string labels[2:1];
+        int tail;
+    } item_t;
+    item_t item, records[$];
+    int rows, indices;
+    import "DPI-C" function void change(inout shortreal value, inout real scale,
+        inout string title, inout string label, inout string plain);
+    function automatic int row(); rows++; return 0; endfunction
+    function automatic int column(); indices++; return 1; endfunction
+    initial begin
+        item.head = 11;
+        item.values[1] = 1.5;
+        item.values[2] = -4.25;
+        item.scale = 2.5;
+        item.title = "before";
+        item.labels[1] = "one";
+        item.labels[2] = "two";
+        item.tail = 42;
+        records.push_back(item);
+        change(records[row()].values[column()], records[row()].scale,
+            records[row()].title, records[row()].labels[column()], item.labels[column()]);
+        if (rows != 4 || indices != 3 || records[0].values[1] != 2.75 ||
+            records[0].scale != -3.5 || records[0].title != "after" ||
+            records[0].labels[1] != "first" || item.labels[1] != "plain" ||
+            records[0].labels[2] != "two" || records[0].values[2] != -4.25 ||
+            records[0].head != 11 || records[0].tail != 42 ||
+            item.title != "before" || item.labels[2] != "two") $fatal(1,"record contents");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+void change(float *value, double *scale, const char **title, const char **label, const char **plain) {
+    if (*value != 1.5f || *scale != 2.5 || strcmp(*title, "before") ||
+        strcmp(*label, "one") || strcmp(*plain, "one")) return;
+    *value = 2.75f;
+    *scale = -3.5;
+    *title = "after";
+    *label = "first";
+    *plain = "plain";
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+            let wrapped = sv.replace("function void", "context function void");
+            run_dpi(&wrapped, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_output_rejects_an_explicit_conversion_of_a_selection() {
+        let sv = r#"module top;
+    bit [63:0] bits;
+    import "DPI-C" function void feed(output real value);
+    initial feed($bitstoreal(bits[63:0]));
+endmodule"#;
+        let c = "void feed(double *value) { *value = 2.5; }";
+        for source in [
+            sv.to_owned(),
+            sv.replace("function void", "context function void"),
+        ] {
+            let error = run_dpi(&source, c, true).unwrap_err();
+            assert!(error.contains("non-writable DPI-C argument"), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_timed_inout_keeps_the_selected_variant_across_a_callback() {
+        let sv = r#"module top;
+    typedef union tagged packed { void Empty; logic [7:0] Full; } variant_t;
+    typedef struct { variant_t u; logic [78:0] neighbor; } item_t;
+    typedef struct { item_t items[2]; } packet_t;
+    packet_t q[$], blank, saved;
+    int idx, calls, rows;
+    function automatic int choose();
+        calls++;
+        return idx;
+    endfunction
+    function automatic int row();
+        return rows++;
+    endfunction
+    import "DPI-C" context task update(inout logic [7:0] value);
+    export "DPI-C" task change;
+    task automatic change();
+        #1;
+        idx = 0;
+        q[0].items[1].neighbor = 42;
+        q[0].items[0].u = tagged Full 19;
+    endtask
+    initial begin
+        idx = 1;
+        q.push_back(blank);
+        q.push_back(blank);
+        q[0].items[0].u = tagged Empty;
+        q[0].items[1].u = tagged Full 31;
+        q[0].items[1].neighbor = 21;
+        q[1].items[1].u = tagged Full 57;
+        saved = q[0];
+        update(q[row()].items[choose()].u.Full);
+        if (calls != 1 || rows != 1 || idx != 0 || q[0].items[1].u.Full != 37 ||
+            q[0].items[1].neighbor != 42 || q[0].items[0].u.Full != 19 ||
+            q[1].items[1].u.Full != 57 || saved.items[1].neighbor != 21 ||
+            saved.items[1].u.Full != 31)
+            $fatal(1, "copy-out calls %0d rows %0d", calls, rows);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int update(svLogicVecVal *v) {
+    if ((v->aval & 255) != 31 || (v->bval & 255) || change()) return 1;
+    v->aval += 6;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+        // The active variant can also change while the import is waiting.
+        let changed = sv.replace(
+            "q[0].items[0].u = tagged Full 19;",
+            "q[0].items[1].u = tagged Empty;",
+        );
+        let error = run_dpi(&changed, c, true).unwrap_err();
+        assert!(error.contains("tagged union member"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_output_captures_tagged_members_once() {
+        let sv = r#"module top;
+    typedef union tagged packed { void Empty; logic [7:0] Full; } variant_t;
+    typedef struct { variant_t u; byte neighbor; } item_t;
+    item_t items[2];
+    int calls;
+    function automatic int index_of();
+        calls++;
+        return 1;
+    endfunction
+    import "DPI-C" function void adjust(inout logic [7:0] v);
+    import "DPI-C" function void replace_value(output logic [7:0] v);
+    initial begin
+        items[0].u = tagged Empty;
+        items[1].u = tagged Full 31;
+        items[1].neighbor = 9;
+        adjust(items[index_of()].u.Full);
+        if (calls != 1 || items[1].u.Full != 37) $fatal(1, "inout calls %0d", calls);
+        replace_value(items[index_of()].u.Full);
+        if (calls != 2 || items[1].u.Full != 39 || items[1].neighbor != 9)
+            $fatal(1, "output calls %0d", calls);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void adjust(svLogicVecVal *v) { v->aval += 6; }
+void replace_value(svLogicVecVal *v) { v->aval = 39; v->bval = 0; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+            let wrapped = sv.replace("function void", "context function void");
+            run_dpi(&wrapped, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_timed_record_member_slice_captures_each_index_once() {
         let sv = r#"module top;
     typedef struct { int tag; int data[7:6][5:3]; int count; } row_t;

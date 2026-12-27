@@ -383,6 +383,7 @@ impl ScopeElaboration<'_> {
                             let mut shape = procedural::dimensions_from_type(&ty);
                             shape.dpi_open = dpi::OpenArray::new(argument);
                             shape.dpi_sized = argument.is_array() && !argument.is_open();
+                            shape.dpi_scalar_output = argument.is_output() && !argument.is_array();
                             Some(shape)
                         })
                         .collect(),
