@@ -1,0 +1,1 @@
+For #7376 review 5078235264, respect declarations in procedural scopes before folding constant clock indices. Keep a statically selected interface prefix when the remaining packed selection is dynamic. Add regressions for shadowing and overlaps.
