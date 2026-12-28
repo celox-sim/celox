@@ -1,0 +1,1 @@
+Limit callback qualifier shadowing to declarations visible at the call site, including generate and loop scopes (#7415).
