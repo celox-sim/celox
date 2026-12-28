@@ -1,0 +1,1 @@
+For #7363, check the full event expression for effectful calls in clock selection bounds before history guards can repeat it. Add regression coverage for nested calls and verify pure controls.
