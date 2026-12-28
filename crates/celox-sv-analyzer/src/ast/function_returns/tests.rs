@@ -164,7 +164,7 @@ fn dpi_return_ids_are_available_during_discovery_and_final_publication() {
             &dims,
         )
         .unwrap();
-        let late = FunctionReturnMetadata::from_dpi(&import, &mut session.types).unwrap();
+        let late = FunctionReturnMetadata::from_dpi(&import, &mut session).unwrap();
         assert_eq!(&late, early, "{declarations}");
         let sites = session.next_call_site;
         assert_eq!(
@@ -207,8 +207,5 @@ fn dpi_return_ids_are_available_during_discovery_and_final_publication() {
 #[test]
 fn void_dpi_imports_do_not_gain_a_fabricated_value_type() {
     let import = DpiImport::new("f".into(), "f".into(), false, None, Vec::new());
-    assert!(
-        FunctionReturnMetadata::from_dpi(&import, &mut semantic_types::TyTable::default())
-            .is_none()
-    );
+    assert!(FunctionReturnMetadata::from_dpi(&import, &mut Session::default()).is_none());
 }

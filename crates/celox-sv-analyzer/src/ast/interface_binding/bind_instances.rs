@@ -865,7 +865,7 @@ impl CallTargets {
             signatures
                 .function_return_types
                 .extend(imports.iter().filter_map(|import| {
-                    FunctionReturnMetadata::from_dpi(import, &mut session.types)
+                    FunctionReturnMetadata::from_dpi(import, session)
                         .map(|result| (import.name().to_owned(), result))
                 }));
             signatures.subroutine_params.extend(names);

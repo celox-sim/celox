@@ -211,6 +211,28 @@ dpi_backends! {
         assert_eq!(sim.get(sim.signal("module_result")), BigUint::from(43u32));
     }
 
+    fn imported_functions_return_the_declared_enum(sim) {
+        @build unsafe {
+            builder(r#"
+                package p;
+                    typedef enum int { Idle = 17, Busy = 42 } state_t;
+                    import "DPI-C" pure function state_t step(input int state, input int amount);
+                endpackage
+                module Top(input logic clk, output int value);
+                    import p::*;
+                    state_t state;
+                    always_ff @(posedge clk) begin
+                        state = step(Idle, 25);
+                        value <= state;
+                    end
+                endmodule
+            "#).dpi_function("step", dpi_add as *const ())
+        };
+        let clk = sim.event("clk");
+        sim.tick(clk).unwrap();
+        assert_eq!(sim.get(sim.signal("value")), BigUint::from(42u32));
+    }
+
     fn int_function_in_nonblocking_assignment(sim) {
         @build unsafe {
             builder(r#"
@@ -844,6 +866,29 @@ fn imports_of_one_c_name_must_share_a_prototype() {
     assert!(
         error.contains("function int dpi_add(input int, input int)")
             && error.contains("function longint dpi_add(input int, input int)"),
+        "{error}"
+    );
+}
+
+#[test]
+fn imported_enum_results_are_not_assignable_to_another_enum() {
+    let source = r#"
+        module Top;
+            typedef enum int { A, B } first_t;
+            typedef enum int { C, D } second_t;
+            import "DPI-C" function first_t get();
+            second_t state;
+            initial state = get();
+        endmodule
+    "#;
+    let error = match builder(source).build_cranelift() {
+        Ok(_) => panic!("assigned an imported enum to a distinct enum"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("enum Top::first_t")
+            && error.contains("enum Top::second_t")
+            && error.contains("not assignment compatible"),
         "{error}"
     );
 }

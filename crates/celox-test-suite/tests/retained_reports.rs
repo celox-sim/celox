@@ -2557,6 +2557,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "let declarations (add) are not currently supported",
                         ),
+                        ("icarus", "generate::enum_members_in_generate_subroutines") => (
+                            "compile_error",
+                            "compile",
+                            "Unable to bind wire/reg/memory `IDLE' in `celox_suite_tb.dut.lane[0].advance'",
+                        ),
+                        ("xezim", "generate::enum_members_in_generate_subroutines") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq second: expected 0x2b, got 0x2a",
+                        ),
                         ("icarus", "generate::let_scopes_in_generate_blocks") => (
                             "compile_error",
                             "compile",
