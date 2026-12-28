@@ -2144,6 +2144,24 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "class::methods_called_without_parentheses") => {
                             ("compile_error", "compile", "source_0.sv:27: syntax error")
                         }
+                        ("icarus", "interfaces::enum_literals_through_aliased_ports") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:7: Errors in port declarations.",
+                        ),
+                        ("xezim", "interfaces::enum_literals_through_aliased_ports") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq x_ok: expected 0x1, got 0x0",
+                        ),
+                        ("icarus", "interfaces::virtual_enum_parameter_defaults") => {
+                            ("compile_error", "compile", "source_0.sv:14: syntax error")
+                        }
+                        ("verilator", "interfaces::virtual_enum_parameter_defaults") => (
+                            "compile_error",
+                            "compile",
+                            "Operator ASSIGN expected 'State' interface on Assign RHS",
+                        ),
                         ("icarus", "types::fixed_chandle_arrays") => (
                             "compile_error",
                             "compile",
