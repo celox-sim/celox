@@ -1063,3 +1063,64 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq first 41) (assert_eq second 42)
   (assert_eq third 43) (assert_eq outer 39))
+
+(case interface_calls_in_generate_blocks
+  ; Unqualified calls look up from each interface instance (23.8.1, 25.3).
+  (source "interface_upward.sv" #"
+interface Device(output int result);
+    initial result = adjust(40);
+endinterface
+module Top(output int first, second, third, outer);
+    function automatic int adjust(input int value);
+        return value - 1;
+    endfunction
+    int selected[2];
+    for (genvar i = 0; i < 2; ++i) begin : row
+        function automatic int adjust(input int value);
+            return value + i + 1;
+        endfunction
+        Device d(selected[i]);
+    end
+    if (1) begin
+        function automatic int adjust(input int value);
+            return value + 3;
+        endfunction
+        Device d(third);
+    end
+    Device d(outer);
+    assign first = selected[0];
+    assign second = selected[1];
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 41) (assert_eq second 42)
+  (assert_eq third 43) (assert_eq outer 39))
+
+(case interface_calls_in_enclosing_instances
+  ; The enclosing function and task come from the same specialization (23.8.1).
+  (source "interface_ancestor.sv" #"
+interface Device(output int result);
+    initial begin
+        result = adjust(40);
+        finish_value(result);
+    end
+endinterface
+module Link(output int result);
+    Device d(result);
+endmodule
+module Host #(parameter int EXTRA = 0) (output int result);
+    function automatic int adjust(input int value);
+        return value + EXTRA;
+    endfunction
+    task automatic finish_value(inout int value);
+        value += 1;
+    endtask
+    Link link(result);
+endmodule
+module Top(output int first, second);
+    Host #(1) left(first);
+    Host #(6) right(second);
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 42) (assert_eq second 47))

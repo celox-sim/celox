@@ -440,9 +440,7 @@ pub(super) fn function_result(
         Ok(Some((name, ..))) => name,
         Ok(None) => {
             let callee = objects::callee(id, native);
-            expression_binding::callable_name(tree, callee, native).or_else(|| {
-                expression_binding::hierarchical_function_name(tree, session, callee, native, dims)
-            })?
+            expression_binding::function_name(tree, session, callee, native, dims)?
         }
         Err(_) => return None,
     };

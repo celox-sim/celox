@@ -62,7 +62,7 @@ pub(super) fn parent_scope(scope: &str) -> &str {
 
 /// The name that a task, function, or DPI import introduces in its block.
 /// An export refers to an existing declaration (IEEE 1800-2023 35.7).
-fn callable_name(
+pub(super) fn callable_name(
     id: celox_sv_syntax::BodyItemId,
     native: &celox_sv_syntax::Declarations,
 ) -> Option<String> {
