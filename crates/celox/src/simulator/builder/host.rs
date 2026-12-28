@@ -772,7 +772,9 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     /// This loads the supplied native code and runs its initializers.
     /// The sources supplied to the builder must be the prepared SV sources
     /// (or their compiled image). All C functions must match their DPI-C
-    /// prototypes. On Linux without glibc, use a separate process for
+    /// prototypes. Calls to `svPutPartSelectLogic` must use the model's
+    /// [`crate::DpiLogicPartSelectAbi`].
+    /// On Linux without glibc, use a separate process for
     /// each simulation using the same precompiled callback library, since
     /// the loader can reuse its callback bindings. Run and drop the
     /// simulation on the same host thread while a C task is suspended.
@@ -797,7 +799,10 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     ///
     /// Loading the library runs its initializers. Every C function a
     /// DPI-C import is linked to must have the signature that import
-    /// declares (IEEE 1800-2023 35.5.6).
+    /// declares (IEEE 1800-2023 35.5.6). Celox's `svPutPartSelectLogic`
+    /// takes a pointer here. For the by-value signature, use
+    /// [`crate::DpiSources::prepare_with_logic_part_select_abi`] and
+    /// [`Self::dpi_sources`].
     pub unsafe fn dpi_library(mut self, path: impl Into<std::path::PathBuf>) -> Self {
         self.options.dpi.add_library(path.into());
         self

@@ -75,8 +75,12 @@ XXTERN void svPutSelectLogic(svLogicPackedArrRef, int, svLogic);
 XXTERN void svGetPartSelectBit(svBitVec32 *, const svBitPackedArrRef, int, int);
 XXTERN void svGetPartSelectLogic(svLogicVec32 *, const svLogicPackedArrRef, int, int);
 XXTERN void svPutPartSelectBit(svBitPackedArrRef, svBitVec32, int, int);
-// Verilator's SV3.1a header passes a pointer at the binary interface.
-// IEEE 1800-2023 H.14.2 also specifies calls with a word by value.
+// A precompiled caller determines the ABI. A logic word and a
+// pointer can both occupy one machine word (IEEE 1800-2023 H.14.2).
+#ifdef CELOX_DPI_LOGIC_PART_SELECT_BY_VALUE
+XXTERN void svPutPartSelectLogic(svLogicPackedArrRef, svLogicVec32, int, int);
+#else
+// Keep the Verilator ABI by default. Adapt by-value C11 and C++ calls.
 XXTERN void svPutPartSelectLogic(svLogicPackedArrRef, const svLogicVec32 *, int, int);
 #ifdef __cplusplus
 extern "C++" inline void svPutPartSelectLogic(svLogicPackedArrRef out, svLogicVec32 v,
@@ -99,6 +103,7 @@ static inline void celox_put_part_logic_value(svLogicPackedArrRef out, svLogicVe
                                  CELOX_DPI_WORD4, unused)(__VA_ARGS__), \
              svLogicVec32: celox_put_part_logic_value, \
              default: svPutPartSelectLogic)(__VA_ARGS__)
+#endif
 #endif
 XXTERN svBitVec32 svGetBits(const svBitPackedArrRef, int, int);
 XXTERN svBitVec32 svGet32Bits(const svBitPackedArrRef, int);

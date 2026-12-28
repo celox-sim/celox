@@ -87,6 +87,10 @@ struct RunArgs {
     #[arg(long = "dpi-source", value_name = "FILE")]
     dpi_sources: Vec<PathBuf>,
 
+    /// ABI of the second argument of svPutPartSelectLogic (default: pointer).
+    #[arg(long, value_enum, value_name = "ABI")]
+    dpi_logic_part_select: Option<celox::DpiLogicPartSelectAbi>,
+
     #[command(flatten)]
     save_state: SaveStateArgs,
 
@@ -151,6 +155,7 @@ impl SaveStateArgs {
 
 struct RunConfig {
     dpi_sources: Vec<PathBuf>,
+    dpi_logic_part_select: Option<celox::DpiLogicPartSelectAbi>,
     cdsp: Option<u16>,
     execution: runner::ExecutionArgs,
     design: Design,
@@ -224,6 +229,7 @@ fn resolve_run_config(arguments: RunArgs) -> RunConfig {
         });
     RunConfig {
         dpi_sources: arguments.dpi_sources,
+        dpi_logic_part_select: arguments.dpi_logic_part_select,
         cdsp: arguments.cdsp,
         execution: arguments.execution,
         opt_level: design.opt_level.unwrap_or(celox::OptLevel::O2),
@@ -277,6 +283,9 @@ fn run_testbench(arguments: RunArgs) -> Result<(), String> {
             }
             return run_sv(arguments, Some(image));
         }
+    }
+    if arguments.dpi_logic_part_select.is_some() {
+        return Err("--dpi-logic-part-select requires a SystemVerilog design".into());
     }
     if !arguments.dpi_sources.is_empty() {
         return Err("--dpi-source requires a SystemVerilog design".into());
@@ -398,6 +407,9 @@ fn run_sv(
     };
 
     let has_dpi = !arguments.dpi_sources.is_empty() || !arguments.design.dpi_libraries.is_empty();
+    if arguments.dpi_logic_part_select.is_some() && !has_dpi {
+        return Err("--dpi-logic-part-select requires --dpi-source or a DPI library".into());
+    }
     let mut raw_sources = Vec::new();
     let mut sv_design_sources: Option<project::SvDesignSources> = None;
     let native = if has_dpi {
@@ -405,11 +417,12 @@ fn run_sv(
             raw_sources = arguments.design.sv_sources()?;
         }
         Some(
-            celox::DpiSources::prepare(
+            celox::DpiSources::prepare_with_logic_part_select_abi(
                 &mut raw_sources,
                 &arguments.dpi_sources,
                 &arguments.design.include_dirs,
                 &arguments.design.dpi_libraries,
+                arguments.dpi_logic_part_select.unwrap_or_default(),
             )
             .map_err(|error| error.to_string())?,
         )

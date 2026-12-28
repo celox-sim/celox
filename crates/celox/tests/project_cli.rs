@@ -1446,6 +1446,73 @@ extern "C" int exercise() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn dpi_logic_part_selects_use_the_selected_by_value_abi() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let sv = r#"module Top;
+    import "DPI-C" function int exercise();
+    initial if (exercise() != 0) $fatal(1, "logic part select by value");
+endmodule"#;
+    fs::write(root.join("top.sv"), sv).unwrap();
+    let args = [
+        "run",
+        "top.sv",
+        "--top",
+        "Top",
+        "--dpi-logic-part-select",
+        "value",
+    ];
+    let missing = invoke(root, &args);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("requires --dpi-source or a DPI library")
+    );
+
+    // The shared object has no access to Celox's header or inline adapters.
+    let independent = r#"#include <stdint.h>
+typedef struct { uint32_t c, d; } svLogicVec32;
+typedef void *svLogicPackedArrRef;
+extern void svPutPartSelectLogic(svLogicPackedArrRef, svLogicVec32, int, int);
+"#;
+    let caller = r#"
+typedef void (*put_t)(svLogicPackedArrRef, svLogicVec32, int, int);
+#ifdef __cplusplus
+extern "C"
+#else
+_Static_assert(_Generic(&svPutPartSelectLogic, put_t: 1, default: 0), "expected by value");
+#endif
+int exercise(void) {
+    put_t put = svPutPartSelectLogic;
+    svLogicVec32 dest[2] = {{3, 9}, {64, 32}};
+    const svLogicVec32 word = {0x65, 0xa6};
+    put(dest, word, 29, 8);
+    return dest[0].c != 0xa0000003u || dest[0].d != 0xc0000009u ||
+           dest[1].c != 0x4c || dest[1].d != 0x34;
+}"#;
+    c_library(root, "model.so", &[independent, caller].concat());
+    let library = [&args[..], &["--dpi-lib", "model.so"]].concat();
+    success(&invoke(root, &library));
+    for name in ["model_with_header.c", "model.cpp"] {
+        fs::write(
+            root.join(name),
+            ["#include \"sv_dpi.h\"\n", caller].concat(),
+        )
+        .unwrap();
+        success(&invoke(
+            root,
+            &[&args[..], &["--dpi-source", name]].concat(),
+        ));
+    }
+    fs::write(
+        root.join("top.sv"),
+        sv.replace("function int", "context function int"),
+    )
+    .unwrap();
+    success(&invoke(root, &library));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn dpi_library_calls_an_exported_function_in_its_import_scope() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
