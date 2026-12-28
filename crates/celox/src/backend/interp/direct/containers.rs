@@ -508,7 +508,10 @@ impl Eval<'_> {
         for (i, arg) in args.iter().enumerate().skip(usize::from(update)) {
             let v = self.expr(arg)?;
             if matches!(method, ContainerMethod::Slice) && i > 0
-                || matches!(method, ContainerMethod::Call(heap::INDEXED_SLICE)) && i == 1
+                || matches!(
+                    method,
+                    ContainerMethod::Call(heap::INDEXED_SLICE | heap::REVERSED_SLICE)
+                ) && i == 1
             {
                 // Keep the distance below zero when a slice starts
                 // before the queue, e.g. q[-2 +: 3] selects q[0].
@@ -597,7 +600,12 @@ impl Eval<'_> {
         let (b, bm) = arg(1);
         let (c, cm) = arg(2);
         let result = match method {
-            ContainerMethod::Call(heap::EXISTS | heap::INDEXED_SLICE) if bm != 0 => 0,
+            ContainerMethod::Call(heap::EXISTS) if bm != 0 => 0,
+            // An unknown position leaves every slot invalid. A queue
+            // clips those slots, but a dynamic array must keep them.
+            ContainerMethod::Call(op @ (heap::INDEXED_SLICE | heap::REVERSED_SLICE)) if bm != 0 => {
+                call(op, a, i64::MAX as u64, c)
+            }
             ContainerMethod::Call(heap::FIRST | heap::LAST)
                 if self.backend.four_state && call(heap::LEN, a, 0, 0) == 0 =>
             {

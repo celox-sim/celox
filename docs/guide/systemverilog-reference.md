@@ -1398,6 +1398,12 @@ to elements 2 and 1 of the selected row. With `int rows[string][3:0]`,
 `rows[key][2:1]` works the same way. The import keeps the original index
 or key across a callback.
 
+A slice of a dynamic array has a fixed number of elements. For example,
+`a[i +: 3]` passes three elements even if `i` is negative. An invalid
+index supplies the element type's default value. Copy-out updates only
+valid indices. A range such as `a[3:1]` passes elements 3, 2 and 1, in
+that order. Both bounds of a range must be constant.
+
 A queue slice can supply an `inout` argument. Use `q[first:last]`,
 `q[base +: width]` or `q[base -: width]`. Indexed slices evaluate
 the base once and require a positive constant width. Both directions

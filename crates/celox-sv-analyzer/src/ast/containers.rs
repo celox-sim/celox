@@ -815,7 +815,7 @@ pub(super) fn native_type(
     {
         return Ok(Some(container));
     }
-    // A queue slice retains the element type; an index into a container of
+    // A slice retains the element type. An index into a container of
     // containers selects its inner type, as for `m[a]` of `m[a][b]`.
     if let ExprKind::Select {
         expression,
@@ -830,11 +830,31 @@ pub(super) fn native_type(
             DimensionKind::Range { .. }
                 | DimensionKind::Queue(Some(_))
                 | DimensionKind::Indexed { .. }
-        ) && matches!(outer.layout.kind, ContainerKind::Queue { .. })
-        {
-            let mut slice = (*outer).clone();
-            slice.layout.kind = ContainerKind::Queue { capacity: 0 };
-            return Ok(Some(Arc::new(slice)));
+        ) {
+            match outer.layout.kind {
+                ContainerKind::Dynamic if outer.fixed.is_none() => {
+                    // These elements still live in a heap sequence, but
+                    // the slice itself is a fixed-size array (7.4.5).
+                    // Keep its type for assignment and sized DPI formals.
+                    if let Ok(ty) = expression_types::type_of(tree, session, id, native, dims)
+                        && let semantic_types::TyData::Array {
+                            kind: semantic_types::ArrayKind::Fixed(range),
+                            ..
+                        } = session.types.data(ty)
+                    {
+                        let mut slice = (*outer).clone();
+                        slice.fixed = Some((range.left, range.right));
+                        slice.binding.set(&session.types, ty);
+                        return Ok(Some(Arc::new(slice)));
+                    }
+                }
+                ContainerKind::Queue { .. } => {
+                    let mut slice = (*outer).clone();
+                    slice.layout.kind = ContainerKind::Queue { capacity: 0 };
+                    return Ok(Some(Arc::new(slice)));
+                }
+                _ => {}
+            }
         }
         if matches!(
             dimension.kind,
@@ -2392,42 +2412,81 @@ pub(super) fn value(
             {
                 return fixed_slice(id, native, tree, session, dims).map(Some);
             }
-            if matches!(target.layout.kind, ContainerKind::Queue { .. })
-                && matches!(
-                    dimension.kind,
-                    DimensionKind::Range { .. }
-                        | DimensionKind::Queue(Some(_))
-                        | DimensionKind::Indexed { .. }
-                )
-            {
-                // The parser represents q[$:hi] as a bounded queue
-                // dimension. An indexed slice instead has a single base
-                // expression, which must be evaluated only once (7.4.6).
+            let queue = matches!(target.layout.kind, ContainerKind::Queue { .. });
+            let dynamic = target.layout.kind == ContainerKind::Dynamic;
+            let slice = match dimension.kind {
+                DimensionKind::Range { .. } | DimensionKind::Indexed { .. } => queue || dynamic,
+                DimensionKind::Queue(Some(_)) => queue,
+                _ => false,
+            };
+            if slice {
+                let mut constant = |id| {
+                    constant_binding::bind(id, tree, session, dims).map(|v| {
+                        v.and_then(|v| eval_ast_const_expr(&tree.functions, &v, &dims.const_env))
+                    })
+                };
+                // Only a queue range takes two run-time bounds. A dynamic
+                // array range has constant size and keeps invalid slots.
                 let (op, left, right) = match dimension.kind {
+                    DimensionKind::Range { left, right } if dynamic => {
+                        let (Some(l), Some(r)) = (constant(left)?, constant(right)?) else {
+                            return Err(unsupported("dynamic array slice bounds must be constant"));
+                        };
+                        let width = u32::try_from(l.abs_diff(r))
+                            .ok()
+                            .and_then(|w| w.checked_add(1))
+                            .ok_or_else(|| unsupported("dynamic array slice width"))?;
+                        let reverse = l > r;
+                        let span = if reverse {
+                            -i64::from(width)
+                        } else {
+                            i64::from(width)
+                        };
+                        (
+                            ContainerOp::IndexedSlice { span, reverse },
+                            Some(left),
+                            None,
+                        )
+                    }
                     DimensionKind::Range { left, right } => {
                         (ContainerOp::Slice, Some(left), Some(right))
                     }
+                    // The parser represents q[$:hi] as a bounded queue dimension.
                     DimensionKind::Queue(Some(right)) => (ContainerOp::Slice, None, Some(right)),
                     DimensionKind::Indexed {
                         base,
                         ref operator,
                         width,
                     } => {
-                        let n = constant_binding::bind(width, tree, session, dims)?
-                            .and_then(|v| eval_ast_const_expr(&tree.functions, &v, &dims.const_env))
-                            .filter(|&w| w > 0)
-                            .ok_or_else(|| {
+                        let n = constant(width)?.filter(|&w| w > 0).ok_or_else(|| {
+                            if queue {
                                 unsupported("indexed queue slice width must be a positive constant")
-                            })?;
+                            } else {
+                                unsupported(
+                                    "indexed dynamic array slice width must be a positive constant",
+                                )
+                            }
+                        })?;
                         let n = u32::try_from(n).map_err(|_| {
-                            unsupported("indexed queue slice width exceeds 32 bits")
+                            unsupported(if queue {
+                                "indexed queue slice width exceeds 32 bits"
+                            } else {
+                                "indexed dynamic array slice width exceeds 32 bits"
+                            })
                         })?;
                         let span = if operator == "+:" {
                             i64::from(n)
                         } else {
                             -i64::from(n)
                         };
-                        (ContainerOp::IndexedSlice { span }, Some(base), None)
+                        (
+                            ContainerOp::IndexedSlice {
+                                span,
+                                reverse: false,
+                            },
+                            Some(base),
+                            None,
+                        )
                     }
                     _ => unreachable!(),
                 };
@@ -2447,14 +2506,18 @@ pub(super) fn value(
                             },
                         )
                     {
-                        return Err(unsupported(
-                            "queue slice bounds require integral expressions",
-                        ));
+                        return Err(unsupported(if queue {
+                            "queue slice bounds require integral expressions"
+                        } else {
+                            "dynamic array slice bounds require integral expressions"
+                        }));
                     }
                     args.push(bound);
                 }
                 let mut layout = target.layout.clone();
-                layout.kind = ContainerKind::Queue { capacity: 0 };
+                if queue {
+                    layout.kind = ContainerKind::Queue { capacity: 0 };
+                }
                 return Ok(Some(call(op, layout, args)));
             }
             let index = match dimension.kind {
@@ -3542,6 +3605,32 @@ mod tests {
             &vector, &mut table, &functions, &env
         ));
     }
+    #[test]
+    fn dynamic_slices_require_constant_width_and_integral_base() {
+        for (select, expected) in [
+            (
+                "i +: i",
+                "indexed part-select width that is not a positive constant",
+            ),
+            ("i -: 0", "indexed part-select width 0"),
+            (
+                "1 +: 65'd4294967296",
+                "indexed dynamic array slice width exceeds 32 bits",
+            ),
+            (
+                "b -: 2",
+                "dynamic array slice bounds require integral expressions",
+            ),
+        ] {
+            let source =
+                format!("module Top; int a[], r[], i; real b; initial r=a[{select}]; endmodule");
+            let error = crate::analyze_source(&source, Path::new("dynamic_slice.sv"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{source}: {error}");
+        }
+    }
+
     #[test]
     fn indexed_queue_slice_needs_a_positive_constant_width() {
         for (width, diagnostic) in [

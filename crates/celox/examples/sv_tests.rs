@@ -5342,6 +5342,71 @@ int edit(const svOpenArrayHandle a, int *b, const svOpenArrayHandle c) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_dynamic_slices_preserve_invalid_indices_and_capture_the_receiver() {
+        let sv = r#"module top;
+    class Holder;
+        int a[];
+    endclass
+    Holder h, saved;
+    int matrix[2][], row = 1;
+    int base, calls;
+    function automatic int start();
+        ++calls;
+        return base;
+    endfunction
+    import "DPI-C" context task edit(inout int left[], output int right[],
+                                     inout int pair[3:2]);
+    export "DPI-C" task tick;
+    task automatic tick();
+        #1;
+        h.a[2] = 72;
+        h.a[5] = 75;
+        h = new;
+        base = 2;
+        matrix[row][0] = 80;
+        row = 0;
+    endtask
+    initial begin
+        h = new;
+        saved = h;
+        h.a = '{10, 11, 12, 13, 14, 15};
+        matrix[0] = '{50};
+        matrix[1] = '{20, 21, 22};
+        base = -1;
+        edit(h.a[start() +: 3], h.a[4:3], matrix[row][1 +: 2]);
+        if ($time != 1 || calls != 1 || h.a.size() != 0 || saved.a.size() != 6 ||
+            saved.a[0] != 31 || saved.a[1] != 32 || saved.a[2] != 72 ||
+            saved.a[3] != 33 || saved.a[4] != 34 || saved.a[5] != 75 ||
+            matrix[0][0] != 50 || matrix[1][0] != 80 ||
+            matrix[1][1] != 41 || matrix[1][2] != 42)
+            $fatal(1, "dynamic slice");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle left, const svOpenArrayHandle right, int *pair) {
+    int *a = svGetArrayPtr(left);
+    int *b = svGetArrayPtr(right);
+    if (!pair || pair[0] != 22 || pair[1] != 21) return 1;
+    if (!a || !b || svSize(left, 1) != 3 || svSize(right, 1) != 2 ||
+        svLeft(left, 1) != 0 || svRight(right, 1) != 1 ||
+        a[0] != 0 || a[1] != 10 || a[2] != 11) return 1;
+    if (tick()) return 1;
+    a[0] = 30;
+    a[1] = 31;
+    a[2] = 32;
+    b[0] = 34;
+    b[1] = 33;
+    pair[0] = 42;
+    pair[1] = 41;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_indexed_queue_slices_capture_the_base_before_the_callback() {
         let sv = r#"module top;
     int q[$], i;

@@ -3878,3 +3878,28 @@ endmodule
   (top Top)
   (run_until 0)
   (assert_eq good 31))
+
+(case dynamic_array_slices_keep_missing_slots
+  (source "dynamic_array_slices.sv" #"
+    module Top(output bit [4:0] good);
+      int a[], r[], i;
+      initial begin
+        a = '{10, 11, 12, 13};
+        i = 1;
+        r = a[i++ +: 2];
+        good[0] = i == 2 && r.size() == 2 && r[0] == 11 && r[1] == 12;
+        r = a[i-- -: 4];
+        good[1] = i == 1 && r.size() == 4 && r[0] == 0 && r[1] == 10 && r[3] == 12;
+        r = a[3:1];
+        good[2] = r.size() == 3 && r[0] == 13 && r[2] == 11;
+        r = a[3:5];
+        good[3] = r.size() == 3 && r[0] == 13 && r[1] == 0 && r[2] == 0;
+        a.delete();
+        r = a[1:2];
+        good[4] = r.size() == 2 && r[0] == 0 && r[1] == 0;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 31))
