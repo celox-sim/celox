@@ -901,6 +901,10 @@ fn bind_enum(
     );
     let position = declaration_position(tree, native, data);
     let dims = ty.packed_ranges.len();
+    // A typedef used as the base may already be bound. The new enum
+    // keeps its representation but has its own element type (6.19).
+    ty.binding.forget();
+    ty.element.forget();
     ty.keep_enumeration(semantic_types::EnumBinding::new(
         semantic_types::EnumDeclaration {
             name: Some(position),

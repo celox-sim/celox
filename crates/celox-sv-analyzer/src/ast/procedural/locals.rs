@@ -205,6 +205,24 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(())
     }
 
+    pub(super) fn bind_enum_members(
+        &mut self,
+        id: celox_sv_syntax::TypeId,
+        base: &Type,
+    ) -> Converted<()> {
+        let mut members = EnumMemberConstants::default();
+        let mut env = (*self.dims.const_env).clone();
+        parameters::enum_members_of(
+            &self.tree,
+            self.session,
+            id,
+            &mut env,
+            &self.type_aliases,
+            &mut members,
+        )?;
+        self.declare_enum_members(id, base, members)
+    }
+
     // Both typedefs and variable declarations introduce the members of
     // an inline enum into the enclosing scope (IEEE 1800-2023 6.19).
     fn declare_enum_members(
@@ -276,17 +294,7 @@ impl BodyBuilder<'_, '_, '_> {
         let mut base = type_binding::bind(id, &self.tree, self.session, &self.dims)?
             .ok_or_else(|| unsupported("local enumeration type"))?;
         types::freeze_bounds(&mut base, &self.tree.functions, &self.dims.const_env);
-        let mut members = EnumMemberConstants::default();
-        let mut env = (*self.dims.const_env).clone();
-        parameters::enum_members_of(
-            &self.tree,
-            self.session,
-            id,
-            &mut env,
-            &self.type_aliases,
-            &mut members,
-        )?;
-        self.declare_enum_members(id, &base, members)?;
+        self.bind_enum_members(id, &base)?;
         type_binding::variable_signals(native, &self.tree, self.session, &self.dims, None, &base)
     }
 
