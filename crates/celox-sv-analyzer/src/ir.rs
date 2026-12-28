@@ -4526,32 +4526,6 @@ mod virtual_instances {
         }
     }
 
-    /// The interface of the static variable placeholder `stmt` assigns, as
-    /// an initializer of a static variable of an interface subroutine
-    /// called through a virtual interface does.
-    pub(super) fn assigned_static(stmt: &Stmt) -> Option<DefinitionId> {
-        let Stmt::Assign { lhs, .. } = stmt else {
-            return None;
-        };
-        match VirtualInterfaceSignal::of(lhs.name())? {
-            VirtualInterfaceSignal::StaticPlaceholder { definition, .. } => Some(definition),
-            _ => None,
-        }
-    }
-
-    /// `stmt` for instance `id` of interface `interface`.
-    pub(super) fn for_each_instance(
-        stmt: &Stmt,
-        interface: DefinitionId,
-        ids: &HashMap<DefinitionId, Vec<u32>>,
-    ) -> Vec<Stmt> {
-        ids.get(&interface)
-            .into_iter()
-            .flatten()
-            .map(|&id| stmt_for_instance(stmt.clone(), interface, id))
-            .collect()
-    }
-
     /// The names of static variable placeholder `name` for each instance of
     /// its interface in `ids`, or `name` itself.
     pub(super) fn static_names(name: &str, ids: &HashMap<DefinitionId, Vec<u32>>) -> Vec<String> {
@@ -4873,8 +4847,8 @@ mod virtual_instances {
     ) -> Vec<Signal> {
         let mut found = Vec::new();
         for signal in signals {
-            // A static variable of an interface subroutine is the calling
-            // scope's own, one for each instance.
+            // A static variable of an interface subroutine refers to
+            // the storage of the selected interface instance (13.3.2).
             if let Some(VirtualInterfaceSignal::StaticPlaceholder { .. }) =
                 VirtualInterfaceSignal::of(&signal.name)
             {
@@ -4882,6 +4856,7 @@ mod virtual_instances {
                     static_names(&signal.name, ids)
                         .into_iter()
                         .map(|name| Signal {
+                            hierarchical: Some(name.clone()),
                             name,
                             ..signal.clone()
                         }),
@@ -4947,16 +4922,6 @@ impl Module {
         }
         for process in &mut self.initial_processes {
             expand_stmts(&mut process.body, ids);
-            // The initializers of the static variables of interface
-            // subroutines called through virtual interfaces, for each
-            // instance.
-            process.body = std::mem::take(&mut process.body)
-                .into_iter()
-                .flat_map(|stmt| match virtual_instances::assigned_static(&stmt) {
-                    Some(interface) => virtual_instances::for_each_instance(&stmt, interface, ids),
-                    None => vec![stmt],
-                })
-                .collect();
         }
         let expand_subroutine = |subroutine: &mut Subroutine| {
             expand_stmts(&mut subroutine.body, ids);
