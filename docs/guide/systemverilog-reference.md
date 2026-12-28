@@ -71,8 +71,6 @@ Configurations use only the `work` library. Library maps, nested configurations,
 | **Modports and connections** | `inout`, `ref`, expression ports, and `export`; writes through a port without a modport; member connections from a modport-less port to a non-ANSI module |
 | **Dependencies, names, and identifiers** | Member references in parameter, constant, type, or member declarations of an interface used through a port; `$unit` items used by an interface when a module in another file or earlier in the file uses it; references to implicit generate names (`genblk1`) and paths through generate blocks (`g.h.x`); declarations reusing an interface instance or port name; package names imported via an interface colliding with another imported package item or module declaration; user identifiers containing `$` or non-simple escaped identifiers in designs with interfaces (`$` is reserved for interface expansion) |
 
-For static-variable storage of interface tasks and functions called across modules ([#3739](https://github.com/celox-sim/celox/issues/3739)), see [Deviations affecting standard-conforming code](#deviations-standard-code).
-
 ### Virtual interfaces {#virtual-interfaces}
 
 | Aspect | Not supported |
@@ -280,15 +278,10 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
   the reactive region set runs, so a program resuming after `#0` reads the
   new values. IEEE 1800-2023 4.5 evaluates them only once the reactive
   region set is empty. Icarus, Verilator, and xezim behave as Celox does.
-- **Static storage of interface subroutines across modules and virtual interfaces.**
-  A static function or task called through interface ports of several modules
-  keeps its static variables, and the static formals of a task that suspends,
-  once per calling module instead of once per interface instance (13.3.2,
-  13.4.2; [#3739](https://github.com/celox-sim/celox/issues/3739)). Calls
-  through the instance itself and through the port of a single module share
-  one. Likewise, a task or function called through a virtual interface
-  (`vif.drive(req)`, 25.9) holds static variables per calling scope, and
-  formals belong to each call (even on static subroutines).
+- **Static storage for calls through a virtual interface.** A task or
+  function called through a virtual interface keeps its static variables
+  per calling scope. Each call has its own copy of the formal arguments,
+  even for a static subroutine (13.3.2, 13.4.2, 25.9).
 - **Procedural `assign` override timing on indirect writes.** While a
   procedural `assign` is active, a write to its variable other than by a
   plain assignment statement (an output argument, a concatenation target, a

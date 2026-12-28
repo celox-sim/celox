@@ -622,6 +622,62 @@ fn instance_symbols(
     bound
 }
 
+/// Extra storage shared by a port and its owner, beyond the members
+/// declared in the interface header and body.
+fn port_references(
+    port: &interfaces::NativePortPlan,
+    scope: &scope::ScopeSymbols,
+    handle: Option<&str>,
+) -> Vec<(String, PortDirection)> {
+    let mut targets = clocking_targets(port, scope, handle);
+    // A static local belongs to the interface instance, including when
+    // its function or task is called through a modport (13.3.2, 13.4.2).
+    // The lifetime analysis knows which locals need storage only after
+    // the syntax-based port plan has been built.
+    if !port.functions.is_empty() {
+        let functions: HashSet<_> = port
+            .functions
+            .iter()
+            .filter_map(|function| {
+                if let Some(handle) = handle {
+                    scope.interface_members.get(&format!("{handle}.{function}"))
+                } else {
+                    Some(function)
+                }
+            })
+            .collect();
+        let storage: HashSet<_> = scope
+            .subroutines
+            .iter()
+            .filter(|sub| functions.contains(&sub.name))
+            .flat_map(|sub| &sub.persistent_locals)
+            .collect();
+        if let Some(handle) = handle
+            && !storage.is_empty()
+        {
+            // In the parent, look up the instance's original member
+            // names, also when it is an element of a port array.
+            let prefix = format!("{handle}.");
+            for (path, local) in &scope.interface_members {
+                if storage.contains(local)
+                    && let Some(member) = path.strip_prefix(&prefix)
+                {
+                    targets.push((member.to_string(), PortDirection::Ref));
+                }
+            }
+        } else {
+            targets.extend(
+                storage
+                    .into_iter()
+                    .map(|name| (name.clone(), PortDirection::Ref)),
+            );
+        }
+    }
+    targets.sort_by(|a, b| a.0.cmp(&b.0));
+    targets.dedup();
+    targets
+}
+
 /// A clocking block can write variables of nested instances (14.5).
 /// These are outside the port's declared members. Share exactly those
 /// variables by reference with the owning instance, after resolving the
@@ -654,8 +710,6 @@ fn clocking_targets(
             }
         }
     }
-    targets.sort_by(|a, b| a.0.cmp(&b.0));
-    targets.dedup();
     targets
 }
 
