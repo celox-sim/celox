@@ -25,9 +25,33 @@ impl ModuleBinding<'_> {
         if let Some(dependencies) = dependencies {
             order_connected(pending.make_contiguous(), dependencies, &self.name)?;
         }
-        let mut generated = false;
+        let declarations = Arc::new(
+            tree.root_unit()?
+                .items
+                .iter()
+                .filter_map(|&id| generate::callable_name(id, tree.declarations()))
+                .chain(
+                    self.imported
+                        .hierarchical_subroutines
+                        .iter()
+                        .map(|s| s.name.clone()),
+                )
+                .chain(
+                    self.imported
+                        .hierarchical_dpi
+                        .iter()
+                        .map(|s| s.name().to_owned()),
+                )
+                .collect::<HashSet<_>>(),
+        );
+        let root = &tree.root_unit()?.items;
+        let generated_calls = !pending.is_empty()
+            && native_body_items(tree)?.iter().any(|id| {
+                generate::callable_name(*id, tree.declarations()).is_some() && !root.contains(id)
+            });
+        let mut generated = None;
         loop {
-            if pending.is_empty() && !generated {
+            if pending.is_empty() && generated.is_none() {
                 // Interface constants now exist, so dependent ordinary declarations
                 // can be collected before elaborating generate conditions and bounds.
                 let header_tree = declaration_view(tree)?;
@@ -46,15 +70,18 @@ impl ModuleBinding<'_> {
                 )?;
                 self.caller_ports = caller.ports.clone();
                 self.caller_symbols = caller.symbols.unwrap();
-                generated = true;
                 let mut current = self.caller_symbols.clone();
                 current.extend(&self.imported);
                 let tree = &tree.importing(Arc::new(current.clone()));
                 let tree = &tree.with_functions(current.constant_functions.clone());
-                for item in
-                    generate::items(tree, session, &current.const_env, &current.type_aliases)?
-                        .iter()
-                {
+                let items = generate::items_and_parameters(
+                    tree,
+                    session,
+                    &current.const_env,
+                    &current.type_aliases,
+                    None,
+                )?;
+                for item in items.items.iter() {
                     if let celox_sv_syntax::BodyItemKind::Instance(native) =
                         tree.declarations().body_item(item.id).kind
                         && self
@@ -67,6 +94,10 @@ impl ModuleBinding<'_> {
                         pending.push_back((item.id, Some(item.clone())));
                     }
                 }
+                if pending.is_empty() {
+                    break;
+                }
+                generated = Some(CallTargets::bind(tree, session, Some(&items))?);
                 if let Some(dependencies) = dependencies {
                     order_connected(pending.make_contiguous(), dependencies, &self.name)?;
                 }
@@ -99,7 +130,33 @@ impl ModuleBinding<'_> {
                 self.caller_ports = caller.ports.clone();
                 self.caller_symbols = caller.symbols.unwrap();
             }
-            self.bind_instance(tree, session, id, generated_item)?;
+            let direct;
+            let calls = if let Some(calls) = &generated {
+                calls
+            } else {
+                let mut current = self.caller_symbols.clone();
+                current.extend(&self.imported);
+                let tree = &tree.importing(Arc::new(current.clone()));
+                let tree = &tree.with_functions(current.constant_functions.clone());
+                // A direct instance can call into a sibling generate block.
+                // Its conditions may still need constants from unbound
+                // interfaces. bind_instances checks them after this pass.
+                let items = if generated_calls {
+                    generate::items_and_parameters(
+                        tree,
+                        session,
+                        &current.const_env,
+                        &current.type_aliases,
+                        None,
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                direct = CallTargets::bind(tree, session, items.as_ref())?;
+                &direct
+            };
+            self.bind_instance(tree, session, id, generated_item, &declarations, calls)?;
         }
         Ok(())
     }
@@ -107,12 +164,14 @@ impl ModuleBinding<'_> {
     /// Binds the instances of one interface instantiation, `generated_item` if a
     /// generate construct elaborated it: their members become symbols the module
     /// imports, and their port connections assignments of the module.
-    pub(super) fn bind_instance(
+    fn bind_instance(
         &mut self,
         tree: &AnalysisContext<'_>,
         session: &mut Session,
         id: celox_sv_syntax::BodyItemId,
         mut generated_item: Option<generate::Item>,
+        declarations: &Arc<HashSet<String>>,
+        calls: &CallTargets,
     ) -> Converted<()> {
         let mut current = self.caller_symbols.clone();
         current.extend(&self.imported);
@@ -307,6 +366,15 @@ impl ModuleBinding<'_> {
                     .get(&handle)
                     .cloned()
                     .unwrap_or_default();
+                let parent = Arc::new(CallScope {
+                    module: self.name.clone(),
+                    root: timescales::is_design_root(tree, &self.name),
+                    handle: handle.clone(),
+                    declarations: declarations.clone(),
+                    signatures: calls.signatures.clone(),
+                    generated: calls.generated.clone(),
+                    parent: tree.interface_parent.clone(),
+                });
                 // A port can denote an instance with the same local name
                 // as this one in its parent. Keep the owning scope (6.22).
                 let instance = timescales::interface_instance(
@@ -317,6 +385,7 @@ impl ModuleBinding<'_> {
                 );
                 let mut module = {
                     let tree = &AnalysisContext {
+                        interface_parent: Some(parent.clone()),
                         interface_instance: Some(instance.clone()),
                         // The instance's body runs in it, under the scope
                         // that binds it.
@@ -567,6 +636,11 @@ impl ModuleBinding<'_> {
                         .iter()
                         .filter_map(|signal| Some((signal.name.clone(), signal.aliased.clone()?))),
                 );
+                names.extend(
+                    parent
+                        .targets()
+                        .map(|name| (parent.key(name), name.clone())),
+                );
                 let mut bound = instance_symbols(symbols, &names);
                 // The body of an interface exports the subroutines of its
                 // own covergroup types, not those of the interface instances
@@ -752,4 +826,67 @@ fn order_connected(
     }
     items.sort_by_key(|(id, _)| ranks[indices[id]]);
     Ok(())
+}
+
+/// The root prototypes are already bound by the declaration pass. Add
+/// generated prototypes once per elaborated scope, without exporting
+/// them to the interface as local declarations.
+struct CallTargets {
+    signatures: Arc<scope::ScopeSymbols>,
+    generated: Option<crate::ir::GeneratedParameterLiterals>,
+}
+
+impl CallTargets {
+    fn bind(
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        items: Option<&generate::ElaboratedItems>,
+    ) -> Converted<Self> {
+        let mut signatures = tree.imported.clone();
+        if let Some(items) = items
+            && !items.parameters.subroutines.is_empty()
+        {
+            let scope = &tree.imported;
+            let aliases = scope.type_aliases.clone().into();
+            let (names, shapes, directions) =
+                procedural::subroutine_argument_names(tree, session, &scope.const_env, &aliases)?;
+            let results = procedural::function_returns(tree, session, &aliases, &scope.const_env)?;
+            let imports = dpi::imports(&items.items, tree, session, &scope.type_aliases)?;
+            let signatures = Arc::make_mut(&mut signatures);
+            // The declaration view used to bind the caller's header
+            // omits generate constructs. Collect results in their own
+            // parameter and type environments, like the formals.
+            for (name, result) in results {
+                signatures
+                    .function_return_types
+                    .entry(name)
+                    .or_insert(result);
+            }
+            signatures
+                .function_return_types
+                .extend(imports.iter().filter_map(|import| {
+                    FunctionReturnMetadata::from_dpi(import, &mut session.types)
+                        .map(|result| (import.name().to_owned(), result))
+                }));
+            signatures.subroutine_params.extend(names);
+            signatures.subroutine_shapes.extend(
+                shapes
+                    .into_iter()
+                    .map(|(name, shape)| (name, Arc::new(shape))),
+            );
+            let dirs = Arc::make_mut(&mut signatures.subroutine_directions);
+            dirs.extend(directions);
+            dpi::bind_signatures(
+                &imports,
+                session,
+                &mut signatures.subroutine_params,
+                &mut signatures.subroutine_shapes,
+                dirs,
+            );
+        }
+        Ok(Self {
+            signatures,
+            generated: items.map(|items| items.parameters.clone()),
+        })
+    }
 }

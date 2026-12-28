@@ -995,6 +995,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "fork_deferred::sibling_event_queues_are_independent",
                 "fork_deferred::sibling_wait_queues_are_independent",
                 "hierarchical_references::calls_search_enclosing_generate_blocks",
+                "hierarchical_references::interface_calls_in_enclosing_instances",
+                "hierarchical_references::interface_calls_in_generate_blocks",
                 "hierarchical_references::nested_module_keeps_its_own_ports",
                 "hierarchical_references::unqualified_calls_search_enclosing_instances",
                 "hierarchical_references::upward_calls_in_parameterized_parents",

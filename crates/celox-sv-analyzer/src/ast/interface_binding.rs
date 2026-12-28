@@ -7,6 +7,97 @@ mod bind_ports;
 
 pub(super) type InstanceKey = (celox_sv_syntax::BodyItemId, usize);
 
+/// An interface executes in its host module. Calls that the interface
+/// leaves unbound search the scope that instantiated it, starting in
+/// the innermost enclosing generate block (IEEE 1800-2023 23.8).
+pub(super) struct CallScope {
+    module: String,
+    root: bool,
+    handle: String,
+    declarations: Arc<HashSet<String>>,
+    signatures: Arc<scope::ScopeSymbols>,
+    generated: Option<crate::ir::GeneratedParameterLiterals>,
+    parent: Option<Arc<CallScope>>,
+}
+
+impl CallScope {
+    /// Keep the call distinct from a same-named interface member until
+    /// the interface is flattened into the instance declaring the target.
+    fn key(&self, name: &str) -> String {
+        format!("{}.{name} (from interface)", self.module)
+    }
+
+    fn targets(&self) -> impl Iterator<Item = &String> {
+        self.declarations.iter().chain(
+            self.generated
+                .iter()
+                .flat_map(|scopes| scopes.subroutines.values().map(|(name, _)| name)),
+        )
+    }
+
+    /// Named arguments and the implicit caller information of context
+    /// imports must use the declaring scope's prototype. These entries
+    /// are visible only when binding calls, never as interface members.
+    pub(super) fn bind_signatures(&self, dims: &mut PackedDimensions) {
+        for scope in std::iter::successors(Some(self), |s| s.parent.as_deref()) {
+            for name in scope.targets() {
+                let key = scope.key(name);
+                if let Some(params) = scope.signatures.subroutine_params.get(name) {
+                    Arc::make_mut(&mut dims.subroutine_param_names)
+                        .insert(key.clone(), params.clone());
+                }
+                if let Some(shapes) = scope.signatures.subroutine_shapes.get(name) {
+                    Arc::make_mut(&mut dims.subroutine_param_shapes)
+                        .insert(key.clone(), shapes.clone());
+                }
+                if let Some(dirs) = scope.signatures.subroutine_directions.get(name) {
+                    Arc::make_mut(&mut dims.subroutine_directions)
+                        .insert(key.clone(), dirs.clone());
+                }
+                if let Some(result) = scope.signatures.function_return_types.get(name) {
+                    dims.function_return_types.insert(key, result.clone());
+                }
+            }
+        }
+    }
+
+    pub(super) fn resolve(&self, components: &[String]) -> Option<String> {
+        let member = match components {
+            [root, name, rest @ ..] if root == "$root" && self.root && name == &self.module => rest,
+            [name, rest @ ..] if name == &self.module && !rest.is_empty() => rest,
+            _ => {
+                if let Some(target) = self
+                    .generated
+                    .as_ref()
+                    .and_then(|scopes| scopes.enclosing_subroutine(&self.handle, components))
+                {
+                    return Some(self.key(target));
+                }
+                components
+            }
+        };
+        if let [name] = member
+            && self.declarations.contains(name)
+        {
+            return Some(self.key(name));
+        }
+        if let Some(target) = self
+            .generated
+            .as_ref()
+            .and_then(|scopes| scopes.subroutine(member))
+        {
+            return Some(self.key(target));
+        }
+        if components.len() > 1 {
+            let name = components.join(".");
+            if self.declarations.contains(&name) {
+                return Some(self.key(&name));
+            }
+        }
+        self.parent.as_ref()?.resolve(components)
+    }
+}
+
 pub(super) struct Bindings<'a> {
     pub values: &'a HashMap<String, ConstExpr>,
     pub types: &'a [(String, Type)],

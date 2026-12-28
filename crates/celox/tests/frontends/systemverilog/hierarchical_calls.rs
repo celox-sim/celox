@@ -279,6 +279,52 @@ fn hierarchical_names_of_enumerated_types_keep_their_named_values() {
     }
 }
 
+#[test]
+fn interface_queries_and_const_refs_use_the_enclosing_signature() {
+    let source = r#"
+        interface Reader;
+            int n = 41;
+            function automatic int wrapper(const ref int v);
+                return adjust(v);
+            endfunction
+            initial $display("%0d %0d %0d", $bits(get_value()), $bits(Top.get_value()), wrapper(n));
+        endinterface
+        module Top;
+            function logic [63:0] get_value(); return 0; endfunction
+            function int adjust(input int n); return n + 1; endfunction
+            if (1) begin : row
+                function logic [16:0] get_value(); return 0; endfunction
+                Reader reader();
+            end
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        assert_eq!(displays(source, four_state, 1), ["17 64 42"]);
+    }
+    let error = build_error(&source.replace("input int n", "inout int n"));
+    assert!(
+        error.contains("const ref argument cannot be written"),
+        "{error}"
+    );
+}
+
+#[test]
+fn interface_calls_check_named_arguments_in_the_enclosing_scope() {
+    let source = r#"
+        interface Reader;
+            initial $display("%d", adjust(.left(40)));
+        endinterface
+        module Top;
+            if (1) begin : row
+                function automatic int adjust(input int n); return n + 2; endfunction
+                Reader reader();
+            end
+        endmodule
+    "#;
+    let error = build_error(source);
+    assert!(error.contains("no formal named `left`"), "{error}");
+}
+
 // A name that calls no subroutine of the instance it reaches is rejected,
 // as are calls between the subroutines of two modules in both directions,
 // whose bodies the analysis of each would need first.

@@ -1650,6 +1650,39 @@ mod tests {
     }
 
     #[test]
+    fn direct_binds_a_static_result_referenced_from_an_interface_in_a_child() {
+        let source = r#"
+            interface Reader;
+                initial $display("%0d %0d", $bits(get_value()), get_value());
+            endinterface
+            module Link; Reader reader(); endmodule
+            module Top;
+                function logic [63:0] get_value(); return 42; endfunction
+                Link link();
+            endmodule
+        "#;
+        let Lowered::Direct(plan) = lower(source, Interpretation::Timed).unwrap() else {
+            panic!("expected direct binding");
+        };
+        let call = plan
+            .processes
+            .iter()
+            .flat_map(|p| &p.actions)
+            .find_map(|action| {
+                let celox_frontend_core::direct::Action::Emit(_, args) = action else {
+                    return None;
+                };
+                let Op::Invoke(call) = &args.last()?.op else {
+                    return None;
+                };
+                Some(call)
+            })
+            .expect("invocation of the enclosing function");
+        let result = plan.functions[&call.function].result.unwrap();
+        assert!(result < plan.instances[0].first);
+    }
+
+    #[test]
     fn direct_static_interface_clock_follows_the_external_input() {
         let source = "interface Bus(input logic clk);
                           modport reader(input clk);
