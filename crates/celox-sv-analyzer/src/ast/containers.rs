@@ -1975,15 +1975,11 @@ pub(super) fn stored_element(target: &ContainerType, value: Expr) -> Expr {
         target.layout.encode_element(value, scalar_call)
     }
 }
-/// A slice supplies the already evaluated queue when lowering its bounds.
-/// A single element read still evaluates its receiver again for the size,
-/// which would be wrong for a side effect such as `m[f()]`.
+/// A slice or a selection of an effectful queue binds the size to
+/// its already evaluated receiver (7.10). A saved assignment index
+/// can instead read its stable queue independently.
 fn last_index(target: &ContainerType, receiver: Option<Expr>) -> Converted<Expr> {
-    if receiver.as_ref().is_some_and(inlining::effectful) {
-        return Err(unsupported(
-            "`$` index of a queue read through an expression with a side effect",
-        ));
-    }
+    let receiver = receiver.filter(|expr| !inlining::effectful(expr));
     Ok(Expr::Binary {
         left: Box::new(call(
             ContainerOp::Size,
@@ -3388,30 +3384,16 @@ pub(super) fn set(
     if nonblocking {
         return Err(unsupported("nonblocking dynamic element assignment"));
     }
-    let container = expression_binding::array_value(*expression, native, tree, session, dims)?;
-    let index = match dimension.kind {
-        DimensionKind::Index(index) => {
-            index_value(index, *expression, tree, session, dims, &target)?
-        }
-        DimensionKind::Queue(None) if matches!(target.layout.kind, ContainerKind::Queue { .. }) => {
-            Expr::Binary {
-                left: Box::new(call(
-                    ContainerOp::Size,
-                    target.layout.clone(),
-                    vec![expression_binding::array_value(
-                        *expression,
-                        native,
-                        tree,
-                        session,
-                        dims,
-                    )?],
-                )),
-                op: BinaryOp::Sub,
-                right: Box::new(Expr::Literal("1".into())),
-            }
-        }
-        _ => return Err(unsupported("dynamic element slice assignment")),
-    };
+    let (container, index) = element_address(
+        left,
+        *expression,
+        &dimension.kind,
+        &target,
+        tree,
+        session,
+        dims,
+    )?
+    .ok_or_else(|| unsupported("dynamic element slice assignment"))?;
     let value = if op == "=" {
         element_value(right, tree, session, dims, &target)?
     } else {

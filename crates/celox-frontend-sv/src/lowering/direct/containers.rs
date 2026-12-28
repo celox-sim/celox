@@ -344,6 +344,19 @@ impl Context<'_> {
                 Operand::Size => self.expr(arg, Some(64))?,
                 Operand::Bound => self.expr(arg, None)?,
             };
+            let value = if i == 1
+                && matches!(layout.kind, ContainerKind::Queue { .. })
+                && matches!(containers::operand(op, i, args.len()), Operand::Key)
+                && containers::implicit_queue_size(arg)
+            {
+                Expr {
+                    width: value.width,
+                    signed: value.signed,
+                    op: Op::Container(Method::QueueIndex, 0, vec![value]),
+                }
+            } else {
+                value
+            };
             values.push(value);
         }
         if op.mutates() {
@@ -358,7 +371,7 @@ impl Context<'_> {
             op: Op::Const(n.into(), BigUint::default()),
         };
         match op {
-            // The evaluator holds the slice source while evaluating its bounds.
+            // The evaluator holds the queue while evaluating its index or bounds.
             Size if args.is_empty() => values.push(Expr {
                 width: 32,
                 signed: false,

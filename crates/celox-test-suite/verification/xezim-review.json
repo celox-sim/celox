@@ -1850,6 +1850,10 @@
     "sv_queue_slice_function_receiver": {
       "title": "A queue slice calls its receiver twice and loses elements when its range uses $",
       "standard": "IEEE 1800-2023 7.10.1, 11.4.2, 13.4.1"
+    },
+    "sv_queue_index_function_receiver": {
+      "title": "A queue index using $ evaluates a function receiver twice and reads zero",
+      "standard": "IEEE 1800-2023 7.10, 11.4.2, 13.4.1"
     }
   },
   "cases": [
@@ -8571,6 +8575,14 @@
       "classification": "xezim_bug",
       "bug": "sv_queue_slice_function_receiver",
       "note": "In xezim 0.11.7, after read_q()[1:$], read_q()[$-1:$], and read_q()[read_q().size()-1:$], the cumulative call counts are 2, 4, and 8. The counts should be 1, 2, and 4. Each slice uses its selected queue for $, and the explicit size() has its own call. The slices have lengths 1, 0, and 1 instead of 3, 2, and 1. The final rows[index++][$:$] increments index once but yields an empty queue instead of {13}."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::last_queue_index_uses_the_evaluated_source",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_queue_index_function_receiver",
+      "note": "In xezim 0.11.7, read_q()[$-1] increments calls from 2 to 4 and returns 0. It should increment calls to 3 and return 32 from the selected queue. The explicit rows[next_row()][rows[next_row()].size()-1] also calls next_row three times instead of twice. Both associative-array reads with implicit $ and the final repeated $ in one key return the expected values."
     }
   ]
 }
