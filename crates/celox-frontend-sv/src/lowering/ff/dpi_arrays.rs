@@ -1152,11 +1152,18 @@ impl<'m> Ff<'_, 'm> {
         let mut inputs = Vec::new();
         if formal.is_input() {
             for slot in 0..count {
-                let item = Expr::Select {
-                    expr: Box::new(actual.clone()),
-                    msb: ConstExpr::Literal(((slot + 1) * width - 1).to_string()),
-                    lsb: ConstExpr::Literal((slot * width).to_string()),
-                    signed: element.is_signed(),
+                let item = if formal.dimensions().is_empty() {
+                    // An open packed argument without unpacked dimensions
+                    // is already the entire vector. Its normalized DPI
+                    // bounds are not SV indices into the actual (35.6.1.1).
+                    actual.clone()
+                } else {
+                    Expr::Select {
+                        expr: Box::new(actual.clone()),
+                        msb: ConstExpr::Literal(((slot + 1) * width - 1).to_string()),
+                        lsb: ConstExpr::Literal((slot * width).to_string()),
+                        signed: element.is_signed(),
+                    }
                 };
                 // The elements already have the formal element type. Take
                 // their bits directly, including the handle for a string.
