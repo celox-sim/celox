@@ -142,6 +142,9 @@ pub struct VirtualInterfaces {
 pub struct VirtualInterfaceDeclaration {
     /// The ports and the variables and nets the interface declares.
     pub members: Vec<VirtualInterfaceMember>,
+    /// Per-instance storage of methods. Its names are internal, never
+    /// user-selectable members of a virtual interface (13.3.2, 25.9).
+    pub(super) statics: Vec<VirtualInterfaceMember>,
     /// Clocking blocks and the output skew of each writable clockvar (25.9.1).
     pub(super) clocking_outputs: clocking::InterfaceOutputs,
     /// Each modport with the members it lists and their directions.
@@ -319,6 +322,12 @@ fn declared_name(name: &str) -> &str {
 }
 
 impl VirtualInterfaceDeclaration {
+    /// The members that can be referenced by generated code, including
+    /// storage private to the interface's tasks and functions.
+    pub fn instance_members(&self) -> impl Iterator<Item = &VirtualInterfaceMember> {
+        self.members.iter().chain(&self.statics)
+    }
+
     /// Whether some members are objects that the subroutines' hierarchical
     /// names denote (see [`outward_member`]), which the packages do not
     /// declare placeholders for.
@@ -483,6 +492,7 @@ impl VirtualInterfaces {
                 prototype.name.clone(),
                 VirtualInterfaceDeclaration {
                     members,
+                    statics: Vec::new(),
                     clocking_outputs: properties.clocking_outputs,
                     modports,
                     parameterized,
@@ -1948,8 +1958,7 @@ pub(super) fn handles(
             );
             let declaration = declarations.interfaces.get(interface)?;
             let members = declaration
-                .members
-                .iter()
+                .instance_members()
                 .filter_map(|member| {
                     let signal = symbols
                         .interface_members

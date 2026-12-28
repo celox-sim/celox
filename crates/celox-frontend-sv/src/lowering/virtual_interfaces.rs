@@ -70,14 +70,18 @@ impl Definitions<'_> {
         definition: &str,
         member: &str,
     ) -> Option<&sv::ast::virtual_interfaces::VirtualInterfaceMember> {
-        let members = match self
+        if let Some(declaration) = self
             .interfaces
             .and_then(|interfaces| interfaces.interfaces.get(definition))
         {
-            Some(declaration) => &declaration.members,
-            None => self.modules.get(definition)?,
-        };
-        members.iter().find(|declared| declared.name == member)
+            return declaration
+                .instance_members()
+                .find(|declared| declared.name == member);
+        }
+        self.modules
+            .get(definition)?
+            .iter()
+            .find(|declared| declared.name == member)
     }
 }
 
@@ -241,7 +245,8 @@ impl Instances {
             .signals()
             .iter()
             .filter_map(|signal| {
-                let sv::VirtualInterfaceSignal::Member { id, member } =
+                let (sv::VirtualInterfaceSignal::Member { id, member }
+                | sv::VirtualInterfaceSignal::Static { id, name: member }) =
                     sv::VirtualInterfaceSignal::of(signal.name())?
                 else {
                     return None;

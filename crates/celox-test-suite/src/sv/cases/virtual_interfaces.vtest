@@ -2949,3 +2949,89 @@ endmodule
   (top Top) (run_until 5)
   (assert_eq first 1) (assert_eq second 2)
   (assert_eq independent 1) (assert_eq last 3))
+
+(case virtual_modport_mailbox_storage
+  ; A method's static mailbox belongs to the interface instance, whether
+  ; called directly or through a virtual modport (13.4.2, 15.4, 25.9).
+  (source "mail.sv" #"
+interface Channel;
+    function automatic int store(input int item);
+        static mailbox q = new();
+        if (!q.try_put(item)) return -1;
+        return q.num();
+    endfunction
+    modport producer(import store);
+endinterface
+package Config;
+    virtual Channel.producer tx;
+endpackage
+module Driver(output int seen);
+    initial #2 seen = Config::tx.store(2);
+endmodule
+module Top(output int first, through_port, direct, independent);
+    Channel a();
+    Channel b();
+    Driver send(through_port);
+    initial begin
+        Config::tx = a;
+        #1 first = a.store(1);
+        #2 direct = a.store(3);
+        Config::tx = b;
+        #1 independent = Config::tx.store(4);
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq first 1) (assert_eq through_port 2)
+  (assert_eq direct 3) (assert_eq independent 1))
+
+(case static_formals_on_a_virtual_call
+  ; Overlapping calls to the same instance share the static input.
+  ; A different instance has its own copy (13.3.2, 25.9).
+  (source "vif_task_static_actual.sv" #"
+interface Data;
+    task static pass(input int item, output int value);
+        #3 value = item;
+    endtask
+endinterface
+module Top(output int a, b, c);
+    Data d();
+    Data e();
+    virtual Data v, x;
+    initial begin v = d; x = e; end
+    initial #1 v.pass(1, a);
+    initial #2 d.pass(2, b);
+    initial #3 x.pass(3, c);
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq a 2) (assert_eq b 2) (assert_eq c 3))
+
+(case virtual_call_uses_instance_initializer
+  ; A call through a handle does not add a second static initializer
+  ; in the caller (6.8, 13.4.2).
+  (source "vif_storage_initialized_once.sv" #"
+interface Data;
+    bit [7:0] initializations;
+    function automatic int seed();
+        ++initializations;
+        return 10;
+    endfunction
+    function automatic int next();
+        static int n = seed();
+        return ++n;
+    endfunction
+endinterface
+module Top(output int first, second, count);
+    Data actual();
+    virtual Data v;
+    initial begin
+        v = actual;
+        #1 first = v.next();
+        #1 second = actual.next();
+        #1 count = actual.initializations;
+    end
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq first 11) (assert_eq second 12) (assert_eq count 1))
