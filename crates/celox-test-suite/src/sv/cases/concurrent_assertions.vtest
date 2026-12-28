@@ -1029,6 +1029,121 @@ endmodule
   (assert_eq ticks 4) (assert_eq last 73) (assert_eq older 7)
   (assert_eq gated 77) (assert_eq rises 2) (assert_eq changes 4))
 
+(case multiclock_clocking_modport
+  ; Each subsequence samples the input of the selected block (16.13.3, 25.5.5).
+  (source "link.sv" #"
+interface Link(input bit request, response);
+    int data;
+    clocking req @(posedge request);
+        input data;
+    endclocking
+    clocking rsp @(posedge response);
+        input data;
+    endclocking
+    modport monitor(clocking req, clocking rsp);
+endinterface
+module Check(Link.monitor p, output int passed, failed);
+    assert property (@(p.req) (p.req.data == $past(p.req.data) + 2)
+                     ##1 @(p.rsp) (p.rsp.data == $past(p.rsp.data) + 3))
+        passed++; else failed++;
+endmodule
+module Top(output int passed, failed);
+    bit a, b;
+    Link bus(a, b);
+    Check c(bus, passed, failed);
+    initial begin
+        #1 bus.data = 2;
+        #1 a = 1;
+        #1 a = 0; bus.data = 3;
+        #1 b = 1;
+        #1 b = 0; bus.data = 4;
+        #1 a = 1;
+        #1 a = 0; bus.data = 6;
+        #1 b = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 9)
+  (assert_eq passed 2) (assert_eq failed 0))
+
+(case multiclock_named_event
+  ; Reassigning start does not retarget a pending event control (15.5.5.1).
+  ; The first finish tick advances history without an active attempt.
+  (source "events.sv" #"
+module Top(output int passed, failed);
+    event a, b, finish;
+    event start = a;
+    int data;
+    assert property (@(start) $changed(data) ##1 @(finish) ($past(data) + 2 == data))
+        passed++; else failed++;
+    initial begin
+        #1 data = 2; start = b;
+        #1 -> finish;
+        #1 data = 3;
+        #1 -> a;
+        #1 data = 4;
+        #1 -> finish;
+        #1 data = 5;
+        #1 -> b;
+        #1 data = 6;
+        #1 -> finish;
+    end
+endmodule
+"#)
+  (top Top) (run_until 11)
+  (assert_eq passed 2) (assert_eq failed 0))
+
+(case multiclock_overlapping_block
+  ; The block event occurs in Observed (14.10). The edge in the same
+  ; time slot can start the second subsequence for ##0 (16.13.1).
+  (source "overlap.sv" #"
+module Top(output int passed, failed);
+    bit request, response;
+    int data;
+    clocking cb @(posedge request);
+        input data;
+    endclocking
+    assert property (@(cb) (cb.data > $past(cb.data))
+                     ##0 @(posedge response) ($past(data) + 1 == data)
+                     ##1 ($past(data) + 1 == data))
+        passed++; else failed++;
+    initial begin
+        #1 data = 1;
+        #1 request = 1; response = 1;
+        #1 data = 2; request = 0; response = 0;
+        #1 response = 1; request = 1;
+        #1 data = 3; response = 0;
+        #1 response = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq passed 2) (assert_eq failed 0))
+
+(case multiclock_named_event_list
+  (source "list.sv" #"
+module Top(output int passed, failed);
+    event a, b, done;
+    int data;
+    assert property (@(a or b) ($past(data) + 2 == data)
+                     ##1 @(done) ($past(data) == 0 || $past(data) + 2 == data))
+        passed++; else failed++;
+    initial begin
+        #1 data = 2;
+        #1 -> a;
+        #1 -> done;
+        #1 data = 4;
+        #1 -> b;
+        #1 -> done;
+        #1 data = 6;
+        #1 -> a;
+        #1 -> done;
+    end
+endmodule
+"#)
+  (top Top) (run_until 10)
+  (assert_eq passed 3) (assert_eq failed 0))
+
 (case separate_subsequence_history
   ; The extra b edge at time 6 has no waiting attempt. It advances
   ; b's history, while a's history still holds 3 (16.9.3, 16.13.3).
