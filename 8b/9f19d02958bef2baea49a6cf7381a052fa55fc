@@ -1,0 +1,3 @@
+Address #7354 review on enum identity through interface ports and on qualified X/Z and wide enum literals.
+
+Sync the DPI stack after #7352 landed on master.
