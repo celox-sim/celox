@@ -3213,6 +3213,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "System task/function $past() is not defined by any module.",
                         ),
+                        ("icarus", "concurrent_assertions::history_on_generate_array_clock") => (
+                            "runtime_error",
+                            "execute",
+                            "System task/function $past() is not defined by any module.",
+                        ),
+                        ("icarus", "concurrent_assertions::history_on_interface_array_port") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:7: Errors in port declarations.",
+                        ),
+                        ("icarus", "concurrent_assertions::history_on_disjoint_union_bits") => (
+                            "runtime_error",
+                            "execute",
+                            "System task/function $past() is not defined by any module.",
+                        ),
                         ("icarus", "concurrent_assertions::boolean_iff_properties") => {
                             ("compile_error", "compile", "source_0.sv:4: syntax error")
                         }
