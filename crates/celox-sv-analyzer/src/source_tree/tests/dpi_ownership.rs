@@ -109,9 +109,13 @@ fn dpi_packages_generate_loops_and_compilation_unit_imports_are_preserved() {
     assert_eq!(
         imports
             .iter()
-            .map(|import| import.name())
+            .map(|import| (import.name(), import.c_name()))
             .collect::<Vec<_>>(),
-        ["local_f", "local_f", "p::f"]
+        [
+            ("g[0].local_f", "local_f"),
+            ("g[1].local_f", "local_f"),
+            ("p::f", "f"),
+        ]
     );
     // An import at compilation-unit scope is visible in the modules of the
     // unit (IEEE 1800-2023 35.2.1).

@@ -131,7 +131,19 @@ pub(in crate::ast) fn hierarchical_function_name(
     {
         return Some(member.clone());
     }
-    let path = parts.join(".");
+    let mut path = parts.join(".");
+    if parts.iter().any(|part| part.starts_with('\\')) {
+        let mut qualified = parts.clone();
+        qualify_escaped_components(id, native, &mut qualified);
+        let candidate = qualified.join(".");
+        if dimensions
+            .generated_subroutines
+            .names(parts.last()?)
+            .contains(&candidate)
+        {
+            path = candidate;
+        }
+    }
     // A task or function of a generated block is declared under the
     // block's hierarchical name (27.3), subject to its visibility (27.6).
     if !dimensions.generated_subroutines.visible(&path, tree) {
@@ -146,6 +158,32 @@ pub(in crate::ast) fn hierarchical_function_name(
     scope::imported(tree)
         .hierarchical_subroutine(&path)
         .map(|subroutine| subroutine.name.clone())
+}
+
+/// A generated name keeps the space that ends an escaped identifier
+/// (5.6.1). Use the authored identifier to locate the boundary in each
+/// resolved component: `\row.a [1]` and `\row.a[1] ` name different blocks.
+fn qualify_escaped_components(mut id: ExprId, native: &Declarations, parts: &mut [String]) {
+    for part in parts.iter_mut().rev() {
+        while let ExprKind::Select { expression, .. } = native.expression(ungroup(id, native)).kind
+        {
+            id = expression;
+        }
+        let name = match &native.expression(ungroup(id, native)).kind {
+            ExprKind::Name(name) => name,
+            ExprKind::Member {
+                name, expression, ..
+            } => {
+                id = *expression;
+                name
+            }
+            _ => return,
+        };
+        let key = instances::identifier_key(&name.spelling);
+        if key.starts_with('\\') && part.starts_with(key) {
+            part.insert(key.len(), ' ');
+        }
+    }
 }
 
 pub(in crate::ast) fn callable_name(

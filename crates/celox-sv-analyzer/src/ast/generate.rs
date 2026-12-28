@@ -60,6 +60,27 @@ pub(super) fn parent_scope(scope: &str) -> &str {
     scope.rsplit_once('.').map_or("", |(parent, _)| parent)
 }
 
+/// The name that a task, function, or DPI import introduces in its block.
+/// An export refers to an existing declaration (IEEE 1800-2023 35.7).
+fn callable_name(
+    id: celox_sv_syntax::BodyItemId,
+    native: &celox_sv_syntax::Declarations,
+) -> Option<String> {
+    use celox_sv_syntax::BodyItemKind;
+    let name = match native.body_item(id).kind {
+        BodyItemKind::Subroutine(id) => &native.subroutine(id).name,
+        BodyItemKind::Dpi(id) => {
+            let declaration = native.dpi_declaration(id);
+            if !declaration.import {
+                return None;
+            }
+            &declaration.name
+        }
+        _ => return None,
+    };
+    Some(instances::normalize_identifier(&name.spelling))
+}
+
 /// The tasks and functions that active generate blocks declare. The same
 /// declaration may have many instances, each with its own static storage.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -74,10 +95,8 @@ impl SubroutineInstances {
         let mut instances = Self::default();
         for item in items {
             if !item.scope.is_empty()
-                && let celox_sv_syntax::BodyItemKind::Subroutine(id) =
-                    native.body_item(item.id).kind
+                && let Some(name) = callable_name(item.id, native)
             {
-                let name = instances::normalize_identifier(&native.subroutine(id).name.spelling);
                 let owner = item.name(&name);
                 if item.unnamed_scope_len > 0 {
                     instances
@@ -1934,13 +1953,9 @@ impl<'a> Elaborator<'a, '_> {
             declared = again;
         }
         for id in children {
-            if let celox_sv_syntax::BodyItemKind::Subroutine(subroutine) =
-                self.tree.declarations().body_item(*id).kind
-            {
-                let subroutine = self.tree.declarations().subroutine(subroutine);
+            if let Some(name) = callable_name(*id, self.tree.declarations()) {
                 // Each generated instance owns both its tasks and its functions,
                 // including their static variables (IEEE 1800-2023 27.3, 23.6).
-                let name = instances::normalize_identifier(&subroutine.name.spelling);
                 if !declared.insert(name.clone()) {
                     return Err(unsupported(format!(
                         "duplicate generate-local declaration `{name}`"
