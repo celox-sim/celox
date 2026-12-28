@@ -369,7 +369,12 @@ impl Source {
                                 subroutine
                                     .formals
                                     .iter()
-                                    .map(|formal| procedural::dimensions_from_type(&formal.r#type))
+                                    .map(|formal| {
+                                        let mut shape =
+                                            procedural::dimensions_from_type(&formal.r#type);
+                                        shape.dpi = formal.dpi;
+                                        shape
+                                    })
                                     .collect(),
                             ),
                         );

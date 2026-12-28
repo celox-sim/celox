@@ -152,11 +152,18 @@ pub(super) fn formal_type(session: &mut Session, argument: &DpiArgument) -> Opti
 /// the declared sequence layout for DPI, including any fixed bounds.
 pub(super) fn properties<'a>(
     imports: &[DpiImport],
+    hierarchical: &[HierarchicalSubroutine],
     classes: impl Iterator<Item = &'a classes::Class>,
 ) -> crate::ir::DpiProperties {
+    // A wrapper called across an instance boundary can take a
+    // property of this module, even if the import lives in the callee.
     if !imports
         .iter()
         .any(|import| import.arguments().iter().any(DpiArgument::is_array))
+        && !hierarchical
+            .iter()
+            .flat_map(|subroutine| &subroutine.formals)
+            .any(|formal| formal.dpi.sized || formal.dpi.open.is_some())
     {
         return Default::default();
     }
@@ -276,7 +283,7 @@ impl OpenArray {
         // A generated wrapper's formal already has its element type. The
         // caller supplies its dimensions and the underlying storage.
         let rank = if let Some(name) = expression_binding::native_name(tree, id, native)
-            && let Some(actual) = dims.get(&name).and_then(|shape| shape.dpi_open)
+            && let Some(actual) = dims.get(&name).and_then(|shape| shape.dpi.open)
         {
             if actual.rank != self.rank || actual.open_packed != self.open_packed {
                 return Err(mismatch());

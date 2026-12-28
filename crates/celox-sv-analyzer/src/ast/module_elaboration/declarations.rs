@@ -385,9 +385,9 @@ impl ScopeElaboration<'_> {
                         .filter_map(|argument| {
                             let ty = dpi::formal_type(session, argument)?;
                             let mut shape = procedural::dimensions_from_type(&ty);
-                            shape.dpi_open = dpi::OpenArray::new(argument);
-                            shape.dpi_sized = argument.is_array() && !argument.is_open();
-                            shape.dpi_scalar_output = argument.is_output() && !argument.is_array();
+                            shape.dpi.open = dpi::OpenArray::new(argument);
+                            shape.dpi.sized = argument.is_array() && !argument.is_open();
+                            shape.dpi.scalar_output = argument.is_output() && !argument.is_array();
                             Some(shape)
                         })
                         .collect(),

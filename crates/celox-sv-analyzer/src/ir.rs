@@ -1826,14 +1826,6 @@ impl From<ast::PortDirection> for PortDirection {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DpiFormal {
-    Ordinary,
-    ScalarOutput,
-    Sized,
-    Open(usize),
-}
-
 #[derive(Debug, Clone)]
 pub struct Type {
     structure: Option<std::sync::Arc<StructureType>>,
@@ -1855,7 +1847,7 @@ pub struct Type {
     /// variable holds the handle of the container.
     container: Option<std::sync::Arc<ast::Type>>,
     /// Set on a wrapper formal only, never on the underlying SV declaration.
-    dpi_formal: DpiFormal,
+    dpi_formal: ast::DpiFormal,
     /// The declared type of a packed structure or union, or of a packed
     /// array of them, whose members a name of the variable from another
     /// scope selects (IEEE 1800-2023 7.2, 23.6).
@@ -1931,39 +1923,33 @@ impl Type {
         self.chandle
     }
 
-    pub(crate) fn with_dpi_formal(
-        mut self,
-        sized: bool,
-        open_rank: Option<usize>,
-        scalar_output: bool,
-    ) -> Self {
-        self.dpi_formal = match open_rank {
-            Some(rank) => DpiFormal::Open(rank),
-            None if sized => DpiFormal::Sized,
-            None if scalar_output => DpiFormal::ScalarOutput,
-            None => DpiFormal::Ordinary,
-        };
+    pub(crate) fn with_dpi_formal(mut self, formal: ast::DpiFormal) -> Self {
+        self.dpi_formal = formal;
         self
+    }
+
+    /// Preserve how the wrapper passes this parameter when binding a
+    /// call from another instance. Its SV type alone only describes the
+    /// element of an open array, or the value of a hidden argument.
+    pub fn dpi_formal(&self) -> ast::DpiFormal {
+        self.dpi_formal
     }
 
     /// A fixed-size DPI argument whose wrapper can forward a sequence
     /// directly to a helper import for conversion to C layout.
     pub fn is_dpi_sized_formal(&self) -> bool {
-        self.dpi_formal == DpiFormal::Sized
+        self.dpi_formal.sized
     }
 
     /// An output or inout value of a generated DPI wrapper.
     pub fn is_dpi_scalar_output(&self) -> bool {
-        self.dpi_formal == DpiFormal::ScalarOutput
+        self.dpi_formal.scalar_output
     }
 
     /// The number of unpacked dimensions forwarded by a DPI wrapper.
     /// An unsized packed argument alone has rank zero.
     pub fn dpi_open_rank(&self) -> Option<usize> {
-        match self.dpi_formal {
-            DpiFormal::Open(rank) => Some(rank),
-            _ => None,
-        }
+        self.dpi_formal.open_rank()
     }
 
     pub(crate) fn semantic_type(&self) -> Option<crate::ast::semantic_types::TyId> {
@@ -2161,7 +2147,7 @@ impl Type {
             class: None,
             chandle: false,
             container: None,
-            dpi_formal: DpiFormal::Ordinary,
+            dpi_formal: ast::DpiFormal::default(),
             packed_structure: None,
             enumeration: None,
             semantic: None,
@@ -2224,7 +2210,7 @@ impl Type {
             class,
             chandle,
             container,
-            dpi_formal: DpiFormal::Ordinary,
+            dpi_formal: ast::DpiFormal::default(),
             packed_structure,
             enumeration,
             semantic,

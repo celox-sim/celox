@@ -249,7 +249,7 @@ fn fixed_array_select(
         || count < unpacked
         || count > unpacked + d.packed.len()
         || (unpacked == 0 && d.packed.len() == 1 && !d.packed[0].normalize_single)
-        || d.dpi_open.is_some()
+        || d.dpi.open.is_some()
     {
         return None;
     }
