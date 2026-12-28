@@ -794,6 +794,26 @@ impl<'m> Ff<'_, 'm> {
             // The C range of an unsized packed expression uses its own width.
             return self.heap_operand(read, None, None);
         }
+        if let Expr::Call {
+            callee: sv::ir::Callee::Object(op),
+            args,
+            ..
+        } = read
+            && let sv::ir::ObjectOp::DpiArrayValue {
+                bounds, strings, ..
+            } = &**op
+            && let [Some(input)] = args.as_slice()
+        {
+            let kind = if *strings {
+                ValueKind::StrRef
+            } else {
+                ValueKind::Bits
+            };
+            let (id, name, value) = self.prepare_heap_operand(input, None, Some(kind))?;
+            set_array_bounds(self.m.variables.get_mut(&id).unwrap(), bounds.clone())?;
+            self.store_dpi_array_value(id, value);
+            return Ok(Expr::Ident(name));
+        }
         let (source, slice) = array_payload(actual);
         let field = match source {
             Expr::Select { expr, .. } => self.dpi_member_layout(expr).or_else(|| {
