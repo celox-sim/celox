@@ -690,7 +690,24 @@ impl<'m> Ff<'_, 'm> {
                 Expr::Ident(name) => break (self.m.id(name), None),
                 Expr::Select { expr, .. } | Expr::Resize { expr, .. } => source = expr,
                 Expr::Concat(parts) if parts.len() == 1 => source = &parts[0],
-                Expr::Mux { then_expr, .. } => source = then_expr,
+                Expr::Mux {
+                    then_expr,
+                    else_expr,
+                    ..
+                } => {
+                    // A flat array or a pattern can be converted to the
+                    // other arm's fixed sequence. The literal contains
+                    // elements, but the declaration supplies its bounds.
+                    source = if matches!(&**then_expr, Expr::Call {
+                        callee: Callee::Object(op), ..
+                    } if matches!(op.as_ref(), ObjectOp::Container {
+                        op: ContainerOp::Literal, ..
+                    })) {
+                        else_expr
+                    } else {
+                        then_expr
+                    };
+                }
                 Expr::Call {
                     callee: Callee::Subroutine(name),
                     ..
@@ -718,7 +735,16 @@ impl<'m> Ff<'_, 'm> {
                     }
                     (
                         ObjectOp::Container {
-                            op: ContainerOp::Slice | ContainerOp::IndexedSlice { .. },
+                            // Each conditional arm is converted to the
+                            // receiving sequence before the merge. The
+                            // converted value still has the element type
+                            // and dimensions of the selected variable.
+                            op:
+                                ContainerOp::Slice
+                                | ContainerOp::IndexedSlice { .. }
+                                | ContainerOp::Conditional
+                                | ContainerOp::Convert
+                                | ContainerOp::Bound { .. },
                             ..
                         },
                         [Some(base), ..],

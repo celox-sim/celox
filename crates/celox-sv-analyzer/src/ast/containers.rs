@@ -1366,7 +1366,7 @@ fn fixed_sequence_operand(
     fixed_array_literal(id, tree, &session.types, dims, &storage).map(Some)
 }
 
-/// Materialize a record array pattern in declaration order. The pattern
+/// Materialize a fixed array pattern in declaration order. The pattern
 /// binder has already checked each element against its declared type.
 pub(super) fn fixed_pattern_literal(target: &ContainerType, values: Vec<Expr>) -> Expr {
     let parts = values
@@ -1403,9 +1403,12 @@ pub(super) fn fixed_assignment(
     let id = expression_binding::ungroup(root, native);
     match &native.expression(id).kind {
         ExprKind::Pattern {
-            target: explicit, ..
+            target: explicit,
+            items,
         } if let Some(ty) = target.fixed_type()
-            && ty.unpacked_struct().is_some() =>
+            && (ty.unpacked_struct().is_some()
+                || explicit.is_some()
+                || items.iter().any(|item| item.key.is_some())) =>
         {
             if explicit.is_some() {
                 check_fixed_compatible(

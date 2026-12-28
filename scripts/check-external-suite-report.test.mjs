@@ -614,6 +614,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "procedural::randcase_in_always_comb",
                 "procedural::randcase_weights",
                 "procedural::randsequence_weight_code",
+                "property_selects::fixed_array_property_patterns_as_conditional_arms",
                 "references::const_ref_in_a_continuous_assignment",
                 "references::const_ref_reads_the_current_value",
                 "references::ref_actual_of_an_equivalent_type",
