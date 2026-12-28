@@ -1433,7 +1433,15 @@ struct Expansion {
 }
 
 impl Expansion {
-    fn inherit_access(&self, direct: &mut HashMap<String, Direction>) {
+    fn inherit_uses(&self, direct: &mut HashMap<String, Direction>, functions: &mut Vec<String>) {
+        // A forwarding port must also carry static storage for calls
+        // made by its descendants. The modport's imports still determine
+        // which names its own user may call.
+        for function in &self.functions {
+            if !functions.contains(function) {
+                functions.push(function.clone());
+            }
+        }
         for (member, &direction) in &self.direct {
             if direction == Direction::Output {
                 direct.insert(member.clone(), direction);
@@ -1930,7 +1938,7 @@ impl<'a> Design<'a> {
                 .filter(|(handle, _, _)| handle == port_name)
                 .map(|(_, member, _)| member.clone())
                 .collect();
-            let functions = interface.function_closure(&called);
+            let mut functions = interface.function_closure(&called);
             let mut call_driven = HashSet::default();
             let captured = interface.captured_members(&functions, &self.files[interface.file]);
             clocking_driven.extend(captured.clocking_driven);
@@ -1954,7 +1962,7 @@ impl<'a> Design<'a> {
                     interface_name,
                     &child.bindings,
                 )?;
-                child_expansion.inherit_access(&mut direct);
+                child_expansion.inherit_uses(&mut direct, &mut functions);
                 clocking_driven.extend(child_expansion.clocking_driven);
                 for (member, direction) in child_expansion.members {
                     if direction == Direction::Output {
@@ -2032,7 +2040,7 @@ impl<'a> Design<'a> {
             }
             called.insert(item.clone());
         }
-        let functions = interface.function_closure(&called);
+        let mut functions = interface.function_closure(&called);
         let member_names: Vec<String> = interface
             .members
             .iter()
@@ -2050,7 +2058,7 @@ impl<'a> Design<'a> {
                 interface_name,
                 &child.bindings,
             )?;
-            child_expansion.inherit_access(&mut direct);
+            child_expansion.inherit_uses(&mut direct, &mut functions);
             clocking_driven.extend(child_expansion.clocking_driven);
             for (member, direction) in child_expansion.members {
                 if direction == Direction::Output {

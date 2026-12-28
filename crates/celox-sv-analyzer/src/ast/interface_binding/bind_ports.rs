@@ -255,7 +255,7 @@ impl ModuleBinding<'_> {
                     .retain(|name| name.contains("::") || functions.contains(name));
                 bound.comb_processes.clear();
                 bound.ff_processes.clear();
-                let targets = clocking_targets(port, symbols, None);
+                let targets = port_references(port, symbols, None);
                 let members = port
                     .all_members
                     .iter()

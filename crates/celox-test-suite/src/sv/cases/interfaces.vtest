@@ -1715,3 +1715,60 @@ endmodule
   (modify (set x 0xa3))
   (assert_eq high 10)
   (assert_eq low 3))
+
+(case static_subroutine_storage
+  ; A subroutine in the call graph of an imported function has a
+  ; single static local per interface instance (13.4.2, 25.7).
+  (source "counter.sv" #"
+interface Counter;
+    function int advance();
+        static int n = 5;
+        return ++n;
+    endfunction
+    function automatic int take();
+        return advance();
+    endfunction
+    modport reader(import take);
+endinterface
+module First(Counter.reader p, output int value);
+    initial #1 value = p.take();
+endmodule
+module Forward(Counter.reader port, output int value);
+    First client(port, value);
+endmodule
+module Second(Counter p, output int value);
+    initial #2 value = p.take();
+endmodule
+module Top(output int a, b, direct, separate);
+    Counter shared_counter(), independent();
+    Forward first(shared_counter, a);
+    Second second(shared_counter, b);
+    First other(independent, separate);
+    initial #3 direct = shared_counter.take();
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq a 6) (assert_eq b 7) (assert_eq direct 8) (assert_eq separate 6))
+
+(case shared_static_task_arguments
+  ; The second call replaces the input before the first call returns.
+  ; An independent instance has its own formals (13.3.2).
+  (source "overlap.sv" #"
+interface Bus;
+    task static delayed(input int item, output int result);
+        #2 result = item;
+    endtask
+    modport sender(import delayed);
+endinterface
+module Client #(parameter int V = 1) (Bus.sender port, output int result);
+    initial #V port.delayed(V, result);
+endmodule
+module Top(output int a, b, separate);
+    Bus bus(), other();
+    Client first(bus, a);
+    Client #(2) second(bus, b);
+    Client #(3) independent(other, separate);
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq a 2) (assert_eq b 2) (assert_eq separate 3))
