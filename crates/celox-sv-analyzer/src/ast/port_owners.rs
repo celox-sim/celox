@@ -1,7 +1,6 @@
 //! Explicit native header membership for structural module projections.
 //! Filtering a header filters its native membership at the same operation.
 use super::*;
-use celox_sv_syntax::BodyItemKind;
 #[cfg(test)]
 use celox_sv_syntax::PortKind;
 #[derive(Clone)]
@@ -48,7 +47,9 @@ impl<'a> Selection<'a> {
         Ok(())
     }
 }
-/// Native root/header and selected body membership supply every port owner.
+/// Only this unit's selected header supplies its ports. A nested
+/// module has a separate port list, even if it connects to signals of
+/// the same names in the enclosing module (IEEE 1800-2023 23.4).
 pub(super) fn scope<'a>(
     selected: Option<&Selection<'_>>,
     tree: &'a SyntaxTree,
@@ -74,37 +75,6 @@ pub(super) fn scope<'a>(
         }
     } else if selected.is_some() {
         return Err(mismatch());
-    }
-    let native = tree.declarations();
-    let mut pending = tree.body_membership()?;
-    let mut seen = HashSet::default();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            return Err(mismatch());
-        }
-        match &native.body_item(id).kind {
-            BodyItemKind::Unit(id) => {
-                let unit = native.unit(*id);
-                if unit.port_style == celox_sv_syntax::PortStyle::Ansi {
-                    owners.extend(&unit.ports);
-                }
-                pending.extend(&unit.items);
-            }
-            BodyItemKind::Region(items)
-            | BodyItemKind::Block { items, .. }
-            | BodyItemKind::Unconverted { items, .. } => pending.extend(items),
-            BodyItemKind::Conditional {
-                then_body,
-                otherwise,
-                ..
-            } => {
-                pending.push(*then_body);
-                pending.extend(otherwise);
-            }
-            BodyItemKind::Case { arms, .. } => pending.extend(arms.iter().map(|arm| arm.body)),
-            BodyItemKind::Loop { body, .. } => pending.push(*body),
-            _ => {}
-        }
     }
     owners.sort_unstable_by_key(|port| port.tokens.start);
     Ok(owners)

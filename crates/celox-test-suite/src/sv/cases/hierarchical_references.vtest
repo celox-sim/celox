@@ -984,3 +984,17 @@ endfunction
   "#)
   (top Top) (run_until 0)
   (assert_eq result 42))
+
+(case nested_module_keeps_its_own_ports
+  ; Client's header declares ports of Client alone (23.4).
+  (source "nested_ports.sv" #"
+module Top(output int result);
+    module Client(input int value, output int result);
+        assign result = value + 2;
+    endmodule
+    int value = 40;
+    Client c(.value(value), .result(result));
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq result 42))

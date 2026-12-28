@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:7: error: Unknown module type: Client\n2 error(s) during elaboration.\n*** These modules were missing:\n        Client referenced 1 times.\n***\n",
+      "expectation": "Simulation",
+      "name": "hierarchical_references::nested_module_keeps_its_own_ports",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "hierarchical_references::unqualified_calls_search_enclosing_instances at 986:3: assert_eq result: expected 0x2a, got 0x8d",
       "expectation": "Simulation",
       "name": "hierarchical_references::unqualified_calls_search_enclosing_instances",
