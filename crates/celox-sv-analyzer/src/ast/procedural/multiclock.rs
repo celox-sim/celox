@@ -195,30 +195,12 @@ fn segments(expr: &SequenceExpr, clock: TimingControlId) -> Converted<Vec<Segmen
     }
 }
 
-/// Reject a sampled value function with a history in `condition`. Its
-/// clock would be the subsequence's (IEEE 1800-2023 16.9.3, 16.13.3), but
-/// the monitor waits for any of the clocks, and histories advance only with
-/// a process of one clock.
-fn sampled_history(condition: &Expr) -> Converted<()> {
-    let mut found = false;
-    crate::ast::const_functions::visit_expr_calls(condition, &mut |callee, _| {
-        found |= matches!(
-            callee,
-            Callee::System(
-                SystemFunction::Past
-                    | SystemFunction::Rose
-                    | SystemFunction::Fell
-                    | SystemFunction::Stable
-                    | SystemFunction::Changed
-            )
-        );
-    });
-    if found {
-        return Err(unsupported(
-            "sampled value function other than $sampled in a multiclocked sequence",
-        ));
-    }
-    Ok(())
+/// The procedure for one clocking event, shared by every segment
+/// on that clock. It runs even when no attempt reaches the segment.
+struct ClockTick {
+    event: TimingControlId,
+    ticked: String,
+    body: Vec<Stmt>,
 }
 
 /// The events of `wait`, the statements that wait for the clocking event of
@@ -280,6 +262,46 @@ fn not_equal(left: Expr, right: Expr) -> Expr {
 }
 
 impl BodyBuilder<'_, '_, '_> {
+    /// Only the sampled value functions need a particular clock (16.9.3,
+    /// 16.13.3). Compute those in the corresponding tick process, which
+    /// maintains their history just as for a singly clocked sequence.
+    /// Keep the enclosing predicate in the Observed region, where it
+    /// reads these temporaries and evaluates its other calls (16.5.1).
+    fn multiclock_condition(
+        &mut self,
+        expression: celox_sv_syntax::ExprId,
+        tick: &mut ClockTick,
+    ) -> Converted<Expr> {
+        use celox_sv_syntax::ExprKind;
+        let native = self.syntax().declarations();
+        let saved = self.dims.effect_values.clone();
+        let condition = (|| {
+            let mut pending = vec![expression];
+            while let Some(id) = pending.pop() {
+                let kind = &native.expression(id).kind;
+                if let ExprKind::Call {
+                    expression: callee, ..
+                } = kind
+                    && let ExprKind::Name(name) = &native.expression(*callee).kind
+                    && let Some(function) = SystemFunction::from_name(&name.spelling)
+                    && function.reads_sampled_values()
+                    && function != SystemFunction::Sampled
+                {
+                    let (sample, value) = self.saved_operand(id)?;
+                    self.concurrent_operand(&value)?;
+                    tick.body.push(assign(&sample, value));
+                } else {
+                    pending.extend(effects::evaluated_operands(native, kind).into_iter().rev());
+                }
+            }
+            self.native_scalar_value(expression)
+        })();
+        self.dims.effect_values = saved;
+        let condition = condition?;
+        self.concurrent_operand(&condition)?;
+        Ok(procedural_truth_condition(assertions::sampled(condition)))
+    }
+
     /// The monitor of `sequence`, a multiclocked sequence led by `leading`.
     pub(super) fn multiclock_monitor(
         &mut self,
@@ -321,13 +343,13 @@ impl BodyBuilder<'_, '_, '_> {
         // Observed region tells which clocks ticked from the counts it has
         // not handled yet.
         let mut observed = Vec::new();
-        let mut clocks: Vec<(TimingControlId, String)> = Vec::new();
+        let mut clocks: Vec<ClockTick> = Vec::new();
         let mut wakes = Vec::new();
         let mut pending: Option<Expr> = None;
         let mut bit = Type::new(TypeKind::Bit);
         bit.is_signed = false;
         for segment in &segments {
-            if clocks.iter().any(|(clock, _)| *clock == segment.clock) {
+            if clocks.iter().any(|clock| clock.event == segment.clock) {
                 continue;
             }
             let mut wait = self.timing_control_statements(segment.clock)?;
@@ -335,16 +357,7 @@ impl BodyBuilder<'_, '_, '_> {
             let tick = self.declare("tick@multiclock", int_type());
             let handled = self.declare("handled@multiclock", int_type());
             let ticked = self.declare("ticked@multiclock", bit.clone());
-            self.disable_watchers.push(vec![Stmt::Loop {
-                kind: crate::procedural::LoopKind::Forever,
-                init: Vec::new(),
-                condition: None,
-                step: Vec::new(),
-                body: {
-                    wait.push(assign(&tick, add(Expr::Ident(tick.clone()), int(1))));
-                    wait
-                },
-            }]);
+            wait.push(assign(&tick, add(Expr::Ident(tick.clone()), int(1))));
             let unhandled = not_equal(Expr::Ident(tick.clone()), Expr::Ident(handled.clone()));
             observed.push(assign(&ticked, unhandled.clone()));
             observed.push(assign(&handled, Expr::Ident(tick.clone())));
@@ -356,7 +369,11 @@ impl BodyBuilder<'_, '_, '_> {
                     right: Box::new(unhandled),
                 },
             });
-            clocks.push((segment.clock, ticked));
+            clocks.push(ClockTick {
+                event: segment.clock,
+                ticked,
+                body: wait,
+            });
         }
         // The monitor waits for a clock to tick, unless one ticked since it
         // last decided.
@@ -404,6 +421,10 @@ impl BodyBuilder<'_, '_, '_> {
             else_body: Vec::new(),
         };
         for (index, (segment, steps)) in segments.iter().zip(&linear).enumerate() {
+            let clock = clocks
+                .iter_mut()
+                .find(|clock| clock.event == segment.clock)
+                .expect("each clock is known");
             let length = steps.last().map_or(0, |(at, _)| *at);
             let ages = std::iter::once(0)
                 .chain(steps.iter().map(|(at, _)| *at))
@@ -453,12 +474,7 @@ impl BodyBuilder<'_, '_, '_> {
                 let conditions = steps
                     .iter()
                     .filter(|(at, _)| *at == age)
-                    .map(|(_, expression)| {
-                        let condition = self.native_scalar_value(*expression)?;
-                        self.concurrent_operand(&condition)?;
-                        sampled_history(&condition)?;
-                        Ok(procedural_truth_condition(assertions::sampled(condition)))
-                    })
+                    .map(|(_, expression)| self.multiclock_condition(*expression, clock))
                     .collect::<Converted<Vec<_>>>()?;
                 let Some(matched) = conditions.into_iter().reduce(|left, right| Expr::Binary {
                     left: Box::new(left),
@@ -508,16 +524,20 @@ impl BodyBuilder<'_, '_, '_> {
                 });
             }
             tick.extend(self.register_updates(histories)?);
-            let ticked = clocks
-                .iter()
-                .find(|(clock, _)| *clock == segment.clock)
-                .map(|(_, ticked)| ticked.clone())
-                .expect("each clock is known");
             observed.push(Stmt::If {
-                condition: Expr::Ident(ticked),
+                condition: Expr::Ident(clock.ticked.clone()),
                 then_body: tick,
                 else_body: Vec::new(),
             });
+        }
+        for clock in clocks {
+            self.multiclock_watchers.push(vec![Stmt::Loop {
+                kind: crate::procedural::LoopKind::Forever,
+                init: Vec::new(),
+                condition: None,
+                step: Vec::new(),
+                body: clock.body,
+            }]);
         }
         Ok(Multiclock {
             wake,
