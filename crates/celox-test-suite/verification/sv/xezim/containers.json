@@ -1311,6 +1311,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::queue_last_index_in_operator_expressions at 4007:3: assert_eq good: expected 0x7f, got 0xf",
+      "expectation": "Simulation",
+      "name": "containers::queue_last_index_in_operator_expressions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

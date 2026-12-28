@@ -8583,6 +8583,14 @@
       "classification": "xezim_bug",
       "bug": "sv_queue_index_function_receiver",
       "note": "In xezim 0.11.7, read_q()[$-1] increments calls from 2 to 4 and returns 0. It should increment calls to 3 and return 32 from the selected queue. The explicit rows[next_row()][rows[next_row()].size()-1] also calls next_row three times instead of twice. Both associative-array reads with implicit $ and the final repeated $ in one key return the expected values."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::queue_last_index_in_operator_expressions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bits_evaluates_operand",
+      "note": "xezim 0.11.7 invokes next_row twice inside $bits(q[($ % 3) + next_row()]), increasing calls from 1 to 3. The following read through an inside set correctly returns 11 and adds one call. The last $bits then increases calls from 4 to 8. IEEE 1800-2023 20.6.2 requires both size queries to leave the counter unchanged. Only the two explicit reads of rows[next_row()] should call the function."
     }
   ]
 }
