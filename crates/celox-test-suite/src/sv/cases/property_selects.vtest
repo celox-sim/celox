@@ -301,3 +301,29 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "this 9abcdef0 12345678 1\nhandle def0 c ab\n"))
+
+(case fixed_array_property_patterns_as_conditional_arms
+  (source "property_pattern.sv" #"
+    typedef int row_t[5:3];
+    class C;
+      row_t words;
+    endclass
+    module Top(output int first, middle, last);
+      C h;
+      bit select;
+      initial begin
+        h = new;
+        h.words = row_t'{5:11, 3:13, default:12};
+        first = h.words[5];
+        middle = h.words[4];
+        select = h.words[4] == 12;
+        h.words = select ? row_t'{21,22,23} : h.words;
+        last = h.words[3];
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq first 11)
+  (assert_eq middle 12)
+  (assert_eq last 23))
