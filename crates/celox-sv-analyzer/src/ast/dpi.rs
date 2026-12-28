@@ -945,6 +945,25 @@ fn native_dpi_type(
                 Ok(DpiType::LogicVector { width: 1, signed })
             }
             DataTypeKind::Implicit => Ok(DpiType::LogicVector { width: 1, signed }),
+            DataTypeKind::Named(_) => {
+                let element =
+                    type_binding::binding::dpi_packed_element(id, tree, session, context)?
+                        .ok_or_else(invalid)?;
+                // An alias cannot hide another packed dimension (35.5.6.1).
+                if element.container().is_some()
+                    || !element.unpacked_ranges.is_empty()
+                    || !element.members.is_empty()
+                    || element.unpacked_struct().is_some()
+                    || element.is_unpacked_union()
+                {
+                    return Err(invalid());
+                }
+                match basic_type(&element, 1) {
+                    Some(DpiType::Bit) => Ok(DpiType::BitVector { width: 1, signed }),
+                    Some(DpiType::Logic) => Ok(DpiType::LogicVector { width: 1, signed }),
+                    _ => Err(invalid()),
+                }
+            }
             _ => Err(invalid()),
         }?;
         return Ok(NativeType {
@@ -1346,6 +1365,45 @@ mod tests {
             panic!()
         };
         assert!(!old.same_prototype(modern));
+    }
+
+    #[test]
+    fn open_packed_typedefs_keep_the_scalar_element_type() {
+        let source = crate::analyze_source(
+            r#"package pkg; typedef bit cell_t; endpackage
+            module m;
+                typedef logic scalar_t;
+                typedef scalar_t sample_t;
+                import "DPI-C" read_bits = function int first(input pkg::cell_t [] a, input sample_t [] b[]);
+                import "DPI-C" read_bits = function int second(input bit [] a, input logic [] b[]);
+            endmodule"#, Path::new("open_packed_typedef.sv"),
+        ).unwrap();
+        let [first, second] = source.modules()[0].dpi_imports() else {
+            panic!("expected two imports");
+        };
+        assert!(first.same_prototype(second));
+        assert!(first.arguments().iter().all(|a| a.open_packed()));
+        for alias in [
+            "logic [0:0] cell_t",
+            "int cell_t",
+            "bit cell_t[1]",
+            "bit cell_t[]",
+            "real cell_t",
+            "struct packed { bit b; } cell_t",
+        ] {
+            let code = format!(
+                r#"module m;
+                typedef {alias};
+                import "DPI-C" function int read_bits(input cell_t [] a);
+            endmodule"#
+            );
+            let err =
+                crate::analyze_source(&code, Path::new("invalid_open_packed.sv")).unwrap_err();
+            assert!(
+                err.to_string().contains("DPI-C argument of type"),
+                "{alias}: {err}"
+            );
+        }
     }
 
     #[test]

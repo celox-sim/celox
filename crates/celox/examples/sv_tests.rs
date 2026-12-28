@@ -4806,6 +4806,43 @@ int edit(svOpenArrayHandle values) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_packed_typedefs_keep_the_actual_width_across_a_callback() {
+        let sv = r#"module top;
+    typedef logic sample_t;
+    typedef bit flag_t;
+    logic [40:0] data[3:2];
+    bit [36:0] state;
+    import "DPI-C" context task edit(inout sample_t [] a[], inout flag_t [] b);
+    export "DPI-C" task pause_one;
+    task automatic pause_one();
+        #1;
+    endtask
+    initial begin
+        data[3] = 5;
+        state = 0;
+        edit(data, state);
+        if ($time != 1 || data[3] !== 41'h20_0000_0005 || state !== 37'h10_0000_0000)
+            $fatal(1, "unsized packed typedef");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle a, const svOpenArrayHandle b) {
+    svLogicVecVal *p = svGetArrElemPtr1(a, 3);
+    svBitVecVal *q = svGetArrayPtr(b);
+    if (!p || !q || svSize(a, 0) != 41 || svSize(b, 0) != 37 ||
+        svLeft(a, 1) != 3 || svGetBitselLogic(p, 0) != sv_1) return 1;
+    if (pause_one()) return 1;
+    svPutBitselLogic(p, 37, sv_1);
+    svPutBitselBit(q, 36, sv_1);
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_array_expressions_preserve_class_and_row_bounds() {
         let sv = r#"module top;
     typedef int row_t[5:3];
