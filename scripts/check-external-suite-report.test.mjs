@@ -335,6 +335,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "class::output_arguments_write_class_properties",
                 "class::package_constant_class_defaults",
                 "class::package_constant_type_arguments",
+                "class::package_referenced_only_by_a_class_member_type",
                 "class::packed_structure_property_members",
                 "class::parameter_literals_hide_module_constants",
                 "class::parameter_strings_wider_than_a_constant",

@@ -9127,3 +9127,22 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 7))
+
+(case package_referenced_only_by_a_class_member_type
+  (source "package_class_member_type.sv" #"
+    package shapes;
+      class Row;
+        typedef logic [9:0] data_t;
+      endclass
+    endpackage
+    module Top(output int value);
+      shapes::Row::data_t data;
+      initial begin
+        data = 10'h31a;
+        value = $bits(data) * 1000 + data;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq value 10794))
