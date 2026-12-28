@@ -1,1 +1,6 @@
-Fix #7374 callback temporaries shadowing parameters used in packed widths and unpacked array bounds.
+Revision history for #7374:
+
+rev 2 (content) 2026-12-28 20:10 UTC — Fix #7374 callback temporaries shadowing parameters used in packed widths and unpacked array bounds.
+rev 1 (initial) 2026-12-28 20:10 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7374,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"a647c0befc637af4d1b2acb75495130e3279471c","timestamp_iso":"2026-12-28T20:10:52Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"a647c0befc637af4d1b2acb75495130e3279471c","new_sha":"5215fad17356c48bca8b500a396ef6890cbb8ddb","timestamp_iso":"2026-12-28T20:10:52Z","reason":"Fix #7374 callback temporaries shadowing parameters used in packed widths and unpacked array bounds.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/a647c0befc637af4d1b2acb75495130e3279471c...5215fad17356c48bca8b500a396ef6890cbb8ddb"}]} -->
