@@ -1128,6 +1128,30 @@ pub(super) fn check_write(
     Ok(())
 }
 
+/// A copy-out writes a variable and must respect the same modport
+/// direction as a procedural assignment (13.5, 25.9).
+pub(super) fn check_output(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    dimensions: &PackedDimensions,
+) -> Converted<()> {
+    let access = match native_member(tree, session, id, native, dimensions) {
+        Some(member) => Some(member?),
+        None => native_selected_member(tree, session, id, native, dimensions)?,
+    };
+    if let Some((_, interface, name)) = access {
+        check_write(session, &interface, &name)?;
+        if member(session, &interface, &name)?.0.is_net {
+            return Err(unsupported(format!(
+                "output argument through virtual interface net `{name}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The signals through which each scope reaches the members of the
 /// interface instances that virtual interfaces may denote: the templates
 /// selects are bound against, and per interface the placeholders of the
