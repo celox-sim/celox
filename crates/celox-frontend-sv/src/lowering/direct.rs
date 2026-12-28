@@ -235,11 +235,14 @@ pub(super) fn lower_with<'a>(
             declarations.variables.insert(id, resolved.clone());
         }
     }
-    // Locals can shadow module declarations. Keep the unique name chosen
-    // during analysis so the host still resolves the module signal.
+    // Retain the unique name for locals that shadow module declarations
+    // or are themselves hierarchical targets (e.g. a static function
+    // result). Both host lookup and reference binding use these paths.
     for local in module.locals() {
         let id = declarations.name_to_id.get(&local.name)?;
-        if declarations.name_to_id.contains_key(&local.source_name) {
+        if declarations.name_to_id.contains_key(&local.source_name)
+            || shared.foreign_references.contains(&local.name)
+        {
             declarations.variables.get_mut(id)?.path = vec![local.name.clone()];
         }
     }

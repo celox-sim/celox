@@ -358,6 +358,56 @@ fn linkage(declaration: &celox_sv_syntax::DpiDeclaration) -> Result<String, Anal
     Ok(name.to_owned())
 }
 
+/// Install an import's prototype for argument binding, including calls
+/// through an interface that executes in a nested instance.
+pub(super) fn bind_signatures(
+    imports: &[DpiImport],
+    session: &mut Session,
+    params: &mut HashMap<String, Vec<String>>,
+    shapes: &mut HashMap<String, Arc<Vec<VariableDimensions>>>,
+    directions: &mut lifetimes::Directions,
+) {
+    for import in imports {
+        // Shapes check the actuals as assignments to the formals.
+        shapes.insert(
+            import.name().to_string(),
+            Arc::new(
+                import
+                    .arguments()
+                    .iter()
+                    .filter_map(|argument| {
+                        let ty = formal_type(session, argument)?;
+                        let mut shape = procedural::dimensions_from_type(&ty);
+                        shape.dpi.open = OpenArray::new(argument);
+                        shape.dpi.sized = argument.is_array() && !argument.is_open();
+                        shape.dpi.scalar_output = argument.is_output() && !argument.is_array();
+                        Some(shape)
+                    })
+                    .collect(),
+            ),
+        );
+        params.insert(
+            import.name().to_string(),
+            import
+                .arguments()
+                .iter()
+                .map(|arg| arg.name().to_string())
+                .collect(),
+        );
+        let formal_directions = import
+            .arguments()
+            .iter()
+            .map(|argument| dpi_direction(argument.direction()))
+            .collect::<Vec<_>>();
+        // A wrapper forwards open arrays. Keep the hidden callee's
+        // directions visible to the const-ref write check.
+        if let Some(hidden) = procedural::dpi_reports::wrapper_target(import, session) {
+            directions.insert(hidden, formal_directions.clone());
+        }
+        directions.insert(import.name().to_string(), formal_directions);
+    }
+}
+
 /// Every DPI-C import of the already elaborated native body items. Scope
 /// selection is shared with the other collectors, not rediscovered from a CST.
 pub(super) fn imports(
