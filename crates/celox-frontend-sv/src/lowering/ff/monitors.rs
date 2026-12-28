@@ -39,7 +39,7 @@ pub(in crate::lowering) fn timed_clock(
                 return Some(Clock::Single);
             }
             let [item] = items.as_slice() else {
-                return None;
+                return edge_clock(pm, items, process.assertion_clock_uses(), rest);
             };
             if item.edge == EventEdge::Any {
                 return None;
@@ -95,6 +95,41 @@ pub(in crate::lowering) fn timed_clock(
         }
     }
     Some(Clock::Single)
+}
+
+/// An edge procedure can need an explicit wait, e.g. for a blocking
+/// assertion action. Recover the unique clock from that wait, ignoring
+/// assertion uses as in the original edge procedure (16.14.6).
+fn edge_clock(
+    pm: &procedural::ProcModule<'_>,
+    items: &[sv::ir::EventItem],
+    allowed: &[bool],
+    rest: &[sv::ir::Stmt],
+) -> Option<Clock> {
+    use sv::ir::{EventEdge, Expr};
+    if allowed.len() != items.len() || !samples_without_waiting(pm, rest) {
+        return None;
+    }
+    let mentioned = clock_references(pm, rest);
+    let mut clock = None;
+    for (item, &only) in items.iter().zip(allowed) {
+        let Expr::Ident(signal) = &item.expr else {
+            return None;
+        };
+        if item.iff.is_some() || !matches!(item.edge, EventEdge::Pos | EventEdge::Neg) {
+            return None;
+        }
+        if only || !mentioned(signal) {
+            if clock.is_some() {
+                return None;
+            }
+            clock = Some(Clock::Edge {
+                signal: signal.clone(),
+                rising: item.edge == EventEdge::Pos,
+            });
+        }
+    }
+    clock
 }
 
 /// A term of the inferred clock cannot appear as either an operand

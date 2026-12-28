@@ -374,6 +374,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "concurrent_assertions::sequence_values_over_sampled_ticks",
                 "concurrent_assertions::sequences_over_cycles",
                 "concurrent_assertions::subroutine_calls_in_actions",
+                "concurrent_assertions::timed_history_with_two_async_controls",
                 "container_formals::selects_of_four_state_container_elements",
                 "container_formals::selects_of_reference_container_elements",
                 "containers::ambiguous_conditions_of_containers",

@@ -271,6 +271,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator 5.054 rejects the gate in $past(data, 1, enable) in the procedure with two asynchronous controls. IEEE 1800-2023 16.9.3 permits an optional gating expression.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/concurrent_assertions.vtest"
+        ],
+        "id": "sv_verilator_timed_gated_past",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 rejects the gate in $past(data, 1, enable) in the procedure with two asynchronous controls. IEEE 1800-2023 16.9.3 permits an optional gating expression.",
+        "upstream": []
+      },
+      "name": "concurrent_assertions::timed_history_with_two_async_controls",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

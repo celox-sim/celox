@@ -426,6 +426,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\n<case>/source_0.sv:9: Error: System task/function $past() is not defined by any module.\n",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::timed_history_with_two_async_controls",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus 13.0 rejects concurrent assertion items and property syntax. IEEE 1800-2023 16.5 and 16.14.1 permit these explicitly clocked Boolean assert/assume/cover properties and their actions. Assertions stay enabled; no -gno-assertions workaround is used.",
       "expectation": "Simulation",
       "known_issue": {
