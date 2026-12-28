@@ -4,3 +4,5 @@ rev 2 (rebase) 2026-12-28 20:10 UTC — Keep #7375 on the amended DPI wrapper im
 rev 1 (initial) 2026-12-28 20:10 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":7375,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"09ae0441f75e2b00e4aad60def84dd2d5b0b220c","timestamp_iso":"2026-12-28T20:10:52Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"09ae0441f75e2b00e4aad60def84dd2d5b0b220c","new_sha":"dfed47b288345ea350a682bd37d933b421c73133","timestamp_iso":"2026-12-28T20:10:52Z","reason":"Keep #7375 on the amended DPI wrapper implementation from #7374.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/09ae0441f75e2b00e4aad60def84dd2d5b0b220c...dfed47b288345ea350a682bd37d933b421c73133"}]} -->
+
+Sync the DPI stack after #7374 landed on master.
