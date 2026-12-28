@@ -1659,6 +1659,48 @@ endmodule
   (top Top) (run_until 3)
   (assert_eq tag_bits 5) (assert_eq active 1))
 
+(case modport_history
+  ; A reference to the clockvar does not disqualify the clocking
+  ; block event as the procedure's inferred clock (16.14.6).
+  (source "history.sv" #"
+interface Bus(input bit clk);
+    bit [7:0] data;
+    clocking cb @(posedge clk);
+        input data;
+    endclocking
+    modport reader(clocking cb);
+endinterface
+module Monitor(Bus.reader p, output int flags, previous, older, gated);
+    bit en = 1;
+    always @(p.cb) begin
+        previous = $past(p.cb.data);
+        older = $past(p.cb.data, 2);
+        gated = $past(p.cb.data, 1, en);
+        en = ~en;
+        if ($rose(p.cb.data)) flags += 1;
+        if ($fell(p.cb.data)) flags += 2;
+        if ($stable(p.cb.data)) flags += 4;
+    end
+endmodule
+module Top(output int flags, previous, older, gated);
+    bit clk;
+    Bus bus(clk);
+    Monitor monitor(bus, flags, previous, older, gated);
+    initial begin
+        #1 bus.data = 7;
+        #1 clk = 1;
+        bus.data = 10;
+        #1 clk = 0;
+        #1 clk = 1;
+        #1 clk = 0;
+        #1 clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq flags 7) (assert_eq previous 10)
+  (assert_eq older 7) (assert_eq gated 7))
+
 (case sampled_clockvar
   ; Sampling an input clockvar uses the value produced by the clocking
   ; block at this edge (16.5.1).

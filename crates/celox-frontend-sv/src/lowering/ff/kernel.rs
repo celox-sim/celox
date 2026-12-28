@@ -90,7 +90,7 @@ impl<'p> Ff<'p, '_> {
     ) -> Result<KernelUnit, sv::AnalyzerError> {
         self.sites.process = process;
         let monitored;
-        let body = if let Some(clock) = concurrent_monitor_clock(body) {
+        let body = if let Some(clock) = timed_clock(self.m, body) {
             self.assertions.inferred_clock = Some(clock);
             self.declare_history(source.process_id(), body)?;
             if self.assertions.history.is_empty() {
@@ -114,23 +114,7 @@ impl<'p> Ff<'p, '_> {
                     });
                     self.assertions.history[index].gate_value = Some(name);
                 }
-                let mut owned = body.to_vec();
-                let [
-                    Stmt::Loop {
-                        body: repeated,
-                        step,
-                        ..
-                    },
-                ] = owned.as_mut_slice()
-                else {
-                    unreachable!("a canonical monitor loop")
-                };
-                // Capture gates immediately after the clock wait, in Active,
-                // before the predicate yields to Observed and the actions to
-                // Reactive. Advance history after either action or disable.
-                repeated.splice(1..1, gates);
-                step.extend(self.history_updates());
-                monitored = owned;
+                monitored = with_timed_history(body, gates, self.history_updates());
                 &monitored[..]
             }
         } else {

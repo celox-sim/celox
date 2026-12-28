@@ -163,14 +163,12 @@ pub(super) struct Ff<'p, 'a> {
     alias_partitions: Vec<HashMap<SourceVarId, SourceVarId>>,
 }
 
-/// The clock of an edge-triggered process.
-pub(super) struct Clock {
-    /// The clock signal.
-    pub signal: String,
-    /// Whether a tick is a rising edge.
-    pub rising: bool,
-    /// The clock is the only event of the process, so every run is a tick.
-    pub alone: bool,
+/// How a procedure advances sampled-value history.
+pub(super) enum Clock {
+    /// The only event of the procedure. Every run is a tick.
+    Single,
+    /// A run can also be caused by another event, e.g. asynchronous reset.
+    Edge { signal: String, rising: bool },
 }
 
 /// Each entry retains the committed sample and its value at the start
@@ -263,7 +261,7 @@ impl<'p, 'a> Ff<'p, 'a> {
         }
     }
 
-    /// Lower an edge-triggered process with the clock its sampled value
+    /// Lower a process with the clock its sampled value
     /// functions infer, if any.
     pub fn with_inferred_clock(mut self, clock: Option<Clock>) -> Self {
         self.assertions.inferred_clock = clock;

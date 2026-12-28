@@ -254,17 +254,11 @@ pub(super) fn lower<'a>(
         }
         let sampled_body;
         if context.sampling.has_history() {
-            // Snapshot gates in Active, before Observed predicates and
-            // Reactive actions. Disabled ticks still advance history.
-            let (wait, rest) = body.split_first()?;
-            if !matches!(wait, Stmt::WaitEvent(_)) {
-                return None;
-            }
-            let mut sequence = vec![wait.clone()];
-            sequence.extend(context.sampling.gates());
-            sequence.extend_from_slice(rest);
-            sequence.extend(context.sampling.updates(&context.sampled)?);
-            sampled_body = sequence;
+            sampled_body = ff::monitors::with_timed_history(
+                body,
+                context.sampling.gates(),
+                context.sampling.updates(&context.sampled)?,
+            );
             body = &sampled_body;
             if context.diagnostic.staged {
                 context.locations = staging::Locations::of(body);
