@@ -1,57 +1,141 @@
-//! Recognition of module-level concurrent assertion monitors: the clock one
-//! samples on, and the monitors that cannot fail in two-state mode.
+//! History clocks of timed procedures and recognition of vacuous monitors.
 
 use super::*;
 
-/// The single edge clock of a module-level Boolean concurrent monitor.
-/// General timed procedures and multi-event/derived clocks keep their existing
-/// restrictions; a monitor's history advances once per completed iteration.
-pub(in crate::lowering) fn concurrent_monitor_clock(body: &[sv::ir::Stmt]) -> Option<Clock> {
-    use sv::ir::{EventEdge, Expr, LoopKind, Stmt};
-    let [
-        Stmt::Loop {
-            kind: LoopKind::Forever,
-            init,
-            condition: None,
-            step,
-            body,
-        },
-    ] = body
+/// A concurrent monitor has its own edge clock. An always or initial
+/// procedure can instead infer a clock from a sole leading wait on a
+/// named event or clocking block (IEEE 1800-2023 16.9.3, 16.14.6).
+pub(in crate::lowering) fn timed_clock(
+    pm: &procedural::ProcModule<'_>,
+    body: &[sv::ir::Stmt],
+) -> Option<Clock> {
+    use celox_design::ProcessOp;
+    use sv::ir::{Callee, EventEdge, Expr, LoopKind, Stmt, SystemFunction};
+    // The analyzer wraps an always procedure in a forever loop.
+    let body = match body {
+        [
+            Stmt::Loop {
+                kind: LoopKind::Forever,
+                init,
+                condition: None,
+                step,
+                body,
+            },
+        ] if init.is_empty() && step.is_empty() => body.as_slice(),
+        body => body,
+    };
+    let (wait, rest) = body.split_first()?;
+    if let Stmt::WaitEvent(items) = wait {
+        let [item] = items.as_slice() else {
+            return None;
+        };
+        return (matches!(
+            rest.first(),
+            Some(Stmt::AssertionRegion { reactive: false })
+        ) && item.iff.is_none()
+            && matches!(item.expr, Expr::Ident(_))
+            && matches!(item.edge, EventEdge::Pos | EventEdge::Neg))
+        .then_some(Clock::Single);
+    }
+    // Named events and clocking blocks wait on a handle. Clockvars have
+    // separate storage, so reading one is not a second use of the event.
+    let Stmt::Eval(Expr::Call {
+        callee: Callee::System(SystemFunction::Process(ProcessOp::WaitEvent)),
+        args,
+        ..
+    }) = wait
     else {
         return None;
     };
-    if !init.is_empty() || !step.is_empty() {
+    let [Some(Expr::Ident(name))] = args.as_slice() else {
+        return None;
+    };
+    let id = pm.id(name)?;
+    if !samples_without_waiting(pm, rest)
+        || pm
+            .implicit_reads(rest, true)
+            .iter()
+            .any(|atom| atom.id == id)
+        || pm.written_names(rest).contains(name)
+    {
         return None;
     }
-    let [
-        Stmt::WaitEvent(items),
-        Stmt::AssertionRegion { reactive: false },
-        ..,
-    ] = body.as_slice()
-    else {
-        return None;
-    };
-    let [item] = items.as_slice() else {
-        return None;
-    };
-    // An iff expression is itself a clock expression: temporal calls there
-    // require a separate explicit clock, which this subset does not support.
-    if item.iff.is_some() {
-        return None;
+    Some(Clock::Single)
+}
+
+/// Inspect the calls that inherit this clock, including argument defaults.
+/// A task that completes without waiting is allowed to read the history.
+fn samples_without_waiting(pm: &procedural::ProcModule<'_>, body: &[sv::ir::Stmt]) -> bool {
+    use celox_design::ProcessOp;
+    use sv::ir::{Callee, Stmt, SystemFunction};
+    fn waits(body: &[Stmt]) -> bool {
+        body.iter().any(|s| {
+            let mut timed = false;
+            s.walk(&mut |s| {
+                timed |= matches!(
+                    s,
+                    Stmt::Delay { .. }
+                        | Stmt::WaitEvent(_)
+                        | Stmt::Wait(_)
+                        | Stmt::WaitImplicit { .. }
+                        | Stmt::WaitFork
+                );
+            });
+            timed
+        })
     }
-    let Expr::Ident(signal) = &item.expr else {
-        return None;
-    };
-    let rising = match item.edge {
-        EventEdge::Pos => true,
-        EventEdge::Neg => false,
-        _ => return None,
-    };
-    Some(Clock {
-        signal: signal.clone(),
-        rising,
-        alone: true,
-    })
+    if waits(body) {
+        return false;
+    }
+    let mut samples = false;
+    for (callee, _) in sampled::history_calls(pm, body).0 {
+        match callee {
+            Callee::Subroutine(name)
+                if pm
+                    .subroutine(&name)
+                    .is_some_and(|task| task.is_task && waits(&task.body)) =>
+            {
+                return false;
+            }
+            // Named event controls and blocking methods are calls in the IR.
+            Callee::System(SystemFunction::Process(
+                ProcessOp::WaitEvent
+                | ProcessOp::WaitTriggered
+                | ProcessOp::WaitOrder
+                | ProcessOp::TriggerOnEvent
+                | ProcessOp::Await
+                | ProcessOp::Suspend
+                | ProcessOp::SemaphoreGet
+                | ProcessOp::MailboxPut
+                | ProcessOp::MailboxGet
+                | ProcessOp::MailboxPeek,
+            )) => return false,
+            Callee::System(function) => samples |= function.reads_sampled_values(),
+            _ => {}
+        }
+    }
+    samples
+}
+
+/// Capture gates immediately after the single wait recognized by
+/// `timed_clock`, before assignments or assertion actions. Each completed
+/// iteration advances history, even on a disabled assertion tick.
+pub(in crate::lowering) fn with_timed_history(
+    body: &[sv::ir::Stmt],
+    gates: Vec<sv::ir::Stmt>,
+    updates: Vec<sv::ir::Stmt>,
+) -> Vec<sv::ir::Stmt> {
+    use sv::ir::Stmt;
+    let mut body = body.to_vec();
+    if let [Stmt::Loop { body, step, .. }] = body.as_mut_slice() {
+        body.splice(1..1, gates);
+        step.extend(updates);
+    } else {
+        // Direct lowering strips the always loop before lowering its body.
+        body.splice(1..1, gates);
+        body.extend(updates);
+    }
+    body
 }
 
 /// Whether `body` is a module-level concurrent assertion that can never

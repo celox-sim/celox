@@ -97,6 +97,35 @@ fn virtual_clockvars_check_directions_and_block_event_uses() {
 }
 
 #[test]
+fn history_needs_a_unique_named_event() {
+    for (control, statement) in [
+        ("cb", "#1;"),
+        ("cb", "@other;"),
+        ("tick", "wait_for_other();"),
+        ("tick", "if (tick.triggered) q = 1;"),
+        ("tick", "tick = other;"),
+        ("tick or other", ""),
+    ] {
+        let source = format!(
+            "module Top;
+                bit clk, data, q;
+                event tick, other;
+                task automatic wait_for_other; @other; endtask
+                clocking cb @(posedge clk); input data; endclocking
+                always @({control}) begin
+                    {statement}
+                    q = $past(data);
+                end
+            endmodule"
+        );
+        let Err(error) = simulation(&source).build_interpreter() else {
+            panic!("inferred a clock from @({control}) {statement}");
+        };
+        assert!(error.to_string().contains("$past"), "{error}");
+    }
+}
+
+#[test]
 fn sampled_clockvars_require_one_step_input_skew() {
     for skew in ["#0", "#1", "negedge"] {
         for block in ["b.cb", "v.cb"] {

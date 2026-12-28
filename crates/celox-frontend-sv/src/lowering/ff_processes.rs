@@ -1488,10 +1488,13 @@ pub(super) fn inferred_clock(
         .collect();
     match unread.as_slice() {
         [only] if only.signal() == clock.signal() && only.edge() == clock.edge() => {
-            Some(ff::Clock {
-                signal: clock.signal().to_owned(),
-                rising: clock.edge() == sv::ir::FfEdge::Pos,
-                alone: process.events().len() == 1,
+            Some(if process.events().len() == 1 {
+                ff::Clock::Single
+            } else {
+                ff::Clock::Edge {
+                    signal: clock.signal().to_owned(),
+                    rising: clock.edge() == sv::ir::FfEdge::Pos,
+                }
             })
         }
         _ => None,

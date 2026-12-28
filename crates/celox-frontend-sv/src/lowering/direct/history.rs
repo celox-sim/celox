@@ -76,7 +76,7 @@ impl Sampling {
             }
             if key.0 {
                 ff_processes::inferred_clock(pm, &module.ff_processes()[key.1])?;
-            } else if ff::monitors::concurrent_monitor_clock(body).is_none() {
+            } else if ff::monitors::timed_clock(pm, body).is_none() {
                 // Plain edge procedures can also be represented by a single
                 // event wait when the body contains blocking stores.
                 let [Stmt::Loop { body: repeated, .. }] = body else {
