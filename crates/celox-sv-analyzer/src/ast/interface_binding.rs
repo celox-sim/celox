@@ -20,9 +20,8 @@ pub(super) struct InstanceBinding {
     pub connections: HashMap<String, Vec<PortConnection>>,
     pub parameters: Vec<ParameterOverride>,
     /// The interface instance or port of the instantiating scope that each
-    /// interface port of the child (one that is no array) is connected to
-    /// (see [`crate::ir::Instance::interface_actuals`]).
-    pub interface_actuals: Vec<(String, String)>,
+    /// interface port of the child is connected to, including arrays.
+    pub interface_actuals: crate::ir::InterfaceActuals,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

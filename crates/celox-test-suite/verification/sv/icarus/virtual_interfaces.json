@@ -209,6 +209,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: Errors in port declarations.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Invalid module item.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: Errors in port declarations.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::memberless_array_port_order",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: Errors in port declarations.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Invalid module item.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: Errors in port declarations.\n",
       "expectation": "Simulation",
       "name": "virtual_interfaces::memberless_interface_port_identity",

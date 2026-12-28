@@ -32,6 +32,9 @@ pub(super) struct ElaboratedModule {
     is_program: bool,
     /// The interface instances and ports a virtual interface may denote.
     pub(super) interface_handles: Vec<sv::ir::InterfaceHandle>,
+    /// The formal array name and declaration position of each interface
+    /// port element, using the bounds of this specialization.
+    pub(super) interface_port_elements: HashMap<String, (String, usize)>,
     /// See [`sv::ir::Module::home_handles`].
     pub(super) home_handles: Vec<sv::ir::InterfaceHandle>,
     /// Ports and signals, by local name, with their net kind.
@@ -71,6 +74,16 @@ impl ElaboratedModule {
             name: source.name().to_string(),
             is_program: source.is_program(),
             interface_handles: source.interface_handles().to_vec(),
+            interface_port_elements: source
+                .interface_port_arrays()
+                .iter()
+                .flat_map(|(name, elements)| {
+                    elements
+                        .iter()
+                        .enumerate()
+                        .map(move |(index, element)| (element.clone(), (name.clone(), index)))
+                })
+                .collect(),
             home_handles: source.home_handles().to_vec(),
             signals: signals(source),
             module_methods: source.module_methods().clone(),

@@ -411,6 +411,8 @@ pub struct Module {
     interface_scope_names: Vec<String>,
     /// The interface instances and ports a virtual interface may denote.
     interface_handles: Vec<crate::ir::InterfaceHandle>,
+    /// The elements of each interface port array, in declaration order.
+    pub(crate) interface_port_arrays: Vec<(String, Vec<String>)>,
     /// Every interface instance and port of the module, whose connections
     /// tell the instance a port denotes (see [`crate::ir::Module::home_handles`]).
     home_handles: Vec<crate::ir::InterfaceHandle>,
@@ -549,7 +551,7 @@ pub struct Instance {
     /// The declared `[left:right]` bounds of an instance array.
     array_range: Option<(i128, i128)>,
     /// See [`crate::ir::Instance::interface_actuals`].
-    interface_actuals: Vec<(String, String)>,
+    interface_actuals: crate::ir::InterfaceActuals,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
