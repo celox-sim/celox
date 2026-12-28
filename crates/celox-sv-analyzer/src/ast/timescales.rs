@@ -125,6 +125,12 @@ pub(super) struct Timescales {
     options: crate::AnalysisOptions,
 }
 
+/// Whether this module also denotes a top instance in an absolute name.
+/// Simulator-selected roots take precedence over inferred tops.
+pub(super) fn is_design_root(tree: &AnalysisContext<'_>, name: &str) -> bool {
+    tree.timescale.design.is_root(name)
+}
+
 /// The options the design was analyzed with.
 pub(super) fn analysis_options(tree: &AnalysisContext<'_>) -> crate::AnalysisOptions {
     tree.timescale.design.options.clone()

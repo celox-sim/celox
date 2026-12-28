@@ -415,7 +415,7 @@ fn resolve(
         // instance of a generate block, `g[0].x` (IEEE 1800-2023 23.6,
         // 27.4), has its declared type.
         .or_else(|| {
-            let path = expression_binding::hierarchical_callee(tree, session, id, native, dims)?;
+            let path = expression_binding::hierarchical_member(tree, session, id, native, dims)?;
             let path = path.join(".");
             if let Some((_, ty)) = scope::imported(tree).hierarchical_constants.get(&path) {
                 return of_type(session, ty);

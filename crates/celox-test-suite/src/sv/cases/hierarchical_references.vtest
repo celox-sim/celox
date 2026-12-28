@@ -922,3 +922,31 @@ endmodule
   (top Top)
   (run_to_finish)
   (expect_output "copy=42\n"))
+
+(case generated_subroutines_in_another_instance
+  (source "generated_calls.sv" #"
+    module Device;
+      for (genvar i = 0; i < 2; ++i) begin: rows
+        int total;
+        task automatic add(input int n);
+          total += n + i;
+        endtask
+        function automatic int read();
+          return total;
+        endfunction
+      end
+    endmodule
+    module Top(output int first, second);
+      Device dev();
+      initial begin
+        dev.rows[1].add(10);
+        dev.rows[0].add(.n(20));
+        dev.rows[1].add(30);
+        first = dev.rows[0].read();
+        second = dev.rows[1].read();
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 20)
+  (assert_eq second 42))

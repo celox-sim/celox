@@ -98,12 +98,15 @@ impl ElaboratedModule {
         })
     }
 
-    fn generated_parameter(&self, components: &[String]) -> bool {
-        self.generated_parameters.parameter(components).is_some()
-            || self
-                .generated_parameters
-                .floating_parameter(components)
-                .is_some()
+    fn generated(&self, components: &[String], lookup: Lookup) -> bool {
+        let scopes = &self.generated_parameters;
+        match lookup {
+            Lookup::Signal => {
+                scopes.parameter(components).is_some()
+                    || scopes.floating_parameter(components).is_some()
+            }
+            Lookup::Subroutine => scopes.subroutine(components).is_some(),
+        }
     }
 
     pub(super) fn instances(&self) -> &[LoweredSvInstance] {
@@ -252,6 +255,9 @@ struct Found {
     /// The typed literal of the named constant the path denotes,
     /// which no signal holds.
     constant: Option<String>,
+    /// A class method has a receiver. A generate block also qualifies
+    /// its subroutines but contributes no argument to a call.
+    receiver: Option<String>,
     target: String,
     r#type: sv::ast::Type,
     is_net: bool,
@@ -328,6 +334,7 @@ impl Found {
             self.length,
             self.selects,
             &self.constant,
+            &self.receiver,
             &self.target,
             &self.r#type,
             self.is_net,
@@ -338,6 +345,7 @@ impl Found {
             other.length,
             other.selects,
             &other.constant,
+            &other.receiver,
             &other.target,
             &other.r#type,
             other.is_net,
@@ -421,27 +429,34 @@ impl<'a> Hierarchy<'a> {
         let analyzed = &self.analyzed[&elaborated.name];
         if lookup == Lookup::Subroutine {
             // A function or task of the module's own scope (23.8).
-            let target = match &components[at..] {
-                [name]
-                    if analyzed
-                        .parsed()
-                        .subroutine_names(&analyzed.name, &analyzed.packages)
-                        .contains(name) =>
-                {
-                    name.clone()
-                }
-                [handle, method] => {
-                    let Some(target) = find_signal(elaborated, analyzed, handle)
-                        .filter(|(_, ty, _)| ty.unpacked_ranges().is_empty())
-                        .and_then(|(_, ty, _)| ty.class())
-                        .and_then(|class| elaborated.module_methods.target(class, method))
-                    else {
-                        return Ok(None);
-                    };
-                    target.to_owned()
-                }
-                _ => return Ok(None),
-            };
+            let member = &components[at..];
+            let (target, receiver) =
+                if let Some(target) = elaborated.generated_parameters.subroutine(member) {
+                    (target.to_owned(), None)
+                } else {
+                    match member {
+                        [name]
+                            if analyzed
+                                .parsed()
+                                .subroutine_names(&analyzed.name, &analyzed.packages)
+                                .contains(name) =>
+                        {
+                            (name.clone(), None)
+                        }
+                        [handle, method] => {
+                            let handle = handle.trim_end();
+                            let Some(target) = find_signal(elaborated, analyzed, handle)
+                                .filter(|(_, ty, _)| ty.unpacked_ranges().is_empty())
+                                .and_then(|(_, ty, _)| ty.class())
+                                .and_then(|class| elaborated.module_methods.target(class, method))
+                            else {
+                                return Ok(None);
+                            };
+                            (target.to_owned(), Some(handle.to_owned()))
+                        }
+                        _ => return Ok(None),
+                    }
+                };
             return Ok(Some(Found {
                 rooted: false,
                 levels: 0,
@@ -449,6 +464,7 @@ impl<'a> Hierarchy<'a> {
                 length: components.len(),
                 selects: false,
                 constant: None,
+                receiver,
                 target,
                 r#type: subroutine_placeholder_type(),
                 is_net: false,
@@ -476,6 +492,7 @@ impl<'a> Hierarchy<'a> {
                     length: components.len(),
                     selects: false,
                     constant: Some(constant),
+                    receiver: None,
                     target: components[at].clone(),
                     r#type,
                     is_net: false,
@@ -507,6 +524,7 @@ impl<'a> Hierarchy<'a> {
             length,
             selects,
             constant: None,
+            receiver: None,
             target,
             r#type,
             is_net,
@@ -528,7 +546,7 @@ impl<'a> Hierarchy<'a> {
                 .walk(module, components, 0, lookup)?
                 .filter(|found| !found.path.is_empty()));
         }
-        if lookup == Lookup::Signal && elaborated.generated_parameter(components) {
+        if elaborated.generated(components, lookup) {
             return self.walk(module, components, 0, lookup);
         }
         // Interface instances are flattened into the module's signals, rather
@@ -853,6 +871,9 @@ pub(super) fn resolve(
     let analyzed = &hierarchy.analyzed[&hierarchy.keys[&module].name];
     let mut references = Vec::new();
     let mut calls = Vec::new();
+    // The lexical scan loses the boundary between an escaped identifier
+    // and a following index. Let the typed call supply those paths.
+    let precise = |components: &[String]| !components.iter().any(|part| part.starts_with('\\'));
     for components in analyzed
         .parsed()
         .hierarchical_names(&analyzed.name, &analyzed.packages)
@@ -885,7 +906,8 @@ pub(super) fn resolve(
         if !matches!(
             resolve_name(hierarchy, module, &components, &mut references),
             Ok(true)
-        ) {
+        ) && precise(&components)
+        {
             let _ = resolve_call(hierarchy, module, &components, &mut calls);
         }
     }
@@ -900,7 +922,8 @@ pub(super) fn resolve(
             if !matches!(
                 resolve_name(hierarchy, module, &components, &mut references),
                 Ok(true)
-            ) {
+            ) && precise(&components)
+            {
                 let _ = resolve_call(hierarchy, module, &components, &mut calls);
             }
         }
@@ -984,7 +1007,7 @@ fn follow(
         root_name(hierarchy, components, lookup)?
     } else if starts_at_instance(elaborated, components)
         || components[0] == hierarchy.authored_name(module)
-        || (lookup == Lookup::Signal && elaborated.generated_parameter(components))
+        || elaborated.generated(components, lookup)
     {
         hierarchy
             .downward(module, components, lookup)?
@@ -1300,8 +1323,7 @@ pub(super) fn resolve_call(
         written,
         start,
         path: found.path,
-        receiver: (components.last() != Some(&found.target))
-            .then(|| components[components.len() - 2].clone()),
+        receiver: found.receiver,
         targets: found
             .modules
             .into_iter()
@@ -1736,11 +1758,20 @@ fn find_instance<'a>(
         let position = positions.entry(&instance.instance_name).or_default();
         let index = instance.array_index_base + *position;
         *position += 1;
-        let matches = if instance.array_element.is_some() {
-            name.strip_prefix(instance.instance_name.as_str())
-                .is_some_and(|rest| rest == format!("[{index}]"))
+        let Some(suffix) = name.strip_prefix(instance.instance_name.as_str()) else {
+            continue;
+        };
+        // A top-level escaped identifier is stored without its whitespace
+        // terminator. A call keeps that boundary before an array index.
+        let suffix = if instance.instance_name.starts_with('\\') {
+            suffix.strip_prefix(' ').unwrap_or(suffix)
         } else {
-            name == instance.instance_name
+            suffix
+        };
+        let matches = if instance.array_element.is_some() {
+            suffix == format!("[{index}]")
+        } else {
+            suffix.is_empty()
         };
         if matches {
             return Some(((instance.instance_name.clone(), index), instance));
