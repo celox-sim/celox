@@ -812,6 +812,20 @@ fn clocking_targets(
     targets
 }
 
+/// The IR expands an unpacked structure port into member ports. Its
+/// nested aggregates and leaves must follow the same binding as the root.
+fn structure_member_paths(base: &str, ty: &Type) -> impl Iterator<Item = String> {
+    ty.structure_aggregates(base)
+        .into_iter()
+        .skip(1)
+        .map(|(name, _)| name)
+        .chain(
+            ty.structure_leaves()
+                .into_iter()
+                .map(move |(path, _)| format!("{base}.{path}")),
+        )
+}
+
 pub(super) fn binding_names_with_prefix(
     module: &Module,
     symbols: &scope::ScopeSymbols,
@@ -853,6 +867,8 @@ fn binding_names(
     );
     names.extend(module.signals.iter().map(|signal| signal.name.clone()));
     names.extend(module.ports.iter().map(|port| port.name.clone()));
+    // References may include structure members, before port expansion.
+    names.extend(references.keys().cloned());
     names.extend(symbols.type_aliases.keys().cloned());
     names.extend(symbols.functions.keys().cloned());
     // An imported DPI function belongs to the interface even though

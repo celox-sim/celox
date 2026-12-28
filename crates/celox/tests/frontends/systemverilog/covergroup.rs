@@ -9251,7 +9251,7 @@ endinterface
         ),
     ];
     // What rejects an access whatever the member holds: a structure member
-    // through a port view or a virtual interface of the interface, and a
+    // through a virtual interface, and a
     // hierarchical name of a structure; an assignment of a whole fixed-size
     // array of handles of another instance, which binding types as one
     // handle; a method of a container through a virtual interface.
@@ -9294,6 +9294,7 @@ endinterface
                             .collect::<Vec<_>>()
                             .join(" ");
                         let earlier = structure
+                            && !matches!(channel, "port" | "modport")
                             && structures.iter().any(|text| error.contains(text))
                             || member == "fx"
                                 && body.contains(" = ")

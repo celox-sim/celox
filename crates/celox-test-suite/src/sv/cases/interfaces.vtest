@@ -1978,3 +1978,77 @@ endmodule
 "#)
   (top Top) (run_until 3)
   (assert_eq driven 18) (assert_eq incremented 12))
+
+(case forwarded_struct_view
+  ; The input names both fields of the original packet (7.2, 25.5).
+  (source "forward.sv" #"
+package Types;
+    typedef struct { int id; bit valid; } Header;
+    typedef struct { Header h; string text; } Packet;
+endpackage
+interface Bus;
+    Types::Packet packet = '{h:'{id:7, valid:1}, text:"boot"};
+    modport reader(input packet);
+endinterface
+module Client(Bus.reader p, output int before_id, after_id);
+    Types::Packet snapshot;
+    initial begin
+        snapshot = p.packet;
+        #2;
+        if (snapshot.h.valid && snapshot.text == "boot")
+            before_id = snapshot.h.id;
+        if (p.packet.text == "ready")
+            after_id = p.packet.h.id;
+    end
+endmodule
+module Relay(Bus.reader link, output int a, b);
+    Client c(link, a, b);
+endmodule
+module Top(output int first_id, last_id);
+    Bus bus();
+    Relay r(bus, first_id, last_id);
+    initial begin
+        #1 bus.packet.h.id = 42;
+        bus.packet.text = "ready";
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first_id 7) (assert_eq last_id 42))
+
+(case interface_struct_member_bindings
+  ; The interface and the module bind the same leaf of the record.
+  (source "nested.sv" #"
+package Types;
+    typedef struct { int left, right; } Pair;
+endpackage
+interface Bus;
+    Types::Pair data;
+    modport send(output data);
+    modport recv(input data);
+endinterface
+module Writer(Bus.send p);
+    initial begin
+        #1 p.data = '{left:3, right:4};
+        #2 p.data.left = 9;
+    end
+endmodule
+interface Observer(Bus.recv p);
+    int first_sum, last_sum;
+    initial begin
+        #2 first_sum = p.data.left + p.data.right;
+        #2 last_sum = p.data.left + p.data.right;
+    end
+endinterface
+module Top(output int first_sum, last_sum);
+    Bus bus();
+    Writer w(bus);
+    Observer observer(bus);
+    initial begin
+        #5 first_sum = observer.first_sum;
+        last_sum = observer.last_sum;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq first_sum 7) (assert_eq last_sum 13))
