@@ -330,6 +330,9 @@ impl Source {
                     // A hierarchical name calls the subroutine of the other
                     // instance as the module's subroutine of its name, which
                     // the caller supplies; the calls bind by its signature.
+                    imported
+                        .hierarchical_dpi
+                        .extend_from_slice(bindings.hierarchical.dpi_imports);
                     for subroutine in bindings.hierarchical.subroutines {
                         let formals = subroutine
                             .formals

@@ -4224,7 +4224,7 @@ pub struct DpiImport {
 
 impl DpiImport {
     /// This import under the SystemVerilog name `name`, keeping its C name.
-    pub(crate) fn renamed(&self, name: String) -> Self {
+    pub fn renamed(&self, name: String) -> Self {
         Self {
             name,
             ..self.clone()

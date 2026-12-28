@@ -61,6 +61,12 @@ pub(crate) fn module_subroutine_names(tree: &SyntaxTree) -> Vec<String> {
                     names.push(instances::normalize_identifier(&routine.name.spelling));
                 }
             }
+            BodyItemKind::Dpi(id) => {
+                let declaration = native.dpi_declaration(*id);
+                if declaration.import {
+                    names.push(instances::normalize_identifier(&declaration.name.spelling));
+                }
+            }
             BodyItemKind::Region(items) => pending.extend(items.iter().rev().copied()),
             _ => {}
         }

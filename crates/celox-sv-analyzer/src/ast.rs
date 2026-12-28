@@ -291,6 +291,8 @@ pub(crate) struct ModuleParameterBindings<'a> {
 pub struct HierarchicalObjects<'a> {
     pub signals: &'a [HierarchicalSignal],
     pub subroutines: &'a [HierarchicalSubroutine],
+    /// DPI-C imports of other instances under the calling module's paths.
+    pub dpi_imports: &'a [crate::ir::DpiImport],
 }
 
 /// A function or task of another instance that hierarchical names of the
