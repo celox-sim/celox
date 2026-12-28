@@ -3317,15 +3317,6 @@ impl InterfaceDecl {
         let unit = tree.root_unit()?;
         let native = tree.declarations();
         let interface_name = native_name(&unit.name);
-        if native.types.iter().any(|ty| {
-            unit.tokens.start <= ty.tokens.start
-                && ty.tokens.end <= unit.tokens.end
-                && matches!(ty.kind, native::DataTypeKind::Enum { .. })
-        }) {
-            return Err(unsupported(format!(
-                "enum type in interface `{interface_name}`"
-            )));
-        }
         let span = file.unit_span(unit)?;
         let mut interface = Self {
             scope: handle,
@@ -3646,12 +3637,8 @@ impl InterfaceDecl {
                         self.name
                     )));
                 }
-                if !alias.dimensions.is_empty() {
-                    return Err(unsupported(format!(
-                        "unpacked typedef in interface `{}`",
-                        self.name
-                    )));
-                }
+                // The alias and its unpacked dimensions are elaborated
+                // in the scope of each instance, just like a packed type.
                 self.declare(native_name(&alias.name))?;
                 self.types.insert(native_name(&alias.name), span);
                 self.items.push(Item::Constant {

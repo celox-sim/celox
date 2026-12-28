@@ -788,3 +788,38 @@ fn rejects_class_declared_in_interface_however_it_is_elaborated() {
         );
     }
 }
+
+#[test]
+fn interface_ports_retain_distinct_enum_declarations() {
+    for (ports, connection, assignment) in [
+        ("I p, I q", "first, second", "p.s = q.s"),
+        ("I p, I q", "first, second", "p.s = q.B"),
+        ("I p", "first", "p.s = first.s"),
+        ("I p[1:0]", "lanes", "p[0].s = p[1].s"),
+    ] {
+        let local = if ports == "I p" { "I first();" } else { "" };
+        let source = format!(
+            "interface I;
+                typedef enum {{ A, B }} E;
+                E s;
+             endinterface
+             module Consumer({ports});
+                {local}
+                initial {assignment};
+             endmodule
+             module Top;
+                I first(), second(), lanes[2]();
+                Consumer check_ports({connection});
+             endmodule"
+        );
+        let error =
+            Simulator::from_sv_sources(vec![(source.as_str(), Path::new("ports.sv"))], "Top")
+                .build_cranelift()
+                .expect_err("different interface instances declare distinct enums")
+                .to_string();
+        assert!(
+            error.contains("distinct enum types"),
+            "{assignment}: {error}"
+        );
+    }
+}

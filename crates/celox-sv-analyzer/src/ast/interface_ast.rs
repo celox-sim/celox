@@ -65,7 +65,17 @@ pub(super) fn analyze(
         session.next_call_site += view.sites;
         return Ok(view.module.clone());
     }
+    // The first pass needs a scope even for types used by the parameters
+    // themselves. The declarations are rebound with their resolved values.
     let values = bindings.values;
+    let scope = source::analysis_scope(
+        &instances::normalize_identifier(&tree.root_name()?),
+        values,
+        bindings.types,
+        &[],
+        &mut session.types,
+    );
+    let parent_scope = session.scope.replace(scope);
     let first_site = session.next_call_site;
     // What the body binds of its covergroup types is of this instance.
     let outer = session.enter_interface_body();
@@ -80,6 +90,7 @@ pub(super) fn analyze(
         outward,
     );
     session.leave_interface_body(outer);
+    session.scope = parent_scope;
     if type_view && let Ok(module) = &module {
         session.type_interface = Some(TypeInterfaceView {
             tree: tree.syntax_tree.clone(),
@@ -405,6 +416,13 @@ fn signature_from(
     };
     let tree = &timed;
     let interface = instances::normalize_identifier(&tree.root_name()?);
+    session.scope = Some(source::analysis_scope(
+        &interface,
+        overrides,
+        &[],
+        &[],
+        &mut session.types,
+    ));
     let empty = ModuleInterfaces::default();
     let interfaces = InterfaceLookup {
         configured: None,
@@ -464,10 +482,8 @@ fn signature_from(
         tree, session, &env, &aliases, true,
     )?;
     // The members of an enumeration type, header ports included, whose type
-    // the module's ports do not keep. An enumeration type is declared outside
-    // the interface (one inside it is rejected, see
-    // `interfaces::InterfaceDecl::collect`), whose bounds took their values
-    // where it was declared.
+    // the module's ports do not keep. Keep the domain bound in the
+    // declaring scope, including this specialization's own types.
     let enumerations = module
         .ports
         .iter()

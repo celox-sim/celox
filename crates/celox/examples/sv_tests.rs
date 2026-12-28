@@ -988,6 +988,34 @@ int minus(int x) { return x - 2; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_import_uses_enum_and_array_typedefs_of_its_interface() {
+        let sv = r#"interface Pipe #(parameter int N = 2);
+    typedef enum int { WAITING = 17, READY = 25 } state_t;
+    typedef int row_t[N:1];
+    import "DPI-C" function int advance(input state_t current, inout row_t row);
+    function automatic int step();
+        row_t data = '{17, 0};
+        int old = advance(READY, data);
+        return (old == WAITING && data[N] == 17) ? data[1] : 0;
+    endfunction
+endinterface
+module top;
+    Pipe p();
+    initial begin
+        if (p.step() != 42) $fatal(1, "per-instance typedefs");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int advance(int current, int *row) {
+    row[0] = row[1] + current;
+    return row[1];
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_virtual_interface_follows_array_ports_in_declaration_order() {
         let sv = r#"interface Device;
     import "DPI-C" increment = function int step(input int arg);

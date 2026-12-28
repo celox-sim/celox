@@ -288,6 +288,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "interfaces::enum_literals_through_aliased_ports at 1950:3: assert_eq x_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "interfaces::enum_literals_through_aliased_ports",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "interfaces::forwards_header_ports_through_modports",

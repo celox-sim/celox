@@ -738,7 +738,8 @@ pub(super) fn bind_alias(
         classes::enclosing_unit(syntax_tree.declarations(), alias.tokens),
         syntax_tree.declarations(),
         alias.tokens,
-        syntax_tree.generate_scope.as_deref(),
+        syntax_tree,
+        base.has_enumeration(),
         session,
     );
     // An expression's type already has an identity, even when
@@ -919,11 +920,26 @@ pub(super) fn declaring_scope(
     unit: Option<&celox_sv_syntax::Unit>,
     declarations: &celox_sv_syntax::Declarations,
     tokens: celox_sv_syntax::TokenRange,
-    generate: Option<&GenerateScope>,
+    tree: &AnalysisContext<'_>,
+    enumeration: bool,
     session: &Session,
 ) -> Option<Arc<str>> {
     let mut scope = unit_scope(unit, session);
-    if let Some(generate) = generate.filter(|generate| generate.holds(declarations, tokens)) {
+    // An enum declared in a concrete interface instance is unique to
+    // that instance (6.22). A virtual interface signature and its methods
+    // have no instance path and share the specialization's enum (25.9).
+    if enumeration
+        && unit.is_some_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Interface)
+        && let Some(instance) = &tree.interface_instance
+        && let Some(parent) = &scope
+    {
+        scope = Some(format!("{parent}.{instance}").into());
+    }
+    if let Some(generate) = tree
+        .generate_scope
+        .as_deref()
+        .filter(|generate| generate.holds(declarations, tokens))
+    {
         scope = Some(match scope {
             Some(scope) => format!("{scope}.{}", generate.path).into(),
             None => generate.path.clone(),
