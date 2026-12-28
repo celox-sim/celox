@@ -2657,12 +2657,13 @@ fn written_arguments(
     // interface for a call through a handle, or of the calling module or
     // interface itself, and otherwise of the compilation unit or a package
     // that `imports` import it from.
-    // A compilation-unit declaration is visible only in its own file.
+    // Compilation-unit names and generate block spans are local to a file.
     let in_scope = |filter: &dyn Fn(&Scope) -> bool| -> Vec<&SubroutinePorts> {
         declared
             .iter()
             .filter(|(scope, index, _)| {
-                (*scope != Scope::Unit || *index == file_index) && filter(scope)
+                (*index == file_index || !matches!(scope, Scope::Unit | Scope::Generate(_)))
+                    && filter(scope)
             })
             .map(|(_, _, ports)| ports)
             .collect()
@@ -2679,7 +2680,22 @@ fn written_arguments(
             None => in_scope(&|scope| matches!(scope, Scope::Interface(_))),
         }
     } else {
-        let own = in_scope(&|scope| scope == local);
+        // A simple name binds to the innermost enclosing block that
+        // declares it. A sibling block's declaration is never visible.
+        let call_span = file.span(call.tokens)?;
+        let enclosing = declared
+            .iter()
+            .filter_map(|(scope, index, _)| match scope {
+                Scope::Generate((start, end))
+                    if *index == file_index && *start <= call_span.0 && call_span.1 <= *end =>
+                {
+                    Some((end - start, scope))
+                }
+                _ => None,
+            })
+            .min_by_key(|(size, _)| *size)
+            .map_or(local, |(_, scope)| scope);
+        let own = in_scope(&|scope| scope == enclosing);
         if own.is_empty() {
             in_scope(&|scope| match scope {
                 Scope::Package(package) => imports.iter().any(|(imported, item)| {
@@ -2949,6 +2965,9 @@ enum Scope {
     Module(String),
     Interface(String),
     Package(String),
+    /// A generate block is a scope, including an unnamed or implicit
+    /// block of a conditional generate construct (23.9, 27.5).
+    Generate(Span),
     /// A class or program, whose subroutines a module cannot call by a
     /// plain name.
     Other,
@@ -2957,7 +2976,7 @@ enum Scope {
 }
 
 impl Scope {
-    /// The design elements and classes of `file` with their spans.
+    /// The design elements, generate blocks and classes with their spans.
     fn collect(file: &File<'_>) -> Converted<Vec<(Span, Self)>> {
         let mut scopes = Vec::new();
         let native = file.syntax_tree.declarations();
@@ -2969,6 +2988,11 @@ impl Scope {
                 native::UnitKind::Package => Self::Package(name),
                 _ => Self::Other,
             };
+            if matches!(scope, Self::Module(_) | Self::Interface(_)) {
+                for span in block_spans(unit, file)? {
+                    scopes.push((span, Self::Generate(span)));
+                }
+            }
             scopes.push((file.unit_span(unit)?, scope));
         }
         for item in &native.body_items {
