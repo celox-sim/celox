@@ -266,13 +266,29 @@ impl ModuleBinding<'_> {
                     .retain(|name| name.contains("::") || functions.contains(name));
                 bound.comb_processes.clear();
                 bound.ff_processes.clear();
+                // Record names before the member signals become a single
+                // port. Reads and whole-record copies use the individual
+                // fields, including nested covergroup handles (19.3, 25.3).
+                covergroups::record_outside_names(session, &tree.functions, &bound);
                 let targets = port_references(port, symbols, None);
-                let members = port
+                let mut members = port
                     .all_members
                     .iter()
                     .chain(targets.iter().map(|(name, _)| name))
                     .map(|name| names[name].clone())
                     .collect::<HashSet<_>>();
+                // Do not also import the structure's members as locals
+                // in the receiving scope (7.2, 25.5).
+                let fields = bound
+                    .signals
+                    .iter()
+                    .filter(|signal| {
+                        signal.r#type.structure_identity().is_some()
+                            && members.contains(&signal.name)
+                    })
+                    .flat_map(|signal| structure_member_paths(&signal.name, &signal.r#type))
+                    .collect::<Vec<_>>();
+                members.extend(fields);
                 // Declaration initializers of interface variables belong to the
                 // actual instance, not to each module receiving its port view,
                 // as do the samplers of its covergroups.
@@ -335,7 +351,6 @@ impl ModuleBinding<'_> {
                 bound
                     .signals
                     .retain(|signal| !members.contains(&signal.name));
-                covergroups::record_outside_names(session, &tree.functions, &bound);
                 self.imported.extend(&bound);
             }
         }

@@ -2023,6 +2023,20 @@ fn assert_sv_rejected(source: &str, expected_substring: &str) {
 }
 
 #[test]
+fn a_struct_field_on_an_input_modport_cannot_receive_a_message() {
+    assert_sv_rejected(
+        "package P; typedef struct { int x, y; } Pair; endpackage
+         interface Bus; P::Pair data; modport read(input data); endinterface
+         module Reader(Bus.read p);
+             mailbox m = new;
+             initial begin m.put(1); m.get(p.data.x); end
+         endmodule
+         module Top; Bus b(); Reader r(b); endmodule",
+        "cannot be written",
+    );
+}
+
+#[test]
 fn ordinary_const_variables_cannot_receive_output_or_inout_connections() {
     for direction in ["output", "inout"] {
         let source = format!(
