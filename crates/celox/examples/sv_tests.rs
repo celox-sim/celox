@@ -988,6 +988,59 @@ int minus(int x) { return x - 2; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_virtual_interface_calls_dispatch_on_the_handle() {
+        let sv = r#"interface Registers;
+    int base;
+    import "DPI-C" plus_two = function int add(input int a = base);
+    import "DPI-C" function void edit(inout int row[]);
+    import "DPI-C" context function int at_line(input int x, input int expected);
+    import "DPI-C" function int measure(input int x, output int result);
+    function automatic int total(input int a);
+        return add(a) + base;
+    endfunction
+    modport client(import add, edit, total, at_line, measure);
+endinterface
+module top;
+    Registers a(), b();
+    virtual Registers.client via;
+    int data[5:4], result;
+    bit [1:0] ok = 2'b10;
+    initial begin
+        a.base = 10;
+        b.base = 40;
+        via = a;
+        if (via.add() != 12 || via.total(30) != 42) $fatal(1, "first");
+        if ($bits(via.measure(7, result)) != 32 || result != 0) $fatal(1, "query");
+        via = b;
+        if (via.add() != 42 || via.add(.a(10)) != 12) $fatal(1, "second");
+        `line 115 "site.sv" 0
+        if (!via.at_line(.expected(115), .x(40))) $fatal(1, "caller");
+        if (!ok[via.at_line(40, 116)]) $fatal(1, "index");
+        data = '{17,25};
+        via.edit(data);
+        if (data[5] != 17 || data[4] != 42) $fatal(1, "copy back");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int plus_two(int a) { return a + 2; }
+int measure(int x, int *out) { return *out = x; }
+int at_line(int x, int expected) {
+    const char *file;
+    int line;
+    return svGetCallerInfo(&file, &line) && x == 40 && line == expected
+        && !strcmp(file, "site.sv");
+}
+void edit(const svOpenArrayHandle row) {
+    int *p = svGetArrayPtr(row);
+    if (p && svLeft(row, 1) == 5 && svRight(row, 1) == 4) p[0] += p[1];
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_imports_keep_their_declared_prototypes() {
         let sv = r#"module Model #(parameter int W = 8);
     import "DPI-C" sum_rows = function int sum(inout int data[]);

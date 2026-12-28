@@ -57,6 +57,13 @@ impl Clone for ParsedSource {
     }
 }
 
+pub(crate) struct InterfaceSubroutine {
+    pub interface: String,
+    pub name: String,
+    pub formals: Vec<String>,
+    pub dpi: bool,
+}
+
 impl ParsedSource {
     pub(crate) fn tree(&self) -> &source_tree::SourceTree {
         &self.tree
@@ -283,13 +290,12 @@ impl ParsedSource {
             .collect()
     }
 
-    /// The subroutines that each interface in `interfaces` declares, with
-    /// the names of their formals in order (IEEE 1800-2023 13.3, 13.4), or
-    /// `None` for a DPI import (35.5).
+    /// The tasks, functions and DPI imports each interface declares,
+    /// with the names of their formals (13.3, 13.4, 35.5).
     pub(crate) fn interface_subroutine_formals(
         &self,
         interfaces: &fxhash::FxHashSet<String>,
-    ) -> Vec<(String, String, Option<Vec<String>>)> {
+    ) -> Vec<InterfaceSubroutine> {
         let native = self.tree.declarations();
         let mut found = Vec::new();
         for unit in native.all_units() {
@@ -298,16 +304,26 @@ impl ParsedSource {
                 continue;
             }
             for item in &unit.items {
-                // A DPI import has no formal names to call it with here; a
-                // call through a virtual interface is rejected by name.
                 if let celox_sv_syntax::BodyItemKind::Dpi(id) = native.body_item(*item).kind {
                     let dpi = native.dpi_declaration(id);
                     if dpi.import {
-                        found.push((
-                            name.clone(),
-                            ast::instances::normalize_identifier(&dpi.name.spelling),
-                            None,
-                        ));
+                        found.push(InterfaceSubroutine {
+                            interface: name.clone(),
+                            name: ast::instances::normalize_identifier(&dpi.name.spelling),
+                            formals: dpi
+                                .ports
+                                .iter()
+                                .map(|port| {
+                                    port.name
+                                        .as_ref()
+                                        .map(|name| {
+                                            ast::instances::normalize_identifier(&name.spelling)
+                                        })
+                                        .unwrap_or_default()
+                                })
+                                .collect(),
+                            dpi: true,
+                        });
                     }
                     continue;
                 }
@@ -329,11 +345,12 @@ impl ParsedSource {
                     .filter_map(|port| port.name.as_ref())
                     .map(|name| ast::instances::normalize_identifier(&name.spelling))
                     .collect();
-                found.push((
-                    name.clone(),
-                    ast::instances::normalize_identifier(&subroutine.name.spelling),
-                    Some(formals),
-                ));
+                found.push(InterfaceSubroutine {
+                    interface: name.clone(),
+                    name: ast::instances::normalize_identifier(&subroutine.name.spelling),
+                    formals,
+                    dpi: false,
+                });
             }
         }
         found

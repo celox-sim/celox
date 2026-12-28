@@ -6,6 +6,7 @@ use super::*;
 pub(super) fn enter_method_call(
     id: ExprId,
     args: &[celox_sv_syntax::Argument],
+    permits: &mut chandles::Permits,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -28,6 +29,31 @@ pub(super) fn enter_method_call(
             &formals,
         )?,
     };
+    let shapes = dimensions.subroutine_param_shapes.get(&name);
+    if let objects::Receiver::Handle(handle) = receiver
+        && let Some(params) = shapes
+        && (params.iter().any(|param| param.dpi != DpiFormal::default())
+            || (dimensions.type_query
+                && virtual_interfaces::native_type(tree, session, handle, native, dimensions)
+                    .is_some()))
+    {
+        // A virtual interface dispatches an import with its handle
+        // first. The other actuals need DPI array and output binding,
+        // and a context wrapper receives this call's source location.
+        // A type query checks the dispatcher's entire signature, even
+        // for a scalar input without special DPI argument handling.
+        let actuals: Vec<_> = std::iter::once(Some(handle)).chain(actuals).collect();
+        expressions::check_query_omissions(&name, &actuals, dimensions)?;
+        let mut order = method_order(order, 1);
+        // The caller's location follows the authored arguments, even
+        // when named arguments are evaluated out of formal order.
+        if !order.is_empty() {
+            order.extend(order.len()..params.len());
+        }
+        return enter_subroutine_call(
+            id, name, actuals, order, 1, permits, native, tree, session, dimensions,
+        );
+    }
     let mut children = Vec::new();
     if let objects::Receiver::Handle(handle) = receiver {
         children.push((handle, None));
@@ -35,7 +61,6 @@ pub(super) fn enter_method_call(
     // The shapes of the formals, after `this` of a method
     // that is not static, receive assignment patterns.
     let first = usize::from(receiver != objects::Receiver::Static);
-    let shapes = dimensions.subroutine_param_shapes.get(&name);
     for (position, value) in actuals.iter().enumerate() {
         let Some(value) = *value else { continue };
         references::check_actual(
@@ -240,7 +265,10 @@ pub(super) fn enter_call(
             id, name, args, scope, permits, jobs, values, native, tree, session, dimensions,
         );
     } else {
-        enter_subroutine_call(id, name, args, permits, native, tree, session, dimensions)?
+        let (actuals, order) = arguments(&name, args, dimensions)?;
+        enter_subroutine_call(
+            id, name, actuals, order, 0, permits, native, tree, session, dimensions,
+        )?
     }))
 }
 
@@ -589,16 +617,19 @@ fn enter_system_call(
 fn enter_subroutine_call(
     id: ExprId,
     name: String,
-    args: &[celox_sv_syntax::Argument],
+    actuals: Vec<Option<ExprId>>,
+    order: Vec<usize>,
+    first: usize,
     permits: &mut chandles::Permits,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Operands> {
-    let (actuals, order) = arguments(&name, args, dimensions)?;
+    // A modport restricts method selection. Pass the receiver as is,
+    // without assigning it to an unrestricted virtual interface (25.9).
     let mut sequences = Vec::new();
-    for (position, id) in actuals.iter().enumerate() {
+    for (position, id) in actuals.iter().enumerate().skip(first) {
         if let Some(id) = id {
             if dimensions.type_query {
                 dimensions::validate_query_actual(*id, tree, session, dimensions)?;
@@ -632,7 +663,7 @@ fn enter_subroutine_call(
                     let mismatch = || {
                         unsupported(format!(
                             "DPI-C sized array shape mismatch for argument {} of `{name}`",
-                            position + 1
+                            position + 1 - first
                         ))
                     };
                     let to = shape
@@ -650,7 +681,7 @@ fn enter_subroutine_call(
             check_argument(
                 &name,
                 position,
-                position + 1,
+                position + 1 - first,
                 *id,
                 native,
                 tree,
@@ -685,6 +716,9 @@ fn enter_subroutine_call(
         .enumerate()
         .filter_map(|(position, id)| {
             id.map(|id| {
+                if position < first {
+                    return (id, None);
+                }
                 let direction = dimensions
                     .subroutine_directions
                     .get(&name)
@@ -722,6 +756,19 @@ fn enter_subroutine_call(
     ))
 }
 
+/// Evaluate the receiver before the actuals. Preserve an explicit
+/// order only for reordered arguments so a positional call can also
+/// serve as a runtime select index.
+fn method_order(order: Vec<usize>, handles: usize) -> Vec<usize> {
+    if order.iter().enumerate().all(|(at, index)| at == *index) {
+        Vec::new()
+    } else {
+        (0..handles)
+            .chain(order.into_iter().map(|index| index + handles))
+            .collect()
+    }
+}
+
 /// The call of a class method, of its bound receiver and actuals.
 pub(super) fn finish_method_call(call: Box<MethodCall>, operands: Vec<Expr>) -> Converted<Expr> {
     let MethodCall {
@@ -751,14 +798,7 @@ pub(super) fn finish_method_call(call: Box<MethodCall>, operands: Vec<Expr>) -> 
     args.extend(selection.map(Some));
     // Omitted arguments take their defaults (13.5.3).
     args.resize(formals + handles, None);
-    // The receiver is evaluated before the actuals.
-    let arg_order = if order.iter().enumerate().all(|(at, index)| at == *index) {
-        Vec::new()
-    } else {
-        (0..handles)
-            .chain(order.into_iter().map(|index| index + handles))
-            .collect()
-    };
+    let arg_order = method_order(order, handles);
     Ok(Expr::Call {
         callee: Callee::Subroutine(name),
         args,
