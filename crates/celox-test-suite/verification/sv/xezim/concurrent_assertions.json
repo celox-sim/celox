@@ -299,6 +299,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "concurrent_assertions::timed_history_with_two_async_controls at 1301:3: assert_eq history: expected 0xe3, got 0x1bc",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::timed_history_with_two_async_controls",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "concurrent_assertions::unknown_predicates_and_disable_conditions",
