@@ -663,6 +663,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:11: error: Array a needs an array index here.\n<case>/source_0.sv:12: error: Array c needs an array index here.\n2 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "operators::conditional_fixed_array_elements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

@@ -305,7 +305,7 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
                     .collect::<Option<Vec<_>>>()?;
                 stream.evaluate(&values)
             }
-            Callee::ChandleConditional { .. } => {
+            Callee::ElementConditional(_) => {
                 let [value] = args.as_slice() else {
                     return None;
                 };

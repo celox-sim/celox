@@ -206,6 +206,26 @@ pub(super) fn lower_bits_with_context(
     context_width: Option<usize>,
     context_signed: Option<bool>,
 ) -> Option<(celox_slt::NodeId, HashSet<VarAtomBase<SourceVarId>>)> {
+    // Keep the mux intact through call hoisting. Lower each operand once,
+    // using the original arms to compare complete unpacked elements.
+    let (expr, context_width, context_signed, elements) = if let sv::ir::Expr::Call {
+        callee: sv::ir::Callee::ElementConditional(layout),
+        args,
+        ..
+    } = expr
+    {
+        let [Some(value @ sv::ir::Expr::Mux { .. })] = args.as_slice() else {
+            return None;
+        };
+        (
+            value,
+            Some(layout.width),
+            Some(false),
+            Some(layout.as_ref()),
+        )
+    } else {
+        (expr, context_width, context_signed, None)
+    };
     match expr {
         sv::ir::Expr::Ident(name) => {
             let Some(id) = name_to_id.get(name).copied() else {
@@ -860,39 +880,16 @@ pub(super) fn lower_bits_with_context(
                     then_expr,
                     else_expr,
                 })
+            } else if let Some(layout) = elements {
+                let node =
+                    lower_element_conditional(arena, condition, then_expr, else_expr, layout)?;
+                return Some((node, sources));
             } else {
                 celox_frontend_core::symbolic::conditional::integral_conditional(
                     arena, condition, then_expr, else_expr,
                 )
             };
             Some((node.ok()?, sources))
-        }
-        sv::ir::Expr::Call {
-            callee:
-                sv::ir::Callee::ChandleConditional {
-                    width,
-                    element_width,
-                },
-            args,
-            ..
-        } => {
-            let [Some(value)] = args.as_slice() else {
-                return None;
-            };
-            let (value, sources) = lower_expr_with_context(
-                value,
-                variables,
-                name_to_id,
-                constants,
-                parameter_types,
-                arena,
-                Some(*width),
-                Some(false),
-            )?;
-            Some((
-                lower_chandle_conditional(arena, value, *width, *element_width)?,
-                sources,
-            ))
         }
         sv::ir::Expr::Call {
             callee: sv::ir::Callee::Lookup { width, signed },

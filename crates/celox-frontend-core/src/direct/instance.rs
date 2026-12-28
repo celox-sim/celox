@@ -159,7 +159,7 @@ impl Expr {
                 a.relocate(base);
                 b.relocate(base);
             }
-            Op::Mux(c, a, b) => {
+            Op::Mux(c, a, b) | Op::ElementMux(_, c, a, b) => {
                 c.relocate(base);
                 a.relocate(base);
                 b.relocate(base);
@@ -562,7 +562,7 @@ fn substitute(
             visit(a);
             visit(b);
         }
-        Op::Mux(c, a, b) => {
+        Op::Mux(c, a, b) | Op::ElementMux(_, c, a, b) => {
             visit(c);
             visit(a);
             visit(b);
@@ -580,7 +580,9 @@ fn pure_sample(e: &Expr) -> bool {
             pure_sample(a)
         }
         Op::Binary(_, a, b) | Op::Slice(a, b) => pure_sample(a) && pure_sample(b),
-        Op::Mux(c, a, b) => pure_sample(c) && pure_sample(a) && pure_sample(b),
+        Op::Mux(c, a, b) | Op::ElementMux(_, c, a, b) => {
+            pure_sample(c) && pure_sample(a) && pure_sample(b)
+        }
         Op::Concat(parts) => parts.iter().all(pure_sample),
         _ => false,
     }

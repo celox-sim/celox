@@ -4971,6 +4971,34 @@ int read_row(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_ambiguous_fixed_array_conditionals_compare_real_values() {
+        let sv = r#"module top;
+    import "DPI-C" function int check_rows(input real a[][], input shortreal b[]);
+    real a[2][2], b[2][2];
+    shortreal c[2], d[2];
+    logic choose;
+    initial begin
+        a = '{'{2.0, -0.0}, '{4.5, -7.0}};
+        b = '{'{2.0,  0.0}, '{4.5,  6.0}};
+        c = '{-2.25, -1.5};
+        d = '{-2.25, 4.25};
+        choose = 1'bx;
+        if (!check_rows(choose ? a : b, choose ? c : d)) $fatal(1);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_rows(const svOpenArrayHandle a, const svOpenArrayHandle b) {
+    double *p = svGetArrElemPtr2(a, 0, 0), *q = svGetArrElemPtr2(a, 0, 1);
+    double *r = svGetArrElemPtr2(a, 1, 0), *s = svGetArrElemPtr2(a, 1, 1);
+    float *u = svGetArrElemPtr1(b, 0), *v = svGetArrElemPtr1(b, 1);
+    return p && q && r && s && u && v && *p == 2.0 && *q == 0.0
+        && *r == 0.0 && *s == 0.0 && *u == -2.25f && *v == 0.0f;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_pattern_captures_property_and_element_owners() {
         let sv = r#"module top;
     typedef int row_t[5:2];

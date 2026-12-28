@@ -611,7 +611,7 @@ fn expression_inputs(expr: &Expr, reads: &mut Reads) {
             expression_inputs(a, reads);
             expression_inputs(b, reads);
         }
-        Op::Mux(c, a, b) => {
+        Op::Mux(c, a, b) | Op::ElementMux(_, c, a, b) => {
             expression_inputs(c, reads);
             expression_inputs(a, reads);
             expression_inputs(b, reads);

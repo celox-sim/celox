@@ -983,6 +983,14 @@ pub enum Op {
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Power(Box<Expr>, Box<Expr>),
     Mux(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// A conditional of opaque values or arrays, with element-wise
+    /// defaults under an ambiguous predicate (IEEE 1800-2023 11.4.11).
+    ElementMux(
+        celox_design::ConditionalLayout,
+        Box<Expr>,
+        Box<Expr>,
+        Box<Expr>,
+    ),
     Select(Box<Expr>, usize),
     Slice(Box<Expr>, Box<Expr>),
     /// Count bits matching any control. Evaluate the data and controls
@@ -1051,7 +1059,7 @@ impl Expr {
                 a.input_ranges(f);
                 b.input_ranges(f);
             }
-            Op::Mux(c, a, b) => {
+            Op::Mux(c, a, b) | Op::ElementMux(_, c, a, b) => {
                 c.input_ranges(f);
                 a.input_ranges(f);
                 b.input_ranges(f);

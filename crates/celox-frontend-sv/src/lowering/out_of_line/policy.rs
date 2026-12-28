@@ -869,7 +869,7 @@ impl ProcModule<'_> {
                     },
                     sv::ir::Callee::String(_)
                     | sv::ir::Callee::Checked { .. }
-                    | sv::ir::Callee::ChandleConditional { .. }
+                    | sv::ir::Callee::ElementConditional(_)
                     | sv::ir::Callee::Lookup { .. }
                     | sv::ir::Callee::Stream(_) => {}
                     sv::ir::Callee::Subroutine(callee) => {

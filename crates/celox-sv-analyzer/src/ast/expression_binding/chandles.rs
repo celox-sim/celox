@@ -422,59 +422,6 @@ pub(in crate::ast) fn type_holds_chandle(ty: &Type) -> bool {
     ty.is_chandle() || holds_chandle(&procedural::dimensions_from_type(ty))
 }
 
-/// A conditional selects whole handles. If an ambiguous predicate selects
-/// differing branches, each unequal array element takes its default (11.4.11).
-pub(super) fn conditional_merge(
-    id: ExprId,
-    condition: ExprId,
-    target: Option<&VariableDimensions>,
-    tree: &AnalysisContext<'_>,
-    session: &mut Session,
-    dims: &PackedDimensions,
-) -> Converted<Option<Callee>> {
-    use semantic_types::{ArrayKind, TyData};
-    if !session.types.has_chandle() {
-        return Ok(None);
-    }
-    let native = tree.declarations();
-    let Some(mut ty) = expression_types::type_of(tree, session, id, native, dims)
-        .ok()
-        .or_else(|| target?.type_id(&mut session.types, &tree.functions, &dims.const_env))
-    else {
-        return Ok(None);
-    };
-    if !matches!(session.types.data(session.types.fixed_element(ty)), TyData::Chandle)
-        || expression_types::type_of(tree, session, condition, native, dims).is_ok_and(|predicate|
-            matches!(session.types.data(predicate), TyData::Packed(packed) if !packed.four_state))
-    {
-        return Ok(None);
-    }
-    let count = match session.types.data(ty) {
-        TyData::Array {
-            kind: ArrayKind::Fixed(range),
-            ..
-        } => range.size(),
-        _ => 1,
-    };
-    let mut width = 64u128;
-    while let TyData::Array {
-        kind: ArrayKind::Fixed(range),
-        element,
-    } = session.types.data(ty)
-    {
-        width = width
-            .checked_mul(range.size())
-            .ok_or_else(|| unsupported("chandle array conditional width"))?;
-        ty = *element;
-    }
-    let width =
-        usize::try_from(width).map_err(|_| unsupported("chandle array conditional width"))?;
-    Ok(Some(Callee::ChandleConditional {
-        width,
-        element_width: width / count as usize,
-    }))
-}
-
 pub(super) fn array_operand(
     id: ExprId,
     native: &Declarations,
