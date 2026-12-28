@@ -1,5 +1,31 @@
 (group hierarchical_references (category hierarchy))
 
+(case hierarchical_calls_share_package_functions
+  (source "hierarchical_package.sv" #"
+package math;
+    function automatic int offset(input int value);
+        int saved = value + 2;
+        return saved;
+    endfunction
+endpackage
+module Counter;
+    function automatic int compute(input int x);
+        return math::offset(x);
+    endfunction
+endmodule
+module Top(output int first, second);
+    Counter a(), b();
+    initial begin
+        first = a.compute(10);
+        second = b.compute(20);
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 1)
+  (assert_eq first 12)
+  (assert_eq second 22))
+
 ; Downward hierarchical names (IEEE 1800-2023 23.6) read nets and variables
 ; of instances below the referencing module.
 (case reads_signals_of_instances_below
