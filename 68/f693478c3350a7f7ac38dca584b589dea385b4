@@ -1,0 +1,6 @@
+Revision history for #7273:
+
+rev 2 (rebase) 2026-12-27 18:50 UTC — Mark the new public ContainerOp variant as a breaking Rust API change for exhaustive matches. No source changes.
+rev 1 (initial) 2026-12-27 18:50 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7273,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f1ef61e31fa9d5e8a599877bccaa7cbaf471a6cc","timestamp_iso":"2026-12-27T18:50:14Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"f1ef61e31fa9d5e8a599877bccaa7cbaf471a6cc","new_sha":"9e0d49067de039d56fa5476748449cbbbf06f8fa","timestamp_iso":"2026-12-27T18:50:14Z","reason":"Mark the new public ContainerOp variant as a breaking Rust API change for exhaustive matches. No source changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f1ef61e31fa9d5e8a599877bccaa7cbaf471a6cc...9e0d49067de039d56fa5476748449cbbbf06f8fa"}]} -->
