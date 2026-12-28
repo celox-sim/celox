@@ -151,12 +151,22 @@ impl ModuleBinding<'_> {
                 } else {
                     format!("{}${ordinal}", port.name)
                 };
+                let instance = match self.supplied.get(&format!("{}$$enum{ordinal}", port.name)) {
+                    Some(ConstExpr::Literal(value)) => {
+                        let path = expression_binding::string_literal_bytes(value)
+                            .and_then(|bytes| String::from_utf8(bytes).ok())
+                            .ok_or_else(|| unsupported("invalid interface enum instance"))?;
+                        let path: Arc<str> = path.into();
+                        self.enum_instances.insert(handle.clone(), path.clone());
+                        Some(path)
+                    }
+                    _ => None,
+                };
                 let mut interface = {
                     let tree = &AnalysisContext {
-                        // A port's body runs in the instance it denotes,
-                        // which the homes of its sites name (see below),
-                        // not this scope.
-                        interface_instance: None,
+                        // Reuse the actual's enum declarations. The homes of the
+                        // port's sites still supply the execution scope below.
+                        interface_instance: instance,
                         instance_scope: None,
                         ..tree.clone()
                     };

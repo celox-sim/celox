@@ -67,7 +67,7 @@ Configurations use only the `work` library. Library maps, nested configurations,
 
 | Aspect | Not supported |
 | --- | --- |
-| **Declarations** | Implicit nets, `enum`, module instances, macros, and compiler directives inside an interface; recursive specializations or nesting beyond 64 levels; variable declaration initializers on members of an interface array; default lifetime (`interface automatic`) differing from the using module |
+| **Declarations** | Implicit nets, module instances, macros, and compiler directives inside an interface; recursive specializations or nesting beyond 64 levels; variable declaration initializers on members of an interface array; default lifetime (`interface automatic`) differing from the using module |
 | **Modports and connections** | `inout`, `ref`, expression ports, and `export`; writes through a port without a modport; member connections from a modport-less port to a non-ANSI module |
 | **Dependencies, names, and identifiers** | Member references in parameter, constant, type, or member declarations of an interface used through a port; references to implicit generate names (`genblk1`) and paths through generate blocks (`g.h.x`); declarations reusing an interface instance or port name; package names imported via an interface colliding with another imported package item or module declaration; user identifiers containing `$` or non-simple escaped identifiers in designs with interfaces (`$` is reserved for interface expansion) |
 
@@ -1240,7 +1240,8 @@ argument of `svPutPartSelectBit` always passes by value.
 
 | Aspect | Support |
 | --- | --- |
-| Declarations and call sites | Function imports in a module, package or `$unit`. Calls in procedural statements, continuous assignments, `always_comb` and subroutines. Positional, named and default arguments |
+| Declarations and call sites | Function imports in modules, interfaces, programs, generate blocks, packages and `$unit`. Calls from procedural statements, continuous assignments, `always_comb` and subroutines. Positional, named and default arguments |
+| Interface calls | Call an import through an instance, interface port or virtual interface. A modport must list the subroutine as an `import` |
 | Function types | `bit`, `logic`, integer types, `real`, `shortreal`, `chandle`, `string`, packed arrays, typedefs, enums, packed structs and unions, and fixed-layout unpacked structs. Results are small types or `void` under 35.5.5 |
 | Array arguments | Fixed-size unpacked arrays and open arrays (35.5.6.1). Inputs can take array expressions, including selected rows and function results. Dynamic arrays and queues can hold wide packed vectors |
 | Callbacks | A `context` import can call an exported function or task. Functions can call only functions. Tasks can wait for simulation time to advance in SV before returning to C |

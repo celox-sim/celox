@@ -130,6 +130,9 @@ struct ModuleBinding<'a> {
     instantiations: Vec<celox_sv_syntax::BodyItemId>,
     /// The symbols the module imports, with the interface members bound so far.
     imported: scope::ScopeSymbols,
+    /// The declaring instance of each handle with local enumeration types.
+    /// Two ports can denote the same instance, even after forwarding (6.22).
+    enum_instances: HashMap<String, Arc<str>>,
     /// The ports and symbols of the module itself, as last collected.
     caller_ports: Vec<Port>,
     caller_symbols: scope::ScopeSymbols,
@@ -214,6 +217,7 @@ pub(super) fn analyze_module(
         view_ports,
         instantiations,
         imported,
+        enum_instances: HashMap::default(),
         caller_ports: Vec::new(),
         caller_symbols: scope::ScopeSymbols::default(),
         port_assignments: Vec::new(),
@@ -766,7 +770,8 @@ fn binding_names(
             .iter()
             .map(|import| import.name().to_owned()),
     );
-    names.extend(symbols.enum_constants.numbers.keys().cloned());
+    // X/Z and wide enumerators have a literal but no numeric entry.
+    names.extend(symbols.enum_constants.exprs.keys().cloned());
     names.retain(|name| !name.contains("::"));
     let mut names: HashMap<_, _> = names
         .into_iter()

@@ -8623,6 +8623,14 @@
       "classification": "xezim_bug",
       "bug": "sv_past_across_async_reset",
       "note": "xezim 0.11.7 produces history 444. Both asynchronous controls wake the procedure with data equal to 4. Only posedge clk qualifies as the inferred clock. The gate disables the second clock tick, so the four readings must be 0, 2, 2 and 7."
+    },
+    {
+      "suite": "sv",
+      "name": "interfaces::enum_literals_through_aliased_ports",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_enum_unknown_member_values",
+      "note": "The actual interface declares Unknown as 3'bx01. Both ports denote that same instance. Reading second.Unknown into first.current must preserve X and set x_ok to 1. xezim reports x_ok = 0."
     }
   ]
 }

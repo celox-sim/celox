@@ -1865,3 +1865,86 @@ endmodule
 "#)
   (top Top) (run_until 6)
   (assert_eq a 2) (assert_eq b 2) (assert_eq separate 3))
+
+(case specialized_enum_typedefs
+  ; The enum values depend on the interface parameter (6.19, 25.4).
+  (source "enum_typedefs.sv" #"
+    interface Tag #(parameter int Base = 40);
+        typedef enum int { Idle = Base, Busy = Base + 2 } state_t;
+        typedef state_t history_t[4:3];
+        function automatic int finish();
+            history_t events;
+            events = '{Idle, Busy};
+            return events[3];
+        endfunction
+    endinterface
+    module Top(output int a, b);
+        Tag #(40) first();
+        Tag #(20) second();
+        initial begin
+            a = first.finish();
+            b = second.finish();
+        end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq a 42)
+  (assert_eq b 22))
+
+(case virtual_enum_parameter_defaults
+  ; A virtual interface's members and methods share the specialization
+  ; after parameter conversion and default evaluation (25.9).
+  (source "enum_parameters.sv" #"
+    interface State #(parameter bit [1:0] Base = 1, parameter int Next = Base + 1);
+        typedef enum int { Idle = Base, Busy = Next } state_t;
+        state_t current;
+        function automatic state_t start();
+            return Busy;
+        endfunction
+        function automatic int read(input state_t value);
+            return int'(value);
+        endfunction
+    endinterface
+    module Top(output int result);
+        State #(.Base(5)) actual();
+        virtual State left;
+        virtual State #(.Next(2)) right;
+        initial begin
+            left = actual;
+            right = actual;
+            left.current = right.start();
+            result = right.read(left.current);
+        end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq result 2))
+
+(case enum_literals_through_aliased_ports
+  ; Forwarded ports denote the same interface instance (6.22, 25.3).
+  (four_state)
+  (source "enum_ports.sv" #"
+    interface State;
+        typedef enum logic [2:0] { Unknown = 3'bx01, Idle = 3'bz11 } state_t;
+        typedef enum logic [159:0] { Wide = 160'h8000000000000000000000000000000000000042 } wide_t;
+        state_t current;
+    endinterface
+    module Read(State first, State second, output logic x_ok, z_ok);
+        initial begin
+            first.current = second.Unknown;
+            x_ok = first.current === 3'bx01;
+            first.current = second.Idle;
+            z_ok = first.current === 3'bz11;
+        end
+    endmodule
+    module Relay(State port, output logic x_ok, z_ok);
+        Read reader(port, port, x_ok, z_ok);
+    endmodule
+    module Top(output logic x_ok, z_ok, wide_ok);
+        State actual();
+        Relay relay(actual, x_ok, z_ok);
+        assign wide_ok = actual.Wide == 160'h8000000000000000000000000000000000000042;
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq x_ok 1) (assert_eq z_ok 1) (assert_eq wide_ok 1))

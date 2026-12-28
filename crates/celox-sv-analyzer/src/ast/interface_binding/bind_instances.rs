@@ -307,12 +307,17 @@ impl ModuleBinding<'_> {
                     .get(&handle)
                     .cloned()
                     .unwrap_or_default();
+                // A port can denote an instance with the same local name
+                // as this one in its parent. Keep the owning scope (6.22).
+                let instance = timescales::interface_instance(
+                    tree.interface_instance
+                        .as_deref()
+                        .or(session.scope.as_deref()),
+                    &handle,
+                );
                 let mut module = {
                     let tree = &AnalysisContext {
-                        interface_instance: Some(timescales::interface_instance(
-                            tree.interface_instance.as_deref(),
-                            &handle,
-                        )),
+                        interface_instance: Some(instance.clone()),
                         // The instance's body runs in it, under the scope
                         // that binds it.
                         instance_scope: Some(timescales::interface_instance(
@@ -528,6 +533,9 @@ impl ModuleBinding<'_> {
                     self.port_assignments.push(assignment);
                 }
                 let symbols = module.symbols.as_ref().unwrap();
+                if !symbols.enum_constants.exprs.is_empty() {
+                    self.enum_instances.insert(handle.clone(), instance);
+                }
                 let mut names = binding_names(
                     &module,
                     symbols,
