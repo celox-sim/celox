@@ -3116,6 +3116,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "System task/function $past() is not defined by any module.",
                         ),
+                        (
+                            "icarus",
+                            "concurrent_assertions::timed_history_with_two_async_controls",
+                        ) => (
+                            "runtime_error",
+                            "execute",
+                            "System task/function $past() is not defined by any module.",
+                        ),
                         ("icarus", "concurrent_assertions::boolean_iff_properties") => {
                             ("compile_error", "compile", "source_0.sv:4: syntax error")
                         }

@@ -164,8 +164,10 @@ pub(super) struct Ff<'p, 'a> {
 }
 
 /// How a procedure advances sampled-value history.
+#[derive(Default)]
 pub(super) enum Clock {
     /// The only event of the procedure. Every run is a tick.
+    #[default]
     Single,
     /// A run can also be caused by another event, e.g. asynchronous reset.
     Edge { signal: String, rising: bool },

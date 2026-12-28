@@ -4,9 +4,15 @@ use sv::ir::{Callee, Expr, LValue, Stmt, SystemFunction};
 
 #[derive(Default)]
 pub(in crate::lowering) struct Sampling {
-    pending: HashMap<(bool, usize), Vec<ff::History>>,
-    active: Vec<ff::History>,
+    pending: HashMap<(bool, usize), ProcessHistory>,
+    active: ProcessHistory,
     pub enabled: bool,
+}
+
+#[derive(Default)]
+struct ProcessHistory {
+    chains: Vec<ff::History>,
+    clock: ff::Clock,
 }
 
 fn sampled(callee: &Callee) -> bool {
@@ -74,11 +80,18 @@ impl Sampling {
             if !history {
                 continue;
             }
-            if key.0 {
+            let clock = if key.0 {
+                // The FF plan already puts updates on the clock alone.
                 ff_processes::inferred_clock(pm, &module.ff_processes()[key.1])?;
+                ff::Clock::Single
             } else {
-                ff::monitors::timed_clock(pm, &module.initial_processes()[key.1], body)?;
-            }
+                let clock =
+                    ff::monitors::timed_clock(pm, &module.initial_processes()[key.1], body)?;
+                if let ff::Clock::Edge { signal, .. } = &clock {
+                    names.insert(signal.clone());
+                }
+                clock
+            };
             let process = if key.0 {
                 module.ff_processes()[key.1].process_id()
             } else {
@@ -96,7 +109,7 @@ impl Sampling {
                     chain.gate_value = Some(pm.temp("history_gate", 1, false, true).1);
                 }
             }
-            result.pending.insert(key, chains);
+            result.pending.insert(key, ProcessHistory { chains, clock });
         }
         Some(result)
     }
@@ -108,11 +121,12 @@ impl Sampling {
     }
 
     pub fn has_history(&self) -> bool {
-        !self.active.is_empty()
+        !self.active.chains.is_empty()
     }
 
     pub fn gates(&self) -> Vec<Stmt> {
         self.active
+            .chains
             .iter()
             .filter_map(|h| {
                 Some(Stmt::Assign {
@@ -130,7 +144,7 @@ impl Sampling {
 
     pub fn updates(&self, sampled: &HashMap<String, String>) -> Option<Vec<Stmt>> {
         let mut result = Vec::new();
-        for history in &self.active {
+        for history in &self.active.chains {
             let updates = history.updates(Expr::Ident(sampled.get(&history.name)?.clone()));
             if let Some(condition) = history
                 .gate_value
@@ -147,7 +161,7 @@ impl Sampling {
                 result.extend(updates);
             }
         }
-        Some(result)
+        Some(self.active.clock.guard_history(result))
     }
 }
 
@@ -173,6 +187,7 @@ impl Context<'_> {
             let h = self
                 .sampling
                 .active
+                .chains
                 .iter()
                 .find(|h| h.name == name && h.gate == gate)?;
             renames.insert(name, h.chain.get(depth - 1)?.prior.clone());

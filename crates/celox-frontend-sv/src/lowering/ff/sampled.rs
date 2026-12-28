@@ -17,6 +17,63 @@ pub(super) struct Assertions {
     pub(super) history: Vec<History>,
 }
 
+fn sampled(expr: sv::ir::Expr) -> sv::ir::Expr {
+    sv::ir::Expr::Call {
+        callee: sv::ir::Callee::System(sv::ir::SystemFunction::Sampled),
+        args: vec![Some(expr)],
+        arg_order: Vec::new(),
+    }
+}
+
+impl Clock {
+    /// A reset can wake a procedure without advancing its sampled history.
+    /// Test the clock edge in both lowering paths (IEEE 1800-2023 16.9.3).
+    pub(in crate::lowering) fn guard_history(
+        &self,
+        updates: Vec<sv::ir::Stmt>,
+    ) -> Vec<sv::ir::Stmt> {
+        use sv::ir::{Expr, Stmt};
+        let Clock::Edge { signal, rising } = self else {
+            return updates;
+        };
+        use sv::ir::BinaryOp::{EqCase, LogicAnd, LogicOr, NeCase};
+        let to = Expr::Literal(if *rising { "1'b1" } else { "1'b0" }.into());
+        let from = Expr::Literal(if *rising { "1'b0" } else { "1'b1" }.into());
+        // Edge events inspect only the least significant bit (9.4.2).
+        let signal = Expr::Resize {
+            expr: Box::new(Expr::Ident(signal.clone())),
+            width: 1,
+            signed: false,
+        };
+        let old = sampled(signal.clone());
+        let compare = |left: Expr, op, right: Expr| Expr::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        };
+        // Table 9-2: leaving the opposite known level for X/Z is an
+        // edge too, as is arriving at the target level from X/Z.
+        let condition = compare(
+            compare(
+                compare(old.clone(), EqCase, from.clone()),
+                LogicAnd,
+                compare(signal.clone(), NeCase, from),
+            ),
+            LogicOr,
+            compare(
+                compare(old, NeCase, to.clone()),
+                LogicAnd,
+                compare(signal, EqCase, to),
+            ),
+        );
+        vec![Stmt::If {
+            condition,
+            then_body: updates,
+            else_body: Vec::new(),
+        }]
+    }
+}
+
 impl History {
     /// Both reads and shifts use the Preponed image. Another tick after
     /// the NBA region in this time step must see the same history and
@@ -176,11 +233,6 @@ impl Ff<'_, '_> {
 
     pub(super) fn history_updates(&self) -> Vec<sv::ir::Stmt> {
         use sv::ir::{Expr, Stmt};
-        let sampled = |expr: Expr| Expr::Call {
-            callee: sv::ir::Callee::System(sv::ir::SystemFunction::Sampled),
-            args: vec![Some(expr)],
-            arg_order: Vec::new(),
-        };
         let mut stmts = Vec::new();
         if self.assertions.history.is_empty() {
             return stmts;
@@ -196,51 +248,11 @@ impl Ff<'_, '_> {
                 }),
             }
         }
-        // A run for another event, such as an asynchronous reset, is no
-        // tick: the clock has kept the level it had before the slot.
-        let clock = self
-            .assertions
+        self.assertions
             .inferred_clock
             .as_ref()
-            .expect("histories have a clock");
-        if let Clock::Edge { signal, rising } = clock {
-            use sv::ir::BinaryOp::{EqCase, LogicAnd, LogicOr, NeCase};
-            let to = Expr::Literal(if *rising { "1'b1" } else { "1'b0" }.into());
-            let from = Expr::Literal(if *rising { "1'b0" } else { "1'b1" }.into());
-            // Edge events inspect only the least significant bit (9.4.2).
-            let signal = Expr::Resize {
-                expr: Box::new(Expr::Ident(signal.clone())),
-                width: 1,
-                signed: false,
-            };
-            let old = sampled(signal.clone());
-            let compare = |left: Expr, op, right: Expr| Expr::Binary {
-                left: Box::new(left),
-                op,
-                right: Box::new(right),
-            };
-            // Table 9-2: leaving the opposite known level for X/Z is an
-            // edge too, as is arriving at the target level from X/Z.
-            let tick = compare(
-                compare(
-                    compare(old.clone(), EqCase, from.clone()),
-                    LogicAnd,
-                    compare(signal.clone(), NeCase, from),
-                ),
-                LogicOr,
-                compare(
-                    compare(old, NeCase, to.clone()),
-                    LogicAnd,
-                    compare(signal, EqCase, to),
-                ),
-            );
-            stmts = vec![Stmt::If {
-                condition: tick,
-                then_body: stmts,
-                else_body: Vec::new(),
-            }];
-        }
-        stmts
+            .expect("histories have a clock")
+            .guard_history(stmts)
     }
 
     /// Evaluate the gate of each `$past` history before the body runs. The
