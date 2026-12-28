@@ -1,0 +1,1 @@
+Address review on #7353. Normalize the authored $root qualifier in event paths before checking ordinary clock uses and test both directions. Refresh the base after #7346.
