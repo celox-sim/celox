@@ -1975,12 +1975,11 @@ pub(super) fn stored_element(target: &ContainerType, value: Expr) -> Expr {
         target.layout.encode_element(value, scalar_call)
     }
 }
-/// `$`, the last index of queue `receiver` of type `target`, read in an
-/// index of an element of it. A read evaluates the receiver again for the
-/// size, so a receiver with a side effect, such as `m[f()]`, could name
-/// another queue.
-fn last_index(target: &ContainerType, receiver: Expr) -> Converted<Expr> {
-    if inlining::effectful(&receiver) {
+/// A slice supplies the already evaluated queue when lowering its bounds.
+/// A single element read still evaluates its receiver again for the size,
+/// which would be wrong for a side effect such as `m[f()]`.
+fn last_index(target: &ContainerType, receiver: Option<Expr>) -> Converted<Expr> {
+    if receiver.as_ref().is_some_and(inlining::effectful) {
         return Err(unsupported(
             "`$` index of a queue read through an expression with a side effect",
         ));
@@ -1989,7 +1988,7 @@ fn last_index(target: &ContainerType, receiver: Expr) -> Converted<Expr> {
         left: Box::new(call(
             ContainerOp::Size,
             target.layout.clone(),
-            vec![receiver],
+            receiver.into_iter().collect(),
         )),
         op: BinaryOp::Sub,
         right: Box::new(Expr::Literal("1".into())),
@@ -2004,7 +2003,7 @@ fn index_value(
     dims: &PackedDimensions,
     target: &ContainerType,
 ) -> Converted<Expr> {
-    let index = index_value_in(id, base, tree, session, dims, target)?;
+    let index = index_value_in(id, Some(base), tree, session, dims, target)?;
     fixed_position(target, index)
 }
 
@@ -2067,7 +2066,7 @@ pub(super) fn fixed_position(target: &ContainerType, index: Expr) -> Converted<E
 
 fn index_value_in(
     id: ExprId,
-    base: ExprId,
+    base: Option<ExprId>,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dims: &PackedDimensions,
@@ -2146,10 +2145,10 @@ fn index_value_in(
             if name.spelling == "$"
                 && matches!(target.layout.kind, ContainerKind::Queue { .. }) =>
         {
-            last_index(
-                target,
-                expression_binding::array_value(base, native, tree, session, dims)?,
-            )?
+            let receiver = base
+                .map(|id| expression_binding::array_value(id, native, tree, session, dims))
+                .transpose()?;
+            last_index(target, receiver)?
         }
         ExprKind::Binary {
             left,
@@ -2494,10 +2493,10 @@ pub(super) fn value(
                     expression_binding::array_value(*expression, native, tree, session, dims)?;
                 let mut args = vec![receiver];
                 if left.is_none() {
-                    args.push(last_index(&target, args[0].clone())?);
+                    args.push(last_index(&target, None)?);
                 }
                 for id in [left, right].into_iter().flatten() {
-                    let bound = index_value(id, *expression, tree, session, dims, &target)?;
+                    let bound = index_value_in(id, None, tree, session, dims, &target)?;
                     if expression_binding::real_value(&bound, dims)
                         || expression_binding::native_string(tree, session, id, native, dims)
                         || expression_types::type_of(tree, session, id, native, dims).is_ok_and(
@@ -2540,13 +2539,13 @@ pub(super) fn value(
                         }
                         None => last_index(
                             &target,
-                            expression_binding::array_value(
+                            Some(expression_binding::array_value(
                                 *expression,
                                 native,
                                 tree,
                                 session,
                                 dims,
-                            )?,
+                            )?),
                         )?,
                     },
                 ],
@@ -3275,7 +3274,7 @@ fn element_address(
         DimensionKind::Queue(None) if matches!(target.layout.kind, ContainerKind::Queue { .. }) => {
             match dims.last_indices.get(&element) {
                 Some(index) => index.clone(),
-                None => last_index(target, container_value.clone())?,
+                None => last_index(target, Some(container_value.clone()))?,
             }
         }
         _ => return Ok(None),

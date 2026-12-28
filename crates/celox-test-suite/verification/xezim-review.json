@@ -1846,6 +1846,10 @@
     "sv_dynamic_array_slice": {
       "title": "Dynamic array slices re-evaluate an indexed base and drop elements outside an empty array",
       "standard": "IEEE 1800-2023 7.4.5, 7.4.6, 11.4.2"
+    },
+    "sv_queue_slice_function_receiver": {
+      "title": "A queue slice calls its receiver twice and loses elements when its range uses $",
+      "standard": "IEEE 1800-2023 7.10.1, 11.4.2, 13.4.1"
     }
   },
   "cases": [
@@ -8559,6 +8563,14 @@
       "classification": "xezim_bug",
       "bug": "sv_bits_evaluates_operand",
       "note": "In xezim 0.11.7 the query $bits(q[$-offset()]) returns 32 but increments the call counter twice in isolation. IEEE 1800-2023 20.6.2 requires the size of the selected int without evaluating the index. The dimension, size and copy-out checks pass."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::queue_slice_last_index_uses_the_evaluated_source",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_queue_slice_function_receiver",
+      "note": "In xezim 0.11.7, after read_q()[1:$], read_q()[$-1:$], and read_q()[read_q().size()-1:$], the cumulative call counts are 2, 4, and 8. The counts should be 1, 2, and 4. Each slice uses its selected queue for $, and the explicit size() has its own call. The slices have lengths 1, 0, and 1 instead of 3, 2, and 1. The final rows[index++][$:$] increments index once but yields an empty queue instead of {13}."
     }
   ]
 }

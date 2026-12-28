@@ -5720,6 +5720,65 @@ int edit(const svOpenArrayHandle a, int *b) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_queue_slice_last_index_uses_the_captured_receiver() {
+        let sv = r#"module top;
+    class Holder;
+        int q[$];
+    endclass
+    Holder h, saved;
+    int rows[2][$], row, owners, indices;
+    function automatic Holder owner();
+        ++owners;
+        return h;
+    endfunction
+    function automatic int index();
+        ++indices;
+        return row;
+    endfunction
+    import "DPI-C" context task edit(inout int tail[], output int dst[2]);
+    export "DPI-C" task tick;
+    task automatic tick();
+        #1;
+        h.q[0] = 70;
+        h.q.push_back(71);
+        h = new;
+        rows[1][0] = 72;
+        row = 0;
+    endtask
+    initial begin
+        h = new;
+        saved = h;
+        h.q = '{10, 11, 12, 13};
+        rows[0] = '{14, 15};
+        rows[1] = '{16, 17, 18};
+        row = 1;
+        edit(owner().q[$-1:$], rows[index()][$ -: 2]);
+        if ($time != 1 || owners != 1 || indices != 1 || h.q.size() != 0 ||
+            saved.q.size() != 5 || saved.q[0] != 70 || saved.q[1] != 11 ||
+            saved.q[2] != 30 || saved.q[3] != 31 || saved.q[4] != 71 ||
+            rows[1][0] != 72 || rows[1][1] != 32 || rows[1][2] != 33 ||
+            rows[0][0] != 14 || rows[0][1] != 15)
+            $fatal(1, "queue slice receiver");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle tail, int *dst) {
+    int *p = svGetArrayPtr(tail);
+    if (!p || svSize(tail, 1) != 2 || p[0] != 12 || p[1] != 13) return 1;
+    if (tick()) return 1;
+    p[0] = 30;
+    p[1] = 31;
+    dst[0] = 32;
+    dst[1] = 33;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_queue_slice_rejects_a_sized_output_of_another_length() {
         let sv = r#"module top;
     int q[$:1];
