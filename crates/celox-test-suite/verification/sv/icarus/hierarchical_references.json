@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {
+      "category": "Hierarchy",
+      "detail": "hierarchical_references::unqualified_calls_search_enclosing_instances at 986:3: assert_eq result: expected 0x2a, got 0x8d",
+      "expectation": "Simulation",
+      "name": "hierarchical_references::unqualified_calls_search_enclosing_instances",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

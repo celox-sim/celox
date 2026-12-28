@@ -5659,7 +5659,7 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "combinational expression",
+            "unresolved hierarchical reference `unknown`",
             r#"
             module Top(input logic a, output logic y); assign y = unknown(a); endmodule
         "#,
