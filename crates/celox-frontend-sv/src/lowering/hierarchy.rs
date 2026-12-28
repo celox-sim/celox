@@ -924,38 +924,76 @@ impl<'a> Hierarchy<'a> {
         path: &[(String, usize)],
     ) {
         ty.qualify_instance_enumerations(|scope| {
-            // A type argument retains the declaring instance. Walk back
-            // through any forwarding instances to the module of the enum.
             let mut path = path;
             let mut owners = vec![owner];
-            loop {
-                // A recursive instance has the same module name as its
-                // parent. Follow the actual type argument before considering
-                // the name of the module that declares the enumeration.
-                if owners.iter().any(|id| {
-                    self.keys[id]
-                        .parameter_overrides
-                        .iter()
-                        .filter_map(|arg| arg.bound_type.as_ref())
-                        .any(|ty| ty.contains_enumeration_from(scope))
-                }) {
-                    path = path.split_last()?.1;
-                    owners = self.parents_of(&owners);
-                    continue;
-                }
-                if owners.iter().any(|id| {
-                    let name = &self.keys[id].name;
-                    let packages = &self.analyzed[name].packages;
-                    let name = packages.configured_module_name(name).unwrap_or(name);
-                    scope
-                        .strip_prefix(name)
-                        .is_some_and(|rest| rest.starts_with('#'))
-                }) {
-                    return self.enum_instance(caller, start, path);
-                }
-                return None;
+            while owners.iter().any(|&id| self.forwards_enum(id, scope)) {
+                path = path.split_last()?.1;
+                owners = self.parents_of(&owners);
+            }
+            if owners.iter().any(|&id| self.declares_enum(id, scope)) {
+                self.enum_instance(caller, start, path)
+            } else {
+                None
             }
         });
+    }
+
+    // In a recursive instantiation, the forwarding module and its
+    // parent can have the same name. Follow the type argument first.
+    fn forwards_enum(&self, id: ModuleId, scope: &str) -> bool {
+        self.keys[&id]
+            .parameter_overrides
+            .iter()
+            .filter_map(|arg| arg.bound_type.as_ref())
+            .any(|ty| ty.contains_enumeration_from(scope))
+    }
+
+    fn declares_enum(&self, id: ModuleId, scope: &str) -> bool {
+        let name = &self.keys[&id].name;
+        let packages = &self.analyzed[name].packages;
+        let name = packages.configured_module_name(name).unwrap_or(name);
+        scope
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('#'))
+    }
+
+    /// A specialization is analyzed once, but each instance declares its
+    /// own local enum (6.22). Reusing one C symbol for all of them would
+    /// silently collapse distinct prototypes. Forwarding a parent's enum
+    /// to several children is fine if they share that declaring instance.
+    pub(super) fn dpi_enum_instance(
+        &self,
+        module: ModuleId,
+        scope: &str,
+        symbol: &str,
+        name: &str,
+    ) -> Result<Option<ModuleId>, celox_frontend_core::ParserError> {
+        // Paths to a shared specialization can forward the same enum
+        // through different numbers of parameters. Stop at the declaration
+        // on each path, visiting a shared ancestor only once.
+        let mut pending = vec![module];
+        let mut seen = HashSet::default();
+        let mut owner = None;
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if self.forwards_enum(id, scope) {
+                if let Some(parents) = self.parents.get(&id) {
+                    pending.extend(parents.iter().map(|parent| parent.id));
+                }
+            } else if self.declares_enum(id, scope) {
+                if owner.is_some() || self.instance_path(id).is_none() {
+                    return Err(celox_frontend_core::ParserError::ExternSignatureMismatch {
+                        name: symbol.into(),
+                        first: format!("enum {name} in one instance"),
+                        second: format!("enum {name} in another instance (6.22)"),
+                    });
+                }
+                owner = Some(id);
+            }
+        }
+        Ok(owner)
     }
 
     /// The possible parent specializations, keeping each once when several

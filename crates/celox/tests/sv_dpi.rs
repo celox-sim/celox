@@ -926,6 +926,76 @@ fn unused_linkage_accepts_equivalent_builtin_and_native_int_arguments() {
 }
 
 #[test]
+fn linkage_compares_enum_declaring_instances() {
+    let shared = r#"
+        module Leaf #(parameter type T = int);
+            import "DPI-C" function int step(input T x);
+        endmodule
+        module Relay #(parameter type T = int);
+            Leaf #(T) indirect();
+        endmodule
+        module Owner;
+            typedef enum int { A, B } code_t;
+            Leaf #(code_t) a(), b();
+            Relay #(code_t) via();
+        endmodule
+        module Top;
+            Owner single();
+        endmodule
+    "#;
+    builder(shared).build_cranelift().unwrap();
+    let error = build_error(&shared.replace("Owner single();", "Owner a(), b();"));
+    assert!(
+        error.contains("step") && error.contains("enum") && error.contains("instance"),
+        "{error}"
+    );
+    let distinct = r#"
+        module Leaf;
+            typedef enum int { A, B } code_t;
+            import "DPI-C" function int step(input code_t x);
+        endmodule
+        module Top;
+            Leaf a(), b();
+        endmodule
+    "#;
+    let error = build_error(distinct);
+    assert!(
+        error.contains("step") && error.contains("enum") && error.contains("instance"),
+        "{error}"
+    );
+}
+
+#[test]
+fn linkage_compares_enum_declarations_before_abi_conversion() {
+    let source = r#"
+        package P;
+            typedef enum int { A, B } code_t;
+            typedef code_t alias_t;
+            typedef enum int { C, D } other_t;
+        endpackage
+        module Child;
+            import "DPI-C" convert = function P::code_t f(input P::code_t x[2]);
+        endmodule
+        module Top;
+            import "DPI-C" convert = function P::alias_t g(input P::alias_t y[2]);
+            Child u();
+        endmodule
+    "#;
+    builder(source).build_cranelift().unwrap();
+    for (from, to, role) in [
+        ("P::alias_t y", "int y", "argument 1"),
+        ("P::alias_t y", "P::other_t y", "argument 1"),
+        ("P::alias_t g", "P::other_t g", "result"),
+    ] {
+        let error = build_error(&source.replace(from, to));
+        assert!(
+            error.contains("convert") && error.contains(&format!("{role} enum ")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn unused_linkage_checks_packed_bounds_across_scopes() {
     let source = r#"
         module Child;

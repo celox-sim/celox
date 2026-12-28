@@ -4451,6 +4451,19 @@ impl DpiImport {
         &self.arguments
     }
 
+    /// The enum declarations referenced by this prototype (6.22, 35.5.4).
+    /// Position zero denotes the result, then arguments are numbered from
+    /// one. Each declaration is identified by its name and declaring scope.
+    pub fn prototype_enumerations(&self) -> impl Iterator<Item = (usize, &str, Option<&str>)> {
+        std::iter::once(self.declared_result.as_deref())
+            .chain(self.arguments.iter().map(|arg| arg.element.as_deref()))
+            .enumerate()
+            .filter_map(|(index, ty)| {
+                let (name, scope) = ty?.enumeration_identity()?;
+                Some((index, name, scope))
+            })
+    }
+
     /// Linkage compares SV types before the C ABI erases array bounds,
     /// signedness and context. Formal names and defaults are local (35.5.4).
     pub fn same_prototype(&self, other: &Self) -> bool {
@@ -4459,6 +4472,9 @@ impl DpiImport {
             && self.context == other.context
             && self.return_type == other.return_type
             && self.arguments.len() == other.arguments.len()
+            && self
+                .prototype_enumerations()
+                .eq(other.prototype_enumerations())
             && self.arguments.iter().zip(&other.arguments).all(|(a, b)| {
                 a.r#type == b.r#type
                     && a.direction == b.direction

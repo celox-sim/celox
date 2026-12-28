@@ -487,6 +487,13 @@ impl Type {
         self.enumeration().is_some()
     }
 
+    /// Declaration used to identify an enum across independently analyzed
+    /// DPI signatures. A typedef alias keeps the original name and scope.
+    pub(crate) fn enumeration_identity(&self) -> Option<(&str, Option<&str>)> {
+        let declaration = self.enumeration()?;
+        Some((declaration.name.as_deref()?, declaration.scope.as_deref()))
+    }
+
     /// The type with the enumeration of `other`, its named values and its
     /// typedef name: a name of a variable or a subroutine of another scope,
     /// whose type is resolved there, has them (IEEE 1800-2023 6.19, 23.6).
