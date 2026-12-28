@@ -910,6 +910,39 @@ int exercise(int v, int *out) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_hierarchical_tasks_share_the_callback_dispatcher() {
+        let sv = r#"module Parent;
+    import "DPI-C" context task combine(input int x, output int y);
+    export "DPI-C" task adjust;
+    task automatic adjust(input int x, output int y);
+        #1;
+        y = x + 2;
+    endtask
+endmodule
+module top;
+    Parent a(), b();
+    int first, second;
+    initial begin
+        a.combine(40, first);
+        b.combine(20, second);
+        if ($time != 2 || first != 42 || second != 22) $fatal(1, "dispatch");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int combine(int x, int *y) {
+    svScope scope = svGetScopeFromName(x == 40 ? "top.a" : "top.b");
+    if (!scope || scope != svGetScope()) {
+        *y = -1;
+        return 0;
+    }
+    return adjust(x, y);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_caller_info_tracks_each_invocation_across_a_timed_callback() {
         let sv = r#"module top;
     import "DPI-C" context function int site(input int expected = 11);
