@@ -190,6 +190,11 @@ fn analyze_body(
         )?
     };
     let symbols = module.symbols.as_mut().unwrap();
+    // Binding code in the instance's host must still call the original
+    // compilation unit's functions and refer to its variables (3.12.1).
+    if let Some(unit) = packages.unit(path) {
+        unit.bind_interface(&mut symbols.aliases);
+    }
     let mut parameters = module.imported_parameters.clone();
     parameters.extend(
         symbols
