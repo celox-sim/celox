@@ -1379,3 +1379,67 @@ endmodule
 "#)
   (top Top) (run_until 6)
   (assert_eq from_bus 8) (assert_eq from_call 10) (assert_eq from_record 7))
+
+(case history_on_packed_clock_and_reset
+  ; The two event terms are different members of the same input.
+  ; A reset clears the result without taking a sample (16.14.6).
+  (source "ports.sv" #"
+interface Bus;
+    struct packed { bit clk, rst_n, enabled; } flags;
+    int data;
+    modport reader(input flags, data);
+endinterface
+module Monitor(Bus.reader p, output int value);
+    always_ff @(posedge p.flags.clk or negedge p.flags.rst_n) begin
+        if (!p.flags.rst_n) value <= 0;
+        else if (p.flags.enabled) value <= $past(p.data);
+    end
+endmodule
+module Top(output int after_reset, last);
+    Bus b();
+    int value;
+    Monitor m(b, value);
+    initial begin
+        b.flags.rst_n = 1; b.flags.enabled = 1; b.data = 2;
+        #1 b.flags.clk = 1;
+        #1 b.data = 4;
+        #1 b.flags.rst_n = 0;
+        #1 b.flags.rst_n = 1; b.flags.clk = 0; b.data = 7;
+        #1 b.flags.clk = 1;
+        #1 after_reset = value; b.flags.clk = 0; b.data = 9;
+        #1 b.flags.clk = 1;
+        #1 last = value;
+    end
+endmodule
+"#)
+  (top Top) (run_until 9)
+  (assert_eq after_reset 2) (assert_eq last 7))
+
+(case history_on_part_select
+  ; Edges on timing[5:3] use bit 3 (9.4.2). An update to bit 5
+  ; or a falling reset cannot shift the history by itself.
+  (source "select.sv" #"
+module Top(output int value, ticks, resets);
+    bit [7:0] timing;
+    bit rst_n = 1;
+    int data;
+    always @(posedge timing[5:3] or negedge rst_n) begin
+        if (!rst_n) resets++;
+        else begin
+            assert (timing[3]);
+            ticks++;
+            value = $past(data);
+        end
+    end
+    initial begin
+        data = 23;
+        #1 timing[3] = 1;
+        #1 timing[5] = 1; data = 50;
+        #1 rst_n = 0;
+        #1 rst_n = 1; timing[3] = 0;
+        #1 timing[3] = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq value 23) (assert_eq ticks 2) (assert_eq resets 1))

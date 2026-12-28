@@ -41,7 +41,7 @@ impl Clock {
         let from = Expr::Literal(if *rising { "1'b0" } else { "1'b1" }.into());
         // Edge events inspect only the least significant bit (9.4.2).
         let signal = Expr::Resize {
-            expr: Box::new(Expr::Ident(signal.clone())),
+            expr: signal.clone(),
             width: 1,
             signed: false,
         };

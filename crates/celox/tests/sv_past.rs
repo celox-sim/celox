@@ -519,6 +519,72 @@ endmodule
                 }
             }
 
+            #[test]
+            fn a_call_can_use_the_reset_without_using_the_clock() {
+                let mut sim = simulation(r#"
+  struct packed { bit clk, reset; } flags;
+  function automatic bit read_clock(); return flags.clk; endfunction
+  function automatic bit in_reset(); return flags.reset; endfunction
+  always @(posedge flags.clk or posedge flags.reset) begin
+    if (in_reset()) p1 = 0;
+    else begin
+      assert (read_clock());
+      p1 = $past(a);
+    end
+  end
+  initial begin
+    a = 2;
+    #1 flags.clk = 1;
+    #1 flags.clk = 0; a = 4;
+    #1 flags.reset = 1;
+    #1 flags.reset = 0; a = 7;
+    #1 flags.clk = 1;
+  end
+"#);
+                sim.run_until(5).unwrap();
+                assert_eq!(value(&mut sim, "p1"), 2);
+            }
+
+            #[test]
+            fn a_clock_selected_from_a_packed_record_still_must_be_unique() {
+                for (procedure, condition) in [
+                    ("always", "flags.clk && !flags.reset"),
+                    ("always", "enable"),
+                    ("always", "read_clock() && !flags.reset"),
+                    ("initial", "read_clock() && !flags.reset"),
+                    ("always", "through_default() && !flags.reset"),
+                    ("always", "update_clock() && !flags.reset"),
+                ] {
+                    let source = format!(
+                        "module Top;
+                            struct packed {{ bit clk, reset; }} flags;
+                            bit enable;
+                            int value, data;
+                            function automatic bit read_clock(); return flags.clk; endfunction
+                            function automatic bit through_default(input bit v = flags.clk);
+                                return v;
+                            endfunction
+                            function automatic bit update_clock();
+                                flags.clk = 0;
+                                return 1;
+                            endfunction
+                            {procedure} @(posedge flags.clk or posedge flags.reset) begin
+                                assert (read_clock() || flags.reset);
+                                if ({condition}) value = $past(data);
+                            end
+                         endmodule"
+                    );
+                    let error = celox::Simulation::from_sv_sources(
+                        vec![(source.as_str(), Path::new("packed.sv"))],
+                        "Top",
+                    )
+                    .$backend()
+                    .err()
+                    .expect("neither or both event terms satisfy 16.14.6");
+                    assert!(error.to_string().contains("whose clock it infers"), "{error}");
+                }
+            }
+
             /// Without one clock to infer, the functions are rejected.
             #[test]
             fn a_clock_must_be_inferable() {
@@ -576,6 +642,9 @@ endmodule
                        if (en) p1 <= 0; else p1 <= $past(a) ^ pin();
                        assert (pin(1));
                      end",
+                    "bit [3:0] clocks; int index;
+                     always @(posedge clocks[index] or posedge en)
+                       if (en) p1 = 0; else if (index == 0) p1 = $past(a);",
                     "always @(posedge clk) begin #1; p1 = $past(a); end",
                     "always @(posedge en) begin en <= 0; p1 <= $past(a); end",
                     "always @(posedge clk) begin assert(clk); if (clk) p1 = $past(a); end",

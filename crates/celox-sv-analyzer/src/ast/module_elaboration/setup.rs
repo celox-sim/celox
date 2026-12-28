@@ -366,7 +366,7 @@ fn process(
         validation_body: Vec::new(),
         synthetic: true,
         repeats: true,
-        clock_only_in_assertions: false,
+        assertion_clock_uses: AssertionClockUses::default(),
         assertion_actions: false,
         deadline: None,
     }

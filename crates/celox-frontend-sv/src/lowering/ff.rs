@@ -170,7 +170,10 @@ pub(super) enum Clock {
     #[default]
     Single,
     /// A run can also be caused by another event, e.g. asynchronous reset.
-    Edge { signal: String, rising: bool },
+    Edge {
+        signal: Box<sv::ir::Expr>,
+        rising: bool,
+    },
 }
 
 /// Each entry retains the committed sample and its value at the start
