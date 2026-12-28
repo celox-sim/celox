@@ -1070,6 +1070,103 @@ int drive(void) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_hierarchical_context_calls_preserve_caller_and_open_array_bounds() {
+        let sv = r#"module Server;
+    import "DPI-C" context function int site(input int celox$line);
+    import "DPI-C" context task update(inout int rows[], input int expected);
+    function automatic int plain(input string celox$file, input int celox$line);
+        return celox$line + 1;
+    endfunction
+endmodule
+module top;
+    Server dev[1:0]();
+    class Packet;
+        int words[6:5];
+    endclass
+    Packet packet;
+    int data[6:5];
+    initial begin
+        data = '{17, 25};
+`line 77 "mapped site.sv" 0
+        if (!dev[0].site(77)) $fatal(1, "position");
+`line 115 "mapped site.sv" 0
+        if (!dev[1].site(.celox$line(115))) $fatal(1, "named");
+        dev[1].update(.expected(116), .rows(data));
+        if (data[5] != 42 || data[6] != 17) $fatal(1, "copy-back");
+        packet = new();
+        packet.words = '{10,32};
+`line 191 "mapped site.sv" 0
+        dev[0].update(packet.words, 191);
+        if (packet.words[5] != 42 || packet.words[6] != 10) $fatal(1, "class property");
+        if (dev[0].plain("arg", 41) != 42) $fatal(1, "ordinary");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int site(int n) {
+    const char *file;
+    int line;
+    return svGetCallerInfo(&file, &line) && line == n && !strcmp(file, "mapped site.sv");
+}
+int update(svOpenArrayHandle rows, int n) {
+    if (!site(n) || svLeft(rows, 1) != 6 || svRight(rows, 1) != 5) return 0;
+    int *lo = svGetArrElemPtr1(rows, 5), *hi = svGetArrElemPtr1(rows, 6);
+    if (lo && hi) *lo += *hi;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
+        let sv = r#"module Model;
+    import "DPI-C" context function void combine(inout int pair[2]);
+endmodule
+module top;
+    Model dev();
+    int values[$];
+    initial begin
+        values = '{17, 25};
+        dev.combine(values);
+        if (values.size() != 2 || values[0] != 42 || values[1] != 25) $fatal;
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void combine(int *p) { p[0] += p[1]; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_hierarchical_context_calls_check_the_declared_prototype() {
+        let c = r#"#include "sv_dpi.h"
+void inspect(svOpenArrayHandle data) { (void)data; }"#;
+        for (call, reason) in [
+            ("d.inspect(matrix)", "open array shape mismatch"),
+            (r#"d.inspect(row, "forged.sv", 7)"#, "expected at most 1"),
+        ] {
+            let sv = format!(
+                r#"module Model;
+    import "DPI-C" context function void inspect(input int data[]);
+endmodule
+module top;
+    Model d();
+    int row[2], matrix[2][2];
+    initial {call};
+endmodule"#
+            );
+            let error = run_dpi(&sv, c, true).unwrap_err();
+            assert!(error.contains(reason), "{call}: {error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_caller_info_uses_logical_locations_at_package_call_sites() {
         let sv = r#"package P;
     import "DPI-C" context function int site(input string name, input int n);

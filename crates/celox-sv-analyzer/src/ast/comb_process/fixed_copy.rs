@@ -304,7 +304,7 @@ impl Bit {
         let v = d.get(name)?;
         if v.unpacked.is_empty()
             || v.packed.is_empty()
-            || v.dpi_open.is_some()
+            || v.dpi.open.is_some()
             || v.packed.len() + v.unpacked.len() != indices.len()
         {
             return None;

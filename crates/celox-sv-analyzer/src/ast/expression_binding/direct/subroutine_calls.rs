@@ -610,7 +610,7 @@ fn enter_subroutine_call(
                 .get(&name)
                 .and_then(|shapes| shapes.get(position))
             {
-                if let Some(open) = shape.dpi_open {
+                if let Some(open) = shape.dpi.open {
                     open.check(shape, *id, native, tree, session, dimensions)?;
                     // The original actual is an array, while a generated
                     // adapter forwards a name of its checked element type.
@@ -623,7 +623,7 @@ fn enter_subroutine_call(
                 // Keep the heap storage of a sequence variable or a
                 // writable property/row through a sized DPI adapter.
                 // An input pattern still needs the formal's context (10.9).
-                if shape.dpi_sized
+                if shape.dpi.sized
                     && (!copied_in(dimensions, &name, position)
                         || call_name(tree, *id, native).is_some())
                     && let Some(from) =
@@ -696,7 +696,7 @@ fn enter_subroutine_call(
                         .subroutine_param_shapes
                         .get(&name)
                         .and_then(|shapes| shapes.get(position))
-                        .filter(|shape| shape.dpi_open.is_none() && !sequences.contains(&position))
+                        .filter(|shape| shape.dpi.open.is_none() && !sequences.contains(&position))
                         .filter(|shape| {
                             !containers::holds_container(shape, tree, session, dimensions)
                                 || copied_in(dimensions, &name, position)
@@ -1151,7 +1151,7 @@ pub(super) fn finish_subroutine_call(
             .get(&name)
             .and_then(|params| params.get(position));
         let array = formal.is_some_and(|shape| {
-            shape.dpi_sized || shape.dpi_open.is_some_and(|open| open.rank > 0)
+            shape.dpi.sized || shape.dpi.open.is_some_and(|open| open.rank > 0)
         });
         let written = dimensions
             .subroutine_directions
@@ -1160,11 +1160,11 @@ pub(super) fn finish_subroutine_call(
             .is_some_and(|direction| {
                 matches!(direction, ParamDirection::Output | ParamDirection::Inout)
                     || *direction == ParamDirection::Ref
-                        && formal.is_some_and(|shape| shape.dpi_open.is_some())
+                        && formal.is_some_and(|shape| shape.dpi.open.is_some())
             });
         // A conversion written by the caller is never a writable selection.
         // Reject it before introducing the same decoder for a real member.
-        let scalar_output = formal.is_some_and(|shape| shape.dpi_scalar_output);
+        let scalar_output = formal.is_some_and(|shape| shape.dpi.scalar_output);
         let encoded = scalar_output
             || written
                 && matches!(
@@ -1242,7 +1242,7 @@ pub(super) fn finish_subroutine_call(
             if written && pattern {
                 patterns::check_output_pattern(id, formal, tree, session, dimensions)?;
             }
-            if let Some(open) = formal.dpi_open
+            if let Some(open) = formal.dpi.open
                 && (pattern
                     || !written
                         && matches!(kind, ExprKind::Conditional { .. } | ExprKind::Cast { .. }))
