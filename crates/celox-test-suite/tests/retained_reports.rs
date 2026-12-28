@@ -2166,6 +2166,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "wide_container_elements::integral_reductions") => {
                             ("compile_error", "compile", "VlWide<3>::VlWide(int)")
                         }
+                        ("icarus", "virtual_interfaces::memberless_interface_port_identity") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: Errors in port declarations.",
+                        ),
                         ("icarus", "virtual_interfaces::unit_import_package_variables") => {
                             ("compile_error", "compile", "source_0.sv:17: syntax error")
                         }

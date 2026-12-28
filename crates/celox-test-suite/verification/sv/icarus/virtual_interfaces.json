@@ -209,6 +209,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: Errors in port declarations.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Invalid module item.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: Errors in port declarations.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::memberless_interface_port_identity",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Icarus 13.0 does not parse virtual interface declarations (\"syntax error\", \"Invalid module item\" or \"Invalid class item\" at `virtual bus_if v;`), which IEEE 1800-2023 25.9 defines. Verilator 5.052 and xezim 0.11.3 run the simulation cases.",
       "expectation": "Simulation",
       "known_issue": {

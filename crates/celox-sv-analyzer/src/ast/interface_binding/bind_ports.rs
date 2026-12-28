@@ -145,6 +145,7 @@ impl ModuleBinding<'_> {
                         handle,
                         &port.interface,
                         &arguments,
+                        !dimensions.is_empty(),
                     ));
                 let symbol_prefix = if dimensions.is_empty() {
                     port.name.clone()
