@@ -590,6 +590,7 @@ impl Instance {
                         connection.array_operand,
                     );
                     port.union_actual = connection.union_actual;
+                    port.record_array = connection.record_array;
                     port
                 })
                 .collect(),
@@ -695,6 +696,7 @@ impl PortConnection {
             bound_pattern: None,
             array_operand: None,
             union_actual: None,
+            record_array: None,
         }
     }
 

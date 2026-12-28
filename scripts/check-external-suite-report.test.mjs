@@ -743,6 +743,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "synthesizable::fixed_array_inside_membership",
                 "synthesizable::fixed_array_inside_wildcard",
                 "synthesizable::fixed_subarray_inside_membership",
+                "synthesizable::instance_array_distributes_unpacked_rows",
                 "system_functions::casts_address_destinations_as_assignments",
                 "system_functions::casts_between_numeric_types",
                 "system_functions::casts_evaluate_destination_operands_once",

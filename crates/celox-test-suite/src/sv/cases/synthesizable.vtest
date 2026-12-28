@@ -983,3 +983,26 @@ endmodule
   (modify (set row 0)) (assert_eq found 0) (assert_eq arm 0)
   (modify (set needle 252)) (assert_eq found 1) (assert_eq arm 1)
   (modify (set needle 3)) (assert_eq found 1) (assert_eq arm 1))
+
+(case instance_array_distributes_unpacked_rows
+  (source "rows.sv" #"
+module Swap(input logic tag, input logic [3:0] a[2:1], output logic [3:0] y[1:0]);
+    assign y[1] = tag ? ~a[1] : a[1];
+    assign y[0] = a[2];
+endmodule
+module Top(input logic [15:0] a, output logic [15:0] y);
+    logic [3:0] inputs[4:5][6:7], outputs[3:2][-2:-1];
+    assign inputs[4][6] = a[15:12];
+    assign inputs[4][7] = a[11:8];
+    assign inputs[5][6] = a[7:4];
+    assign inputs[5][7] = a[3:0];
+    wire [1:0] tags = 2'b10;
+    Swap u[1:0](tags, inputs, outputs);
+    assign y = {outputs[3][-2], outputs[3][-1], outputs[2][-2], outputs[2][-1]};
+endmodule
+"#)
+  (top Top)
+  (modify (set a 0x1234))
+  (assert_eq y 0xd143)
+  (modify (set a 0xa5c3))
+  (assert_eq y 0xaa3c))

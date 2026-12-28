@@ -7297,6 +7297,54 @@ int check_items(const svOpenArrayHandle items) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_array_ports_follow_instance_rows() {
+        let source = r#"typedef struct { int x; int y; } record_t;
+module Map(input record_t src[4:2], output record_t dst[4:2]);
+    import "DPI-C" function void map_records(input record_t a[], output record_t b[]);
+    initial #1 map_records(src, dst);
+endmodule
+module top;
+    record_t src[2:3][0:2], dst[8:7][-2:0];
+    INSTANCES
+    initial begin
+        src[2][0].x = 10;
+        src[2][2].y = 20;
+        src[3][0].x = 30;
+        src[3][2].y = 40;
+        #2;
+        if (dst[8][-2].x != 11 || dst[8][0].y != 21 ||
+            dst[7][-2].x != 31 || dst[7][0].y != 41)
+            $fatal(1, "record port order");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+typedef struct { int x, y; } row_value;
+void map_records(const svOpenArrayHandle a, const svOpenArrayHandle b) {
+    if (svLeft(a, 1) != 4 || svRight(a, 1) != 2 ||
+        svLeft(b, 1) != 4 || svRight(b, 1) != 2) return;
+    for (int i = 2; i <= 4; i++) {
+        row_value *src = svGetArrElemPtr1(a, i);
+        row_value *dst = svGetArrElemPtr1(b, i);
+        if (!src || !dst) return;
+        dst->x = src->x + 1;
+        dst->y = src->y + 1;
+    }
+}"#;
+        for instances in [
+            "Map m[1:0](src, dst);",
+            "Map m[0:1](.*);",
+            "Map a(src[2], dst[8]), b(src[3], dst[7]);",
+        ] {
+            let sv = source.replace("INSTANCES", instances);
+            for four_state in [false, true] {
+                run_dpi(&sv, c, four_state).unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_record_array_output_port_keeps_defaults_through_a_timed_callback() {
         let sv = r#"typedef struct { int n = 7; int m = -3; } item_t;
 module Producer(output item_t values[4:2]);

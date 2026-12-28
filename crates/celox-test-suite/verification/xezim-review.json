@@ -1974,6 +1974,10 @@
     "sv_record_array_output_port": {
       "title": "An unpacked structure array output port loses both default member values and explicit updates",
       "standard": "IEEE 1800-2023 7.2.2, 7.6, 23.3.3.2, 23.3.3.5"
+    },
+    "sv_instance_array_port_rows": {
+      "title": "An array of module instances receives unknown values for unpacked rows with different declared bounds",
+      "standard": "IEEE 1800-2023 23.3.3.5"
     }
   },
   "cases": [
@@ -9031,6 +9035,14 @@
       "classification": "xezim_bug",
       "bug": "sv_record_array_output_port",
       "note": "The first output element retains n = 7. The next two elements receive m = 23 and n = 11 from the input array in declaration order. In a reduced case xezim 0.11.7 reads 0, 23 and 11 inside the child and three zeros in the parent, including with matching output bounds. Explicitly writing 7 fixes the first value in the child only. A scalar port of the same record type preserves both defaults."
+    },
+    {
+      "suite": "sv",
+      "name": "synthesizable::instance_array_distributes_unpacked_rows",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_instance_array_port_rows",
+      "note": "The parent drives 0x12 and 0x34. The first instance inverts the second nibble of its row, so the combined output is 0xd143. The two-state check reads 0. In a four-state reduction with xezim 0.11.7 both instances receive unknown data while their packed tags are correct. Both stimuli pass with matching bounds or with two explicit row connections. Verilator 5.052 and 5.054 pass the original case."
     }
   ]
 }

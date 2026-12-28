@@ -235,6 +235,37 @@ impl Design {
         self.published = publication.1;
     }
 
+    /// Distributing over one instance dimension consumes one array
+    /// dimension, even for an array of one instance (23.3.3.5).
+    pub fn record_port_array_element(
+        &self,
+        array: crate::ir::RecordArrayPortType,
+    ) -> Option<crate::ir::RecordArrayPortType> {
+        let element = self.types.unpacked_element(array.0, 1)?;
+        self.types.unpacked_element(element, 1)?;
+        Some(crate::ir::RecordArrayPortType(element))
+    }
+
+    /// As for [`crate::ir::Type::fixed_record_array`], the declaration and
+    /// lengths matter, while the bounds and index directions may differ.
+    pub fn record_port_array_shape(
+        &self,
+        array: crate::ir::RecordArrayPortType,
+    ) -> Option<(&str, Vec<u128>)> {
+        let declaration = self.types.unpacked_struct(array.0)?;
+        let lengths = self
+            .types
+            .array_dimensions(array.0)
+            .map(|kind| {
+                let semantic_types::ArrayKind::Fixed(range) = kind else {
+                    return None;
+                };
+                range.left.abs_diff(range.right).checked_add(1)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((declaration.identity(), lengths))
+    }
+
     /// Element type of a fixed-size union array distributed across module instances.
     pub fn union_port_array_element(
         &self,
