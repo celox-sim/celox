@@ -1235,19 +1235,23 @@ pub(super) fn finish_subroutine_call(
         if let Some(value) = &value {
             expressions::validate_call_argument(&name, position, value, dimensions)?;
         }
-        if !written
-            && let Some(open) = formal.and_then(|shape| shape.dpi_open)
-            && open.rank > 0
-            && let Some(id) = id
-            && matches!(
-                native.expression(ungroup(id, native)).kind,
-                ExprKind::Pattern { .. } | ExprKind::Conditional { .. } | ExprKind::Cast { .. }
-            )
-            && let Some(input) = value.take()
-        {
-            value = Some(preserve_dpi_array_type(
-                input, id, open.rank, tree, session, dimensions,
-            )?);
+        if array && let (Some(id), Some(formal)) = (id, formal) {
+            let id = ungroup(id, native);
+            let kind = &native.expression(id).kind;
+            let pattern = matches!(kind, ExprKind::Pattern { .. });
+            if written && pattern {
+                patterns::check_output_pattern(id, formal, tree, session, dimensions)?;
+            }
+            if let Some(open) = formal.dpi_open
+                && (pattern
+                    || !written
+                        && matches!(kind, ExprKind::Conditional { .. } | ExprKind::Cast { .. }))
+                && let Some(actual) = value.take()
+            {
+                value = Some(preserve_dpi_array_type(
+                    actual, id, open.rank, tree, session, dimensions,
+                )?);
+            }
         }
         values.push(value);
     }
