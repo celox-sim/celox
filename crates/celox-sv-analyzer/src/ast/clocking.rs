@@ -734,7 +734,7 @@ pub(super) fn edge_processes(block: &Block<'_>, wait: &Stmt) -> Converted<Vec<St
     Ok(processes)
 }
 
-fn timestamp_type() -> Type {
+pub(super) fn timestamp_type() -> Type {
     let mut time = Type::new(TypeKind::Bit);
     time.packed_ranges.push(PackedRange::new(
         ConstExpr::Literal("64".into()),
@@ -884,7 +884,7 @@ pub(super) fn now() -> Expr {
 
 /// Use one more than the tick number so time zero also has a
 /// distinct value from a clock or an edge that has never occurred.
-fn timestamp() -> Expr {
+pub(super) fn timestamp() -> Expr {
     Expr::Binary {
         left: Box::new(now()),
         op: BinaryOp::Add,
