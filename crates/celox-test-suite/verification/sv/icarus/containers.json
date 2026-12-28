@@ -1008,6 +1008,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:28: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::last_queue_index_uses_the_evaluated_source",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

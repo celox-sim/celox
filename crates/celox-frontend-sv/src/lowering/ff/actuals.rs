@@ -583,7 +583,11 @@ impl Ff<'_, '_> {
             _ => return Err(unsupported("output actual of a selected container")),
         };
         let bind = by_ref && super::process::mailbox_element_ref(layout, index);
-        let index = self.hoist(index)?;
+        // The addresses of the owner and outer elements are frozen now.
+        // Capture the key before a callback can change the queue length.
+        let mut index = index.clone();
+        super::containers::bind_queue_size(&mut index, &receiver);
+        let index = self.hoist(&index)?;
         let context = super::containers::key_context(layout.kind, ContainerOp::Get);
         let (width, signed) = match context {
             Some(index_type) => index_type,

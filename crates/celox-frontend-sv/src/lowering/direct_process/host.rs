@@ -142,6 +142,11 @@ fn capture_element(
         Op::Container(ContainerMethod::Reference, ..) => {}
         _ => return None,
     }
+    if let Op::Container(ContainerMethod::QueueIndex, _, parts) = &mut key.op {
+        // The detached key is evaluated outside its element read. Its
+        // receiver now contains just captured owners and outer indices.
+        parts.push(receiver.clone());
+    }
     capture_key(plan, process, source, *layout, key, slots.as_deref_mut())?;
     if by_ref && !*fixed_row {
         let bound = Expr {

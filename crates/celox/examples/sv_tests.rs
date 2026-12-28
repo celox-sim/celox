@@ -5720,6 +5720,64 @@ int edit(const svOpenArrayHandle a, int *b) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_queue_element_keeps_its_last_index_across_a_callback() {
+        let sv = r#"module top;
+    class Bag;
+        int q[$];
+    endclass
+    Bag b, saved;
+    int rows[int][$], calls, row, owners;
+    function automatic int next_row();
+        ++calls;
+        return row;
+    endfunction
+    function automatic Bag owner();
+        ++owners;
+        return b;
+    endfunction
+    import "DPI-C" context task edit(inout int last, output int before_last);
+    export "DPI-C" task tick;
+    task automatic tick();
+        #1;
+        rows[4][0] = 90;
+        rows[next_row()][$] = 94;
+        rows[4].push_back(91);
+        row = 5;
+        b.q[0] = 92;
+        b.q.push_back(93);
+        b = new;
+    endtask
+    initial begin
+        b = new;
+        saved = b;
+        b.q = '{10, 11, 12};
+        rows[4] = '{20, 21, 22, 23};
+        rows[5] = '{30, 31};
+        row = 4;
+        edit(owner().q[$], rows[next_row()][$-1]);
+        if ($time != 1 || owners != 1 || calls != 2 || b.q.size() != 0 ||
+            saved.q.size() != 4 || saved.q[0] != 92 || saved.q[1] != 11 ||
+            saved.q[2] != 40 || saved.q[3] != 93 ||
+            rows[4].size() != 5 || rows[4][0] != 90 || rows[4][1] != 21 ||
+            rows[4][2] != 41 || rows[4][3] != 94 || rows[4][4] != 91 ||
+            rows[5][0] != 30 || rows[5][1] != 31)
+            $fatal(1, "last queue element");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(int *last, int *before_last) {
+    if (*last != 12 || tick()) return 1;
+    *last = 40;
+    *before_last = 41;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_queue_slice_last_index_uses_the_captured_receiver() {
         let sv = r#"module top;
     class Holder;
