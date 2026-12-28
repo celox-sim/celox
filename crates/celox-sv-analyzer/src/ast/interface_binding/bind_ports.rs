@@ -140,12 +140,11 @@ impl ModuleBinding<'_> {
                 }
                 self.imported
                     .state_signals
-                    .extend(virtual_interfaces::port_identity_signal(
+                    .extend(virtual_interfaces::identity_signal(
                         session,
                         handle,
                         &port.interface,
                         &arguments,
-                        !dimensions.is_empty(),
                     ));
                 let symbol_prefix = if dimensions.is_empty() {
                     port.name.clone()
