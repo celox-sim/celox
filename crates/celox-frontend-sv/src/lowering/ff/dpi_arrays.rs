@@ -392,6 +392,24 @@ impl<'m> Ff<'_, 'm> {
             }));
             return Ok((target, selected, guards));
         }
+        if let Expr::Call {
+            callee: sv::ir::Callee::Object(op),
+            args,
+            ..
+        } = actual
+            && matches!(op.as_ref(), sv::ir::ObjectOp::DpiArrayValue { .. })
+            && let [Some(parts)] = args.as_slice()
+        {
+            // Capture each destination before entering C. The typed pattern's
+            // ranges belong to the read, even if it has only one element.
+            let (target, read, guards) = self.capture_system_actual(parts)?;
+            let read = Expr::Call {
+                callee: sv::ir::Callee::Object(op.clone()),
+                args: vec![Some(read)],
+                arg_order: Vec::new(),
+            };
+            return Ok((target, read, guards));
+        }
         if let Some((stream, value)) = reversed_slice(actual) {
             let (target, read, guards) =
                 self.capture_dpi_array_actual(&Expr::Concat(vec![value.clone()]))?;
