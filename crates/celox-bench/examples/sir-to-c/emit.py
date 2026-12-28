@@ -45,16 +45,21 @@ def runtime(v, sites):
         x, w, sg = item
         require(w <= 64, "display operand wider than 64 bits")
         spec, op = m.groups()
+        # Match FieldSpec's width cap and SV padding rules. printf pads
+        # hex fields with spaces by default and has no zero flag for %c.
+        field = min(int(spec or "0"), 1 << 16)
+        digits = str(field) if field else ""
         if op == "c":
-            values.append(f"(int)r{x}")
-            return "%c"
+            values.append(f"(int)(unsigned char)r{x}")
+            return "%" + digits + "c"
         if op == "h":
-            if not spec:
-                spec = "0" + str((w + 3) // 4)
+            spec = "0" + (digits if spec else str((w + 3) // 4))
             c = "x"
         else:
             c = "d" if sg else "u"
-            if not spec:
+            if spec:
+                spec = ("0" if spec.startswith("0") else "") + digits
+            else:
                 spec = str(len(str(2 ** (w - int(sg)) - 1)) + int(sg))
         expr = sign(r(x), w) if sg and op == "d" else r(x)
         values.append(("(long long)" if c == "d" else "(unsigned long long)") + expr)

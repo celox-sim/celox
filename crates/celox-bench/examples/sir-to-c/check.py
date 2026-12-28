@@ -33,6 +33,21 @@ endmodule
 
 CASES = {
     "counter": Path(__file__).with_name("counter.sv").read_text(),
+    "field-widths": """
+module test;
+    bit clk;
+    bit [7:0] ch = 8'h41;
+    bit signed [7:0] n = -8'sd2;
+    always #1 clk = !clk;
+    always @(posedge clk) begin
+        $write("char [%4c] width [%04c] %% ", ch, ch);
+        $display("hex [%5h] [%0h] [%h] dec [%04d] [%d]",ch,ch,ch,n,n);
+        ch <= ch + 1;
+        n <= n + 1;
+        if (ch == 8'h44) $finish;
+    end
+endmodule
+""",
     "wide": """
 module test;
     bit clk=0;
