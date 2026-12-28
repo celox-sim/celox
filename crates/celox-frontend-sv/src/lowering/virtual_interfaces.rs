@@ -127,7 +127,13 @@ impl Instances {
                     let Some((parent_path, parent_module, instance)) = &parent else {
                         continue;
                     };
-                    match found.actual(parent_path, &elaborated[parent_module], instance, handle) {
+                    match found.actual(
+                        parent_path,
+                        &elaborated[parent_module],
+                        instance,
+                        module,
+                        handle,
+                    ) {
                         Some(id) => id,
                         None => continue,
                     }
@@ -184,15 +190,13 @@ impl Instances {
         path: &[(String, usize)],
         parent: &ElaboratedModule,
         instance: &LoweredSvInstance,
+        child: &ElaboratedModule,
         handle: &sv::ir::InterfaceHandle,
     ) -> Option<u32> {
         // The elaborated connection also names the actual of a port
         // with no data members. A parent port already carries the id
         // of the instance connected further up the hierarchy.
-        if let Some((_, actual)) = instance
-            .interface_actuals
-            .iter()
-            .find(|(port, _)| *port == handle.handle)
+        if let Some(actual) = connected_handle(child, instance, &handle.handle)
             && parent.interface_handles.iter().any(|candidate| {
                 candidate.handle == *actual && candidate.interface == handle.interface
             })
@@ -341,6 +345,29 @@ impl Instances {
     }
 }
 
+/// The parent and child can number the same connection differently.
+/// Pair interface array elements by position, including a connection
+/// with no signal members to follow (23.3.3.5, 25.9).
+fn connected_handle<'a>(
+    child: &ElaboratedModule,
+    instance: &'a LoweredSvInstance,
+    handle: &str,
+) -> Option<&'a String> {
+    if let Some((port, index)) = child.interface_port_elements.get(handle) {
+        let (_, actuals) = instance
+            .interface_array_actuals
+            .iter()
+            .find(|(formal, _)| formal == port)?;
+        actuals.get(*index)
+    } else {
+        instance
+            .interface_actuals
+            .iter()
+            .find(|(formal, _)| formal == handle)
+            .map(|(_, actual)| actual)
+    }
+}
+
 /// What `table` records for the handle among `parent`, those of module
 /// instance `path`, that the interface port `handle` of its child `instance`
 /// denotes: the one that the actuals of the port's members belong to.
@@ -387,10 +414,10 @@ pub(super) fn port_homes(
     // Only an interface port denotes another instance.
     if !elaborated.values().any(|module| {
         module.home_handles.iter().any(|handle| handle.port)
-            || module
-                .instances()
-                .iter()
-                .any(|instance| !instance.interface_actuals.is_empty())
+            || module.instances().iter().any(|instance| {
+                !instance.interface_actuals.is_empty()
+                    || !instance.interface_array_actuals.is_empty()
+            })
     }) {
         return Vec::new();
     }
@@ -413,11 +440,8 @@ pub(super) fn port_homes(
             // a port of an interface without members has no member actuals
             // to follow.
             let connected = parent.as_ref().and_then(|(parent_path, _, instance)| {
-                instance
-                    .interface_actuals
-                    .iter()
-                    .find(|(port, _)| *port == handle.handle)
-                    .map(|(_, actual)| (parent_path, actual))
+                connected_handle(module, instance, &handle.handle)
+                    .map(|actual| (parent_path, actual))
             });
             let home = if let Some((parent_path, actual)) = connected {
                 let key = (parent_path.clone(), actual.clone());

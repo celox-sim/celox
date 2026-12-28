@@ -554,7 +554,7 @@ impl Instance {
             port_connections,
             array_range,
             defparams: None,
-            interface_actuals: Vec::new(),
+            interface_actuals: crate::ir::InterfaceActuals::default(),
         }
     }
 
@@ -598,14 +598,14 @@ impl Instance {
         .with_interface_actuals(self.interface_actuals)
     }
 
-    pub(super) fn with_interface_actuals(mut self, actuals: Vec<(String, String)>) -> Self {
+    pub(super) fn with_interface_actuals(mut self, actuals: crate::ir::InterfaceActuals) -> Self {
         self.interface_actuals = actuals;
         self
     }
 
     /// See [`crate::ir::Instance::interface_actuals`].
     pub fn interface_actuals(&self) -> &[(String, String)] {
-        &self.interface_actuals
+        &self.interface_actuals.scalar
     }
 
     pub fn array_len(&self) -> Option<usize> {

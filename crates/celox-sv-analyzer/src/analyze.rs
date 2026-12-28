@@ -292,7 +292,10 @@ fn publish(
             module.generated_parameters().clone(),
         )
         .with_interface_scope_names(module.interface_scope_names().to_vec())
-        .with_interface_handles(module.interface_handles().to_vec())
+        .with_interface_handles(
+            module.interface_handles().to_vec(),
+            module.interface_port_arrays.clone(),
+        )
         .with_home_handles(module.home_handles().to_vec())
         .with_dpi_imports(module.dpi_imports().to_vec(), module.dpi_properties.clone())
         .with_program(module.is_program())

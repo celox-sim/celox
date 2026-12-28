@@ -124,7 +124,7 @@ impl ModuleBinding<'_> {
         let active_scope = scope::imported(tree);
         let mut connections = HashMap::default();
         let mut parameters = Vec::new();
-        let mut interface_actuals = Vec::new();
+        let mut interface_actuals = crate::ir::InterfaceActuals::default();
         for port in &child.ports {
             let actual = connection_expression(authored, &port.name, header)?;
             let actuals = connection_array(actual, &port.name, tree, session, env, &active_scope)?;
@@ -161,11 +161,19 @@ impl ModuleBinding<'_> {
             // The actual by the module's name for it, resolved
             // through the generate scopes around the instance as
             // the connection is.
-            if port.array_rank == 0
-                && let Some(actual) =
-                    item.and_then(|item| item.interface_handle(&actuals.elements[0]))
-            {
-                interface_actuals.push((port.name.clone(), actual));
+            if let Some(item) = item {
+                if port.array_rank == 0 {
+                    if let Some(actual) = item.interface_handle(&actuals.elements[0]) {
+                        interface_actuals.scalar.push((port.name.clone(), actual));
+                    }
+                } else if let Some(elements) = actuals
+                    .elements
+                    .iter()
+                    .map(|element| item.interface_handle(element))
+                    .collect::<Option<Vec<_>>>()
+                {
+                    interface_actuals.arrays.push((port.name.clone(), elements));
+                }
             }
             for (dimension, size) in actuals.shape.iter().enumerate() {
                 parameters.push(ParameterOverride::new(

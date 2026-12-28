@@ -335,6 +335,7 @@ pub struct Module {
     generated_parameters: GeneratedParameterLiterals,
     interface_scope_names: Vec<String>,
     interface_handles: Vec<InterfaceHandle>,
+    interface_port_arrays: Vec<(String, Vec<String>)>,
     home_handles: Vec<InterfaceHandle>,
     /// The overrides of the module's classes that other scopes call.
     exported_overrides: Vec<ExportedOverride>,
@@ -346,6 +347,15 @@ pub struct Module {
     /// The locals the module does not carry, as nothing it carries declares
     /// or names them, in name order (see [`Self::pruned_local`]).
     pruned_locals: Arc<[String]>,
+}
+
+/// Interface connections before specializing the child. The child
+/// declares the bounds of a formal array, so its elements and the
+/// actuals are paired by declaration order (23.3.3.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct InterfaceActuals {
+    pub scalar: Vec<(String, String)>,
+    pub arrays: Vec<(String, Vec<String>)>,
 }
 
 /// An interface instance or interface port of a module that a virtual
@@ -703,6 +713,7 @@ impl Module {
             generated_parameters: Default::default(),
             interface_scope_names: Vec::new(),
             interface_handles: Vec::new(),
+            interface_port_arrays: Vec::new(),
             home_handles: Vec::new(),
             exported_overrides: Vec::new(),
             module_methods: ModuleMethods::default(),
@@ -795,8 +806,20 @@ impl Module {
         &self.interface_handles
     }
 
-    pub(crate) fn with_interface_handles(mut self, handles: Vec<InterfaceHandle>) -> Self {
+    /// The name and element handles of each interface array port in
+    /// this specialization. Match them to [`Instance::interface_array_actuals`]
+    /// in declaration order, independently of bounds.
+    pub fn interface_port_arrays(&self) -> &[(String, Vec<String>)] {
+        &self.interface_port_arrays
+    }
+
+    pub(crate) fn with_interface_handles(
+        mut self,
+        handles: Vec<InterfaceHandle>,
+        arrays: Vec<(String, Vec<String>)>,
+    ) -> Self {
         self.interface_handles = handles;
+        self.interface_port_arrays = arrays;
         self
     }
 
@@ -1579,7 +1602,7 @@ pub struct Instance {
     port_connections: Vec<PortConnection>,
     /// The declared `[left:right]` bounds of an instance array.
     array_range: Option<(i128, i128)>,
-    interface_actuals: Vec<(String, String)>,
+    interface_actuals: crate::ir::InterfaceActuals,
 }
 
 impl Instance {
@@ -1603,7 +1626,7 @@ impl Instance {
             port_connections,
             array_range,
             defparams: None,
-            interface_actuals: Vec::new(),
+            interface_actuals: crate::ir::InterfaceActuals::default(),
         }
     }
 
@@ -1617,7 +1640,7 @@ impl Instance {
         self.defparams.as_deref()
     }
 
-    pub(crate) fn with_interface_actuals(mut self, actuals: Vec<(String, String)>) -> Self {
+    pub(crate) fn with_interface_actuals(mut self, actuals: crate::ir::InterfaceActuals) -> Self {
         self.interface_actuals = actuals;
         self
     }
@@ -1628,7 +1651,13 @@ impl Instance {
     /// imports names (see [`celox_design::SiteHomes::ports`]). Ports that
     /// are arrays are not listed.
     pub fn interface_actuals(&self) -> &[(String, String)] {
-        &self.interface_actuals
+        &self.interface_actuals.scalar
+    }
+
+    /// The child port name and the actual interface handles of each
+    /// interface array connection, in declaration order.
+    pub fn interface_array_actuals(&self) -> &[(String, Vec<String>)] {
+        &self.interface_actuals.arrays
     }
 
     /// The number of elements of an instance array, if this is one.
