@@ -13,6 +13,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 7; see <case>/build.log\n<case>/source_0.sv:3: syntax error\n<case>/source_0.sv:3: error: Invalid module instantiation\n<case>/source_0.sv:7: sorry: modport task/function ports are not yet supported.\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: Errors in port declarations.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Invalid module instantiation\n",
+      "expectation": "Simulation",
+      "name": "mailboxes::imported_task_updates_mailbox",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:2: syntax error\n<case>/source_0.sv:2: error: Invalid module instantiation\n",
       "expectation": "Simulation",
       "name": "mailboxes::messages_come_out_in_put_order",

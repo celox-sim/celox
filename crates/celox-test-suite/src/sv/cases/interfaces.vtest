@@ -1948,3 +1948,33 @@ endmodule
   "#)
   (top Top) (run_until 0)
   (assert_eq x_ok 1) (assert_eq z_ok 1) (assert_eq wide_ok 1))
+
+(case update_interface_variables
+  ; Each procedure updates the initialized interface variable it sees
+  ; through its port. Neither connection adds a driver (6.5, 25.5).
+  (source "write.sv" #"
+interface Counter;
+    int count = 11;
+    modport writer(output count);
+endinterface
+module Write(Counter.writer p);
+    initial #1 p.count += 7;
+endmodule
+module Forward(Counter.writer p);
+    Write w(p);
+endmodule
+module Increment(Counter p);
+    initial #1 p.count++;
+endmodule
+module Top(output int driven, incremented);
+    Counter a(), b();
+    Forward f(a);
+    Increment i(b);
+    initial begin
+        #2 driven = a.count;
+        incremented = b.count;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq driven 18) (assert_eq incremented 12))

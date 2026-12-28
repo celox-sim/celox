@@ -13,6 +13,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "Verilator 5.054 requires a type parameter on the mailbox variable named original. A generic mailbox can hold messages of different types (IEEE 1800-2023 15.4). The imported task replaces the handle in the interface instance.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/mailboxes.vtest"
+        ],
+        "id": "sv_verilator_generic_mailbox_variable",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 requires a type parameter on the mailbox variable named original. A generic mailbox can hold messages of different types (IEEE 1800-2023 15.4). The imported task replaces the handle in the interface instance.",
+        "upstream": []
+      },
+      "name": "mailboxes::imported_task_updates_mailbox",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "mailboxes::messages_come_out_in_put_order",
