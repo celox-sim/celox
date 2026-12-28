@@ -1871,20 +1871,22 @@ pub(super) fn identity_signal(
     })
 }
 
-/// [`identity_signal`] for a port of interface `interface`, unless the
-/// interface declares no members: the frontend finds the instance a port
-/// denotes by the connections of its members.
+/// A scalar port keeps its actual handle, even for an interface
+/// that declares only subroutines (25.9). For array ports the frontend
+/// still follows the member connections of each element.
 pub(super) fn port_identity_signal(
     state: &mut Session,
     handle: &str,
     interface: &str,
     arguments: &Arc<[i128]>,
+    array: bool,
 ) -> Option<Signal> {
-    if declarations(state)?
-        .interfaces
-        .get(interface)?
-        .members
-        .is_empty()
+    if array
+        && declarations(state)?
+            .interfaces
+            .get(interface)?
+            .members
+            .is_empty()
     {
         return None;
     }
@@ -1934,8 +1936,7 @@ pub(super) fn identity(
         .and_then(|declarations| declarations.interfaces.get(interface))
         .is_some_and(|declaration| !declaration.members.is_empty());
     if !members {
-        // A port of an interface without members has no connection the
-        // instance it denotes could be found by (see
+        // No connection for a memberless array element (see
         // [`port_identity_signal`]).
         return Err(unsupported(format!(
             "virtual interface value of port `{name}` of interface `{interface}`, which declares no members"
@@ -1979,9 +1980,11 @@ pub(super) fn handles(
                     Some((member.name.clone(), signal.clone()))
                 })
                 .collect::<Vec<_>>();
-            let port = members
-                .iter()
-                .any(|(_, signal)| ports.iter().any(|port| port.name() == signal));
+            // A port with no signal members still denotes its actual.
+            let port = symbols.interface_port_handles.contains(handle)
+                || members
+                    .iter()
+                    .any(|(_, signal)| ports.iter().any(|port| port.name() == signal));
             Some(crate::ir::InterfaceHandle {
                 handle: handle.clone(),
                 interface: interface.clone(),
