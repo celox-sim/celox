@@ -805,7 +805,7 @@ pub(in crate::ast) fn real_bits(short: bool, value: Expr) -> Expr {
 /// type: the concatenation of its leaf variables.
 pub(in crate::ast) fn whole(name: &str, dims: &PackedDimensions) -> Option<Expr> {
     let shape = dims.get(name)?;
-    if !shape.unpacked.is_empty() || shape.dpi_open.is_some() {
+    if !shape.unpacked.is_empty() || shape.dpi.open.is_some() {
         return None;
     }
     let aggregate = shape.structure_declaration()?.clone();
@@ -822,7 +822,7 @@ pub(in crate::ast) fn whole(name: &str, dims: &PackedDimensions) -> Option<Expr>
 /// `name` of unpacked structure type writes, first declared first.
 pub(in crate::ast) fn targets(name: &str, dims: &PackedDimensions) -> Option<Vec<LValue>> {
     let shape = dims.get(name)?;
-    if !shape.unpacked.is_empty() || shape.dpi_open.is_some() {
+    if !shape.unpacked.is_empty() || shape.dpi.open.is_some() {
         return None;
     }
     let aggregate = shape.structure_declaration()?.clone();

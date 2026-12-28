@@ -320,6 +320,30 @@ pub struct HierarchicalFormal {
     pub r#type: Type,
     /// The formal has a default, which an omitted argument takes.
     pub has_default: bool,
+    /// The wrapper metadata from [`crate::ir::Type::dpi_formal`].
+    pub dpi: DpiFormal,
+}
+
+/// How a DPI wrapper passes a formal (IEEE 1800-2023 35.5, H.7, H.9).
+/// Use [`Default::default`] for an ordinary SystemVerilog formal.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DpiFormal {
+    /// The type of a DPI open array formal describes only its element.
+    /// The actual supplies its shape (IEEE 1800-2023 35.5.6.1).
+    open: Option<dpi::OpenArray>,
+    /// A fixed-size DPI array can receive a dynamic array or queue
+    /// directly, without a conversion to a bit stream.
+    pub(crate) sized: bool,
+    /// Keep a generated wrapper's output selection through the C call.
+    pub(crate) scalar_output: bool,
+    /// Final parameter of a generated context wrapper with caller information.
+    caller: bool,
+}
+
+impl DpiFormal {
+    pub(crate) fn open_rank(self) -> Option<usize> {
+        self.open.map(|open| open.rank)
+    }
 }
 
 /// A signal of another instance that hierarchical names of the analyzed
