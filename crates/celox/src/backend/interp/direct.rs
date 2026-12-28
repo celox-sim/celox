@@ -143,6 +143,48 @@ fn truncate_direct(mut value: SIRValue, width: usize) -> SIRValue {
     value
 }
 
+/// Keep a whole element only if its values are logically equal. Any
+/// unknown bit prevents equality, even if both arms have the same X or Z.
+fn merge_elements(
+    layout: &celox_design::ConditionalLayout,
+    left: SIRValue,
+    right: SIRValue,
+) -> SIRValue {
+    use celox_design::{ConditionalElement, FloatBinaryOp, eval_float_binary};
+    let mut different = left.mask | right.mask;
+    if let ConditionalElement::Real(precision) = layout.element {
+        // A subarray may contain several reals. Numeric equality handles
+        // signed zeros and NaN, including NaNs with identical bit patterns.
+        let mut a = left.payload.iter_u64_digits();
+        let mut b = right.payload.iter_u64_digits();
+        for base in (0..layout.width).step_by(64) {
+            let a = a.next().unwrap_or_default();
+            let b = b.next().unwrap_or_default();
+            for shift in (0..64).step_by(precision.width()) {
+                if eval_float_binary(FloatBinaryOp::Eq, precision, a >> shift, b >> shift) == 0 {
+                    different.set_bit((base + shift) as u64, true);
+                }
+            }
+        }
+    } else {
+        different |= &left.payload ^ &right.payload;
+    }
+    let mut result = SIRValue::new(left.payload);
+    let unknown = matches!(layout.element, ConditionalElement::Logic);
+    for lsb in (0..layout.width).step_by(layout.element_width) {
+        let bits = lsb as u64..(lsb + layout.element_width) as u64;
+        if bits.clone().any(|bit| different.bit(bit)) {
+            for bit in bits {
+                result.payload.set_bit(bit, unknown);
+                if unknown {
+                    result.mask.set_bit(bit, true);
+                }
+            }
+        }
+    }
+    truncate_direct(result, layout.width)
+}
+
 // Keep every significant bit through rounding. The ordinary floating
 // point ALU accepts and returns only a single machine word.
 fn wide_real(
@@ -2806,7 +2848,7 @@ impl Eval<'_> {
                 )
                 .map_err(error_code)?
             }
-            Op::Mux(c, a, b) => {
+            Op::Mux(c, a, b) | Op::ElementMux(_, c, a, b) => {
                 let condition = self.operand(c, keep_unknown)?;
                 // A known choice evaluates one arm. Its owned planes only
                 // need truncation, including when they contain Z bits.
@@ -2818,6 +2860,18 @@ impl Eval<'_> {
                     truncate_direct(self.operand(if set { a } else { b }, keep_unknown)?, w)
                 } else if crate::interpreter::logic_truth(&condition, c.width) {
                     truncate_direct(self.operand(a, keep_unknown)?, w)
+                } else if let Op::ElementMux(layout, ..) = &e.op {
+                    if layout.width != w
+                        || layout.element_width == 0
+                        || !w.is_multiple_of(layout.element_width)
+                    {
+                        return Err(SimulatorErrorCode::InternalError);
+                    }
+                    merge_elements(
+                        layout,
+                        self.operand(a, keep_unknown)?,
+                        self.operand(b, keep_unknown)?,
+                    )
                 } else {
                     // An ambiguous integral conditional maps even shared Z
                     // bits to X (IEEE 1800-2023, Table 11-20).

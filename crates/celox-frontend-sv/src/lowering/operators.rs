@@ -16,6 +16,22 @@ pub(super) fn parameter_value_bits(value: i128, width: usize) -> BigUint {
     }
 }
 
+fn slice<A: std::hash::Hash + Eq + Clone>(
+    arena: &mut SLTNodeArena<A>,
+    expr: NodeId,
+    (lsb, width): (usize, usize),
+) -> Option<NodeId> {
+    if lsb == 0 && width == celox_slt::get_width(expr, arena) {
+        return Some(expr);
+    }
+    arena
+        .alloc(SLTNode::Slice {
+            expr,
+            access: BitAccess::new(lsb, lsb + width - 1),
+        })
+        .ok()
+}
+
 /// A [`sv::ir::Callee::Stream`] call as slices and concatenations of its
 /// arguments, each lowered once. `lower` lowers an operand with a context
 /// width and signedness.
@@ -30,21 +46,6 @@ pub(super) fn lower_stream<A: std::hash::Hash + Eq + Clone>(
         Option<bool>,
     ) -> Option<NodeId>,
 ) -> Option<NodeId> {
-    fn slice<A: std::hash::Hash + Eq + Clone>(
-        arena: &mut SLTNodeArena<A>,
-        expr: NodeId,
-        (lsb, width): (usize, usize),
-    ) -> Option<NodeId> {
-        if lsb == 0 && width == celox_slt::get_width(expr, arena) {
-            return Some(expr);
-        }
-        arena
-            .alloc(SLTNode::Slice {
-                expr,
-                access: BitAccess::new(lsb, lsb + width - 1),
-            })
-            .ok()
-    }
     // The ranges of `expr`, the first in the most significant bits.
     fn gather<A: std::hash::Hash + Eq + Clone>(
         arena: &mut SLTNodeArena<A>,
@@ -155,48 +156,115 @@ pub(super) fn lower_stream<A: std::hash::Hash + Eq + Clone>(
     arena.alloc(SLTNode::Concat(parts)).ok()
 }
 
-/// Keep equal handles and default each unequal top-level element (11.4.11).
-/// A bitwise mux of two-state branches marks exactly their differing bits
-/// unknown when the predicate is ambiguous.
-pub(super) fn lower_chandle_conditional<A: std::hash::Hash + Eq + Clone>(
+fn element_equal<A: std::hash::Hash + Eq + Clone>(
     arena: &mut SLTNodeArena<A>,
-    value: NodeId,
+    left: NodeId,
+    right: NodeId,
     width: usize,
-    element_width: usize,
+    element: sv::ir::ConditionalElement,
 ) -> Option<NodeId> {
-    let zero = arena
-        .alloc(SLTNode::Constant(
-            BigUint::default(),
-            BigUint::default(),
-            element_width,
-            false,
-        ))
+    let sv::ir::ConditionalElement::Real(precision) = element else {
+        let equal = arena
+            .alloc(SLTNode::Binary(left, BinaryOp::Eq, right))
+            .ok()?;
+        return arena.alloc(SLTNode::Unary(UnaryOp::ToTwoState, equal)).ok();
+    };
+    // A top-level element can itself be an array. Compare every real
+    // numerically (+0 equals -0, NaN differs even from itself).
+    let bits = precision.width();
+    if !width.is_multiple_of(bits) {
+        return None;
+    }
+    let op = BinaryOp::Float {
+        op: celox_design::FloatBinaryOp::Eq,
+        precision,
+    };
+    let mut equal = None;
+    for lsb in (0..width).step_by(bits) {
+        let a = slice(arena, left, (lsb, bits))?;
+        let b = slice(arena, right, (lsb, bits))?;
+        let same = arena.alloc(SLTNode::Binary(a, op, b)).ok()?;
+        equal = Some(match equal {
+            Some(prev) => arena
+                .alloc(SLTNode::Binary(prev, BinaryOp::And, same))
+                .ok()?,
+            None => same,
+        });
+    }
+    equal
+}
+
+/// For an ambiguous predicate, keep an element only when the two
+/// elements compare logically equal (11.4.5, 11.4.11). An unknown
+/// comparison takes the default for the entire element (Table 7-1).
+pub(super) fn lower_element_conditional<A: std::hash::Hash + Eq + Clone>(
+    arena: &mut SLTNodeArena<A>,
+    condition: NodeId,
+    then_expr: NodeId,
+    else_expr: NodeId,
+    layout: &sv::ir::ConditionalLayout,
+) -> Option<NodeId> {
+    let sv::ir::ConditionalLayout {
+        width,
+        element_width,
+        element,
+    } = *layout;
+    let selected = arena
+        .alloc(SLTNode::Mux {
+            cond: condition,
+            then_expr,
+            else_expr,
+        })
+        .ok()?;
+    if celox_slt::is_known_two_state_node(condition, arena) {
+        return Some(selected);
+    }
+    if width != celox_slt::get_width(selected, arena)
+        || element_width == 0
+        || !width.is_multiple_of(element_width)
+    {
+        return None;
+    }
+    // A multi-bit predicate with any known one is unambiguously true.
+    let truth = arena.alloc(SLTNode::Unary(UnaryOp::Or, condition)).ok()?;
+    let inverse = arena.alloc(SLTNode::Unary(UnaryOp::LogicNot, truth)).ok()?;
+    let definite = arena
+        .alloc(SLTNode::Binary(truth, BinaryOp::Or, inverse))
+        .ok()?;
+    let known = arena
+        .alloc(SLTNode::Unary(UnaryOp::ToTwoState, definite))
+        .ok()?;
+    let mask = if matches!(element, sv::ir::ConditionalElement::Logic) {
+        (BigUint::from(1u8) << element_width) - 1u8
+    } else {
+        BigUint::default()
+    };
+    let default = arena
+        .alloc(SLTNode::Constant(mask.clone(), mask, element_width, false))
         .ok()?;
     let mut elements = Vec::new();
     for index in (0..width / element_width).rev() {
         let lsb = index * element_width;
-        let element = arena
-            .alloc(SLTNode::Slice {
-                expr: value,
-                access: BitAccess::new(lsb, lsb + element_width - 1),
-            })
-            .ok()?;
-        let known_bits = arena
-            .alloc(SLTNode::Unary(UnaryOp::ToTwoState, element))
-            .ok()?;
-        let known = arena
-            .alloc(SLTNode::Binary(element, BinaryOp::EqCase, known_bits))
-            .ok()?;
-        let chosen = arena
+        let left = slice(arena, then_expr, (lsb, element_width))?;
+        let right = slice(arena, else_expr, (lsb, element_width))?;
+        let equal = element_equal(arena, left, right, element_width, element)?;
+        let value = arena
             .alloc(SLTNode::Mux {
-                cond: known,
-                then_expr: known_bits,
-                else_expr: zero,
+                cond: equal,
+                then_expr: left,
+                else_expr: default,
             })
             .ok()?;
-        elements.push((chosen, element_width));
+        elements.push((value, element_width));
     }
-    arena.alloc(SLTNode::Concat(elements)).ok()
+    let merged = arena.alloc(SLTNode::Concat(elements)).ok()?;
+    arena
+        .alloc(SLTNode::Mux {
+            cond: known,
+            then_expr: selected,
+            else_expr: merged,
+        })
+        .ok()
 }
 
 /// A [`sv::ir::Callee::Lookup`] call as nested multiplexers of case

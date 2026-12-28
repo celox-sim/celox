@@ -13,6 +13,8 @@
 
 use std::fmt;
 
+use celox_design::ConditionalLayout;
+
 use crate::AnalyzerError;
 
 /// Implementation-defined seed of each initialization RNG (IEEE 1800-2023
@@ -2391,13 +2393,10 @@ pub enum Callee {
         width: usize,
         signed: bool,
     },
-    /// The result of a conditional of chandles or fixed arrays of them.
-    /// Each uncertain top-level element of the packed mux operand becomes
-    /// its default (null for every chandle in the element, 11.4.11).
-    ChandleConditional {
-        width: usize,
-        element_width: usize,
-    },
+    /// A mux of a chandle or a fixed array. An ambiguous predicate
+    /// defaults each unequal top-level element as a whole (11.4.11).
+    /// Boxed to keep call expressions small.
+    ElementConditional(Box<ConditionalLayout>),
     /// A user function or a DPI import, by its resolved name.
     Subroutine(String),
     System(SystemFunction),
@@ -2626,7 +2625,7 @@ impl Callee {
             | Self::Object(_)
             | Self::Stream(_)
             | Self::Checked { .. }
-            | Self::ChandleConditional { .. }
+            | Self::ElementConditional(_)
             | Self::Lookup { .. } => None,
         }
     }
@@ -2639,7 +2638,7 @@ impl Callee {
             | Self::Object(_)
             | Self::Stream(_)
             | Self::Checked { .. }
-            | Self::ChandleConditional { .. }
+            | Self::ElementConditional(_)
             | Self::Lookup { .. } => None,
             Self::System(function) => Some(*function),
         }
@@ -2654,7 +2653,7 @@ impl Callee {
             }
             Self::String(op) => Some(op.result_type()),
             Self::Object(op) => Some(op.result_type()),
-            Self::ChandleConditional { width, .. } => Some((*width, false)),
+            Self::ElementConditional(layout) => Some((layout.width, false)),
             Self::Stream(stream) => Some((stream.width(), false)),
             _ => self.system()?.result_type(),
         }
@@ -2664,7 +2663,7 @@ impl Callee {
     pub fn map_subroutine(self, rename: impl FnOnce(String) -> String) -> Self {
         match self {
             Self::Checked { .. }
-            | Self::ChandleConditional { .. }
+            | Self::ElementConditional(_)
             | Self::Lookup { .. }
             | Self::Stream(_) => self,
             Self::Subroutine(name) => Self::Subroutine(rename(name)),
@@ -2680,7 +2679,7 @@ impl Callee {
     pub fn is_effectful(&self) -> bool {
         !matches!(
             self,
-            Self::ChandleConditional { .. } | Self::Lookup { .. } | Self::Stream(_)
+            Self::ElementConditional(_) | Self::Lookup { .. } | Self::Stream(_)
         ) && self.system().is_none_or(SystemFunction::is_effectful)
     }
 }
@@ -2689,7 +2688,7 @@ impl fmt::Display for Callee {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Checked { .. } => f.write_str("tagged union access"),
-            Self::ChandleConditional { .. } => f.write_str("chandle conditional"),
+            Self::ElementConditional(_) => f.write_str("element-wise conditional"),
             Self::Lookup { .. } => f.write_str("enumeration lookup"),
             Self::Subroutine(name) => f.write_str(name),
             Self::System(function) => f.write_str(function.name()),
