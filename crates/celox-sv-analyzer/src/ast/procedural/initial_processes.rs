@@ -595,7 +595,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 system_functions::Body::Initial
             },
         );
-        builder.embedded = embedded::EmbeddedAssertions::of(procedure, tree.declarations());
+        builder.embedded = embedded::EmbeddedAssertions::of(procedure, tree, item, item_dimensions);
         let mut body = builder.process_body(procedure.body, procedure, item, literals)?;
         let mut monitors = match builder.embedded.take() {
             Some(embedded) => embedded.monitors(&mut body)?,
@@ -720,7 +720,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             validation_body,
             synthetic: false,
             repeats,
-            clock_only_in_assertions: assertion_clock_uses(procedure, tree.declarations())
+            clock_only_in_assertions: assertion_clock_uses(procedure, tree, item, item_dimensions)
                 == [true],
             assertion_actions: builder.concurrent_assertion,
             deadline: None,

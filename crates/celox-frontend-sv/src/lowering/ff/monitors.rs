@@ -144,7 +144,11 @@ pub(in crate::lowering) fn clock_references<'a>(
         .map(|atom| atom.id)
         .collect();
     let writes = pm.written_names(body);
-    move |term| writes.contains(term) || pm.id(term).is_some_and(|id| reads.contains(&id))
+    move |term| {
+        pm.instance_aliases.any(term, |name| {
+            writes.contains(name) || pm.id(name).is_some_and(|id| reads.contains(&id))
+        })
+    }
 }
 
 /// Inspect the calls that inherit this clock, including argument defaults.

@@ -27,7 +27,7 @@ fn edge(native: &Declarations, clock: TimingControlId) -> Option<(TimingEdge, &s
     let ExprKind::Name(name) = &native.expression(item.expression).kind else {
         return None;
     };
-    Some((item.edge, name.value()))
+    Some((item.edge, instances::identifier_key(&name.spelling)))
 }
 
 /// An immediate assertion becomes an ordinary conditional in the IR.
@@ -36,8 +36,11 @@ fn edge(native: &Declarations, clock: TimingControlId) -> Option<(TimingEdge, &s
 /// path alone for procedures without assertions.
 pub(in crate::ast) fn assertion_clock_uses(
     procedure: &Procedure,
-    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    item: &generate::Item,
+    dimensions: &PackedDimensions,
 ) -> Vec<bool> {
+    let native = tree.declarations();
     let mut event = None;
     let mut spans = Vec::new();
     for &id in &procedure.authored_statements {
@@ -59,16 +62,25 @@ pub(in crate::ast) fn assertion_clock_uses(
         return Vec::new();
     }
     spans.push(event.tokens);
-    let Some(other) = outside_terms(native, native.statement(procedure.body).tokens, spans) else {
+    let Some(other) = outside_terms(
+        tree,
+        item,
+        dimensions,
+        native.statement(procedure.body).tokens,
+        spans,
+    ) else {
         return Vec::new();
     };
     let tokens = native.token_slice();
     let allowed = |expr| {
+        if let Some(path) = reference_path(native, expr) {
+            return !other.mentions(&path);
+        }
         let Some(terms) = tokens.get_range(native.expression(expr).tokens.range()) else {
             return false;
         };
-        let mut names = terms.filter_map(|token| token.identifier()).peekable();
-        names.peek().is_some() && names.all(|name| !other.contains(name))
+        let mut names = terms.filter_map(identifier).peekable();
+        names.peek().is_some() && names.all(|name| !other.names.contains(name))
     };
     match &event.kind {
         TimingControlKind::Event(EventControl::Named(expr)) => vec![allowed(*expr)],
@@ -85,6 +97,7 @@ pub(in crate::ast) fn assertion_clock_uses(
 pub(super) fn check_indirect_clock_uses(
     process: &mut FfProcess,
     definitions: &HashMap<&str, &Subroutine>,
+    aliases: &crate::ir::InstanceAliases,
 ) {
     let assertions = std::mem::take(&mut process.assertion_calls);
     if definitions.is_empty() || !process.events.iter().any(|event| event.only_in_assertions) {
@@ -142,46 +155,191 @@ pub(super) fn check_indirect_clock_uses(
         }
     }
     for event in &mut process.events {
-        if reads.contains(&event.signal) || writes.contains(&event.signal) {
+        if aliases.any(&event.signal, |name| {
+            reads.contains(name) || writes.contains(name)
+        }) {
             event.only_in_assertions = false;
         }
+    }
+}
+
+/// A simple or hierarchical name, retaining escaped identifiers as
+/// individual components even when they contain dots.
+fn reference_path(native: &Declarations, mut id: celox_sv_syntax::ExprId) -> Option<Vec<&str>> {
+    let mut path = Vec::new();
+    loop {
+        match &native
+            .expression(expression_binding::ungroup(id, native))
+            .kind
+        {
+            ExprKind::Name(name) => {
+                path.push(instances::identifier_key(&name.spelling));
+                path.reverse();
+                return (!path.is_empty()).then_some(path);
+            }
+            ExprKind::Member {
+                expression,
+                separator,
+                name,
+            } if separator == "." => {
+                path.push(instances::identifier_key(&name.spelling));
+                id = *expression;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn identifier(token: celox_sv_syntax::TokenView<'_>) -> Option<&str> {
+    if token.text == "$root" {
+        Some(token.text)
+    } else {
+        token
+            .identifier()
+            .map(|_| instances::identifier_key(token.text))
+    }
+}
+
+/// A reference to the whole variable overlaps all its members.
+/// Packed members, including members of different views of a union
+/// (7.3.1), are compared by their bit positions in the same signal.
+#[derive(PartialEq, Eq, Hash)]
+enum Portion<'a> {
+    Members(Vec<&'a str>),
+    Bits(i128, i128),
+}
+
+impl Portion<'_> {
+    fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bits(a, b), Self::Bits(c, d)) => a <= d && c <= b,
+            (Self::Members(a), Self::Members(b)) => a.starts_with(b) || b.starts_with(a),
+            _ => true,
+        }
+    }
+}
+
+struct Terms<'a> {
+    tree: &'a AnalysisContext<'a>,
+    item: &'a generate::Item,
+    dimensions: &'a PackedDimensions,
+    /// Fallback for event expressions other than names.
+    names: HashSet<&'a str>,
+    paths: HashMap<String, HashSet<Portion<'a>>>,
+}
+
+impl<'a> Terms<'a> {
+    fn collect(&mut self, tokens: impl Iterator<Item = celox_sv_syntax::TokenView<'a>>) {
+        let mut tokens = tokens.filter(|token| !token.is_trivia()).peekable();
+        let mut after_dot = false;
+        while let Some(token) = tokens.next() {
+            let Some(name) = identifier(token) else {
+                after_dot = token.text == ".";
+                continue;
+            };
+            // In f(.clk(x)), clk names a formal, not the local clock.
+            if after_dot && tokens.peek().is_some_and(|t| t.text == "(") {
+                after_dot = false;
+                continue;
+            }
+            after_dot = false;
+            let mut path = vec![name];
+            while tokens.next_if(|t| t.text == ".").is_some() {
+                let Some(member) = tokens.peek().copied().and_then(identifier) else {
+                    break;
+                };
+                tokens.next();
+                path.push(member);
+            }
+            self.names.extend(path.iter().copied());
+            let (signal, portion) = self.resolve(&path);
+            self.paths.entry(signal).or_default().insert(portion);
+        }
+    }
+
+    /// Use the expression binder's view of hierarchical names, interface
+    /// members and packed fields. Two spellings can name the same object,
+    /// and the same simple name can denote different instances.
+    fn resolve<'n>(&self, path: &[&'n str]) -> (String, Portion<'n>) {
+        if path.len() > 1 {
+            let mut parts: Vec<_> = path.iter().map(|s| s.to_string()).collect();
+            if let Some(prefix) = self.dimensions.generate_blocks.get(path[0])
+                && self.dimensions.get(path[0]).is_none()
+            {
+                parts.splice(..0, prefix.iter().cloned());
+            }
+            if let Ok(target) =
+                packed_structs::whole_member(self.tree, parts, None, self.dimensions)
+            {
+                let name = self.item.name(target.name());
+                if let LValue::Select { msb, lsb, .. } = target {
+                    let value = |bound| {
+                        eval_ast_const_expr(&self.tree.functions, bound, &self.dimensions.const_env)
+                    };
+                    if let (Some(a), Some(b)) = (value(&msb), value(&lsb)) {
+                        return (name, Portion::Bits(a.min(b), a.max(b)));
+                    }
+                }
+                return (name, Portion::Members(Vec::new()));
+            }
+        }
+        // Not every dotted spelling in the tokens is a variable path.
+        (
+            self.item.name(path[0]),
+            Portion::Members(path[1..].to_vec()),
+        )
+    }
+
+    fn mentions(&self, path: &[&str]) -> bool {
+        let (name, portion) = self.resolve(path);
+        self.tree.imported.instance_aliases.any(&name, |term| {
+            self.paths
+                .get(term)
+                .is_some_and(|uses| uses.iter().any(|other| portion.overlaps(other)))
+        })
     }
 }
 
 /// Collect the identifiers outside the assertions and, if present,
 /// the clocking event. Scan the body just once for all events. Nested
 /// assertions can overlap.
-fn outside_terms(
-    native: &Declarations,
+fn outside_terms<'a>(
+    tree: &'a AnalysisContext<'a>,
+    item: &'a generate::Item,
+    dimensions: &'a PackedDimensions,
     range: celox_sv_syntax::TokenRange,
     mut spans: Vec<celox_sv_syntax::TokenRange>,
-) -> Option<HashSet<&str>> {
-    let tokens = native.token_slice();
-    let mut names = HashSet::default();
+) -> Option<Terms<'a>> {
+    let tokens = tree.declarations().token_slice();
+    let mut names = Terms {
+        tree,
+        item,
+        dimensions,
+        paths: HashMap::default(),
+        names: HashSet::default(),
+    };
     spans.sort_unstable_by_key(|span| span.start);
     let mut start = range.start;
     for span in spans {
         if start < span.start {
-            names.extend(
-                tokens
-                    .get_range(start..span.start)?
-                    .filter_map(|token| token.identifier()),
-            );
+            names.collect(tokens.get_range(start..span.start)?);
         }
         start = start.max(span.end);
     }
-    names.extend(
-        tokens
-            .get_range(start..range.end)?
-            .filter_map(|token| token.identifier()),
-    );
+    names.collect(tokens.get_range(start..range.end)?);
     Some(names)
 }
 
 impl EmbeddedAssertions {
     /// Only accept a single leading edge that also clocks every assertion.
     /// A different clock needs a queue that can outlive the current tick.
-    pub fn of(procedure: &Procedure, native: &Declarations) -> Option<Self> {
+    pub fn of(
+        procedure: &Procedure,
+        tree: &AnalysisContext<'_>,
+        item: &generate::Item,
+        dimensions: &PackedDimensions,
+    ) -> Option<Self> {
+        let native = tree.declarations();
         if procedure.kind != ProcedureKind::Always {
             return None;
         }
@@ -244,7 +402,7 @@ impl EmbeddedAssertions {
         {
             return None;
         }
-        if infer && outside_terms(native, range, assertions)?.contains(event.1) {
+        if infer && outside_terms(tree, item, dimensions, range, assertions)?.mentions(&[event.1]) {
             return None;
         }
         Some(Self {

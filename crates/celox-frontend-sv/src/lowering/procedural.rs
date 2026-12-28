@@ -238,6 +238,7 @@ pub(super) struct ProcModule<'a> {
     pub(super) armed_inputs: Arc<HashSet<String>>,
     /// The names the subroutines write (see [`super::WrittenNames`]).
     pub(super) written_names: Arc<super::WrittenNames>,
+    pub(super) instance_aliases: &'a sv::ir::InstanceAliases,
     pub constant_functions: sv::RuntimeConstantFunctions<'a>,
     /// DPI-C imports of the module, by SystemVerilog name.
     pub dpi_imports: HashMap<String, sv::ir::DpiImport>,
@@ -879,6 +880,7 @@ impl<'a> ProcModule<'a> {
             subroutines: Arc::clone(&tables.subroutines),
             armed_inputs: Arc::clone(&tables.armed_inputs),
             written_names: Arc::clone(&tables.written_names),
+            instance_aliases: module.instance_aliases(),
             constant_functions: sv::RuntimeConstantFunctions::with_table(
                 &tables.constant_functions,
                 constants,
