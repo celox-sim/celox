@@ -275,7 +275,11 @@ impl ModuleBinding<'_> {
                 // Declaration initializers of interface variables belong to the
                 // actual instance, not to each module receiving its port view,
                 // as do the samplers of its covergroups.
+                let mut initialized = HashSet::default();
                 bound.initial_processes.retain(|process| {
+                    if process.is_initializer() {
+                        initialized.extend(procedural::written_names(&process.body));
+                    }
                     process.synthetic
                         && !process
                             .site
@@ -291,20 +295,25 @@ impl ModuleBinding<'_> {
                         .ok_or_else(|| {
                             unsupported(format!("interface member `{}.{member}`", port.name))
                         })?;
-                    // An input modport names the owner's variable (25.5).
-                    // A copy may still have its default value at the start
-                    // of an initial procedure (6.8). Keep nets as inputs.
-                    // Clocking events and samples also need to be visible
-                    // immediately (14.10, 14.13), and turn counters must be
-                    // shared by all drivers (14.16.2).
+                    // A modport grants access to the owner's variable (25.5).
+                    // A copied input can miss its initial value (6.8).
+                    // For a member with a declaration initializer an output
+                    // connection would add a conflicting continuous driver
+                    // (6.5), even for a purely procedural update.
+                    let variable =
+                        !signal.is_net && !self.packages.interface_plan.external_hierarchy;
+                    // Clocking events and samples must be visible immediately
+                    // (14.10, 14.13). All drivers share turn counters (14.16.2).
                     let counter = clocking::is_drive_counter(member);
                     let read_only = symbols.clocking_outputs.contains_key(member)
                         || clocking::is_sample_or_marker(member)
-                        || (*direction == PortDirection::Input
-                            && !counter
-                            && !signal.is_net
-                            && !self.packages.interface_plan.external_hierarchy);
-                    let direction = if read_only || counter {
+                        || (variable && *direction == PortDirection::Input && !counter);
+                    let direction = if read_only
+                        || counter
+                        || (variable
+                            && *direction == PortDirection::Output
+                            && initialized.contains(&signal.name))
+                    {
                         PortDirection::Ref
                     } else {
                         *direction

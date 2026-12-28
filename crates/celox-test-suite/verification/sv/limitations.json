@@ -797,6 +797,7 @@
         "interfaces::reads_undriven_interface_members_as_unknown",
         "interfaces::rewrites_nested_references_and_keeps_declaration_functions",
         "interfaces::runs_interface_processes_once_per_array_element",
+        "interfaces::update_interface_variables",
         "string_format::scope_name_of_port_imported_functions"
       ]
     }
@@ -4231,6 +4232,22 @@
     "cases": {
       "verilator": [
         "concurrent_assertions::history_on_part_select"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_generic_mailbox_variable",
+    "category": "simulator_unsupported",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 requires a type parameter on the mailbox variable named original. A generic mailbox can hold messages of different types (IEEE 1800-2023 15.4). The imported task replaces the handle in the interface instance.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/mailboxes.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "mailboxes::imported_task_updates_mailbox"
       ]
     }
   },

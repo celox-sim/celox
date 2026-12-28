@@ -27,6 +27,7 @@ enum DriverKind {
     AlwaysFf,
     AlwaysPlain,
     InitialExplicit,
+    Declaration,
 }
 
 impl DriverKind {
@@ -500,13 +501,14 @@ fn collect_module_writes<'a>(
             );
         }
         for (proc_idx, process) in module.initial_processes().iter().enumerate() {
-            if process.is_initializer()
-                || process.is_final()
+            if process.is_final()
                 || !condition_is_active(process.condition(), &constants, &parameter_types)
             {
                 continue;
             }
-            let kind = if !process.repeats() {
+            let kind = if process.is_initializer() {
+                DriverKind::Declaration
+            } else if !process.repeats() {
                 DriverKind::InitialExplicit
             } else {
                 match process.site().map(|site| site.construct) {
@@ -1189,6 +1191,7 @@ pub(super) fn analyze(
         }
 
         let mut group_writes: Vec<GroupWrite> = Vec::new();
+        let mut initializers = Vec::new();
         for (member_idx, (inst_path, var_name)) in members.iter().enumerate() {
             let mod_id = inst_modules[inst_path];
             let writes = collect_module_writes(
@@ -1203,6 +1206,13 @@ pub(super) fn analyze(
             );
             if let Some(entries) = writes.vars.get(var_name) {
                 for &w in entries {
+                    // A declaration initializer counts as a procedural
+                    // assignment against continuous drivers (6.5), but it
+                    // is not another process driving an always_ff target.
+                    if w.kind == DriverKind::Declaration {
+                        initializers.push(w.range);
+                        continue;
+                    }
                     group_writes.push(GroupWrite {
                         member_idx,
                         driver: (inst_path.clone(), w.driver),
@@ -1220,7 +1230,15 @@ pub(super) fn analyze(
                     && net_driver_ranges_overlap(left.range, right.range)
             })
         });
-        if has_conflict {
+        let initialized_driver = group_writes.iter().any(|write| {
+            matches!(
+                write.driver.1,
+                ModuleDriver::ContinuousAssign(..) | ModuleDriver::ChildPort(..)
+            ) && initializers
+                .iter()
+                .any(|range| net_driver_ranges_overlap(write.range, *range))
+        });
+        if has_conflict || initialized_driver {
             return Err(sv::AnalyzerError::Unsupported(format!(
                 "multiple variable drivers for `{root_name}` through ref ports"
             ))

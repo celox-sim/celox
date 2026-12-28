@@ -1378,3 +1378,35 @@ endmodule
 "#)
   (top Top) (run_until 4)
   (assert_eq a 1) (assert_eq b 2) (assert_eq direct 3))
+
+(case imported_task_updates_mailbox
+  ; The task executes in its interface instance (25.7). Its change
+  ; to the mailbox handle is visible through the input view at once.
+  (source "task.sv" #"
+interface Link;
+    mailbox inbox = new;
+    task automatic replace();
+        inbox = new;
+    endtask
+    modport client(input inbox, import replace);
+endinterface
+module Client(Link.client p);
+    initial begin
+        #1 p.inbox.put(int'(23));
+        p.replace();
+        p.inbox.put(int'(41));
+    end
+endmodule
+module Top(output int first, second);
+    Link link();
+    Client c(link);
+    mailbox original;
+    initial begin
+        original = link.inbox;
+        #2 original.get(first);
+        link.inbox.get(second);
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first 23) (assert_eq second 41))
