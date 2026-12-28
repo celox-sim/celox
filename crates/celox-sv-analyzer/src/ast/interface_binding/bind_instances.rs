@@ -395,6 +395,10 @@ impl ModuleBinding<'_> {
                                 port.name
                             )));
                         };
+                        for name in structure_member_paths(&port.name, &port.r#type) {
+                            let target = format!("{actual}{}", &name[port.name.len()..]);
+                            references.insert(name, target);
+                        }
                         references.insert(port.name.clone(), actual.clone());
                         continue;
                     }
