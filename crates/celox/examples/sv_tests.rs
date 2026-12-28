@@ -910,6 +910,54 @@ int exercise(int v, int *out) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_hierarchical_imports_keep_their_declared_prototypes() {
+        let sv = r#"module Model #(parameter int W = 8);
+    import "DPI-C" sum_rows = function int sum(inout int data[]);
+    import "DPI-C" pure bump = function int next_value(input int v);
+    import "DPI-C" function void change(inout bit [W-1:0] data);
+    initial if (Model.next_value(1) != 2) $fatal(1, "own import");
+endmodule
+interface Bus;
+    import "DPI-C" pure bump = function int next_value(input int v);
+    modport reader(import next_value);
+endinterface
+module Client(Bus.reader bus);
+    initial if (bus.next_value(2) != 3) $fatal(1, "interface port");
+endmodule
+module top;
+    Bus bus();
+    Client client(bus);
+    Model #(.W(40)) u();
+    int rows[6:5];
+    bit [39:0] word;
+    initial begin
+        rows = '{17,25};
+        word = 40'h123456789a;
+        if (bus.next_value(u.next_value(u.sum(rows))) != 44) $fatal(1, "result");
+        if (rows[5] != 42 || rows[6] != 17) $fatal(1, "copy-back");
+        u.change(word);
+        if (word != 40'h223456789a) $fatal(1, "width");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int sum_rows(const svOpenArrayHandle data) {
+    if (svLeft(data, 1) != 6 || svRight(data, 1) != 5) return -1;
+    int *low = (int *)svGetArrElemPtr1(data, 5);
+    int *high = (int *)svGetArrElemPtr1(data, 6);
+    if (!low || !high) return -1;
+    *low += *high;
+    return *low;
+}
+int bump(int v) { return v + 1; }
+void change(svBitVecVal *data) {
+    if (data[0] == 0x3456789a && (data[1] & 255) == 0x12) data[1] = 0x22;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_tasks_share_the_callback_dispatcher() {
         let sv = r#"module Parent;
     import "DPI-C" context task combine(input int x, output int y);

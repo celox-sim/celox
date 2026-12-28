@@ -5660,6 +5660,15 @@ fn rejects_unsupported_interface_uses() {
             "call of `p.peek`, which the modport of port `p` does not import",
         ),
         (
+            r#"interface Model;
+                 logic x;
+                 import "DPI-C" function int run();
+                 modport rd(input x);
+               endinterface
+               module Client(Model.rd it); initial $display("%0d", it.run()); endmodule"#,
+            "call of `it.run`, which the modport of port `it` does not import",
+        ),
+        (
             "interface Ported(input logic c); logic v; endinterface
              module R(interface p); endmodule
              module Top; logic c; Ported p(c); R r(.*); endmodule",

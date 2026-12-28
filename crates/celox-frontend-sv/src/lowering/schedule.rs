@@ -1067,10 +1067,23 @@ fn schedule_sources_collecting(
                     .iter()
                     .map(|reference| reference.signal.clone())
                     .collect();
-                let subroutines = callees
-                    .iter()
-                    .map(|callee| callee.signature(&hierarchy, module_id))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut subroutines = Vec::new();
+                let mut dpi_imports = Vec::new();
+                let mut bodies = Vec::new();
+                for callee in &callees {
+                    let (_, name) = callee.call.callee()?;
+                    if let Some(import) = callee
+                        .module
+                        .dpi_imports()
+                        .iter()
+                        .find(|item| item.name() == name)
+                    {
+                        dpi_imports.push(import.renamed(callee.call.written.clone()));
+                    } else {
+                        subroutines.push(callee.signature(&hierarchy, module_id)?);
+                        bodies.push(callee);
+                    }
+                }
                 match analyze_specialization(
                     &analyzed[&key.name],
                     &mut design,
@@ -1078,6 +1091,7 @@ fn schedule_sources_collecting(
                     sv::ast::HierarchicalObjects {
                         signals: &signals,
                         subroutines: &subroutines,
+                        dpi_imports: &dpi_imports,
                     },
                     &[],
                     &mut Vec::new(),
@@ -1087,7 +1101,7 @@ fn schedule_sources_collecting(
                         if let Some(module) =
                             ir.modules().iter().find(|module| module.name() == key.name)
                         {
-                            for callee in &callees {
+                            for callee in bodies {
                                 hierarchy::calls::import(
                                     &hierarchy,
                                     module,
@@ -1269,6 +1283,7 @@ fn schedule_sources_collecting(
             sv::ast::HierarchicalObjects {
                 signals: &signals,
                 subroutines: &[],
+                dpi_imports: &[],
             },
             names,
             &mut Vec::new(),

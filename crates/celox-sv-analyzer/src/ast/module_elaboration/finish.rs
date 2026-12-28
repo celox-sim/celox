@@ -72,6 +72,7 @@ impl ScopeElaboration<'_> {
             inline_randomizations,
             // A scope exports no other instance's subroutines.
             hierarchical_subroutines: Vec::new(),
+            hierarchical_dpi: Vec::new(),
             declarations_only: self.imported.declarations_only,
             type_parameter_bindings: HashMap::default(),
             pattern_parameter_bindings: HashMap::default(),

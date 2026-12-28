@@ -277,6 +277,7 @@ pub(super) fn prepare_specialization<'a>(
                         sv::ast::HierarchicalObjects {
                             signals: hierarchical.signals,
                             subroutines: &[],
+                            dpi_imports: &[],
                         },
                         hierarchical.forced,
                         warnings,

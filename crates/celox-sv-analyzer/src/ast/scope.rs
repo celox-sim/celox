@@ -185,6 +185,7 @@ pub(super) struct ScopeSymbols {
     /// The functions and tasks of other instances that the scope's
     /// hierarchical names call (IEEE 1800-2023 23.8), by their signatures.
     pub hierarchical_subroutines: Vec<HierarchicalSubroutine>,
+    pub hierarchical_dpi: Vec<crate::ir::DpiImport>,
 }
 
 /// The compilation unit a scope takes only if a specialization it takes
@@ -713,6 +714,7 @@ impl ScopeSymbols {
             covergroups: self.covergroups.clone(),
             inline_randomizations: self.inline_randomizations.clone(),
             hierarchical_subroutines: self.hierarchical_subroutines.clone(),
+            hierarchical_dpi: self.hierarchical_dpi.clone(),
             declarations_only: self.declarations_only,
             interface_instances: self.interface_instances.clone(),
             interface_types: self.interface_types.clone(),
