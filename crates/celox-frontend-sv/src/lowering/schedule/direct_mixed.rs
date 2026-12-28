@@ -904,7 +904,7 @@ impl DirectExternalHierarchy {
                     if *offset >= instance.array_element.map_or(1, |(_, count)| count) {
                         return None;
                     }
-                    let index = instance.array_index_base.checked_add(*offset)?;
+                    let index = instance.element_index().unwrap_or(0);
                     *offset += 1;
                     let child_key = LoweredSvModuleKey::instance_key(instance);
                     if !self.module_ids.contains_key(&child_key)

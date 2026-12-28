@@ -1191,3 +1191,18 @@ endmodule
 "#)
   (top Top) (run_until 3)
   (assert_eq low 0) (assert_eq middle 21) (assert_eq high 0))
+
+(case instance_arrays_with_negative_indices
+  (source "negative_elements.sv" #"
+module Leaf(input logic d, output logic q);
+    assign q = d;
+endmodule
+module Top(output wire [2:0] direct, reversed, output wire [5:0] selected);
+    wire [2:0] da = 3'b011, db = 3'b101;
+    Leaf a[1:-1](da, direct);
+    Leaf b[-3:-1](db, reversed);
+    assign selected = {a[-1].q, a[0].q, a[1].q, b[-1].q, b[-2].q, b[-3].q};
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq direct 3) (assert_eq reversed 5) (assert_eq selected 53))
