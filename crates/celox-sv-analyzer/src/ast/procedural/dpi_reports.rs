@@ -95,7 +95,15 @@ pub(in crate::ast) fn wrap_defaults(
                 let mut value =
                     expression_binding::bind_value(root, syntax, tree, session, dimensions, shape)?;
                 item.expr(&mut value);
-                param.default = Some(value);
+                // As for a user-written subroutine, resolve genvars and
+                // localparams in this instance before the call is inlined.
+                param.default = Some(substitute_expr_constants_with_parameter_literals(
+                    tree,
+                    session,
+                    value,
+                    &item.env,
+                    &dimensions.parameter_values,
+                ));
             }
         }
         subroutines.push(subroutine);

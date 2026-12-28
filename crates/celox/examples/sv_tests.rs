@@ -910,6 +910,52 @@ int exercise(int v, int *out) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_imports_keep_their_generate_scope() {
+        let sv = r#"module top;
+    for (genvar i = 0; i < 2; ++i) begin : rows
+        localparam int base = 39 + i;
+        import "DPI-C" pure bump = function int add(input int a = base + 1);
+        initial if (add(8) != 9) $fatal(1, "local call");
+    end
+    if (1) begin : other
+        import "DPI-C" plus_two = function int add(input int a);
+    end
+    initial begin
+        if (rows[0].add() != 41 || rows[1].add() != 42) $fatal(1, "defaults");
+        if (other.add(.a(40)) != 42) $fatal(1, "C name");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int bump(int a) { return a + 1; }
+int plus_two(int a) { return a + 2; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_imports_distinguish_an_escaped_index_from_a_generate_iteration() {
+        let sv = r#"module top;
+    for (genvar i = 0; i < 2; ++i) begin : \row.a
+        import "DPI-C" plus = function int adjust(input int x);
+    end
+    if (1) begin : \row.a[1]
+        import "DPI-C" minus = function int adjust(input int x);
+    end
+    initial begin
+        if (\row.a [1].adjust(40) != 42) $fatal(1, "index");
+        if (\row.a[1] .adjust(40) != 38) $fatal(1, "identifier");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int plus(int x) { return x + 2; }
+int minus(int x) { return x - 2; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_imports_keep_their_declared_prototypes() {
         let sv = r#"module Model #(parameter int W = 8);
     import "DPI-C" sum_rows = function int sum(inout int data[]);
