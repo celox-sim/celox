@@ -1,0 +1,1 @@
+Address review on #7337. Keep non-assertion subroutine accesses in clock inference and retain only the reviewed asynchronous reset comparison results.
