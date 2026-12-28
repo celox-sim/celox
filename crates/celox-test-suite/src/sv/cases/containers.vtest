@@ -3933,3 +3933,40 @@ endmodule
   (top Top)
   (run_until 0)
   (assert_eq good 15))
+
+(case last_queue_index_uses_the_evaluated_source
+  (source "last_queue_index.sv" #"
+    module Top(output bit [4:0] good);
+      typedef int queue_t[$];
+      queue_t rows[int], q;
+      int calls, v;
+      function automatic int next_row();
+        ++calls;
+        return calls;
+      endfunction
+      function automatic queue_t read_q();
+        ++calls;
+        return q;
+      endfunction
+      initial begin
+        rows[1] = '{10, 11, 12};
+        rows[2] = '{20, 21};
+        q = '{30, 31, 32, 33};
+        v = rows[next_row()][$];
+        good[0] = calls == 1 && v == 12;
+        v = rows[next_row()][$-1];
+        good[1] = calls == 2 && v == 20;
+        v = read_q()[$-1];
+        good[2] = calls == 3 && v == 32;
+        calls = 0;
+        v = rows[next_row()][rows[next_row()].size()-1];
+        good[3] = calls == 2;
+        calls = 0;
+        v = rows[next_row()][$-($-1)];
+        good[4] = calls == 1 && v == 11;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 31))

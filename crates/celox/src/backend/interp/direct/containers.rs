@@ -50,7 +50,58 @@ pub(super) struct Row {
     position: u64,
 }
 
+/// Layout, captured key and mask, current parent handle, default row.
+type Parent<'a> = (u64, u64, u64, u64, Option<&'a Expr>);
+
+fn queue_index(expr: &Expr) -> bool {
+    matches!(expr.op, Op::Container(ContainerMethod::QueueIndex, ..))
+}
+
 impl Eval<'_> {
+    fn with_source(&mut self, source: u64, expr: &Expr) -> Exec<SIRValue> {
+        let previous = self.fixed_source.replace(source);
+        let value = self.expr(expr);
+        self.fixed_source = previous;
+        value
+    }
+
+    /// Read the current container at the captured position. A queue
+    /// index may need this before the method arguments are evaluated.
+    /// The update still reads it again afterwards.
+    fn container_at(&mut self, mut id: u64, parents: &mut [Parent<'_>]) -> Exec<u64> {
+        for (param, key, mask, parent, row) in parents {
+            *parent = id;
+            id = self
+                .backend
+                .heap
+                .call(encode(heap::GET, *param), id, *key, *mask);
+            if id == 0
+                && let Some(row) = row
+            {
+                id = self
+                    .expr(row)?
+                    .payload
+                    .to_u64()
+                    .ok_or(SimulatorErrorCode::InternalError)?;
+            }
+        }
+        Ok(id)
+    }
+
+    fn captured_key(
+        &mut self,
+        index: &Expr,
+        receiver: &Reference,
+        parents: &mut [Parent<'_>],
+    ) -> Exec<SIRValue> {
+        if !queue_index(index) {
+            return self.expr(index);
+        }
+        let root = u64::from(objects::known(&self.read_reference(receiver, 32)));
+        let queue = self.container_at(root, parents)?;
+        self.with_source(queue, index)
+    }
+
     pub(super) fn capture_element(
         &mut self,
         width: usize,
@@ -108,7 +159,7 @@ impl Eval<'_> {
     }
 
     fn attach_cell(&mut self, receiver: &Reference, layout: u64, index: &Expr) -> Exec<u32> {
-        let index = self.expr(index)?;
+        let index = self.captured_key(index, receiver, &mut [])?;
         let key = index
             .payload
             .to_u64()
@@ -377,10 +428,14 @@ impl Eval<'_> {
                 self.backend
                     .heap
                     .call(encode(heap::SIZED, layout), handle, u64::from(count), 0);
-            let previous = self.fixed_source.replace(checked);
-            let result = self.expr(&args[1]);
-            self.fixed_source = previous;
-            return result;
+            return self.with_source(checked, &args[1]);
+        }
+        if matches!(method, ContainerMethod::QueueIndex) {
+            if let [index, receiver] = args {
+                let queue = u64::from(objects::known(&self.expr(receiver)?));
+                return self.with_source(queue, index);
+            }
+            return self.expr(&args[0]);
         }
         if matches!(method, ContainerMethod::FixedSource) {
             return Ok(SIRValue::new(
@@ -450,12 +505,17 @@ impl Eval<'_> {
         }
         // Resolve the receiver's owner once before the arguments. Read
         // the current handle afterwards, e.g. for q.push_back(q.pop_front()).
-        let update = matches!(
-            method,
-            ContainerMethod::Update { .. }
-                | ContainerMethod::Element { .. }
-                | ContainerMethod::Call(heap::EXISTS)
-        );
+        // A read through `$` takes the receiver as a value, as a
+        // slice does. Use that same value for both size and element.
+        let read_queue = matches!(method, ContainerMethod::Element { .. })
+            && args.get(1).is_some_and(queue_index);
+        let update = !read_queue
+            && matches!(
+                method,
+                ContainerMethod::Update { .. }
+                    | ContainerMethod::Element { .. }
+                    | ContainerMethod::Call(heap::EXISTS)
+            );
         let (args, counter) = update_args(method, args);
         let (args, default_row) = match (method, args) {
             (
@@ -498,7 +558,13 @@ impl Eval<'_> {
         let word = |v: &BigUint| v.to_u64().ok_or(SimulatorErrorCode::InternalError);
         let mut parents = Vec::with_capacity(path.len());
         for (param, key, row) in path.into_iter().rev() {
-            let key = self.expr(key)?;
+            let key = self.captured_key(
+                key,
+                destination
+                    .as_ref()
+                    .ok_or(SimulatorErrorCode::InternalError)?,
+                &mut parents,
+            )?;
             parents.push((param, word(&key.payload)?, word(&key.mask)?, 0, row));
         }
         let mut values = Vec::with_capacity(args.len());
@@ -514,10 +580,7 @@ impl Eval<'_> {
             {
                 // Use the source evaluated at position zero for `$`. An
                 // inner slice or fixed conversion temporarily shadows it.
-                let previous = self.fixed_source.replace(values[0].0);
-                let v = self.expr(arg);
-                self.fixed_source = previous;
-                let v = v?;
+                let v = self.with_source(values[0].0, arg)?;
                 // Keep the distance below zero when a slice starts
                 // before the queue, e.g. q[-2 +: 3] selects q[0].
                 let bound = if arg.signed && v.payload.bit(arg.width as u64 - 1) {
@@ -529,7 +592,19 @@ impl Eval<'_> {
                 };
                 values.push((bound, u64::from(!v.mask.is_zero())));
             } else {
-                let v = self.expr(arg)?;
+                let v = if read_queue && i == 1 {
+                    self.with_source(values[0].0, arg)?
+                } else if update && i == 1 && queue_index(arg) {
+                    self.captured_key(
+                        arg,
+                        destination
+                            .as_ref()
+                            .ok_or(SimulatorErrorCode::InternalError)?,
+                        &mut parents,
+                    )?
+                } else {
+                    self.expr(arg)?
+                };
                 values.push((word(&v.payload)?, word(&v.mask)?));
             }
         }
@@ -538,19 +613,7 @@ impl Eval<'_> {
                 Some(reference) => self.read_reference(reference, 32),
                 None => self.expr(receiver.ok_or(SimulatorErrorCode::InternalError)?)?,
             };
-            let mut id = word(&handle.payload)?;
-            for (param, key, mask, parent, row) in &mut parents {
-                *parent = id;
-                id = self
-                    .backend
-                    .heap
-                    .call(encode(heap::GET, *param), id, *key, *mask);
-                if id == 0
-                    && let Some(row) = row
-                {
-                    id = word(&self.expr(row)?.payload)?;
-                }
-            }
+            let id = self.container_at(word(&handle.payload)?, &mut parents)?;
             values[0].0 = id;
         }
         // A wide element is boxed. Read its full field before applying
@@ -677,7 +740,8 @@ impl Eval<'_> {
             | ContainerMethod::Conditional
             | ContainerMethod::Position { .. }
             | ContainerMethod::Fixed(_)
-            | ContainerMethod::FixedSource => unreachable!(),
+            | ContainerMethod::FixedSource
+            | ContainerMethod::QueueIndex => unreachable!(),
             ContainerMethod::IntegralKey { .. } | ContainerMethod::Traverse { .. } => {
                 unreachable!()
             }

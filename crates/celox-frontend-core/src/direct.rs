@@ -594,6 +594,9 @@ pub enum ContainerMethod {
     /// Evaluate and size-check a handle once, then unpack the elements.
     Fixed(u32),
     FixedSource,
+    /// Evaluate a queue index containing `$` against the captured source.
+    /// A detached key supplies the queue as a second operand.
+    QueueIndex,
     Call(u64),
     Literal,
     Keyed {

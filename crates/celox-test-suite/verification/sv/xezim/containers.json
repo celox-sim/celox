@@ -1300,6 +1300,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::last_queue_index_uses_the_evaluated_source at 3972:3: assert_eq good: expected 0x1f, got 0x13",
+      "expectation": "Simulation",
+      "name": "containers::last_queue_index_uses_the_evaluated_source",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

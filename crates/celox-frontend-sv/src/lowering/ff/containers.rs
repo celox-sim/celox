@@ -342,6 +342,23 @@ impl Ff<'_, '_> {
         {
             *receiver = self.freeze_receiver(receiver)?;
         }
+        // A read of rows[next()][$] needs the selected queue both for
+        // the size and for the element. Freeze that value before the key.
+        let count_for_key = args.len();
+        if matches!(layout.kind, ContainerKind::Queue { .. })
+            && let [receiver, index, ..] = args.as_mut_slice()
+            && operand(op, 1, count_for_key) == Operand::Key
+            && implicit_queue_size(index)
+        {
+            if op == Get {
+                *receiver = self.heap_operand(
+                    receiver,
+                    Some((32, false)),
+                    Some(celox_design::ValueKind::ObjRef),
+                )?;
+            }
+            bind_queue_size(index, receiver);
+        }
         let original_key_width = args
             .get(1)
             .and_then(|key| self.m.comparison_width(key, key));
@@ -1049,7 +1066,9 @@ impl Ff<'_, '_> {
                     return Ok(receiver.clone());
                 };
                 let outer = self.freeze_receiver(outer)?;
-                let index = self.hoist(index)?;
+                let mut index = index.clone();
+                bind_queue_size(&mut index, &outer);
+                let index = self.hoist(&index)?;
                 vec![Some(outer), Some(index)]
             }
             sv::ir::ObjectOp::Load(_) => {
@@ -1510,6 +1529,30 @@ impl Ff<'_, '_> {
         let result = self.b.alloc_logic(width);
         self.b.emit(SIRInstruction::Slice(result, word, 0, width));
         result
+    }
+}
+
+/// Only arithmetic on the current index can refer to its receiver.
+/// Nested selects and explicit method calls have their own receivers.
+pub(in crate::lowering) fn implicit_queue_size(index: &sv::ir::Expr) -> bool {
+    use sv::ir::{Callee, Expr, ObjectOp};
+    match index {
+        Expr::Binary { left, right, .. } => implicit_queue_size(left) || implicit_queue_size(right),
+        Expr::Call {
+            callee: Callee::Object(op),
+            args,
+            ..
+        } => {
+            args.is_empty()
+                && matches!(
+                    op.as_ref(),
+                    ObjectOp::Container {
+                        op: ContainerOp::Size,
+                        ..
+                    }
+                )
+        }
+        _ => false,
     }
 }
 
