@@ -786,6 +786,7 @@ fn schedule_sources_collecting(
             })
             .collect(),
         interconnect_descriptor: Vec::new(),
+        upward_variant: None,
     };
     if !analyzed.contains_key(&top) {
         return Err(sv_top_not_found(top).into());
@@ -951,42 +952,47 @@ fn schedule_sources_collecting(
     // Analysis builds each virtual interface access once, with placeholders
     // for the instance it selects; repeat each for the instances now known.
     checkpoint!("discovery");
-    let keys: HashMap<ModuleId, &LoweredSvModuleKey> =
-        module_ids.iter().map(|(key, &id)| (id, key)).collect();
-    let hierarchy = hierarchy::Hierarchy::new(
-        root_id,
-        hidden_root,
-        &keys,
-        &module_ids,
-        &elaborated,
-        &analyzed,
-    );
-    // The signals that hierarchical names write gain writers outside their
-    // own modules. Collect them from the analyzed modules, independently of
-    // the order the modules are lowered in.
-    // The tasks and functions called through virtual interfaces whose
-    // hierarchical names each instance finds from its parent (IEEE 1800-2023
-    // 23.8) are built now, with the object of every instance, before the
-    // analyses that call them.
-    let mut outward = HashMap::default();
-    for (key, names) in design.virtual_interface_outward() {
-        let mut objects: Vec<(Vec<String>, sv::ast::Type, bool)> = Vec::new();
-        let mut holders: Vec<_> = elaborated.keys().copied().collect();
-        holders.sort_by_key(|module| module.0);
-        for module_id in holders {
-            for handle in elaborated[&module_id]
-                .interface_handles
-                .iter()
-                .filter(|handle| handle.interface == key && !handle.port)
-            {
-                let scope = sv::InterfaceBodyScope {
-                    handle: handle.handle.clone(),
-                    blocks: handle.blocks.clone(),
-                    interface: key.clone(),
-                };
-                let mut members = Vec::new();
-                for components in &names {
-                    let object =
+    // Reuse a specialization until a name in an active scope binds to
+    // a different subroutine or constant through different parents.
+    // Refining that branch changes the ids in the references and calls.
+    let discovered = module_ids.len();
+    let (keys, mut outward, mut references, mut analyses, mut foreign_references) = 'bind: loop {
+        let keys: HashMap<ModuleId, &LoweredSvModuleKey> =
+            module_ids.iter().map(|(key, &id)| (id, key)).collect();
+        let hierarchy = hierarchy::Hierarchy::new(
+            root_id,
+            hidden_root,
+            &keys,
+            &module_ids,
+            &elaborated,
+            &analyzed,
+        );
+        // The signals that hierarchical names write gain writers outside their
+        // own modules. Collect them from the analyzed modules, independently of
+        // the order the modules are lowered in.
+        // The tasks and functions called through virtual interfaces whose
+        // hierarchical names each instance finds from its parent (IEEE 1800-2023
+        // 23.8) are built now, with the object of every instance, before the
+        // analyses that call them.
+        let mut outward = HashMap::default();
+        for (key, names) in design.virtual_interface_outward() {
+            let mut objects: Vec<(Vec<String>, sv::ast::Type, bool)> = Vec::new();
+            let mut holders: Vec<_> = elaborated.keys().copied().collect();
+            holders.sort_by_key(|module| module.0);
+            for module_id in holders {
+                for handle in elaborated[&module_id]
+                    .interface_handles
+                    .iter()
+                    .filter(|handle| handle.interface == key && !handle.port)
+                {
+                    let scope = sv::InterfaceBodyScope {
+                        handle: handle.handle.clone(),
+                        blocks: handle.blocks.clone(),
+                        interface: key.clone(),
+                    };
+                    let mut members = Vec::new();
+                    for components in &names {
+                        let object =
                         hierarchy::outward_object(&hierarchy, module_id, &scope, components)?
                             .ok_or_else(|| {
                                 sv::AnalyzerError::Unsupported(format!(
@@ -995,206 +1001,229 @@ fn schedule_sources_collecting(
                                     handle.handle
                                 ))
                             })?;
-                    match objects.iter().find(|(known, ..)| known == components) {
-                        Some((_, r#type, is_net))
-                            if *r#type != object.r#type || *is_net != object.is_net =>
-                        {
-                            return Err(sv::AnalyzerError::Unsupported(format!(
+                        match objects.iter().find(|(known, ..)| known == components) {
+                            Some((_, r#type, is_net))
+                                if *r#type != object.r#type || *is_net != object.is_net =>
+                            {
+                                return Err(sv::AnalyzerError::Unsupported(format!(
                                 "hierarchical name `{}` of a task or function of interface `{key}` called through a virtual interface, which denotes objects of different types in different instances",
                                 components.join(".")
                             ))
                             .into());
+                            }
+                            Some(_) => {}
+                            None => objects.push((
+                                components.clone(),
+                                object.r#type.clone(),
+                                object.is_net,
+                            )),
                         }
-                        Some(_) => {}
-                        None => {
-                            objects.push((components.clone(), object.r#type.clone(), object.is_net))
+                        members.push((
+                            sv::ast::virtual_interfaces::outward_member(components),
+                            object,
+                        ));
+                    }
+                    outward.insert((module_id, handle.handle.clone()), members);
+                }
+            }
+            design.resolve_virtual_interface_outward(&analyzed[&top].packages, &key, &objects)?;
+        }
+        let mut references = HashMap::default();
+        let mut analyses = HashMap::default();
+        let mut foreign_references: HashMap<ModuleId, HashSet<String>> = HashMap::default();
+        // A module that calls a subroutine of another instance through a
+        // hierarchical name is analyzed after the callee, whose analyzed body it
+        // imports (see `hierarchy::calls`).
+        let mut pending = hierarchical_modules.clone();
+        while !pending.is_empty() {
+            let mut deferred = Vec::new();
+            for &module_id in &pending {
+                let key = keys[&module_id];
+                let (mut resolved, mut calls) = hierarchy::resolve(&hierarchy, module_id);
+                let analysis = |id: &ModuleId| {
+                    analyses
+                        .get(id)
+                        .or_else(|| discovery_analyses.get(id))
+                        .and_then(|ir: &sv::Ir| {
+                            ir.modules()
+                                .iter()
+                                .find(|module| module.name() == keys[id].name)
+                        })
+                };
+                let analyzed_ir = loop {
+                    // The callees whose analyses are done. The scan of the
+                    // module's names also finds calls in inactive generate
+                    // branches: one whose callee is still to come waits only
+                    // once the analysis needs it.
+                    let mut callees = Vec::new();
+                    let mut waiting = Vec::new();
+                    for call in &calls {
+                        let (id, _) = call.callee()?;
+                        match analysis(&id) {
+                            Some(module) => callees.push(hierarchy::calls::CallTarget {
+                                call,
+                                id,
+                                module,
+                                references: references.get(&id).map_or(&[][..], Vec::as_slice),
+                            }),
+                            None => waiting.push((call.written.as_str(), id)),
                         }
                     }
-                    members.push((
-                        sv::ast::virtual_interfaces::outward_member(components),
-                        object,
-                    ));
+                    let signals: Vec<_> = resolved
+                        .iter()
+                        .map(|reference| reference.signal.clone())
+                        .collect();
+                    let mut subroutines = Vec::new();
+                    let mut dpi_imports = Vec::new();
+                    let mut bodies = Vec::new();
+                    for callee in &callees {
+                        let (_, name) = callee.call.callee()?;
+                        if let Some(import) = callee
+                            .module
+                            .dpi_imports()
+                            .iter()
+                            .find(|item| item.name() == name)
+                        {
+                            dpi_imports.push(import.renamed(callee.call.written.clone()));
+                        } else {
+                            subroutines.push(callee.signature(&hierarchy, module_id)?);
+                            bodies.push(callee);
+                        }
+                    }
+                    match analyze_specialization(
+                        &analyzed[&key.name],
+                        &mut design,
+                        key,
+                        sv::ast::HierarchicalObjects {
+                            signals: &signals,
+                            subroutines: &subroutines,
+                            dpi_imports: &dpi_imports,
+                        },
+                        &[],
+                        &mut Vec::new(),
+                    ) {
+                        Ok(mut ir) => {
+                            let mut imported = hierarchy::calls::Imported::default();
+                            if let Some(module) =
+                                ir.modules().iter().find(|module| module.name() == key.name)
+                            {
+                                for callee in bodies {
+                                    hierarchy::calls::import(
+                                        &hierarchy,
+                                        module,
+                                        callee,
+                                        &resolved,
+                                        &mut imported,
+                                    )?;
+                                }
+                            }
+                            if let Some(module) = ir.module_mut(&key.name) {
+                                module.import_subroutines(
+                                    imported.subroutines,
+                                    imported.signals,
+                                    imported.locals,
+                                    imported.dpi_imports,
+                                );
+                            }
+                            resolved.extend(imported.references);
+                            break Some(ir);
+                        }
+                        // A name with an instance index that is a constant
+                        // expression reaches the analysis with the index
+                        // evaluated.
+                        Err(error) => match unresolved_name(&error) {
+                            Some((components, None)) => {
+                                let path = components.join(".");
+                                if waiting.iter().any(|(written, _)| *written == path) {
+                                    if waiting
+                                        .iter()
+                                        .any(|&(written, id)| written == path && id == module_id)
+                                    {
+                                        return Err(sv::AnalyzerError::Unsupported(format!(
+                                            "hierarchical call `{path}` of a subroutine of the \
+                                         calling module itself"
+                                        ))
+                                        .into());
+                                    }
+                                    // The callee's own analysis is still to come.
+                                    break None;
+                                }
+                                match hierarchy::bind(
+                                    &hierarchy,
+                                    module_id,
+                                    components,
+                                    &mut resolved,
+                                    &mut calls,
+                                ) {
+                                    Ok(true) => {}
+                                    Ok(false) => return Err(error.into()),
+                                    Err(hierarchy::ResolutionError::Invalid(reason)) => {
+                                        return Err(reason.into());
+                                    }
+                                    Err(hierarchy::ResolutionError::Specialize {
+                                        child,
+                                        parents,
+                                    }) => {
+                                        let original = keys[&child].clone();
+                                        hierarchy::split(
+                                            child,
+                                            original,
+                                            parents,
+                                            &mut module_ids,
+                                            &mut elaborated,
+                                            &mut hierarchical_modules,
+                                            &mut discovery_analyses,
+                                        );
+                                        continue 'bind;
+                                    }
+                                }
+                            }
+                            // A name of the body of an interface instance of the
+                            // module, which the module's scopes are searched for.
+                            Some((components, Some(scope)))
+                                if hierarchy::resolve_interface_name(
+                                    &hierarchy,
+                                    module_id,
+                                    scope,
+                                    components,
+                                    &mut resolved,
+                                )? => {}
+                            _ => return Err(error.into()),
+                        },
+                    }
+                };
+                let Some(ir) = analyzed_ir else {
+                    deferred.push(module_id);
+                    continue;
+                };
+                for reference in &resolved {
+                    for (target_module, target) in &reference.targets {
+                        foreign_references
+                            .entry(*target_module)
+                            .or_default()
+                            .insert(target.clone());
+                    }
                 }
-                outward.insert((module_id, handle.handle.clone()), members);
+                references.insert(module_id, resolved);
+                analyses.insert(module_id, ir);
             }
+            if deferred.len() == pending.len() {
+                return Err(sv::AnalyzerError::Unsupported(format!(
+                    "hierarchical calls between the subroutines of modules `{}`",
+                    deferred
+                        .iter()
+                        .map(|id| keys[id].name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("`, `")
+                ))
+                .into());
+            }
+            pending = deferred;
         }
-        design.resolve_virtual_interface_outward(&analyzed[&top].packages, &key, &objects)?;
-    }
-    let mut references = HashMap::default();
-    let mut analyses = HashMap::default();
-    let mut foreign_references: HashMap<ModuleId, HashSet<String>> = HashMap::default();
+        break (keys, outward, references, analyses, foreign_references);
+    };
     let mut foreign_writes: HashMap<ModuleId, HashMap<String, hierarchy::ForeignWrites>> =
         HashMap::default();
-    // A module that calls a subroutine of another instance through a
-    // hierarchical name is analyzed after the callee, whose analyzed body it
-    // imports (see `hierarchy::calls`).
-    let mut pending = hierarchical_modules.clone();
-    while !pending.is_empty() {
-        let mut deferred = Vec::new();
-        for &module_id in &pending {
-            let key = keys[&module_id];
-            let (mut resolved, mut calls) = hierarchy::resolve(&hierarchy, module_id);
-            let analysis = |id: &ModuleId| {
-                analyses
-                    .get(id)
-                    .or_else(|| discovery_analyses.get(id))
-                    .and_then(|ir: &sv::Ir| {
-                        ir.modules()
-                            .iter()
-                            .find(|module| module.name() == keys[id].name)
-                    })
-            };
-            let analyzed_ir = loop {
-                // The callees whose analyses are done. The scan of the
-                // module's names also finds calls in inactive generate
-                // branches: one whose callee is still to come waits only
-                // once the analysis needs it.
-                let mut callees = Vec::new();
-                let mut waiting = Vec::new();
-                for call in &calls {
-                    let (id, _) = call.callee()?;
-                    match analysis(&id) {
-                        Some(module) => callees.push(hierarchy::calls::CallTarget {
-                            call,
-                            id,
-                            module,
-                            references: references.get(&id).map_or(&[][..], Vec::as_slice),
-                        }),
-                        None => waiting.push((call.written.as_str(), id)),
-                    }
-                }
-                let signals: Vec<_> = resolved
-                    .iter()
-                    .map(|reference| reference.signal.clone())
-                    .collect();
-                let mut subroutines = Vec::new();
-                let mut dpi_imports = Vec::new();
-                let mut bodies = Vec::new();
-                for callee in &callees {
-                    let (_, name) = callee.call.callee()?;
-                    if let Some(import) = callee
-                        .module
-                        .dpi_imports()
-                        .iter()
-                        .find(|item| item.name() == name)
-                    {
-                        dpi_imports.push(import.renamed(callee.call.written.clone()));
-                    } else {
-                        subroutines.push(callee.signature(&hierarchy, module_id)?);
-                        bodies.push(callee);
-                    }
-                }
-                match analyze_specialization(
-                    &analyzed[&key.name],
-                    &mut design,
-                    key,
-                    sv::ast::HierarchicalObjects {
-                        signals: &signals,
-                        subroutines: &subroutines,
-                        dpi_imports: &dpi_imports,
-                    },
-                    &[],
-                    &mut Vec::new(),
-                ) {
-                    Ok(mut ir) => {
-                        let mut imported = hierarchy::calls::Imported::default();
-                        if let Some(module) =
-                            ir.modules().iter().find(|module| module.name() == key.name)
-                        {
-                            for callee in bodies {
-                                hierarchy::calls::import(
-                                    &hierarchy,
-                                    module,
-                                    callee,
-                                    &resolved,
-                                    &mut imported,
-                                )?;
-                            }
-                        }
-                        if let Some(module) = ir.module_mut(&key.name) {
-                            module.import_subroutines(
-                                imported.subroutines,
-                                imported.signals,
-                                imported.locals,
-                                imported.dpi_imports,
-                            );
-                        }
-                        resolved.extend(imported.references);
-                        break Some(ir);
-                    }
-                    // A name with an instance index that is a constant
-                    // expression reaches the analysis with the index
-                    // evaluated.
-                    Err(error) => match unresolved_name(&error) {
-                        Some((components, None)) => {
-                            let path = components.join(".");
-                            if waiting.iter().any(|(written, _)| *written == path) {
-                                if waiting
-                                    .iter()
-                                    .any(|&(written, id)| written == path && id == module_id)
-                                {
-                                    return Err(sv::AnalyzerError::Unsupported(format!(
-                                        "hierarchical call `{path}` of a subroutine of the \
-                                         calling module itself"
-                                    ))
-                                    .into());
-                                }
-                                // The callee's own analysis is still to come.
-                                break None;
-                            }
-                            if !hierarchy::resolve_name(
-                                &hierarchy,
-                                module_id,
-                                components,
-                                &mut resolved,
-                            )? && !hierarchy::resolve_call(
-                                &hierarchy, module_id, components, &mut calls,
-                            )? {
-                                return Err(error.into());
-                            }
-                        }
-                        // A name of the body of an interface instance of the
-                        // module, which the module's scopes are searched for.
-                        Some((components, Some(scope)))
-                            if hierarchy::resolve_interface_name(
-                                &hierarchy,
-                                module_id,
-                                scope,
-                                components,
-                                &mut resolved,
-                            )? => {}
-                        _ => return Err(error.into()),
-                    },
-                }
-            };
-            let Some(ir) = analyzed_ir else {
-                deferred.push(module_id);
-                continue;
-            };
-            for reference in &resolved {
-                for (target_module, target) in &reference.targets {
-                    foreign_references
-                        .entry(*target_module)
-                        .or_default()
-                        .insert(target.clone());
-                }
-            }
-            references.insert(module_id, resolved);
-            analyses.insert(module_id, ir);
-        }
-        if deferred.len() == pending.len() {
-            return Err(sv::AnalyzerError::Unsupported(format!(
-                "hierarchical calls between the subroutines of modules `{}`",
-                deferred
-                    .iter()
-                    .map(|id| keys[id].name.as_str())
-                    .collect::<Vec<_>>()
-                    .join("`, `")
-            ))
-            .into());
-        }
-        pending = deferred;
-    }
     // Check every elaborated declaration, including unused imports. C
     // prototypes alone cannot distinguish [7:0] from [0:7] (35.5.4).
     let mut linkage = HashMap::default();
@@ -1292,7 +1321,6 @@ fn schedule_sources_collecting(
     }
     // The elaboration served to resolve the hierarchical names, and below
     // to number the instances.
-    drop(hierarchy);
 
     // The ids of interface instances depend on the elaborated hierarchy.
     // Analysis builds each virtual interface access once, with placeholders
@@ -1624,6 +1652,18 @@ fn schedule_sources_collecting(
     // In containers, discovering the CPU quota can require walking cgroups.
     let parallel = &options.unwrap_or_else(parallel);
     drop(forced_discovery);
+    // Scheduled lowering reconstructs the instances from the same
+    // source IR. Retain the targets selected during call resolution.
+    let mut call_routes: HashMap<ModuleId, Vec<(usize, ModuleId)>> = HashMap::default();
+    if module_ids.len() != discovered {
+        for (&parent, module) in &elaborated {
+            for (index, instance) in module.instances().iter().enumerate() {
+                if let Some(target) = instance.upward_variant {
+                    call_routes.entry(parent).or_default().push((index, target));
+                }
+            }
+        }
+    }
     drop(elaborated);
     checkpoint!("hierarchy");
 
@@ -1845,10 +1885,16 @@ fn schedule_sources_collecting(
             {
                 recursion::append_lines(lines, path);
             }
+            let mut lowered = lowered?;
+            if let Some(routes) = call_routes.get(module_id) {
+                for &(index, id) in routes {
+                    lowered.instances[index].upward_variant = Some(id);
+                }
+            }
             if index < first_clone {
-                lowered_modules.insert(*module_id, lowered?);
+                lowered_modules.insert(*module_id, lowered);
             } else {
-                clone_lowerings.insert((*key).clone(), lowered?);
+                clone_lowerings.insert((*key).clone(), lowered);
             }
         }
         if let Some((failure_warnings, error)) = failure {

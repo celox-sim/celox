@@ -27,6 +27,7 @@ use super::{
 
 /// A specialization as the hierarchy below it was elaborated: its
 /// instances and the signals names can denote.
+#[derive(Clone)]
 pub(super) struct ElaboratedModule {
     name: String,
     is_program: bool,
@@ -247,6 +248,68 @@ pub(super) struct Hierarchy<'a> {
     analyzed: &'a HashMap<String, AnalyzedSvModule>,
     /// The specializations that instantiate each specialization.
     parents: HashMap<ModuleId, Vec<ModuleId>>,
+}
+
+/// Distinguish an invalid name from a valid name whose binding differs
+/// between instances of the same caller (IEEE 1800-2023 23.6, 23.8).
+pub(super) enum ResolutionError {
+    Invalid(sv::AnalyzerError),
+    Specialize {
+        child: ModuleId,
+        parents: Vec<ModuleId>,
+    },
+}
+
+impl From<sv::AnalyzerError> for ResolutionError {
+    fn from(error: sv::AnalyzerError) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+/// Resolve a name the analysis needs. The initial lexical scan only
+/// collects candidates, which include names in inactive generate blocks.
+pub(super) fn bind(
+    hierarchy: &Hierarchy<'_>,
+    module: ModuleId,
+    components: &[String],
+    references: &mut Vec<HierarchicalReference>,
+    calls: &mut Vec<HierarchicalCall>,
+) -> Result<bool, ResolutionError> {
+    Ok(resolve_name(hierarchy, module, components, references)?
+        || resolve_call(hierarchy, module, components, calls)?)
+}
+
+/// Keep the existing specialization for the first parent. Each other
+/// parent gets one copy of the child for all its instances. If a caller
+/// is further below this fork, resolving again propagates the distinction
+/// down to that caller without duplicating unrelated siblings.
+pub(super) fn split(
+    child: ModuleId,
+    original: LoweredSvModuleKey,
+    mut parents: Vec<ModuleId>,
+    modules: &mut HashMap<LoweredSvModuleKey, ModuleId>,
+    elaborated: &mut HashMap<ModuleId, ElaboratedModule>,
+    pending: &mut Vec<ModuleId>,
+    complete: &mut HashMap<ModuleId, sv::Ir>,
+) {
+    parents.sort_unstable();
+    for parent in parents.into_iter().skip(1) {
+        let id = ModuleId(modules.len());
+        let mut key = original.clone();
+        key.upward_variant = Some(id);
+        for instance in &mut elaborated.get_mut(&parent).unwrap().instances {
+            if LoweredSvModuleKey::instance_key(instance) == original {
+                instance.upward_variant = Some(id);
+            }
+        }
+        modules.insert(key, id);
+        elaborated.insert(id, elaborated[&child].clone());
+        if let Some(ir) = complete.get(&child) {
+            complete.insert(id, ir.clone());
+        } else {
+            pending.push(id);
+        }
+    }
 }
 
 /// A name followed to a signal, relative to where the following started.
@@ -621,7 +684,7 @@ impl<'a> Hierarchy<'a> {
         components: &[String],
         memo: &mut HashMap<ModuleId, Option<Found>>,
         lookup: Lookup,
-    ) -> Result<Option<Found>, sv::AnalyzerError> {
+    ) -> Result<Option<Found>, ResolutionError> {
         let mut found: Option<Found> = None;
         let parents = self.parents.get(&module).map_or(&[][..], Vec::as_slice);
         if parents.is_empty() {
@@ -647,6 +710,20 @@ impl<'a> Hierarchy<'a> {
             }
             match &mut found {
                 None => found = Some(from_parent),
+                // A constant has one value and a subroutine has one body
+                // per analysis. Unlike a signal, neither can be rebound
+                // through a per-instance storage alias.
+                Some(first)
+                    if (lookup == Lookup::Subroutine && first.modules != from_parent.modules)
+                        || (first.constant.is_some()
+                            && from_parent.constant.is_some()
+                            && !first.same_object(&from_parent)) =>
+                {
+                    return Err(ResolutionError::Specialize {
+                        child: module,
+                        parents: parents.to_vec(),
+                    });
+                }
                 Some(found) if found.same_object(&from_parent) => {
                     for module in from_parent.modules {
                         if !found.modules.contains(&module) {
@@ -659,11 +736,13 @@ impl<'a> Hierarchy<'a> {
                 Some(_) => {
                     return match self.rooted(module, components, &mut HashMap::default(), lookup)? {
                         Some(rooted) => Ok(Some(rooted)),
-                        None => Err(sv::AnalyzerError::Unsupported(format!(
-                            "upward hierarchical reference `{}` that denotes different \
+                        None => Err(ResolutionError::Invalid(sv::AnalyzerError::Unsupported(
+                            format!(
+                                "upward hierarchical reference `{}` that denotes different \
                              objects in instances of module `{}`",
-                            components.join("."),
-                            self.authored_name(module)
+                                components.join("."),
+                                self.authored_name(module)
+                            ),
                         ))),
                     };
                 }
@@ -1055,7 +1134,7 @@ fn follow(
     module: ModuleId,
     components: &[String],
     lookup: Lookup,
-) -> Result<Option<(HierarchicalStart, Found)>, sv::AnalyzerError> {
+) -> Result<Option<(HierarchicalStart, Found)>, ResolutionError> {
     let elaborated = &hierarchy.elaborated[&module];
     Ok(if components[0] == "$root" {
         root_name(hierarchy, components, lookup)?
@@ -1139,12 +1218,12 @@ fn relative(
 
 /// Add the reference of the hierarchical name `components` of `module` to
 /// `references`. Whether the name denotes a signal not referenced yet.
-pub(super) fn resolve_name(
+fn resolve_name(
     hierarchy: &Hierarchy<'_>,
     module: ModuleId,
     components: &[String],
     references: &mut Vec<HierarchicalReference>,
-) -> Result<bool, sv::AnalyzerError> {
+) -> Result<bool, ResolutionError> {
     let Some((start, found)) = follow(hierarchy, module, components, Lookup::Signal)?
         .map(|(start, found)| relative(hierarchy, module, start, found))
     else {
@@ -1275,7 +1354,14 @@ pub(super) fn resolve_interface_name(
         match resolved {
             Some(resolved) => Some(resolved),
             None => hierarchy
-                .upward(module, components, &mut HashMap::default(), Lookup::Signal)?
+                .upward(module, components, &mut HashMap::default(), Lookup::Signal)
+                .map_err(|error| match error {
+                    ResolutionError::Invalid(error) => error,
+                    ResolutionError::Specialize { child: id, .. } => sv::AnalyzerError::Unsupported(format!(
+                        "upward hierarchical reference `{}` that denotes different objects in instances of module `{}`",
+                        components.join("."), hierarchy.authored_name(id)
+                    )),
+                })?
                 .map(|found| {
                     let start = if found.rooted {
                         HierarchicalStart::Root
@@ -1365,12 +1451,12 @@ pub(super) fn resolve_interface_name(
 
 /// Add the call of the hierarchical name `components` of `module` to
 /// `calls`. Whether the name calls a subroutine not called yet.
-pub(super) fn resolve_call(
+fn resolve_call(
     hierarchy: &Hierarchy<'_>,
     module: ModuleId,
     components: &[String],
     calls: &mut Vec<HierarchicalCall>,
-) -> Result<bool, sv::AnalyzerError> {
+) -> Result<bool, ResolutionError> {
     let Some((start, found)) = follow(hierarchy, module, components, Lookup::Subroutine)? else {
         return Ok(false);
     };

@@ -446,6 +446,8 @@ pub(crate) struct LoweredSvInstance {
     /// by [`interconnect::resolve_interconnects`] when instances of one
     /// specialization merge them differently.
     pub interconnect_descriptor: Vec<(String, String)>,
+    /// Separate callers that see different upward bindings (23.6, 23.8).
+    pub upward_variant: Option<ModuleId>,
     pub port_connections: Vec<LoweredSvPortConnection>,
     /// For an element of an instance array: its position in declaration order
     /// and the number of elements.
@@ -491,6 +493,8 @@ pub(crate) struct LoweredSvModuleKey {
     pub parameter_overrides: Vec<LoweredSvParameterOverride>,
     /// See [`LoweredSvInstance::interconnect_descriptor`].
     pub interconnect_descriptor: Vec<(String, String)>,
+    /// Separate callers that see different upward bindings (23.6, 23.8).
+    pub upward_variant: Option<ModuleId>,
 }
 
 impl LoweredSvModuleKey {
@@ -501,6 +505,7 @@ impl LoweredSvModuleKey {
             defparams: Vec::new(),
             parameter_overrides: Vec::new(),
             interconnect_descriptor: Vec::new(),
+            upward_variant: None,
         }
     }
 
@@ -513,6 +518,7 @@ impl LoweredSvModuleKey {
             defparams: instance.defparams.clone(),
             parameter_overrides,
             interconnect_descriptor: instance.interconnect_descriptor.clone(),
+            upward_variant: instance.upward_variant,
         }
     }
 }
