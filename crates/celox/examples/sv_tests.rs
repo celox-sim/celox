@@ -3130,6 +3130,8 @@ int exercise(void) {
     #[test]
     fn dpi_generate_export_scope() {
         let sv = r#"module top;
+    // Force the receiver and both lexical helpers to use a fresh prefix.
+    int celox$each$invoke1, _celox$each$attach1;
     for (genvar i=0; i<2; ++i) begin : g
         function automatic int add(input int n); return n+i; endfunction
         export "DPI-C" function add;
@@ -3798,6 +3800,54 @@ endmodule"#;
         let c = r#"#include "sv_dpi.h"
 int begin(int a, int b) { return sum(a + b); }"#;
         run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_wrappers_avoid_names_in_user_declarations() {
+        let sv = r#"module top;
+    import "DPI-C" context c_request = function int \request (input int handle);
+    import "DPI-C" context c_handle = function int handle(input int celox$scope);
+    import "DPI-C" context c_pair = function int pair(input int, input int celox$arg0);
+    export "DPI-C" inc = function celox$invoke;
+    function automatic int celox$invoke(input int n); return n + 1; endfunction
+    int _celox$scope = 77;
+    initial begin
+        if (request(40) != 41 || handle(41) != 42 || pair(30, 12) != 42)
+            $fatal(1, "wrapper name collision");
+        if (_celox$scope != 77) $fatal(1, "scope name collision");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int c_request(int n) { return inc(n); }
+int c_handle(int n) { return svGetScope() == svGetScopeFromName("top") ? inc(n) : -1; }
+int c_pair(int a, int b) { return a + b; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_export_adapter_preserves_parameters_in_argument_bounds() {
+        let sv = r#"module top;
+    localparam int handle = 8, result = 3, a0 = 2;
+    import "DPI-C" context function int start();
+    export "DPI-C" function sum;
+    function automatic int sum(input bit [handle-1:0] v, input int items[a0:result]);
+        return v + items[2] + items[3];
+    endfunction
+    initial if (start() != 42) $fatal(1, "callback bounds");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int start(void) {
+    svBitVecVal v = 30;
+    int items[2] = {5, 7};
+    return sum(&v, items);
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
     }
 
     #[cfg(unix)]
