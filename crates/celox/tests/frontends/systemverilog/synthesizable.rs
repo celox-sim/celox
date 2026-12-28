@@ -51,6 +51,35 @@ sv_backends! {
 
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn reflection_distinguishes_a_literal_index_from_an_instance_array() {
+    let source = r#"
+        module Element; int value; endmodule
+        module Single; int value; endmodule
+        module Top;
+            Element \row.id [1:0]();
+            Single \row.id[1] ();
+        endmodule
+    "#;
+    let image = celox::Simulation::from_sv_sources(vec![(source, Path::new("escaped.sv"))], "Top")
+        .compile_native()
+        .unwrap_or_else(|error| panic!("{error}"))
+        .into_program_image();
+    let reflection = image.reflection();
+    reflection.validate().unwrap();
+    for (name, module) in [
+        (r"Top.\row.id [0]", "Element"),
+        (r"Top.\row.id [1]", "Element"),
+        (r"Top.\row.id[1]", "Single"),
+    ] {
+        let (id, scope) = reflection.scope_by_name(name).unwrap();
+        assert_eq!(scope.module_name, module);
+        let (_, signal) = reflection.signal_by_name(&format!("{name}.value")).unwrap();
+        assert_eq!(signal.parent, id);
+    }
+}
+
 #[test]
 fn task_timing_control_is_rejected() {
     let source = "module Top(input logic [7:0] a, output logic [7:0] y); \
