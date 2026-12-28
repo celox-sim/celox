@@ -306,11 +306,16 @@ fn binding_declaration_view<'a>(
     loop {
         let mut removed = false;
         header_tree = retain_body(&header_tree, |id| {
-            if references_deferred(
-                tree.declarations().body_item(id).tokens,
-                &references,
-                &deferred,
-            ) {
+            let item = tree.declarations().body_item(id);
+            // An export introduces no SV name. Its target may have been
+            // deferred because the body uses an unbound interface. Check
+            // the export in the complete scope (35.7).
+            if let celox_sv_syntax::BodyItemKind::Dpi(dpi) = item.kind
+                && !tree.declarations().dpi_declaration(dpi).import
+            {
+                return Ok(false);
+            }
+            if references_deferred(item.tokens, &references, &deferred) {
                 deferred.extend(imports::item_names(id, tree));
                 removed = true;
                 Ok(false)
