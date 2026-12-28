@@ -414,7 +414,11 @@ impl Module {
                     })
                     .collect(),
             )];
-            let clock_only_in_assertions = process.clock_only_in_assertions();
+            let assertion_clock_uses = process
+                .events
+                .iter()
+                .map(FfEvent::only_in_assertions)
+                .collect();
             body.extend(Arc::unwrap_or_clone(process.body));
             self.initial_processes.push(InitialProcess {
                 process_id: process.process_id,
@@ -432,7 +436,7 @@ impl Module {
                 kind: celox_design::ProcessKind::Regular,
                 synthetic: false,
                 repeats: true,
-                clock_only_in_assertions,
+                assertion_clock_uses,
                 assertion_actions: false,
                 deadline: None,
             });
@@ -555,7 +559,7 @@ impl Module {
                 kind: celox_design::ProcessKind::Regular,
                 synthetic: false,
                 repeats: true,
-                clock_only_in_assertions: false,
+                assertion_clock_uses: Box::default(),
                 assertion_actions: false,
                 deadline: None,
             });
@@ -2674,7 +2678,7 @@ impl FfProcess {
 /// A scheduled procedure, including initial/always processes and final procedures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitialProcess {
-    clock_only_in_assertions: bool,
+    assertion_clock_uses: Box<[bool]>,
     process_id: ProcessId,
     creation_order: usize,
     site: Option<ProcessSite>,
@@ -2695,7 +2699,13 @@ impl InitialProcess {
     /// Whether the source clock has no uses outside its event control
     /// and assertion statements (IEEE 1800-2023 16.14.6 c.2).
     pub fn clock_only_in_assertions(&self) -> bool {
-        self.clock_only_in_assertions
+        *self.assertion_clock_uses == [true]
+    }
+
+    /// Whether each source edge term occurs only in its event and assertions.
+    /// The order is that of the leading wait, even after signal renaming.
+    pub fn assertion_clock_uses(&self) -> &[bool] {
+        &self.assertion_clock_uses
     }
 
     /// The variable holding the absolute time, in ticks of the global
@@ -2739,7 +2749,7 @@ impl InitialProcess {
             body,
             kind,
             synthetic: false,
-            clock_only_in_assertions: false,
+            assertion_clock_uses: Box::default(),
             assertion_actions: false,
             deadline: None,
             repeats: false,
@@ -3760,7 +3770,9 @@ impl From<ast::InitialProcess> for InitialProcess {
                 .collect(),
             process.kind(),
         );
-        result.clock_only_in_assertions = process.clock_only_in_assertions;
+        if process.clock_only_in_assertions {
+            result.assertion_clock_uses = Box::new([true]);
+        }
         result.creation_order = process.creation_order();
         result.site = process.site().cloned();
         result.synthetic = process.is_synthetic();

@@ -367,18 +367,22 @@ endmodule"#);
             /// argument that reads the clock (16.14.6 c.2).
             #[test]
             fn assertion_only_calls_do_not_disqualify_a_clock() {
-                let mut sim = simulation(r#"
+                // The default assertion action can require an explicit wait.
+                for action in ["else p2 <= 1", ""] {
+                    let body = format!(r#"
   function automatic bit pin(input bit v = clk); return v; endfunction
   always_ff @(posedge clk or posedge en) begin
     if (en) p1 <= 0;
     else p1 <= $past(a) ^ pin(0);
-    assert (pin()) else p2 <= 1;
+    assert (pin()) {action};
   end
   initial begin #2 a = 7; #2 a = 11; end
 "#);
-                sim.run_until(5).unwrap();
-                assert_eq!(value(&mut sim, "p1"), 7);
-                assert_eq!(value(&mut sim, "p2"), 0);
+                    let mut sim = simulation(&body);
+                    sim.run_until(5).unwrap();
+                    assert_eq!(value(&mut sim, "p1"), 7);
+                    assert_eq!(value(&mut sim, "p2"), 0);
+                }
             }
 
             /// Without one clock to infer, the functions are rejected.
