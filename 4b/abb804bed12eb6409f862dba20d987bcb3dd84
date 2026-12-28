@@ -1,0 +1,3 @@
+#7359 Preserve two-state field conversions and check the selected union tag before and after virtual member copy-out.
+
+Rebase the fixes for #7359 onto master after #7277.
