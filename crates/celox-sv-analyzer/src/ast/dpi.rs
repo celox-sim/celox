@@ -1429,6 +1429,35 @@ mod tests {
     }
 
     #[test]
+    fn dpi_array_output_pattern_needs_positional_elements_of_the_same_width() {
+        for range in ["[]", "[5:3]"] {
+            for (pattern, want) in [
+                (
+                    "5:x,4:y,3:z",
+                    "DPI-C array output pattern must be positional",
+                ),
+                ("x,b,z", "DPI-C array output pattern element width"),
+            ] {
+                let code = format!(
+                    r#"module Top;
+                    typedef int row_t[5:3];
+                    int x,y,z;
+                    byte b;
+                    import "DPI-C" function void fill(output int data{range});
+                    initial fill(row_t'{{{pattern}}});
+                endmodule"#
+                );
+                let (error, location, _) =
+                    crate::analyze_source(&code, Path::new("dpi_pattern.sv"))
+                        .unwrap_err()
+                        .into_parts();
+                assert_eq!(error, AnalyzerError::Unsupported(want.into()));
+                assert!(location.is_some());
+            }
+        }
+    }
+
+    #[test]
     fn native_prototypes_preserve_existing_unsupported_diagnostics() {
         for (declaration, want) in [
             (

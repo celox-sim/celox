@@ -1832,8 +1832,8 @@ pub enum ObjectOp {
         time_unit_exponent: i32,
         options: Box<FormatOptions>,
     },
-    /// A computed fixed array passed to an open DPI input. Its sole
-    /// argument is the flattened value, in SV declaration order (H.7.6).
+    /// A computed fixed array passed to an open DPI formal. Its sole
+    /// argument is the flattened value or target in declaration order (H.7.6).
     DpiArrayValue {
         width: usize,
         bounds: Vec<(i128, i128)>,
@@ -2282,7 +2282,7 @@ impl fmt::Display for ObjectOp {
             Self::RecordArrayBits(_) => "record array bit-stream size",
             Self::Concat(_) => "unpacked array concatenation",
             Self::Stream(_) => "streaming concatenation",
-            Self::DpiArrayValue { .. } => "DPI open array input",
+            Self::DpiArrayValue { .. } => "DPI open array argument",
             Self::ScanFormat { .. } => "scan format",
             Self::ScanByteArray(_) => "scan byte array destination",
             Self::New { .. } => "new",

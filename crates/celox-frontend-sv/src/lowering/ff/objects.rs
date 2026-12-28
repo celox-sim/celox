@@ -244,7 +244,7 @@ impl Ff<'_, '_> {
             ObjectOp::Stream(_) => unreachable!("handled by stream_call"),
             ObjectOp::ScanFormat { .. } => return Err(unsupported("scan format outside a scan")),
             ObjectOp::DpiArrayValue { .. } => {
-                return Err(unsupported("DPI array input outside a DPI call"));
+                return Err(unsupported("DPI array argument outside a DPI call"));
             }
             ObjectOp::ScanByteArray(_) => {
                 return Err(unsupported("scan destination outside a scan"));
@@ -515,7 +515,7 @@ impl Ff<'_, '_> {
             ObjectOp::Stream(_) => unreachable!("handled by stream_call"),
             ObjectOp::ScanFormat { .. } => return Err(unsupported("scan format outside a scan")),
             ObjectOp::DpiArrayValue { .. } => {
-                return Err(unsupported("DPI array input outside a DPI call"));
+                return Err(unsupported("DPI array argument outside a DPI call"));
             }
             ObjectOp::ScanByteArray(_) => {
                 return Err(unsupported("scan destination outside a scan"));

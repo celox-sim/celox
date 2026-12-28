@@ -8,7 +8,9 @@ use super::*;
 
 mod binding;
 pub(super) use binding::expression as native_expression;
-pub(super) use binding::{bind_native, bind_pattern, constant_native, typed_shape};
+pub(super) use binding::{
+    bind_native, bind_pattern, check_output_pattern, constant_native, typed_shape,
+};
 
 fn eval(
     functions: &const_functions::ConstantFunctions,

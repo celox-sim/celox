@@ -408,6 +408,72 @@ fn select<'a>(
         false,
     ))
 }
+/// A pattern used as a DPI copy-out target is positional. Use the same
+/// element and member shapes as for a read, but exclude any conversion
+/// that would change the width of a destination (10.9, 13.5).
+pub(in crate::ast) fn check_output_pattern(
+    root: ExprId,
+    formal: &VariableDimensions,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<()> {
+    let native = tree.declarations();
+    let mut pending = vec![(root, Shape::Borrowed(formal))];
+    let mut targets = Vec::new();
+    while let Some((id, shape)) = pending.pop() {
+        let shape = match typed_shape(id, tree, dims)? {
+            Some(ty) => Shape::Owned(Arc::new(ty)),
+            None => shape,
+        };
+        let plan = bound_patterns::prepare_native(id, tree, session, dims, Some(&shape))?;
+        if !matches!(plan.kind, NativeKind::List) {
+            return Err(unsupported("DPI-C array output pattern must be positional"));
+        }
+        let (items, _, _) = select(
+            tree,
+            session,
+            &tree.functions,
+            plan.kind,
+            plan.bindings,
+            shape,
+            dims,
+        )?;
+        for item in items {
+            let value = expression_binding::ungroup(item.value, native);
+            let kind = &native.expression(value).kind;
+            if !matches!(kind, ExprKind::Pattern { target: None, .. }) {
+                let element = item
+                    .shape
+                    .type_id(&mut session.types, &tree.functions, &dims.const_env)
+                    .ok_or_else(|| unsupported("DPI-C array output pattern element type"))?;
+                let target = expression_types::type_of(tree, session, value, native, dims)?;
+                let width = session.types.bit_stream(element).flatten();
+                if width.is_none() || session.types.bit_stream(target).flatten() != width {
+                    return Err(unsupported("DPI-C array output pattern element width"));
+                }
+                assignments::check_types(tree, session, dims, element, target, &|| {
+                    "DPI-C array output pattern".into()
+                })?;
+            }
+            if matches!(kind, ExprKind::Pattern { .. }) {
+                pending.push((value, item.shape));
+            } else {
+                targets.push(value);
+            }
+        }
+    }
+    while let Some(id) = targets.pop() {
+        let id = expression_binding::ungroup(id, native);
+        if let ExprKind::Concatenation(parts) = &native.expression(id).kind {
+            targets.extend(parts);
+        } else {
+            expression_binding::variable_lvalue(id, native, tree, session, dims, false)?;
+        }
+    }
+    Ok(())
+}
+
 /// Resolve a native typed target into existing semantic shape metadata.
 pub(in crate::ast) fn typed_shape(
     root: ExprId,
