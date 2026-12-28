@@ -114,6 +114,8 @@ struct Linkage {
 
 #[derive(Default)]
 struct Bindings {
+    // Shared by all files and the generated callback dispatcher.
+    sv_prefix: String,
     // Keyed by file and start of the type so ports inheriting an omitted
     // type share its typedef, including non-ANSI port declarations.
     anonymous: BTreeMap<(usize, usize), AnonymousRecord>,
@@ -326,7 +328,7 @@ impl DataType {
         }
     }
 
-    fn set(&self, sv: &mut String, h: &str, i: usize, value: &str, key: &str) {
+    fn set(&self, sv: &mut String, h: &str, i: usize, value: &str, key: &str, prefix: &str) {
         if self.by_pointer {
             writeln!(
                 sv,
@@ -343,13 +345,13 @@ impl DataType {
         };
         writeln!(
             sv,
-            "celox$dpi::celox_dpi_set{}({h}, {i}, {value});",
+            "{prefix}dpi::celox_dpi_set{}({h}, {i}, {value});",
             self.suffix()
         )
         .unwrap();
     }
 
-    fn get(&self, sv: &mut String, h: &str, i: usize, value: &str, key: &str) {
+    fn get(&self, sv: &mut String, h: &str, i: usize, value: &str, key: &str, prefix: &str) {
         if self.by_pointer {
             writeln!(
                 sv,
@@ -359,7 +361,7 @@ impl DataType {
             .unwrap();
             return;
         }
-        let expr = format!("celox$dpi::celox_dpi_get{}({h}, {i})", self.suffix());
+        let expr = format!("{prefix}dpi::celox_dpi_get{}({h}, {i})", self.suffix());
         let expr = match self.c.as_str() {
             "float" => format!("$bitstoshortreal({expr})"),
             "double" => format!("$bitstoreal({expr})"),
@@ -562,6 +564,7 @@ impl Bindings {
         scopes: &CallbackScopes,
         source: &str,
     ) -> Result<(), String> {
+        let prefix = &self.sv_prefix;
         let syntax = scopes.declarations(file);
         let compilation: Vec<_> = syntax
             .source_items
@@ -704,7 +707,7 @@ impl Bindings {
                             source[src.range(data.tokens)].to_owned()
                         } else {
                             name.map_or_else(
-                                || format!("celox$arg{}", ports.len()),
+                                || format!("{prefix}arg{}", ports.len()),
                                 |n| n.spelling.clone(),
                             )
                         };
@@ -725,7 +728,7 @@ impl Bindings {
                                 .anonymous
                                 .entry((file, ty_range.start))
                                 .or_insert_with(|| AnonymousRecord {
-                                    sv: format!("celox$dpi$record_{file}_{}", ty_range.start),
+                                    sv: format!("{prefix}dpi$record_{file}_{}", ty_range.start),
                                     site,
                                     end: ty_range.end,
                                     exported: !decl.import,
@@ -885,6 +888,7 @@ impl Bindings {
     // agree for vectors with different SystemVerilog bounds.
     // Tasks use a void function here because this prototype is never called.
     fn specialized_prototype(&self, sub: &Subroutine, key: &str, sv: &mut String) {
+        let prefix = &self.sv_prefix;
         if !self.specialized.contains(&sub.c) {
             return;
         }
@@ -905,13 +909,14 @@ impl Bindings {
         let result = sub.result.as_ref().map_or("void", |ty| ty.sv.as_str());
         writeln!(
             sv,
-            r#"import "DPI-C" {} = function {result} celox$prototype_{key}({args});"#,
+            r#"import "DPI-C" {} = function {result} {prefix}prototype_{key}({args});"#,
             sub.c
         )
         .unwrap();
     }
 
     fn wrapper(&self, index: usize) -> String {
+        let prefix = &self.sv_prefix;
         let sub = &self.imports[index];
         let mut signature = sub
             .ports
@@ -940,23 +945,13 @@ impl Bindings {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let local = |base: &str| {
-            let mut name = base.to_owned();
-            while sub
-                .ports
-                .iter()
-                .any(|p| p.name.strip_prefix('\\').unwrap_or(&p.name).trim_end() == name)
-            {
-                name.push('_');
-            }
-            name
-        };
+        let local = |base: &str| format!("{prefix}{base}");
         let handle = local("handle");
         let request = local("request");
-        let result = local("celox$result");
+        let result = local("result");
         let caller = if sub.context {
-            let file = local("celox$file");
-            let line = local("celox$line");
+            let file = local("file");
+            let line = local("line");
             if !signature.is_empty() {
                 signature.push_str(", ");
             }
@@ -1004,17 +999,17 @@ impl Bindings {
             if p.dir == Direction::Output && p.ty.rank != 0 && !p.ty.open {
                 // An output actual need not have the formal's initial size.
                 // Give C a default-initialized array of the declared size.
-                let name = local(&format!("celox$default_{i}"));
+                let name = format!("{prefix}default_{i}");
                 writeln!(sv, "{} {name}{};", p.ty.sv, p.ty.dimensions).unwrap();
-                p.ty.set(&mut setters, &handle, i, &name, &key);
+                p.ty.set(&mut setters, &handle, i, &name, &key, prefix);
             } else if p.dir != Direction::Output || p.ty.by_pointer {
                 // An output vector needs an allocated C buffer as well.
-                p.ty.set(&mut setters, &handle, i, &p.name, &key);
+                p.ty.set(&mut setters, &handle, i, &p.name, &key, prefix);
             }
         }
         writeln!(
             sv,
-            "{handle} = celox$dpi::celox_dpi_begin({index}, celox$scope, {caller});"
+            "{handle} = {prefix}dpi::celox_dpi_begin({index}, {prefix}scope, {caller});"
         )
         .unwrap();
         writeln!(
@@ -1024,7 +1019,7 @@ impl Bindings {
         )
         .unwrap();
         sv.push_str(&setters);
-        let step = format!("{request} = celox$dpi::celox_dpi_step({handle}, $celox_dpi_ticks);");
+        let step = format!("{request} = {prefix}dpi::celox_dpi_step({handle}, $celox_dpi_ticks);");
         writeln!(sv, "{step}").unwrap();
         if sub.context && !self.exports.is_empty() {
             writeln!(sv, "while ({request} > 0) begin\ncase ({request})").unwrap();
@@ -1038,7 +1033,7 @@ impl Bindings {
                 } else {
                     "dispatch_function"
                 };
-                writeln!(sv, "{id}: celox$dpi::{dispatcher}({request}, {handle});").unwrap();
+                writeln!(sv, "{id}: {prefix}dpi::{dispatcher}({request}, {handle});").unwrap();
             }
             writeln!(
                 sv,
@@ -1046,19 +1041,19 @@ impl Bindings {
             )
             .unwrap();
         }
-        writeln!(sv, "if ({request} < 0) begin\ncelox$dpi::celox_dpi_end({handle});\n$fatal(1, \"DPI-C import {} failed\");\nend", sub.c).unwrap();
+        writeln!(sv, "if ({request} < 0) begin\n{prefix}dpi::celox_dpi_end({handle});\n$fatal(1, \"DPI-C import {} failed\");\nend", sub.c).unwrap();
         for (i, p) in sub
             .ports
             .iter()
             .enumerate()
             .filter(|(_, p)| p.dir != Direction::Input)
         {
-            p.ty.get(&mut sv, &handle, i, &p.name, &key);
+            p.ty.get(&mut sv, &handle, i, &p.name, &key, prefix);
         }
         if let Some(ty) = &sub.result {
-            ty.get(&mut sv, &handle, sub.ports.len(), &result, &key);
+            ty.get(&mut sv, &handle, sub.ports.len(), &result, &key, prefix);
         }
-        writeln!(sv, "celox$dpi::celox_dpi_end({handle});").unwrap();
+        writeln!(sv, "{prefix}dpi::celox_dpi_end({handle});").unwrap();
         if sub.result.is_some() {
             writeln!(sv, "return {result};").unwrap();
         }
@@ -1067,10 +1062,11 @@ impl Bindings {
     }
 
     fn dispatcher(&self, timing: &str) -> String {
+        let prefix = &self.sv_prefix;
         // Each adapter object carries its declaring instance. The C scope
         // and export number identify it even when svSetScope selects a
         // different instance or another export with the same C name.
-        let mut sv = format!("package celox$dpi;\n{timing}\n{SV_HELPERS}\n");
+        let mut sv = format!("package {prefix}dpi;\n{timing}\n{SV_HELPERS}\n");
         for task in [false, true] {
             if !self.exports.iter().any(|e| e.task == task) {
                 continue;
@@ -1083,13 +1079,13 @@ impl Bindings {
             writeln!(
                 sv,
                 r#"virtual class callback_{kind};
-    pure virtual {kind} {ret}celox$invoke(longint handle);
+    pure virtual {kind} {ret}{prefix}invoke(longint {prefix}handle);
 endclass
 callback_{kind} targets_{kind}[longint];
 {kind} automatic {ret}dispatch_{kind}(int request, longint handle);
     longint target = {{celox_dpi_scope(handle), request}};
     if (!targets_{kind}.exists(target)) $fatal(1, "invalid DPI-C callback scope");
-    targets_{kind}[target].celox$invoke(handle);
+    targets_{kind}[target].{prefix}invoke(handle);
 end{kind}"#
             )
             .unwrap();
@@ -1102,6 +1098,7 @@ end{kind}"#
     // two marked routines to the active instances in this specialization.
     fn receiver_adapter(&self, index: usize, owner: usize) -> String {
         let id = index + 1;
+        let prefix = &self.sv_prefix;
         let (kind, ret) = if self.exports[index].task {
             ("task", "")
         } else {
@@ -1109,24 +1106,30 @@ end{kind}"#
         };
         format!(
             r#"
-function automatic void celox$each$attach{id}((* celox_dpi_instances *) input celox$dpi::callback_{kind} receiver);
+function automatic void {prefix}each$attach{id}((* celox_dpi_instances *) input {prefix}dpi::callback_{kind} receiver);
 endfunction
-{kind} automatic {ret}celox$each$invoke{id}((* celox_dpi_instances *) input longint handle);
+{kind} automatic {ret}{prefix}each$invoke{id}((* celox_dpi_instances *) input longint {prefix}handle);
 end{kind}
-class celox$receiver{owner} extends celox$dpi::callback_{kind};
+class {prefix}receiver{owner} extends {prefix}dpi::callback_{kind};
     function new();
-        celox$each$attach{id}(this);
+        {prefix}each$attach{id}(this);
     endfunction
-    virtual {kind} {ret}celox$invoke(longint handle);
-        celox$each$invoke{id}(handle);
+    virtual {kind} {ret}{prefix}invoke(longint {prefix}handle);
+        {prefix}each$invoke{id}({prefix}handle);
     end{kind}
 endclass
-celox$receiver{owner} celox$receiver_object{owner} = new;
+{prefix}receiver{owner} {prefix}receiver_object{owner} = new;
 "#
         )
     }
 
     fn export_adapter(&self, index: usize) -> String {
+        let prefix = &self.sv_prefix;
+        // The declarations below can refer to user parameters in their
+        // packed and unpacked bounds. Keep those names visible.
+        let handle = format!("{prefix}handle");
+        let result = format!("{prefix}result");
+        let argument = |i: usize| format!("{prefix}value{i}");
         let sub = &self.exports[index];
         let scope = &self.scopes[sub.scope];
         let id = index + 1;
@@ -1144,25 +1147,25 @@ celox$receiver{owner} celox$receiver_object{owner} = new;
         if scope.lexical_adapter {
             writeln!(
                 sv,
-                r#"function automatic void celox$attach{id}(input celox$dpi::callback_{kind} receiver);
-    celox$dpi::targets_{kind}[{{celox$scope, 32'd{id}}}] = receiver;
+                r#"function automatic void {prefix}attach{id}(input {prefix}dpi::callback_{kind} receiver);
+    {prefix}dpi::targets_{kind}[{{{prefix}scope, 32'd{id}}}] = receiver;
 endfunction
-{kind} automatic {ret}celox$invoke{id}(input longint handle);"#
+{kind} automatic {ret}{prefix}invoke{id}(input longint {handle});"#
             )
             .unwrap();
         } else {
-            writeln!(sv, "class celox$callback{id} extends celox$dpi::callback_{kind};\nfunction new(); celox$dpi::targets_{kind}[{{celox$scope, 32'd{id}}}] = this; endfunction\nvirtual {kind} {ret}celox$invoke(longint handle);").unwrap();
+            writeln!(sv, "class {prefix}callback{id} extends {prefix}dpi::callback_{kind};\nfunction new(); {prefix}dpi::targets_{kind}[{{{prefix}scope, 32'd{id}}}] = this; endfunction\nvirtual {kind} {ret}{prefix}invoke(longint {handle});").unwrap();
         }
         if let Some(ty) = &sub.result {
-            writeln!(sv, "{} result;", ty.sv).unwrap();
+            writeln!(sv, "{} {result};", ty.sv).unwrap();
         }
         for (i, p) in sub.ports.iter().enumerate() {
-            writeln!(sv, "{} a{i}{};", p.ty.sv, p.ty.dimensions).unwrap();
+            writeln!(sv, "{} {}{};", p.ty.sv, argument(i), p.ty.dimensions).unwrap();
         }
         if scope.lexical_adapter {
             writeln!(
                 sv,
-                "if (celox$dpi::celox_dpi_scope(handle) != celox$scope) return;"
+                "if ({prefix}dpi::celox_dpi_scope({handle}) != {prefix}scope) return;"
             )
             .unwrap();
         }
@@ -1172,14 +1175,14 @@ endfunction
             .enumerate()
             .filter(|(_, p)| p.dir != Direction::Output)
         {
-            p.ty.get(&mut sv, "handle", i, &format!("a{i}"), &key);
+            p.ty.get(&mut sv, &handle, i, &argument(i), &key, prefix);
         }
         let args = (0..sub.ports.len())
-            .map(|i| format!("a{i}"))
+            .map(argument)
             .collect::<Vec<_>>()
             .join(", ");
         if sub.result.is_some() {
-            sv.push_str("result = ");
+            write!(sv, "{result} = ").unwrap();
         }
         if scope.package {
             write!(sv, "{}::", sv_identifier(scope.name.clone())).unwrap();
@@ -1191,14 +1194,18 @@ endfunction
             .enumerate()
             .filter(|(_, p)| p.dir != Direction::Input)
         {
-            p.ty.set(&mut sv, "handle", i, &format!("a{i}"), &key);
+            p.ty.set(&mut sv, &handle, i, &argument(i), &key, prefix);
         }
         if let Some(ty) = &sub.result {
-            ty.set(&mut sv, "handle", sub.ports.len(), "result", &key);
+            ty.set(&mut sv, &handle, sub.ports.len(), &result, &key, prefix);
         }
         writeln!(sv, "end{kind}").unwrap();
         if !scope.lexical_adapter {
-            writeln!(sv, "endclass\ncelox$callback{id} celox$object{id} = new;").unwrap();
+            writeln!(
+                sv,
+                "endclass\n{prefix}callback{id} {prefix}object{id} = new;"
+            )
+            .unwrap();
         }
         sv
     }
@@ -1554,7 +1561,17 @@ impl DpiSources {
         if native.is_empty() && (libraries.is_empty() || !cfg!(target_os = "linux")) {
             return Ok(None);
         }
-        let mut bindings = Bindings::default();
+        // Wrappers share a scope with user declarations. Their temporaries
+        // must also avoid formals and the implicit function return variable.
+        // Check the preprocessed text so escaped names count as well.
+        let mut sv_prefix = String::from("celox$");
+        while sources.iter().any(|(text, _)| text.contains(&sv_prefix)) {
+            sv_prefix.insert(0, '_');
+        }
+        let mut bindings = Bindings {
+            sv_prefix,
+            ..Bindings::default()
+        };
         let scopes = sources
             .iter()
             .any(|(text, _)| text.contains("\"DPI-C\"") || text.contains("\"DPI\""))
@@ -1669,6 +1686,7 @@ impl DpiSources {
             }
         }
         run_compiler(cc.arg("-o").arg(dir.path().join("dpi.so")))?;
+        let prefix = &bindings.sv_prefix;
         let mut edits = Vec::new();
         for (id, (file, range)) in bindings.sites.iter().enumerate() {
             let mut wrapper = bindings.wrapper(id);
@@ -1700,7 +1718,7 @@ impl DpiSources {
                 };
                 let registration = format!(
                     r#"{begin}
-int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeunit(), $timeprecision(), $timeprecision($root));
+int {prefix}registered = {prefix}dpi::celox_dpi_register(-1, $sformatf("%m"), $timeunit(), $timeprecision(), $timeprecision($root));
 "#
                 );
                 edits.push((file, offset..offset, registration));
@@ -1730,7 +1748,7 @@ int celox$registered = celox$dpi::celox_dpi_register(-1, $sformatf("%m"), $timeu
             // helper declarations and replacement wrapper together.
             let begin = if scope.implicit { "begin\n" } else { "" };
             let registration = format!(
-                "{begin}int celox$scope = celox$dpi::celox_dpi_register({index}, {name}, $timeunit(), $timeprecision(), $timeprecision($root));\n"
+                "{begin}int {prefix}scope = {prefix}dpi::celox_dpi_register({index}, {name}, $timeunit(), $timeprecision(), $timeprecision($root));\n"
             );
             edits.push((file, offset..offset, registration));
         }

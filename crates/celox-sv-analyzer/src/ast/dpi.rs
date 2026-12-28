@@ -45,9 +45,14 @@ pub(super) fn connect_receivers(
     declaration: &celox_sv_syntax::Subroutine,
     sub: &mut Subroutine,
 ) {
-    let Some(helper) = sub.name.strip_prefix("celox$each$") else {
+    // The generator prepends underscores when user names occupy the
+    // default prefix. The receiver and its targets use the same prefix.
+    let Some((prefix, helper)) = sub.name.split_once("celox$each$") else {
         return;
     };
+    if !prefix.bytes().all(|b| b == b'_') {
+        return;
+    }
     let (Some([port]), [param]) = (declaration.ports.as_deref(), sub.params.as_slice()) else {
         return;
     };
@@ -72,7 +77,7 @@ pub(super) fn connect_receivers(
     {
         return;
     }
-    let helper = format!("celox${helper}");
+    let helper = format!("{prefix}celox${helper}");
     let mut targets = dims.generated_subroutines.names(&helper).to_vec();
     for (path, bound) in &tree.imported.interface_members {
         if path
