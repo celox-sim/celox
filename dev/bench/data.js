@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798466959900,
+  "lastUpdate": 1798467036332,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -515335,6 +515335,63 @@ window.BENCHMARK_DATA = {
             "unit": "us",
             "value": 13220191.353999952,
             "extra": "{\"contract\":\"taxi-cocotb-v1\",\"taxi\":\"cc70b270b910d369ab1ad7b3855e76399fd461f1\",\"clock\":\"cocotb-regression-monotonic-v2\",\"samples\":3,\"tests\":1,\"seed\":12345,\"verilator\":\"Verilator 5.052 2026-09-05 rev vUNKNOWN-built20261228-ea338be\",\"python\":\"3.13.18 (main, Oct 26 2026, 14:19:33) [GCC 15.2.0]\",\"cocotb\":\"2.1.0\",\"configuration\":{\"celox\":\"native O1 two-state\",\"verilator\":\"--vpi --public-flat-rw; C++ default -Os\"},\"celoxBinary\":\"4b9cc543e3655f5a0e191ee74fef3bc928648cc689f863a50fbefd11c724e4b3\",\"medianPairedBodyRatio\":1,\"run\":\"https://github.com/celox-sim/celox/actions/runs/52288843681\"}"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "id": "51bed5197baf8b643643b87b6bd25e81ec312b9b",
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "message": "chore(deps): update rust toolchain to 59def1d (#7333)",
+          "timestamp": "2026-12-28T11:31:07Z",
+          "url": "https://github.com/celox-sim/celox/commit/51bed5197baf8b643643b87b6bd25e81ec312b9b"
+        },
+        "date": 1798467036332,
+        "cpu": "AMD EPYC 7763",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "taxi-celox/taxi_phy64_v1_x64_body",
+            "unit": "us",
+            "value": 1046000,
+            "extra": "{\"contract\":\"taxi-cocotb-v1\",\"taxi\":\"cc70b270b910d369ab1ad7b3855e76399fd461f1\",\"clock\":\"cocotb-regression-monotonic-v2\",\"samples\":3,\"tests\":3,\"seed\":12345,\"verilator\":\"Verilator 5.052 2026-09-05 rev vUNKNOWN-built20261228-ea338be\",\"python\":\"3.13.18 (main, Oct 26 2026, 14:19:33) [GCC 15.2.0]\",\"cocotb\":\"2.1.0\",\"configuration\":{\"celox\":\"native O1 two-state\",\"verilator\":\"--vpi --public-flat-rw; C++ default -Os\"},\"celoxBinary\":\"4b9cc543e3655f5a0e191ee74fef3bc928648cc689f863a50fbefd11c724e4b3\",\"medianPairedBodyRatio\":1.0285433070866141,\"run\":\"https://github.com/celox-sim/celox/actions/runs/52288843681\"}"
+          },
+          {
+            "name": "taxi-celox/taxi_phy64_v1_x64_process",
+            "unit": "us",
+            "value": 1876205.8070000194,
+            "extra": "{\"contract\":\"taxi-cocotb-v1\",\"taxi\":\"cc70b270b910d369ab1ad7b3855e76399fd461f1\",\"clock\":\"cocotb-regression-monotonic-v2\",\"samples\":3,\"tests\":3,\"seed\":12345,\"verilator\":\"Verilator 5.052 2026-09-05 rev vUNKNOWN-built20261228-ea338be\",\"python\":\"3.13.18 (main, Oct 26 2026, 14:19:33) [GCC 15.2.0]\",\"cocotb\":\"2.1.0\",\"configuration\":{\"celox\":\"native O1 two-state\",\"verilator\":\"--vpi --public-flat-rw; C++ default -Os\"},\"celoxBinary\":\"4b9cc543e3655f5a0e191ee74fef3bc928648cc689f863a50fbefd11c724e4b3\",\"medianPairedBodyRatio\":1.0285433070866141,\"run\":\"https://github.com/celox-sim/celox/actions/runs/52288843681\"}"
+          },
+          {
+            "name": "taxi-celox/taxi_phy64_v1_x64_compilation",
+            "unit": "us",
+            "value": 14147100.516000023,
+            "extra": "{\"contract\":\"taxi-cocotb-v1\",\"taxi\":\"cc70b270b910d369ab1ad7b3855e76399fd461f1\",\"clock\":\"cocotb-regression-monotonic-v2\",\"samples\":3,\"tests\":3,\"seed\":12345,\"verilator\":\"Verilator 5.052 2026-09-05 rev vUNKNOWN-built20261228-ea338be\",\"python\":\"3.13.18 (main, Oct 26 2026, 14:19:33) [GCC 15.2.0]\",\"cocotb\":\"2.1.0\",\"configuration\":{\"celox\":\"native O1 two-state\",\"verilator\":\"--vpi --public-flat-rw; C++ default -Os\"},\"celoxBinary\":\"4b9cc543e3655f5a0e191ee74fef3bc928648cc689f863a50fbefd11c724e4b3\",\"medianPairedBodyRatio\":1.0285433070866141,\"run\":\"https://github.com/celox-sim/celox/actions/runs/52288843681\"}"
+          },
+          {
+            "name": "taxi-verilator/taxi_phy64_v1_x64_body",
+            "unit": "us",
+            "value": 1016000,
+            "extra": "{\"contract\":\"taxi-cocotb-v1\",\"taxi\":\"cc70b270b910d369ab1ad7b3855e76399fd461f1\",\"clock\":\"cocotb-regression-monotonic-v2\",\"samples\":3,\"tests\":3,\"seed\":12345,\"verilator\":\"Verilator 5.052 2026-09-05 rev vUNKNOWN-built20261228-ea338be\",\"python\":\"3.13.18 (main, Oct 26 2026, 14:19:33) [GCC 15.2.0]\",\"cocotb\":\"2.1.0\",\"configuration\":{\"celox\":\"native O1 two-state\",\"verilator\":\"--vpi --public-flat-rw; C++ default -Os\"},\"celoxBinary\":\"4b9cc543e3655f5a0e191ee74fef3bc928648cc689f863a50fbefd11c724e4b3\",\"medianPairedBodyRatio\":1.0285433070866141,\"run\":\"https://github.com/celox-sim/celox/actions/runs/52288843681\"}"
+          },
+          {
+            "name": "taxi-verilator/taxi_phy64_v1_x64_process",
+            "unit": "us",
+            "value": 1720889.3709999984,
+            "extra": "{\"contract\":\"taxi-cocotb-v1\",\"taxi\":\"cc70b270b910d369ab1ad7b3855e76399fd461f1\",\"clock\":\"cocotb-regression-monotonic-v2\",\"samples\":3,\"tests\":3,\"seed\":12345,\"verilator\":\"Verilator 5.052 2026-09-05 rev vUNKNOWN-built20261228-ea338be\",\"python\":\"3.13.18 (main, Oct 26 2026, 14:19:33) [GCC 15.2.0]\",\"cocotb\":\"2.1.0\",\"configuration\":{\"celox\":\"native O1 two-state\",\"verilator\":\"--vpi --public-flat-rw; C++ default -Os\"},\"celoxBinary\":\"4b9cc543e3655f5a0e191ee74fef3bc928648cc689f863a50fbefd11c724e4b3\",\"medianPairedBodyRatio\":1.0285433070866141,\"run\":\"https://github.com/celox-sim/celox/actions/runs/52288843681\"}"
+          },
+          {
+            "name": "taxi-verilator/taxi_phy64_v1_x64_compilation",
+            "unit": "us",
+            "value": 25725882.02999998,
+            "extra": "{\"contract\":\"taxi-cocotb-v1\",\"taxi\":\"cc70b270b910d369ab1ad7b3855e76399fd461f1\",\"clock\":\"cocotb-regression-monotonic-v2\",\"samples\":3,\"tests\":3,\"seed\":12345,\"verilator\":\"Verilator 5.052 2026-09-05 rev vUNKNOWN-built20261228-ea338be\",\"python\":\"3.13.18 (main, Oct 26 2026, 14:19:33) [GCC 15.2.0]\",\"cocotb\":\"2.1.0\",\"configuration\":{\"celox\":\"native O1 two-state\",\"verilator\":\"--vpi --public-flat-rw; C++ default -Os\"},\"celoxBinary\":\"4b9cc543e3655f5a0e191ee74fef3bc928648cc689f863a50fbefd11c724e4b3\",\"medianPairedBodyRatio\":1.0285433070866141,\"run\":\"https://github.com/celox-sim/celox/actions/runs/52288843681\"}"
           }
         ]
       }
