@@ -74,7 +74,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 
 | 観点 | 未対応 |
 | --- | --- |
-| **宣言・パラメータ・アクセス** | 型パラメータや整数定数以外の値パラメータを持つ interface の virtual interface。virtual interface 越しに到達する入れ子インスタンス。virtual interface 越しのネットへの書き込み。package やクラス内での virtual interface 越し interface 関数呼び出しの `$bits`（モジュール内では対応、[#4056](https://github.com/celox-sim/celox/issues/4056)） |
+| **宣言・パラメータ・アクセス** | 型パラメータや整数定数以外の値パラメータを持つ interface の virtual interface。virtual interface 越しに到達する入れ子インスタンス。virtual interface 越しのネットへの書き込み。 |
 | **イベント制御と `wait`** | 自動変数・サブルーチン引数・自動変数に保持されたオブジェクトのプロパティが持つ virtual interface 越しの `wait` |
 
 ### program {#programs}

@@ -245,6 +245,7 @@ fn analyze_body(
 
 /// Properties the ports of the interface signature do not retain.
 pub(super) struct SignatureMembers {
+    pub(super) signatures: HashMap<String, virtual_interface_calls::Signature>,
     pub(super) enumerations: Vec<(String, Type)>,
     pub(super) clocking_outputs: clocking::InterfaceOutputs,
 }
@@ -449,27 +450,32 @@ fn signature_from(
     } else {
         None
     };
-    let mut module = if let Some(mut module) = nested {
-        // A clocking expression can name a nested instance's parameters
-        // as well as its signals (14.5). Keep their specialized bindings
-        // when rebuilding the public declarations.
-        let symbols = module.symbols.take().expect("exported interface symbols");
-        imported.interface_members.extend(symbols.interface_members);
-        imported.interface_arrays.extend(symbols.interface_arrays);
-        imported.state_signals.extend(symbols.signals);
-        imported.const_env.extend(symbols.const_env);
-        imported.parameters = module.imported_parameters.clone();
+    let bound_nested = nested.is_some();
+    let mut module = if let Some(module) = nested {
         module
     } else {
-        Module::from_scope_with_parameter_overrides(
+        Module::from_scope_with_symbols(
             tree,
             session,
             &interface,
             overrides,
             &interfaces,
             Arc::new(imported.clone()),
+            true,
         )?
     };
+    let symbols = module.symbols.take().expect("exported interface symbols");
+    let signatures = virtual_interface_calls::signatures(&symbols);
+    if bound_nested {
+        // A clocking expression can name a nested instance's parameters
+        // as well as its signals (14.5). Keep their specialized bindings
+        // when rebuilding the public declarations.
+        imported.interface_members.extend(symbols.interface_members);
+        imported.interface_arrays.extend(symbols.interface_arrays);
+        imported.state_signals.extend(symbols.signals);
+        imported.const_env.extend(symbols.const_env);
+        imported.parameters = module.imported_parameters.clone();
+    }
     // Internal signal lowering freezes localparam-dependent dimensions for
     // execution. A public declaration must retain those dependencies so its
     // consumers can specialize the interface with different header values.
@@ -500,6 +506,7 @@ fn signature_from(
         .map(|(name, ty)| (name.to_owned(), ty.clone()))
         .collect::<Vec<_>>();
     let properties = SignatureMembers {
+        signatures,
         enumerations,
         clocking_outputs: clocking::interface_outputs(
             tree,

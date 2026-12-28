@@ -1208,6 +1208,43 @@ int drive(void) { return set_value(42); }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_virtual_interface_query_in_a_package_does_not_call_c() {
+        let sv = r#"interface Bus #(parameter int N = 1);
+    import "DPI-C" context function shortint sample(input int x = 7);
+    function automatic logic [N+4:5] peek();
+        return '0;
+    endfunction
+    modport reader(import sample, import peek);
+endinterface
+package pkg;
+    class Probe;
+        virtual Bus #(17).reader via[2];
+        function int width();
+            if ($size(via[1].peek()) != 17 || $left(via[1].peek()) != 21 ||
+                $right(via[1].peek()) != 5) return 0;
+            return $bits(via[1].sample()) + $bits(via[1].sample(.x(42)));
+        endfunction
+    endclass
+endpackage
+module top;
+    Bus #(17) bus();
+    pkg::Probe probe = new;
+    initial begin
+        if (probe.width() != 32) $fatal(1, "query on null handle");
+        probe.via[1] = bus;
+        if (probe.width() != 32) $fatal(1, "query on bound handle");
+        if (bus.sample(42) != 1) $fatal(1, "unevaluated call");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int calls;
+short sample(int x) { return ++calls; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_import_uses_enum_and_array_typedefs_of_its_interface() {
         let sv = r#"interface Pipe #(parameter int N = 2);
     typedef enum int { WAITING = 17, READY = 25 } state_t;
