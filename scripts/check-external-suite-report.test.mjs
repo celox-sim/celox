@@ -369,6 +369,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "concurrent_assertions::asserted_clock_with_async_reset",
                 "concurrent_assertions::boolean_iff_properties",
                 "concurrent_assertions::expect_statements",
+                "concurrent_assertions::history_on_modport_clock",
+                "concurrent_assertions::history_with_distinct_clock_names",
                 "concurrent_assertions::named_sequence_leading_clock",
                 "concurrent_assertions::named_sequences_and_properties",
                 "concurrent_assertions::sequence_values_over_sampled_ticks",

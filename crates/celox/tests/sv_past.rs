@@ -385,12 +385,173 @@ endmodule"#);
                 }
             }
 
+            #[test]
+            fn different_bits_of_a_packed_union_are_distinct_clock_terms() {
+                let mut sim = simulation(r#"
+  typedef struct packed { bit hi, lo; } Pair;
+  union packed { Pair left; Pair right; } u;
+  always @(posedge u.left.lo) begin
+    assert (u.left.lo);
+    if (!u.right.hi) p1 = $past(a);
+  end
+  initial begin
+    a = 11; #1 u.left.lo = 1;
+    #1 u.left.lo = 0; a = 23; #1 u.left.lo = 1;
+  end
+"#);
+                sim.run_until(4).unwrap();
+                assert_eq!(value(&mut sim, "p1"), 11);
+            }
+
+            #[test]
+            fn sibling_instances_of_the_same_module_have_distinct_clocks() {
+                let source = r#"`timescale 1ns/1ns
+module Child(input bit clk, output int q);
+    int a;
+    always @(posedge $root.Top.u.clk) begin
+        assert ($root.Top.u.clk);
+        if (!Top.v.clk) q = $past(a);
+    end
+    initial begin a = 11; #2 a = 23; end
+endmodule
+module Top(output int q);
+    bit clk;
+    int alt;
+    Child u(clk, q);
+    Child v(1'b0, alt);
+    always #1 clk = !clk;
+endmodule
+"#;
+                let mut sim = celox::Simulation::from_sv_sources(
+                    vec![(source, Path::new("past.sv"))], "Top",
+                )
+                .$backend()
+                .unwrap();
+                sim.run_until(4).unwrap();
+                assert_eq!(value(&mut sim, "q"), 11);
+            }
+
+            #[test]
+            fn child_instance_references_to_the_clock_prevent_inference() {
+                for (event, read, extra) in [
+                    ("clk", "$root.Top.u.clk", ""),
+                    ("Top.u.clk", "clk", ""),
+                    ("clk", "u.clk", ""),
+                    ("clk", "$root.Top.u.clk", "int alt; Child v(alt);"),
+                    ("Top.u.clk", "clk", "int alt; Child v(alt);"),
+                    ("$root.Top.u.clk", "Top.u.clk", "int alt; Child v(alt);"),
+                ] {
+                    let source = format!(r#"
+module Child(output int q);
+    bit clk;
+    int a;
+    always @(posedge {event}) begin
+        assert (clk);
+        if ({read}) q = $past(a);
+    end
+endmodule
+module Top(output int q);
+    Child u(q);
+    {extra}
+endmodule
+"#);
+                    let error = celox::Simulation::from_sv_sources(
+                        vec![(source.as_str(), Path::new("past.sv"))], "Top",
+                    )
+                    .$backend()
+                    .err()
+                    .expect("ordinary use of the instance's own clock");
+                    assert!(error.to_string().contains("whose clock it infers"), "{event} {read}: {error}");
+                }
+            }
+
+            #[test]
+            fn a_module_signal_shadowed_by_a_generate_clock_is_a_different_signal() {
+                let mut sim = simulation(r#"
+  bit tick;
+  if (1) begin : gen
+    bit tick;
+    always @(posedge tick) begin
+      assert (tick);
+      if (!Top.tick) p1 = $past(a);
+    end
+    initial begin
+      a = 11;
+      #1 tick = 1;
+      #1 tick = 0; a = 23;
+      #1 tick = 1;
+    end
+  end
+"#);
+                sim.run_until(4).unwrap();
+                assert_eq!(value(&mut sim, "p1"), 11);
+            }
+
+            #[test]
+            fn ordinary_read_of_the_clock_through_a_modport_prevents_inference() {
+                for read in ["p . clk", "read_clk()"] {
+                    let source = format!(r#"
+interface Bus;
+    bit clk;
+    int data;
+    modport reader(input clk, data);
+endinterface
+module Read(Bus.reader p, output int q);
+    function automatic bit read_clk(); return p.clk; endfunction
+    always @(posedge p.clk) begin
+        assert (p.clk);
+        if ({read}) q = $past(p.data);
+    end
+endmodule
+module Top(output int q);
+    Bus b();
+    Read reader(b, q);
+endmodule
+"#);
+                    let error = celox::Simulation::from_sv_sources(
+                        vec![(source.as_str(), Path::new("past.sv"))],
+                        "Top",
+                    )
+                    .$backend()
+                    .err()
+                    .expect("ordinary use of p.clk");
+                    assert!(error.to_string().contains("whose clock it infers"), "{error}");
+                }
+            }
+
             /// Without one clock to infer, the functions are rejected.
             #[test]
             fn a_clock_must_be_inferable() {
                 for item in [
+                    "union packed { bit clk; bit data; } u;
+                     always @(posedge u.clk) begin
+                       assert (u.clk);
+                       if (u.data) p1 = $past(a);
+                     end",
                     "initial #1 p1 = $past(a);",
                     "always_comb p1 = $past(a);",
+                    "always @(posedge $root.Top.clk) begin
+                       assert (clk);
+                       if (clk) p1 = $past(a);
+                     end",
+                    "always_ff @(posedge clk) begin
+                       assert (clk) else p2 <= 1;
+                       if ($root.Top.clk) p1 <= $past(a);
+                     end",
+                    "if (1) begin : gen
+                       bit clk;
+                       always_ff @(posedge clk) begin
+                         assert (clk) else p2 <= 1;
+                         if (Top.gen.clk) p1 <= $past(a);
+                       end
+                     end",
+                    "if (1) begin : gen
+                       bit clk;
+                       always @(posedge $root.Top.gen.clk) begin
+                         assert (clk);
+                         if (clk) p1 = $past(a);
+                       end
+                     end",
                     "always @(posedge clk or posedge en) p1 <= $past(a);",
                     "always @(posedge clk or posedge en) begin assert(clk) else p2 <= 1; p1 <= $past(a); end",
                     "always_ff @(posedge clk or posedge en) begin if (en || clk) p1 <= $past(a); assert(clk) else p2 <= 1; end",

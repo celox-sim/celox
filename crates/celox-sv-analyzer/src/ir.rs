@@ -340,6 +340,7 @@ pub struct Module {
     /// The overrides of the module's classes that other scopes call.
     exported_overrides: Vec<ExportedOverride>,
     pub(crate) module_methods: ModuleMethods,
+    pub(crate) instance_aliases: InstanceAliases,
     program: bool,
     /// The subroutines the module does not carry, as nothing it runs reaches
     /// them, in name order (see [`Self::pruned`]).
@@ -374,7 +375,31 @@ pub struct InterfaceHandle {
     pub blocks: Vec<String>,
 }
 
+/// Pairs of hierarchical and local names that denote the same signal
+/// in at least one instance of this specialization (IEEE 1800-2023 23.8).
+/// This relation is symmetric but not transitive. In two instances u
+/// and v, Top.u.clk and Top.v.clk can each denote the local clk without
+/// ever denoting each other.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct InstanceAliases(pub(crate) Vec<(String, String)>);
+
+impl InstanceAliases {
+    /// Does `used` hold for `name` or one of its instance-specific aliases?
+    pub fn any(&self, name: &str, used: impl Fn(&str) -> bool) -> bool {
+        used(name)
+            || self
+                .0
+                .iter()
+                .any(|(a, b)| (name == a && used(b)) || (name == b && used(a)))
+    }
+}
+
 impl Module {
+    /// Names that may alias when checking procedural clock uses.
+    pub fn instance_aliases(&self) -> &InstanceAliases {
+        &self.instance_aliases
+    }
+
     /// Whether the module can construct a covergroup (IEEE 1800-2023 19.3):
     /// one of its subroutines, its own or one of a package or class it
     /// reaches, is the constructor of a covergroup type. A design none of
@@ -717,6 +742,7 @@ impl Module {
             home_handles: Vec::new(),
             exported_overrides: Vec::new(),
             module_methods: ModuleMethods::default(),
+            instance_aliases: InstanceAliases::default(),
             pruned_subroutines: Arc::default(),
             pruned_locals: Arc::default(),
         }

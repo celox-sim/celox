@@ -366,8 +366,9 @@ pub struct HierarchicalSignal {
     /// ([`virtual_interfaces::VirtualInterfaceSignal::Upward`]), never a
     /// name the body's own members could have.
     pub interface_instance: Option<String>,
-    /// The module's own signal that the names of an interface body alias,
-    /// when `local`.
+    /// With an interface instance, the module's signal the body aliases
+    /// when `local`. Otherwise, the signal a non-local name aliases in
+    /// some instances of a shared specialization (see [`crate::ir::InstanceAliases`]).
     pub aliased: Option<String>,
     /// The typed literal of a named constant of another instance
     /// that the names denote (IEEE 1800-2023 23.6). A floating-point parameter
@@ -420,6 +421,7 @@ pub struct Module {
     /// `module_overrides`).
     module_classes: Option<crate::ir::ModuleClasses>,
     pub(crate) module_methods: crate::ir::ModuleMethods,
+    pub(crate) instance_aliases: crate::ir::InstanceAliases,
     /// The symbols of a package, for the scopes that use it.
     symbols: Option<scope::ScopeSymbols>,
 }

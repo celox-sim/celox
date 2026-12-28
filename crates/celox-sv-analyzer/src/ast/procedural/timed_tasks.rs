@@ -14,6 +14,7 @@ pub(in crate::ast) fn classify(
     ff: &mut Vec<FfProcess>,
     processes: &mut Vec<InitialProcess>,
     assertion_callees: &[String],
+    aliases: &crate::ir::InstanceAliases,
     dpi_imports: &HashMap<&str, &crate::ir::DpiImport>,
 ) -> Result<(), AnalyzerError> {
     facts.release_unshared();
@@ -302,7 +303,7 @@ pub(in crate::ast) fn classify(
     }
     let mut retained = Vec::new();
     for mut process in std::mem::take(ff) {
-        embedded::check_indirect_clock_uses(&mut process, &definitions);
+        embedded::check_indirect_clock_uses(&mut process, &definitions, aliases);
         let effects = body_effects(&process.body, &known, &definitions);
         // An intra-assignment delay schedules its update without suspending
         // the caller (IEEE 1800-2023 9.4.5, 10.4.2), so a process whose
