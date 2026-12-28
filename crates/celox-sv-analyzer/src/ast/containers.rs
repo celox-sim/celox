@@ -2060,6 +2060,41 @@ pub(super) fn fixed_position(target: &ContainerType, index: Expr) -> Converted<E
     ))
 }
 
+/// Bind the queue's special constant in the current select expression
+/// (6.20.7, 7.10). Let ordinary expression binding handle the surrounding
+/// operators and their types. Nested selects supply their own indices.
+pub(super) fn queue_index_context(
+    root: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    dims: &PackedDimensions,
+    last: impl FnOnce() -> Converted<Expr>,
+) -> Converted<Option<PackedDimensions>> {
+    let mut pending = vec![root];
+    let mut positions = Vec::new();
+    while let Some(id) = pending.pop() {
+        match &native.expression(id).kind {
+            ExprKind::Name(name) if name.spelling == "$" => positions.push(id),
+            ExprKind::Select { expression, .. } | ExprKind::StreamSelect { expression, .. } => {
+                pending.push(*expression);
+            }
+            ExprKind::Set(items) => {
+                expression_binding::push_inside_operands(items, native, dims, &mut pending);
+            }
+            _ => pending.extend(parameters::skipped::children(id, native)),
+        }
+    }
+    if positions.is_empty() {
+        return Ok(None);
+    }
+    let last = last()?;
+    let mut context = dims.clone();
+    let values = Arc::make_mut(&mut context.effect_values);
+    for id in positions {
+        values.insert(id, last.clone());
+    }
+    Ok(Some(context))
+}
+
 fn index_value_in(
     id: ExprId,
     base: Option<ExprId>,
@@ -2137,14 +2172,14 @@ fn index_value_in(
         .expression(expression_binding::ungroup(id, native))
         .kind
     {
-        ExprKind::Name(name)
-            if name.spelling == "$"
-                && matches!(target.layout.kind, ContainerKind::Queue { .. }) =>
-        {
-            let receiver = base
-                .map(|id| expression_binding::array_value(id, native, tree, session, dims))
-                .transpose()?;
-            last_index(target, receiver)?
+        _ if matches!(target.layout.kind, ContainerKind::Queue { .. }) => {
+            let index = queue_index_context(id, native, dims, || {
+                let receiver = base
+                    .map(|id| expression_binding::array_value(id, native, tree, session, dims))
+                    .transpose()?;
+                last_index(target, receiver)
+            })?;
+            expression_binding::value(id, native, tree, session, index.as_ref().unwrap_or(dims))?
         }
         ExprKind::Binary {
             left,

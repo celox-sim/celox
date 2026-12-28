@@ -1804,6 +1804,19 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq good: expected 0x1f, got 0x13",
                         ),
+                        ("icarus", "containers::queue_last_index_in_operator_expressions") => {
+                            ("compile_error", "compile", "source_0.sv:17: syntax error")
+                        }
+                        ("verilator", "containers::queue_last_index_in_operator_expressions") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: Unbounded ('$') outside of queue or string operations",
+                        ),
+                        ("xezim", "containers::queue_last_index_in_operator_expressions") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x7f, got 0xf",
+                        ),
                         ("icarus", "containers::queue_slice_starting_at_last") => {
                             ("compile_error", "compile", "source_0.sv:5: syntax error")
                         }

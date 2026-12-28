@@ -3970,3 +3970,38 @@ endmodule
   (top Top)
   (run_until 0)
   (assert_eq good 31))
+
+; A nested queue selection binds its own last index (6.20.7, 7.10).
+(case queue_last_index_in_operator_expressions
+  (source "queue_index_operators.sv" #"
+    module Top(output bit [6:0] good);
+      typedef int queue_t[$];
+      queue_t q, keys, rows[2];
+      int calls, v;
+      function automatic int next_row();
+        ++calls;
+        return 0;
+      endfunction
+      function automatic int previous(input int n);
+        return n - 1;
+      endfunction
+      initial begin
+        q = '{10,11,12,13,14};
+        keys = '{4,2,7};
+        rows[0] = q;
+        v = rows[next_row()][$ / 2];
+        good[0] = v == 12 && calls == 1;
+        good[1] = q[$ - (keys[$ / 2] & 3)] == 12;
+        good[2] = q[previous($)] == 13;
+        q[$ ? ($ >> 1) : 0] = 99;
+        good[3] = q[2] == 99;
+        good[4] = $bits(q[($ % 3) + next_row()]) == 32 && calls == 1;
+        v = rows[next_row()][(4 inside {$-1, $+0})];
+        good[5] = v == 11 && calls == 2;
+        good[6] = $bits(rows[next_row()][($ inside {[2:$]})]) == 32 && calls == 2;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 127))

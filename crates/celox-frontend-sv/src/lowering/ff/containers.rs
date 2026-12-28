@@ -1532,39 +1532,50 @@ impl Ff<'_, '_> {
     }
 }
 
-/// Only arithmetic on the current index can refer to its receiver.
-/// Nested selects and explicit method calls have their own receivers.
-pub(in crate::lowering) fn implicit_queue_size(index: &sv::ir::Expr) -> bool {
-    use sv::ir::{Callee, Expr, ObjectOp};
-    match index {
-        Expr::Binary { left, right, .. } => implicit_queue_size(left) || implicit_queue_size(right),
-        Expr::Call {
-            callee: Callee::Object(op),
-            args,
-            ..
-        } => {
-            args.is_empty()
-                && matches!(
-                    op.as_ref(),
-                    ObjectOp::Container {
-                        op: ContainerOp::Size,
-                        ..
-                    }
-                )
-        }
-        _ => false,
+/// A nested queue select supplies its own implicit index. Its receiver,
+/// like a function argument or cast, may still read the enclosing index.
+fn queue_operands(callee: &sv::ir::Callee, count: usize) -> usize {
+    use sv::ir::{Callee, ObjectOp};
+    if let Callee::Object(op) = callee
+        && matches!(
+            op.as_ref(),
+            ObjectOp::Container {
+                op: ContainerOp::Get | ContainerOp::Slice | ContainerOp::IndexedSlice { .. },
+                ..
+            }
+        )
+    {
+        count.min(1)
+    } else {
+        count
     }
 }
 
-/// Bind only implicit uses of the enclosing queue in `$` arithmetic.
-/// A nested slice binds its own source and an explicit `.size()` must
-/// evaluate its own receiver, even if it looks just like the slice's.
-pub(super) fn bind_queue_size(bound: &mut sv::ir::Expr, source: &sv::ir::Expr) {
+pub(in crate::lowering) fn implicit_queue_size(index: &sv::ir::Expr) -> bool {
     use sv::ir::{Callee, Expr, ObjectOp};
-    match bound {
-        Expr::Binary { left, right, .. } => {
-            bind_queue_size(left, source);
-            bind_queue_size(right, source);
+    match index {
+        Expr::Select { expr, .. } | Expr::Unary { expr, .. } | Expr::Resize { expr, .. } => {
+            implicit_queue_size(expr)
+        }
+        Expr::Inside { expr, items } => {
+            implicit_queue_size(expr)
+                || items
+                    .iter()
+                    .flat_map(sv::ir::InsideItem::exprs)
+                    .any(implicit_queue_size)
+        }
+        Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => {
+            parts.iter().any(implicit_queue_size)
+        }
+        Expr::Binary { left, right, .. } => implicit_queue_size(left) || implicit_queue_size(right),
+        Expr::Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            implicit_queue_size(condition)
+                || implicit_queue_size(then_expr)
+                || implicit_queue_size(else_expr)
         }
         Expr::Call {
             callee: Callee::Object(op),
@@ -1579,9 +1590,70 @@ pub(super) fn bind_queue_size(bound: &mut sv::ir::Expr, source: &sv::ir::Expr) {
                 }
             ) =>
         {
-            args.push(Some(source.clone()));
+            true
         }
-        _ => {}
+        Expr::Call { callee, args, .. } => args[..queue_operands(callee, args.len())]
+            .iter()
+            .flatten()
+            .any(implicit_queue_size),
+        Expr::Literal(_) | Expr::Ident(_) => false,
+    }
+}
+
+/// Bind only the implicit uses of the enclosing queue. An explicit
+/// .size() still evaluates its own receiver (6.20.7, 7.10).
+pub(super) fn bind_queue_size(bound: &mut sv::ir::Expr, source: &sv::ir::Expr) {
+    use sv::ir::{Callee, Expr, ObjectOp};
+    let mut pending = vec![bound];
+    while let Some(term) = pending.pop() {
+        match term {
+            Expr::Select { expr, .. } | Expr::Unary { expr, .. } | Expr::Resize { expr, .. } => {
+                pending.push(expr)
+            }
+            Expr::Inside { expr, items } => {
+                pending.push(expr);
+                for item in items {
+                    match item {
+                        sv::ir::InsideItem::Value(value) => pending.push(value),
+                        sv::ir::InsideItem::Range { low, high } => pending.extend([low, high]),
+                    }
+                }
+            }
+            Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => pending.extend(parts),
+            Expr::Binary { left, right, .. } => {
+                pending.push(left);
+                pending.push(right);
+            }
+            Expr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                pending.push(condition);
+                pending.push(then_expr);
+                pending.push(else_expr);
+            }
+            Expr::Call {
+                callee: Callee::Object(op),
+                args,
+                ..
+            } if args.is_empty()
+                && matches!(
+                    op.as_ref(),
+                    ObjectOp::Container {
+                        op: ContainerOp::Size,
+                        ..
+                    }
+                ) =>
+            {
+                args.push(Some(source.clone()));
+            }
+            Expr::Call { callee, args, .. } => {
+                let count = queue_operands(callee, args.len());
+                pending.extend(args[..count].iter_mut().flatten());
+            }
+            Expr::Literal(_) | Expr::Ident(_) => {}
+        }
     }
 }
 

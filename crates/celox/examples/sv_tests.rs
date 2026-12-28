@@ -5720,6 +5720,44 @@ int edit(const svOpenArrayHandle a, int *b) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_queue_index_operators_use_the_original_queue() {
+        let sv = r#"module top;
+    typedef int queue_t[$];
+    queue_t rows[2];
+    int calls;
+    function automatic int row();
+        ++calls;
+        return 0;
+    endfunction
+    export "DPI-C" task tick;
+    task automatic tick();
+        #1;
+        rows[0].push_back(50);
+        rows[0].push_back(51);
+        rows[0][0] = 40;
+    endtask
+    import "DPI-C" context task edit(inout int v);
+    initial begin
+        rows[0] = '{10,11,12,13,14};
+        edit(rows[row()][int'($ / 2)]);
+        if ($time != 1 || calls != 1 || rows[0].size() != 7 || rows[0][0] != 40 ||
+            rows[0][2] != 32 || rows[0][3] != 13 || rows[0][6] != 51)
+            $fatal(1, "index on copy-out");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(int *v) {
+    if (*v != 12 || tick()) return 1;
+    *v += 20;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_queue_element_keeps_its_last_index_across_a_callback() {
         let sv = r#"module top;
     class Bag;
