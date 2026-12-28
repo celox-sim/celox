@@ -8551,6 +8551,14 @@
       "classification": "xezim_bug",
       "bug": "sv_dynamic_array_slice",
       "note": "xezim 0.11.7 increments i from 1 to 3 for a[i++ +: 2] and returns {12}. One evaluation should leave i at 2 and return {11, 12}. After a.delete() the slice a[1:2] returns no elements. Its two invalid indices should both read as the default int value 0."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::queue_element_queries_and_copy_out_relative_to_last",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bits_evaluates_operand",
+      "note": "In xezim 0.11.7 the query $bits(q[$-offset()]) returns 32 but increments the call counter twice in isolation. IEEE 1800-2023 20.6.2 requires the size of the selected int without evaluating the index. The dimension, size and copy-out checks pass."
     }
   ]
 }

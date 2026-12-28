@@ -389,9 +389,10 @@ pub(in crate::ast) fn validate_data_operand(
     root: ExprId,
     function: SystemFunction,
     tree: &AnalysisContext<'_>,
+    session: &mut Session,
     context: &PackedDimensions,
 ) -> Converted<()> {
-    reject_unbounded(root, function, tree, context)
+    reject_unbounded(root, function, tree, session, context)
 }
 
 pub(in crate::ast) fn query_value(
@@ -455,7 +456,7 @@ pub(in crate::ast) fn query_value(
     } else {
         operand_context(argument, dimension, tree, session, context, None)?
     };
-    reject_unbounded(argument, function, tree, &context)?;
+    reject_unbounded(argument, function, tree, session, &context)?;
     if function != SystemFunction::Bits {
         // Array variables supply bounds at run time. A dynamically sized
         // array type identifier cannot be queried directly (20.7).
@@ -1026,6 +1027,7 @@ fn reject_unbounded(
     root: ExprId,
     function: SystemFunction,
     tree: &AnalysisContext<'_>,
+    session: &mut Session,
     context: &PackedDimensions,
 ) -> Converted<()> {
     let native = tree.declarations();
@@ -1104,7 +1106,14 @@ fn reject_unbounded(
                 dimension,
             } => {
                 jobs.push(*expression);
-                dimension_jobs(&dimension.kind, &mut jobs);
+                selection_jobs(
+                    *expression,
+                    &dimension.kind,
+                    &mut jobs,
+                    tree,
+                    session,
+                    context,
+                )?;
             }
             ExprKind::Pattern { target, items } => {
                 jobs.extend(target);
@@ -1135,6 +1144,56 @@ fn reject_unbounded(
     }
     Ok(())
 }
+
+/// A queue index can use the last position, `$`, in its arithmetic
+/// (6.20.7, 7.10). A query checks the other terms without evaluating
+/// them. Only the selected queue provides a meaning for `$` here.
+fn selection_jobs(
+    base: ExprId,
+    dimension: &DimensionKind,
+    jobs: &mut Vec<ExprId>,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Converted<()> {
+    let native = tree.declarations();
+    if let DimensionKind::Index(index) = dimension
+        && (matches!(
+            &native.expression(*index).kind,
+            ExprKind::Group(_) | ExprKind::Binary { .. }
+        ) || matches!(&native.expression(*index).kind, ExprKind::Name(n) if n.spelling == "$"))
+    {
+        let start = jobs.len();
+        let mut terms = vec![*index];
+        let mut last = false;
+        while let Some(term) = terms.pop() {
+            match &native
+                .expression(expression_binding::ungroup(term, native))
+                .kind
+            {
+                ExprKind::Name(name) if name.spelling == "$" => last = true,
+                ExprKind::Binary {
+                    left,
+                    operator,
+                    right,
+                } if operator == "+" || operator == "-" => {
+                    terms.extend([*right, *left]);
+                }
+                _ => jobs.push(term),
+            }
+        }
+        if last
+            && containers::native_type(base, native, tree, session, context)?
+                .is_some_and(|ty| matches!(ty.layout.kind, ContainerKind::Queue { .. }))
+        {
+            return Ok(());
+        }
+        jobs.truncate(start);
+    }
+    dimension_jobs(dimension, jobs);
+    Ok(())
+}
+
 fn dimension_jobs(dimension: &DimensionKind, jobs: &mut Vec<ExprId>) {
     match dimension {
         DimensionKind::Index(id) => jobs.push(*id),
@@ -1157,7 +1216,7 @@ fn validate_index(
     if expr_static_width(tree, &value, context).is_none() {
         return Err(unsupported("query index type"));
     }
-    validate_query_references(root, tree, |id| {
+    validate_query_references(root, tree, session, context, |id, session| {
         type_binding::expression_type(id, tree, session, context)?
             .map(|_| ())
             .ok_or_else(|| unsupported("query index type"))
@@ -1170,7 +1229,7 @@ pub(in crate::ast) fn validate_query_actual(
     session: &mut Session,
     context: &PackedDimensions,
 ) -> Converted<()> {
-    validate_query_references(root, tree, |id| {
+    validate_query_references(root, tree, session, context, |id, session| {
         expression_types::type_of(tree, session, id, tree.declarations(), context).map(|_| ())
     })
 }
@@ -1180,17 +1239,19 @@ pub(in crate::ast) fn validate_query_actual(
 fn validate_query_references(
     root: ExprId,
     tree: &AnalysisContext<'_>,
-    mut validate: impl FnMut(ExprId) -> Converted<()>,
+    session: &mut Session,
+    context: &PackedDimensions,
+    mut validate: impl FnMut(ExprId, &mut Session) -> Converted<()>,
 ) -> Converted<()> {
     let native = tree.declarations();
     let mut jobs = vec![root];
     while let Some(id) = jobs.pop() {
         match &native.expression(id).kind {
             ExprKind::Name(_) | ExprKind::Literal(_) => {
-                validate(id)?;
+                validate(id, session)?;
             }
             ExprKind::Member { .. } | ExprKind::Select { .. } => {
-                validate(id)?;
+                validate(id, session)?;
                 let mut base = id;
                 loop {
                     match &native.expression(base).kind {
@@ -1199,7 +1260,14 @@ fn validate_query_references(
                             expression,
                             dimension,
                         } => {
-                            dimension_jobs(&dimension.kind, &mut jobs);
+                            selection_jobs(
+                                *expression,
+                                &dimension.kind,
+                                &mut jobs,
+                                tree,
+                                session,
+                                context,
+                            )?;
                             base = *expression;
                         }
                         _ => break,
@@ -1575,19 +1643,27 @@ pub(in crate::ast) fn shape(
                             // path below (IEEE 1800-2023 20.7). So must
                             // the indices of any container selects in the
                             // base, which this shortcut also bypasses.
-                            if let DimensionKind::Index(index) = dimension.kind {
-                                validate_index(index, tree, session, context)?;
-                            }
-                            let mut base = *expression;
+                            let mut base = id;
+                            let mut indices = Vec::new();
                             while let ExprKind::Select {
                                 expression: inner,
                                 dimension: inner_dimension,
                             } = &native.expression(base).kind
                             {
-                                if let DimensionKind::Index(index) = inner_dimension.kind {
-                                    validate_index(index, tree, session, context)?;
+                                if matches!(inner_dimension.kind, DimensionKind::Index(_)) {
+                                    selection_jobs(
+                                        *inner,
+                                        &inner_dimension.kind,
+                                        &mut indices,
+                                        tree,
+                                        session,
+                                        context,
+                                    )?;
                                 }
                                 base = *inner;
+                            }
+                            for index in indices {
+                                validate_index(index, tree, session, context)?;
                             }
                             // An element that is itself a container is a
                             // whole container, whose size depends on its
