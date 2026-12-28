@@ -2,11 +2,11 @@
 
 use super::*;
 
-/// A concurrent monitor has its own edge clock. An always or initial
-/// procedure can instead infer a clock from a sole leading wait on a
-/// named event or clocking block (IEEE 1800-2023 16.9.3, 16.14.6).
+/// Infer the clock of a timed procedure with a single leading wait
+/// (IEEE 1800-2023 16.9.3, 16.14.6).
 pub(in crate::lowering) fn timed_clock(
     pm: &procedural::ProcModule<'_>,
+    process: &sv::ir::InitialProcess,
     body: &[sv::ir::Stmt],
 ) -> Option<Clock> {
     use celox_design::ProcessOp;
@@ -15,7 +15,7 @@ pub(in crate::lowering) fn timed_clock(
     let body = match body {
         [
             Stmt::Loop {
-                kind: LoopKind::Forever,
+                kind: LoopKind::Forever | LoopKind::Repeat(_),
                 init,
                 condition: None,
                 step,
@@ -25,42 +25,74 @@ pub(in crate::lowering) fn timed_clock(
         body => body,
     };
     let (wait, rest) = body.split_first()?;
-    if let Stmt::WaitEvent(items) = wait {
-        let [item] = items.as_slice() else {
-            return None;
-        };
-        return (matches!(
-            rest.first(),
-            Some(Stmt::AssertionRegion { reactive: false })
-        ) && item.iff.is_none()
-            && matches!(item.expr, Expr::Ident(_))
-            && matches!(item.edge, EventEdge::Pos | EventEdge::Neg))
-        .then_some(Clock::Single);
+    let mut terms = HashSet::default();
+    match wait {
+        Stmt::WaitEvent(items) => {
+            let [item] = items.as_slice() else {
+                return None;
+            };
+            if item.edge == EventEdge::Any {
+                return None;
+            }
+            // An iff guard qualifies the event. History calls in the
+            // control itself would need a separate clock.
+            if item.iff.is_some()
+                && sampled::history_calls(pm, std::slice::from_ref(wait)).0.iter().any(|(callee, _)| {
+                    matches!(callee, Callee::System(function) if function.reads_sampled_values() && *function != SystemFunction::Sampled)
+                })
+            {
+                return None;
+            }
+            // An assertion monitor has its own explicit clock.
+            if matches!(
+                rest.first(),
+                Some(Stmt::AssertionRegion { reactive: false })
+            ) && matches!(item.expr, Expr::Ident(_))
+                && matches!(item.edge, EventEdge::Pos | EventEdge::Neg)
+            {
+                return Some(Clock::Single);
+            }
+            procedural::expr_idents(&item.expr, &mut terms);
+        }
+        // Clockvars have separate storage, so reading one is not a
+        // second use of the event.
+        Stmt::Eval(Expr::Call {
+            callee: Callee::System(SystemFunction::Process(ProcessOp::WaitEvent)),
+            args,
+            ..
+        }) => {
+            let [Some(Expr::Ident(name))] = args.as_slice() else {
+                return None;
+            };
+            terms.insert(name.clone());
+        }
+        _ => return None,
     }
-    // Named events and clocking blocks wait on a handle. Clockvars have
-    // separate storage, so reading one is not a second use of the event.
-    let Stmt::Eval(Expr::Call {
-        callee: Callee::System(SystemFunction::Process(ProcessOp::WaitEvent)),
-        args,
-        ..
-    }) = wait
-    else {
+    if !samples_without_waiting(pm, rest) {
         return None;
-    };
-    let [Some(Expr::Ident(name))] = args.as_slice() else {
-        return None;
-    };
-    let id = pm.id(name)?;
-    if !samples_without_waiting(pm, rest)
-        || pm
-            .implicit_reads(rest, true)
-            .iter()
-            .any(|atom| atom.id == id)
-        || pm.written_names(rest).contains(name)
-    {
-        return None;
+    }
+    if !process.clock_only_in_assertions() {
+        let mentioned = clock_references(pm, rest);
+        if terms.iter().any(|term| mentioned(term)) {
+            return None;
+        }
     }
     Some(Clock::Single)
+}
+
+/// A term of the inferred clock cannot appear as either an operand
+/// or an assignment target outside the exceptions in 16.14.6 c.2.
+pub(in crate::lowering) fn clock_references<'a>(
+    pm: &'a procedural::ProcModule<'_>,
+    body: &[sv::ir::Stmt],
+) -> impl Fn(&str) -> bool + 'a {
+    let reads: HashSet<_> = pm
+        .implicit_reads(body, true)
+        .into_iter()
+        .map(|atom| atom.id)
+        .collect();
+    let writes = pm.written_names(body);
+    move |term| writes.contains(term) || pm.id(term).is_some_and(|id| reads.contains(&id))
 }
 
 /// Inspect the calls that inherit this clock, including argument defaults.

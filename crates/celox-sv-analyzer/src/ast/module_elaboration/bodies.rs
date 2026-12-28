@@ -542,6 +542,7 @@ impl ScopeElaboration<'_> {
             validation_body: Vec::new(),
             synthetic,
             repeats: false,
+            clock_only_in_assertions: false,
             assertion_actions: false,
             deadline: None,
         };
