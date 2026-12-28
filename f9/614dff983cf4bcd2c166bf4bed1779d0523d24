@@ -1,0 +1,8 @@
+Revision history for #7376:
+
+rev 2 (content) 2026-12-28 20:27 UTC — For #7376 review 5078235264, respect declarations in procedural scopes before folding constant clock indices. Keep a statically selected interface prefix when the remaining packed selection is dynamic. Add regressions for shadowing and overlaps.
+rev 1 (initial) 2026-12-28 20:27 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7376,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"38e89152dfc79a4c135c655d2ebaa9f451f08085","timestamp_iso":"2026-12-28T20:27:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"38e89152dfc79a4c135c655d2ebaa9f451f08085","new_sha":"9030fc75eae6aeadd9a1b3e58366f8ea12972505","timestamp_iso":"2026-12-28T20:27:33Z","reason":"For #7376 review 5078235264, respect declarations in procedural scopes before folding constant clock indices. Keep a statically selected interface prefix when the remaining packed selection is dynamic. Add regressions for shadowing and overlaps.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/38e89152dfc79a4c135c655d2ebaa9f451f08085...9030fc75eae6aeadd9a1b3e58366f8ea12972505"}]} -->
+
+For #7376 review 5078533617, keep the ordinary reads in authored index operands when constant folding discards a call argument. Reuse selected paths while traversing nested indices and test overlapping and disjoint bits.
