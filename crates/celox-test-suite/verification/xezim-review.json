@@ -1842,6 +1842,10 @@
     "sv_indexed_queue_slice": {
       "title": "Indexed queue slices evaluate the base repeatedly and treat the width as an end index",
       "standard": "IEEE 1800-2023 7.4.5, 7.4.6, 7.10.1, 11.4.2"
+    },
+    "sv_dynamic_array_slice": {
+      "title": "Dynamic array slices re-evaluate an indexed base and drop elements outside an empty array",
+      "standard": "IEEE 1800-2023 7.4.5, 7.4.6, 11.4.2"
     }
   },
   "cases": [
@@ -8539,6 +8543,14 @@
       "classification": "xezim_bug",
       "bug": "sv_indexed_queue_slice",
       "note": "xezim 0.11.7 increments i from 1 to 3 for q[i++ +: 3] and returns {12, 13}. Evaluating the base once should leave i at 2 and return {11, 12, 13}. It returns four elements for q[-2 +: 3] and none for q[5 -: 3]. After clipping to indices 0 through 4 the former selects only q[0] and the latter selects q[3] and q[4]."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::dynamic_array_slices_keep_missing_slots",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_array_slice",
+      "note": "xezim 0.11.7 increments i from 1 to 3 for a[i++ +: 2] and returns {12}. One evaluation should leave i at 2 and return {11, 12}. After a.delete() the slice a[1:2] returns no elements. Its two invalid indices should both read as the default int value 0."
     }
   ]
 }

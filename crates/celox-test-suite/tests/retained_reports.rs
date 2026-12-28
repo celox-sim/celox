@@ -1739,6 +1739,19 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "'with' function expects only up to one argument",
                         ),
+                        ("icarus", "containers::dynamic_array_slices_keep_missing_slots") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x1f, got 0x0",
+                        ),
+                        ("verilator", "containers::dynamic_array_slices_keep_missing_slots") => {
+                            ("compile_error", "compile", "Illegal +: or -: select")
+                        }
+                        ("xezim", "containers::dynamic_array_slices_keep_missing_slots") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x1f, got 0xc",
+                        ),
                         ("icarus", "containers::queue_indexed_slices_clip_the_selected_range") => (
                             "mismatch",
                             "execute",

@@ -35,6 +35,7 @@ pub fn is_container_value_op(code: u64) -> bool {
             | CONCAT
             | SLICE
             | INDEXED_SLICE
+            | REVERSED_SLICE
             | WITH_DEFAULT
             | SHUFFLE
             | BOUND
@@ -159,9 +160,16 @@ pub const REF_COMMIT: u64 = 188;
 /// The parameter is the offset from the base down to the first position
 /// for a descending indexed slice. Refresh live references as on SET.
 pub const WRITE_SLICE: u64 = 189;
-/// A queue slice starting at base b with signed span c, positive for
+/// A sequence slice starting at base b with signed span c, positive for
 /// `+:` or negative for `-:`. In either case return elements in order.
 pub const INDEXED_SLICE: u64 = 190;
+/// A dynamic array range written in decreasing order, e.g. `a[3:1]`.
+/// Unlike `a[3 -: 3]`, its first result element is `a[3]`.
+pub const REVERSED_SLICE: u64 = 191;
+/// In a WRITE_SLICE parameter, the low 32 bits are the distance from
+/// the base down to the lowest index. This bit reverses the value order.
+pub const REVERSE_SLICE_ORDER: u64 = 1 << 32;
+const MAX_SEQUENCE_LENGTH: u64 = 1 << 24;
 pub const STRING_BITS: u64 = u64::MAX;
 
 /// The [`EQUAL`] argument of containers whose elements, or those of their
@@ -1565,28 +1573,45 @@ impl Heap {
         self.write(cell, 0, &planes[..2 * bytes]);
     }
 
-    /// A callback can change the length of the original queue. Retain
-    /// its current contents outside the part still selected (7.10.1).
-    fn write_slice(&mut self, queue: Handle, values: Handle, first: i64) -> Handle {
+    /// A callback can change the length of the original sequence. A
+    /// queue slice is clipped on entry (7.10.1). A dynamic array slice
+    /// keeps slots for invalid indices, which cannot be written (7.4.5).
+    fn write_slice(
+        &mut self,
+        sequence: Handle,
+        values: Handle,
+        first: i64,
+        reverse: bool,
+    ) -> Handle {
         let (Some(current), Some(source)) =
-            (self.containers.get(&queue), self.containers.get(&values))
+            (self.containers.get(&sequence), self.containers.get(&values))
         else {
-            return queue;
+            return sequence;
         };
         let mut updated = (**current).clone();
         let (Contents::Sequence(dst), Contents::Sequence(src)) =
             (&mut updated.contents, &source.contents)
         else {
-            return queue;
+            return sequence;
         };
         // Clip 64-bit bounds before narrowing to a host index (e.g. wasm32).
         let start = first.clamp(0, dst.len() as i64) as usize;
-        let count = src.len().min(dst.len().saturating_sub(start));
+        let skip = if Layout(updated.layout).kind() == 0 && first < 0 {
+            first.unsigned_abs().min(src.len() as u64) as usize
+        } else {
+            0
+        };
+        let count = (src.len() - skip).min(dst.len().saturating_sub(start));
         if count == 0 {
-            return queue;
+            return sequence;
         }
-        for (index, value) in src.iter().take(count).enumerate() {
-            dst[start + index] = *value;
+        for offset in 0..count {
+            let index = skip + offset;
+            dst[start + offset] = src[if reverse {
+                src.len() - 1 - index
+            } else {
+                index
+            }];
         }
         if let Some(cells) = &updated.references {
             let layout = Layout(updated.layout);
@@ -1668,8 +1693,11 @@ impl Heap {
                 self.record_fault(Fault::ArraySize);
                 return a;
             }
-            let first = (c as i64).saturating_sub(parameter as i64);
-            return self.write_slice(a as Handle, b as Handle, first).into();
+            let first = (c as i64).saturating_sub(i64::from(parameter as u32));
+            let reverse = parameter & REVERSE_SLICE_ORDER != 0;
+            return self
+                .write_slice(a as Handle, b as Handle, first, reverse)
+                .into();
         }
         if op == BIT_SIZE {
             return self.container_bits(a as Handle, b, c).into();
@@ -2015,6 +2043,37 @@ impl Heap {
                 }
                 return self.finish_container_from(handle, source) as u64;
             }
+            // A dynamic array slice has constant size, even when the
+            // source is unallocated. Fill invalid indices with the
+            // default element for this type (7.4.5, Table 7-1).
+            INDEXED_SLICE | REVERSED_SLICE if layout.kind() == 0 => {
+                let span = c as i64;
+                let length = span.unsigned_abs();
+                if length > MAX_SEQUENCE_LENGTH {
+                    self.record_fault(Fault::ContainerAllocationLimit);
+                    return 0;
+                }
+                let mut result = Container::empty(layout);
+                let Contents::Sequence(dst) = &mut result.contents else {
+                    return 0;
+                };
+                let source = existing.and_then(|container| match &container.contents {
+                    Contents::Sequence(values) => Some(values),
+                    _ => None,
+                });
+                let first = (b as i64).saturating_add((span + 1).min(0));
+                for slot in 0..length {
+                    let offset = if op == REVERSED_SLICE {
+                        length - 1 - slot
+                    } else {
+                        slot
+                    };
+                    let index = first.saturating_add(offset as i64);
+                    let element = source.and_then(|src| src.get(usize::try_from(index).ok()?));
+                    dst.push_back(element.copied().unwrap_or_else(|| layout.default()));
+                }
+                return self.publish_value_copy(result) as u64;
+            }
             SLICE | INDEXED_SLICE => {
                 let mut result = Container::empty(layout);
                 if let Contents::Sequence(dst) = &mut result.contents
@@ -2072,7 +2131,7 @@ impl Heap {
                     self.record_fault(Fault::NegativeArraySize);
                     return 0;
                 }
-                if a > 1 << 24 {
+                if a > MAX_SEQUENCE_LENGTH {
                     self.record_fault(Fault::ContainerAllocationLimit);
                     return 0;
                 }
@@ -3330,6 +3389,39 @@ mod tests {
             assert_eq!(call(&mut heap, SLICE, p, a, lo, hi), 0);
         }
         assert_eq!(call(&mut heap, SLICE, p, 0, 0, 0), 0);
+    }
+
+    #[test]
+    fn dynamic_slices_keep_invalid_slots_and_reverse_whole_elements() {
+        let mut heap = Heap::new();
+        let p = parameter(8, false, 0, 0, 0, false, false, false);
+        let a = call(&mut heap, NEW, p, 3, 0, 0);
+        let a = call(&mut heap, SET, p, a, 0, 11);
+        let a = call(&mut heap, SET, p, a, 1, 12);
+        let a = call(&mut heap, SET, p, a, 2, 13);
+        let left = call(&mut heap, INDEXED_SLICE, p, a, (-2i64) as u64, 4);
+        assert_eq!(call(&mut heap, LEN, p, left, 0, 0), 4);
+        assert_eq!(call(&mut heap, GET_MASK, p, left, 1, 0), 255);
+        assert_eq!(call(&mut heap, GET, p, left, 2, 0), 11);
+        let right = call(&mut heap, REVERSED_SLICE, p, a, 3, (-4i64) as u64);
+        assert_eq!(call(&mut heap, GET_MASK, p, right, 0, 0), 255);
+        assert_eq!(call(&mut heap, GET, p, right, 1, 0), 13);
+        let pair = (left << 32) | right;
+        let edited = call(&mut heap, WRITE_SLICE, 0, a, pair, (-2i64) as u64);
+        assert_eq!(call(&mut heap, GET, p, edited, 0, 0), 12);
+        assert_eq!(call(&mut heap, GET, p, edited, 1, 0), 11);
+        assert_eq!(call(&mut heap, GET, p, edited, 2, 0), 13);
+        let reversed = call(&mut heap, WRITE_SLICE, REVERSE_SLICE_ORDER | 3, a, pair, 3);
+        assert_eq!(call(&mut heap, GET, p, reversed, 0, 0), 11);
+        assert_eq!(call(&mut heap, GET, p, reversed, 2, 0), 13);
+        let null = call(&mut heap, INDEXED_SLICE, p, 0, 1, 2);
+        assert_eq!(call(&mut heap, LEN, p, null, 0, 0), 2);
+        assert_eq!(call(&mut heap, GET_MASK, p, null, 1, 0), 255);
+        assert_eq!(
+            call(&mut heap, INDEXED_SLICE, p, a, 0, MAX_SEQUENCE_LENGTH + 1),
+            0
+        );
+        assert_eq!(heap.take_fault(), Some(Fault::ContainerAllocationLimit));
     }
 
     #[test]

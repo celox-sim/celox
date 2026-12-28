@@ -402,6 +402,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:7:14: Illegal +: or -: select; type already selected, or bad dimension: data type is 'int$[]'\n                               : ... note: In instance 'celox_suite_tb.dut'\n    7 |         r = a[i++ +: 2];\n      |              ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:9:14: Illegal +: or -: select; type already selected, or bad dimension: data type is 'int$[]'\n                               : ... note: In instance 'celox_suite_tb.dut'\n    9 |         r = a[i-- -: 4];\n      |              ^\n%Error: <case>/source_0.sv:11:14: Illegal range select; type already selected, or bad dimension: data type is 'int$[]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   11 |         r = a[3:1];\n      |              ^\n%Error: <case>/source_0.sv:13:14: Illegal range select; type already selected, or bad dimension: data type is 'int$[]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   13 |         r = a[3:5];\n      |              ^\n%Error: <case>/source_0.sv:16:14: Illegal range select; type already selected, or bad dimension: data type is 'int$[]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   16 |         r = a[1:2];\n      |              ^\n%Error: Exiting due to 5 error(s)\n",
+      "expectation": "Simulation",
+      "name": "containers::dynamic_array_slices_keep_missing_slots",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
