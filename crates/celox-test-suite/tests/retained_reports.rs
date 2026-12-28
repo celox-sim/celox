@@ -2221,6 +2221,10 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: module decls within module decls",
                         ),
+                        (
+                            "verilator",
+                            "hierarchical_references::upward_calls_in_parameterized_parents",
+                        ) => ("mismatch", "execute", "assert_eq b: expected 0xc, got 0x9"),
                         ("icarus", "virtual_interfaces::memberless_array_port_order")
                         | ("icarus", "virtual_interfaces::memberless_interface_port_identity") => (
                             "compile_error",

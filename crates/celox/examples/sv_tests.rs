@@ -1630,6 +1630,44 @@ int read_value(void) { return svGetScope() == svGetScopeFromName("top.child") ? 
 
     #[cfg(unix)]
     #[test]
+    fn dpi_upward_calls_use_each_enclosing_specialization() {
+        let sv = r#"module Consumer(output int result);
+    initial request(.answer(result), .value(Service.K));
+endmodule
+module Middle(output int value);
+    Consumer c(value);
+endmodule
+module Service #(parameter int K = 2);
+    import "DPI-C" context task request(input int value, output int answer);
+    export "DPI-C" task respond;
+    task automatic respond(input int value, output int answer);
+        #1;
+        answer = value + K;
+    endtask
+    int result;
+    Middle client(result);
+endmodule
+module top;
+    Service service();
+    Service #(.K(3)) other();
+    initial begin
+        #2;
+        if (service.result != 4 || other.result != 6) $fatal(1, "wrong response");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <stdlib.h>
+int request(int value, int *answer) {
+    svScope owner = svGetScopeFromName(value == 2 ? "top.service" : "top.other");
+    if (!owner || owner != svGetScope()) abort();
+    return respond(value, answer);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
         let sv = r#"module Model;
     import "DPI-C" context function void combine(inout int pair[2]);

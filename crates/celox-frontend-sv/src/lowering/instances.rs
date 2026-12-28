@@ -182,6 +182,7 @@ pub(super) fn lower_instances(
                 instance_name: instance.name().to_string(),
                 force_signals: Vec::new(),
                 interconnect_descriptor: Vec::new(),
+                upward_variant: None,
                 parameter_overrides,
                 defparams,
                 port_connections: instance
