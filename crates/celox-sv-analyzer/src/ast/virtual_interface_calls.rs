@@ -28,6 +28,8 @@ use virtual_interfaces::{DefinitionId, VirtualInterface, VirtualInterfaceSignal}
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Subroutines {
     pub(super) subroutines: Vec<Arc<Subroutine>>,
+    /// Hidden DPI imports reached from interface method bodies.
+    imports: Vec<crate::ir::DpiImport>,
     /// The shapes of the formals of each, the handle's first.
     pub(super) shapes: HashMap<String, Arc<Vec<VariableDimensions>>>,
     /// Their formals and variables, which a scope declares with them.
@@ -46,6 +48,7 @@ pub(crate) type Specializations = Arc<HashMap<String, Arc<Subroutines>>>;
 impl Subroutines {
     fn extend(&mut self, found: Self) {
         self.subroutines.extend(found.subroutines);
+        self.imports.extend(found.imports);
         self.shapes.extend(found.shapes);
         self.locals.extend(found.locals);
         self.function_return_types
@@ -77,6 +80,25 @@ impl Subroutines {
 /// Declare the subroutines `calls` in `symbols`, the symbols of a scope
 /// that may call them, which copies those it calls.
 pub(super) fn import(symbols: &mut scope::ScopeSymbols, calls: &Subroutines) {
+    for import in &calls.imports {
+        if !symbols
+            .dpi_imports
+            .iter()
+            .any(|known| known.name() == import.name())
+        {
+            // The hidden import's arguments have no receiver. Preserve
+            // their directions for the const-ref write check.
+            Arc::make_mut(&mut symbols.subroutine_directions).insert(
+                import.name().to_string(),
+                import
+                    .arguments()
+                    .iter()
+                    .map(|arg| dpi_direction(arg.direction()))
+                    .collect(),
+            );
+            symbols.dpi_imports.push(import.clone());
+        }
+    }
     for subroutine in &calls.subroutines {
         if symbols
             .subroutines
@@ -90,7 +112,7 @@ pub(super) fn import(symbols: &mut scope::ScopeSymbols, calls: &Subroutines) {
             subroutine
                 .params
                 .iter()
-                .map(|param| param.name.clone())
+                .map(|param| param.source_name.clone())
                 .collect(),
         );
         Arc::make_mut(&mut symbols.subroutine_directions).insert(
@@ -541,7 +563,7 @@ fn interface_subroutines(
     built: &mut Subroutines,
 ) -> Converted<()> {
     let context = AnalysisContext::unspecialized(scoped);
-    session.shares_static_formals = true;
+    session.binds_virtual_methods = true;
     let module = interface_ast::analyze(
         &context.child(scoped, overrides),
         session,
@@ -586,7 +608,7 @@ fn interface_subroutines(
     }
     // The static variables of the subroutines belong to each instance (13.3.2),
     // the formals of a static task kept with them (see
-    // `Session::shares_static_formals`).
+    // `Session::binds_virtual_methods`).
     for subroutine in &symbols.subroutines {
         for name in &subroutine.persistent_locals {
             names.insert(
@@ -600,6 +622,15 @@ fn interface_subroutines(
         }
     }
     let bound = symbols.renamed(&names);
+    // The dispatchers call their own hidden DPI imports. Keep the C
+    // linkage and prototype when specializing the SV name.
+    built.imports.extend(
+        bound
+            .dpi_imports
+            .iter()
+            .filter(|import| import.name().starts_with(&prefix))
+            .cloned(),
+    );
     let is_static = |name: &str| {
         matches!(
             VirtualInterfaceSignal::of(name),
@@ -652,10 +683,21 @@ fn interface_subroutines(
         built
             .shapes
             .insert(subroutine.name.clone(), Arc::new(shapes));
-        if let Some(metadata) = bound.function_return_types.get(&subroutine.name) {
+        if let Some(mut metadata) = bound.function_return_types.get(&subroutine.name).cloned() {
+            // Type queries check each actual against the dispatcher
+            // signature, including the implicit receiver (20.6.2).
+            if let Some(arguments) = &mut metadata.arguments {
+                *arguments = std::iter::once(FunctionArgumentMetadata {
+                    name: "this".into(),
+                    direction: ParamDirection::Input,
+                    has_default: false,
+                })
+                .chain(arguments.iter().cloned())
+                .collect();
+            }
             built
                 .function_return_types
-                .insert(subroutine.name.clone(), metadata.clone());
+                .insert(subroutine.name.clone(), metadata);
         }
         // Each subroutine names its handle apart from the others', which
         // the handle of a call of another one reads.

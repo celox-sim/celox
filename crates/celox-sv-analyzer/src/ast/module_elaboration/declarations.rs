@@ -408,7 +408,7 @@ impl ScopeElaboration<'_> {
                 .collect::<Vec<_>>();
             // A wrapper forwards open arrays. Keep the hidden callee's
             // directions visible to the const-ref write check.
-            if let Some(hidden) = procedural::dpi_reports::default_target(import) {
+            if let Some(hidden) = procedural::dpi_reports::wrapper_target(import, session) {
                 directions.insert(hidden, formal_directions.clone());
             }
             directions.insert(import.name().to_string(), formal_directions);

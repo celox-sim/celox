@@ -1,5 +1,6 @@
 //! DPI imports that need a SystemVerilog wrapper: those with argument
-//! defaults and those that report through UVM.
+//! defaults, those called through a virtual interface and those that
+//! report through UVM.
 //!
 //! Reports of UVM's C library functions that Celox provides (UVM 1.2's
 //! `src/dpi`). Where the C code reports an error or a message, it calls
@@ -37,12 +38,10 @@ fn reports(builtin: DpiBuiltin) -> bool {
 
 use super::super::dpi::argument_type;
 
-/// Name of the hidden import reached by the default-argument wrapper.
-pub(in crate::ast) fn default_target(import: &DpiImport) -> Option<String> {
-    import
-        .arguments()
-        .iter()
-        .any(|arg| arg.has_default)
+/// A virtual interface calls a method on the selected instance
+/// (25.9). Give its import a method body even without defaults.
+pub(in crate::ast) fn wrapper_target(import: &DpiImport, session: &Session) -> Option<String> {
+    (session.binds_virtual_methods || import.arguments().iter().any(|arg| arg.has_default))
         .then(|| format!("{}%celox", import.name()))
 }
 
@@ -50,7 +49,7 @@ pub(in crate::ast) fn default_target(import: &DpiImport) -> Option<String> {
 /// same signature calls the C symbol with explicit actuals, so the regular
 /// argument machinery evaluates a default only on calls that omit it and
 /// handles output/inout copyback (IEEE 1800-2023 13.5.3, 35.5.4).
-pub(in crate::ast) fn wrap_defaults(
+pub(in crate::ast) fn wrap_imports(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     state: &mut BodyState<'_>,
@@ -59,10 +58,7 @@ pub(in crate::ast) fn wrap_defaults(
     imports: &mut [DpiImport],
     subroutines: &mut Vec<Subroutine>,
 ) -> Converted<()> {
-    if !imports
-        .iter()
-        .any(|import| import.arguments().iter().any(|arg| arg.has_default))
-    {
+    if imports.is_empty() {
         return Ok(());
     }
     let syntax = tree.declarations();
@@ -74,7 +70,7 @@ pub(in crate::ast) fn wrap_defaults(
         declaration.import.then_some((item, declaration))
     });
     for (import, (item, declaration)) in imports.iter_mut().zip(declarations) {
-        let Some(hidden) = default_target(import) else {
+        let Some(hidden) = wrapper_target(import, session) else {
             continue;
         };
         let tree = &item.scoped(tree);

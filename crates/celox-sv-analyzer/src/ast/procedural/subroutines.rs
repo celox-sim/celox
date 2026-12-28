@@ -1640,7 +1640,7 @@ pub(in crate::ast) fn lower_subroutine(
         // Overlapping calls of a task that suspends share its static formals
         // (IEEE 1800-2023 13.3.2). Declare the storage with the task
         // when callers in different modules can reach the same instance.
-        let shared_scope = builder.session.shares_static_formals
+        let shared_scope = builder.session.binds_virtual_methods
             || tree.root_unit().ok().is_none_or(|unit| {
                 matches!(
                     unit.kind,
