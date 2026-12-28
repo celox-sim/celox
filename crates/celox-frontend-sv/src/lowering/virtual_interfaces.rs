@@ -186,6 +186,20 @@ impl Instances {
         instance: &LoweredSvInstance,
         handle: &sv::ir::InterfaceHandle,
     ) -> Option<u32> {
+        // The elaborated connection also names the actual of a port
+        // with no data members. A parent port already carries the id
+        // of the instance connected further up the hierarchy.
+        if let Some((_, actual)) = instance
+            .interface_actuals
+            .iter()
+            .find(|(port, _)| *port == handle.handle)
+            && parent.interface_handles.iter().any(|candidate| {
+                candidate.handle == *actual && candidate.interface == handle.interface
+            })
+            && let Some(id) = self.identity(path, actual.clone())
+        {
+            return Some(id);
+        }
         actual_handle(
             path,
             &parent.interface_handles,

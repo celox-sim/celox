@@ -988,6 +988,33 @@ int minus(int x) { return x - 2; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_virtual_interface_follows_a_port_without_data_members() {
+        let sv = r#"interface Arithmetic;
+    import "DPI-C" increment = function int step(input int arg);
+    modport client(import step);
+endinterface
+module Child(Arithmetic bus);
+    virtual Arithmetic.client handle;
+    initial begin
+        handle = bus;
+        if (handle.step(41) != 42) $fatal(1, "call");
+        $display("PASS");
+    end
+endmodule
+module Relay(Arithmetic connected);
+    Child inner(connected);
+endmodule
+module top;
+    Arithmetic unit_();
+    Relay mid(unit_);
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int increment(int arg) { return arg + 1; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_virtual_interface_calls_dispatch_on_the_handle() {
         let sv = r#"interface Registers;
     int base;

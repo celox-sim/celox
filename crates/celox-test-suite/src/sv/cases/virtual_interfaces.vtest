@@ -3098,3 +3098,29 @@ endmodule
 "#)
   (top Top) (run_until 4)
   (assert_eq first 11) (assert_eq second 12) (assert_eq count 1))
+
+(case memberless_interface_port_identity
+  ; The ports can denote the same instance even with no data members (25.9).
+  (source "memberless.sv" #"
+    interface Tag;
+    endinterface
+    module Compare(Tag a, Tag b, output int same);
+      virtual Tag left, right;
+      initial begin
+        left = a;
+        right = b;
+        same = (left != null && left == right);
+      end
+    endmodule
+    module Pass(Tag a, Tag b, output int same);
+      Compare cmp(b, a, same);
+    endmodule
+    module Top(output int equal, distinct);
+      Tag x(), y();
+      Pass one(x, x, equal);
+      Pass two(x, y, distinct);
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq equal 1)
+  (assert_eq distinct 0))

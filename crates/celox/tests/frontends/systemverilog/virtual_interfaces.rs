@@ -239,42 +239,28 @@ fn output_arrays_of_virtual_interfaces_need_compatible_actuals() {
 }
 
 /// A member access compares the handle with each instance, so a handle
-/// expression whose evaluation may have effects is rejected. The instance
-/// a port of an interface without members denotes is unknown.
+/// expression whose evaluation may have effects is rejected.
 #[test]
-fn unsupported_handle_forms_are_diagnosed() {
-    for (source, want) in [
-        (
-            "interface bus_if(input logic clk); logic data; endinterface
-             module Top;
-                 logic clk = 0;
-                 bus_if a(clk);
-                 virtual bus_if handles[2];
-                 int calls;
-                 function automatic int pick(); calls++; return 0; endfunction
-                 initial begin handles[0] = a; handles[pick()].data = 1; end
-             endmodule",
-            "virtual interface handle expression with a call",
-        ),
-        (
-            "interface empty_if; endinterface
-             module Child(empty_if p);
-                 virtual empty_if v;
-                 initial v = p;
-             endmodule
-             module Top; empty_if e(); Child c(e); endmodule",
-            "which declares no members",
-        ),
-    ] {
-        let Err(error) =
-            celox::Simulation::from_sv_sources(vec![(source, Path::new("vif.sv"))], "Top")
-                .build_interpreter()
-        else {
-            panic!("expected `{want}`");
-        };
-        let error = crate::unwrap_diagnostic_lines(&error.to_string());
-        assert!(error.contains(want), "{error}");
-    }
+fn handle_expressions_with_calls_are_diagnosed() {
+    let source = "interface bus_if(input logic clk); logic data; endinterface
+                  module Top;
+                      logic clk = 0;
+                      bus_if a(clk);
+                      virtual bus_if handles[2];
+                      int calls;
+                      function automatic int pick(); calls++; return 0; endfunction
+                      initial begin handles[0] = a; handles[pick()].data = 1; end
+                  endmodule";
+    let Err(error) = celox::Simulation::from_sv_sources(vec![(source, Path::new("vif.sv"))], "Top")
+        .build_interpreter()
+    else {
+        panic!("expected a diagnostic for a call in the handle");
+    };
+    let error = crate::unwrap_diagnostic_lines(&error.to_string());
+    assert!(
+        error.contains("virtual interface handle expression with a call"),
+        "{error}"
+    );
 }
 
 /// A modport declares directions as if inside a module, and a variable
