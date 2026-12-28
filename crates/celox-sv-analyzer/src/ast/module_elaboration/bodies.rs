@@ -678,6 +678,7 @@ impl ScopeElaboration<'_> {
             &mut self.ff_processes,
             &mut self.initial_processes,
             &self.assertion_callees,
+            &self.imported.instance_aliases,
             &self
                 .dpi_imports
                 .iter()

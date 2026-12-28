@@ -313,6 +313,12 @@ impl Source {
                             imported.local_aliases.extend(signal.paths.iter().cloned());
                             continue;
                         }
+                        if let Some(local) = &signal.aliased {
+                            imported
+                                .instance_aliases
+                                .0
+                                .push((signal.name.clone(), local.clone()));
+                        }
                         imported.state_signals.push(Signal {
                             is_const: false,
                             name: signal.name.clone(),

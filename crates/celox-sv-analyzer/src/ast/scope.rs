@@ -118,6 +118,7 @@ pub(super) struct ScopeSymbols {
     /// The paths of `interface_members` that are hierarchical names of the
     /// scope's own declarations.
     pub local_aliases: HashSet<String>,
+    pub instance_aliases: crate::ir::InstanceAliases,
     /// The variables and nets of the scope that `force` statements of
     /// other modules force through hierarchical names (IEEE 1800-2023
     /// 10.6.2), which have their force controls here.
@@ -742,6 +743,7 @@ impl ScopeSymbols {
                 .map(|(path, name)| (path.clone(), rename.name(name)))
                 .collect(),
             local_aliases: self.local_aliases.clone(),
+            instance_aliases: self.instance_aliases.clone(),
             hierarchical_constants: self.hierarchical_constants.clone(),
             // The names belong to the scope that instantiates the
             // interfaces, which renaming does not move.

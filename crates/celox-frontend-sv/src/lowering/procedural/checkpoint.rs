@@ -50,6 +50,7 @@ impl ProcModule<'_> {
             subroutines: _,
             armed_inputs: _,
             written_names: _,
+            instance_aliases: _,
             constant_functions: _,
             dpi_imports: _,
             externs:

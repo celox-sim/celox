@@ -41,7 +41,7 @@ pub(super) fn ff_processes_from_scope(
             process.creation_order = creation_order;
             // The events are in source order, before qualification and
             // port binding can rename a clock or a reset.
-            let uses = procedural::assertion_clock_uses(procedure, syntax_tree.declarations());
+            let uses = procedural::assertion_clock_uses(procedure, syntax_tree, item, dimensions);
             for (event, allowed) in process.events.iter_mut().zip(uses) {
                 event.only_in_assertions = allowed;
             }

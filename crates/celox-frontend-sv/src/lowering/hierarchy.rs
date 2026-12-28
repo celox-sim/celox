@@ -279,6 +279,34 @@ struct Found {
 }
 
 impl HierarchicalReference {
+    /// Different spellings of the same object, such as Top.u.clk
+    /// and $root.Top.u.clk, use a single bound signal (23.8).
+    fn denotes(
+        &self,
+        hierarchy: &Hierarchy<'_>,
+        module: ModuleId,
+        start: HierarchicalStart,
+        found: &Found,
+    ) -> bool {
+        if self.signal.local
+            || !self
+                .targets
+                .iter()
+                .map(|(id, target)| (*id, target))
+                .eq(found.modules.iter().map(|id| (*id, &found.target)))
+        {
+            return false;
+        }
+        if self.start == start {
+            return self.path == found.path;
+        }
+        hierarchy
+            .absolute(module, self.start, &self.path)
+            .is_some_and(|known| {
+                hierarchy.absolute(module, start, &found.path).as_ref() == Some(&known)
+            })
+    }
+
     /// A reference from the top instance along `path` to `targets`.
     pub(super) fn rooted(
         signal: sv::ast::HierarchicalSignal,
@@ -854,7 +882,7 @@ impl<'a> Hierarchy<'a> {
 
     /// The path from the top instance of the instance that a name written
     /// in `module` reaches from `start` along `path`; `None` if `module` has
-    /// several instances and the name starts at an ancestor.
+    /// more than one possible starting instance at the requested level.
     fn absolute(
         &self,
         module: ModuleId,
@@ -864,9 +892,14 @@ impl<'a> Hierarchy<'a> {
         let mut absolute = match start {
             HierarchicalStart::Root => Vec::new(),
             HierarchicalStart::Ancestor(levels) => {
-                let mut absolute = self.instance_path(module)?;
-                absolute.truncate(absolute.len().checked_sub(levels)?);
-                absolute
+                let mut level = vec![module];
+                for _ in 0..levels {
+                    level = self.parents_of(&level);
+                }
+                let [owner] = level.as_slice() else {
+                    return None;
+                };
+                self.instance_path(*owner)?
             }
         };
         absolute.extend(path.iter().cloned());
@@ -907,7 +940,11 @@ pub(super) fn resolve(
             {
                 let path = [hierarchy.authored_name(parent).to_owned(), name.clone()];
                 if let Ok(true) = resolve_name(hierarchy, module, &path, &mut references) {
-                    let reference = references.last_mut().unwrap();
+                    let written = path.join(".");
+                    let reference = references
+                        .iter_mut()
+                        .find(|r| r.signal.paths.contains(&written))
+                        .unwrap();
                     reference.signal.name = name.clone();
                     reference.signal.paths.push(name.clone());
                 }
@@ -1066,21 +1103,27 @@ fn root_name(
         .map(|found| (HierarchicalStart::Root, found)))
 }
 
-/// `start` and `found` of a name written in `module`, which a name from the
-/// top that reaches the only instance of `module` starts at the module
-/// instead: it names the module's own signal, as `Top.sig` does in `Top`
-/// for `$root.Top.sig`, and is one signal with it, which each process
-/// writes once.
+/// A name that goes up and back down to the only instance of this
+/// module denotes its own object (23.8), just like a name from $root.
+/// In particular, an ordinary reference to Top.u.clk in instance u
+/// is a use of the local clk when inferring a clock (16.14.6).
 fn relative(
     hierarchy: &Hierarchy<'_>,
     module: ModuleId,
     start: HierarchicalStart,
     mut found: Found,
 ) -> (HierarchicalStart, Found) {
-    if start == HierarchicalStart::Root
-        && found.modules == [module]
-        && hierarchy.instance_path(module).as_ref() == Some(&found.path)
+    if found.modules == [module]
+        && start != HierarchicalStart::Ancestor(0)
+        && let Some(path) = hierarchy.instance_path(module)
+        && match start {
+            HierarchicalStart::Root => path == found.path,
+            HierarchicalStart::Ancestor(levels) => {
+                levels == found.path.len() && path.ends_with(&found.path)
+            }
+        }
     {
+        found.levels = 0;
         found.path.clear();
         return (HierarchicalStart::Ancestor(0), found);
     }
@@ -1150,6 +1193,21 @@ pub(super) fn resolve_name(
         });
         return Ok(true);
     }
+    // When the specialization is shared, Top.u.clk can denote the local
+    // clk in u and another instance's clk in v. Keep the binding relative
+    // to each instance, but check clock uses in both (16.14.6).
+    let may_be_local = found.modules.contains(&module)
+        && match start {
+            HierarchicalStart::Root => true,
+            HierarchicalStart::Ancestor(levels) => levels == found.path.len(),
+        };
+    if let Some(reference) = references.iter_mut().find(|reference| {
+        reference.signal.interface_instance.is_none()
+            && reference.denotes(hierarchy, module, start, &found)
+    }) {
+        reference.signal.paths.push(written);
+        return Ok(true);
+    }
     references.push(HierarchicalReference {
         signal: sv::ast::HierarchicalSignal {
             paths: vec![written.clone()],
@@ -1158,7 +1216,7 @@ pub(super) fn resolve_name(
             is_net: found.is_net,
             local: false,
             interface_instance: None,
-            aliased: None,
+            aliased: may_be_local.then(|| found.target.clone()),
             constant: None,
         },
         start,
@@ -1247,26 +1305,11 @@ pub(super) fn resolve_interface_name(
     // Another spelling of an object a name of the body already denotes,
     // such as `Top.sig` and `$root.Top.sig`, is another name of the same
     // signal: one object, written by each process once.
-    let object = hierarchy.absolute(module, start, &found.path);
     if let Some(reference) = references.iter_mut().filter(body).find(|reference| {
         if own {
             reference.signal.aliased.as_ref() == Some(&found.target)
         } else {
-            !reference.signal.local
-                && reference
-                    .targets
-                    .iter()
-                    .map(|(module, target)| (*module, target))
-                    .eq(found.modules.iter().map(|module| (*module, &found.target)))
-                && match (
-                    hierarchy.absolute(module, reference.start, &reference.path),
-                    &object,
-                ) {
-                    (Some(known), Some(object)) => known == *object,
-                    // Names from an ancestor of a module with several
-                    // instances are the same object only if spelled alike.
-                    _ => reference.start == start && reference.path == found.path,
-                }
+            reference.denotes(hierarchy, module, start, &found)
         }
     }) {
         reference.signal.paths.push(written);

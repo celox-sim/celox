@@ -301,6 +301,7 @@ fn publish(
         .with_program(module.is_program())
         .with_imported_parameters(imported_parameters)
         .with_declaration_subroutines(module.declaration_subroutines().to_vec());
+        lowered.instance_aliases = std::mem::take(&mut module.instance_aliases);
         if let Some(classes) = module.module_classes() {
             lowered.module_methods = module.module_methods.clone();
             lowered.export_overrides(classes)?;
