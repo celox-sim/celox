@@ -257,6 +257,9 @@ fn native_signature(
         None => result.map(|ty| ty.width),
     };
     Ok(Function {
+        declared_result: ty
+            .as_ref()
+            .map(|ty| function_returns::declared_result(ty, tree, &context.const_env)),
         return_semantic_type: ty.as_ref().and_then(|ty| {
             semantic_types::of_type(&mut session.types, &tree.functions, ty, &context.const_env)
         }),

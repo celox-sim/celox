@@ -477,6 +477,7 @@ fn scopes_all_function_return_metadata_and_keeps_hidden_outer_binding() {
     )
     .unwrap();
     let outer = FunctionReturnMetadata {
+        declared_result: None,
         semantic_type: None,
         arguments: None,
         width: Some(8),
@@ -490,6 +491,7 @@ fn scopes_all_function_return_metadata_and_keeps_hidden_outer_binding() {
         container: None,
     };
     let inner = FunctionReturnMetadata {
+        declared_result: None,
         semantic_type: None,
         arguments: None,
         width: Some(4),

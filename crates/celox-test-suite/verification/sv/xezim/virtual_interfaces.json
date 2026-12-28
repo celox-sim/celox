@@ -233,6 +233,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "virtual_interfaces::package_function_return_queries at 3189:3: assert_eq ends: expected 0x4b5, got 0x2bc",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::package_function_return_queries",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "virtual_interfaces::package_generic_member_reads",

@@ -346,6 +346,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 14; see <case>/build.log\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:20: error: Syntax error in task/function port declaration.\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:24: Syntax in assignment statement l-value.\n<case>/source_0.sv:25: syntax error\n<case>/source_0.sv:25: error: Malformed statement\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:10: error: Syntax error defining function.\n<case>/testbench.sv:89: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::package_function_return_queries",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Icarus 13.0 does not parse virtual interface declarations (\"syntax error\", \"Invalid module item\" or \"Invalid class item\" at `virtual bus_if v;`), which IEEE 1800-2023 25.9 defines. Verilator 5.052 and xezim 0.11.3 run the simulation cases.",
       "expectation": "Simulation",
       "known_issue": {

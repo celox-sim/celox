@@ -843,6 +843,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::whole_record_property_array_references",
                 "virtual_interfaces::memberless_array_port_order",
                 "virtual_interfaces::memberless_interface_port_identity",
+                "virtual_interfaces::package_function_return_queries",
                 "virtual_interfaces::unit_import_package_variables",
                 "wide_container_elements::bits_of_popped_record_and_vector",
                 "wide_container_elements::four_state_reductions",

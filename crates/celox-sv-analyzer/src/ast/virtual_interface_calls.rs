@@ -683,21 +683,10 @@ fn interface_subroutines(
         built
             .shapes
             .insert(subroutine.name.clone(), Arc::new(shapes));
-        if let Some(mut metadata) = bound.function_return_types.get(&subroutine.name).cloned() {
-            // Type queries check each actual against the dispatcher
-            // signature, including the implicit receiver (20.6.2).
-            if let Some(arguments) = &mut metadata.arguments {
-                *arguments = std::iter::once(FunctionArgumentMetadata {
-                    name: "this".into(),
-                    direction: ParamDirection::Input,
-                    has_default: false,
-                })
-                .chain(arguments.iter().cloned())
-                .collect();
-            }
+        if let Some(metadata) = bound.function_return_types.get(&subroutine.name) {
             built
                 .function_return_types
-                .insert(subroutine.name.clone(), metadata);
+                .insert(subroutine.name.clone(), with_receiver(metadata.clone()));
         }
         // Each subroutine names its handle apart from the others', which
         // the handle of a call of another one reads.
@@ -967,5 +956,112 @@ fn map_call_args(expr: Expr, handle: &Expr, own: &HashSet<String>) -> Expr {
             }
         }
         expr => expr,
+    }
+}
+
+/// A virtual function's signature is available while analyzing packages,
+/// before the dispatching bodies can be built. No semantic id from the
+/// separate signature analysis is meaningful in the caller's table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Signature {
+    result: FunctionReturnMetadata,
+    shapes: Arc<Vec<VariableDimensions>>,
+}
+
+pub(super) fn signatures(symbols: &scope::ScopeSymbols) -> HashMap<String, Signature> {
+    let mut found = HashMap::default();
+    for (name, shapes) in &symbols.subroutine_shapes {
+        let Some(mut result) = symbols.function_return_types.get(name).cloned() else {
+            continue;
+        };
+        result.semantic_type = None;
+        found.insert(
+            name.clone(),
+            Signature {
+                result,
+                shapes: shapes.clone(),
+            },
+        );
+    }
+    found
+}
+
+fn with_receiver(mut result: FunctionReturnMetadata) -> FunctionReturnMetadata {
+    if let Some(arguments) = &mut result.arguments {
+        *arguments = std::iter::once(FunctionArgumentMetadata {
+            name: "this".into(),
+            direction: ParamDirection::Input,
+            has_default: false,
+        })
+        .chain(arguments.iter().cloned())
+        .collect();
+    }
+    result
+}
+
+/// Bind a query without executing the dispatcher. A complete dispatcher
+/// signature, when present, takes precedence over the declaration.
+pub(super) fn query_signatures(
+    session: &mut Session,
+    query: &mut PackedDimensions,
+    methods: &HashSet<String>,
+) {
+    let Some(declarations) = &session.virtual_interfaces else {
+        return;
+    };
+    if methods.is_empty() {
+        return;
+    }
+    for (key, interface) in &declarations.interfaces {
+        for method in methods {
+            let Some(signature) = interface.signatures.get(method) else {
+                continue;
+            };
+            if !interface.subroutines.contains_key(method) {
+                continue;
+            }
+            let call = virtual_interfaces::subroutine_name(key, method);
+            if query.function_return_types.contains_key(&call) {
+                continue;
+            }
+            let mut result = with_receiver(signature.result.clone());
+            result.semantic_type = result.declared_result.as_ref().and_then(|ty| {
+                semantic_types::of_type(
+                    &mut session.types,
+                    &Default::default(),
+                    ty,
+                    &Default::default(),
+                )
+            });
+            if let Some(arguments) = &result.arguments {
+                Arc::make_mut(&mut query.subroutine_param_names).insert(
+                    call.clone(),
+                    arguments
+                        .iter()
+                        .map(|argument| argument.name.clone())
+                        .collect(),
+                );
+                Arc::make_mut(&mut query.subroutine_directions).insert(
+                    call.clone(),
+                    arguments
+                        .iter()
+                        .map(|argument| argument.direction)
+                        .collect(),
+                );
+            }
+            let receiver = virtual_interfaces::value_type(
+                &mut session.types,
+                VirtualInterface::new(
+                    interface.interface.clone(),
+                    None,
+                    interface.arguments.clone(),
+                ),
+            );
+            let mut shapes = vec![procedural::dimensions_from_type(&receiver)];
+            shapes.extend(signature.shapes.iter().cloned());
+            Arc::make_mut(&mut query.subroutine_param_shapes)
+                .insert(call.clone(), Arc::new(shapes));
+            query.function_return_types.insert(call, result);
+        }
     }
 }
