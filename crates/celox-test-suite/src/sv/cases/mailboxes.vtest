@@ -1354,3 +1354,27 @@ endmodule
   (assert_eq ok 1) (assert_eq remaining 1)
   (assert_eq lo 1985229328) (assert_eq hi 19088743)
   (assert_eq neighbor 0))
+
+(case static_interface_mailbox
+  ; The declaration initializer constructs one mailbox for this instance.
+  (source "history.sv" #"
+interface Log;
+    function automatic int record(input int value);
+        static mailbox entries = new();
+        if (!entries.try_put(value)) return -1;
+        return entries.num();
+    endfunction
+    modport writer(import record);
+endinterface
+module Client #(parameter int V = 1) (Log.writer channel, output int count);
+    initial #V count = channel.record(V);
+endmodule
+module Top(output int a, b, direct);
+    Log log();
+    Client first(log, a);
+    Client #(2) second(log, b);
+    initial #3 direct = log.record(3);
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq a 1) (assert_eq b 2) (assert_eq direct 3))

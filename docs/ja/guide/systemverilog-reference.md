@@ -70,8 +70,6 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 | **modport と接続** | `inout`・`ref`・式ポート・`export`。modport 無しポート越しの書き込み。modport 無しポートから non-ANSI モジュールへのメンバ接続 |
 | **依存・名前・識別子** | ポート越しに使う interface のパラメータ・定数・型・メンバ宣言内でのメンバ参照。別ファイルのモジュールや interface より前に出現するモジュールが使う `$unit` 項目への interface からの参照。暗黙の generate 名（`genblk1`）への参照と generate ブロック越しのパス（`g.h.x`）。interface インスタンス名・ポート名の再利用。interface 経由で取り込んだ package 名と他 package 項目・モジュール宣言との衝突。interface を含むデザインでの `$` を含む識別子または単純識別子でないエスケープ識別子（展開が `$` を予約するため） |
 
-複数モジュールから interface の task/関数を呼ぶ際の static 変数の記憶域（[#3739](https://github.com/celox-sim/celox/issues/3739)）については、[標準準拠コードに影響する逸脱](#deviations-standard-code)を参照してください。
-
 ### virtual interface {#virtual-interfaces}
 
 | 観点 | 未対応 |
@@ -280,14 +278,9 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
   reactive region セットの実行中に安定します。そのため `#0` の後に再開した
   program は新しい値を読みます。IEEE 1800-2023 4.5 では reactive region セットが
   空になるまで評価しません。Icarus、Verilator、xezim も Celox と同じです。
-- **モジュール跨ぎおよび virtual interface 経由で呼ぶ interface サブルーチンの記憶域。**
-  複数モジュールの interface ポート経由で呼ぶ static な関数・task の static 変数、
-  および中断し得る task の static 仮引数は、interface インスタンスごとではなく
-  呼び出し側モジュールごとに保持します（13.3.2、13.4.2、[#3739](https://github.com/celox-sim/celox/issues/3739)）。
-  インスタンス自身経由と単一モジュールポート経由の呼び出しは1つを共有します。
-  同様に、virtual interface 経由で呼ぶ interface の task・関数（`vif.drive(req)`、25.9）は
-  ハンドルが指すインスタンスに対して実行しますが、static 変数は呼び出しを行うスコープごとに保持し、
-  仮引数は static なサブルーチンでも呼び出しごとに持ちます。
+- **virtual interface 経由のサブルーチン呼び出し。** virtual interface 経由で
+  task や関数を呼ぶと、呼び出し側のスコープごとに static 変数を保持します。
+  static サブルーチンの仮引数は呼び出しごとに保持します（13.3.2、13.4.2、25.9）。
 - **手続き的 `assign` における間接書き込みの上書きタイミング。** 手続き的 `assign` が
   有効な間、通常の代入文以外による変数への書き込み（`output` 引数、連結先、遅延 NBA、
   他モジュールの階層名）は抑止ではなくそのタイムステップ内で上書きされるため、
