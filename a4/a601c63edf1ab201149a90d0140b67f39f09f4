@@ -4,3 +4,5 @@ rev 2 (content) 2026-12-28 21:28 UTC — Address #7379 review: retain enclosing 
 rev 1 (initial) 2026-12-28 21:28 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":7379,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"58c14dc81e48e7d29da74979f63b41a6eb5d913b","timestamp_iso":"2026-12-28T21:28:47Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"58c14dc81e48e7d29da74979f63b41a6eb5d913b","new_sha":"a4a601c63edf1ab201149a90d0140b67f39f09f4","timestamp_iso":"2026-12-28T21:28:47Z","reason":"Address #7379 review: retain enclosing function result types in interface expressions and use enclosing formal directions in body validation.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/58c14dc81e48e7d29da74979f63b41a6eb5d913b...a4a601c63edf1ab201149a90d0140b67f39f09f4"}]} -->
+
+Sync the DPI stack after #7378 landed on master.
