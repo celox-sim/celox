@@ -457,6 +457,12 @@ pub(in crate::lowering) fn allocate_history(
         // so it can be evaluated over the earlier sample.
         if nested.iter().any(|(callee, _)| match callee {
             sv::ir::Callee::System(SystemFunction::Sampled) => false,
+            // A virtual member read checks the handle for null (25.9).
+            // Evaluate that check on the same sample as the selection.
+            sv::ir::Callee::Checked {
+                check: sv::ir::AccessCheck::VirtualInterface,
+                ..
+            } => false,
             sv::ir::Callee::Subroutine(name) => !module
                 .dpi_imports
                 .get(name)
