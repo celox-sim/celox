@@ -374,45 +374,13 @@ impl ScopeElaboration<'_> {
         // with the callee's types and the caller's hierarchical spelling.
         self.dpi_imports
             .extend_from_slice(&self.imported.hierarchical_dpi);
-        for import in &self.dpi_imports {
-            // Shapes check the actuals as assignments to the formals.
-            self.subroutine_shapes.insert(
-                import.name().to_string(),
-                Arc::new(
-                    import
-                        .arguments()
-                        .iter()
-                        .filter_map(|argument| {
-                            let ty = dpi::formal_type(session, argument)?;
-                            let mut shape = procedural::dimensions_from_type(&ty);
-                            shape.dpi.open = dpi::OpenArray::new(argument);
-                            shape.dpi.sized = argument.is_array() && !argument.is_open();
-                            shape.dpi.scalar_output = argument.is_output() && !argument.is_array();
-                            Some(shape)
-                        })
-                        .collect(),
-                ),
-            );
-            self.subroutine_params.insert(
-                import.name().to_string(),
-                import
-                    .arguments()
-                    .iter()
-                    .map(|arg| arg.name().to_string())
-                    .collect(),
-            );
-            let formal_directions = import
-                .arguments()
-                .iter()
-                .map(|argument| dpi_direction(argument.direction()))
-                .collect::<Vec<_>>();
-            // A wrapper forwards open arrays. Keep the hidden callee's
-            // directions visible to the const-ref write check.
-            if let Some(hidden) = procedural::dpi_reports::wrapper_target(import, session) {
-                directions.insert(hidden, formal_directions.clone());
-            }
-            directions.insert(import.name().to_string(), formal_directions);
-        }
+        dpi::bind_signatures(
+            &self.dpi_imports,
+            session,
+            &mut self.subroutine_params,
+            &mut self.subroutine_shapes,
+            &mut directions,
+        );
         // The symbols export these, the directions of the subroutines the
         // scope declares and those of the packages it uses.
         self.signature_directions = Arc::new(directions);
@@ -448,6 +416,12 @@ impl ScopeElaboration<'_> {
         self.packed_dimensions.subroutine_param_shapes = Arc::new(self.subroutine_shapes.clone());
         self.packed_dimensions.subroutine_directions = self.subroutine_directions.clone();
         self.packed_dimensions.subroutine_param_names = Arc::new(self.subroutine_params.clone());
+        if let Some(parent) = &syntax_tree.interface_parent {
+            parent.bind_signatures(&mut self.packed_dimensions);
+            // Body validation must see the same argument directions as
+            // expression binding, without exporting these as declarations.
+            self.subroutine_directions = self.packed_dimensions.subroutine_directions.clone();
+        }
         Ok(())
     }
 

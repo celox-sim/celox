@@ -1701,6 +1701,119 @@ int request(int value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_interface_calls_use_enclosing_function_types() {
+        let sv = r#"interface Reader;
+    int n = 41;
+    function automatic longint wrapper(const ref int v);
+        return adjust(v);
+    endfunction
+    initial begin
+        if ($bits(adjust(n)) != 64 || wrapper(n) != 42) $fatal(1, "prototype");
+        $display("PASS");
+    end
+endinterface
+module top;
+    if (1) begin : row
+        import "DPI-C" function longint adjust(input int n);
+        Reader reader();
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+long long adjust(int n) { return n + 1; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_interface_calls_use_their_enclosing_generate_block() {
+        let sv = r#"interface Device(output int result);
+    initial begin
+        #1;
+        result = adjust(.right(2), .left(38));
+    end
+endinterface
+interface Reader(output int result);
+    initial begin
+        #1;
+        result = top.row[1].adjust(.right(2), .left(top.row[0].twice(.n(19))));
+    end
+endinterface
+module top;
+    int values[2], sibling;
+    Reader reader(sibling);
+    for (genvar i = 0; i < 2; ++i) begin : row
+        import "DPI-C" pure function int twice(input int n);
+        import "DPI-C" context function int adjust(input int left, right);
+        export "DPI-C" function finish_value;
+        function automatic int finish_value(input int n); return n + i + 2; endfunction
+        Device d(values[i]);
+    end
+    initial begin
+        #2;
+        if (values[0] != 42 || values[1] != 43 || sibling != 43) $fatal(1, "wrong target");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int twice(int n) { return 2 * n; }
+int adjust(int left, int right) {
+    const char *file = 0;
+    int line = 0;
+    if (left != 38 || right != 2 || !svGetCallerInfo(&file, &line) ||
+        (line != 4 && line != 10) || !file || !strstr(file, "top.sv")) return -1;
+    return finish_value(left + right);
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_interface_calls_reach_each_enclosing_module_specialization() {
+        let sv = r#"interface Device(output int result);
+    initial begin
+        int data[6:5];
+        data[6] = 40;
+        data[5] = 2;
+        result = total(data);
+    end
+endinterface
+module Link(output int result);
+    Device d(result);
+endmodule
+module Host #(parameter int BASE = 0) (output int result);
+    import "DPI-C" context function int total(input int data[]);
+    export "DPI-C" function add_base;
+    function automatic int add_base(input int n); return BASE + n; endfunction
+    Link link(result);
+endmodule
+module top;
+    int left, right;
+    Host #(1) a(left);
+    Host #(7) b(right);
+    initial begin
+        #1;
+        if (left != 43 || right != 49) $fatal(1, "wrong host");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int total(const svOpenArrayHandle data) {
+    const char *file = 0;
+    int line = 0;
+    if (!svGetCallerInfo(&file, &line) || line != 6 ||
+        svLeft(data, 1) != 6 || svRight(data, 1) != 5) return -1;
+    return add_base(*(int *)svGetArrElemPtr1(data, 6) + *(int *)svGetArrElemPtr1(data, 5));
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
         let sv = r#"module Model;
     import "DPI-C" context function void combine(inout int pair[2]);

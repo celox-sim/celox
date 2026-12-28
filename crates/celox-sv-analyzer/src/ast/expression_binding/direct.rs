@@ -95,11 +95,13 @@ pub(in crate::ast) fn function_name(
     native: &Declarations,
     dimensions: &PackedDimensions,
 ) -> Option<String> {
-    call_name(tree, id, native)
+    resolved_callable_name(tree, session, id, native, dimensions)
+        .ok()
+        .flatten()
         .or_else(|| hierarchical_function_name(tree, session, id, native, dimensions))
 }
 
-pub(in crate::ast) fn hierarchical_function_name(
+fn hierarchical_function_name(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     id: ExprId,
@@ -133,6 +135,10 @@ pub(in crate::ast) fn hierarchical_function_name(
     {
         return Some(member.clone());
     }
+    let enclosing = tree
+        .interface_parent
+        .as_ref()
+        .and_then(|parent| parent.resolve(&parts));
     let mut path = parts.join(".");
     let generated = dimensions.generated_subroutines.names(parts.last()?);
     if !generated.is_empty() {
@@ -173,6 +179,7 @@ pub(in crate::ast) fn hierarchical_function_name(
     scope::imported(tree)
         .hierarchical_subroutine(&path)
         .map(|subroutine| subroutine.name.clone())
+        .or(enclosing)
 }
 
 /// A generated name keeps the space that ends an escaped identifier
@@ -333,8 +340,9 @@ fn dotted_prefix(id: ExprId, native: &Declarations) -> Option<String> {
     dotted_name(id, native)
 }
 
-/// Resolve interface selections with the constant environment of the call site.
-pub(super) fn bound_callable_name(
+/// Use the same enclosing declaration for type queries and executable
+/// calls. Leave static methods and hierarchical paths to their own lookup.
+fn resolved_callable_name(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     id: ExprId,
@@ -354,16 +362,37 @@ pub(super) fn bound_callable_name(
             && !dimensions.subroutine_directions.contains_key(&name)
             && dimensions.get(&name).is_none()
             && !tree.imported.declarations_only
-            && tree
+        {
+            if let Some(parent) = &tree.interface_parent {
+                if let Some(callee) = parent.resolve(std::slice::from_ref(&name)) {
+                    return Ok(Some(callee));
+                }
+            } else if !tree
                 .root_unit()
                 .is_ok_and(|unit| unit.kind.is_module_like())
-        {
+            {
+                return Ok(Some(name));
+            }
             return Err(AnalyzerError::HierarchicalReference {
                 path: name.clone(),
                 components: vec![name],
                 interface: None,
             });
         }
+        return Ok(Some(name));
+    }
+    Ok(None)
+}
+
+/// Resolve interface selections with the constant environment of the call site.
+pub(super) fn bound_callable_name(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: ExprId,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+) -> Converted<Option<String>> {
+    if let Some(name) = resolved_callable_name(tree, session, id, native, dimensions)? {
         return Ok(Some(name));
     }
     if let Some((name, _, objects::Receiver::Static)) =

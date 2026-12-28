@@ -30,6 +30,8 @@ pub(crate) struct AnalysisContext<'a> {
     pub(super) timescale: Arc<timescales::QueryContext>,
     /// The hierarchical path of the interface instance being analyzed.
     pub(super) interface_instance: Option<Arc<str>>,
+    /// The scope to search for calls not bound by this interface instance.
+    pub(super) interface_parent: Option<Arc<interface_binding::CallScope>>,
     /// The path, below the instance that runs it, of the interface instance
     /// whose body is analyzed, which `%m` in the body names (IEEE 1800-2023
     /// 21.2.1.5); `None` where the body runs in an instance this scope does
@@ -62,6 +64,7 @@ impl<'a> AnalysisContext<'a> {
             active_interfaces: Arc::default(),
             timescale: Arc::default(),
             interface_instance: None,
+            interface_parent: None,
             instance_scope: None,
             declared_values: false,
             generate_scope: None,
@@ -80,6 +83,7 @@ impl<'a> AnalysisContext<'a> {
             active_interfaces: Arc::default(),
             timescale: Arc::default(),
             interface_instance: None,
+            interface_parent: None,
             instance_scope: None,
             declared_values: false,
             generate_scope: None,
@@ -102,6 +106,7 @@ impl<'a> AnalysisContext<'a> {
             active_interfaces: self.active_interfaces.clone(),
             timescale: self.timescale.clone(),
             interface_instance: self.interface_instance.clone(),
+            interface_parent: self.interface_parent.clone(),
             instance_scope: self.instance_scope.clone(),
             declared_values: self.declared_values,
             // A child is a design element of its own, outside the generate

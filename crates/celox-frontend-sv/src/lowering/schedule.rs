@@ -1132,7 +1132,19 @@ fn schedule_sources_collecting(
                         // expression reaches the analysis with the index
                         // evaluated.
                         Err(error) => match unresolved_name(&error) {
-                            Some((components, None)) => {
+                            // A name of the body of an interface instance of the
+                            // module, which the module's scopes are searched for.
+                            Some((components, Some(scope)))
+                                if hierarchy::resolve_interface_name(
+                                    &hierarchy,
+                                    module_id,
+                                    scope,
+                                    components,
+                                    &mut resolved,
+                                )? => {}
+                            // Calls left unbound by an interface instance and
+                            // its host follow the host's upward path (23.8).
+                            Some((components, _)) => {
                                 let path = components.join(".");
                                 if waiting.iter().any(|(written, _)| *written == path) {
                                     if waiting
@@ -1178,16 +1190,6 @@ fn schedule_sources_collecting(
                                     }
                                 }
                             }
-                            // A name of the body of an interface instance of the
-                            // module, which the module's scopes are searched for.
-                            Some((components, Some(scope)))
-                                if hierarchy::resolve_interface_name(
-                                    &hierarchy,
-                                    module_id,
-                                    scope,
-                                    components,
-                                    &mut resolved,
-                                )? => {}
                             _ => return Err(error.into()),
                         },
                     }

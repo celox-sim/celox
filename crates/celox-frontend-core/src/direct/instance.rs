@@ -44,14 +44,16 @@ struct Relocation<'a> {
 }
 
 impl Relocation<'_> {
-    fn index(&mut self, slot: usize) -> usize {
+    fn declaration(&mut self, slot: usize) -> usize {
         if let Some(entry) = self.referenced.get_mut(slot) {
             *entry = true;
         }
-        self.aliases
-            .get(slot)
-            .copied()
-            .unwrap_or(slot + self.offset)
+        slot + self.offset
+    }
+
+    fn index(&mut self, slot: usize) -> usize {
+        let index = self.declaration(slot);
+        self.aliases.get(slot).copied().unwrap_or(index)
     }
 }
 
@@ -128,7 +130,9 @@ impl Expr {
             Op::Invoke(call) => {
                 // A reference argument can be written through a call.
                 let reads = std::mem::take(&mut base.reads);
-                call.function = base.index(call.function);
+                // Plan::append offsets function keys. Rebinding the
+                // storage of a static result must leave its key intact.
+                call.function = base.declaration(call.function);
                 for slot in &mut call.parameters {
                     *slot = base.index(*slot);
                 }

@@ -167,6 +167,7 @@ impl ModuleBinding<'_> {
                         // Reuse the actual's enum declarations. The homes of the
                         // port's sites still supply the execution scope below.
                         interface_instance: instance,
+                        interface_parent: None,
                         instance_scope: None,
                         ..tree.clone()
                     };
