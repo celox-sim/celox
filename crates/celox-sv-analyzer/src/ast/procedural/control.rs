@@ -102,6 +102,7 @@ struct PatternState {
 // Every statement pushes a continuation, including simple statements.
 // Keep large assertion and pattern payloads off the common stack.
 struct AssertionState {
+    call_start: usize,
     procedural: bool,
     concurrent: Option<Option<Expr>>,
     condition: Expr,
@@ -1245,6 +1246,10 @@ impl BodyBuilder<'_, '_, '_> {
                             }
                             jobs.push(Job::AssertionThen {
                                 state: Box::new(AssertionState {
+                                    call_start: self
+                                        .clock_assertion_calls
+                                        .as_ref()
+                                        .map_or(0, Vec::len),
                                     procedural,
                                     concurrent,
                                     condition,
@@ -1450,6 +1455,7 @@ impl BodyBuilder<'_, '_, '_> {
                     start,
                 } => {
                     let AssertionState {
+                        call_start,
                         procedural,
                         concurrent,
                         condition,
@@ -1705,6 +1711,11 @@ impl BodyBuilder<'_, '_, '_> {
                         let embedded = self.embedded.as_mut().ok_or_else(disagreement)?;
                         output.push(embedded.enqueue(pending, attempt));
                     } else {
+                        if let Some(calls) = &mut self.clock_assertion_calls {
+                            // The complete attempt includes nested assertions.
+                            calls.truncate(call_start);
+                            calls.extend(final_procedures::walk_calls(attempt.iter()).calls);
+                        }
                         output.extend(attempt);
                     }
                 }

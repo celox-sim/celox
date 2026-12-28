@@ -39,8 +39,12 @@ pub(super) fn ff_processes_from_scope(
         }
         for process in &mut processes[start..] {
             process.creation_order = creation_order;
-            process.clock_only_in_assertions =
-                procedural::clock_only_in_assertions(procedure, syntax_tree.declarations());
+            // The events are in source order, before qualification and
+            // port binding can rename a clock or a reset.
+            let uses = procedural::assertion_clock_uses(procedure, syntax_tree.declarations());
+            for (event, allowed) in process.events.iter_mut().zip(uses) {
+                event.only_in_assertions = allowed;
+            }
             process.site = procedural::process_site(
                 if process.always_ff {
                     "always_ff"
@@ -52,6 +56,11 @@ pub(super) fn ff_processes_from_scope(
             );
             for event in &mut process.events {
                 event.signal = item.name(&event.signal);
+            }
+            for (name, _) in &mut process.assertion_calls {
+                if !name.contains('@') {
+                    *name = item.name(name);
+                }
             }
             for stmt in &mut process.body {
                 procedural::qualify_stmt(item, stmt);
@@ -94,6 +103,7 @@ fn ff_process_from_procedure(
         state,
         system_functions::Body::Always,
     );
+    builder.clock_assertion_calls = Some(Vec::new());
     let mut body = builder.process_body(body, procedure, item, parameter_literals)?;
     for stmt in &mut body {
         procedural::substitute_stmt_constants(
@@ -106,6 +116,7 @@ fn ff_process_from_procedure(
     }
     Ok((!events.is_empty()).then(|| {
         let mut process = FfProcess::new(events, body);
+        process.assertion_calls = builder.clock_assertion_calls.take().unwrap_or_default();
         process.always_ff = procedure.kind == celox_sv_syntax::ProcedureKind::AlwaysFf;
         process.suspendable = procedure.kind == celox_sv_syntax::ProcedureKind::Always;
         process
