@@ -57,11 +57,6 @@ pub(super) fn ff_processes_from_scope(
             for event in &mut process.events {
                 event.signal = item.name(&event.signal);
             }
-            for (name, _) in &mut process.assertion_calls {
-                if !name.contains('@') {
-                    *name = item.name(name);
-                }
-            }
             for stmt in &mut process.body {
                 procedural::qualify_stmt(item, stmt);
             }
@@ -116,7 +111,7 @@ fn ff_process_from_procedure(
     }
     Ok((!events.is_empty()).then(|| {
         let mut process = FfProcess::new(events, body);
-        process.assertion_calls = builder.clock_assertion_calls.take().unwrap_or_default();
+        process.assertion_calls = builder.take_assertion_calls(item);
         process.always_ff = procedure.kind == celox_sv_syntax::ProcedureKind::AlwaysFf;
         process.suspendable = procedure.kind == celox_sv_syntax::ProcedureKind::Always;
         process

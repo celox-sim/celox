@@ -1063,10 +1063,18 @@ pub struct FfProcess {
     body: Vec<Stmt>,
 }
 
+/// Per-event exceptions to the clock-use rule (16.14.6 c.2). The
+/// assertion calls are needed only until the scope has been bound.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct AssertionClockUses {
+    pub(crate) events: Box<[bool]>,
+    calls: Vec<(String, Vec<bool>)>,
+}
+
 /// A scheduled procedure, including initial/always processes and final procedures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitialProcess {
-    pub(crate) clock_only_in_assertions: bool,
+    pub(crate) assertion_clock_uses: AssertionClockUses,
     creation_order: usize,
     site: Option<crate::procedural::ProcessSite>,
     condition: Option<ConstExpr>,

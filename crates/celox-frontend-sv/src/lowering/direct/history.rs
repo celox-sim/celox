@@ -88,7 +88,7 @@ impl Sampling {
                 let clock =
                     ff::monitors::timed_clock(pm, &module.initial_processes()[key.1], body)?;
                 if let ff::Clock::Edge { signal, .. } = &clock {
-                    names.insert(signal.clone());
+                    procedural::expr_idents(signal, names);
                 }
                 clock
             };
