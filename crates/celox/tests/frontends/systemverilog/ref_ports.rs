@@ -2219,6 +2219,22 @@ fn ref_port_illegal_syntax_and_connection_cases_are_rejected() {
 }
 
 #[test]
+fn initializers_conflict_with_continuous_drivers_through_interface_ports() {
+    for drive in ["assign p.x[3:0] = 9;", "Source u(p.x);"] {
+        let source = format!(
+            "interface Bus;
+                logic [7:0] x = 3;
+                modport w(output x);
+             endinterface
+             module Source(output logic [7:0] x); assign x = 9; endmodule
+             module Writer(Bus.w p); {drive} endmodule
+             module Top; Bus b(); Writer writer(b); endmodule"
+        );
+        assert_sv_rejected(&source, "multiple variable drivers");
+    }
+}
+
+#[test]
 fn ref_port_driver_conflicts_and_procedural_force_assign_are_rejected() {
     for src in [
         // parent always_ff + child always_ff

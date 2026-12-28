@@ -598,6 +598,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "logic_gates::udp_drive_strength",
                 "logic_gates::udp_sequential_array",
                 "mailboxes::get_and_bounded_put_block",
+                "mailboxes::imported_task_updates_mailbox",
                 "mailboxes::messages_come_out_in_put_order",
                 "mailboxes::strings_and_class_handles",
                 "mailboxes::try_methods_do_not_block",
