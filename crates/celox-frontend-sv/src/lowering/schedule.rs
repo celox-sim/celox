@@ -1162,13 +1162,13 @@ fn schedule_sources_collecting(
                                     }
                                     Err(hierarchy::ResolutionError::Specialize {
                                         child,
-                                        parents,
+                                        groups,
                                     }) => {
                                         let original = keys[&child].clone();
                                         hierarchy::split(
                                             child,
                                             original,
-                                            parents,
+                                            groups,
                                             &mut module_ids,
                                             &mut elaborated,
                                             &mut hierarchical_modules,

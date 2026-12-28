@@ -1963,14 +1963,16 @@ impl<'a> Elaborator<'a, '_> {
                 }
                 Arc::make_mut(&mut scope.shadowed).insert(name.clone());
                 let qualified = format!("{}.{}", scope.path, scope_component(&name));
-                // A synthesized block name is unavailable to a hierarchical
-                // reference from another instance (23.6, 27.6).
-                if self.keep_parameters && scope.unnamed_scope_len == 0 {
+                // A child in this block can call its subroutines even
+                // when it has no name usable from outside (23.8, 27.6).
+                if self.keep_parameters {
                     // Keep the terminator of an escaped block name
                     // separate from an index that follows it (5.6.1).
                     let mut path = scope.blocks.clone();
                     path.push(name.clone());
-                    self.scopes.subroutines.insert(path, qualified.clone());
+                    self.scopes
+                        .subroutines
+                        .insert(path, (qualified.clone(), scope.unnamed_scope_len));
                 }
                 scope.names.insert(name, qualified);
             }
