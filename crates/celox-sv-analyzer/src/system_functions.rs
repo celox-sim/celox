@@ -1832,6 +1832,13 @@ pub enum ObjectOp {
         time_unit_exponent: i32,
         options: Box<FormatOptions>,
     },
+    /// A computed fixed array passed to an open DPI input. Its sole
+    /// argument is the flattened value, in SV declaration order (H.7.6).
+    DpiArrayValue {
+        width: usize,
+        bounds: Vec<(i128, i128)>,
+        strings: bool,
+    },
     /// Writable byte array of a formatted scan. Its sole argument is the lvalue.
     ScanByteArray(ScanByteArray),
     /// The `%p` text of a container of unpacked structures, see
@@ -2244,7 +2251,7 @@ impl ObjectOp {
             Self::Load(field) => (field.width as usize, field.signed),
             Self::Unbox(record) => (record.width(), false),
             Self::Stream(op) => op.result_type(),
-            Self::ScanFormat { width, .. } => (*width, false),
+            Self::DpiArrayValue { width, .. } | Self::ScanFormat { width, .. } => (*width, false),
             Self::ScanByteArray(ScanByteArray::Fixed { width }) => (*width, false),
             Self::ScanByteArray(ScanByteArray::Sequence { .. }) => (32, false),
             Self::Coverage(op) => op.result_type(),
@@ -2275,6 +2282,7 @@ impl fmt::Display for ObjectOp {
             Self::RecordArrayBits(_) => "record array bit-stream size",
             Self::Concat(_) => "unpacked array concatenation",
             Self::Stream(_) => "streaming concatenation",
+            Self::DpiArrayValue { .. } => "DPI open array input",
             Self::ScanFormat { .. } => "scan format",
             Self::ScanByteArray(_) => "scan byte array destination",
             Self::New { .. } => "new",

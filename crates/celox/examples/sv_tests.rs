@@ -4843,6 +4843,53 @@ int edit(const svOpenArrayHandle a, const svOpenArrayHandle b) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_array_patterns_keep_their_declared_ranges() {
+        let sv = r#"module top;
+    typedef int matrix_t[5:4][-4:-3];
+    typedef int row_t[6:4];
+    int base, calls;
+    function automatic row_t make_row();
+        ++calls;
+        return '{8,8,6};
+    endfunction
+    function automatic int sample_word(input int i);
+        ++calls;
+        return base + i;
+    endfunction
+    export "DPI-C" task tick;
+    task automatic tick();
+        #1 base = 100;
+    endtask
+    import "DPI-C" context task read_matrix(input int a[][9:8]);
+    import "DPI-C" function int read_row(input int a[]);
+    initial begin
+        base = 10;
+        read_matrix(matrix_t'{'{sample_word(1), sample_word(2)}, '{21,22}});
+        if ($time != 1 || base != 100 || calls != 2) $fatal(1, "capture");
+        if (read_row(row_t'{default: 8, 4: 6}) != 22) $fatal(1, "row");
+        if (read_row(calls == 2 ? make_row() : row_t'{1,2,3}) != 22 || calls != 3)
+            $fatal(1, "conditional row");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_matrix(const svOpenArrayHandle a) {
+    if (svDimensions(a) != 2 || svLeft(a, 1) != 5 || svRight(a, 1) != 4 ||
+        svLeft(a, 2) != 9 || svRight(a, 2) != 8 || tick()) return 1;
+    int *p = svGetArrayPtr(a);
+    return !p || p[0] != 22 || p[1] != 21 || p[2] != 12 || p[3] != 11;
+}
+int read_row(const svOpenArrayHandle a) {
+    int *p = svGetArrayPtr(a);
+    if (!p || svLeft(a, 1) != 6 || svRight(a, 1) != 4 || p[0] != 6) return -1;
+    return p[0] + p[1] + p[2];
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_array_expressions_preserve_class_and_row_bounds() {
         let sv = r#"module top;
     typedef int row_t[5:3];
