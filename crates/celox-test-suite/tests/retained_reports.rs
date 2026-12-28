@@ -3686,6 +3686,18 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "native testbench exited without reaching $finish",
                         ),
+                        (
+                            "icarus",
+                            "system_functions::queue_element_queries_and_copy_out_relative_to_last",
+                        ) => ("compile_error", "compile", "syntax error"),
+                        (
+                            "xezim",
+                            "system_functions::queue_element_queries_and_copy_out_relative_to_last",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0xf, got 0xe",
+                        ),
                         ("icarus", "system_functions::fixed_string_array_query_dimensions") => (
                             "compile_error",
                             "compile",

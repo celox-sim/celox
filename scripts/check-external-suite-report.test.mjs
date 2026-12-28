@@ -721,6 +721,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "system_functions::fixed_string_array_missing_dimensions",
                 "system_functions::fixed_string_array_query_dimensions",
                 "system_functions::fixed_string_array_rejects_inner_dimension",
+                "system_functions::queue_element_queries_and_copy_out_relative_to_last",
                 "system_functions::real_array_function_bounds",
                 "system_functions::real_array_query_dimensions",
                 "system_functions::size_returns_unknown_for_runtime_dimension_outside_range",
