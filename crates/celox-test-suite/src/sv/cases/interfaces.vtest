@@ -72,6 +72,41 @@ endmodule
   (top Top) (run_until 1)
   (assert_eq result 17))
 
+(case interface_unit_calls
+  ; The declaration in offset is local to it. The initial block and
+  ; the imported method both call the unit's next function (3.12.1).
+  (source "unit.sv" #"
+int count = 40;
+function automatic int next();
+    return ++count;
+endfunction
+interface Link;
+    int first;
+    function automatic int offset();
+        int next = 3;
+        return next;
+    endfunction
+    function automatic int advance();
+        return next() + offset();
+    endfunction
+    initial #1 first = next();
+    modport reader(import advance);
+endinterface
+module Client(Link.reader p, output int value);
+    initial #2 value = p.advance();
+endmodule
+module Top(output int a, b, c);
+    Link bus();
+    Client client(bus, b);
+    initial #3 begin
+        a = bus.first;
+        c = bus.advance();
+    end
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq a 41) (assert_eq b 45) (assert_eq c 46))
+
 (case connection_modport_clocking
   ; A port without a modport acquires the view selected at this
   ; connection, including the clocking block (25.5, 25.5.5).

@@ -373,6 +373,87 @@ pub(super) struct Unit {
     /// an item of the unit, so an item no module uses that cannot be
     /// analyzed is reported only then.
     pub scope: Result<Package, AnalyzerError>,
+    /// Private names for references that leave the unit with the body
+    /// of one of its interfaces (IEEE 1800-2023 3.12.1, 25.3).
+    interface_names: HashMap<String, String>,
+}
+
+impl Unit {
+    fn interface_names(package: &Package, path: &Path) -> HashMap<String, String> {
+        let symbols = &package.symbols;
+        symbols
+            .subroutines
+            .iter()
+            .filter(|sub| !sub.class_member)
+            .map(|sub| sub.name.as_str())
+            .chain(symbols.locals.iter().map(|local| local.name.as_str()))
+            .chain(
+                symbols
+                    .state_signals
+                    .iter()
+                    .map(|signal| signal.name.as_str()),
+            )
+            .chain(symbols.dpi_imports.iter().map(|import| import.name()))
+            .filter_map(|name| {
+                let item = name.strip_prefix("$unit::")?;
+                Some((name.to_owned(), unit_item_identity(path, item)))
+            })
+            .collect()
+    }
+
+    /// Both a simple name that resolved to a unit item and the qualified
+    /// name of that item must keep the same meaning at the instance.
+    pub(super) fn bind_interface(&self, aliases: &mut HashMap<String, String>) {
+        if self.interface_names.is_empty() {
+            return;
+        }
+        for target in aliases.values_mut() {
+            if let Some(bound) = self.interface_names.get(target) {
+                target.clone_from(bound);
+            }
+        }
+        aliases.extend(self.interface_names.clone());
+    }
+
+    /// Index only the unit's own items by these names. A scope importing
+    /// a method through a port or virtual interface takes its callees
+    /// from the design, as it does for calls into packages. Changing a
+    /// signal's name preserves the identity of its state module.
+    fn index_interface_items(&self, package: &Package, design: &mut DesignSubroutines) {
+        let names = &self.interface_names;
+        if names.is_empty() {
+            return;
+        }
+        let rename = scope::Renamer { names };
+        for sub in &package.symbols.subroutines {
+            if let Some(name) = names.get(&sub.name) {
+                design
+                    .subroutines
+                    .insert(name.clone(), Arc::new(rename.subroutine((**sub).clone())));
+            }
+        }
+        for local in &package.symbols.locals {
+            if let Some(name) = names.get(&local.name) {
+                let mut local = (**local).clone();
+                local.name.clone_from(name);
+                design.locals.insert(name.clone(), Arc::new(local));
+            }
+        }
+        for signal in &package.symbols.state_signals {
+            if let Some(name) = names.get(&signal.name) {
+                let mut signal = signal.clone();
+                signal.name.clone_from(name);
+                design.state_signals.insert(name.clone(), signal);
+            }
+        }
+        for import in &package.symbols.dpi_imports {
+            if let Some(name) = names.get(import.name()) {
+                design
+                    .dpi_imports
+                    .insert(name.clone(), import.renamed(name.clone()));
+            }
+        }
+    }
 }
 
 impl UnitVisibility {
@@ -753,15 +834,14 @@ impl Packages {
                     .or_insert_with(|| import.clone());
             }
         }
-        // The subroutines of the covergroup types of each compilation unit,
-        // which the body of an interface of the unit may call: the scope that
-        // binds an instance of the interface finds them here, whether or not
-        // it names an item of the unit itself (IEEE 1800-2023 3.12.1, 19.3).
-        // Their names hold the identity of the unit's source.
+        // An interface can call subroutines in its compilation unit even
+        // if its host imports no names from that unit (3.12.1, 25.3).
+        // Covergroup methods already carry their unit identity (19.3).
         for unit in self.units.values() {
             let Ok(package) = &unit.scope else {
                 continue;
             };
+            unit.index_interface_items(package, &mut design);
             for subroutine in &package.symbols.subroutines {
                 if !covergroups::is_class(&subroutine.name) {
                     continue;
@@ -1203,7 +1283,23 @@ impl Packages {
                     path.display()
                 )));
             }
-            analyzed_units.push((file, path.to_path_buf(), Unit { visibility, scope }));
+            let has_interface = tree
+                .declarations()
+                .all_units()
+                .any(|unit| unit.kind == celox_sv_syntax::UnitKind::Interface);
+            let interface_names = match &scope {
+                Ok(package) if has_interface => Unit::interface_names(package, path),
+                _ => HashMap::default(),
+            };
+            analyzed_units.push((
+                file,
+                path.to_path_buf(),
+                Unit {
+                    visibility,
+                    scope,
+                    interface_names,
+                },
+            ));
         }
         // A source always spells its own scope $unit. Only the storage
         // owner needs a design-wide identity (3.12.1). Preserve the public

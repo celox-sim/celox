@@ -110,6 +110,35 @@ endmodule
   (top Top)
   (expect reject))
 
+(case unit_mailbox_from_virtual_modport
+  ; The mailbox belongs to the compilation unit's function. Both
+  ; instances call that function (3.12.1, 13.4.2, 25.9).
+  (source "log.sv" #"
+function automatic int append(input int item);
+    static mailbox q = new();
+    if (!q.try_put(item)) return -1;
+    return q.num();
+endfunction
+interface Log;
+    function automatic int record(input int item);
+        return append(item);
+    endfunction
+    modport writer(import record);
+endinterface
+module Top(output int direct, first, second);
+    Log a(), b();
+    virtual Log.writer writer = b;
+    initial begin
+        #1 direct = a.record(10);
+        #1 first = writer.record(20);
+        writer = a;
+        #1 second = writer.record(30);
+    end
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq direct 1) (assert_eq first 2) (assert_eq second 3))
+
 (case properties_arguments_and_member_writes
   ; A class reaches an interface instance through a virtual interface
   ; property set by its constructor (IEEE 1800-2023 25.9).
