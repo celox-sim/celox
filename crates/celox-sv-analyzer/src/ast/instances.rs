@@ -496,7 +496,9 @@ fn instances_from_native_declaration(
                 array_range,
             )
             .with_interface_actuals(
-                binding.map_or_else(Vec::new, |binding| binding.interface_actuals.clone()),
+                binding
+                    .map(|binding| binding.interface_actuals.clone())
+                    .unwrap_or_default(),
             ),
         );
     }

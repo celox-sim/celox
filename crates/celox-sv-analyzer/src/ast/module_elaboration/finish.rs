@@ -593,6 +593,18 @@ impl ScopeElaboration<'_> {
         interface_scope_names.dedup();
         let interface_handles = virtual_interfaces::handles(session, self.imported, &self.ports);
         let home_handles = virtual_interfaces::home_handles(self.imported, &self.ports);
+        let mut interface_port_arrays: Vec<_> =
+            self.imported
+                .interface_arrays
+                .iter()
+                .filter(|(_, array)| {
+                    array.elements.first().is_some_and(|element| {
+                        self.imported.interface_port_handles.contains(element)
+                    })
+                })
+                .map(|(port, array)| (port.clone(), array.elements.clone()))
+                .collect();
+        interface_port_arrays.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let (module_classes, module_methods) = module_overrides::module_classes(
             syntax_tree,
             session,
@@ -616,6 +628,7 @@ impl ScopeElaboration<'_> {
             generated_parameters: self.generated_parameters,
             interface_scope_names,
             interface_handles,
+            interface_port_arrays,
             home_handles,
             module_classes,
             module_methods,

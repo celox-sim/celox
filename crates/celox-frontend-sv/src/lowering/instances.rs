@@ -199,6 +199,7 @@ pub(super) fn lower_instances(
                 array_element,
                 array_index_base,
                 interface_actuals: instance.interface_actuals().to_vec(),
+                interface_array_actuals: instance.interface_array_actuals().to_vec(),
             });
         }
     }

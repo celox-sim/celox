@@ -3124,3 +3124,29 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq equal 1)
   (assert_eq distinct 0))
+
+(case memberless_array_port_order
+  ; Array connections pair elements by position (23.3.3.5, 25.9).
+  (source "port_order.sv" #"
+    interface Tag;
+    endinterface
+    module Compare(Tag items[6:7], Tag first, Tag last, output int result);
+      virtual Tag a, b, x, y;
+      initial begin
+        a = items[6];
+        b = items[7];
+        x = first;
+        y = last;
+        result = (a == x && b == y && a != b);
+      end
+    endmodule
+    module Pass(Tag items[1:0], Tag first, Tag last, output int result);
+      Compare cmp(items, first, last, result);
+    endmodule
+    module Top(output int result);
+      Tag tags[3:2]();
+      Pass p(tags, tags[3], tags[2], result);
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq result 1))

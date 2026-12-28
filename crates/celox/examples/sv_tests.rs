@@ -988,6 +988,32 @@ int minus(int x) { return x - 2; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_virtual_interface_follows_array_ports_in_declaration_order() {
+        let sv = r#"interface Device;
+    import "DPI-C" increment = function int step(input int arg);
+endinterface
+module Client(Device ports[6:7], Device first);
+    virtual Device a, b, x;
+    initial begin
+        a = ports[6];
+        b = ports[7];
+        x = first;
+        if (a != x || a == b) $fatal(1, "order");
+        if (a.step(41) != 42 || b.step(40) != 41) $fatal(1, "call");
+        $display("PASS");
+    end
+endmodule
+module top;
+    Device devices[3:2]();
+    Client c(devices, devices[3]);
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int increment(int arg) { return arg + 1; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_virtual_interface_follows_a_port_without_data_members() {
         let sv = r#"interface Arithmetic;
     import "DPI-C" increment = function int step(input int arg);

@@ -2166,7 +2166,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "wide_container_elements::integral_reductions") => {
                             ("compile_error", "compile", "VlWide<3>::VlWide(int)")
                         }
-                        ("icarus", "virtual_interfaces::memberless_interface_port_identity") => (
+                        ("icarus", "virtual_interfaces::memberless_array_port_order")
+                        | ("icarus", "virtual_interfaces::memberless_interface_port_identity") => (
                             "compile_error",
                             "compile",
                             "source_0.sv:4: Errors in port declarations.",

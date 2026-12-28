@@ -454,6 +454,8 @@ pub(crate) struct LoweredSvInstance {
     pub array_index_base: usize,
     /// See [`sv::ir::Instance::interface_actuals`].
     pub interface_actuals: Vec<(String, String)>,
+    /// See [`sv::ir::Instance::interface_array_actuals`].
+    pub interface_array_actuals: Vec<(String, Vec<String>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
