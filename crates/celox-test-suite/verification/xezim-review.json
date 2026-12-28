@@ -1858,6 +1858,10 @@
     "sv_property_descending_array_pattern": {
       "title": "A positional pattern assigned to a descending fixed array class property reverses the elements",
       "standard": "IEEE 1800-2023 7.4.2, 7.6, 10.9.1"
+    },
+    "sv_past_across_async_reset": {
+      "title": "An asynchronous reset edge advances $past history on an inferred clock",
+      "standard": "IEEE 1800-2023 16.14.6 c.2, 16.9.3"
     }
   },
   "cases": [
@@ -8603,6 +8607,14 @@
       "classification": "xezim_bug",
       "bug": "sv_property_descending_array_pattern",
       "note": "For typedef int row_t[5:3], row_t'{21,22,23} assigns 21 to index 5 and 23 to index 3 (7.4.2, 7.6, 10.9.1). The keyed pattern sets words[4] to 12, selecting this arm. Without the adapter, xezim 0.11.7 reads 23,22,21 at indices 5,4,3 of h.words after both the conditional and a direct positional assignment. It reads 21,22,23 for the same assignments to a module variable. Verilator 5.052 and 5.054 pass the shared case."
+    },
+    {
+      "suite": "sv",
+      "name": "concurrent_assertions::asserted_clock_with_async_reset",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_past_across_async_reset",
+      "note": "xezim 0.11.7 returns 4 for post_reset. Only posedge clk qualifies as the inferred clock. The procedure reads rst_n in the reset branch condition and reads clk only in the assertion. The previous clock sampled 2. The value 4 was present at negedge rst_n between the two clock edges."
     }
   ]
 }

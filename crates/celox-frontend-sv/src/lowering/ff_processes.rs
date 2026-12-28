@@ -1186,11 +1186,11 @@ pub(super) fn clock_event_from_ff_process(process: &sv::ir::FfProcess) -> Option
 
     // Event OR has no ordering (IEEE 1800-2023 9.4.2.1). For this
     // optimized FF path, resets are the events used as conditions in the
-    // body; require exactly one remaining clock candidate.
+    // body outside assertions. Require exactly one remaining candidate.
     let mut clocks = process
         .events()
         .iter()
-        .filter(|event| !ff_event_used_as_condition(process, event));
+        .filter(|event| event.only_in_assertions() || !ff_event_used_as_condition(process, event));
     let clock = clocks.next()?;
     clocks.next().is_none().then_some(clock)
 }
@@ -1483,7 +1483,7 @@ pub(super) fn inferred_clock(
     let candidates: Vec<_> = process
         .events()
         .iter()
-        .filter(|event| !mentioned(event.signal()))
+        .filter(|event| event.only_in_assertions() || !mentioned(event.signal()))
         .collect();
     match candidates.as_slice() {
         [only] if only.signal() == clock.signal() && only.edge() == clock.edge() => {

@@ -407,6 +407,7 @@ impl Module {
                     })
                     .collect(),
             )];
+            let clock_only_in_assertions = process.clock_only_in_assertions();
             body.extend(Arc::unwrap_or_clone(process.body));
             self.initial_processes.push(InitialProcess {
                 process_id: process.process_id,
@@ -424,7 +425,7 @@ impl Module {
                 kind: celox_design::ProcessKind::Regular,
                 synthetic: false,
                 repeats: true,
-                clock_only_in_assertions: process.clock_only_in_assertions,
+                clock_only_in_assertions,
                 assertion_actions: false,
                 deadline: None,
             });
@@ -2613,7 +2614,6 @@ pub enum CombProcessKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FfProcess {
-    clock_only_in_assertions: bool,
     always_ff: bool,
     synthetic: bool,
     process_id: ProcessId,
@@ -2627,7 +2627,7 @@ impl FfProcess {
     /// Whether the source clock has no uses outside its event control
     /// and assertion statements (IEEE 1800-2023 16.14.6 c.2).
     pub fn clock_only_in_assertions(&self) -> bool {
-        self.clock_only_in_assertions
+        matches!(self.events(), [event] if event.only_in_assertions())
     }
 
     /// Whether the source used the restricted always_ff procedure.
@@ -2660,7 +2660,6 @@ impl FfProcess {
     pub(crate) fn new(events: Vec<FfEvent>, body: Vec<Stmt>) -> Self {
         Self {
             always_ff: false,
-            clock_only_in_assertions: false,
             synthetic: false,
             process_id: ProcessId(0),
             creation_order: 0,
@@ -2857,11 +2856,22 @@ pub enum FfEdge {
 pub struct FfEvent {
     edge: FfEdge,
     signal: String,
+    only_in_assertions: bool,
 }
 
 impl FfEvent {
     pub(crate) fn new(edge: FfEdge, signal: String) -> Self {
-        Self { edge, signal }
+        Self {
+            edge,
+            signal,
+            only_in_assertions: false,
+        }
+    }
+
+    /// Whether this event's signal occurs outside the event control
+    /// only in assertion statements (IEEE 1800-2023 16.14.6 c.2).
+    pub fn only_in_assertions(&self) -> bool {
+        self.only_in_assertions
     }
 
     pub fn edge(&self) -> FfEdge {
@@ -3740,7 +3750,6 @@ impl From<ast::FfProcess> for FfProcess {
         );
         result.always_ff = process.is_always_ff();
         result.synthetic = process.is_synthetic();
-        result.clock_only_in_assertions = process.clock_only_in_assertions;
         result.creation_order = process.creation_order();
         result.site = process.site().cloned();
         result
@@ -3780,7 +3789,11 @@ impl From<ast::FfEdge> for FfEdge {
 
 impl From<ast::FfEvent> for FfEvent {
     fn from(event: ast::FfEvent) -> Self {
-        Self::new(event.edge().into(), event.signal().to_string())
+        Self {
+            edge: event.edge().into(),
+            signal: event.signal().to_string(),
+            only_in_assertions: event.only_in_assertions,
+        }
     }
 }
 

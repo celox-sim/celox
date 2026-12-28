@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "Verilator 5.054 returns 4 for $past(data) after the reset pulse. Only posedge clk qualifies as the inferred clock under IEEE 1800-2023 16.14.6 c.2. Its previous sample was 2 (16.9.3). The reset edge with data equal to 4 must not advance history.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "src/sv/cases/concurrent_assertions.vtest"
+        ],
+        "id": "sv_verilator_asserted_clock_with_async_reset",
+        "observed_version": "Verilator 5.054",
+        "phase": "execute",
+        "reason": "Verilator 5.054 returns 4 for $past(data) after the reset pulse. Only posedge clk qualifies as the inferred clock under IEEE 1800-2023 16.14.6 c.2. Its previous sample was 2 (16.9.3). The reset edge with data equal to 4 must not advance history.",
+        "upstream": []
+      },
+      "name": "concurrent_assertions::asserted_clock_with_async_reset",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "four-state expectations",
       "expectation": "Simulation",
       "name": "concurrent_assertions::boolean_iff_properties",

@@ -132,7 +132,7 @@ pub(super) struct WalkedCalls {
     invalid: bool,
     schedules_events: bool,
     /// Each call, and for each argument position whether it gives one.
-    calls: Vec<(String, Vec<bool>)>,
+    pub(super) calls: Vec<(String, Vec<bool>)>,
 }
 
 /// [`effects`] of the calls `walked` found, with `definitions`: the calls

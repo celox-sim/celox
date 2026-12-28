@@ -301,7 +301,8 @@ pub(in crate::ast) fn classify(
         }
     }
     let mut retained = Vec::new();
-    for process in std::mem::take(ff) {
+    for mut process in std::mem::take(ff) {
+        embedded::check_indirect_clock_uses(&mut process, &definitions);
         let effects = body_effects(&process.body, &known, &definitions);
         // An intra-assignment delay schedules its update without suspending
         // the caller (IEEE 1800-2023 9.4.5, 10.4.2), so a process whose
@@ -352,7 +353,7 @@ pub(in crate::ast) fn classify(
             validation_body: Vec::new(),
             synthetic: false,
             repeats: true,
-            clock_only_in_assertions: process.clock_only_in_assertions,
+            clock_only_in_assertions: matches!(process.events.as_slice(), [event] if event.only_in_assertions),
             assertion_actions: false,
             deadline: None,
         });

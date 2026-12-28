@@ -3111,6 +3111,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq element: expected 0x5, got 0x0",
                         ),
+                        ("icarus", "concurrent_assertions::asserted_clock_with_async_reset") => (
+                            "runtime_error",
+                            "execute",
+                            "System task/function $past() is not defined by any module.",
+                        ),
                         ("icarus", "concurrent_assertions::boolean_iff_properties") => {
                             ("compile_error", "compile", "source_0.sv:4: syntax error")
                         }
