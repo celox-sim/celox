@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798471241190,
+  "lastUpdate": 1798479439360,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -503889,6 +503889,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-native-parallel-aarch64/heliodor_suite_smp_linux_boot_4hart_execution",
             "unit": "ms",
             "value": 3635881.164236
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "9f16e34dbdb91bb31901f62ae6a8d1dd58ac1d55",
+          "message": "fix(sv): keep declared ranges on selects of known values (#7195)",
+          "timestamp": "2026-12-27T09:14:40Z",
+          "url": "https://github.com/celox-sim/celox/commit/9f16e34dbdb91bb31901f62ae6a8d1dd58ac1d55"
+        },
+        "date": 1798479439360,
+        "cpu": "Neoverse-N2",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-cc-aarch64/heliodor_suite_smp_linux_boot_8hart_compilation",
+            "unit": "ms",
+            "value": 179354.343461
+          },
+          {
+            "name": "heliodor-veryl-cc-aarch64/heliodor_suite_smp_linux_boot_8hart_execution",
+            "unit": "ms",
+            "value": 12179646.709102
           }
         ]
       }
