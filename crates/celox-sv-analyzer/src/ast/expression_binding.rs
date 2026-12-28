@@ -27,6 +27,7 @@ pub(super) use chandles::{
 };
 pub(super) use direct::bind_argument;
 pub(super) use direct::interface_member_name;
+pub(super) use direct::selected_lvalue;
 pub(super) use direct::{
     arguments, array_value, bind_chandle_value, bind_discarded_value, bind_value,
     call_name as native_name, callable_name, cast_target_class, cast_target_native, check_argument,

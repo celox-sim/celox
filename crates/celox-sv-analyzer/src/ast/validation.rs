@@ -1808,7 +1808,7 @@ fn dimension_expressions(
 
 /// Local declarations and formals can hide a constant, even in a
 /// subroutine written before the module declares the constant (6.20.5).
-fn local_constant_shadow(
+pub(super) fn local_constant_shadow(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,

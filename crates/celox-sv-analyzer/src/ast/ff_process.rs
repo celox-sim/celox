@@ -18,6 +18,7 @@ pub(super) fn ff_processes_from_scope(
         &packed_dimensions.type_aliases,
     )?;
     let mut views = generate::ScopeViews::with_literals(packed_dimensions, parameter_literals);
+    let mut clock_selections = procedural::ClockSelections::default();
     for (creation_order, item) in active.iter().enumerate() {
         let syntax_tree = &item.scoped(syntax_tree);
         let Some(procedure) = item.procedure(syntax_tree.declarations())? else {
@@ -41,7 +42,14 @@ pub(super) fn ff_processes_from_scope(
             process.creation_order = creation_order;
             // The events are in source order, before qualification and
             // port binding can rename a clock or a reset.
-            let uses = procedural::assertion_clock_uses(procedure, syntax_tree, item, dimensions);
+            let (uses, _) = procedural::assertion_clock_uses(
+                procedure,
+                syntax_tree,
+                item,
+                dimensions,
+                session,
+                &mut clock_selections,
+            );
             for (event, allowed) in process.events.iter_mut().zip(uses) {
                 event.only_in_assertions = allowed;
             }

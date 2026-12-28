@@ -52,7 +52,7 @@ use crate::procedural::{
 use assertions::{assertion_failure, attribute_reports, deferred_action};
 pub(super) use class_methods::*;
 use display_formats::*;
-pub(super) use embedded::assertion_clock_uses;
+pub(super) use embedded::{ClockSelections, assertion_clock_uses};
 pub(crate) use initial_processes::process_site;
 pub(super) use initial_processes::*;
 pub(super) use places::*;

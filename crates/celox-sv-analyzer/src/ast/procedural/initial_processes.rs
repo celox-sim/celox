@@ -124,6 +124,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
     }
     let active = generate::items(tree, session, const_env, &type_aliases)?;
     let mut views = generate::ScopeViews::with_literals(packed_dimensions, parameter_literals);
+    let mut clock_selections = ClockSelections::default();
     for (creation_order, item) in active.iter().enumerate() {
         let tree = &item.scoped(tree);
         if item.is_parameter_declaration(tree.declarations()) {
@@ -581,6 +582,14 @@ pub(in crate::ast) fn initial_processes_of_classes(
             _ => continue,
         };
         let (item_dimensions, literals) = views.get(item);
+        let (events, selections) = assertion_clock_uses(
+            procedure,
+            tree,
+            item,
+            item_dimensions,
+            session,
+            &mut clock_selections,
+        );
         let is_final = procedure.kind == celox_sv_syntax::ProcedureKind::Final;
         let mut builder = BodyBuilder::new(
             tree,
@@ -595,8 +604,8 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 system_functions::Body::Initial
             },
         );
-        builder.embedded = embedded::EmbeddedAssertions::of(procedure, tree, item, item_dimensions);
-        let events = assertion_clock_uses(procedure, tree, item, item_dimensions);
+        builder.embedded =
+            embedded::EmbeddedAssertions::of(procedure, tree, item, item_dimensions, &selections);
         if events.contains(&true) {
             builder.clock_assertion_calls = Some(Vec::new());
         }

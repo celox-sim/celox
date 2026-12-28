@@ -489,22 +489,27 @@ endmodule
 
             #[test]
             fn ordinary_read_of_the_clock_through_a_modport_prevents_inference() {
-                for read in ["p . clk", "read_clk()"] {
+                for (range, element, read) in [
+                    ("", "", "p . clk"),
+                    ("", "", "read_clk()"),
+                    ("[1:0]", "[1]", "p[0+1].clk"),
+                    ("[1:0]", "[1]", "read_clk()"),
+                ] {
                     let source = format!(r#"
 interface Bus;
     bit clk;
     int data;
     modport reader(input clk, data);
 endinterface
-module Read(Bus.reader p, output int q);
-    function automatic bit read_clk(); return p.clk; endfunction
-    always @(posedge p.clk) begin
-        assert (p.clk);
-        if ({read}) q = $past(p.data);
+module Read(Bus.reader p{range}, output int q);
+    function automatic bit read_clk(); return p{element}.clk; endfunction
+    always @(posedge p{element}.clk) begin
+        assert (p{element}.clk);
+        if ({read}) q = $past(p{element}.data);
     end
 endmodule
 module Top(output int q);
-    Bus b();
+    Bus b{range}();
     Read reader(b, q);
 endmodule
 "#);
@@ -585,6 +590,185 @@ endmodule
                 }
             }
 
+            #[test]
+            fn a_pure_index_function_selects_the_history_clock() {
+                let mut sim = simulation(r#"
+  bit [1:0] clocks;
+  bit index;
+  function automatic bit pick(bit i); return i; endfunction
+  always @(posedge clocks[pick(index)] or posedge en)
+    if (en) p1 <= 0; else p1 <= $past(a);
+  initial begin
+    clocks = 2'b10; a = 11;
+    #1 index = 1;
+    #1 index = 0; a = 17;
+    #1 en = 1;
+    #1 en = 0; a = 23;
+    #1 index = 1;
+  end
+"#);
+                sim.run_until(6).unwrap();
+                assert_eq!(value(&mut sim, "p1"), 11);
+            }
+
+            #[test]
+            fn an_index_uses_the_declarations_visible_in_its_block() {
+                for body in [
+                    "int I; I = 1; if (clocks[I]) p1 <= $past(a);",
+                    "begin : nested int I; I = 1; if (clocks[I]) p1 <= $past(a); end",
+                    "for (int I = 1; I <= 1; I++) if (clocks[I]) p1 <= $past(a);",
+                ] {
+                    let source = format!(r#"{HEADER}
+  localparam int I = 0;
+  bit [1:0] clocks;
+  always @(posedge clocks[1]) begin
+    {body}
+    assert (clocks[1]);
+  end
+endmodule
+"#);
+                    let error = celox::Simulation::from_sv_sources(
+                        vec![(source.as_str(), Path::new("index.sv"))],
+                        "Top",
+                    )
+                    .$backend()
+                    .err()
+                    .expect("a local index can select the clock");
+                    assert!(error.to_string().contains("whose clock it infers"), "{body}: {error}");
+                }
+                let mut sim = simulation(r#"
+  localparam int I = 0;
+  bit [1:0] clocks;
+  always @(posedge clocks[1]) begin
+    begin : nested int I; I = 1; rn = I; end
+    assert (clocks[1]);
+    if (clocks[I]) p1 <= $past(a);
+  end
+  initial begin
+    clocks = 1; a = 11;
+    #1 clocks[1] = 1;
+    #1 clocks[1] = 0; a = 17;
+    #1 clocks[1] = 1;
+  end
+"#);
+                sim.run_until(4).unwrap();
+                assert_eq!(value(&mut sim, "p1"), 11);
+            }
+
+            #[test]
+            fn a_dynamic_bit_select_still_uses_the_selected_interface() {
+                for lane in [0, 1] {
+                    let source = format!(r#"
+`timescale 1ns/1ns
+interface Bus;
+    bit [1:0] clocks;
+    modport monitor(input clocks);
+endinterface
+module Reader(Bus.monitor p[1:0], input int a, output int q);
+    int i = 1;
+    always @(posedge p[0].clocks[1]) begin
+        assert (p[0].clocks[1]);
+        if (p[{lane}].clocks[i]) q <= $past(a);
+    end
+endmodule
+module Top(output int q);
+    Bus bus[1:0]();
+    int a = 11;
+    Reader r(bus, a, q);
+    initial begin
+        bus[1].clocks[1] = 1;
+        #1 bus[0].clocks[1] = 1;
+        #1 bus[0].clocks[1] = 0; a = 17;
+        #1 bus[0].clocks[1] = 1;
+    end
+endmodule
+"#);
+                    let sim = celox::Simulation::from_sv_sources(
+                        vec![(source.as_str(), Path::new("port.sv"))],
+                        "Top",
+                    )
+                    .$backend();
+                    if lane == 0 {
+                        let error = sim.err().expect("the read can overlap the clock");
+                        assert!(error.to_string().contains("whose clock it infers"), "{error}");
+                    } else {
+                        let mut sim = sim.unwrap();
+                        sim.run_until(4).unwrap();
+                        assert_eq!(value(&mut sim, "q"), 11);
+                    }
+                }
+            }
+
+            #[test]
+            fn a_folded_index_still_reads_its_arguments() {
+                for (event, edge, condition, overlaps) in [
+                    ("clk", "clk", "v[pick(clk)]", true),
+                    ("clk", "clk", "v[pick(w[pick(clk)])]", true),
+                    ("clocks[1]", "clocks[1]", "v[pick(clocks[1])]", true),
+                    ("clocks[1]", "clocks[1]", "v[pick(clocks[0])]", false),
+                    ("z[pick(clk)]", "z[0]", "clk", true),
+                    ("z[pick(clocks[1])]", "z[0]", "v[pick(clocks[0])]", false),
+                ] {
+                    let source = format!(r#"
+`timescale 1ns/1ns
+module Top;
+  bit clk;
+  bit [1:0] clocks, w, z, v = 1;
+  int a = 11, q;
+  function automatic int pick(bit x); return 0; endfunction
+  always @(posedge {event}) begin
+    assert ({edge});
+    if ({condition}) q <= $past(a);
+  end
+  initial begin
+    #1 {edge} = 1;
+    #1 {edge} = 0; a = 17;
+    #1 {edge} = 1;
+  end
+endmodule
+"#);
+                    let sim = celox::Simulation::from_sv_sources(
+                        vec![(source.as_str(), Path::new("folded.sv"))],
+                        "Top",
+                    )
+                    .$backend();
+                    if overlaps {
+                        let error = sim.err().expect("a term of the event also occurs in the body");
+                        assert!(error.to_string().contains("whose clock it infers"), "{event}, {condition}: {error}");
+                    } else {
+                        let mut sim = sim.unwrap();
+                        sim.run_until(4).unwrap();
+                        assert_eq!(value(&mut sim, "q"), 11);
+                    }
+                }
+            }
+
+            #[test]
+            fn history_does_not_allow_effectful_event_indices() {
+                for index in ["next_index()", "pick(next_index()) +: 2"] {
+                    let source = format!(r#"{HEADER}
+  bit [3:0] clocks;
+  int calls;
+  function automatic bit next_index(); calls++; return calls[0]; endfunction
+  function automatic bit pick(bit i); return i; endfunction
+  always @(posedge clocks[{index}] or posedge en)
+    if (en) p1 <= 0; else p1 <= $past(a);
+endmodule
+"#);
+                    let error = celox::Simulation::from_sv_sources(
+                        vec![(source.as_str(), Path::new("past.sv"))],
+                        "Top",
+                    )
+                    .$backend()
+                    .err()
+                    .expect("an impure event expression");
+                    assert!(
+                        error.to_string().contains("impure call `next_index` in an event expression"),
+                        "{index}: {error}"
+                    );
+                }
+            }
+
             /// Without one clock to infer, the functions are rejected.
             #[test]
             fn a_clock_must_be_inferable() {
@@ -618,6 +802,13 @@ endmodule
                          if (clk) p1 = $past(a);
                        end
                      end",
+                    "for (genvar i = 1; i < 2; i++) begin : lane
+                       bit clk;
+                       always @(posedge clk) begin
+                         assert (clk);
+                         if (Top.lane[i].clk) p1 = $past(a);
+                       end
+                     end",
                     "always @(posedge clk or posedge en) p1 <= $past(a);",
                     "always @(posedge clk or posedge en) begin assert(clk) else p2 <= 1; p1 <= $past(a); end",
                     "always_ff @(posedge clk or posedge en) begin if (en || clk) p1 <= $past(a); assert(clk) else p2 <= 1; end",
@@ -641,6 +832,16 @@ endmodule
                      always_ff @(posedge clk or posedge en) begin
                        if (en) p1 <= 0; else p1 <= $past(a) ^ pin();
                        assert (pin(1));
+                     end",
+                    "union packed { bit [0:1] flags; bit [2:1] data; } u;
+                     always @(posedge u.flags[1]) begin
+                       assert (u.flags[1]);
+                       if (u.data[1]) p1 = $past(a);
+                     end",
+                    "bit [7:0] v;
+                     always @(posedge v[3]) begin
+                       assert (v[3]);
+                       if (v[4:2] != 0) p1 = $past(a);
                      end",
                     "bit [3:0] clocks; int index;
                      always @(posedge clocks[index] or posedge en)
