@@ -219,7 +219,7 @@ pub fn check_carried(module: &str, pruned: &[String], name: &str) {
 /// declaration types, shared with the hierarchical name resolver.
 pub type EnumLiterals = Arc<crate::HashMap<String, (String, Arc<ast::Type>)>>;
 
-/// Integral parameter literals of the active generate blocks, by their
+/// Parameters and subroutines of the active generate blocks, by their
 /// qualified names within one specialization (IEEE 1800-2023 27.2, 27.4).
 pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
 
@@ -227,6 +227,7 @@ pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
 pub struct GenerateScopes {
     pub(crate) parameters: crate::HashMap<Vec<String>, GeneratedParameter>,
     pub(crate) floating: crate::HashMap<Vec<String>, FloatingParameter>,
+    pub(crate) subroutines: crate::HashMap<Vec<String>, String>,
     pub(crate) roots: fxhash::FxHashSet<String>,
 }
 
@@ -289,6 +290,12 @@ impl GenerateScopes {
 
     pub fn floating_parameter(&self, path: &[String]) -> Option<FloatingParameter> {
         self.floating.get(path).copied()
+    }
+
+    /// The elaborated name of a task, function or DPI import declared
+    /// in named generate blocks visible to another instance (23.6, 27.6).
+    pub fn subroutine(&self, path: &[String]) -> Option<&str> {
+        self.subroutines.get(path).map(String::as_str)
     }
 
     pub fn declares(&self, component: &str) -> bool {

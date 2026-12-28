@@ -910,6 +910,30 @@ int exercise(int v, int *out) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_generated_imports_are_visible_from_other_instances() {
+        let sv = r#"module Device;
+    for (genvar i = 0; i < 2; ++i) begin : rows
+        import "DPI-C" increment = function int step(input int n = 40 + i);
+        import "DPI-C" function int twice(input int n);
+    end
+    initial if (Device.rows[1].step() != 42) $fatal(1, "self");
+endmodule
+module top;
+    Device a(), b();
+    initial begin
+        if (a.rows[0].step() != 41 || b.rows[1].step() != 42) $fatal(1, "defaults");
+        if (b.rows[0].twice(.n(21)) != 42) $fatal(1, "named");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int increment(int n) { return n + 1; }
+int twice(int n) { return n + n; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_imports_keep_their_generate_scope() {
         let sv = r#"module top;
     for (genvar i = 0; i < 2; ++i) begin : rows
@@ -945,7 +969,15 @@ int plus_two(int a) { return a + 2; }"#;
     initial begin
         if (\row.a [1].adjust(40) != 42) $fatal(1, "index");
         if (\row.a[1] .adjust(40) != 38) $fatal(1, "identifier");
+        if ($root.top.\row.a [1].adjust(40) != 42) $fatal(1, "absolute");
         $display("PASS");
+    end
+    Reader reader();
+endmodule
+module Reader;
+    initial begin
+        if (top.\row.a [1].adjust(40) != 42) $fatal(1, "parent index");
+        if (top.\row.a[1] .adjust(40) != 38) $fatal(1, "parent identifier");
     end
 endmodule"#;
         let c = r#"#include "sv_dpi.h"
