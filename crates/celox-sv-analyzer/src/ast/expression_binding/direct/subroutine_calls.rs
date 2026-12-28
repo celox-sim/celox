@@ -1235,9 +1235,77 @@ pub(super) fn finish_subroutine_call(
         if let Some(value) = &value {
             expressions::validate_call_argument(&name, position, value, dimensions)?;
         }
+        if !written
+            && let Some(open) = formal.and_then(|shape| shape.dpi_open)
+            && open.rank > 0
+            && let Some(id) = id
+            && matches!(
+                native.expression(ungroup(id, native)).kind,
+                ExprKind::Pattern { .. } | ExprKind::Conditional { .. } | ExprKind::Cast { .. }
+            )
+            && let Some(input) = value.take()
+        {
+            value = Some(preserve_dpi_array_type(
+                input, id, open.rank, tree, session, dimensions,
+            )?);
+        }
         values.push(value);
     }
     calls::subroutine(call, name, values, order, native, dimensions)
+}
+
+/// A typed pattern or cast can lose its declaration when converted to
+/// bits. Preserve its fixed ranges for C, including when it supplies the
+/// type of a conditional expression (7.7, 10.9, 35.5.6.1 and H.7.6).
+fn preserve_dpi_array_type(
+    value: Expr,
+    id: ExprId,
+    rank: usize,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Expr> {
+    use semantic_types::{ArrayKind, TyData};
+    // A conditional with a fixed array property can still be a heap
+    // handle. Its sequence layout supplies the dimensions.
+    if containers::native_type(id, tree.declarations(), tree, session, dimensions)?.is_some() {
+        return Ok(value);
+    }
+    let mut ty = expression_types::type_of(tree, session, id, tree.declarations(), dimensions)?;
+    let mut bounds = Vec::with_capacity(rank);
+    for _ in 0..rank {
+        let TyData::Array {
+            kind: ArrayKind::Fixed(range),
+            element,
+        } = session.types.data(ty)
+        else {
+            // The heap supplies the runtime shape of a sequence.
+            return Ok(value);
+        };
+        bounds.push((range.left, range.right));
+        ty = *element;
+    }
+    // An array-valued function can lack a scalar return width. Compute
+    // the layout from the checked element and all of its dimensions.
+    let element_width = match session.types.data(ty) {
+        TyData::Packed(packed) => usize::try_from(packed.bits()).ok(),
+        TyData::String => Some(celox_design::HANDLE_WIDTH),
+        TyData::Chandle | TyData::Real => Some(64),
+        TyData::Shortreal => Some(32),
+        _ => session
+            .types
+            .unpacked_struct(ty)
+            .map(|record| record.width()),
+    };
+    let width = element_width
+        .and_then(|width| width.checked_mul(parameters::packed_width(&bounds)?))
+        .ok_or_else(|| unsupported("DPI-C computed array width"))?;
+    let op = ObjectOp::DpiArrayValue {
+        width,
+        bounds,
+        strings: matches!(session.types.data(ty), TyData::String),
+    };
+    Ok(classes::object_call(op, vec![value]))
 }
 
 /// A writable record member uses a selection of the whole record instead
