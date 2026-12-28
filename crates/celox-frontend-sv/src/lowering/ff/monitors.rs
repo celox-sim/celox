@@ -61,10 +61,17 @@ pub(in crate::lowering) fn timed_clock(
             args,
             ..
         }) => {
-            let [Some(Expr::Ident(name))] = args.as_slice() else {
+            let [Some(event)] = args.as_slice() else {
                 return None;
             };
-            terms.insert(name.clone());
+            if let Expr::Ident(name) = event {
+                terms.insert(name.clone());
+            } else {
+                // A virtual modport selects one block when the wait
+                // starts. Only the selected event is the clock. Reading
+                // the handle to select a clockvar is allowed (16.14.6).
+                terms.extend(event.virtual_member_signals()?);
+            }
         }
         _ => return None,
     }

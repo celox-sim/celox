@@ -3019,6 +3019,22 @@ impl Callee {
 }
 
 impl Expr {
+    /// The per-instance signals of a single virtual member read (25.9).
+    /// Its generated selection and null check are part of one access.
+    pub fn virtual_member_signals(&self) -> Option<Vec<String>> {
+        if !matches!(self, Self::Mux { .. }) {
+            return None;
+        }
+        let expr = ast::Expr::from(self.clone());
+        let (_, arms) = ast::virtual_interfaces::read_chain(&expr)?;
+        arms.into_iter()
+            .map(|(_, value)| match value {
+                ast::Expr::Ident(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The value of a container handle, discarding captured queue locations.
     pub fn container_value(self) -> Self {
         Self::Call {

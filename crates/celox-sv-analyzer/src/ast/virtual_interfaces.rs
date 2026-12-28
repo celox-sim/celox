@@ -2669,7 +2669,7 @@ pub(super) fn without_event_blocks(stmt: &Stmt) -> Stmt {
 
 /// The handle and the arms of `expr` when it is a member read of
 /// [`read`]: a selection by id that ends in the `null` check.
-fn read_chain(expr: &Expr) -> Option<(&Expr, Vec<(&Expr, &Expr)>)> {
+pub(crate) fn read_chain(expr: &Expr) -> Option<(&Expr, Vec<(&Expr, &Expr)>)> {
     let mut arms = Vec::new();
     let mut handle = None;
     let mut current = expr;
