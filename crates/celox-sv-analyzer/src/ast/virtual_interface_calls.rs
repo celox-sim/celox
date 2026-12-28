@@ -17,9 +17,8 @@
 //! One subroutine serves every instance. Its formals belong to each call,
 //! as the call binds them before it knows the instance; its static
 //! variables belong to each instance (13.3.2): they are placeholders
-//! (`$vifstatic$I$v`) that the expansion repeats for every instance, held
-//! by the scope that makes the call, as the static storage of a subroutine
-//! called through an interface port is held by the calling module.
+//! (`$vifstatic$I$v`) that the expansion binds to the storage of each
+//! instance. Only the declaring interface initializes it.
 
 use super::*;
 use virtual_interfaces::{DefinitionId, VirtualInterface, VirtualInterfaceSignal};
@@ -38,8 +37,6 @@ pub(crate) struct Subroutines {
     pub(super) function_return_types: HashMap<String, FunctionReturnMetadata>,
     /// Their static variables, as placeholders for each instance.
     pub(super) statics: Vec<Signal>,
-    /// The initializer of those static variables.
-    pub(super) static_initializer: Option<InitialProcess>,
 }
 
 /// The subroutines of the specializations of parameterized interfaces, by
@@ -54,12 +51,26 @@ impl Subroutines {
         self.function_return_types
             .extend(found.function_return_types);
         self.statics.extend(found.statics);
-        if let Some(process) = found.static_initializer {
-            match &mut self.static_initializer {
-                Some(initializer) => initializer.body.extend(process.body),
-                None => self.static_initializer = Some(process),
-            }
-        }
+    }
+
+    /// The member names used by the owner of each static variable.
+    fn static_members(&self) -> Vec<virtual_interfaces::VirtualInterfaceMember> {
+        self.statics
+            .iter()
+            .filter_map(|signal| {
+                let VirtualInterfaceSignal::StaticPlaceholder { name, .. } =
+                    VirtualInterfaceSignal::of(&signal.name)?
+                else {
+                    return None;
+                };
+                Some(virtual_interfaces::VirtualInterfaceMember {
+                    clocking_input: None,
+                    name,
+                    r#type: virtual_interfaces::MemberType::Value(signal.r#type.clone()),
+                    is_net: false,
+                })
+            })
+            .collect()
     }
 }
 
@@ -111,9 +122,6 @@ pub(super) fn import(symbols: &mut scope::ScopeSymbols, calls: &Subroutines) {
         {
             symbols.state_signals.push(signal.clone());
         }
-    }
-    if let Some(initializer) = &calls.static_initializer {
-        symbols.initial_processes.push(initializer.clone());
     }
     for local in &calls.locals {
         if !symbols.locals.iter().any(|known| known.name == local.name) {
@@ -251,14 +259,15 @@ pub(super) fn build(
     for (key, declaration) in interfaces {
         let (subroutines, outward) =
             specialization(packages, design, key, declaration, &HashMap::default(), &[])?;
-        built.extend(subroutines);
-        if !outward.is_empty() {
-            pending.push((key.clone(), outward));
+        if !outward.is_empty() || !subroutines.statics.is_empty() {
+            pending.push((key.clone(), outward, subroutines.static_members()));
         }
+        built.extend(subroutines);
     }
-    for (key, outward) in pending {
+    for (key, outward, statics) in pending {
         if let Some(declaration) = declarations.interfaces.get_mut(&key) {
             declaration.outward = outward;
+            declaration.statics = statics;
         }
     }
     Ok(built)
@@ -305,13 +314,14 @@ pub(super) fn specializations(
         // them share.
         let (built, outward) = specialization(packages, design, key, declaration, &overrides, &[])?;
         repeat |= !built.subroutines.is_empty();
-        Arc::make_mut(&mut design.virtual_interface_calls).insert(key.clone(), Arc::new(built));
-        if !outward.is_empty()
+        if (!outward.is_empty() || !built.statics.is_empty())
             && let Some(declarations) = design.virtual_interfaces.as_mut()
             && let Some(declaration) = Arc::make_mut(declarations).interfaces.get_mut(key)
         {
             declaration.outward = outward;
+            declaration.statics = built.static_members();
         }
+        Arc::make_mut(&mut design.virtual_interface_calls).insert(key.clone(), Arc::new(built));
     }
     Ok(repeat)
 }
@@ -399,6 +409,12 @@ pub(super) fn resolve_outward(
             components.join("."),
             declaration.interface
         )));
+    }
+    if !built.statics.is_empty()
+        && let Some(declarations) = design.virtual_interfaces.as_mut()
+        && let Some(declaration) = Arc::make_mut(declarations).interfaces.get_mut(key)
+    {
+        declaration.statics = built.static_members();
     }
     Arc::make_mut(&mut design.virtual_interface_calls).insert(key.to_owned(), Arc::new(built));
     Ok(())
@@ -606,30 +622,6 @@ fn interface_subroutines(
         .collect();
     declarations::substitute_signal_local_constants(&mut statics, &constants);
     built.statics.extend(statics);
-    for process in bound
-        .initial_processes
-        .iter()
-        .filter(|p| p.is_initializer())
-    {
-        let body: Vec<_> = process
-            .body
-            .iter()
-            .filter(|stmt| matches!(stmt, Stmt::Assign { lhs, .. } if is_static(lhs.name())))
-            .cloned()
-            .collect();
-        if body.is_empty() {
-            continue;
-        }
-        match &mut built.static_initializer {
-            Some(initializer) => initializer.body.extend(body),
-            None => {
-                let mut initializer = process.clone();
-                initializer.body = body;
-                initializer.validation_body = Vec::new();
-                built.static_initializer = Some(initializer);
-            }
-        }
-    }
     let own: HashSet<String> = declaration
         .subroutines
         .keys()

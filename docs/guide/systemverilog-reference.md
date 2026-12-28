@@ -278,10 +278,6 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
   the reactive region set runs, so a program resuming after `#0` reads the
   new values. IEEE 1800-2023 4.5 evaluates them only once the reactive
   region set is empty. Icarus, Verilator, and xezim behave as Celox does.
-- **Static storage for calls through a virtual interface.** A task or
-  function called through a virtual interface keeps its static variables
-  per calling scope. Each call has its own copy of the formal arguments,
-  even for a static subroutine (13.3.2, 13.4.2, 25.9).
 - **Procedural `assign` override timing on indirect writes.** While a
   procedural `assign` is active, a write to its variable other than by a
   plain assignment statement (an output argument, a concatenation target, a
