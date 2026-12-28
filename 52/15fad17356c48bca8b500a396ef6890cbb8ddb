@@ -1,0 +1,1 @@
+Fix #7374 callback temporaries shadowing parameters used in packed widths and unpacked array bounds.
