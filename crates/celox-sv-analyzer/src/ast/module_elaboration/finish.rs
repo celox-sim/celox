@@ -642,6 +642,7 @@ impl ScopeElaboration<'_> {
                 .collect(),
             dpi_properties: dpi::properties(
                 &self.dpi_imports,
+                &self.imported.hierarchical_subroutines,
                 session
                     .classes
                     .values()

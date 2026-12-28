@@ -98,7 +98,7 @@ pub(super) fn subroutine(
 ) -> Converted<Expr> {
     if let Some(formals) = dimensions.subroutine_param_shapes.get(&name)
         && let [ports @ .., _, line] = formals.as_slice()
-        && line.dpi_caller
+        && line.dpi.caller
     {
         let pos = ports.len();
         if args.iter().skip(pos).any(Option::is_some)

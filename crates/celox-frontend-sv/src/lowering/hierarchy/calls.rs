@@ -108,6 +108,7 @@ impl CallTarget<'_> {
                         direction: param.direction,
                         r#type: resolve(&param.r#type)?,
                         has_default: param.default.is_some(),
+                        dpi: param.r#type.dpi_formal(),
                     })
                 })
                 .collect::<Result<_, sv::AnalyzerError>>()?,

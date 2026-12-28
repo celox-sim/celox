@@ -256,13 +256,13 @@ pub(in crate::ast) fn subroutine_argument_names(
                 .collect();
             if let Some(ports) = &native.ports {
                 for (port, shape) in ports.iter().zip(&mut param_shapes) {
-                    shape.dpi_open = dpi::OpenArray::forwarded(port, tree, session, &context)?
+                    shape.dpi.open = dpi::OpenArray::forwarded(port, tree, session, &context)?
                         .map(|(open, _)| open);
-                    shape.dpi_sized =
+                    shape.dpi.sized =
                         dpi::marked(port, tree.declarations(), "celox_dpi_sized_array");
-                    shape.dpi_scalar_output =
+                    shape.dpi.scalar_output =
                         dpi::marked(port, tree.declarations(), "celox_dpi_scalar_output");
-                    shape.dpi_caller = dpi::marked(port, tree.declarations(), "celox_dpi_caller");
+                    shape.dpi.caller = dpi::marked(port, tree.declarations(), "celox_dpi_caller");
                 }
             }
             let param_directions: Vec<ParamDirection> =
@@ -1198,7 +1198,7 @@ pub(in crate::ast) fn lower_subroutine(
                 .subroutine_param_shapes
                 .get(&qualified_name)
                 .and_then(|params| params.get(lowered_params.len()))
-                .filter(|shape| shape.dpi_open.is_some())
+                .filter(|shape| shape.dpi.open.is_some())
                 .cloned()
             {
                 builder.dims.insert(source.clone(), shape);
@@ -1224,13 +1224,7 @@ pub(in crate::ast) fn lower_subroutine(
             source_name: source,
             direction,
             r#type: interface_type(builder.session, tree, r#type, declaration_env, item)
-                .with_dpi_formal(
-                    dpi_shape.is_some_and(|shape| shape.dpi_sized),
-                    dpi_shape
-                        .and_then(|shape| shape.dpi_open)
-                        .map(|open| open.rank),
-                    dpi_shape.is_some_and(|shape| shape.dpi_scalar_output),
-                ),
+                .with_dpi_formal(dpi_shape.map(|shape| shape.dpi).unwrap_or_default()),
             default,
             leaves: Vec::new(),
         });

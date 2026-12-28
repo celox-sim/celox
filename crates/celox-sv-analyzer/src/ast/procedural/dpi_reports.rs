@@ -91,7 +91,7 @@ pub(in crate::ast) fn wrap_defaults(
                     .subroutine_param_shapes
                     .get(import.name())
                     .and_then(|shapes| shapes.get(position))
-                    .filter(|shape| shape.dpi_open.is_none());
+                    .filter(|shape| shape.dpi.open.is_none());
                 let mut value =
                     expression_binding::bind_value(root, syntax, tree, session, dimensions, shape)?;
                 item.expr(&mut value);
@@ -244,11 +244,11 @@ fn wrapper(
             } else {
                 dpi_direction(argument.direction())
             },
-            r#type: ir(session, r#type).with_dpi_formal(
-                argument.is_array() && !argument.is_open(),
-                argument.is_open().then_some(argument.dimensions().len()),
-                false,
-            ),
+            r#type: ir(session, r#type).with_dpi_formal(DpiFormal {
+                sized: argument.is_array() && !argument.is_open(),
+                open: dpi::OpenArray::new(argument),
+                ..DpiFormal::default()
+            }),
             default: None,
             leaves: Vec::new(),
         })
