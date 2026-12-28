@@ -1123,6 +1123,37 @@ void edit(msg_t *m, const char *s) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_scope_distinguishes_escaped_instance_arrays_from_literal_indices() {
+        let sv = r#"module Row;
+    import "DPI-C" context function int row_scope(input int literal_index);
+    initial if (!row_scope(0)) $fatal(1, "array element");
+endmodule
+module Single;
+    import "DPI-C" context function int row_scope(input int literal_index);
+    initial if (!row_scope(1)) $fatal(1, "literal index");
+endmodule
+module top;
+    Row \d.ev [1:0]();
+    Single \d.ev[1] ();
+    initial begin #1; $display("PASS"); end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int row_scope(int literal_index) {
+    svScope self = svGetScope();
+    svScope zero = svGetScopeFromName("top.\\d.ev [0]");
+    svScope one = svGetScopeFromName("top.\\d.ev [1]");
+    svScope single = svGetScopeFromName("top.\\d.ev[1]");
+    if (!self || !zero || !one || !single || zero == one ||
+            single == zero || single == one) return 0;
+    if (svGetScopeFromName(svGetNameFromScope(self)) != self) return 0;
+    return literal_index ? self == single : self == zero || self == one;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_program_scope() {
         check_dpi_scope("program");
     }

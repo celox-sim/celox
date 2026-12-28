@@ -1427,7 +1427,10 @@ pub(super) fn connect(
     if instance.array_element.is_some() {
         let first = parent.instances.len();
         let name = &instance.instance_name;
-        parent.append(&format!("{name}[{element}]"), child);
+        parent.append(
+            &celox_frontend_core::InstancePath::element_name(name, element),
+            child,
+        );
         parent.instances[first].indexed = true;
         for record in &mut parent.instances[first..] {
             record.path[0] = (name.clone(), element);
