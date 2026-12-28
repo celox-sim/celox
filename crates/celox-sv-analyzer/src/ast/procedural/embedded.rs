@@ -4,6 +4,7 @@ use celox_sv_syntax::{
     AssertionHeader, Declarations, EventControl, ExprKind, Procedure, ProcedureKind, StatementKind,
     TimingControlId, TimingControlKind, TimingEdge,
 };
+use std::collections::BTreeMap;
 
 /// With no loop, fork, or intervening suspension each assertion can be
 /// reached at most once per activation. Its pending instance needs one
@@ -30,6 +31,132 @@ fn edge(native: &Declarations, clock: TimingControlId) -> Option<(TimingEdge, &s
     Some((item.edge, instances::identifier_key(&name.spelling)))
 }
 
+/// A constant index can be part of a hierarchical name (23.6, 25.5,
+/// 27.4) or select bits of packed storage (7.4). Use the ordinary
+/// expression binder to tell which signal and which bits it denotes.
+#[derive(Default)]
+pub(in crate::ast) struct ClockSelections {
+    syntax: Option<BTreeMap<usize, celox_sv_syntax::ExprId>>,
+}
+
+pub(in crate::ast) struct Selected {
+    syntax: celox_sv_syntax::ExprId,
+    signal: String,
+    bits: BitRange,
+}
+
+type Selections = BTreeMap<usize, Selected>;
+
+impl Selected {
+    fn portion(&self) -> Portion<'static> {
+        match self.bits {
+            Some((low, high)) => Portion::Bits(low, high),
+            None => Portion::Members(Vec::new()),
+        }
+    }
+}
+
+impl ClockSelections {
+    /// Index syntax once per scope. Each generate iteration can give
+    /// the same authored index a different value.
+    fn index(native: &Declarations) -> BTreeMap<usize, celox_sv_syntax::ExprId> {
+        let mut paths = BTreeMap::new();
+        for (id, node) in native.expression_nodes() {
+            let mut part = node;
+            while let ExprKind::Member { expression, .. } = &part.kind {
+                part = native.expression(*expression);
+            }
+            if matches!(part.kind, ExprKind::Select { .. }) {
+                // For p[0].state.clk keep the full path, not p[0].
+                let best = paths.entry(node.tokens.start).or_insert(id);
+                if node.tokens.end > native.expression(*best).tokens.end {
+                    *best = id;
+                }
+            }
+        }
+        paths
+    }
+
+    // A procedural declaration can hide a parameter used by the
+    // enclosing scope (6.20.5, 6.21). The module's dimensions alone
+    // cannot establish the value of such an index.
+    fn uses_local(
+        root: celox_sv_syntax::ExprId,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        dimensions: &PackedDimensions,
+    ) -> bool {
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            let kind = &tree.declarations().expression(id).kind;
+            if let ExprKind::Name(name) = kind
+                && validation::local_constant_shadow(tree, session, dimensions, name.value(), id)
+            {
+                return true;
+            }
+            pending.extend(effects::operands(kind));
+        }
+        false
+    }
+
+    fn bind(
+        &mut self,
+        procedure: &Procedure,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        dimensions: &PackedDimensions,
+    ) -> Selections {
+        let mut names = Selections::new();
+        let native = tree.declarations();
+        let syntax = self.syntax.get_or_insert_with(|| Self::index(native));
+        let locals = procedure.authored_statements.iter().any(|id| {
+            matches!(
+                native.statement(*id).kind,
+                StatementKind::Declaration(_) | StatementKind::Loop { .. }
+            )
+        });
+        let mut bind = |id| {
+            if locals && Self::uses_local(id, tree, session, dimensions) {
+                return None;
+            }
+            let target =
+                expression_binding::selected_lvalue(id, native, tree, session, dimensions, false)
+                    .ok()?;
+            let bits = match &target {
+                LValue::Ident(_) => None,
+                LValue::Select { msb, lsb, .. } => {
+                    let value =
+                        |bound| eval_ast_const_expr(&tree.functions, bound, &dimensions.const_env);
+                    let (a, b) = (value(msb)?, value(lsb)?);
+                    Some((a.min(b), a.max(b)))
+                }
+                _ => return None,
+            };
+            Some(Selected {
+                syntax: id,
+                signal: target.name().to_owned(),
+                bits,
+            })
+        };
+        for (&at, &root) in syntax.range(procedure.tokens.range()) {
+            let mut id = root;
+            // Keep the longest statically bound prefix. In p[0].clocks[i]
+            // a dynamic i reads the entire vector of p[0] and the index,
+            // but no part of p[1] (16.14.6 c.2).
+            while let ExprKind::Select { expression, .. } | ExprKind::Member { expression, .. } =
+                native.expression(id).kind
+            {
+                if let Some(reference) = bind(id) {
+                    names.insert(at, reference);
+                    break;
+                }
+                id = expression;
+            }
+        }
+        names
+    }
+}
+
 /// An immediate assertion becomes an ordinary conditional in the IR.
 /// Before that distinction is lost, check each event expression for
 /// uses outside assertions (16.14.6 c.2). A packed member selection
@@ -39,7 +166,9 @@ pub(in crate::ast) fn assertion_clock_uses(
     tree: &AnalysisContext<'_>,
     item: &generate::Item,
     dimensions: &PackedDimensions,
-) -> Vec<bool> {
+    session: &mut Session,
+    paths: &mut ClockSelections,
+) -> (Vec<bool>, Selections) {
     let native = tree.declarations();
     let mut event = None;
     let mut spans = Vec::new();
@@ -49,50 +178,80 @@ pub(in crate::ast) fn assertion_clock_uses(
             StatementKind::Assertion { .. } => spans.push(stmt.tokens),
             StatementKind::Timing { control, .. } => {
                 if event.replace(native.timing_control(control)).is_some() {
-                    return Vec::new();
+                    return Default::default();
                 }
             }
             _ => {}
         }
     }
     let Some(event) = event else {
-        return Vec::new();
+        return Default::default();
     };
+    let TimingControlKind::Event(control) = &event.kind else {
+        return Default::default();
+    };
+    // Simple controls with no assertions use the bound reads and writes.
+    // Only inspect selections in a procedure that can need them.
     if spans.is_empty() {
-        let TimingControlKind::Event(EventControl::Items(items)) = &event.kind else {
-            return Vec::new();
+        let EventControl::Items(items) = control else {
+            return Default::default();
         };
         if !items.iter().any(|item| {
             matches!(
                 &native
                     .expression(expression_binding::ungroup(item.expression, native))
                     .kind,
-                ExprKind::Member { .. }
+                ExprKind::Member { .. } | ExprKind::Select { .. }
             )
         }) {
-            // Use the bound reads and writes. A list on a timed process
-            // must still identify every event of the original control.
-            return if items.len() > 1 {
+            // A list on a timed process must identify every event.
+            let uses = if items.len() > 1 {
                 vec![false; items.len()]
             } else {
                 Vec::new()
             };
+            return (uses, Selections::new());
         }
     }
+    let selections = paths.bind(procedure, tree, session, dimensions);
+    let assertions = !spans.is_empty();
     spans.push(event.tokens);
     let Some(other) = outside_terms(
         tree,
         item,
         dimensions,
+        &selections,
         native.statement(procedure.body).tokens,
         spans,
     ) else {
-        return Vec::new();
+        return (Vec::new(), selections);
     };
     let tokens = native.token_slice();
     let allowed = |expr| {
+        let range = native
+            .expression(expression_binding::ungroup(expr, native))
+            .tokens;
+        if selections
+            .get(&range.start)
+            .is_some_and(|reference| native.expression(reference.syntax).tokens == range)
+        {
+            // An index may itself read a signal, including when it
+            // folds. Compare all the event's terms with the body.
+            let Some(event) = outside_terms(tree, item, dimensions, &selections, range, Vec::new())
+            else {
+                return false;
+            };
+            return event.paths.into_iter().all(|(name, portions)| {
+                portions
+                    .into_iter()
+                    .all(|portion| !other.uses(&name, portion))
+            });
+        }
         if let Some(path) = reference_path(native, expr) {
             return !other.mentions(&path);
+        }
+        if !assertions {
+            return false;
         }
         let Some(terms) = tokens.get_range(native.expression(expr).tokens.range()) else {
             return false;
@@ -100,13 +259,12 @@ pub(in crate::ast) fn assertion_clock_uses(
         let mut names = terms.filter_map(identifier).peekable();
         names.peek().is_some() && names.all(|name| !other.names.contains(name))
     };
-    match &event.kind {
-        TimingControlKind::Event(EventControl::Named(expr)) => vec![allowed(*expr)],
-        TimingControlKind::Event(EventControl::Items(items)) => {
-            items.iter().map(|item| allowed(item.expression)).collect()
-        }
+    let uses = match control {
+        EventControl::Named(expr) => vec![allowed(*expr)],
+        EventControl::Items(items) => items.iter().map(|item| allowed(item.expression)).collect(),
         _ => Vec::new(),
-    }
+    };
+    (uses, selections)
 }
 
 impl BodyBuilder<'_, '_, '_> {
@@ -351,6 +509,14 @@ impl<'a> Terms<'a> {
                 path.push(member);
             }
             self.names.extend(path.iter().copied());
+            // Two indices can use the same parameter or call the same
+            // function without reading any common storage.
+            if path.len() == 1
+                && (self.dimensions.const_env.contains_key(name)
+                    || tokens.peek().is_some_and(|token| token.text == "("))
+            {
+                continue;
+            }
             let (signal, portion) = self.resolve(&path);
             self.paths.entry(signal).or_default().insert(portion);
         }
@@ -391,7 +557,11 @@ impl<'a> Terms<'a> {
 
     fn mentions(&self, path: &[&str]) -> bool {
         let (name, portion) = self.resolve(path);
-        self.tree.imported.instance_aliases.any(&name, |term| {
+        self.uses(&name, portion)
+    }
+
+    fn uses(&self, name: &str, portion: Portion<'_>) -> bool {
+        self.tree.imported.instance_aliases.any(name, |term| {
             self.paths
                 .get(term)
                 .is_some_and(|uses| uses.iter().any(|other| portion.overlaps(other)))
@@ -406,10 +576,12 @@ fn outside_terms<'a>(
     tree: &'a AnalysisContext<'a>,
     item: &'a generate::Item,
     dimensions: &'a PackedDimensions,
+    selections: &'a Selections,
     range: celox_sv_syntax::TokenRange,
     mut spans: Vec<celox_sv_syntax::TokenRange>,
 ) -> Option<Terms<'a>> {
-    let tokens = tree.declarations().token_slice();
+    let native = tree.declarations();
+    let tokens = native.token_slice();
     let mut names = Terms {
         tree,
         item,
@@ -417,15 +589,55 @@ fn outside_terms<'a>(
         paths: HashMap::default(),
         names: HashSet::default(),
     };
+    let mut pending = Vec::new();
     spans.sort_unstable_by_key(|span| span.start);
     let mut start = range.start;
     for span in spans {
         if start < span.start {
-            names.collect(tokens.get_range(start..span.start)?);
+            pending.push(start..span.start);
         }
         start = start.max(span.end);
     }
-    names.collect(tokens.get_range(start..range.end)?);
+    if start < range.end {
+        pending.push(start..range.end);
+    }
+    while let Some(span) = pending.pop() {
+        let mut start = span.start;
+        for (&at, reference) in selections.range(span.clone()) {
+            let end = native.expression(reference.syntax).tokens.end;
+            if at < start || end > span.end {
+                continue;
+            }
+            names.collect(tokens.get_range(start..at)?);
+            names
+                .names
+                .extend(tokens.get_range(at..end)?.filter_map(identifier));
+            names
+                .paths
+                .entry(item.name(&reference.signal))
+                .or_default()
+                .insert(reference.portion());
+            // Binding v[pick(clk)] can yield v[0] even though the
+            // argument reads clk. Scan the indices separately, using
+            // the same selection map for nested paths like p[0].clk.
+            let mut id = reference.syntax;
+            loop {
+                match &native.expression(id).kind {
+                    ExprKind::Select {
+                        expression,
+                        dimension,
+                    } => {
+                        pending.push(dimension.tokens.range());
+                        id = *expression;
+                    }
+                    ExprKind::Member { expression, .. } => id = *expression,
+                    _ => break,
+                }
+            }
+            start = end;
+        }
+        names.collect(tokens.get_range(start..span.end)?);
+    }
     Some(names)
 }
 
@@ -437,6 +649,7 @@ impl EmbeddedAssertions {
         tree: &AnalysisContext<'_>,
         item: &generate::Item,
         dimensions: &PackedDimensions,
+        selections: &Selections,
     ) -> Option<Self> {
         let native = tree.declarations();
         if procedure.kind != ProcedureKind::Always {
@@ -501,7 +714,10 @@ impl EmbeddedAssertions {
         {
             return None;
         }
-        if infer && outside_terms(tree, item, dimensions, range, assertions)?.mentions(&[event.1]) {
+        if infer
+            && outside_terms(tree, item, dimensions, selections, range, assertions)?
+                .mentions(&[event.1])
+        {
             return None;
         }
         Some(Self {

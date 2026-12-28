@@ -101,6 +101,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "concurrent_assertions::history_on_disjoint_union_bits at 1527:3: assert_eq q: expected 0xb, got 0x17",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::history_on_disjoint_union_bits",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "concurrent_assertions::labeled_assertion_actions_name_the_label",

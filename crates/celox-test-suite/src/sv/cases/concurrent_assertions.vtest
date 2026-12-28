@@ -1443,3 +1443,85 @@ endmodule
 "#)
   (top Top) (run_until 6)
   (assert_eq value 23) (assert_eq ticks 2) (assert_eq resets 1))
+
+(case history_on_interface_array_port
+  ; An index identifies an instance in a hierarchical name (23.6).
+  ; Only the assertion reads the clock of the selected lane (16.14.6).
+  (source "ports.sv" #"
+interface Lane;
+    bit clk;
+    int data;
+    modport reader(input clk, data);
+endinterface
+module Monitor(Lane.reader p[6:5], output int q);
+    localparam int SELECTED = 5;
+    always_ff @(posedge p[SELECTED].clk) begin
+        assert (p[5].clk);
+        if (!p[6].clk) q <= $past(p[5].data);
+    end
+endmodule
+module Top(output int q);
+    Lane lanes[0:1]();
+    Monitor m(lanes, q);
+    initial begin
+        lanes[1].data = 13;
+        #1 lanes[1].clk = 1;
+        #1 lanes[1].clk = 0; lanes[1].data = 21;
+        #1 lanes[0].clk = 1;
+        #1 lanes[0].clk = 0;
+        #1 lanes[1].clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq q 13))
+
+(case history_on_generate_array_clock
+  ; The other instance of the generate block has a different clock.
+  (source "lanes.sv" #"
+module Top(output int q);
+    for (genvar i = 0; i < 2; i++) begin : lane
+        bit clk;
+        int data;
+        if (i == 1) begin : monitor
+            always @(posedge clk) begin
+                assert (clk);
+                if (!lane[i-1].clk) q = $past(data);
+            end
+            initial begin
+                data = 11;
+                #1 clk = 1;
+                #1 clk = 0; data = 23;
+                #1 clk = 1;
+            end
+        end
+    end
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq q 11))
+
+(case history_on_disjoint_union_bits
+  ; A packed union overlays its views (7.3.1). The low bit is used
+  ; as an edge and in an assertion. Only the high bit is read by
+  ; the ordinary condition (16.14.6).
+  (source "bits.sv" #"
+module Top(output int q);
+    union packed { bit [0:1] flags; bit [2:1] data; } u;
+    int a;
+    always_ff @(posedge u.flags[1]) begin
+        assert (u.flags[1]);
+        if (!u.data[2]) q <= $past(a);
+    end
+    initial begin
+        a = 11;
+        #1 u.flags[1] = 1;
+        #1 u.flags[1] = 0; a = 23;
+        #1 u.data[2] = 1;
+        #1 u.data[2] = 0;
+        #1 u.flags[1] = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq q 11))

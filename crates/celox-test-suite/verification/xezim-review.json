@@ -1866,6 +1866,10 @@
     "sv_function_query_bounds": {
       "title": "Array queries on function calls flatten the declared packed range and evaluate the operand",
       "standard": "IEEE 1800-2023 13.4.1, 20.6.2, 20.7"
+    },
+    "sv_past_packed_union_clock": {
+      "title": "A clock on a packed union member makes $past return the current sample",
+      "standard": "IEEE 1800-2023 7.3.1, 16.9.3, 16.14.6 c.2"
     }
   },
   "cases": [
@@ -8651,6 +8655,14 @@
       "classification": "xezim_bug",
       "bug": "sv_typename",
       "note": "The function returns logic [12:5] through a package typedef. xezim 0.11.7 prints logic for the call and reg[12:5] for a variable of the same type. With the packed range directly on a local function, it prints logic[12:5] for the call. Verilator 5.052 and 5.054 pass the case and slang reports logic[12:5] for both calls."
+    },
+    {
+      "suite": "sv",
+      "name": "concurrent_assertions::history_on_disjoint_union_bits",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_past_packed_union_clock",
+      "note": "xezim 0.11.7 returns 23. The low bit has positive edges at times 1 and 5. The high bit is a distinct term, so $past(a) at time 5 must return 11 from time 1. The mismatch persists with the high bit held low and disappears when a wire carries the low bit to the event control."
     }
   ]
 }
