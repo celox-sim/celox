@@ -998,3 +998,33 @@ endmodule
   "#)
   (top Top) (run_until 0)
   (assert_eq result 42))
+
+(case upward_calls_in_parameterized_parents
+  ; The shared worker calls functions and tasks in its own ancestor (23.8).
+  (source "upward_calls.sv" #"
+module Worker(output int value);
+    initial begin
+        value = Owner.transform(Owner.Gain);
+        Owner.finish_value(value);
+    end
+endmodule
+module Link(output int value);
+    Worker worker(value);
+endmodule
+module Owner #(parameter int Gain = 2)(output int value);
+    function automatic int transform(input int v);
+        return v * Gain;
+    endfunction
+    task automatic finish_value(inout int v);
+        v += Gain;
+    endtask
+    Link link(value);
+endmodule
+module Top(output int a, b, c);
+    Owner first(a);
+    Owner #(.Gain(3)) second(b);
+    Owner third(c);
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq a 6) (assert_eq b 12) (assert_eq c 6))
