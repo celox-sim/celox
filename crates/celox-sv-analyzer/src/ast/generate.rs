@@ -1962,10 +1962,17 @@ impl<'a> Elaborator<'a, '_> {
                     )));
                 }
                 Arc::make_mut(&mut scope.shadowed).insert(name.clone());
-                scope.names.insert(
-                    name.clone(),
-                    format!("{}.{}", scope.path, scope_component(&name)),
-                );
+                let qualified = format!("{}.{}", scope.path, scope_component(&name));
+                // A synthesized block name is unavailable to a hierarchical
+                // reference from another instance (23.6, 27.6).
+                if self.keep_parameters && scope.unnamed_scope_len == 0 {
+                    // Keep the terminator of an escaped block name
+                    // separate from an index that follows it (5.6.1).
+                    let mut path = scope.blocks.clone();
+                    path.push(name.clone());
+                    self.scopes.subroutines.insert(path, qualified.clone());
+                }
+                scope.names.insert(name, qualified);
             }
             let mut signals = Vec::new();
             signals_from_body_item(

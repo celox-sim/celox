@@ -107,10 +107,12 @@ pub(in crate::ast) fn hierarchical_function_name(
     dimensions: &PackedDimensions,
 ) -> Option<String> {
     let parts = hierarchical_callee(tree, session, id, native, dimensions)?;
+    let root = usize::from(matches!(&parts[..], [prefix, module, ..]
+        if prefix == "$root" && timescales::is_design_root(tree, module)));
     // A task or function of the calling module may be qualified by the
     // module name (23.8). Bind the original declaration, preserving its
     // storage and call graph instead of importing a copy of the module.
-    if let [module, member] = &parts[..]
+    if let [module, member] = &parts[root..]
         && let Ok(unit) = tree.root_unit()
         && unit.kind == celox_sv_syntax::UnitKind::Module
         && unit.name.value() == module
@@ -127,21 +129,34 @@ pub(in crate::ast) fn hierarchical_function_name(
                 }
                 _ => false,
             })
-        && scope::module_name_unshadowed(native, unit)
+        && (root == 1 || scope::module_name_unshadowed(native, unit))
     {
         return Some(member.clone());
     }
     let mut path = parts.join(".");
-    if parts.iter().any(|part| part.starts_with('\\')) {
-        let mut qualified = parts.clone();
-        qualify_escaped_components(id, native, &mut qualified);
-        let candidate = qualified.join(".");
-        if dimensions
-            .generated_subroutines
-            .names(parts.last()?)
-            .contains(&candidate)
+    let generated = dimensions.generated_subroutines.names(parts.last()?);
+    if !generated.is_empty() {
+        let mut qualified = parts;
+        if qualified.iter().any(|part| part.starts_with('\\')) {
+            qualify_escaped_components(id, native, &mut qualified);
+            let candidate = qualified.join(".");
+            if generated.contains(&candidate) {
+                path = candidate;
+            }
+        }
+        // The module name can also prefix the path of a generated
+        // declaration of this very instance (23.8).
+        if let [module, rest @ ..] = &qualified[root..]
+            && rest.len() > 1
+            && let Ok(unit) = tree.root_unit()
+            && unit.kind == celox_sv_syntax::UnitKind::Module
+            && unit.name.value() == module
+            && (root == 1 || scope::module_name_unshadowed(native, unit))
         {
-            path = candidate;
+            let candidate = rest.join(".");
+            if generated.contains(&candidate) {
+                path = candidate;
+            }
         }
     }
     // A task or function of a generated block is declared under the
@@ -180,7 +195,11 @@ fn qualify_escaped_components(mut id: ExprId, native: &Declarations, parts: &mut
             _ => return,
         };
         let key = instances::identifier_key(&name.spelling);
-        if key.starts_with('\\') && part.starts_with(key) {
+        if key.starts_with('\\')
+            && part
+                .strip_prefix(key)
+                .is_some_and(|rest| !rest.starts_with(' '))
+        {
             part.insert(key.len(), ' ');
         }
     }
@@ -228,6 +247,26 @@ pub(in crate::ast) fn callable_name(
 /// instance indices, constant expressions, evaluated (IEEE 1800-2023 23.6):
 /// `None` for a callee that is no dotted name.
 pub(in crate::ast) fn hierarchical_callee(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: ExprId,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+) -> Option<Vec<String>> {
+    let mut parts = hierarchical_member(tree, session, id, native, dimensions)?;
+    // Calls across an instance boundary use the exact generate scope
+    // components supplied by the declaring module. Leave the final
+    // subroutine name in the ordinary identifier namespace.
+    let (_, prefix) = parts.split_last_mut()?;
+    if prefix.iter().any(|part| part.starts_with('\\'))
+        && let ExprKind::Member { expression, .. } = native.expression(ungroup(id, native)).kind
+    {
+        qualify_escaped_components(expression, native, prefix);
+    }
+    Some(parts)
+}
+
+pub(in crate::ast) fn hierarchical_member(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     id: ExprId,
