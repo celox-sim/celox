@@ -2053,6 +2053,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\n<case>/source_0.sv:14: Error: System task/function $typename() is not defined by any module.\n",
+      "expectation": "Simulation",
+      "name": "system_functions::typename_function_result",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

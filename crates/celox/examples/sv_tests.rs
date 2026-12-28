@@ -1245,6 +1245,37 @@ short sample(int x) { return ++calls; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_typename_keeps_the_declared_result_without_invoking_c() {
+        let sv = r#"interface Adapter;
+    import "DPI-C" context function shortint unsigned convert(input int arg);
+endinterface
+package pkg;
+    virtual Adapter via;
+    function automatic string name();
+        return $typename(via.convert(41));
+    endfunction
+endpackage
+module top;
+    typedef enum int { Idle = 1, Done = 2 } result_t;
+    import "DPI-C" function result_t status(input int arg);
+    result_t value;
+    Adapter device();
+    initial begin
+        if ($typename(status(0)) != $typename(value)) $fatal(1, "enum result");
+        if (pkg::name() != "shortint unsigned") $fatal(1, "unsigned result");
+        if (device.convert(40) != 42) $fatal(1, "unevaluated call");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int calls;
+int status(int arg) { ++calls; return 1; }
+unsigned short convert(int arg) { return arg + 2 + calls++; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_import_uses_enum_and_array_typedefs_of_its_interface() {
         let sv = r#"interface Pipe #(parameter int N = 2);
     typedef enum int { WAITING = 17, READY = 25 } state_t;

@@ -8643,6 +8643,14 @@
       "classification": "xezim_bug",
       "bug": "sv_function_query_bounds",
       "note": "The function returns logic [12:5]. Its bounds yield 1205 with no calls. xezim 0.11.7 reports 700 and calls the function three times in the reduced case. Even without an interface, $left and $right return 7 and 0 on a function result, but 12 and 5 on a variable of the same type. Verilator 5.054 passes and slang resolves both bounds to 12 and 5."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::typename_function_result",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_typename",
+      "note": "The function returns logic [12:5] through a package typedef. xezim 0.11.7 prints logic for the call and reg[12:5] for a variable of the same type. With the packed range directly on a local function, it prints logic[12:5] for the call. Verilator 5.052 and 5.054 pass the case and slang reports logic[12:5] for both calls."
     }
   ]
 }
