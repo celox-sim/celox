@@ -227,7 +227,9 @@ pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
 pub struct GenerateScopes {
     pub(crate) parameters: crate::HashMap<Vec<String>, GeneratedParameter>,
     pub(crate) floating: crate::HashMap<Vec<String>, FloatingParameter>,
-    pub(crate) subroutines: crate::HashMap<Vec<String>, String>,
+    /// Elaborated name and the length in bytes of the innermost
+    /// synthesized scope prefix, or zero for an externally visible name.
+    pub(crate) subroutines: crate::HashMap<Vec<String>, (String, usize)>,
     pub(crate) roots: fxhash::FxHashSet<String>,
 }
 
@@ -295,7 +297,48 @@ impl GenerateScopes {
     /// The elaborated name of a task, function or DPI import declared
     /// in named generate blocks visible to another instance (23.6, 27.6).
     pub fn subroutine(&self, path: &[String]) -> Option<&str> {
-        self.subroutines.get(path).map(String::as_str)
+        self.subroutines
+            .get(path)
+            .and_then(|(name, private)| (*private == 0).then_some(name.as_str()))
+    }
+
+    /// Resolve a call from a child instance through its enclosing generate
+    /// blocks, innermost first (23.8). An unnamed block is visible from
+    /// within but its synthesized name cannot be used to enter it (27.6).
+    pub fn enclosing_subroutine(&self, instance: &str, components: &[String]) -> Option<&str> {
+        if self.subroutines.is_empty() {
+            return None;
+        }
+        // An escaped component can contain dots. It keeps its whitespace
+        // terminator before a generate index or the next component (5.6.1).
+        let mut path = Vec::new();
+        let mut rest = instance;
+        loop {
+            let tail = if rest.starts_with('\\') {
+                rest.split_once(' ').map_or("", |(_, suffix)| suffix)
+            } else {
+                rest
+            };
+            let Some((_, next)) = tail.split_once('.') else {
+                break;
+            };
+            path.push(rest[..rest.len() - next.len() - 1].to_owned());
+            rest = next;
+        }
+        // Include the trailing dot in the prefix length.
+        let mut prefix = instance.len() - rest.len();
+        while !path.is_empty() {
+            let count = path.len();
+            path.extend_from_slice(components);
+            if let Some((name, private)) = self.subroutines.get(&path)
+                && *private < prefix
+            {
+                return Some(name);
+            }
+            prefix -= path[count - 1].len() + 1;
+            path.truncate(count - 1);
+        }
+        None
     }
 
     pub fn declares(&self, component: &str) -> bool {

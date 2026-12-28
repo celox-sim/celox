@@ -236,6 +236,13 @@ pub(super) fn compose(
     }
 }
 
+/// The instances of a child specialization in one parent, in source order.
+#[derive(Clone)]
+pub(super) struct Parent {
+    id: ModuleId,
+    indices: Vec<usize>,
+}
+
 /// The specialized hierarchy, for following names through it.
 pub(super) struct Hierarchy<'a> {
     root: ModuleId,
@@ -247,7 +254,7 @@ pub(super) struct Hierarchy<'a> {
     elaborated: &'a HashMap<ModuleId, ElaboratedModule>,
     analyzed: &'a HashMap<String, AnalyzedSvModule>,
     /// The specializations that instantiate each specialization.
-    parents: HashMap<ModuleId, Vec<ModuleId>>,
+    parents: HashMap<ModuleId, Vec<Parent>>,
 }
 
 /// Distinguish an invalid name from a valid name whose binding differs
@@ -256,7 +263,7 @@ pub(super) enum ResolutionError {
     Invalid(sv::AnalyzerError),
     Specialize {
         child: ModuleId,
-        parents: Vec<ModuleId>,
+        groups: Vec<Parent>,
     },
 }
 
@@ -279,28 +286,27 @@ pub(super) fn bind(
         || resolve_call(hierarchy, module, components, calls)?)
 }
 
-/// Keep the existing specialization for the first parent. Each other
-/// parent gets one copy of the child for all its instances. If a caller
+/// Instances sharing a binding use one specialization, keeping the
+/// original id for the first group in source order. If a caller
 /// is further below this fork, resolving again propagates the distinction
 /// down to that caller without duplicating unrelated siblings.
 pub(super) fn split(
     child: ModuleId,
     original: LoweredSvModuleKey,
-    mut parents: Vec<ModuleId>,
+    mut groups: Vec<Parent>,
     modules: &mut HashMap<LoweredSvModuleKey, ModuleId>,
     elaborated: &mut HashMap<ModuleId, ElaboratedModule>,
     pending: &mut Vec<ModuleId>,
     complete: &mut HashMap<ModuleId, sv::Ir>,
 ) {
-    parents.sort_unstable();
-    for parent in parents.into_iter().skip(1) {
+    groups.sort_unstable_by_key(|group| (group.id, group.indices[0]));
+    for group in groups.into_iter().skip(1) {
         let id = ModuleId(modules.len());
         let mut key = original.clone();
         key.upward_variant = Some(id);
-        for instance in &mut elaborated.get_mut(&parent).unwrap().instances {
-            if LoweredSvModuleKey::instance_key(instance) == original {
-                instance.upward_variant = Some(id);
-            }
+        let parent = elaborated.get_mut(&group.id).unwrap();
+        for index in group.indices {
+            parent.instances[index].upward_variant = Some(id);
         }
         modules.insert(key, id);
         elaborated.insert(id, elaborated[&child].clone());
@@ -386,6 +392,28 @@ impl HierarchicalReference {
 }
 
 impl Found {
+    fn subroutine(
+        module: ModuleId,
+        path: Vec<(String, usize)>,
+        length: usize,
+        target: String,
+        receiver: Option<String>,
+    ) -> Self {
+        Self {
+            rooted: false,
+            levels: 0,
+            path,
+            length,
+            selects: false,
+            constant: None,
+            receiver,
+            target,
+            r#type: subroutine_placeholder_type(),
+            is_net: false,
+            modules: vec![module],
+        }
+    }
+
     /// Program signals and subroutines may be referenced from another
     /// program, but design code cannot read or write those signals or
     /// call that code (24.3, 24.3.1). A parameter is a named constant.
@@ -466,13 +494,20 @@ impl<'a> Hierarchy<'a> {
         elaborated: &'a HashMap<ModuleId, ElaboratedModule>,
         analyzed: &'a HashMap<String, AnalyzedSvModule>,
     ) -> Self {
-        let mut parents: HashMap<ModuleId, Vec<ModuleId>> = HashMap::default();
+        let mut parents: HashMap<ModuleId, Vec<Parent>> = HashMap::default();
         for (&parent, module) in elaborated {
-            for instance in module.instances() {
+            for (index, instance) in module.instances().iter().enumerate() {
                 if let Some(&child) = module_ids.get(&LoweredSvModuleKey::instance_key(instance)) {
                     let parents = parents.entry(child).or_default();
-                    if !parents.contains(&parent) {
-                        parents.push(parent);
+                    if let Some(last) = parents.last_mut()
+                        && last.id == parent
+                    {
+                        last.indices.push(index);
+                    } else {
+                        parents.push(Parent {
+                            id: parent,
+                            indices: vec![index],
+                        });
                     }
                 }
             }
@@ -561,19 +596,13 @@ impl<'a> Hierarchy<'a> {
                         _ => return Ok(None),
                     }
                 };
-            return Ok(Some(Found {
-                rooted: false,
-                levels: 0,
+            return Ok(Some(Found::subroutine(
+                module,
                 path,
-                length: components.len(),
-                selects: false,
-                constant: None,
-                receiver,
+                components.len(),
                 target,
-                r#type: subroutine_placeholder_type(),
-                is_net: false,
-                modules: vec![module],
-            }));
+                receiver,
+            )));
         }
         let Some((length, selects, target, r#type, is_net)) =
             (at + 1..=components.len()).rev().find_map(|end| {
@@ -673,6 +702,49 @@ impl<'a> Hierarchy<'a> {
         Ok(None)
     }
 
+    /// The instantiation's parent scope may be a generate block (23.8).
+    /// Only a call that distinguishes blocks needs separate analyses of
+    /// two instances of the same child under this parent.
+    fn enclosing_call(
+        &self,
+        parent: &Parent,
+        child: ModuleId,
+        components: &[String],
+    ) -> Result<Option<Found>, ResolutionError> {
+        let module = &self.elaborated[&parent.id];
+        let target = |index: usize| {
+            module
+                .generated_parameters
+                .enclosing_subroutine(&module.instances[index].instance_name, components)
+        };
+        let name = target(parent.indices[0]);
+        if parent.indices.iter().skip(1).any(|&i| target(i) != name) {
+            let mut groups: HashMap<Option<&str>, Vec<usize>> = HashMap::default();
+            for &index in &parent.indices {
+                groups.entry(target(index)).or_default().push(index);
+            }
+            return Err(ResolutionError::Specialize {
+                child,
+                groups: groups
+                    .into_values()
+                    .map(|indices| Parent {
+                        id: parent.id,
+                        indices,
+                    })
+                    .collect(),
+            });
+        }
+        Ok(name.map(|name| {
+            Found::subroutine(
+                parent.id,
+                Vec::new(),
+                components.len(),
+                name.to_owned(),
+                None,
+            )
+        }))
+    }
+
     /// Follow a name upwards from every instance of `module` (IEEE 1800-2023
     /// 23.8): at each enclosing instance, from an instance of its scope or
     /// from its module name. The name must denote the same relative object
@@ -690,16 +762,23 @@ impl<'a> Hierarchy<'a> {
         if parents.is_empty() {
             return Ok(None);
         }
-        for &parent in parents {
-            let from_parent = match memo.get(&parent) {
-                Some(cached) => cached.clone(),
-                None => {
-                    let resolved = match self.downward(parent, components, lookup)? {
-                        Some(found) => Some(found),
-                        None => self.upward(parent, components, memo, lookup)?,
-                    };
-                    memo.insert(parent, resolved.clone());
-                    resolved
+        for group in parents {
+            let parent = group.id;
+            let from_parent = if lookup == Lookup::Subroutine
+                && let Some(found) = self.enclosing_call(group, module, components)?
+            {
+                Some(found)
+            } else {
+                match memo.get(&parent) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let resolved = match self.downward(parent, components, lookup)? {
+                            Some(found) => Some(found),
+                            None => self.upward(parent, components, memo, lookup)?,
+                        };
+                        memo.insert(parent, resolved.clone());
+                        resolved
+                    }
                 }
             };
             let Some(mut from_parent) = from_parent else {
@@ -714,14 +793,16 @@ impl<'a> Hierarchy<'a> {
                 // per analysis. Unlike a signal, neither can be rebound
                 // through a per-instance storage alias.
                 Some(first)
-                    if (lookup == Lookup::Subroutine && first.modules != from_parent.modules)
+                    if (lookup == Lookup::Subroutine
+                        && (first.modules != from_parent.modules
+                            || first.target != from_parent.target))
                         || (first.constant.is_some()
                             && from_parent.constant.is_some()
                             && !first.same_object(&from_parent)) =>
                 {
                     return Err(ResolutionError::Specialize {
                         child: module,
-                        parents: parents.to_vec(),
+                        groups: parents.to_vec(),
                     });
                 }
                 Some(found) if found.same_object(&from_parent) => {
@@ -763,7 +844,8 @@ impl<'a> Hierarchy<'a> {
         lookup: Lookup,
     ) -> Result<Option<Found>, sv::AnalyzerError> {
         let mut found: Option<Found> = None;
-        for &parent in self.parents.get(&module).map_or(&[][..], Vec::as_slice) {
+        for group in self.parents.get(&module).map_or(&[][..], Vec::as_slice) {
+            let parent = group.id;
             let from_parent = match memo.get(&parent) {
                 Some(cached) => cached.clone(),
                 None => {
@@ -804,8 +886,8 @@ impl<'a> Hierarchy<'a> {
         let [parent] = self.parents.get(&module)?.as_slice() else {
             return None;
         };
-        let segment = self.only_segment(*parent, module)?;
-        let mut path = self.instance_path(*parent)?;
+        let segment = self.only_segment(parent.id, module)?;
+        let mut path = self.instance_path(parent.id)?;
         path.push(segment);
         Some(path)
     }
@@ -881,7 +963,13 @@ impl<'a> Hierarchy<'a> {
     fn parents_of(&self, modules: &[ModuleId]) -> Vec<ModuleId> {
         modules
             .iter()
-            .flat_map(|id| self.parents.get(id).into_iter().flatten().copied())
+            .flat_map(|id| {
+                self.parents
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(|parent| parent.id)
+            })
             .collect::<HashSet<_>>()
             .into_iter()
             .collect()
@@ -902,7 +990,7 @@ impl<'a> Hierarchy<'a> {
                     return false;
                 }
             } else if let Some(parents) = self.parents.get(&id) {
-                pending.extend(parents);
+                pending.extend(parents.iter().map(|parent| parent.id));
             } else {
                 return false;
             }
@@ -939,7 +1027,7 @@ impl<'a> Hierarchy<'a> {
                 self.parents.get(&child).is_some_and(|parents| {
                     parents
                         .iter()
-                        .all(|&parent| self.only_segment(parent, child).as_ref() == Some(segment))
+                        .all(|parent| self.only_segment(parent.id, child).as_ref() == Some(segment))
                 })
             }) {
                 break;
@@ -1015,7 +1103,7 @@ pub(super) fn resolve(
             if !declares(local, name)
                 && !local.parameters.contains_key(name)
                 && let Some(parents) = hierarchy.parents.get(&module)
-                && let Some(&parent) = parents.first()
+                && let Some(&Parent { id: parent, .. }) = parents.first()
                 && hierarchy.elaborated[&parent]
                     .signals
                     .iter()

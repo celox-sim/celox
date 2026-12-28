@@ -1668,6 +1668,39 @@ int request(int value, int *answer) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_calls_start_in_the_enclosing_generate_block() {
+        let sv = r#"module Client(output int result);
+    initial result = request(40);
+endmodule
+module top;
+    int values[2];
+    for (genvar i = 0; i < 2; ++i) begin : row
+        import "DPI-C" context function int request(input int value);
+        export "DPI-C" function respond;
+        function automatic int respond(input int value);
+            return value + i + 1;
+        endfunction
+        Client c(values[i]);
+    end
+    initial begin
+        #1;
+        if (values[0] != 41 || values[1] != 42) $fatal(1, "wrong row");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <stdlib.h>
+int request(int value) {
+    int result = respond(value);
+    svScope row = svGetScopeFromName(result == 41 ? "top.row[0]" : "top.row[1]");
+    if (!row || row != svGetScope()) abort();
+    return result;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
         let sv = r#"module Model;
     import "DPI-C" context function void combine(inout int pair[2]);
