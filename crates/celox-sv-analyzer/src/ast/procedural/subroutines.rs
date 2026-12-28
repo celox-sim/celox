@@ -1644,14 +1644,15 @@ pub(in crate::ast) fn lower_subroutine(
             }
         }
         // Overlapping calls of a task that suspends share its static formals
-        // (IEEE 1800-2023 13.3.2). Those of a package or `$unit` task are
-        // variables of that scope, shared by every module calling it; a
-        // module allocates its own once.
+        // (IEEE 1800-2023 13.3.2). Declare the storage with the task
+        // when callers in different modules can reach the same instance.
         let shared_scope = builder.session.shares_static_formals
-            || !matches!(
-                tree.root_unit(),
-                Ok(unit) if unit.kind != celox_sv_syntax::UnitKind::Package
-            );
+            || tree.root_unit().ok().is_none_or(|unit| {
+                matches!(
+                    unit.kind,
+                    celox_sv_syntax::UnitKind::Package | celox_sv_syntax::UnitKind::Interface
+                )
+            });
         if suspends && shared_scope {
             for param in &subroutine.params {
                 if matches!(

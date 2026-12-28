@@ -141,7 +141,7 @@ impl ModuleBinding<'_> {
                 } else {
                     format!("{}${ordinal}", port.name)
                 };
-                let targets = clocking_targets(port, &active_scope, Some(handle));
+                let targets = port_references(port, &active_scope, Some(handle));
                 for (member, _) in port.members.iter().chain(&targets) {
                     let actual = active_scope
                         .interface_members
