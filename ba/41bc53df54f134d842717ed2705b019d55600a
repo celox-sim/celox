@@ -1,0 +1,6 @@
+Revision history for #7276:
+
+rev 2 (rebase) 2026-12-27 18:50 UTC — Restack on the corrected parent title and document the additional field on IndexedSlice. No source changes.
+rev 1 (initial) 2026-12-27 18:50 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7276,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f48b2304de3e3ef75c7be105c237aa4a3cd11f87","timestamp_iso":"2026-12-27T18:50:14Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"f48b2304de3e3ef75c7be105c237aa4a3cd11f87","new_sha":"10b96d4899e148a072e0b050b383e45afb0017a7","timestamp_iso":"2026-12-27T18:50:14Z","reason":"Restack on the corrected parent title and document the additional field on IndexedSlice. No source changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f48b2304de3e3ef75c7be105c237aa4a3cd11f87...10b96d4899e148a072e0b050b383e45afb0017a7"}]} -->
