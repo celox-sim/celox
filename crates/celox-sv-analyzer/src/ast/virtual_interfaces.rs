@@ -154,6 +154,8 @@ pub struct VirtualInterfaceDeclaration {
     /// The names of the formals of each task and function the interface
     /// declares, which a virtual interface calls (25.9).
     pub subroutines: HashMap<String, Vec<String>>,
+    /// Signatures for unevaluated calls, available before dispatchers are built.
+    pub(super) signatures: HashMap<String, virtual_interface_calls::Signature>,
     /// The DPI functions and tasks the interface imports (35.5).
     pub dpi_imports: HashSet<String>,
     /// The subroutines each modport imports (25.7), which a virtual
@@ -213,6 +215,7 @@ impl DeclarationTemplate {
         Arc<[i128]>,
         Vec<VirtualInterfaceMember>,
         clocking::InterfaceOutputs,
+        HashMap<String, virtual_interface_calls::Signature>,
     )> {
         let (module, properties) = interface_ast::specialize(&self.source, overrides)?;
         let values = self
@@ -235,6 +238,7 @@ impl DeclarationTemplate {
             values.into(),
             members_of(&module, &properties),
             properties.clocking_outputs,
+            properties.signatures,
         ))
     }
 
@@ -344,10 +348,12 @@ impl VirtualInterfaceDeclaration {
         values: &Arc<[i128]>,
         members: Vec<VirtualInterfaceMember>,
         clocking_outputs: clocking::InterfaceOutputs,
+        signatures: HashMap<String, virtual_interface_calls::Signature>,
     ) -> Self {
         Self {
             members,
             clocking_outputs,
+            signatures,
             arguments: values.clone(),
             template: None,
             ..self.clone()
@@ -494,6 +500,7 @@ impl VirtualInterfaces {
                     members,
                     statics: Vec::new(),
                     clocking_outputs: properties.clocking_outputs,
+                    signatures: properties.signatures,
                     modports,
                     parameterized,
                     subroutines: HashMap::default(),
@@ -1027,14 +1034,15 @@ pub(super) fn specialization(
     {
         return Ok(values.clone());
     }
-    let (values, members, clocking_outputs) = template.specialize(interface, overrides)?;
+    let (values, members, clocking_outputs, signatures) =
+        template.specialize(interface, overrides)?;
     let key = specialization_key(interface, &values);
     if let Some(declarations) = state.virtual_interfaces.as_mut() {
         let declarations = Arc::make_mut(declarations);
         if !declarations.interfaces.contains_key(&key)
             && let Some(base) = declarations.interfaces.get(interface)
         {
-            let specialized = base.specialization(&values, members, clocking_outputs);
+            let specialized = base.specialization(&values, members, clocking_outputs, signatures);
             declarations.interfaces.insert(key, specialized);
         }
         declarations.requests.insert(request, values.clone());

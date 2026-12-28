@@ -3150,3 +3150,41 @@ endmodule
   "#)
   (top Top) (run_until 0)
   (assert_eq result 1))
+
+(case package_function_return_queries
+  ; Queries in a package see the function declaration before its body
+  ; is available. The operand is not evaluated (20.6, 20.7, 25.9).
+  (source "queries.sv" #"
+interface Registers;
+    int calls;
+    function automatic logic [12:5] peek();
+        calls++;
+        return '0;
+    endfunction
+endinterface
+package queries;
+    function automatic int bits(input virtual Registers vif);
+        return $bits(vif.peek());
+    endfunction
+    class Probe;
+        virtual Registers vif;
+        function int bounds();
+            return $left(vif.peek()) * 100 + $right(vif.peek());
+        endfunction
+    endclass
+endpackage
+module Top(output int width, ends, calls);
+    Registers regs();
+    queries::Probe p = new;
+    initial begin
+        p.vif = regs;
+        width = queries::bits(regs);
+        ends = p.bounds();
+        calls = regs.calls;
+    end
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq width 8)
+  (assert_eq ends 1205)
+  (assert_eq calls 0))

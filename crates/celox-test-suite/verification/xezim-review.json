@@ -1862,6 +1862,10 @@
     "sv_past_across_async_reset": {
       "title": "An asynchronous reset edge advances $past history on an inferred clock",
       "standard": "IEEE 1800-2023 16.14.6 c.2, 16.9.3"
+    },
+    "sv_function_query_bounds": {
+      "title": "Array queries on function calls flatten the declared packed range and evaluate the operand",
+      "standard": "IEEE 1800-2023 13.4.1, 20.6.2, 20.7"
     }
   },
   "cases": [
@@ -8631,6 +8635,14 @@
       "classification": "xezim_bug",
       "bug": "sv_enum_unknown_member_values",
       "note": "The actual interface declares Unknown as 3'bx01. Both ports denote that same instance. Reading second.Unknown into first.current must preserve X and set x_ok to 1. xezim reports x_ok = 0."
+    },
+    {
+      "suite": "sv",
+      "name": "virtual_interfaces::package_function_return_queries",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_function_query_bounds",
+      "note": "The function returns logic [12:5]. Its bounds yield 1205 with no calls. xezim 0.11.7 reports 700 and calls the function three times in the reduced case. Even without an interface, $left and $right return 7 and 0 on a function result, but 12 and 5 on a variable of the same type. Verilator 5.054 passes and slang resolves both bounds to 12 and 5."
     }
   ]
 }

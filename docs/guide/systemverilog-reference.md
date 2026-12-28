@@ -75,7 +75,7 @@ Configurations use only the `work` library. Library maps, nested configurations,
 
 | Aspect | Not supported |
 | --- | --- |
-| **Declarations, parameters, and access** | Virtual interfaces of interfaces with type parameters or non-integral-constant parameter values; nested interface instances reached through a virtual interface; writes to nets through a virtual interface; `$bits` of an interface function call through a virtual interface in a package or class (works in a module; [#4056](https://github.com/celox-sim/celox/issues/4056)) |
+| **Declarations, parameters, and access** | Virtual interfaces of interfaces with type parameters or non-integral-constant parameter values; nested interface instances reached through a virtual interface; writes to nets through a virtual interface |
 | **Event controls and `wait`** | `wait` through a virtual interface held by an automatic variable, subroutine argument, or class property of an automatically held object |
 
 ### Programs {#programs}

@@ -7,6 +7,14 @@ use crate::ir::{DpiImport, DpiType};
 #[cfg(test)]
 mod tests;
 
+/// Freeze a function result in its declaration scope. A caller may use
+/// different values for the same parameter names (13.4.1, 20.7).
+pub(super) fn declared_result(ty: &Type, tree: &AnalysisContext<'_>, env: &ConstEnv) -> Arc<Type> {
+    let mut ty = ty.clone();
+    types::freeze_bounds(&mut ty, &tree.functions, env);
+    Arc::new(ty)
+}
+
 impl FunctionReturnMetadata {
     pub(super) fn from_type(
         tree: &AnalysisContext<'_>,
@@ -34,6 +42,8 @@ impl FunctionReturnMetadata {
             .and_then(|ty| expr_type_from_type(&tree.functions, ty, &context.const_env))
             .map(|ty| ty.width);
         Self {
+            declared_result: ty
+                .map(|ty| function_returns::declared_result(ty, tree, &context.const_env)),
             semantic_type: ty.and_then(|ty| {
                 semantic_types::of_type(&mut session.types, functions, ty, &context.const_env)
             }),
@@ -78,6 +88,7 @@ impl FunctionReturnMetadata {
 
     pub(super) fn from_function(function: &Function) -> Self {
         Self {
+            declared_result: function.declared_result.clone(),
             semantic_type: function.return_semantic_type,
             arguments: Some(function_argument_metadata(&function.params)),
             width: function.return_width,
@@ -126,6 +137,7 @@ impl FunctionReturnMetadata {
                 )
             });
         Some(Self {
+            declared_result: import.declared_result.clone(),
             semantic_type,
             arguments: Some(dpi_argument_metadata(import)),
             width: Some(ty.width()),
