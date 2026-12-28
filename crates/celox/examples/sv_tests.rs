@@ -4890,6 +4890,57 @@ int read_row(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_pattern_captures_property_and_element_owners() {
+        let sv = r#"module top;
+    typedef int row_t[5:2];
+    class C;
+        int value;
+    endclass
+    C h, saved;
+    int q[$], a[], i, calls;
+    function automatic int index();
+        ++calls;
+        return i;
+    endfunction
+    export "DPI-C" task tick;
+    task automatic tick();
+        #1;
+        h = new;
+        h.value = 70;
+        i = 0;
+        q[0] = 71;
+        q.push_back(72);
+        a[0] = 73;
+    endtask
+    import "DPI-C" context task edit(inout int row[]);
+    initial begin
+        h = new;
+        saved = h;
+        h.value = 11;
+        q = '{0,12,13};
+        a = '{0,14};
+        i = 1;
+        edit(row_t'{h.value,q[index()],q[2],a[index()]});
+        if ($time != 1 || calls != 2 || saved.value != 21 || h.value != 70 ||
+            q.size() != 4 || q[0] != 71 || q[1] != 22 || q[2] != 23 ||
+            q[3] != 72 || a[0] != 73 || a[1] != 24) $fatal(1, "pattern targets");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle row) {
+    int *p = svGetArrayPtr(row);
+    if (!p || svLeft(row, 1) != 5 || svRight(row, 1) != 2 ||
+        p[0] != 14 || p[1] != 13 || p[2] != 12 || p[3] != 11 || tick()) return 1;
+    for (int i = 0; i < 4; ++i) p[i] += 10;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_array_pattern_copy_out_captures_each_target_once() {
         let sv = r#"module top;
     typedef int row_t[5:3];

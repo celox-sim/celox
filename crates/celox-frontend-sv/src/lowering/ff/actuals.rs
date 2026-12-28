@@ -239,6 +239,7 @@ impl Ff<'_, '_> {
                 two_state: two_state_member(place),
                 encoded: None,
                 sequence_slice: None,
+                elements: Box::default(),
             },
             read,
             guards,
@@ -512,6 +513,7 @@ impl Ff<'_, '_> {
                 two_state: false,
                 encoded: None,
                 sequence_slice: None,
+                elements: Box::default(),
                 place: Some(SystemPlace {
                     local,
                     load,
@@ -662,6 +664,32 @@ impl Ff<'_, '_> {
         actual: &SystemActual,
         value: &sv::ir::Expr,
     ) -> Result<(), sv::AnalyzerError> {
+        if actual.elements.is_empty() {
+            return self.write_single_actual(actual, value);
+        }
+        let widths = actual
+            .elements
+            .iter()
+            .map(|element| {
+                element
+                    .parts
+                    .iter()
+                    .map(|part| self.lvalue_width(part))
+                    .sum()
+            })
+            .collect::<Result<Vec<usize>, sv::AnalyzerError>>()?;
+        let values = self.concat_values(widths, value)?;
+        for (element, part) in actual.elements.iter().zip(values) {
+            self.write_single_actual(element, &part)?;
+        }
+        Ok(())
+    }
+
+    fn write_single_actual(
+        &mut self,
+        actual: &SystemActual,
+        value: &sv::ir::Expr,
+    ) -> Result<(), sv::AnalyzerError> {
         let sequence;
         let value = if let Some(slice) = &actual.sequence_slice {
             sequence = self.write_dpi_sequence_slice(slice, value)?;
@@ -744,6 +772,9 @@ pub(in crate::lowering) struct SystemActual {
     pub(super) two_state: bool,
     /// Scalar type encoded by a selection of record or array storage.
     encoded: Option<sv::ir::DpiType>,
+    /// Destinations of a DPI pattern containing properties or heap
+    /// elements. The flat parts are also kept for observing writes.
+    pub(super) elements: Box<[SystemActual]>,
     /// The queue and range selected before calling a DPI import.
     pub(super) sequence_slice: Option<Box<super::dpi_arrays::SequenceSlice>>,
 }
@@ -757,6 +788,7 @@ impl SystemActual {
             two_state: false,
             encoded: None,
             sequence_slice: None,
+            elements: Box::default(),
         }
     }
 }

@@ -944,6 +944,20 @@ impl Ff<'_, '_> {
             .iter()
             .map(|part| self.lvalue_width(part))
             .collect::<Result<Vec<_>, _>>()?;
+        let values = self.concat_values(widths, rhs)?;
+        for (part, value) in parts.iter().zip(values) {
+            self.assign_value(part, &value, false)?;
+        }
+        Ok(())
+    }
+
+    /// Capture the complete right-hand side once before assigning any
+    /// member, including when copy-out writes through different objects.
+    pub(super) fn concat_values(
+        &mut self,
+        widths: Vec<usize>,
+        rhs: &sv::ir::Expr,
+    ) -> Result<impl Iterator<Item = sv::ir::Expr> + use<>, sv::AnalyzerError> {
         let total: usize = widths.iter().sum();
         let signed = self.expr_signed(rhs);
         let mut arena = SLTNodeArena::new();
@@ -956,17 +970,15 @@ impl Ff<'_, '_> {
         let (temp, temp_name) = self.m.temp("concat", total, false, four_state);
         self.store(temp, SIROffset::Static(0), total, value);
         let mut lsb = total;
-        for (part, width) in parts.iter().zip(widths) {
+        Ok(widths.into_iter().map(move |width| {
             lsb -= width;
-            let slice = sv::ir::Expr::Select {
+            sv::ir::Expr::Select {
                 expr: Box::new(sv::ir::Expr::Ident(temp_name.clone())),
                 msb: sv::ir::ConstExpr::Literal((lsb + width - 1).to_string()),
                 lsb: sv::ir::ConstExpr::Literal(lsb.to_string()),
                 signed: false,
-            };
-            self.assign_value(part, &slice, false)?;
-        }
-        Ok(())
+            }
+        }))
     }
 
     /// Publish each blocking assignment before the next statement, without
