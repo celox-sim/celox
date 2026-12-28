@@ -139,7 +139,7 @@ impl Ff<'_, '_> {
                 })
                 .ok_or_else(|| {
                     unsupported(format!(
-                        "`{function}` outside an edge-triggered process whose clock it infers"
+                        "`{function}` outside a process whose clock it infers"
                     ))
                 })?;
             renames.insert(name, history.chain[depth - 1].prior.clone());
@@ -203,13 +203,13 @@ impl Ff<'_, '_> {
             .inferred_clock
             .as_ref()
             .expect("histories have a clock");
-        if !clock.alone {
+        if let Clock::Edge { signal, rising } = clock {
             use sv::ir::BinaryOp::{EqCase, LogicAnd, LogicOr, NeCase};
-            let to = Expr::Literal(if clock.rising { "1'b1" } else { "1'b0" }.into());
-            let from = Expr::Literal(if clock.rising { "1'b0" } else { "1'b1" }.into());
+            let to = Expr::Literal(if *rising { "1'b1" } else { "1'b0" }.into());
+            let from = Expr::Literal(if *rising { "1'b0" } else { "1'b1" }.into());
             // Edge events inspect only the least significant bit (9.4.2).
             let signal = Expr::Resize {
-                expr: Box::new(Expr::Ident(clock.signal.clone())),
+                expr: Box::new(Expr::Ident(signal.clone())),
                 width: 1,
                 signed: false,
             };
@@ -409,7 +409,7 @@ pub(in crate::lowering) fn allocate_history(
         };
         if !clocked {
             return Err(unsupported(format!(
-                "`{function}` outside an edge-triggered process whose clock it infers"
+                "`{function}` outside a process whose clock it infers"
             )));
         }
         let (depth, gate) = past_depth_and_gate(function, &args)?;

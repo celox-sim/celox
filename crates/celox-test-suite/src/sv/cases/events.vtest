@@ -1,5 +1,36 @@
 (group events (category sequential))
 
+(case event_tick_history
+  ; The event samples 7, 2, 2. The task sees the prior samples 0, 7, 2
+  ; on its caller's inferred clock (16.5.1, 16.9.3, 16.14.6).
+  (source "event.sv" #"
+module Top(output int sample, last, flags, output bit first);
+    event tick;
+    int data;
+    task automatic remember;
+        last = last * 10 + $past(data);
+    endtask
+    initial @(tick) first = $rose(data);
+    initial forever @(tick) begin
+        sample = sample * 10 + $sampled(data);
+        remember();
+        if ($rose(data)) flags += 1;
+        if ($fell(data)) flags += 2;
+        if ($stable(data)) flags += 4;
+    end
+    initial begin
+        #1 data = 7;
+        #1 -> tick;
+        data = 2;
+        #1 -> tick;
+        #1 -> tick;
+    end
+endmodule
+"#)
+  (top Top) (run_until 5)
+  (assert_eq first 1) (assert_eq sample 722)
+  (assert_eq last 72) (assert_eq flags 7))
+
 ; IEEE 1800-2023 15.5.1, 15.5.2: a trigger unblocks the processes already
 ; waiting for the event, and only those.
 (case wait_on_triggered_or_signal
