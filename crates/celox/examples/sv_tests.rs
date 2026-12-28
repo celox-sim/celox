@@ -1576,6 +1576,39 @@ int update(svOpenArrayHandle rows, int n) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_unqualified_task_calls_back_in_the_enclosing_instance() {
+        let sv = r#"module Consumer(output int result);
+    initial request(.answer(result), .value(40));
+endmodule
+module Service;
+    import "DPI-C" context task request(input int value, output int answer);
+    export "DPI-C" task respond;
+    task automatic respond(input int value, output int answer);
+        #1;
+        answer = value + 2;
+    endtask
+    int result;
+    Consumer client(result);
+endmodule
+module top;
+    Service service();
+    initial begin
+        #2;
+        if (service.result != 42) $fatal(1, "wrong response");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <stdlib.h>
+int request(int value, int *answer) {
+    if (!svGetScope() || svGetScope() != svGetScopeFromName("top.service")) abort();
+    return respond(value, answer);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
         let sv = r#"module Model;
     import "DPI-C" context function void combine(inout int pair[2]);
@@ -1701,6 +1734,19 @@ int row_scope(int literal_index) {
     return literal_index ? self == single : self == zero || self == one;
 }"#;
         run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_program_calls_an_import_of_its_parent() {
+        let sv = r#"program Client;
+    initial if (!check_scope("top")) $fatal(1, "scope");
+endprogram
+module top;
+    import "DPI-C" context function int check_scope(input string name);
+    Client agent();
+endmodule"#;
+        run_dpi(sv, SCOPE_CHECK, false).unwrap();
     }
 
     #[cfg(unix)]
