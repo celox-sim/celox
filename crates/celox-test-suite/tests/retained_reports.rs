@@ -2209,6 +2209,18 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Can't find definition of task/function: 'adjust'",
                         ),
+                        (
+                            "icarus",
+                            "hierarchical_references::nested_module_keeps_its_own_ports",
+                        ) => ("compile_error", "compile", "Unknown module type: Client"),
+                        (
+                            "verilator",
+                            "hierarchical_references::nested_module_keeps_its_own_ports",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: module decls within module decls",
+                        ),
                         ("icarus", "virtual_interfaces::memberless_array_port_order")
                         | ("icarus", "virtual_interfaces::memberless_interface_port_identity") => (
                             "compile_error",

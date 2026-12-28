@@ -87,9 +87,19 @@ mod tests {
             .find(|module| module.name() == "M")
             .unwrap()
             .ports();
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].name(), "a");
         assert_eq!(number(ports[0].r#type().packed_ranges()[0].left()), 6);
-        assert_eq!(number(ports[1].r#type().packed_ranges()[0].left()), 4);
-        assert!(ports[1].r#type().is_signed());
+        let nested = source
+            .modules()
+            .iter()
+            .find(|module| module.name() == "N")
+            .unwrap()
+            .ports();
+        assert_eq!(nested.len(), 1);
+        assert_eq!(nested[0].name(), "b");
+        assert_eq!(number(nested[0].r#type().packed_ranges()[0].left()), 4);
+        assert!(nested[0].r#type().is_signed());
     }
     #[test]
     fn native_interface_scalar_port_bounds_survive_structural_views() {
