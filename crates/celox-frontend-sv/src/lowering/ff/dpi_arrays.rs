@@ -340,6 +340,59 @@ impl<'m> Ff<'_, 'm> {
         Ok(name)
     }
 
+    /// An array assignment pattern can name several different properties
+    /// or queue elements. Capture each address before the import, without
+    /// evaluating the expression again to obtain the copy-in data (13.5).
+    fn capture_dpi_pattern(
+        &mut self,
+        actual: &Expr,
+    ) -> Result<(SystemActual, Expr, Vec<Expr>), sv::AnalyzerError> {
+        use sv::ir::UnaryOp;
+        if !matches!(
+            actual,
+            Expr::Concat(_)
+                | Expr::Resize { .. }
+                | Expr::Unary {
+                    op: UnaryOp::ToTwoState,
+                    ..
+                }
+        ) || lvalue_from_expr(actual).is_some()
+        {
+            return self.capture_system_actual(actual);
+        }
+        // Pattern operands carry assignment conversions. Their widths
+        // have been checked against the selected element. Keep the
+        // conversions on the read, and capture the place underneath.
+        let mut read = actual.clone();
+        let mut pending = vec![(&mut read, false)];
+        let mut elements = Vec::new();
+        let mut guards = Vec::new();
+        let mut parts = Vec::new();
+        while let Some((item, two_state)) = pending.pop() {
+            match item {
+                Expr::Concat(inner) => {
+                    pending.extend(inner.iter_mut().rev().map(|part| (part, two_state)))
+                }
+                Expr::Resize { expr, .. } => pending.push((expr, two_state)),
+                Expr::Unary {
+                    op: UnaryOp::ToTwoState,
+                    expr,
+                } => pending.push((expr, true)),
+                _ => {
+                    let (mut target, value, checks) = self.capture_system_actual(item)?;
+                    target.two_state |= two_state;
+                    parts.extend_from_slice(&target.parts);
+                    elements.push(target);
+                    *item = value;
+                    guards.extend(checks);
+                }
+            }
+        }
+        let mut target = SystemActual::variables(parts);
+        target.elements = elements.into_boxed_slice();
+        Ok((target, read, guards))
+    }
+
     /// Capture an array selection before a later argument or an exported
     /// callback can change its index (13.5).
     pub(super) fn capture_dpi_array_actual(
@@ -402,7 +455,7 @@ impl<'m> Ff<'_, 'm> {
         {
             // Capture each destination before entering C. The typed pattern's
             // ranges belong to the read, even if it has only one element.
-            let (target, read, guards) = self.capture_system_actual(parts)?;
+            let (target, read, guards) = self.capture_dpi_pattern(parts)?;
             let read = Expr::Call {
                 callee: sv::ir::Callee::Object(op.clone()),
                 args: vec![Some(read)],
@@ -440,7 +493,7 @@ impl<'m> Ff<'_, 'm> {
             return Ok((target, read, guards));
         }
         let Expr::Select { expr, signed, .. } = source else {
-            return self.capture_system_actual(actual);
+            return self.capture_dpi_pattern(actual);
         };
         // Ordinary output arguments use the same array target. A DPI
         // call additionally captures its position before entering C.
