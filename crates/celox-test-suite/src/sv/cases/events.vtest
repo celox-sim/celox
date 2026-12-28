@@ -31,6 +31,33 @@ endmodule
   (assert_eq first 1) (assert_eq sample 722)
   (assert_eq last 72) (assert_eq flags 7))
 
+(case sampled_event_guard
+  ; Only qualifying transitions advance the procedure's history.
+  (source "guard.sv" #"
+module Top(output int samples, history);
+    bit clk, enabled;
+    int data;
+    initial repeat (3) @(posedge clk iff enabled) begin
+        samples = samples * 10 + $sampled(data);
+        history = history * 10 + $past(data);
+    end
+    initial begin
+        #1 enabled = 1; data = 3;
+        #1 clk = 1;
+        #1 clk = 0; enabled = 0; data = 5;
+        #1 clk = 1;
+        #1 clk = 0; enabled = 1; data = 7;
+        #1 clk = 1;
+        #1 clk = 0; data = 9;
+        #1 clk = 1;
+        #1 clk = 0; data = 1;
+        #1 clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 11)
+  (assert_eq samples 379) (assert_eq history 37))
+
 ; IEEE 1800-2023 15.5.1, 15.5.2: a trigger unblocks the processes already
 ; waiting for the event, and only those.
 (case wait_on_triggered_or_signal

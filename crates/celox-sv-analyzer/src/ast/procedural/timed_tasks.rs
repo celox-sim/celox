@@ -152,6 +152,7 @@ pub(in crate::ast) fn classify(
                     validation_body: Vec::new(),
                     synthetic: false,
                     repeats: true,
+                    clock_only_in_assertions: false,
                     assertion_actions: false,
                     deadline: None,
                 });
@@ -218,6 +219,7 @@ pub(in crate::ast) fn classify(
             validation_body: Vec::new(),
             synthetic: false,
             repeats: true,
+            clock_only_in_assertions: false,
             assertion_actions: false,
             deadline: None,
         });
@@ -350,6 +352,7 @@ pub(in crate::ast) fn classify(
             validation_body: Vec::new(),
             synthetic: false,
             repeats: true,
+            clock_only_in_assertions: process.clock_only_in_assertions,
             assertion_actions: false,
             deadline: None,
         });

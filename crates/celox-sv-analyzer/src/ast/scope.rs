@@ -598,6 +598,7 @@ impl ScopeSymbols {
                         .collect(),
                     synthetic: process.synthetic,
                     repeats: process.repeats,
+                    clock_only_in_assertions: process.clock_only_in_assertions,
                     assertion_actions: process.assertion_actions,
                     deadline: process.deadline.as_deref().map(|name| rename.name(name)),
                 })
@@ -928,6 +929,7 @@ impl ScopeSymbols {
                         .collect(),
                     synthetic: process.synthetic,
                     repeats: process.repeats,
+                    clock_only_in_assertions: process.clock_only_in_assertions,
                     assertion_actions: process.assertion_actions,
                     deadline: process.deadline.as_deref().map(|name| rename.name(name)),
                 })

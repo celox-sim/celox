@@ -117,6 +117,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             validation_body: Vec::new(),
             synthetic: false,
             repeats: false,
+            clock_only_in_assertions: false,
             assertion_actions: false,
             deadline: None,
         });
@@ -310,6 +311,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     validation_body: Vec::new(),
                     synthetic: false,
                     repeats: false,
+                    clock_only_in_assertions: false,
                     assertion_actions: false,
                     deadline: None,
                 });
@@ -442,6 +444,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 validation_body: Vec::new(),
                 synthetic: true,
                 repeats: false,
+                clock_only_in_assertions: false,
                 assertion_actions: false,
                 deadline: None,
             });
@@ -455,6 +458,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     validation_body: Vec::new(),
                     synthetic: true,
                     repeats: true,
+                    clock_only_in_assertions: false,
                     assertion_actions: false,
                     deadline: None,
                 });
@@ -517,6 +521,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                         validation_body: Vec::new(),
                         synthetic: false,
                         repeats: true,
+                        clock_only_in_assertions: false,
                         assertion_actions: false,
                         deadline: None,
                     });
@@ -654,6 +659,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 validation_body: Vec::new(),
                 synthetic: true,
                 repeats: false,
+                clock_only_in_assertions: false,
                 assertion_actions: false,
                 deadline: None,
             });
@@ -682,6 +688,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 validation_body: Vec::new(),
                 synthetic: true,
                 repeats: kind == celox_design::ProcessKind::Regular,
+                clock_only_in_assertions: false,
                 assertion_actions: true,
                 deadline: None,
             });
@@ -703,6 +710,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             validation_body,
             synthetic: false,
             repeats,
+            clock_only_in_assertions: clock_only_in_assertions(procedure, tree.declarations()),
             assertion_actions: builder.concurrent_assertion,
             deadline: None,
         });

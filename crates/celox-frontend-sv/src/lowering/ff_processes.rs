@@ -1469,24 +1469,23 @@ pub(super) fn select_masked(
 
 /// The clock that the sampled value functions of an edge-triggered process
 /// infer (IEEE 1800-2023 16.14.6): its event expression of the clock, when
-/// it is the only one whose signal the body reads nowhere else. With an
+/// it is the only one whose signal the body uses nowhere else. With an
 /// asynchronous reset the body reads the reset, so the clock remains.
 pub(super) fn inferred_clock(
     pm: &procedural::ProcModule<'_>,
     process: &sv::ir::FfProcess,
 ) -> Option<ff::Clock> {
     let clock = clock_event_from_ff_process(process)?;
-    let reads: HashSet<SourceVarId> = pm
-        .implicit_reads(process.body(), true)
-        .into_iter()
-        .map(|atom| atom.id)
-        .collect();
-    let unread: Vec<_> = process
+    if process.events().len() == 1 && process.clock_only_in_assertions() {
+        return Some(ff::Clock::Single);
+    }
+    let mentioned = ff::monitors::clock_references(pm, process.body());
+    let candidates: Vec<_> = process
         .events()
         .iter()
-        .filter(|event| pm.id(event.signal()).is_none_or(|id| !reads.contains(&id)))
+        .filter(|event| !mentioned(event.signal()))
         .collect();
-    match unread.as_slice() {
+    match candidates.as_slice() {
         [only] if only.signal() == clock.signal() && only.edge() == clock.edge() => {
             Some(if process.events().len() == 1 {
                 ff::Clock::Single

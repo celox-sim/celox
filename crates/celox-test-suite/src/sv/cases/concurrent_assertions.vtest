@@ -105,6 +105,23 @@ endmodule
   (top Top) (run_until 4)
   (assert_eq flags 15))
 
+(case history_in_both_assertions
+  ; Each assertion and the register keep their own sample depth (16.9.3).
+  (source "assertions.sv" #"
+module Top(output int q, bad);
+    logic clk = 0;
+    int a = 0;
+    always #5 clk = ~clk;
+    always @(posedge clk) a <= a + 1;
+    always @(posedge clk) q <= $past(a, 2);
+    always @(posedge clk) assert (clk && $past(a, 1) == (a > 0 ? a - 1 : 0)) else bad++;
+    assert property (@(posedge clk) $past(a, 3) == (a > 2 ? a - 3 : 0)) else bad++;
+    initial bad = 0;
+endmodule
+"#)
+  (top Top) (run_until 62)
+  (assert_eq q 3) (assert_eq bad 0))
+
 (case past_string
   ; Read the declaration value before any clock tick. A skipped tick
   ; contributes to the ungated history only (16.9.3).

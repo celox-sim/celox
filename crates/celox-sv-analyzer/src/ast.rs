@@ -1020,6 +1020,7 @@ pub enum CombProcessKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FfProcess {
+    pub(crate) clock_only_in_assertions: bool,
     always_ff: bool,
     suspendable: bool,
     /// A procedure of the analysis, not of the source.
@@ -1033,6 +1034,7 @@ pub struct FfProcess {
 /// A scheduled procedure, including initial/always processes and final procedures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitialProcess {
+    pub(crate) clock_only_in_assertions: bool,
     creation_order: usize,
     site: Option<crate::procedural::ProcessSite>,
     condition: Option<ConstExpr>,

@@ -371,6 +371,9 @@ endmodule"#);
                     "always_comb p1 = $past(a);",
                     "always @(posedge clk or posedge en) p1 <= $past(a);",
                     "always @(posedge clk) begin #1; p1 = $past(a); end",
+                    "always @(posedge en) begin en <= 0; p1 <= $past(a); end",
+                    "always @(posedge clk) begin assert(clk); if (clk) p1 = $past(a); end",
+                    "always @(posedge (clk & en)) begin if (en) p1 = $past(a); end",
                 ] {
                     let source = format!("{HEADER}  {item}\nendmodule");
                     let error = celox::Simulation::from_sv_sources(
