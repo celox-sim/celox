@@ -1609,6 +1609,27 @@ int request(int value, int *answer) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_nested_import_drives_a_port_named_like_the_parent_signal() {
+        let sv = r#"module top;
+    module Child(output int result);
+        import "DPI-C" context function int read_value();
+        initial result = read_value();
+    endmodule
+    int result;
+    Child child(result);
+    initial begin
+        #1;
+        if (result != 42) $fatal;
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_value(void) { return svGetScope() == svGetScopeFromName("top.child") ? 42 : 0; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
         let sv = r#"module Model;
     import "DPI-C" context function void combine(inout int pair[2]);

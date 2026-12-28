@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:6:5: Unsupported: module decls within module decls\n    6 |     int value = 40;\n      |     ^~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "hierarchical_references::nested_module_keeps_its_own_ports",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:4:18: Can't find definition of task/function: 'adjust'\n    4 |         result = adjust(start(39));\n      |                  ^~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:5:9: Can't find definition of task/function: 'set_value'\n    5 |         set_value(result);\n      |         ^~~~~~~~~\n%Error: Exiting due to 2 error(s)\n",
       "expectation": "Simulation",
       "name": "hierarchical_references::unqualified_calls_search_enclosing_instances",
