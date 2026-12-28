@@ -199,35 +199,50 @@ fn segments(expr: &SequenceExpr, clock: TimingControlId) -> Converted<Vec<Segmen
 /// on that clock. It runs even when no attempt reaches the segment.
 struct ClockTick {
     event: TimingControlId,
+    count: String,
     ticked: String,
     body: Vec<Stmt>,
 }
 
-/// The events of `wait`, the statements that wait for the clocking event of
-/// a subsequence as a procedural event control does, which the monitor
-/// waits for too: those of a member selected through a virtual interface
-/// are the writes of the member and the changes of the handle (see
-/// `virtual_event_control`). A handle the wait would copy when it begins
-/// has no variable the monitor could watch.
-fn clock_events(wait: &[Stmt]) -> Converted<Vec<EventItemBase<Expr>>> {
-    let other =
-        || unsupported("multiclocked sequence with a clocking event other than value changes");
-    match wait {
-        [Stmt::WaitEvent(items)] => Ok(items.clone()),
-        [block @ Stmt::Loop { body, .. }] if virtual_interfaces::is_event_block(block) => {
+/// Normalize a clock that consists solely of named events or clocking
+/// blocks to the same event list as a mix of edges and named events.
+fn clock_wait(wait: &mut [Stmt]) -> Converted<()> {
+    let other = || unsupported("multiclocked sequence with a dynamic clocking event");
+    let [stmt] = wait else {
+        return Err(other());
+    };
+    match stmt {
+        Stmt::WaitEvent(_) => Ok(()),
+        Stmt::Eval(Expr::Call {
+            callee: Callee::System(SystemFunction::Process(celox_design::ProcessOp::WaitEvent)),
+            args,
+            ..
+        }) => {
+            let mut items = Vec::with_capacity(args.len());
+            for arg in args {
+                let Some(event @ Expr::Ident(_)) = arg else {
+                    return Err(other());
+                };
+                items.push(EventItemBase {
+                    edge: EventEdge::Any,
+                    expr: events::call(celox_design::ProcessOp::WaitEvent, vec![event.clone()]),
+                    iff: None,
+                });
+            }
+            *stmt = Stmt::WaitEvent(items);
+            Ok(())
+        }
+        Stmt::Loop {
+            kind: crate::procedural::LoopKind::EventBlock,
+            body,
+            ..
+        } => {
             if body.iter().any(|stmt| matches!(stmt, Stmt::Local { .. })) {
                 return Err(unsupported(
                     "multiclocked sequence clocked by a member through a virtual interface handle that no variable of the design holds",
                 ));
             }
-            let mut events = body.iter().filter_map(|stmt| match stmt {
-                Stmt::WaitEvent(items) => Some(items.clone()),
-                _ => None,
-            });
-            match (events.next(), events.next()) {
-                (Some(items), None) => Ok(items),
-                _ => Err(other()),
-            }
+            Ok(())
         }
         _ => Err(other()),
     }
@@ -339,9 +354,7 @@ impl BodyBuilder<'_, '_, '_> {
         // clocking event, waiting for it as an event control does: the
         // edges of 4-state values, an `iff` judged when the event occurs
         // (IEEE 1800-2023 9.4.2), and members selected through virtual
-        // interfaces. The monitor wakes on the same events, and in the
-        // Observed region tells which clocks ticked from the counts it has
-        // not handled yet.
+        // interfaces. The monitor sees their counts in the Observed region.
         let mut observed = Vec::new();
         let mut clocks: Vec<ClockTick> = Vec::new();
         let mut wakes = Vec::new();
@@ -353,8 +366,19 @@ impl BodyBuilder<'_, '_, '_> {
                 continue;
             }
             let mut wait = self.timing_control_statements(segment.clock)?;
-            wakes.extend(clock_events(&wait)?);
+            clock_wait(&mut wait)?;
+            // Bind each event once. Rearming a combined wait after a
+            // different clock ticks could retarget a pending named event
+            // (15.5.5.1). Give the count a module change counter so that
+            // the monitor can wait for the watcher instead.
             let tick = self.declare("tick@multiclock", int_type());
+            self.state.statics.push((tick.clone(), int_type()));
+            self.state.explicit_statics.insert(tick.clone());
+            wakes.push(EventItemBase {
+                edge: EventEdge::Any,
+                expr: Expr::Ident(tick.clone()),
+                iff: None,
+            });
             let handled = self.declare("handled@multiclock", int_type());
             let ticked = self.declare("ticked@multiclock", bit.clone());
             wait.push(assign(&tick, add(Expr::Ident(tick.clone()), int(1))));
@@ -371,6 +395,7 @@ impl BodyBuilder<'_, '_, '_> {
             });
             clocks.push(ClockTick {
                 event: segment.clock,
+                count: tick,
                 ticked,
                 body: wait,
             });
@@ -389,25 +414,22 @@ impl BodyBuilder<'_, '_, '_> {
         let fails = self.declare("fails@multiclock", int_type());
         observed.push(assign(&passes, int(0)));
         observed.push(assign(&fails, int(0)));
-        // The attempts handed to each subsequence after the first: those it
-        // may start, and those of `##1` handed at the time `time` holds.
+        // For ##1, hold new attempts until after the time of hand-off.
+        // For ##0, remember the time of the receiving clock's last tick.
         let mut ready = vec![String::new()];
         let mut held = vec![String::new()];
-        let mut held_at = vec![String::new()];
+        let mut handoff_time = vec![String::new()];
         for _ in 1..segments.len() {
             ready.push(self.declare("ready@multiclock", int_type()));
             held.push(self.declare("held@multiclock", int_type()));
-            held_at.push(self.declare("held_at@multiclock", classes::unsigned_type(64)));
+            handoff_time.push(self.declare("time@multiclock", clocking::timestamp_type()));
         }
-        let now = Expr::Call {
-            callee: Callee::System(SystemFunction::Time),
-            // In ticks of the global precision, which only compare here.
-            args: vec![Some(Expr::Literal("64'd1".into()))],
-            arg_order: Vec::new(),
-        };
         // `##1` hand-offs of an earlier time may start now.
         let release = |index: usize| Stmt::If {
-            condition: not_equal(Expr::Ident(held_at[index].clone()), now.clone()),
+            condition: not_equal(
+                Expr::Ident(handoff_time[index].clone()),
+                clocking::timestamp(),
+            ),
             then_body: vec![
                 assign(
                     &ready[index],
@@ -439,12 +461,20 @@ impl BodyBuilder<'_, '_, '_> {
             // before any action of the tick (4.4.2.5, 20.11), and those
             // handed over to a later subsequence, which an attempt started
             // before `$assertoff` goes on to.
+            // A clocking block triggers in Observed (14.10). A ##0
+            // hand-off from it may arrive after a second clock has
+            // already been processed in this time slot (16.13.1).
+            let overlap = index > 0 && segment.delay == 0;
+            let mut enter = Vec::new();
             let start = if index == 0 {
                 if self.controls_assertions() {
                     assertion_control::on()
                 } else {
                     int(1)
                 }
+            } else if overlap {
+                tick.push(assign(&handoff_time[index], clocking::timestamp()));
+                int(0)
             } else {
                 tick.push(release(index));
                 Expr::Ident(ready[index].clone())
@@ -465,7 +495,7 @@ impl BodyBuilder<'_, '_, '_> {
                 previous = Some((age, name.clone()));
             }
             tick.push(assign(&counts[&0], start));
-            if index > 0 {
+            if index > 0 && !overlap {
                 tick.push(assign(&ready[index], int(0)));
             }
             // Each age with steps, the oldest attempts first: a miss fails
@@ -483,6 +513,11 @@ impl BodyBuilder<'_, '_, '_> {
                 }) else {
                     continue;
                 };
+                let (body, name) = if overlap && age == 0 {
+                    (&mut enter, &ready[index])
+                } else {
+                    (&mut tick, name)
+                };
                 let count = Expr::Ident(name.clone());
                 let ended = if age < length {
                     Vec::new()
@@ -499,7 +534,7 @@ impl BodyBuilder<'_, '_, '_> {
                 } else {
                     vec![
                         release(index + 1),
-                        assign(&held_at[index + 1], now.clone()),
+                        assign(&handoff_time[index + 1], clocking::timestamp()),
                         assign(
                             &held[index + 1],
                             add(Expr::Ident(held[index + 1].clone()), count.clone()),
@@ -510,7 +545,7 @@ impl BodyBuilder<'_, '_, '_> {
                 if age == length {
                     on_match.push(assign(name, int(0)));
                 }
-                tick.push(Stmt::If {
+                body.push(Stmt::If {
                     condition: not_equal(count.clone(), int(0)),
                     then_body: vec![Stmt::If {
                         condition: matched,
@@ -523,21 +558,49 @@ impl BodyBuilder<'_, '_, '_> {
                     else_body: Vec::new(),
                 });
             }
-            tick.extend(self.register_updates(histories)?);
+            // Advance once at the start of a tick, after all ##0
+            // arrivals of the preceding tick have been counted.
+            let mut advance = self.register_updates(histories)?;
+            advance.extend(tick);
             observed.push(Stmt::If {
                 condition: Expr::Ident(clock.ticked.clone()),
-                then_body: tick,
+                then_body: advance,
                 else_body: Vec::new(),
             });
+            if overlap {
+                // Only test the new attempts at age zero. Older attempts
+                // and the sampled value functions have already advanced.
+                if length > 0 {
+                    enter.push(assign(
+                        &counts[&0],
+                        add(
+                            Expr::Ident(counts[&0].clone()),
+                            Expr::Ident(ready[index].clone()),
+                        ),
+                    ));
+                    enter.push(assign(&ready[index], int(0)));
+                }
+                observed.push(Stmt::If {
+                    condition: clocking::occurred(handoff_time[index].clone()),
+                    then_body: enter,
+                    else_body: Vec::new(),
+                });
+            }
         }
         for clock in clocks {
-            self.multiclock_watchers.push(vec![Stmt::Loop {
-                kind: crate::procedural::LoopKind::Forever,
-                init: Vec::new(),
-                condition: None,
-                step: Vec::new(),
-                body: clock.body,
-            }]);
+            self.multiclock_watchers.push(vec![
+                Stmt::Local {
+                    name: clock.count,
+                    init: Some(int(0)),
+                },
+                Stmt::Loop {
+                    kind: crate::procedural::LoopKind::Forever,
+                    init: Vec::new(),
+                    condition: None,
+                    step: Vec::new(),
+                    body: clock.body,
+                },
+            ]);
         }
         Ok(Multiclock {
             wake,
