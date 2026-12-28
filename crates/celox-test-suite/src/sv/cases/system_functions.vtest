@@ -4151,3 +4151,28 @@ endmodule
   (top Top)
   (run_until 0)
   (assert_eq good 15))
+
+(case typename_function_result
+  ; A type query observes the declared range of a function result.
+  ; Neither the function nor its arguments run (20.6.1).
+  (source "return.sv" #"
+package words;
+    localparam int Left = 12;
+    typedef logic [Left:5] word_t;
+    int calls;
+    function automatic word_t load(input int address);
+        calls++;
+        return word_t'(address);
+    endfunction
+endpackage
+module Top(output int calls, ok);
+    localparam int Left = 9;
+    initial begin
+        ok = $typename(words::load(40)) == "logic[12:5]";
+        calls = words::calls;
+    end
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq ok 1)
+  (assert_eq calls 0))

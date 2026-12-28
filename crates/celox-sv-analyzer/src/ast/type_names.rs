@@ -355,6 +355,21 @@ fn operand_type(
         }
     }
     match &native.expression(argument).kind {
+        celox_sv_syntax::ExprKind::Call { .. } => {
+            // Bind the call in the query context so that its arguments and
+            // access are checked without evaluating it (20.6.1).
+            let value = expression_binding::bind(argument, tree, session, context)?;
+            if let Expr::Call {
+                callee: Callee::Subroutine(name),
+                ..
+            } = value
+                && let Some(result) = context.function_return_types.get(&name)
+                && let Some(ty) = &result.declared_result
+            {
+                return Ok(ty.as_ref().clone());
+            }
+            Err(unsupported_operand("this function call"))
+        }
         celox_sv_syntax::ExprKind::Type(id) => type_binding::bind(*id, tree, session, context)?
             .ok_or_else(|| unsupported_operand("this data type")),
         celox_sv_syntax::ExprKind::Name(name) => {

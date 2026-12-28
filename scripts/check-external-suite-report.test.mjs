@@ -740,6 +740,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "system_functions::real_array_query_dimensions",
                 "system_functions::size_returns_unknown_for_runtime_dimension_outside_range",
                 "system_functions::size_selects_runtime_dimension",
+                "system_functions::typename_function_result",
                 "system_functions::wide_enumerated_types",
                 "tagged_unions::casts_ports_and_registers",
                 "tagged_unions::conditional_struct_payload",
