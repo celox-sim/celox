@@ -1092,6 +1092,7 @@ Linux モデルには、
 | interface 経由の呼び出し | インスタンス、interface ポート、virtual interface を通して import した関数を呼び出せます。modport を経由する場合は、その関数を modport の `import` に含めます |
 | 関数の型 | `bit`、`logic`、整数型、`real`、`shortreal`、`chandle`、`string`、packed 配列、typedef、列挙型、packed 構造体・共用体、固定レイアウトの unpacked 構造体。戻り値は 35.5.5 の小さい型または `void` |
 | 配列引数 | 固定長の unpacked 配列と open array（35.5.6.1）。入力には多次元配列から選んだ行や関数の戻り値などの配列式も渡せます。動的配列やキューでは 64 ビットを超える packed ベクターも扱えます |
+| 非修飾名での呼び出し | モジュールやプログラムから上位インスタンスの DPI import を名前だけで呼び出せます。呼び出し元のローカル宣言とコンパイル単位のサブルーチンが優先されます（23.8.1）。`context` import は宣言先のインスタンスで実行されます |
 | interface への書き込み | モジュールで export した関数・task は、modport を指定しないポート経由で interface のメンバに書き込めます。modport を指定した場合はその方向に従います |
 | コールバック | `context` import から export された関数・task を呼び出せます。関数からの呼び出し先は関数に限ります。task は SV 側で時間の経過を待って C に戻れます |
 

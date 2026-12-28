@@ -582,6 +582,10 @@ impl<'a> Hierarchy<'a> {
         lookup: Lookup,
     ) -> Result<Option<Found>, sv::AnalyzerError> {
         let elaborated = &self.elaborated[&module];
+        if lookup == Lookup::Subroutine && components.len() == 1 {
+            // Check each ancestor itself, nearest first (23.8.1).
+            return self.walk(module, components, 0, lookup);
+        }
         if starts_at_instance(elaborated, components) {
             return Ok(self
                 .walk(module, components, 0, lookup)?

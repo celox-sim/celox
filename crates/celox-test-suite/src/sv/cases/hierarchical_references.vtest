@@ -950,3 +950,37 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq first 20)
   (assert_eq second 42))
+
+(case unqualified_calls_search_enclosing_instances
+  ; Find start in $unit, adjust in Middle and set_value in Top (23.8.1).
+  (source "unqualified_calls.sv" #"
+module Child(output int result);
+    initial begin
+        result = adjust(start(39));
+        set_value(result);
+    end
+endmodule
+module Middle(output int result);
+    function automatic int adjust(input int value);
+        return value + 1;
+    endfunction
+    Child c(result);
+endmodule
+module Top(output int result);
+    function automatic int adjust(input int value);
+        return value + 100;
+    endfunction
+    function automatic int start(input int value);
+        return value + 100;
+    endfunction
+    task automatic set_value(inout int value);
+        value++;
+    endtask
+    Middle m(result);
+endmodule
+function automatic int start(input int value);
+    return value + 1;
+endfunction
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq result 42))

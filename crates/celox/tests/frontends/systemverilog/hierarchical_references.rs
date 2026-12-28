@@ -156,7 +156,10 @@ fn generated_tasks_do_not_leak_names_or_expose_automatic_locals() {
         endmodule
     "#;
     let error = build_error(&source.replace("STATEMENT", "sample();"));
-    assert!(error.contains("call of `sample`"), "{error}");
+    assert!(
+        error.contains("unresolved hierarchical reference `sample`"),
+        "{error}"
+    );
     let error = build_error(&source.replace("STATEMENT", "$display(g.sample.x);"));
     assert!(
         error.contains("unresolved hierarchical reference `g.sample.x`"),
