@@ -171,6 +171,29 @@ fn defaults_bind_in_the_declaration_scope_and_run_only_when_omitted() {
 }
 
 #[test]
+fn missing_export_in_a_scope_with_interfaces_is_still_rejected() {
+    let Err(error) = design(
+        r#"interface Bus;
+            int value;
+        endinterface
+        module Top;
+            Bus b();
+            export "DPI-C" function missing;
+            function automatic int read();
+                return b.value;
+            endfunction
+        endmodule"#,
+    )
+    .build_interpreter() else {
+        panic!("an export requires a definition");
+    };
+    assert!(
+        error.to_string().contains("DPI-C export of `missing`"),
+        "{error}"
+    );
+}
+
+#[test]
 fn missing_required_arguments_still_fail() {
     let Err(error) = unsafe {
         design(

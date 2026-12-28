@@ -5679,6 +5679,24 @@ fn rejects_unsupported_interface_uses() {
             "write of `p.x` inside a function or task of module `F`, whose port `p` has no modport",
         ),
         (
+            r#"module F(Bus p);
+                 export "DPI-C" h = function visible;
+                 function automatic void visible(); endfunction
+                 function automatic void h(); p.x = 1; endfunction
+               endmodule"#,
+            "write of `p.x` inside a function or task of module `F`, whose port `p` has no modport",
+        ),
+        (
+            r#"module F(Bus p);
+                 export "DPI-C" function h;
+                 function automatic void h(); endfunction
+                 if (1) begin : nested
+                     function automatic void h(); p.x = 1; endfunction
+                 end
+               endmodule"#,
+            "write of `p.x` inside a function or task of module `F`, whose port `p` has no modport",
+        ),
+        (
             "module W(Bus p); if (0) begin : g assign p.x = 0; end endmodule",
             "write of `p.x` inside a generate construct of module `W`, whose port `p` has no modport",
         ),

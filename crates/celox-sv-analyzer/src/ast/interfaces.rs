@@ -568,6 +568,99 @@ fn block_spans(unit: &native::Unit, file: &File<'_>) -> Converted<Vec<Span>> {
         .map(|id| file.span(native.body_item(id).tokens))
         .collect()
 }
+/// The module subroutines C can call, directly or through another SV
+/// routine (35.7, 35.8). Match SV names, including when the export
+/// declares a different C name. A declaration in a generate block or
+/// a method with the same name belongs to another scope.
+fn callback_bodies(
+    file: &File<'_>,
+    unit: &native::Unit,
+    items: &[BodyId],
+    blocks: &[Span],
+) -> Converted<HashSet<BodyId>> {
+    let native = file.syntax_tree.declarations();
+    let in_module = |span: Span| {
+        !blocks
+            .iter()
+            .any(|outer| outer.0 <= span.0 && span.1 <= outer.1)
+    };
+    let mut pending = Vec::new();
+    for &id in items {
+        let item = native.body_item(id);
+        if let native::BodyItemKind::Dpi(dpi) = item.kind {
+            let export = native.dpi_declaration(dpi);
+            if !export.import && in_module(file.span(item.tokens)?) {
+                pending.push(native_name(&export.name));
+            }
+        }
+    }
+    let mut reachable = HashSet::default();
+    if pending.is_empty() {
+        return Ok(reachable);
+    }
+    let mut routines = HashMap::default();
+    for &id in items {
+        let item = native.body_item(id);
+        if let native::BodyItemKind::Subroutine(sub) = item.kind {
+            let routine = native.subroutine(sub);
+            if routine.scope.is_empty() && in_module(file.span(item.tokens)?) {
+                routines.insert(native_name(&routine.name), (id, routine));
+            }
+        }
+    }
+    // Like hierarchical_function_name, recognize the calling module's
+    // own qualifier only if a downward scope does not hide it (23.8).
+    let unshadowed = scope::module_name_unshadowed(native, unit);
+    let local = |id| match &native
+        .expression(expression_binding::ungroup(id, native))
+        .kind
+    {
+        native::ExprKind::Name(name) => Some(name),
+        native::ExprKind::Member {
+            expression,
+            separator,
+            name,
+        } if unshadowed
+            && separator == "."
+            && matches!(&native.expression(*expression).kind,
+                    native::ExprKind::Name(base) if base.value() == unit.name.value()) =>
+        {
+            Some(name)
+        }
+        _ => None,
+    };
+    // Index calls by position so a chain of helpers does not rescan the
+    // source for each routine.
+    let mut calls = Vec::new();
+    for expr in &native.expressions {
+        if let native::ExprKind::Call { expression, .. } = expr.kind
+            && let Some(name) = local(expression)
+        {
+            calls.push((expr.tokens.start, name));
+        }
+    }
+    calls.sort_unstable_by_key(|&(at, _)| at);
+    while let Some(name) = pending.pop() {
+        let Some((id, routine)) = routines.remove(&name) else {
+            continue;
+        };
+        reachable.insert(id);
+        let body = routine.body_tokens;
+        let first = calls.partition_point(|&(at, _)| at < body.start);
+        let end = calls.partition_point(|&(at, _)| at < body.end);
+        pending.extend(calls[first..end].iter().map(|(_, name)| native_name(name)));
+        // A task enable may omit the argument list (13.5).
+        for &statement in &routine.authored_statements {
+            if let native::StatementKind::Expression(expr) = native.statement(statement).kind
+                && let Some(name) = local(expr)
+            {
+                pending.push(native_name(name));
+            }
+        }
+    }
+    Ok(reachable)
+}
+
 pub(crate) fn body_component_references(tree: &SyntaxTree) -> HashSet<String> {
     tree.declarations()
         .instantiations
@@ -2152,11 +2245,15 @@ impl<'a> Design<'a> {
         let scoped = scoped_imports(module.scope, file)?;
         let mut lvalues = HashSet::default();
         let mut generates = Vec::new();
+        let callbacks = callback_bodies(file, unit, &items, &blocks)?;
         let mut subroutines = Vec::new();
         for id in &items {
             let item = native.body_item(*id);
             match item.kind {
-                native::BodyItemKind::Subroutine(_) => subroutines.push(file.span(item.tokens)?),
+                // A callback can drive the port without any SV call site.
+                native::BodyItemKind::Subroutine(_) if !callbacks.contains(id) => {
+                    subroutines.push(file.span(item.tokens)?);
+                }
                 native::BodyItemKind::Conditional { .. }
                 | native::BodyItemKind::Case { .. }
                 | native::BodyItemKind::Loop { .. } => generates.push(file.span(item.tokens)?),

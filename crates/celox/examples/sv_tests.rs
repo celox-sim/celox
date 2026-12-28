@@ -1151,6 +1151,63 @@ int edit(int *x) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_export_can_update_an_interface_instance() {
+        let sv = r#"interface Bus;
+    int data;
+endinterface
+module top;
+    Bus bus();
+    import "DPI-C" context function int advance();
+    export "DPI-C" function update;
+    function automatic int update(input int x);
+        bus.data += x;
+        return bus.data;
+    endfunction
+    initial begin
+        bus.data = 40;
+        if (advance() != 42 || bus.data != 42) $fatal(1, "callback");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int advance(void) { return update(2); }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_exported_task_drives_an_interface_port() {
+        let sv = r#"interface Bus;
+    int data;
+endinterface
+module Driver(Bus bus);
+    import "DPI-C" context task drive();
+    task automatic write_data(input int value);
+        #1;
+        bus.data = value;
+    endtask
+    task automatic update(input int value);
+        Driver.write_data(value);
+    endtask
+    export "DPI-C" set_value = task update;
+    initial drive();
+endmodule
+module top;
+    Bus bus();
+    Driver driver(bus);
+    initial begin
+        #2;
+        if (bus.data != 42) $fatal(1, "exported task did not drive bus");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int drive(void) { return set_value(42); }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_import_uses_enum_and_array_typedefs_of_its_interface() {
         let sv = r#"interface Pipe #(parameter int N = 2);
     typedef enum int { WAITING = 17, READY = 25 } state_t;
