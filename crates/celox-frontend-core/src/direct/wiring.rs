@@ -254,7 +254,9 @@ impl Projection<'_> {
                 }
                 changed
             }
-            Op::Mux(c, a, b) => self.rewrite(c) | self.rewrite(a) | self.rewrite(b),
+            Op::Mux(c, a, b) | Op::ElementMux(_, c, a, b) => {
+                self.rewrite(c) | self.rewrite(a) | self.rewrite(b)
+            }
             Op::Binary(BinaryOp::And, a, b) => {
                 narrow_masked_read(a, b)
                     || narrow_masked_read(b, a)

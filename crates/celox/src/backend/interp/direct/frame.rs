@@ -410,7 +410,7 @@ fn expression_slots(e: &Expr, design: &mut RuntimeDesign, temp: &mut Temps<'_>) 
             expression_slots(a, design, temp);
             return expression_slots(b, design, temp);
         }
-        Op::Mux(c, a, b) => {
+        Op::Mux(c, a, b) | Op::ElementMux(_, c, a, b) => {
             expression_slots(c, design, temp);
             expression_slots(a, design, temp);
             return expression_slots(b, design, temp);

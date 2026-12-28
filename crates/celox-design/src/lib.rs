@@ -3033,6 +3033,28 @@ impl<A: Copy + Eq + std::hash::Hash> ElaboratedDesign<A> {
     }
 }
 
+/// Layout of a chandle or fixed array conditional (IEEE 1800-2023 11.4.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConditionalLayout {
+    /// Width of the entire result in bits.
+    pub width: usize,
+    /// Width of an element of the first unpacked dimension, or one handle.
+    pub element_width: usize,
+    pub element: ConditionalElement,
+}
+
+/// Leaf type used to compare and default complete elements of an
+/// unpacked conditional expression (IEEE 1800-2023 11.4.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConditionalElement {
+    /// Two-state integral values and opaque handles default to zero.
+    Bits,
+    /// Four-state integral values default to all X.
+    Logic,
+    /// Compare the floating-point values numerically and default to 0.0.
+    Real(FloatPrecision),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FloatPrecision {
     F32,

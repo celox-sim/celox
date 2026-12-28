@@ -135,7 +135,7 @@ pub(super) fn expr_signedness_with_return_types(
             ..
         } => Some(op.result_type().1),
         Expr::Call {
-            callee: Callee::Stream(_) | Callee::ChandleConditional { .. },
+            callee: Callee::Stream(_) | Callee::ElementConditional(_),
             ..
         } => Some(false),
         Expr::Call {
@@ -166,7 +166,7 @@ pub(super) fn reads_only(callee: &Callee) -> bool {
         | Callee::String(_)
         | Callee::Lookup { .. }
         | Callee::Stream(_)
-        | Callee::ChandleConditional { .. } => true,
+        | Callee::ElementConditional(_) => true,
         Callee::Object(op) => matches!(
             **op,
             ObjectOp::RecordArrayBits(_)

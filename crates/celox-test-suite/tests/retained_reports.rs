@@ -953,6 +953,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "icarus",
                             "review_regressions::preserves_four_state_equality_case_selectors",
                         ) => ("mismatch", "execute", "assert_eq y8: expected 0x1, got 0xX"),
+                        ("icarus", "operators::conditional_fixed_array_elements") => (
+                            "compile_error",
+                            "compile",
+                            "Array a needs an array index here.",
+                        ),
                         ("icarus", "operators::conditional_shared_z") => (
                             "mismatch",
                             "execute",

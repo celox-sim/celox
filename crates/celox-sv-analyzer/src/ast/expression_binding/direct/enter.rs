@@ -917,6 +917,75 @@ fn enter_name(
     Ok(())
 }
 
+/// A chandle is one indivisible value. In a fixed unpacked array,
+/// the first dimension determines the elements compared under an
+/// ambiguous predicate (IEEE 1800-2023 11.4.11 and Table 7-1).
+fn element_conditional(
+    id: ExprId,
+    condition: ExprId,
+    target: Option<&VariableDimensions>,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<Callee>> {
+    use crate::ir::{ConditionalElement, ConditionalLayout};
+    use celox_design::FloatPrecision;
+    use semantic_types::{ArrayKind, TyData};
+    if !session.types.has_chandle() && target.is_some_and(|shape| shape.unpacked.is_empty()) {
+        return Ok(None);
+    }
+    let native = tree.declarations();
+    let Some(mut ty) = expression_types::type_of(tree, session, id, native, dims)
+        .ok()
+        .or_else(|| target?.type_id(&mut session.types, &tree.functions, &dims.const_env))
+    else {
+        return Ok(None);
+    };
+    let mut count = None;
+    let mut elements = 1u128;
+    while let TyData::Array {
+        kind: ArrayKind::Fixed(range),
+        element,
+    } = session.types.data(ty)
+    {
+        count.get_or_insert(range.size());
+        elements = elements
+            .checked_mul(range.size())
+            .ok_or_else(|| unsupported("array conditional width"))?;
+        ty = *element;
+    }
+    let (bits, element) = match session.types.data(ty) {
+        TyData::Chandle => (64, ConditionalElement::Bits),
+        TyData::Real if count.is_some() => (64, ConditionalElement::Real(FloatPrecision::F64)),
+        TyData::Shortreal if count.is_some() => (32, ConditionalElement::Real(FloatPrecision::F32)),
+        TyData::Packed(packed) if count.is_some() => {
+            let element = if packed.four_state {
+                ConditionalElement::Logic
+            } else {
+                ConditionalElement::Bits
+            };
+            (packed.bits(), element)
+        }
+        _ => return Ok(None),
+    };
+    if expression_types::type_of(tree, session, condition, native, dims).is_ok_and(|predicate|
+        matches!(session.types.data(predicate), TyData::Packed(packed) if !packed.four_state))
+    {
+        return Ok(None);
+    }
+    let width = elements
+        .checked_mul(bits)
+        .and_then(|width| usize::try_from(width).ok())
+        .filter(|width| *width != 0)
+        .ok_or_else(|| unsupported("array conditional width"))?;
+    let layout = ConditionalLayout {
+        width,
+        element_width: width / count.unwrap_or(1) as usize,
+        element,
+    };
+    Ok(Some(Callee::ElementConditional(Box::new(layout))))
+}
+
 /// Enter a conditional: its condition, and its branches as values of
 /// what receives the conditional.
 fn enter_conditional(
@@ -966,14 +1035,7 @@ fn enter_conditional(
             op: ContainerOp::Conditional,
             layout,
         }))),
-        None => chandles::conditional_merge(
-            id,
-            *condition,
-            target.as_deref(),
-            tree,
-            session,
-            dimensions,
-        )?,
+        None => element_conditional(id, *condition, target.as_deref(), tree, session, dimensions)?,
     };
     Ok((
         Finish::Mux(merge),

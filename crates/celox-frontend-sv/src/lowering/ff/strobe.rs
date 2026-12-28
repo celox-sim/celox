@@ -92,7 +92,7 @@ impl Ff<'_, '_> {
                     | sv::ir::StringOp::Itoa(_),
                 ) => true,
                 Callee::String(_)
-                | Callee::ChandleConditional { .. }
+                | Callee::ElementConditional(_)
                 | Callee::Lookup { .. }
                 | Callee::Stream(_) => false,
                 _ => true,

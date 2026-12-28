@@ -3038,6 +3038,33 @@ impl<'module> Context<'module> {
                 return self.concat(parts, usize::try_from(self.constant(count)?).ok()?, width);
             }
             SourceExpr::Call {
+                callee: sv::ir::Callee::ElementConditional(layout),
+                args,
+                ..
+            } => {
+                let [
+                    Some(SourceExpr::Mux {
+                        condition,
+                        then_expr,
+                        else_expr,
+                    }),
+                ] = args.as_slice()
+                else {
+                    return None;
+                };
+                let value = Expr {
+                    width: layout.width,
+                    signed: false,
+                    op: Op::ElementMux(
+                        **layout,
+                        Box::new(self.logical(condition)?),
+                        Box::new(self.sized(then_expr, layout.width, false)?),
+                        Box::new(self.sized(else_expr, layout.width, false)?),
+                    ),
+                };
+                return Some(resize(value, width, signed));
+            }
+            SourceExpr::Call {
                 callee: sv::ir::Callee::Stream(stream),
                 args,
                 ..

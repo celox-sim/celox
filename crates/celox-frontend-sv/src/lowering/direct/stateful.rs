@@ -64,7 +64,7 @@ pub(super) fn pure(expr: &Expr) -> bool {
         Op::Const(..) | Op::Read(_) => true,
         Op::Unary(_, a) | Op::Select(a, _) => pure(a),
         Op::Binary(_, a, b) | Op::Slice(a, b) => pure(a) && pure(b),
-        Op::Mux(c, a, b) => pure(c) && pure(a) && pure(b),
+        Op::Mux(c, a, b) | Op::ElementMux(_, c, a, b) => pure(c) && pure(a) && pure(b),
         Op::Concat(parts) => parts.iter().all(pure),
         _ => false,
     }

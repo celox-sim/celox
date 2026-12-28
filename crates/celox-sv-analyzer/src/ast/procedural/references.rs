@@ -366,7 +366,7 @@ fn call_writes_argument(
         Callee::Object(op) => op.writes_argument(position),
         Callee::String(_)
         | Callee::Checked { .. }
-        | Callee::ChandleConditional { .. }
+        | Callee::ElementConditional(_)
         | Callee::Lookup { .. }
         | Callee::Stream(_) => false,
     }

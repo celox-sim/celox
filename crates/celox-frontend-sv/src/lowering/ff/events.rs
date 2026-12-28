@@ -1043,7 +1043,7 @@ impl Ff<'_, '_> {
                         sv::ir::Callee::Subroutine(callee) => pending.push(callee),
                         sv::ir::Callee::Object(_)
                         | sv::ir::Callee::Checked { .. }
-                        | sv::ir::Callee::ChandleConditional { .. } => {
+                        | sv::ir::Callee::ElementConditional(_) => {
                             return false;
                         }
                     }
@@ -1433,7 +1433,7 @@ pub(super) fn impure_call_except(
                 }
                 // A string operation or lookup is a value of its operands.
                 sv::ir::Callee::String(_)
-                | sv::ir::Callee::ChandleConditional { .. }
+                | sv::ir::Callee::ElementConditional(_)
                 | sv::ir::Callee::Lookup { .. }
                 | sv::ir::Callee::Stream(_) => continue,
                 // Container contents are immutable: reading an element is a
