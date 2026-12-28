@@ -508,18 +508,17 @@ impl VirtualInterfaces {
             );
         }
         for source in parsed {
-            for (interface, subroutine, formals) in source.interface_subroutine_formals(&names) {
-                let Some(declaration) = declarations.interfaces.get_mut(&interface) else {
+            for subroutine in source.interface_subroutine_formals(&names) {
+                let Some(declaration) = declarations.interfaces.get_mut(&subroutine.interface)
+                else {
                     continue;
                 };
-                match formals {
-                    Some(formals) => {
-                        declaration.subroutines.insert(subroutine, formals);
-                    }
-                    None => {
-                        declaration.dpi_imports.insert(subroutine);
-                    }
+                if subroutine.dpi {
+                    declaration.dpi_imports.insert(subroutine.name.clone());
                 }
+                declaration
+                    .subroutines
+                    .insert(subroutine.name, subroutine.formals);
             }
         }
         Ok(Some(Arc::new(declarations)))
@@ -1401,12 +1400,6 @@ pub(super) fn method(
     else {
         return Ok(None);
     };
-    if declaration.dpi_imports.contains(name) {
-        return Err(unsupported(format!(
-            "DPI import `{name}` of interface `{}` called through a virtual interface",
-            ty.interface
-        )));
-    }
     let Some(formals) = declaration.subroutines.get(name) else {
         return Ok(None);
     };
@@ -1428,8 +1421,28 @@ pub(super) fn method(
             ty.spelling()
         )));
     }
-    let formals = formals.iter().cloned().map(Some).collect();
-    Ok(Some((subroutine_name(&ty.key(), name), formals)))
+    let target = subroutine_name(&ty.key(), name);
+    // The bound prototype distinguishes a bare formal name from an
+    // anonymous formal whose type the interface declares (35.5.4).
+    let formals = dimensions
+        .subroutine_param_names
+        .get(&target)
+        .and_then(|params| params.get(1..))
+        .unwrap_or(formals);
+    // A context import's final two arguments come from the call site.
+    let formals = match formals {
+        [ports @ .., _, _]
+            if dimensions
+                .subroutine_param_shapes
+                .get(&target)
+                .and_then(|params| params.last())
+                .is_some_and(|shape| shape.dpi.caller) =>
+        {
+            ports
+        }
+        _ => formals,
+    };
+    Ok(Some((target, formals.iter().cloned().map(Some).collect())))
 }
 
 /// The virtual interface type of native expression `id`: a variable, a
