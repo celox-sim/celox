@@ -607,6 +607,55 @@ sv_backends! {
     }
 }
 
+// With one compilation unit per source (3.12.1), the two next functions
+// and their counters belong to different units, also through a modport.
+sv_backends! {
+    fn interface_calls_retain_their_compilation_unit(sim) {
+        @setup {
+            let link = r#"`timescale 1ns/1ns
+int count = 40;
+function automatic int next();
+    return ++count;
+endfunction
+interface Link;
+    int first;
+    initial #1 first = next();
+    function automatic int advance();
+        return $unit::next();
+    endfunction
+    modport reader(import advance);
+endinterface
+"#;
+            let client = r#"`timescale 1ns/1ns
+int count = 6;
+function automatic int next();
+    return ++count;
+endfunction
+module Client(Link.reader p, output int through_port);
+    initial #2 through_port = p.advance();
+endmodule
+module Top(output int a, b, c, own);
+    Link bus();
+    Client client(bus, b);
+    initial #3 begin
+        a = bus.first;
+        c = bus.advance();
+        own = next();
+    end
+endmodule
+"#;
+        }
+        @build celox::Simulation::from_sv_sources(
+            vec![(link, Path::new("link.sv")), (client, Path::new("client.sv"))],
+            "Top",
+        );
+        sim.run_until(4).unwrap();
+        for (name, expected) in [("a", 41u8), ("b", 42), ("c", 43), ("own", 7)] {
+            assert_eq!(sim.get(sim.signal(name)), BigUint::from(expected), "{name}");
+        }
+    }
+}
+
 /// The processes of an interface instance run in it, so their reports name
 /// its scope (IEEE 1800-2023 20.10) as their `%m` does (21.2.1.5): an
 /// element of an instance array, an instance in a generate block, and an

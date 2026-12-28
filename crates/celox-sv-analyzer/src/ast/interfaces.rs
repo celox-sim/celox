@@ -1051,8 +1051,6 @@ struct InterfaceDecl {
     has_parameter_port_list: bool,
     /// Whether the declaration uses macros or other compiler directives.
     uses_macros: bool,
-    /// Whether the declaration refers to compilation-unit items of its file.
-    uses_unit_items: bool,
     parameters: Vec<InterfaceParameter>,
     /// Value parameters and localparams whose instance paths VPI can observe.
     reflected_parameters: Vec<String>,
@@ -1579,19 +1577,7 @@ impl<'a> Design<'a> {
                 if unit.port_style != native::PortStyle::Ansi {
                     return Err(unsupported("non-ANSI interface declarations"));
                 }
-                let mut interface = InterfaceDecl::collect(handle, index, file, &interface_names)?;
-                let unit_names = unit_names(file)?;
-                let declared = declared_names(unit, file)?
-                    .into_iter()
-                    .collect::<HashSet<_>>();
-                let scoped = file.syntax_tree.scoped(handle)?;
-                interface.uses_unit_items = imports::unqualified_names(&scoped)
-                    .keys()
-                    .any(|name| unit_names.contains(name) && !declared.contains(name));
-                if !interface.uses_unit_items {
-                    let native = file.syntax_tree.declarations();
-                    interface.uses_unit_items=native.expressions.iter().any(|expression|unit.tokens.start<=expression.tokens.start&&expression.tokens.end<=unit.tokens.end&&matches!(&expression.kind,native::ExprKind::Member{expression,separator,name} if separator=="::"&&expression_name(*expression,native).as_deref()==Some("$unit")&&unit_names.contains(&native_name(name))));
-                }
+                let interface = InterfaceDecl::collect(handle, index, file, &interface_names)?;
                 if interfaces.insert(name.clone(), interface).is_some() {
                     return Err(AnalyzerError::DuplicateModule { name });
                 }
@@ -2957,10 +2943,6 @@ fn imported_items(
         .collect())
 }
 
-fn unit_names(file: &File<'_>) -> Converted<HashSet<String>> {
-    imports::scope_names(&file.syntax_tree.compilation_scope())
-}
-
 /// The scope that declares a subroutine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Scope {
@@ -3327,7 +3309,6 @@ impl InterfaceDecl {
             file: file_index,
             start: span.0,
             has_parameter_port_list: unit.parameters.is_some(),
-            uses_unit_items: false,
             uses_macros: {
                 let first = native
                     .sources
