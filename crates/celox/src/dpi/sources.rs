@@ -28,6 +28,11 @@ const PRIVATE_NAMES: &str = "entries entry_count active current serial scopes si
     dpi_find_scope dpi_lookup dpi_invoke dpi_scale dpi_handoff dpi_callback dpi_worker
     dpi_copy_string dpi_copy_buffer dpi_argument dpi_disable dpi_stride dpi_bounds_words
     dpi_row_table dpi_header_bytes dpi_payload_bytes dpi_payload";
+// Private entry points used by the generated SV dispatcher and the
+// simulation instance. The svdpi.h API always keeps its standard names.
+const RUNTIME_FUNCTIONS: &str = "register begin step scope end get set
+    get_logic set_logic get_string set_string get_chandle set_chandle
+    cleanup has_calls set_process current_call disable_process";
 const RUNTIME: &str = include_str!("sources/runtime.c");
 const SV_HELPERS: &str = r#"
 import "DPI-C" function int celox_dpi_register(int declaration, string path, int units, int prec, int global_prec);
@@ -116,6 +121,7 @@ struct Linkage {
 struct Bindings {
     // Shared by all files and the generated callback dispatcher.
     sv_prefix: String,
+    runtime_prefix: String,
     // Keyed by file and start of the type so ports inheriting an omitted
     // type share its typedef, including non-ANSI port declarations.
     anonymous: BTreeMap<(usize, usize), AnonymousRecord>,
@@ -328,11 +334,13 @@ impl DataType {
         }
     }
 
-    fn set(&self, sv: &mut String, h: &str, i: usize, value: &str, key: &str, prefix: &str) {
+    fn set(&self, sv: &mut String, h: &str, i: usize, value: &str, key: &str, bindings: &Bindings) {
+        let prefix = &bindings.sv_prefix;
+        let runtime = &bindings.runtime_prefix;
         if self.by_pointer {
             writeln!(
                 sv,
-                "celox_dpi_set_{key}_{i}({h}, {}, {value});",
+                "{runtime}set_{key}_{i}({h}, {}, {value});",
                 self.elements(value)
             )
             .unwrap();
@@ -345,23 +353,25 @@ impl DataType {
         };
         writeln!(
             sv,
-            "{prefix}dpi::celox_dpi_set{}({h}, {i}, {value});",
+            "{prefix}dpi::{runtime}set{}({h}, {i}, {value});",
             self.suffix()
         )
         .unwrap();
     }
 
-    fn get(&self, sv: &mut String, h: &str, i: usize, value: &str, key: &str, prefix: &str) {
+    fn get(&self, sv: &mut String, h: &str, i: usize, value: &str, key: &str, bindings: &Bindings) {
+        let prefix = &bindings.sv_prefix;
+        let runtime = &bindings.runtime_prefix;
         if self.by_pointer {
             writeln!(
                 sv,
-                "celox_dpi_get_{key}_{i}({h}, {}, {value});",
+                "{runtime}get_{key}_{i}({h}, {}, {value});",
                 self.elements(value)
             )
             .unwrap();
             return;
         }
-        let expr = format!("{prefix}dpi::celox_dpi_get{}({h}, {i})", self.suffix());
+        let expr = format!("{prefix}dpi::{runtime}get{}({h}, {i})", self.suffix());
         let expr = match self.c.as_str() {
             "float" => format!("$bitstoshortreal({expr})"),
             "double" => format!("$bitstoreal({expr})"),
@@ -431,6 +441,7 @@ impl Subroutine {
         &self,
         key: &str,
         mut layouts: Option<&mut RecordLayouts>,
+        runtime: &str,
     ) -> (String, String) {
         let mut sv = String::new();
         let mut c = String::new();
@@ -454,7 +465,7 @@ impl Subroutine {
             // during copy-back (IEEE 1800-2023 7.7).
             let get_dir = if ty.open { "inout" } else { "output" };
             for (op, dir, qualifier) in [("get", get_dir, ""), ("set", "input", "const ")] {
-                let name = format!("celox_dpi_{op}_{key}_{i}");
+                let name = format!("{runtime}{op}_{key}_{i}");
                 if let Some(layouts) = layouts.as_deref_mut()
                     && let Some(shape) = &ty.shape
                     && let Some(record) = shape.structure.as_deref()
@@ -916,6 +927,7 @@ impl Bindings {
     }
 
     fn wrapper(&self, index: usize) -> String {
+        let runtime = &self.runtime_prefix;
         let prefix = &self.sv_prefix;
         let sub = &self.imports[index];
         let mut signature = sub
@@ -965,7 +977,7 @@ impl Bindings {
             r#""", 0"#.to_owned()
         };
         let key = format!("import_{index}");
-        let (mut sv, _) = sub.vector_helpers(&key, None);
+        let (mut sv, _) = sub.vector_helpers(&key, None, runtime);
         self.specialized_prototype(sub, &key, &mut sv);
         if let Some((path, line, column)) = &sub.legacy {
             writeln!(sv, "\n`line {line} {:?} 0", path.to_string_lossy()).unwrap();
@@ -1001,15 +1013,15 @@ impl Bindings {
                 // Give C a default-initialized array of the declared size.
                 let name = format!("{prefix}default_{i}");
                 writeln!(sv, "{} {name}{};", p.ty.sv, p.ty.dimensions).unwrap();
-                p.ty.set(&mut setters, &handle, i, &name, &key, prefix);
+                p.ty.set(&mut setters, &handle, i, &name, &key, self);
             } else if p.dir != Direction::Output || p.ty.by_pointer {
                 // An output vector needs an allocated C buffer as well.
-                p.ty.set(&mut setters, &handle, i, &p.name, &key, prefix);
+                p.ty.set(&mut setters, &handle, i, &p.name, &key, self);
             }
         }
         writeln!(
             sv,
-            "{handle} = {prefix}dpi::celox_dpi_begin({index}, {prefix}scope, {caller});"
+            "{handle} = {prefix}dpi::{runtime}begin({index}, {prefix}scope, {caller});"
         )
         .unwrap();
         writeln!(
@@ -1019,7 +1031,7 @@ impl Bindings {
         )
         .unwrap();
         sv.push_str(&setters);
-        let step = format!("{request} = {prefix}dpi::celox_dpi_step({handle}, $celox_dpi_ticks);");
+        let step = format!("{request} = {prefix}dpi::{runtime}step({handle}, $celox_dpi_ticks);");
         writeln!(sv, "{step}").unwrap();
         if sub.context && !self.exports.is_empty() {
             writeln!(sv, "while ({request} > 0) begin\ncase ({request})").unwrap();
@@ -1041,19 +1053,19 @@ impl Bindings {
             )
             .unwrap();
         }
-        writeln!(sv, "if ({request} < 0) begin\n{prefix}dpi::celox_dpi_end({handle});\n$fatal(1, \"DPI-C import {} failed\");\nend", sub.c).unwrap();
+        writeln!(sv, "if ({request} < 0) begin\n{prefix}dpi::{runtime}end({handle});\n$fatal(1, \"DPI-C import {} failed\");\nend", sub.c).unwrap();
         for (i, p) in sub
             .ports
             .iter()
             .enumerate()
             .filter(|(_, p)| p.dir != Direction::Input)
         {
-            p.ty.get(&mut sv, &handle, i, &p.name, &key, prefix);
+            p.ty.get(&mut sv, &handle, i, &p.name, &key, self);
         }
         if let Some(ty) = &sub.result {
-            ty.get(&mut sv, &handle, sub.ports.len(), &result, &key, prefix);
+            ty.get(&mut sv, &handle, sub.ports.len(), &result, &key, self);
         }
-        writeln!(sv, "{prefix}dpi::celox_dpi_end({handle});").unwrap();
+        writeln!(sv, "{prefix}dpi::{runtime}end({handle});").unwrap();
         if sub.result.is_some() {
             writeln!(sv, "return {result};").unwrap();
         }
@@ -1062,11 +1074,13 @@ impl Bindings {
     }
 
     fn dispatcher(&self, timing: &str) -> String {
+        let runtime = &self.runtime_prefix;
         let prefix = &self.sv_prefix;
         // Each adapter object carries its declaring instance. The C scope
         // and export number identify it even when svSetScope selects a
         // different instance or another export with the same C name.
-        let mut sv = format!("package {prefix}dpi;\n{timing}\n{SV_HELPERS}\n");
+        let helpers = SV_HELPERS.replace("celox_dpi_", runtime);
+        let mut sv = format!("package {prefix}dpi;\n{timing}\n{helpers}\n");
         for task in [false, true] {
             if !self.exports.iter().any(|e| e.task == task) {
                 continue;
@@ -1083,7 +1097,7 @@ impl Bindings {
 endclass
 callback_{kind} targets_{kind}[longint];
 {kind} automatic {ret}dispatch_{kind}(int request, longint handle);
-    longint target = {{celox_dpi_scope(handle), request}};
+    longint target = {{{runtime}scope(handle), request}};
     if (!targets_{kind}.exists(target)) $fatal(1, "invalid DPI-C callback scope");
     targets_{kind}[target].{prefix}invoke(handle);
 end{kind}"#
@@ -1124,6 +1138,7 @@ endclass
     }
 
     fn export_adapter(&self, index: usize) -> String {
+        let runtime = &self.runtime_prefix;
         let prefix = &self.sv_prefix;
         // The declarations below can refer to user parameters in their
         // packed and unpacked bounds. Keep those names visible.
@@ -1134,7 +1149,7 @@ endclass
         let scope = &self.scopes[sub.scope];
         let id = index + 1;
         let key = format!("export_{id}");
-        let (helpers, _) = sub.vector_helpers(&key, None);
+        let (helpers, _) = sub.vector_helpers(&key, None, runtime);
         let mut sv = format!("\n{helpers}");
         self.specialized_prototype(sub, &key, &mut sv);
         let (kind, ret) = if sub.task {
@@ -1165,7 +1180,7 @@ endfunction
         if scope.lexical_adapter {
             writeln!(
                 sv,
-                "if ({prefix}dpi::celox_dpi_scope({handle}) != {prefix}scope) return;"
+                "if ({prefix}dpi::{runtime}scope({handle}) != {prefix}scope) return;"
             )
             .unwrap();
         }
@@ -1175,7 +1190,7 @@ endfunction
             .enumerate()
             .filter(|(_, p)| p.dir != Direction::Output)
         {
-            p.ty.get(&mut sv, &handle, i, &argument(i), &key, prefix);
+            p.ty.get(&mut sv, &handle, i, &argument(i), &key, self);
         }
         let args = (0..sub.ports.len())
             .map(argument)
@@ -1194,10 +1209,10 @@ endfunction
             .enumerate()
             .filter(|(_, p)| p.dir != Direction::Input)
         {
-            p.ty.set(&mut sv, &handle, i, &argument(i), &key, prefix);
+            p.ty.set(&mut sv, &handle, i, &argument(i), &key, self);
         }
         if let Some(ty) = &sub.result {
-            ty.set(&mut sv, &handle, sub.ports.len(), &result, &key, prefix);
+            ty.set(&mut sv, &handle, sub.ports.len(), &result, &key, self);
         }
         writeln!(sv, "end{kind}").unwrap();
         if !scope.lexical_adapter {
@@ -1236,6 +1251,12 @@ endfunction
             if self.linkage.contains_key(name) {
                 writeln!(c, "#define {name} {local}{name}").unwrap();
                 writeln!(restore, "#undef {name}").unwrap();
+            }
+        }
+        if self.runtime_prefix != "celox_dpi_" {
+            for name in RUNTIME_FUNCTIONS.split_ascii_whitespace() {
+                writeln!(c, "#define celox_dpi_{name} {}{name}", self.runtime_prefix).unwrap();
+                writeln!(restore, "#undef celox_dpi_{name}").unwrap();
             }
         }
         c.push_str(RUNTIME);
@@ -1286,12 +1307,19 @@ endfunction
         for (i, sub) in self.exports.iter().enumerate() {
             exports.entry(&sub.c).or_default().push((i + 1, sub));
             c.push_str(
-                &sub.vector_helpers(&format!("export_{}", i + 1), Some(layouts))
-                    .1,
+                &sub.vector_helpers(
+                    &format!("export_{}", i + 1),
+                    Some(layouts),
+                    &self.runtime_prefix,
+                )
+                .1,
             );
         }
         for (id, sub) in self.imports.iter().enumerate() {
-            c.push_str(&sub.vector_helpers(&format!("import_{id}"), Some(layouts)).1);
+            c.push_str(
+                &sub.vector_helpers(&format!("import_{id}"), Some(layouts), &self.runtime_prefix)
+                    .1,
+            );
         }
         c.push_str(&restore);
         let private = |name: &str| {
@@ -1476,6 +1504,7 @@ pub enum DpiLogicPartSelectAbi {
 /// Use [`crate::SimulatorBuilder::dpi_sources`] to link each simulation.
 #[derive(Debug, Default)]
 pub struct DpiSources {
+    runtime_prefix: String,
     record_layouts: Arc<RecordLayouts>,
     dir: Option<tempfile::TempDir>,
     libraries: Vec<PathBuf>,
@@ -1523,6 +1552,18 @@ impl DpiSources {
                 "svPutPartSelectLogic by value in precompiled libraries requires Linux".into(),
             ));
         }
+        // Runtime functions and vector helpers are imports too. Their
+        // names must be free in both the SV and C namespaces, including
+        // explicit linkage names and imports that need no wrapper.
+        let mut runtime_prefix = String::from("celox_dpi_");
+        let mut index = 0;
+        while sources
+            .iter()
+            .any(|(text, _)| text.contains(&runtime_prefix))
+        {
+            runtime_prefix = format!("celox_dpi_{index}_");
+            index += 1;
+        }
         let mut layouts = RecordLayouts::new();
         let dir = Self::compile(
             sources,
@@ -1531,9 +1572,11 @@ impl DpiSources {
             libraries,
             logic_part_select,
             &mut layouts,
+            &runtime_prefix,
         )
         .map_err(super::DpiError::Sources)?;
         Ok(Self {
+            runtime_prefix,
             record_layouts: Arc::new(layouts),
             dir,
             libraries: libraries.to_vec(),
@@ -1557,6 +1600,7 @@ impl DpiSources {
         libraries: &[PathBuf],
         logic_part_select: DpiLogicPartSelectAbi,
         layouts: &mut RecordLayouts,
+        runtime: &str,
     ) -> Result<Option<tempfile::TempDir>, String> {
         if native.is_empty() && (libraries.is_empty() || !cfg!(target_os = "linux")) {
             return Ok(None);
@@ -1570,6 +1614,7 @@ impl DpiSources {
         }
         let mut bindings = Bindings {
             sv_prefix,
+            runtime_prefix: runtime.to_owned(),
             ..Bindings::default()
         };
         let scopes = sources
@@ -1718,7 +1763,7 @@ impl DpiSources {
                 };
                 let registration = format!(
                     r#"{begin}
-int {prefix}registered = {prefix}dpi::celox_dpi_register(-1, $sformatf("%m"), $timeunit(), $timeprecision(), $timeprecision($root));
+int {prefix}registered = {prefix}dpi::{runtime}register(-1, $sformatf("%m"), $timeunit(), $timeprecision(), $timeprecision($root));
 "#
                 );
                 edits.push((file, offset..offset, registration));
@@ -1748,7 +1793,7 @@ int {prefix}registered = {prefix}dpi::celox_dpi_register(-1, $sformatf("%m"), $t
             // helper declarations and replacement wrapper together.
             let begin = if scope.implicit { "begin\n" } else { "" };
             let registration = format!(
-                "{begin}int {prefix}scope = {prefix}dpi::celox_dpi_register({index}, {name}, $timeunit(), $timeprecision(), $timeprecision($root));\n"
+                "{begin}int {prefix}scope = {prefix}dpi::{runtime}register({index}, {name}, $timeunit(), $timeprecision(), $timeprecision($root));\n"
             );
             edits.push((file, offset..offset, registration));
         }
@@ -1793,27 +1838,32 @@ int {prefix}registered = {prefix}dpi::celox_dpi_register(-1, $sformatf("%m"), $t
         std::fs::copy(compiled.path().join("dpi.so"), &path).map_err(err)?;
         // SAFETY: the caller trusts the supplied sources and libraries.
         let library = unsafe { self.load_instance(&path) }.map_err(super::DpiError::Sources)?;
+        let symbol = |name: &str| format!("{}{name}", self.runtime_prefix);
         // SAFETY: runtime.c defines this function with this signature.
-        let cleanup = *unsafe { library.get::<unsafe extern "C" fn()>(b"celox_dpi_cleanup") }
-            .map_err(|e| super::DpiError::Sources(e.to_string()))?;
+        let cleanup =
+            *unsafe { library.get::<unsafe extern "C" fn()>(symbol("cleanup").as_bytes()) }
+                .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         // SAFETY: runtime.c defines the no-argument int query.
-        let has_calls =
-            *unsafe { library.get::<unsafe extern "C" fn() -> i32>(b"celox_dpi_has_calls") }
-                .map_err(|e| super::DpiError::Sources(e.to_string()))?;
+        let has_calls = *unsafe {
+            library.get::<unsafe extern "C" fn() -> i32>(symbol("has_calls").as_bytes())
+        }
+        .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         // SAFETY: the private runtime takes a size_t process ID.
-        let set_process =
-            *unsafe { library.get::<unsafe extern "C" fn(usize)>(b"celox_dpi_set_process") }
-                .map_err(|e| super::DpiError::Sources(e.to_string()))?;
+        let set_process = *unsafe {
+            library.get::<unsafe extern "C" fn(usize)>(symbol("set_process").as_bytes())
+        }
+        .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         // SAFETY: runtime.c takes a size_t ID and returns a uint64_t token.
         let current_call = *unsafe {
-            library.get::<unsafe extern "C" fn(usize) -> u64>(b"celox_dpi_current_call")
+            library.get::<unsafe extern "C" fn(usize) -> u64>(symbol("current_call").as_bytes())
         }
         .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         // SAFETY: runtime.c takes a size_t ID, uint64_t token and tick count,
         // returning an int cancellation status.
         let disable_process = *unsafe {
-            library
-                .get::<unsafe extern "C" fn(usize, u64, u64) -> i32>(b"celox_dpi_disable_process")
+            library.get::<unsafe extern "C" fn(usize, u64, u64) -> i32>(
+                symbol("disable_process").as_bytes(),
+            )
         }
         .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         Ok(Some(Instance {
