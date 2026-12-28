@@ -107,13 +107,7 @@ fn actuals(
             dimensions,
             session,
         )?;
-        let target = expression_binding::copied_in_target(
-            tree,
-            session,
-            dimensions,
-            name,
-            position + leading,
-        );
+        let target = expression_binding::copied_in_target(dimensions, name, position + leading);
         bound.push(Some(expression_binding::bind_value(
             value, native, tree, session, dimensions, target,
         )?));

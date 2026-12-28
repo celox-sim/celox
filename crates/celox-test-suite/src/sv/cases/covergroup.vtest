@@ -1,5 +1,23 @@
 (group covergroup (category sequential))
 
+(case covergroup_input_patterns
+  (source "cover.sv" #"
+module Top(output int hit, miss);
+    typedef bit [1:0] Bits;
+    covergroup cg (Bits target) with function sample(Bits v);
+        coverpoint (v == target) { bins selected = {1}; }
+    endgroup
+    cg g = new('{1'b1, 1'b0});
+    initial begin
+        #1 g.sample(.v('{1'b0, 1'b1}));
+        miss = int'(g.get_inst_coverage());
+        g.sample('{1'b1, 1'b0});
+        hit = int'(g.get_inst_coverage());
+    end
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq miss 0) (assert_eq hit 100))
+
 ; IEEE 1800-2023 19.3: a covergroup is a type, and a variable of it holds a
 ; handle of an instance that `new` creates, or `null`.
 (case handles_are_null_until_constructed

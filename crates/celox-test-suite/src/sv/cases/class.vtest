@@ -1,5 +1,61 @@
 (group class (category types))
 
+(case method_input_patterns
+  ; Formal types supply the context of each untyped assignment pattern,
+  ; including the branches of a conditional (10.9, 11.4.11, 13.5.1).
+  (source "packet.sv" #"
+class Packet;
+    typedef struct packed { bit [3:0] tag; bit [3:0] value; } Word;
+    static function int combine(input Word data);
+        return data.tag * 10 + data.value;
+    endfunction
+    task decode(output int result, input int values[5:4]);
+        result = values[5] * 10 + values[4];
+    endtask
+endclass
+module Top(output int packed_value, first, second);
+    Packet p = new();
+    bit sel;
+    initial begin
+        #1 packed_value = Packet::combine('{tag:7, value:3});
+        p.decode(.values(sel ? '{1, 2} : '{3, 4}), .result(first));
+        sel = 1;
+        p.decode(second, sel ? '{1, 2} : '{3, 4});
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq packed_value 73) (assert_eq first 34) (assert_eq second 12))
+
+(case constructor_input_patterns
+  (source "constructor.sv" #"
+package Types;
+    typedef bit [3:2][3:0] Nibbles;
+    typedef int Pair[3:2];
+endpackage
+class Base;
+    int prefix;
+    function new(input Types::Nibbles values);
+        prefix = 10 * values[3] + values[2];
+    endfunction
+endclass
+class Packet extends Base;
+    int result;
+    function new(input Types::Pair digits);
+        super.new('{1, 2});
+        result = prefix * 100 + 10 * digits[3] + digits[2];
+    endfunction
+endclass
+module Top(output int got);
+    Packet obj;
+    initial begin
+        obj = new(.digits('{3, 4}));
+        got = obj.result;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq got 1234))
+
 (case objects_properties_and_methods
   (source "class.sv" #"
 module Top(output bit done);

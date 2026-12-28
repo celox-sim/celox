@@ -1,5 +1,39 @@
 (group virtual_interfaces (category hierarchy))
 
+(case virtual_modport_input_pattern
+  ; The virtual receiver is implicit. The array argument is bound
+  ; against the method's formal, with its original index range (25.9).
+  (source "reader.sv" #"
+interface Channel(input bit clk);
+    int sample;
+    clocking cb @(posedge clk);
+        input sample;
+    endclocking
+    function automatic int combine(input int base, input int pair[3:2]);
+        return base + 10 * pair[3] + pair[2];
+    endfunction
+    modport reader(clocking cb, import combine);
+endinterface
+module Top(output int received, answer);
+    bit clk;
+    Channel bus(clk);
+    virtual Channel.reader p = bus;
+    mailbox q = new();
+    initial begin
+        #1 bus.sample = 7;
+        #1 clk = 1; bus.sample = 9;
+    end
+    initial begin
+        @(p.cb);
+        q.put(p.combine(.pair('{p.cb.sample, 4}), .base(2)));
+        q.get(received);
+        answer = p.combine(3, '{default:1});
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq received 76) (assert_eq answer 14))
+
 (case generated_interface_values
   ; Every generate iteration has a different instance despite the common
   ; spelling of the local handle (IEEE 1800-2023 25.9, 27.4).
