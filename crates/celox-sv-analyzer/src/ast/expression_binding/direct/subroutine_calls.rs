@@ -92,6 +92,7 @@ pub(super) fn enter_method_call(
             .and_then(|directions| directions.get(first + position))
             .copied();
         if let Some(shape) = shape.filter(|_| direction.is_some_and(ParamDirection::is_written)) {
+            virtual_interfaces::check_output(tree, session, value, native, dimensions)?;
             check_copy_out(&name, shape, value, native, tree, session, dimensions)?;
         }
         let shape = shape
@@ -633,6 +634,14 @@ fn enter_subroutine_call(
         if let Some(id) = id {
             if dimensions.type_query {
                 dimensions::validate_query_actual(*id, tree, session, dimensions)?;
+            }
+            if dimensions
+                .subroutine_directions
+                .get(&name)
+                .and_then(|directions| directions.get(position))
+                .is_some_and(|direction| direction.is_written())
+            {
+                virtual_interfaces::check_output(tree, session, *id, native, dimensions)?;
             }
             // An open array accepts the actual's bounds. Check its element
             // type before lowering erases container types to heap handles.

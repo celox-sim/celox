@@ -1592,23 +1592,29 @@ fn path_context(
             &view
         };
         let element_shape = dims.get(&element.name).expect("a bound array element");
+        // selected_read dispatches the entire access, including its
+        // guards. Keep a virtual member's tag on the same template as
+        // the payload so both use one receiver and one index (25.9).
+        let mut read_element = |id| {
+            if matches!(
+                virtual_interfaces::VirtualInterfaceSignal::of(&element.name),
+                Some(virtual_interfaces::VirtualInterfaceSignal::Template { .. })
+            ) {
+                selected_value(id, native, tree, session, dimensions)
+            } else {
+                bind_value(id, native, tree, session, dimensions, None)
+            }
+        };
         let (element_guards, mut ty) =
             packed_structs::element_guards(&element_shape.members, &element.first.members, || {
-                bind_value(
-                    element.first.element,
-                    native,
-                    tree,
-                    session,
-                    dimensions,
-                    None,
-                )
+                read_element(element.first.element)
             })?
             .ok_or_else(|| unsupported("structure array member"))?;
         guards.extend(element_guards);
         for step in &element.nested {
             let (checks, member) =
                 packed_structs::element_guards(&ty.members, &step.members, || {
-                    bind_value(step.element, native, tree, session, dimensions, None)
+                    read_element(step.element)
                 })?
                 .ok_or_else(|| unsupported("structure array member"))?;
             guards.extend(checks);

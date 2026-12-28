@@ -988,6 +988,169 @@ int minus(int x) { return x - 2; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_virtual_members_keep_their_floating_point_precision() {
+        let sv = r#"interface Target;
+    real value;
+    shortreal data[2];
+endinterface
+module top;
+    Target a(), b();
+    virtual Target via, other;
+    int index;
+    import "DPI-C" context task edit(inout real x, inout shortreal y, output shortreal z);
+    export "DPI-C" task retarget;
+    task automatic retarget();
+        #1;
+        via = other;
+        index = 0;
+    endtask
+    initial begin
+        via = a;
+        other = b;
+        index = 1;
+        a.value = 1.0000000009313226;
+        a.data = '{8.125, 1.5};
+        b.value = 3.75;
+        b.data = '{3.5, 7.25};
+        edit(via.value, via.data[index], via.data[0]);
+        if (a.value != -2.0000000009313226 || a.data[1] != -2.625 || a.data[0] != 4.75)
+            $fatal(1, "copy out %f %f %f", a.value, a.data[1], a.data[0]);
+        if (b.value != 3.75 || b.data[0] != 3.5 || b.data[1] != 7.25)
+            $fatal(1, "other instance");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(double *x, float *y, float *z) {
+    if (retarget()) return 1;
+    *x = -1.0 - *x;
+    *y = -1.125f - *y;
+    *z = 4.75f;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_virtual_output_preserves_two_state_fields() {
+        let sv = r#"interface Target;
+    struct packed { logic [7:0] keep; bit [7:0] flags; } item;
+endinterface
+module top;
+    Target a(), b();
+    virtual Target via;
+    import "DPI-C" function void edit(output logic [7:0] x);
+    initial begin
+        via = b;
+        a.item = 16'h1234;
+        b.item = 16'hx5ff;
+        edit(via.item.flags);
+        if (b.item !== 16'hx5a0 || a.item !== 16'h1234) $fatal(1, "copy out %h", b.item);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(svLogicVecVal *x) {
+    x->aval = 0xac;
+    x->bval = 0x0f;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_virtual_inout_rechecks_the_selected_tag() {
+        let sv = r#"interface Target;
+    typedef union tagged packed { void Empty; logic [7:0] Full; } variant_t;
+    variant_t item[2];
+endinterface
+module top;
+    Target a(), b();
+    virtual Target via, other;
+    int idx, calls;
+    function automatic int choose();
+        calls++;
+        return idx;
+    endfunction
+    import "DPI-C" context task edit(inout logic [7:0] x);
+    export "DPI-C" task retarget;
+    task automatic retarget();
+        #1;
+        other.item[1] = tagged Empty;
+        via = other;
+        idx = 0;
+    endtask
+    initial begin
+        via = a;
+        other = b;
+        idx = 1;
+        a.item[0] = tagged Empty;
+        a.item[1] = tagged Full 40;
+        b.item[0] = tagged Empty;
+        edit(via.item[choose()].Full);
+        if (calls != 1) $fatal(1, "index evaluated %0d times", calls);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(svLogicVecVal *x) {
+    if (retarget()) return 1;
+    x->aval += 2;
+    x->bval = 0;
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+        for invalid in [
+            sv.replace("tagged Full 40", "tagged Empty"),
+            sv.replace("other.item[1] = tagged Empty", "via.item[1] = tagged Empty"),
+        ] {
+            let error = run_dpi(&invalid, c, true).unwrap_err();
+            assert!(error.contains("tagged union member"), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_copy_out_keeps_the_original_virtual_interface_and_index() {
+        let sv = r#"interface Target;
+    int row[1:0];
+endinterface
+module top;
+    Target a(), b();
+    virtual Target via, other;
+    int index;
+    import "DPI-C" context task edit(inout int x);
+    export "DPI-C" task retarget;
+    task automatic retarget();
+        #1;
+        via = other;
+        index = 0;
+    endtask
+    initial begin
+        via = a;
+        other = b;
+        a.row = '{40, 9};
+        b.row = '{7, 3};
+        index = 1;
+        edit(via.row[index]);
+        if (via != other || index != 0) $fatal(1, "callback");
+        if (a.row[1] != 42 || a.row[0] != 9 || b.row[0] != 3 || b.row[1] != 7)
+            $fatal(1, "copy out");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(int *x) {
+    if (retarget()) return 1;
+    *x += 2;
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_import_uses_enum_and_array_typedefs_of_its_interface() {
         let sv = r#"interface Pipe #(parameter int N = 2);
     typedef enum int { WAITING = 17, READY = 25 } state_t;

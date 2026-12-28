@@ -3088,6 +3088,23 @@ impl Callee {
 }
 
 impl Expr {
+    /// A virtual interface member access (25.9). Return the receiver and
+    /// each pair of instance id and selected value. Only the dispatch
+    /// ending in the matching null check denotes an assignable member.
+    pub fn virtual_member_read(&self) -> Option<(Self, Vec<(Self, Self)>)> {
+        if !matches!(self, Self::Mux { .. }) {
+            return None;
+        }
+        let expr = ast::Expr::from(self.clone());
+        let (handle, arms) = ast::virtual_interfaces::read_chain(&expr)?;
+        Some((
+            handle.clone().into(),
+            arms.into_iter()
+                .map(|(id, value)| (id.clone().into(), value.clone().into()))
+                .collect(),
+        ))
+    }
+
     /// The per-instance signals of a single virtual member read (25.9).
     /// Its generated selection and null check are part of one access.
     pub fn virtual_member_signals(&self) -> Option<Vec<String>> {
