@@ -615,7 +615,7 @@ fn enter_kind(
             )
         }
         _ if let Some((_, args)) = method_call => {
-            enter_method_call(id, args, native, tree, session, dimensions)?
+            enter_method_call(id, args, permits, native, tree, session, dimensions)?
         }
         ExprKind::Call {
             expression,

@@ -8,11 +8,10 @@ use super::*;
 pub(crate) struct Session {
     /// The outer query being evaluated as a constant expression (20.7).
     pub(super) constant_query: Option<celox_sv_syntax::ExprId>,
-    /// The formals of a static task that suspends are static variables of
-    /// the scope, shared by overlapping calls (IEEE 1800-2023 13.3.2), as an
-    /// interface's are where its tasks are called through virtual
-    /// interfaces: each instance has them once (see `virtual_interface_calls`).
-    pub(super) shares_static_formals: bool,
+    /// Building the methods called through virtual interfaces (25.9).
+    /// Each instance shares its static arguments between overlapping
+    /// calls (13.3.2). A DPI import needs a body to dispatch by handle.
+    pub(super) binds_virtual_methods: bool,
     /// While a synchronous drive is bound, its target without the selects:
     /// the clockvar there names its clocking signal, which the drive updates
     /// (IEEE 1800-2023 14.16), not the value its clocking block sampled.

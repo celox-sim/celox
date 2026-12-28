@@ -282,8 +282,7 @@ endmodule
 }
 
 /// Through a modport, only the subroutines it imports may be called
-/// (25.7); a DPI import of an interface is not called through a virtual
-/// interface (an interface that declares one is rejected).
+/// (25.7). The same rule applies to a DPI-C function (35.5).
 #[test]
 fn calls_through_virtual_interfaces_that_are_rejected() {
     for (dpi, body, expected) in [
@@ -294,11 +293,13 @@ fn calls_through_virtual_interfaces_that_are_rejected() {
         ),
         (
             "import \"DPI-C\" function int external();",
-            "virtual regs v; initial begin v = i; $display(\"%0d\", v.external()); end",
-            &[
-                "DPI import `external` of interface `regs` called through a virtual interface",
-                "nested declaration in interface `regs`",
-            ],
+            "virtual regs.reader v; initial begin v = i; $display(\"%0d\", v.external()); end",
+            &["whose modport does not import it"],
+        ),
+        (
+            "import \"DPI-C\" function int width(input int x, input int y = 2);",
+            "virtual regs v; initial $display(\"%0d\", $bits(v.width(.y(4))));",
+            &["omitted argument"],
         ),
     ] {
         let source = format!(

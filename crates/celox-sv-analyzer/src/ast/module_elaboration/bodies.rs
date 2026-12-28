@@ -167,7 +167,7 @@ impl ScopeElaboration<'_> {
         };
         // Bind omitted import arguments before walking the calls. A
         // default can depend on the calling process or its random stream.
-        procedural::dpi_reports::wrap_defaults(
+        procedural::dpi_reports::wrap_imports(
             syntax_tree,
             session,
             &mut body_state,
