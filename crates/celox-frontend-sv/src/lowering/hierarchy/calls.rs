@@ -139,7 +139,12 @@ enum Renamed {
 
 /// The subroutines of the callee that `name` reaches, by its calls, among
 /// those the callee declares itself.
-fn closure<'a>(callee: &CallTarget<'a>, name: &str) -> Vec<&'a sv::ir::Subroutine> {
+fn closure<'a>(
+    callee: &CallTarget<'a>,
+    name: &str,
+) -> (Vec<&'a sv::ir::Subroutine>, HashSet<&'a str>) {
+    let mut users: HashMap<String, Vec<&str>> = HashMap::default();
+    let mut scoped = Vec::new();
     let mut found: Vec<&sv::ir::Subroutine> = Vec::new();
     let mut pending = vec![name.to_string()];
     while let Some(name) = pending.pop() {
@@ -158,9 +163,30 @@ fn closure<'a>(callee: &CallTarget<'a>, name: &str) -> Vec<&'a sv::ir::Subroutin
         found.push(subroutine);
         let mut names = Names::default();
         names.subroutine(subroutine);
+        if !subroutine.name.contains("::")
+            || (callee.call.receiver.is_some() && subroutine.class_member)
+        {
+            scoped.push(subroutine.name.as_str());
+        } else {
+            for target in &names.callees {
+                users
+                    .entry(target.clone())
+                    .or_default()
+                    .push(subroutine.name.as_str());
+            }
+        }
         pending.extend(names.callees);
     }
-    found
+    // A package dispatcher can reach a method of the callee's module
+    // through virtual dispatch. Copy the chain that calls it as well so
+    // each call follows the renamed method in the right instance.
+    let mut instance_bound = HashSet::default();
+    while let Some(name) = scoped.pop() {
+        if instance_bound.insert(name) {
+            scoped.extend(users.remove(name).unwrap_or_default());
+        }
+    }
+    (found, instance_bound)
 }
 
 /// The names that subroutine bodies read, write and call.
@@ -627,7 +653,7 @@ pub(in crate::lowering) fn import(
     let call = callee.call;
     let (_, target) = call.callee()?;
     let elaborated = &hierarchy.elaborated[&callee.id];
-    let subroutines = closure(callee, target);
+    let (subroutines, instance_bound) = closure(callee, target);
     if subroutines
         .iter()
         .any(|sub| sub.is_task && callee.module.tracks_task_calls(&sub.name))
@@ -651,13 +677,21 @@ pub(in crate::lowering) fn import(
         .rsplit_once('.')
         .map_or(call.written.as_str(), |(prefix, _)| prefix);
     let scoped = |name: &str| format!("{prefix}.{name}");
+    let package_item =
+        |subroutine: &sv::ir::Subroutine| !instance_bound.contains(subroutine.name.as_str());
+    let mut package_names = Names::default();
     let mut names = Names::default();
     if let Some(receiver) = &call.receiver {
         names.identifiers.insert(receiver.clone());
     }
     for subroutine in &subroutines {
-        names.subroutine(subroutine);
+        if package_item(subroutine) {
+            package_names.subroutine(subroutine);
+        } else {
+            names.subroutine(subroutine);
+        }
     }
+    names.callees.append(&mut package_names.callees);
     let automatic: HashSet<&str> = subroutines
         .iter()
         .filter(|subroutine| subroutine.automatic)
@@ -687,9 +721,6 @@ pub(in crate::lowering) fn import(
             .params
             .first()
             .is_some_and(|p| p.source_name == "this");
-    let package_item = |subroutine: &sv::ir::Subroutine| {
-        subroutine.name.contains("::") && !(call.receiver.is_some() && subroutine.class_member)
-    };
     let mut renames = HashMap::default();
     for subroutine in &subroutines {
         let renamed = if subroutine.name == target {
@@ -740,7 +771,10 @@ pub(in crate::lowering) fn import(
             vec![(callee.id, name.to_string())],
         )
     };
-    let mut identifiers: Vec<_> = names.identifiers.iter().collect();
+    let mut identifiers: Vec<_> = names
+        .identifiers
+        .union(&package_names.identifiers)
+        .collect();
     identifiers.sort();
     for name in identifiers {
         if renames.contains_key(name) {
@@ -821,6 +855,17 @@ pub(in crate::lowering) fn import(
             .iter()
             .find(|local| local.name == *name)
         {
+            if package_names.identifiers.contains(name) {
+                // Package subroutines keep their original bodies in the
+                // caller. Their formals and locals must keep the same names
+                // too, even when only a hierarchical call reaches them.
+                if !caller.locals().iter().any(|own| own.name == *name)
+                    && !aliases.imported.locals.iter().any(|own| own.name == *name)
+                {
+                    aliases.imported.locals.push((**local).clone());
+                }
+                continue;
+            }
             if automatic.contains(name.as_str()) {
                 // An activation of the caller's own.
                 let renamed = scoped(name);
