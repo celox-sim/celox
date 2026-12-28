@@ -41,22 +41,28 @@ pub(in crate::ast) fn block_statics(
             if matches!(stmt.kind, StatementKind::Unconverted { .. }) {
                 continue;
             }
+            if let Some(label) = scope::statement_label(stmt) {
+                let label = instances::normalize_identifier(&label.spelling);
+                if !path.is_empty() {
+                    path.push('.');
+                }
+                path.push_str(&generate::scope_component(&label));
+            } else if scope::statement_scope(stmt, native) {
+                // Named descendants of an unnamed scope cannot be
+                // reached through the instance (9.3.4, 12.7).
+                continue;
+            }
             if let StatementKind::Block { items, .. } | StatementKind::Parallel { items, .. } =
                 &stmt.kind
             {
-                let mut declarations =
+                let declarations =
                     items
                         .iter()
                         .filter_map(|id| match &native.statement(*id).kind {
                             StatementKind::Declaration(decl) => Some(decl),
                             _ => None,
                         });
-                if let Some(label) = stmt.block_name() {
-                    let label = instances::normalize_identifier(&label.spelling);
-                    if !path.is_empty() {
-                        path.push('.');
-                    }
-                    path.push_str(&generate::scope_component(&label));
+                if stmt.block_name().is_some() {
                     let context = item.scoped(tree);
                     let context = item.enter(&context);
                     let local_types = item.shared_type_aliases(aliases);
@@ -97,10 +103,6 @@ pub(in crate::ast) fn block_statics(
                             signals.push(signal);
                         }
                     }
-                } else if declarations.next().is_some() {
-                    // An unnamed block with declarations is an inaccessible
-                    // scope, including any named descendants (9.3.4).
-                    continue;
                 }
             }
             pending.extend(stmt.kind.children().map(|child| (child, path.clone())));

@@ -11,41 +11,125 @@
 use super::*;
 
 /// A downward scope has priority over the enclosing module name (23.8).
-/// Only fold a module-qualified reference to a local one when no scope
-/// declared in this module can shadow that qualifier.
-pub(super) fn module_name_unshadowed(
+/// Only fold a module-qualified reference to a local one when no
+/// downward scope visible at the reference shadows that qualifier.
+pub(super) fn scope_name_unshadowed(
     native: &celox_sv_syntax::Declarations,
     unit: &celox_sv_syntax::Unit,
+    qualifier: &str,
+    at: usize,
 ) -> bool {
     use celox_sv_syntax::{BodyItemKind, TokenRange};
-    let module = unit.name.value();
     let within = |range: TokenRange| unit.body.start <= range.start && range.end <= unit.body.end;
-    !native
-        .statements
-        .iter()
-        .filter(|s| within(s.tokens))
-        .any(|s| s.block_name().is_some_and(|name| name.value() == module))
-        && !native
-            .body_items
+    // Resolve enclosing scopes only for names that actually collide.
+    let mut blocks = None;
+    let mut visible = |range: TokenRange, label: bool| {
+        // A label is declared in the parent scope. An unbracketed
+        // generate branch, in contrast, is already inside its implicit
+        // block even if the two token ranges are identical.
+        let excludes = |scope: TokenRange| {
+            scope.start <= range.start
+                && range.end <= scope.end
+                && !(label && scope == range)
+                && !scope.range().contains(&at)
+        };
+        let Ok(blocks) = blocks.get_or_insert_with(|| interfaces::generate_blocks(unit, native))
+        else {
+            return true;
+        };
+        !blocks
             .iter()
-            .filter(|i| within(i.tokens))
-            .any(|item| match &item.kind {
-                BodyItemKind::Instance(id) => native
-                    .instantiation(*id)
-                    .instances
+            .any(|&id| excludes(native.body_item(id).tokens))
+            && !native.all_units().any(|unit| excludes(unit.tokens))
+            && !native.classes.iter().any(|c| excludes(c.tokens))
+            && !native
+                .subroutines
+                .iter()
+                .any(|s| range != s.tokens && excludes(s.tokens))
+            && !native
+                .statements
+                .iter()
+                .any(|s| excludes(s.tokens) && statement_scope(s, native))
+    };
+    for statement in &native.statements {
+        if within(statement.tokens)
+            && statement_label(statement).is_some_and(|name| name.value() == qualifier)
+            && visible(statement.tokens, true)
+        {
+            return false;
+        }
+    }
+    for item in native.body_items.iter().filter(|i| within(i.tokens)) {
+        let shadows = match &item.kind {
+            BodyItemKind::Instance(id) => native
+                .instantiation(*id)
+                .instances
+                .iter()
+                .any(|i| i.name.value() == qualifier),
+            BodyItemKind::Subroutine(id) => {
+                let sub = native.subroutine(*id);
+                sub.scope.is_empty() && sub.name.value() == qualifier
+            }
+            BodyItemKind::Block {
+                leading_label,
+                label,
+                ..
+            } => label
+                .as_ref()
+                .or(leading_label.as_ref())
+                .is_some_and(|name| name.value() == qualifier),
+            _ => false,
+        };
+        if shadows && visible(item.tokens, matches!(item.kind, BodyItemKind::Block { .. })) {
+            return false;
+        }
+    }
+    true
+}
+
+/// For and foreach labels name the block enclosing the iteration variables.
+pub(super) fn statement_label(
+    statement: &celox_sv_syntax::Statement,
+) -> Option<&celox_sv_syntax::Name> {
+    if let celox_sv_syntax::StatementKind::Loop { kind, .. } = &statement.kind
+        && loop_scope(kind)
+    {
+        statement.label.as_ref()
+    } else {
+        statement.block_name()
+    }
+}
+
+/// Even an unnamed block can introduce a scope (9.3.4, 12.7).
+pub(super) fn statement_scope(
+    statement: &celox_sv_syntax::Statement,
+    native: &celox_sv_syntax::Declarations,
+) -> bool {
+    use celox_sv_syntax::StatementKind;
+    match &statement.kind {
+        StatementKind::Block { items, .. } | StatementKind::Parallel { items, .. } => {
+            statement.block_name().is_some()
+                || items
                     .iter()
-                    .any(|i| i.name.value() == module),
-                BodyItemKind::Subroutine(id) => native.subroutine(*id).name.value() == module,
-                BodyItemKind::Block {
-                    leading_label,
-                    label,
-                    ..
-                } => label
-                    .as_ref()
-                    .or(leading_label.as_ref())
-                    .is_some_and(|name| name.value() == module),
-                _ => false,
-            })
+                    .any(|id| matches!(native.statement(*id).kind, StatementKind::Declaration(_)))
+        }
+        StatementKind::Loop { kind, .. } => loop_scope(kind),
+        _ => false,
+    }
+}
+
+/// A loop that declares its iteration variables has an implicit
+/// enclosing block (12.7.1, 12.7.3).
+fn loop_scope(kind: &celox_sv_syntax::LoopSyntax) -> bool {
+    use celox_sv_syntax::{ForInitialization, LoopSyntax};
+    match kind {
+        LoopSyntax::For(header) => matches!(
+            header.initialization,
+            Some(ForInitialization::Declarations(_))
+        ),
+        LoopSyntax::Foreach(_) => true,
+        _ => false,
+    }
 }
 
 /// Marks an already bound module signal during procedural name resolution.

@@ -526,8 +526,12 @@ fn body_items(unit: &native::Unit, declarations: &native::Declarations) -> Conve
     }
     Ok(result)
 }
-fn block_spans(unit: &native::Unit, file: &File<'_>) -> Converted<Vec<Span>> {
-    let native = file.syntax_tree.declarations();
+
+/// Explicit and implicit generate scopes (27.3, 27.5).
+pub(super) fn generate_blocks(
+    unit: &native::Unit,
+    native: &native::Declarations,
+) -> Converted<HashSet<BodyId>> {
     let mut ids = HashSet::default();
     for id in body_items(unit, native)? {
         match &native.body_item(id).kind {
@@ -564,53 +568,176 @@ fn block_spans(unit: &native::Unit, file: &File<'_>) -> Converted<Vec<Span>> {
             _ => {}
         }
     }
-    ids.into_iter()
+    Ok(ids)
+}
+
+fn block_spans(unit: &native::Unit, file: &File<'_>) -> Converted<Vec<Span>> {
+    let native = file.syntax_tree.declarations();
+    generate_blocks(unit, native)?
+        .into_iter()
         .map(|id| file.span(native.body_item(id).tokens))
         .collect()
 }
+
+/// Direction inference runs before specialization. A call written with
+/// an instance path may still reach a helper of this module. Follow only
+/// declared instance and generate names. A method or a similarly named
+/// function of a different module cannot make a local routine reachable.
+fn callback_instance(
+    design: &Design<'_>,
+    module: &ModuleDecl,
+    unit: &native::Unit,
+    hidden: &HashSet<String>,
+    procedural: &ProceduralScopes,
+    mut id: ExprId,
+) -> bool {
+    let file = &design.files[module.file];
+    let native = file.syntax_tree.declarations();
+    let mut path = Vec::new();
+    let base = loop {
+        match &native
+            .expression(expression_binding::ungroup(id, native))
+            .kind
+        {
+            native::ExprKind::Member {
+                expression,
+                separator,
+                name,
+            } if separator == "." => {
+                path.push(native_name(name));
+                id = *expression;
+            }
+            native::ExprKind::Select {
+                expression,
+                dimension,
+            } if matches!(dimension.kind, native::DimensionKind::Index(_)) => {
+                // The index chooses the instance, not its declaration.
+                id = *expression;
+            }
+            native::ExprKind::Name(name) => {
+                path.push(native_name(name));
+                break name;
+            }
+            _ => return false,
+        }
+    };
+    path.reverse();
+    let rooted = path[0] == "$root";
+    let path = &path[usize::from(rooted)..];
+    let Some((first, rest)) = path.split_first() else {
+        return false;
+    };
+    if !rooted
+        && (hidden.contains(first)
+            || procedural.hides(first, file.name_span(base).0)
+            || !scope::scope_name_unshadowed(
+                native,
+                unit,
+                first,
+                native.expression(id).tokens.start,
+            ))
+    {
+        return false;
+    }
+    let reaches_module = |parent: &ModuleDecl, mut remaining: &[String]| {
+        let mut owner = parent;
+        while !remaining.is_empty() {
+            let Some((child, count)) = design.child_module(owner, remaining) else {
+                return false;
+            };
+            remaining = &remaining[count..];
+            owner = child;
+        }
+        owner.name == module.name
+    };
+    if let Some(owner) = design.modules.get(first)
+        && (rooted || first == &module.name || !rest.is_empty())
+    {
+        return reaches_module(owner, rest);
+    }
+    // A relative path may start at an enclosing instance or generate
+    // block (23.8.1). Only a path to this declaration is relevant. A
+    // different parent may use the same name for an unrelated instance.
+    if rooted {
+        return false;
+    }
+    if rest.is_empty() {
+        // The instance itself can be inside a generate block.
+        return design.files.iter().any(|file| {
+            file.syntax_tree
+                .declarations()
+                .instantiations
+                .iter()
+                .any(|decl| {
+                    native_name(&decl.name) == module.name
+                        && decl
+                            .instances
+                            .iter()
+                            .any(|instance| native_name(&instance.name) == *first)
+                })
+        });
+    }
+    design
+        .modules
+        .values()
+        .any(|parent| reaches_module(parent, path))
+}
+
 /// The module subroutines C can call, directly or through another SV
 /// routine (35.7, 35.8). Match SV names, including when the export
 /// declares a different C name. A declaration in a generate block or
 /// a method with the same name belongs to another scope.
 fn callback_bodies(
+    design: &Design<'_>,
+    module: &ModuleDecl,
     file: &File<'_>,
     unit: &native::Unit,
-    items: &[BodyId],
-    blocks: &[Span],
 ) -> Converted<HashSet<BodyId>> {
     let native = file.syntax_tree.declarations();
-    let in_module = |span: Span| {
-        !blocks
-            .iter()
-            .any(|outer| outer.0 <= span.0 && span.1 <= outer.1)
-    };
+    // Only declarations in this module scope can hide a qualifier in
+    // every callback. A generate region is transparent, its blocks are not.
+    let mut items = Vec::new();
     let mut pending = Vec::new();
-    for &id in items {
-        let item = native.body_item(id);
-        if let native::BodyItemKind::Dpi(dpi) = item.kind {
-            let export = native.dpi_declaration(dpi);
-            if !export.import && in_module(file.span(item.tokens)?) {
-                pending.push(native_name(&export.name));
+    let mut members: Vec<_> = unit.items.iter().rev().copied().collect();
+    while let Some(id) = members.pop() {
+        match &native.body_item(id).kind {
+            native::BodyItemKind::Region(children) => {
+                members.extend(children.iter().rev().copied());
+                continue;
             }
+            native::BodyItemKind::Dpi(dpi) => {
+                let export = native.dpi_declaration(*dpi);
+                if !export.import {
+                    pending.push(native_name(&export.name));
+                }
+            }
+            _ => {}
         }
+        items.push(id);
     }
     let mut reachable = HashSet::default();
     if pending.is_empty() {
         return Ok(reachable);
     }
     let mut routines = HashMap::default();
-    for &id in items {
-        let item = native.body_item(id);
-        if let native::BodyItemKind::Subroutine(sub) = item.kind {
+    let mut hidden: HashSet<_> = unit
+        .parameters
+        .iter()
+        .flatten()
+        .map(|p| native_name(&p.name))
+        .chain(module.ports.iter().map(|port| port.name.clone()))
+        .collect();
+    for id in items {
+        hidden.extend(imports::item_names(id, &file.syntax_tree));
+        if let native::BodyItemKind::Subroutine(sub) = native.body_item(id).kind {
             let routine = native.subroutine(sub);
-            if routine.scope.is_empty() && in_module(file.span(item.tokens)?) {
+            if routine.scope.is_empty() {
                 routines.insert(native_name(&routine.name), (id, routine));
             }
         }
     }
-    // Like hierarchical_function_name, recognize the calling module's
-    // own qualifier only if a downward scope does not hide it (23.8).
-    let unshadowed = scope::module_name_unshadowed(native, unit);
+    let procedural = ProceduralScopes::collect(unit, file)?;
+    let candidates: HashSet<_> = routines.keys().cloned().collect();
     let local = |id| match &native
         .expression(expression_binding::ungroup(id, native))
         .kind
@@ -620,10 +747,9 @@ fn callback_bodies(
             expression,
             separator,
             name,
-        } if unshadowed
-            && separator == "."
-            && matches!(&native.expression(*expression).kind,
-                    native::ExprKind::Name(base) if base.value() == unit.name.value()) =>
+        } if separator == "."
+            && candidates.contains(&native_name(name))
+            && callback_instance(design, module, unit, &hidden, &procedural, *expression) =>
         {
             Some(name)
         }
@@ -634,6 +760,8 @@ fn callback_bodies(
     let mut calls = Vec::new();
     for expr in &native.expressions {
         if let native::ExprKind::Call { expression, .. } = expr.kind
+            && unit.body.start <= expr.tokens.start
+            && expr.tokens.end <= unit.body.end
             && let Some(name) = local(expression)
         {
             calls.push((expr.tokens.start, name));
@@ -1815,6 +1943,63 @@ impl<'a> Design<'a> {
             .ok_or_else(|| unsupported(format!("unknown interface `{name}`")))
     }
 
+    /// One module boundary, possibly below named generate blocks. Do
+    /// not choose between conditional alternatives of different types.
+    fn child_module(&self, parent: &ModuleDecl, path: &[String]) -> Option<(&ModuleDecl, usize)> {
+        let native = self.files[parent.file].syntax_tree.declarations();
+        let unit = self.module_unit(parent).ok()?;
+        let mut found = None;
+        let mut pending = unit.items.iter().map(|&id| (id, 0)).collect::<Vec<_>>();
+        while let Some((id, at)) = pending.pop() {
+            let Some(component) = path.get(at) else {
+                continue;
+            };
+            use native::BodyItemKind as Item;
+            match &native.body_item(id).kind {
+                Item::Instance(id) => {
+                    let decl = native.instantiation(*id);
+                    if decl
+                        .instances
+                        .iter()
+                        .any(|instance| native_name(&instance.name) == *component)
+                    {
+                        let target = (native_name(&decl.name), at + 1);
+                        if found.as_ref().is_some_and(|previous| previous != &target) {
+                            return None;
+                        }
+                        found = Some(target);
+                    }
+                }
+                Item::Block {
+                    leading_label,
+                    label,
+                    items,
+                    ..
+                } if label
+                    .as_ref()
+                    .or(leading_label.as_ref())
+                    .is_some_and(|name| native_name(name) == *component) =>
+                {
+                    pending.extend(items.iter().map(|&id| (id, at + 1)));
+                }
+                Item::Region(items) => pending.extend(items.iter().map(|&id| (id, at))),
+                Item::Conditional {
+                    then_body,
+                    otherwise,
+                    ..
+                } => {
+                    pending.push((*then_body, at));
+                    pending.extend(otherwise.iter().map(|&id| (id, at)));
+                }
+                Item::Case { arms, .. } => pending.extend(arms.iter().map(|arm| (arm.body, at))),
+                Item::Loop { body, .. } => pending.push((*body, at)),
+                _ => {}
+            }
+        }
+        let (target, consumed) = found?;
+        Some((self.modules.get(&target)?, consumed))
+    }
+
     /// Module instances reachable from roots with known interface
     /// types. An unbound generic parent does not suppress the standalone
     /// plan of a typed child.
@@ -2245,7 +2430,7 @@ impl<'a> Design<'a> {
         let scoped = scoped_imports(module.scope, file)?;
         let mut lvalues = HashSet::default();
         let mut generates = Vec::new();
-        let callbacks = callback_bodies(file, unit, &items, &blocks)?;
+        let callbacks = callback_bodies(self, module, file, unit)?;
         let mut subroutines = Vec::new();
         for id in &items {
             let item = native.body_item(*id);
