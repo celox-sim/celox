@@ -20,12 +20,13 @@ thread_local! {
 /// many variables and many queries, such as a function of many pattern
 /// assignments, does not derive all of them for each operand.
 fn query_context(
+    session: &mut Session,
     tree: &AnalysisContext<'_>,
     context: &PackedDimensions,
     operands: &[ExprId],
 ) -> PackedDimensions {
     let mut query = context.clone();
-    let names = operand_names(tree, context, operands);
+    let (names, members) = operand_names(tree, context, operands);
     if !context.scope_types_complete {
         extend_variable_dimensions_of(&mut query, &context.const_env, &names);
     }
@@ -38,17 +39,20 @@ fn query_context(
     query.expression_signedness.extend(signedness);
     query.functions = Arc::default();
     query.type_query = true;
+    virtual_interface_calls::query_signatures(session, &mut query, &members);
     query
 }
 
 /// The names of variables that `operands` may read: each name, each dotted
 /// prefix of a member path, which may name a variable of a generate block,
 /// and the local signal that a hierarchical or interface name binds.
+/// Also collect member names that can name interface functions.
 fn operand_names(
     tree: &AnalysisContext<'_>,
     context: &PackedDimensions,
     operands: &[ExprId],
-) -> HashSet<String> {
+) -> (HashSet<String>, HashSet<String>) {
+    let mut members = HashSet::default();
     let native = tree.declarations();
     let mut names = HashSet::default();
     let mut pending = operands.to_vec();
@@ -56,6 +60,14 @@ fn operand_names(
     while let Some(id) = pending.pop() {
         if !seen.insert(id) {
             continue;
+        }
+        // A receiver need not be a dotted path, e.g. handles[i].read().
+        if let ExprKind::Member {
+            separator, name, ..
+        } = &native.expression(id).kind
+            && separator == "."
+        {
+            members.insert(instances::normalize_identifier(&name.spelling));
         }
         if let Some(path) = dotted_path(id, native) {
             for length in 1..=path.len() {
@@ -68,7 +80,7 @@ fn operand_names(
         }
         pending.extend(parameters::skipped::children(id, native));
     }
-    names
+    (names, members)
 }
 
 /// The components of `id` when it is a name or a dotted member path.
@@ -323,7 +335,7 @@ pub(in crate::ast) fn type_reference_context(
         }
     }
     let declarations = discovery::discover_operand(root, tree, session, &prefix, Some(before))?;
-    Ok(query_context(tree, &declarations, &[root]))
+    Ok(query_context(session, tree, &declarations, &[root]))
 }
 
 /// The leaves of one assignment pattern share a lexical scope and an
@@ -363,7 +375,7 @@ fn operand_context(
         || (evaluated.is_none_or(|evaluated| literal_operand(evaluated, native))
             && bound_type_operand(root, tree, context)?)
     {
-        return Ok(query_context(tree, context, &operands));
+        return Ok(query_context(session, tree, context, &operands));
     }
     // A dotted alias can add a generated declaration specific to this
     // operand in `query_published`. It must neither use nor seed the cache.
@@ -374,15 +386,15 @@ fn operand_context(
         if let Some((count, declarations)) = &pattern.declarations
             && *count == session.class_specializations.len()
         {
-            return Ok(query_context(tree, declarations, &operands));
+            return Ok(query_context(session, tree, declarations, &operands));
         }
         let declarations = query_operand_dimensions_id(root, tree, session, context)?;
-        let result = query_context(tree, &declarations, &operands);
+        let result = query_context(session, tree, &declarations, &operands);
         pattern.declarations = Some((session.class_specializations.len(), declarations));
         return Ok(result);
     }
     let operand = query_operand_dimensions_id(root, tree, session, context)?;
-    Ok(query_context(tree, &operand, &operands))
+    Ok(query_context(session, tree, &operand, &operands))
 }
 
 pub(in crate::ast) fn validate_data_operand(
@@ -450,7 +462,7 @@ pub(in crate::ast) fn query_value(
         None
     };
     let context = if let Some((name, shape)) = declared {
-        let mut query = query_context(tree, context, &[argument]);
+        let mut query = query_context(session, tree, context, &[argument]);
         query.insert(name, shape);
         query
     } else {
@@ -1749,6 +1761,20 @@ pub(in crate::ast) fn shape(
                             return Ok(None);
                         }
                         let value = expression_binding::bind(id, tree, session, context)?;
+                        // Retain the function's declared dimensions and bounds, even
+                        // when there is no dispatcher in this scope (20.7, 25.9).
+                        if let Expr::Call {
+                            callee: Callee::Subroutine(name),
+                            ..
+                        } = &value
+                            && let Some(ty) = context
+                                .function_return_types
+                                .get(name)
+                                .and_then(|result| result.declared_result.as_ref())
+                        {
+                            values.push(procedural::dimensions_from_type(ty));
+                            continue;
+                        }
                         let Some(ty) = bound_bits_type(tree, &value, context) else {
                             return Ok(None);
                         };
@@ -1913,6 +1939,7 @@ mod tests {
         context.function_return_types.insert(
             "f".into(),
             FunctionReturnMetadata {
+                declared_result: None,
                 semantic_type: None,
                 arguments: Some(Arc::from([])),
                 width: Some(8),

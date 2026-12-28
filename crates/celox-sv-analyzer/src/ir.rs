@@ -4309,6 +4309,8 @@ pub struct DpiImport {
     /// exported subroutines and reach the SystemVerilog state of the scope.
     context: bool,
     return_type: Option<DpiType>,
+    /// The result type before mapping it to its C ABI (20.6.1, 35.5.5).
+    pub(crate) declared_result: Option<Arc<ast::Type>>,
     arguments: Vec<DpiArgument>,
     builtin: Option<DpiBuiltin>,
 }
@@ -4336,6 +4338,7 @@ impl DpiImport {
             pure,
             context: false,
             return_type,
+            declared_result: None,
             arguments,
             builtin: None,
         }

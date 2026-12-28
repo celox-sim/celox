@@ -1163,6 +1163,8 @@ impl crate::procedural::VisitFormats for Expr {
 struct Function {
     /// The resolved return type, retained through body binding and renaming.
     return_semantic_type: Option<semantic_types::TyId>,
+    /// The SV declaration, including names and authored dimensions (20.6.1).
+    declared_result: Option<Arc<Type>>,
     /// The aggregate return type, frozen in its declaration scope.
     return_type: Option<Type>,
     return_real: bool,
@@ -1378,6 +1380,8 @@ struct FunctionArgumentMetadata {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct FunctionReturnMetadata {
+    /// The type as declared, before reduction to the expression or ABI type.
+    declared_result: Option<Arc<Type>>,
     /// Resolved self-determined result type in this design's semantic table.
     semantic_type: Option<semantic_types::TyId>,
     /// Validate calls in type queries without retaining or executing bodies.

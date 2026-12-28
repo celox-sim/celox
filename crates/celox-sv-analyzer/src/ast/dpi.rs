@@ -769,9 +769,9 @@ pub(super) fn import(
         }
         None
     } else {
-        let r#type = native_dpi_type(result, tree, session, context, "result")?.abi;
+        let r#type = native_dpi_type(result, tree, session, context, "result")?;
         // Results are small values (IEEE 1800-2023 35.5.5).
-        if r#type.is_vector() {
+        if r#type.abi.is_vector() {
             return Err(unsupported("DPI-C packed array result"));
         }
         Some(r#type)
@@ -837,9 +837,16 @@ pub(super) fn import(
         argument.has_default = port.default.is_some();
         arguments.push(argument);
     }
-    let import = DpiImport::new(name, c_name, pure, return_type, arguments)
-        .with_legacy_specifier(declaration.specifier == "\"DPI\"")
-        .with_context(declaration.property == Some(DpiProperty::Context));
+    let mut import = DpiImport::new(
+        name,
+        c_name,
+        pure,
+        return_type.as_ref().map(|ty| ty.abi),
+        arguments,
+    )
+    .with_legacy_specifier(declaration.specifier == "\"DPI\"")
+    .with_context(declaration.property == Some(DpiProperty::Context));
+    import.declared_result = return_type.and_then(|ty| ty.element.map(Arc::from));
     Ok(match builtin(declaration, syntax, &import) {
         Some(builtin) => import.with_builtin(builtin),
         None => import,

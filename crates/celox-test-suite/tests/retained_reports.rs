@@ -2190,6 +2190,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "source_0.sv:4: Errors in port declarations.",
                         ),
+                        ("icarus", "virtual_interfaces::package_function_return_queries") => {
+                            ("compile_error", "compile", "source_0.sv:10: syntax error")
+                        }
+                        ("xezim", "virtual_interfaces::package_function_return_queries") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq ends: expected 0x4b5, got 0x2bc",
+                        ),
                         ("icarus", "virtual_interfaces::unit_import_package_variables") => {
                             ("compile_error", "compile", "source_0.sv:17: syntax error")
                         }

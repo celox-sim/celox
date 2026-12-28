@@ -231,6 +231,7 @@ fn complete_scope_queries_match_syntax_discovery_without_rewalking_declarations(
             (
                 name.clone(),
                 FunctionReturnMetadata {
+                    declared_result: None,
                     semantic_type: None,
                     arguments: Some(function_argument_metadata(&f.params)),
                     width: f.return_width,
