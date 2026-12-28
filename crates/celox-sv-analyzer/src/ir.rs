@@ -54,6 +54,7 @@ pub use crate::system_functions::{
     ObjectOp, Radix, Record, Severity, Stream, StreamArg, StreamField, StreamItem, StreamOp,
     StreamPack, StreamRange, StreamSize, StringOp, SystemFunction, SystemTask, VcdTask,
 };
+pub use celox_design::{ConditionalElement, ConditionalLayout};
 
 /// A procedural statement of the analyzed IR.
 pub type Stmt = StmtBase<Expr, LValue>;
@@ -3303,7 +3304,7 @@ impl Expr {
 fn reads_only(callee: &Callee) -> bool {
     match callee {
         Callee::String(_)
-        | Callee::ChandleConditional { .. }
+        | Callee::ElementConditional(_)
         | Callee::Lookup { .. }
         | Callee::Checked { .. } => true,
         Callee::Object(op) => matches!(

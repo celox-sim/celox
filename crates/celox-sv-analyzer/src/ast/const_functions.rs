@@ -2062,7 +2062,7 @@ fn invalid_constant_functions(
                 | Callee::Object(_)
                 | Callee::Checked { .. }
                 | Callee::Stream(_)
-                | Callee::ChandleConditional { .. }
+                | Callee::ElementConditional(_)
                 | Callee::Lookup { .. } => {}
                 Callee::Subroutine(callee) => calls.push(callee.as_str()),
             }

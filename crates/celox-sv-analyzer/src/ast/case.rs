@@ -81,9 +81,9 @@ pub(super) fn expr_is_two_state(
             ..
         } => false,
         Expr::Call {
-            callee: Callee::ChandleConditional { .. },
+            callee: Callee::ElementConditional(layout),
             ..
-        } => true,
+        } => !matches!(layout.element, crate::ir::ConditionalElement::Logic),
         // The selector is compared with case equality; the result is a value
         // or the default.
         Expr::Call {

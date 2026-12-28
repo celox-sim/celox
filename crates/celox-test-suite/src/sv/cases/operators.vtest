@@ -2713,3 +2713,43 @@ endmodule
     (assert_eq wide result)
     (assert_eq identity_l truth)
     (assert_eq identity_r truth)))
+
+; IEEE 1800-2023 11.4.11. An ambiguous predicate defaults each
+; element whose logical equality is false or unknown.
+(case conditional_fixed_array_elements
+  (four_state)
+  (source "conditional_array.sv" #"
+    module Top(input logic [1:0] pick, output int same, unequal,
+               output logic [3:0] shared, different);
+      int a[5:3], b[5:3], row[5:3];
+      logic [3:0] c[2], d[2], vec[2];
+      always_comb begin
+        a = '{11, 12, 13};
+        b = '{11, 14, 9};
+        c = '{4'bxz10, 4'b01x0};
+        d = '{4'bxz10, 4'b0110};
+        row = pick ? a : b;
+        vec = pick ? c : d;
+        same = row[5];
+        unequal = row[3];
+        shared = vec[0];
+        different = vec[1];
+      end
+    endmodule
+  "#)
+  (top Top)
+  (modify (set pick (fourstate 1 1)))
+  (assert_eq same 11)
+  (assert_eq unequal 0)
+  (assert_eq shared (fourstate 15 15))
+  (assert_eq different (fourstate 15 15))
+  (modify (set pick (fourstate 0 1)))
+  (assert_eq unequal 0)
+  (assert_eq different (fourstate 15 15))
+  (modify (set pick (fourstate 3 1)))
+  (assert_eq unequal 13)
+  (assert_eq shared (fourstate 10 12))
+  (assert_eq different (fourstate 6 2))
+  (modify (set pick 0))
+  (assert_eq unequal 9)
+  (assert_eq different 6))

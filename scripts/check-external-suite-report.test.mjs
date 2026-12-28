@@ -598,6 +598,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "mixed_array_dimensions::fixed_dynamic_fixed_dimensions",
                 "mixed_array_dimensions::fixed_row_slice_through_inout",
                 "mixed_array_dimensions::multiple_fixed_outer_dimensions",
+                "operators::conditional_fixed_array_elements",
                 "operators::conditional_shared_z",
                 "operators::let_captures_generate_parameters_and_signals",
                 "operators::let_captures_module_signals_in_shadowing_blocks",

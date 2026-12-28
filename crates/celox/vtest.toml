@@ -914,6 +914,9 @@ add = ["interpreter", "tiered"]
 [sv.cases."mailboxes::wide_element_queue_shift"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."operators::conditional_fixed_array_elements"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."operators::conditions_survive_operand_side_effects"]
 add = ["interpreter", "tiered"]
 

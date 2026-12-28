@@ -577,7 +577,7 @@ fn is_invariant_plusargs_subroutine(context: &Context<'_>, root: &str) -> bool {
                     sv::ir::Callee::Subroutine(callee) => pending.push(callee),
                     sv::ir::Callee::Object(_)
                     | sv::ir::Callee::Checked { .. }
-                    | sv::ir::Callee::ChandleConditional { .. } => return false,
+                    | sv::ir::Callee::ElementConditional(_) => return false,
                 }
             }
         }
