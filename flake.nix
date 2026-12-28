@@ -9,13 +9,13 @@
     };
     rust-overlay = {
       # Pin the revision explicitly so Renovate can group overlay and Rust updates.
-      url = "github:oxalica/rust-overlay/eb3ba250edb172dd250eb0665c8e46b39f6a7e8d";
+      url = "github:oxalica/rust-overlay/59def1d7dacad833286281f8bfa4c8da6a549088";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # The xezim reference simulator for the shared test suite, pinned by
     # release tag. Updatecli refreshes the tag and both lockfiles together.
     xezim = {
-      url = "github:aionhw/xezim/0.11.7";
+      url = "github:aionhw/xezim/0.11.8";
       flake = false;
     };
   };
@@ -161,7 +161,6 @@
             (e.pkgs.mkShell.override { stdenv = e.stdenv; }) {
               packages = e.tools ++ extra;
               CELOX_COCOTB_PYTHON = "${e.python}/bin/python3";
-              Z3_BIN = "${e.pkgs.z3}/bin/z3";
               shellHook = ''
                 export NPM_CONFIG_PREFIX="''${NPM_CONFIG_PREFIX:-$HOME/.local/share/npm}"
                 export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"

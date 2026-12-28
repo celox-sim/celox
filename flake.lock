@@ -7,11 +7,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797676396,
-        "narHash": "sha256-29xrLdc8zNUVcdmD58tiQyqK8ROcxvBJG6oAeDIo9WE=",
+        "lastModified": 1798366840,
+        "narHash": "sha256-WnbESxtXXD+m2HAq/zsBBdTKooJsORhlSNqbnU2cbl0=",
         "owner": "tignear",
         "repo": "nix-packages",
-        "rev": "29e4cf5f98c8999df6c9e230b8e86e784c9cbdd5",
+        "rev": "6f5683cb4ab100b771690aa6cc331a26436975c5",
         "type": "github"
       },
       "original": {
@@ -51,33 +51,33 @@
         ]
       },
       "locked": {
-        "lastModified": 1797842411,
-        "narHash": "sha256-8nGcDiriZBI7ROvf+UuLGXMeDtNvRxAADfAHt90TKMo=",
+        "lastModified": 1798450514,
+        "narHash": "sha256-ZrSXWbTothl+/j00NPIgtsMDZQpQ/SBO/QmHQ6HZhFI=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "eb3ba250edb172dd250eb0665c8e46b39f6a7e8d",
+        "rev": "59def1d7dacad833286281f8bfa4c8da6a549088",
         "type": "github"
       },
       "original": {
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "eb3ba250edb172dd250eb0665c8e46b39f6a7e8d",
+        "rev": "59def1d7dacad833286281f8bfa4c8da6a549088",
         "type": "github"
       }
     },
     "xezim": {
       "flake": false,
       "locked": {
-        "lastModified": 1795306520,
-        "narHash": "sha256-MR1M+K02Cuxce3HRz/kzUtHuR9lvwQEUZHk6yr6Hq5s=",
+        "lastModified": 1797639477,
+        "narHash": "sha256-jq7ffG2i/rzR+4C+H5KoIhQZRwOEUfx6ddnXaxSQ1ek=",
         "owner": "aionhw",
         "repo": "xezim",
-        "rev": "76251c0944e711b69c714ae98bee1e0fe636d98d",
+        "rev": "535e2ee81fd1dc5cd2fd7abe6e623cc8d768b46e",
         "type": "github"
       },
       "original": {
         "owner": "aionhw",
-        "ref": "0.11.7",
+        "ref": "0.11.8",
         "repo": "xezim",
         "type": "github"
       }
