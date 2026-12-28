@@ -1701,6 +1701,45 @@ endmodule
   (assert_eq flags 7) (assert_eq previous 10)
   (assert_eq older 7) (assert_eq gated 7))
 
+(case virtual_clockvar_history
+  ; Each wait selects one event. The mailbox receives 0, 7, 9 from
+  ; the history of the sampled expression (16.9.3, 16.14.6, 25.9.1).
+  (source "sample.sv" #"
+interface Bus(input bit clk);
+    int data;
+    clocking cb @(posedge clk);
+        input data;
+    endclocking
+    modport reader(clocking cb);
+endinterface
+module Top(output int history, errors, ticks);
+    bit clk_a, clk_b;
+    Bus a(clk_a), b(clk_b);
+    virtual Bus.reader vif = b;
+    mailbox samples = new();
+    int previous;
+    always @(vif.cb) begin
+        ticks++;
+        if (!samples.try_put($past(vif.cb.data))) errors++;
+        if (samples.try_get(previous) <= 0) errors++;
+        history = 10 * history + previous;
+        if (ticks == 1) vif = a; else vif = b;
+    end
+    initial begin
+        #1 clk_a = 1; b.data = 7;
+        #1 clk_a = 0; clk_b = 1;
+        #1 clk_b = 0; a.data = 9; b.data = 3;
+        #1 clk_b = 1;
+        #1 clk_b = 0; clk_a = 1;
+        #1 clk_a = 0; a.data = 5; b.data = 2;
+        #1 clk_a = 1;
+        #1 clk_b = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 9)
+  (assert_eq ticks 3) (assert_eq history 79) (assert_eq errors 0))
+
 (case sampled_clockvar
   ; Sampling an input clockvar uses the value produced by the clocking
   ; block at this edge (16.5.1).

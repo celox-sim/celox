@@ -105,6 +105,7 @@ fn history_needs_a_unique_named_event() {
         ("tick", "if (tick.triggered) q = 1;"),
         ("tick", "tick = other;"),
         ("tick or other", ""),
+        ("clk ? tick : other", ""),
     ] {
         let source = format!(
             "module Top;
