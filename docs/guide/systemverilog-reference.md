@@ -1398,7 +1398,10 @@ to elements 2 and 1 of the selected row. With `int rows[string][3:0]`,
 `rows[key][2:1]` works the same way. The import keeps the original index
 or key across a callback.
 
-A queue slice such as `q[first:last]` can supply an `inout` argument.
+A queue slice can supply an `inout` argument. Use `q[first:last]`,
+`q[base +: width]` or `q[base -: width]`. Indexed slices evaluate
+the base once and require a positive constant width. Both directions
+pass the selected elements to C in increasing index order.
 The range is clipped to the queue. A reversed range or an unknown
 bound gives C an empty array. On return Celox writes back to the
 original range, preserving changes to other elements made during

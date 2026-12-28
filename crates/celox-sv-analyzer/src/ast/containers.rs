@@ -827,7 +827,9 @@ pub(super) fn native_type(
     {
         if matches!(
             dimension.kind,
-            DimensionKind::Range { .. } | DimensionKind::Queue(Some(_))
+            DimensionKind::Range { .. }
+                | DimensionKind::Queue(Some(_))
+                | DimensionKind::Indexed { .. }
         ) && matches!(outer.layout.kind, ContainerKind::Queue { .. })
         {
             let mut slice = (*outer).clone();
@@ -2390,24 +2392,52 @@ pub(super) fn value(
             {
                 return fixed_slice(id, native, tree, session, dims).map(Some);
             }
-            // In an expression, the parser's bounded queue dimension
-            // represents a range whose left bound is `$`, e.g. q[$:$].
-            let range = match dimension.kind {
-                DimensionKind::Range { left, right } => Some((Some(left), right)),
-                DimensionKind::Queue(Some(right)) => Some((None, right)),
-                _ => None,
-            };
-            if let Some((left, right)) = range
-                && matches!(target.layout.kind, ContainerKind::Queue { .. })
+            if matches!(target.layout.kind, ContainerKind::Queue { .. })
+                && matches!(
+                    dimension.kind,
+                    DimensionKind::Range { .. }
+                        | DimensionKind::Queue(Some(_))
+                        | DimensionKind::Indexed { .. }
+                )
             {
+                // The parser represents q[$:hi] as a bounded queue
+                // dimension. An indexed slice instead has a single base
+                // expression, which must be evaluated only once (7.4.6).
+                let (op, left, right) = match dimension.kind {
+                    DimensionKind::Range { left, right } => {
+                        (ContainerOp::Slice, Some(left), Some(right))
+                    }
+                    DimensionKind::Queue(Some(right)) => (ContainerOp::Slice, None, Some(right)),
+                    DimensionKind::Indexed {
+                        base,
+                        ref operator,
+                        width,
+                    } => {
+                        let n = constant_binding::bind(width, tree, session, dims)?
+                            .and_then(|v| eval_ast_const_expr(&tree.functions, &v, &dims.const_env))
+                            .filter(|&w| w > 0)
+                            .ok_or_else(|| {
+                                unsupported("indexed queue slice width must be a positive constant")
+                            })?;
+                        let n = u32::try_from(n).map_err(|_| {
+                            unsupported("indexed queue slice width exceeds 32 bits")
+                        })?;
+                        let span = if operator == "+:" {
+                            i64::from(n)
+                        } else {
+                            -i64::from(n)
+                        };
+                        (ContainerOp::IndexedSlice { span }, Some(base), None)
+                    }
+                    _ => unreachable!(),
+                };
                 let receiver =
                     expression_binding::array_value(*expression, native, tree, session, dims)?;
                 let mut args = vec![receiver];
-                for id in [left, Some(right)] {
-                    let Some(id) = id else {
-                        args.push(last_index(&target, args[0].clone())?);
-                        continue;
-                    };
+                if left.is_none() {
+                    args.push(last_index(&target, args[0].clone())?);
+                }
+                for id in [left, right].into_iter().flatten() {
                     let bound = index_value(id, *expression, tree, session, dims, &target)?;
                     if expression_binding::real_value(&bound, dims)
                         || expression_binding::native_string(tree, session, id, native, dims)
@@ -2425,7 +2455,7 @@ pub(super) fn value(
                 }
                 let mut layout = target.layout.clone();
                 layout.kind = ContainerKind::Queue { capacity: 0 };
-                return Ok(Some(call(ContainerOp::Slice, layout, args)));
+                return Ok(Some(call(op, layout, args)));
             }
             let index = match dimension.kind {
                 DimensionKind::Index(index) => Some(index),
@@ -3512,6 +3542,29 @@ mod tests {
             &vector, &mut table, &functions, &env
         ));
     }
+    #[test]
+    fn indexed_queue_slice_needs_a_positive_constant_width() {
+        for (width, diagnostic) in [
+            ("0", "indexed part-select width 0"),
+            ("-1", "indexed part-select width -1"),
+            (
+                "n",
+                "indexed part-select width that is not a positive constant",
+            ),
+            (
+                "65'd4294967296",
+                "indexed queue slice width exceeds 32 bits",
+            ),
+        ] {
+            let source =
+                format!("module Top; int q[$], r[$], n; initial r=q[1 +: {width}]; endmodule");
+            let error = crate::analyze_source(&source, Path::new("queue_indexed_width.sv"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(diagnostic), "{error}");
+        }
+    }
+
     #[test]
     fn queue_slice_rejects_nonintegral_bounds() {
         for (declaration, bound) in [

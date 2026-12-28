@@ -289,6 +289,7 @@ pub(super) fn rereadable(value: &Expr) -> bool {
                         | ContainerOp::Convert
                         | ContainerOp::Bound { .. }
                         | ContainerOp::Slice
+                        | ContainerOp::IndexedSlice { .. }
                         | ContainerOp::Conditional
                         | ContainerOp::BitSize { .. },
                     ..
