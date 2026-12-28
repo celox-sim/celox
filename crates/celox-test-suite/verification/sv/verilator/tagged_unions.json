@@ -142,6 +142,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:3:35: Unsupported: void (for tagged unions)\n    3 |     typedef union tagged packed { void Empty; logic [7:0] Data; } item_t;\n      |                                   ^~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:7:26: Unsupported: tagged union\n    7 |         frame.slots[0] = tagged Data 8'h21;\n      |                          ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:8:26: Unsupported: tagged union\n    8 |         frame.slots[1] = tagged Data 8'h43;\n      |                          ^~~~~~\n%Error: Exiting due to 3 error(s)\n",
+      "expectation": "Simulation",
+      "name": "tagged_unions::packed_union_array_field",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

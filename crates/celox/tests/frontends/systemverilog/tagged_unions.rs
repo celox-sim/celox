@@ -1,6 +1,82 @@
 use super::*;
 
 #[test]
+fn packed_union_fields_check_the_tag_of_the_selected_element() {
+    for statement in ["y = p.slots[i].Data;", "p.slots[i].Data[2:0] = 3;"] {
+        let source = format!(
+            r#"
+            module Top(output logic [7:0] y);
+                typedef union tagged packed {{ void Empty; logic [7:0] Data; }} item_t;
+                typedef struct {{ item_t slots[3:2]; }} frame_t;
+                frame_t p;
+                int i;
+                initial begin
+                    p.slots[2] = tagged Data 8'h55;
+                    p.slots[3] = tagged Empty;
+                    i = 3;
+                    {statement}
+                end
+            endmodule
+            "#
+        );
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(&source, Path::new("tagged_slots.sv"))],
+            "Top",
+        )
+        .build()
+        .unwrap();
+        let error = sim.step().unwrap_err();
+        assert!(error.to_string().contains("tagged union member"), "{error}");
+    }
+}
+
+#[test]
+fn continuous_assignment_cannot_set_an_elements_tag_from_bits() {
+    let source = r#"
+        module Top(input logic [8:0] bits);
+            typedef union tagged packed { void Empty; logic [7:0] Data; } item_t;
+            typedef struct { item_t slots[3:2]; } frame_t;
+            frame_t p;
+            assign p.slots[2] = bits;
+        endmodule
+    "#;
+    let error = celox_sv_analyzer::analyze_source(source, Path::new("assign_slot.sv"))
+        .expect_err("raw bits cannot set a union tag");
+    assert!(error.to_string().contains("same union type"), "{error}");
+}
+
+#[test]
+fn packed_union_array_fields_reject_updates_that_forge_a_tag() {
+    for statement in [
+        "p.slots[i] = 9'h155;",
+        "p.slots[i][8] = 1;",
+        "p.slots[i]++;",
+        "bad(p.slots[i]);",
+    ] {
+        let source = format!(
+            r#"
+            module Top;
+                typedef union tagged packed {{ void Empty; logic [7:0] Data; }} item_t;
+                typedef struct {{ item_t slots[3:2]; }} frame_t;
+                frame_t p;
+                int i;
+                task automatic bad(output logic [8:0] bits); bits = 9'h155; endtask
+                initial begin
+                    i = 2;
+                    p.slots[i] = tagged Empty;
+                    {statement}
+                end
+            endmodule
+            "#
+        );
+        assert!(
+            celox_sv_analyzer::analyze_source(&source, Path::new("invalid_slots.sv")).is_err(),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
 fn container_record_arrays_check_the_indexed_elements_tag() {
     for statement in [
         "y = q[0].items[i].u.Full;",
