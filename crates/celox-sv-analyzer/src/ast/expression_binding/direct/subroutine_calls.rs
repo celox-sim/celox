@@ -74,7 +74,7 @@ pub(super) fn enter_method_call(
                 (shape.chandle && !shape.unpacked.is_empty())
                     || unpacked_structs::holds_struct(shape, tree, session, dimensions)
             })
-            .or_else(|| copied_in_target(tree, session, dimensions, &name, first + position))
+            .or_else(|| copied_in_target(dimensions, &name, first + position))
             .cloned()
             .map(Arc::new)
             .map(|shape| Destination::argument(shape, ungroup(value, native), direction));

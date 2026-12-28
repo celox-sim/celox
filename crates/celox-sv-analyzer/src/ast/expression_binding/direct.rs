@@ -2009,17 +2009,15 @@ pub(in crate::ast) fn bind_argument(
     check_argument(
         name, position, position, actual, native, tree, dimensions, session,
     )?;
-    let target = copied_in_target(tree, session, dimensions, name, position);
+    let target = copied_in_target(dimensions, name, position);
     bind_value(actual, native, tree, session, dimensions, target)
 }
 
-/// The shape that actual `position` of subroutine `name` is bound for: a
-/// chandle formal receives a chandle (6.14), a virtual interface input
-/// only a virtual interface of its type (25.9) and a container input a
-/// container of an equivalent element type (7.6).
+/// An input is assigned to the formal on entry (13.5.1). Use its
+/// declared type when binding the actual, including untyped assignment
+/// patterns nested inside expressions (10.9). A chandle also constrains
+/// the actual of an output or ref argument (6.14).
 pub(in crate::ast) fn copied_in_target<'a>(
-    tree: &AnalysisContext<'_>,
-    session: &mut Session,
     dimensions: &'a PackedDimensions,
     name: &str,
     position: usize,
@@ -2028,15 +2026,7 @@ pub(in crate::ast) fn copied_in_target<'a>(
         .subroutine_param_shapes
         .get(name)
         .and_then(|shapes| shapes.get(position))
-        .filter(|shape| {
-            chandles::receives_chandle(shape)
-                || (shape.chandle && shape.container().is_none()
-                    || containers::holds_container(shape, tree, session, dimensions)
-                    || virtual_interfaces::holds_virtual_interface(
-                        shape, tree, session, dimensions,
-                    ))
-                    && copied_in(dimensions, name, position)
-        })
+        .filter(|shape| chandles::receives_chandle(shape) || copied_in(dimensions, name, position))
 }
 
 /// Check a value bound for `target` against the unpacked union rules, as
