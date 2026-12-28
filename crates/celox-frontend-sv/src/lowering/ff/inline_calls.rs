@@ -857,6 +857,7 @@ impl Ff<'_, '_> {
             outputs.targets.push((value, target, guards, false));
             *actual = Some(read);
         } else if record
+            || reference.virtual_member_read().is_some()
             || place_actual(reference)
             || fixed_slice(reference)
             || scalar_selection(reference).1.is_some()

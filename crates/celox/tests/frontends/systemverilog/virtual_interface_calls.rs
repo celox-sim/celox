@@ -301,6 +301,11 @@ fn calls_through_virtual_interfaces_that_are_rejected() {
             "virtual regs v; initial $display(\"%0d\", $bits(v.width(.y(4))));",
             &["omitted argument"],
         ),
+        (
+            "import \"DPI-C\" function void edit(inout logic [7:0] value);",
+            "virtual regs.reader v; initial begin v = i; i.edit(v.r); end",
+            &["assignment to `r`, an input"],
+        ),
     ] {
         let source = format!(
             r#"interface regs;
@@ -308,7 +313,7 @@ fn calls_through_virtual_interfaces_that_are_rejected() {
   function automatic logic [7:0] scaled(); return r * 2; endfunction
   function automatic logic [7:0] hidden(); return r; endfunction
   {dpi}
-  modport reader(import scaled);
+  modport reader(input r, import scaled);
 endinterface
 module top;
   regs i();

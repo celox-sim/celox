@@ -85,6 +85,24 @@ impl Ff<'_, '_> {
         Ok(())
     }
 
+    // A tagged member uses the same subscript in the tag and in
+    // the payload. All arms of a virtual access share that subscript.
+    fn freeze_checked_positions<'a>(
+        &mut self,
+        actuals: impl IntoIterator<Item = &'a mut sv::ir::Expr>,
+    ) -> Result<(), sv::AnalyzerError> {
+        let mut calls = Vec::new();
+        let mut copies = HashMap::default();
+        for actual in actuals {
+            procedural::checked_positions(actual, |position, _| {
+                let value = self.hoist_const(position, &mut calls)?;
+                *position = self.freeze_const(&value, &mut copies)?;
+                Ok::<_, sv::AnalyzerError>(())
+            })?;
+        }
+        Ok(())
+    }
+
     /// Keep the selected location and the tag check together, including
     /// across a context callback that changes the original index.
     pub(super) fn capture_scalar_actual(
@@ -97,13 +115,7 @@ impl Ff<'_, '_> {
         let saved = std::mem::replace(&mut self.activation.frame_positions, true);
         let capture = (|| {
             let mut bound = expr.clone();
-            let mut calls = Vec::new();
-            let mut copies = HashMap::default();
-            procedural::checked_positions(&mut bound, |position, _| {
-                let value = self.hoist_const(position, &mut calls)?;
-                *position = self.freeze_const(&value, &mut copies)?;
-                Ok::<_, sv::AnalyzerError>(())
-            })?;
+            self.freeze_checked_positions([&mut bound])?;
             let mut value = &bound;
             while let Expr::Call {
                 callee: Callee::Checked { .. },
@@ -171,7 +183,115 @@ impl Ff<'_, '_> {
         &mut self,
         expr: &sv::ir::Expr,
     ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
+        if let Some((handle, arms)) = expr.virtual_member_read() {
+            return self.capture_virtual_actual(handle, arms);
+        }
         self.capture_request_actual(expr, false, None)
+    }
+
+    /// Capture the instance id once, before a later argument or a
+    /// callback can change the handle. The arms are the same member
+    /// selection with a different base signal (25.9).
+    fn capture_virtual_actual(
+        &mut self,
+        handle: sv::ir::Expr,
+        mut arms: Vec<(sv::ir::Expr, sv::ir::Expr)>,
+    ) -> Result<(SystemActual, sv::ir::Expr, Vec<sv::ir::Expr>), sv::AnalyzerError> {
+        use sv::ir::{BinaryOp, Expr, LValue, SystemTask, SystemTaskArg};
+        let invalid = || unsupported("virtual interface output selection");
+        let (_, handle_name) = self.request_temp(
+            "actual_interface",
+            32,
+            false,
+            false,
+            celox_design::ValueKind::Bits,
+        )?;
+        self.assign(&LValue::Ident(handle_name.clone()), &handle)?;
+        let handle = Expr::Ident(handle_name);
+        self.system_task(
+            SystemTask::Assert,
+            &[
+                SystemTaskArg::Expr(handle.clone()),
+                SystemTaskArg::Str(sv::ir::AccessCheck::VirtualInterface.message().into()),
+            ],
+            None,
+            None,
+        )?;
+        self.freeze_checked_positions(arms.iter_mut().map(|(_, arm)| arm))?;
+        let first = &arms.first().ok_or_else(invalid)?.1;
+        let two_state = two_state_member(first);
+        let parts = lvalue_from_expr(first).ok_or_else(invalid)?;
+        let [part] = parts.as_slice() else {
+            return Err(invalid());
+        };
+        let part = self.hoist_lvalue(part)?;
+        let frozen = self.freeze_lvalue(part)?;
+        let variable = self.m.var(self.m.id(frozen.name()).ok_or_else(invalid)?);
+        let kind = if matches!(frozen, LValue::Ident(_)) {
+            variable.value_kind
+        } else {
+            celox_design::ValueKind::Bits
+        };
+        let signed = self.expr_signed(first);
+        let width = self.lvalue_width(&frozen)?;
+        let float = floating::target_precision(variable, &frozen, width);
+        let (id, name) = self.request_temp(
+            "actual_member",
+            width,
+            signed,
+            variable.is_4state && !two_state,
+            kind,
+        )?;
+        self.m.variables.get_mut(&id).expect("a temporary").float = float;
+        let proxy = LValue::Ident(name.clone());
+        let mut guards = Vec::new();
+        let mut targets = Vec::with_capacity(arms.len());
+        for (id, arm) in arms {
+            let condition = Expr::Binary {
+                op: BinaryOp::Eq,
+                left: Box::new(handle.clone()),
+                right: Box::new(id),
+            };
+            let parts = lvalue_from_expr(&arm).ok_or_else(invalid)?;
+            let [part] = parts.as_slice() else {
+                return Err(invalid());
+            };
+            let mut destination = frozen.clone();
+            let signal = part.name().to_owned();
+            let read = match &mut destination {
+                LValue::Ident(member) => {
+                    *member = signal.clone();
+                    Expr::Ident(signal)
+                }
+                LValue::Select { name, msb, lsb, .. } => {
+                    *name = signal.clone();
+                    Expr::Select {
+                        expr: Box::new(Expr::Ident(signal)),
+                        msb: msb.clone(),
+                        lsb: lsb.clone(),
+                        signed,
+                    }
+                }
+            };
+            let selected = self.eval_truth(&condition)?.0;
+            let checks = tagged_actual_guards(&arm);
+            self.when(selected, |this| {
+                this.check_tagged_guards(&checks)?;
+                this.assign(&proxy, &read)
+            })?;
+            // Recheck the current tag at copy-out. The receiver and
+            // indices are frozen, but a callback may replace the union.
+            guards.extend(checks.into_iter().map(|guard| Expr::Mux {
+                condition: Box::new(condition.clone()),
+                then_expr: Box::new(guard),
+                else_expr: Box::new(Expr::Literal("1'b1".into())),
+            }));
+            targets.push((condition, destination));
+        }
+        let mut target = SystemActual::variables(vec![proxy]);
+        target.two_state = two_state;
+        target.virtual_targets = targets.into_boxed_slice();
+        Ok((target, Expr::Ident(name), guards))
     }
 
     pub(super) fn capture_request_actual(
@@ -240,6 +360,7 @@ impl Ff<'_, '_> {
                 encoded: None,
                 sequence_slice: None,
                 elements: Box::default(),
+                virtual_targets: Box::default(),
             },
             read,
             guards,
@@ -514,6 +635,7 @@ impl Ff<'_, '_> {
                 encoded: None,
                 sequence_slice: None,
                 elements: Box::default(),
+                virtual_targets: Box::default(),
                 place: Some(SystemPlace {
                     local,
                     load,
@@ -741,6 +863,14 @@ impl Ff<'_, '_> {
             [one] => self.assign(one, value)?,
             parts => self.assign_concat(parts, value)?,
         }
+        for (condition, target) in &actual.virtual_targets {
+            let selected = self.eval_truth(condition)?.0;
+            let value = sv::ir::Expr::Ident(actual.parts[0].name().to_owned());
+            self.when(selected, |this| {
+                this.assign(target, &value)?;
+                this.observe_assignment(std::slice::from_ref(target))
+            })?;
+        }
         if let Some(place) = &actual.place {
             for store in &place.stores {
                 self.store_place(store)?;
@@ -779,6 +909,9 @@ pub(in crate::lowering) struct SystemActual {
     /// Destinations of a DPI pattern containing properties or heap
     /// elements. The flat parts are also kept for observing writes.
     pub(super) elements: Box<[SystemActual]>,
+    /// The condition uses the saved receiver, and each select uses the
+    /// indices saved at entry to the call.
+    virtual_targets: Box<[(sv::ir::Expr, sv::ir::LValue)]>,
     /// The queue and range selected before calling a DPI import.
     pub(super) sequence_slice: Option<Box<super::dpi_arrays::SequenceSlice>>,
 }
@@ -793,6 +926,7 @@ impl SystemActual {
             encoded: None,
             sequence_slice: None,
             elements: Box::default(),
+            virtual_targets: Box::default(),
         }
     }
 }
@@ -839,6 +973,11 @@ fn two_state_member(expr: &sv::ir::Expr) -> bool {
             op: sv::ir::UnaryOp::ToTwoState,
             ..
         } => true,
+        sv::ir::Expr::Call {
+            callee: sv::ir::Callee::Checked { .. },
+            args,
+            ..
+        } => matches!(args.as_slice(), [Some(_), Some(value)] if two_state_member(value)),
         sv::ir::Expr::Resize { expr, .. } | sv::ir::Expr::Select { expr, .. } => {
             two_state_member(expr)
         }
