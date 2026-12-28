@@ -1452,13 +1452,27 @@ fn run_compiler(command: &mut Command) -> Result<(), String> {
     }
 }
 
+/// Binary signature of the deprecated SV3.1a `svPutPartSelectLogic`
+/// function. All models in one simulation must use the same signature.
+/// A four-state word cannot reliably be distinguished from a pointer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+pub enum DpiLogicPartSelectAbi {
+    /// Pass a pointer to the word, as in Verilator's `svdpi.h`.
+    #[default]
+    Pointer,
+    /// Pass the word by value (IEEE 1800-2023 H.14.2 and Annex I).
+    Value,
+}
+
 /// Prepared DPI-C sources and callbacks for a SystemVerilog design.
 /// Use [`crate::SimulatorBuilder::dpi_sources`] to link each simulation.
 #[derive(Debug, Default)]
 pub struct DpiSources {
     record_layouts: Arc<RecordLayouts>,
     dir: Option<tempfile::TempDir>,
-    pub(super) libraries: Vec<PathBuf>,
+    libraries: Vec<PathBuf>,
+    logic_part_select: DpiLogicPartSelectAbi,
 }
 
 impl DpiSources {
@@ -1473,14 +1487,60 @@ impl DpiSources {
         includes: &[PathBuf],
         libraries: &[PathBuf],
     ) -> Result<Self, super::DpiError> {
+        Self::prepare_with_logic_part_select_abi(
+            sources,
+            native,
+            includes,
+            libraries,
+            DpiLogicPartSelectAbi::Pointer,
+        )
+    }
+
+    /// Like [`Self::prepare`], with an explicit ABI for the second argument
+    /// of `svPutPartSelectLogic`. Select [`DpiLogicPartSelectAbi::Value`] for
+    /// a precompiled Linux model using the signature from IEEE 1800-2023.
+    /// This also sets the declaration in the generated `svdpi.h` for C
+    /// and C++ sources. The default ABI is [`DpiLogicPartSelectAbi::Pointer`].
+    pub fn prepare_with_logic_part_select_abi(
+        sources: &mut [(String, PathBuf)],
+        native: &[PathBuf],
+        includes: &[PathBuf],
+        libraries: &[PathBuf],
+        logic_part_select: DpiLogicPartSelectAbi,
+    ) -> Result<Self, super::DpiError> {
+        if logic_part_select == DpiLogicPartSelectAbi::Value
+            && !libraries.is_empty()
+            && !cfg!(target_os = "linux")
+        {
+            return Err(super::DpiError::Sources(
+                "svPutPartSelectLogic by value in precompiled libraries requires Linux".into(),
+            ));
+        }
         let mut layouts = RecordLayouts::new();
-        let dir = Self::compile(sources, native, includes, libraries, &mut layouts)
-            .map_err(super::DpiError::Sources)?;
+        let dir = Self::compile(
+            sources,
+            native,
+            includes,
+            libraries,
+            logic_part_select,
+            &mut layouts,
+        )
+        .map_err(super::DpiError::Sources)?;
         Ok(Self {
             record_layouts: Arc::new(layouts),
             dir,
             libraries: libraries.to_vec(),
+            logic_part_select,
         })
+    }
+
+    pub(super) fn standalone_libraries(&self) -> &[PathBuf] {
+        // A by-value library is always linked with its matching implementation.
+        // Never reopen it in the process-wide pointer-ABI library cache.
+        match self.logic_part_select {
+            DpiLogicPartSelectAbi::Pointer => &self.libraries,
+            DpiLogicPartSelectAbi::Value => &[],
+        }
     }
 
     fn compile(
@@ -1488,6 +1548,7 @@ impl DpiSources {
         native: &[PathBuf],
         includes: &[PathBuf],
         libraries: &[PathBuf],
+        logic_part_select: DpiLogicPartSelectAbi,
         layouts: &mut RecordLayouts,
     ) -> Result<Option<tempfile::TempDir>, String> {
         if native.is_empty() && (libraries.is_empty() || !cfg!(target_os = "linux")) {
@@ -1505,8 +1566,12 @@ impl DpiSources {
                 bindings.collect(file, scopes, text)?;
             }
         }
-        // Ordinary imports need neither source rewriting nor a host compiler.
-        if native.is_empty() && bindings.imports.is_empty() {
+        // Ordinary imports normally need no wrappers. A by-value model
+        // needs its own svdpi.c even when there are no SV callbacks.
+        if native.is_empty()
+            && bindings.imports.is_empty()
+            && logic_part_select == DpiLogicPartSelectAbi::Pointer
+        {
             return Ok(None);
         }
         let (header, c) = bindings.glue(layouts)?;
@@ -1541,6 +1606,9 @@ impl DpiSources {
         let compiler = |driver| {
             let mut command = Command::new(driver);
             command.args(["-fPIC", "-pthread", "-I"]).arg(dir.path());
+            if logic_part_select == DpiLogicPartSelectAbi::Value {
+                command.arg("-DCELOX_DPI_LOGIC_PART_SELECT_BY_VALUE");
+            }
             for inc in includes {
                 command.arg("-I").arg(inc);
             }

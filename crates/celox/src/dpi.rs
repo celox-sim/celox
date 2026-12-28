@@ -24,9 +24,9 @@ mod adapters;
 #[cfg(feature = "host-runtime")]
 mod sources;
 #[cfg(feature = "host-runtime")]
-pub use sources::DpiSources;
-#[cfg(feature = "host-runtime")]
 pub(crate) use sources::Instance;
+#[cfg(feature = "host-runtime")]
+pub use sources::{DpiLogicPartSelectAbi, DpiSources};
 
 /// Where the C functions of DPI-C imports are found.
 ///
@@ -123,7 +123,8 @@ impl DpiSymbols {
         }
         // SAFETY: the caller trusts this native model and its initializers.
         self.instance = unsafe { model.instance()? }.map(Arc::new);
-        self.libraries.extend_from_slice(&model.libraries);
+        self.libraries
+            .extend_from_slice(model.standalone_libraries());
         self.resolved = None;
         Ok(())
     }

@@ -1235,12 +1235,19 @@ On Linux with glibc, each simulation loads its precompiled callback libraries
 and their dependencies in a separate loader namespace. On other Linux systems,
 run simulations that use the same callback library in separate processes.
 
-For SV3.1a, the binary symbol `svPutPartSelectLogic` takes a
-`const svLogicVec32 *` as its second argument, matching Verilator's
-`svdpi.h`. Celox's header also accepts the by-value form from IEEE 1800-2023
-H.14.2 in C11 and C++. Recompile models that pass this word by value with
-the Celox header, for example using `--dpi-source`. The bit variant
-`svPutPartSelectBit` always takes a word by value.
+The deprecated SV3.1a function `svPutPartSelectLogic` has two binary
+signatures. By default, the second argument is a `const svLogicVec32 *`
+as in Verilator's `svdpi.h`. When compiling C11 or C++ with Celox's header,
+you can also pass a word by value. The header adapts that call for you.
+
+If a precompiled Linux model passes a word by value as specified in
+IEEE 1800-2023 H.14.2, use
+`celox run top.sv --dpi-lib model.so --dpi-logic-part-select value`.
+In Rust, pass `DpiLogicPartSelectAbi::Value` to
+`DpiSources::prepare_with_logic_part_select_abi`. This choice also sets
+the function signature for `--dpi-source`. All callers in the simulation
+must agree on the ABI. A mismatch can crash the process. The second
+argument of `svPutPartSelectBit` always passes by value.
 
 | Aspect | Support |
 | --- | --- |
