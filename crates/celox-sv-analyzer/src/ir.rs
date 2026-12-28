@@ -3842,9 +3842,7 @@ impl From<ast::InitialProcess> for InitialProcess {
                 .collect(),
             process.kind(),
         );
-        if process.clock_only_in_assertions {
-            result.assertion_clock_uses = Box::new([true]);
-        }
+        result.assertion_clock_uses = std::mem::take(&mut process.assertion_clock_uses.events);
         result.creation_order = process.creation_order();
         result.site = process.site().cloned();
         result.synthetic = process.is_synthetic();

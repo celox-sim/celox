@@ -117,7 +117,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             validation_body: Vec::new(),
             synthetic: false,
             repeats: false,
-            clock_only_in_assertions: false,
+            assertion_clock_uses: AssertionClockUses::default(),
             assertion_actions: false,
             deadline: None,
         });
@@ -311,7 +311,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     validation_body: Vec::new(),
                     synthetic: false,
                     repeats: false,
-                    clock_only_in_assertions: false,
+                    assertion_clock_uses: AssertionClockUses::default(),
                     assertion_actions: false,
                     deadline: None,
                 });
@@ -444,7 +444,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 validation_body: Vec::new(),
                 synthetic: true,
                 repeats: false,
-                clock_only_in_assertions: false,
+                assertion_clock_uses: AssertionClockUses::default(),
                 assertion_actions: false,
                 deadline: None,
             });
@@ -458,7 +458,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     validation_body: Vec::new(),
                     synthetic: true,
                     repeats: true,
-                    clock_only_in_assertions: false,
+                    assertion_clock_uses: AssertionClockUses::default(),
                     assertion_actions: false,
                     deadline: None,
                 });
@@ -521,7 +521,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                         validation_body: Vec::new(),
                         synthetic: false,
                         repeats: true,
-                        clock_only_in_assertions: false,
+                        assertion_clock_uses: AssertionClockUses::default(),
                         assertion_actions: false,
                         deadline: None,
                     });
@@ -596,6 +596,10 @@ pub(in crate::ast) fn initial_processes_of_classes(
             },
         );
         builder.embedded = embedded::EmbeddedAssertions::of(procedure, tree, item, item_dimensions);
+        let events = assertion_clock_uses(procedure, tree, item, item_dimensions);
+        if events.contains(&true) {
+            builder.clock_assertion_calls = Some(Vec::new());
+        }
         let mut body = builder.process_body(procedure.body, procedure, item, literals)?;
         let mut monitors = match builder.embedded.take() {
             Some(embedded) => embedded.monitors(&mut body)?,
@@ -669,7 +673,10 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 validation_body: Vec::new(),
                 synthetic: true,
                 repeats: false,
-                clock_only_in_assertions: explicit,
+                assertion_clock_uses: AssertionClockUses {
+                    events: Box::new([explicit]),
+                    ..Default::default()
+                },
                 assertion_actions: false,
                 deadline: None,
             });
@@ -698,7 +705,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 validation_body: Vec::new(),
                 synthetic: true,
                 repeats: kind == celox_design::ProcessKind::Regular,
-                clock_only_in_assertions: false,
+                assertion_clock_uses: AssertionClockUses::default(),
                 assertion_actions: true,
                 deadline: None,
             });
@@ -720,8 +727,10 @@ pub(in crate::ast) fn initial_processes_of_classes(
             validation_body,
             synthetic: false,
             repeats,
-            clock_only_in_assertions: assertion_clock_uses(procedure, tree, item, item_dimensions)
-                == [true],
+            assertion_clock_uses: AssertionClockUses {
+                events: events.into(),
+                calls: builder.take_assertion_calls(item),
+            },
             assertion_actions: builder.concurrent_assertion,
             deadline: None,
         });

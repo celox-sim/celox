@@ -153,7 +153,7 @@ pub(in crate::ast) fn classify(
                     validation_body: Vec::new(),
                     synthetic: false,
                     repeats: true,
-                    clock_only_in_assertions: false,
+                    assertion_clock_uses: AssertionClockUses::default(),
                     assertion_actions: false,
                     deadline: None,
                 });
@@ -220,7 +220,7 @@ pub(in crate::ast) fn classify(
             validation_body: Vec::new(),
             synthetic: false,
             repeats: true,
-            clock_only_in_assertions: false,
+            assertion_clock_uses: AssertionClockUses::default(),
             assertion_actions: false,
             deadline: None,
         });
@@ -228,7 +228,8 @@ pub(in crate::ast) fn classify(
     *comb = retained;
     // Implicit waits appended by lowering are not timing controls
     // written by the user. Check all statements preceding that wait.
-    for process in &processes[..initial_count] {
+    for process in &mut processes[..initial_count] {
+        embedded::check_indirect_wait_uses(process, &definitions, aliases);
         let context = match process.site.as_ref().map(|s| s.construct) {
             Some("always_comb") => "an always_comb body",
             Some("always_latch") => "an always_latch body",
@@ -354,7 +355,14 @@ pub(in crate::ast) fn classify(
             validation_body: Vec::new(),
             synthetic: false,
             repeats: true,
-            clock_only_in_assertions: matches!(process.events.as_slice(), [event] if event.only_in_assertions),
+            assertion_clock_uses: AssertionClockUses {
+                events: process
+                    .events
+                    .iter()
+                    .map(|event| event.only_in_assertions)
+                    .collect(),
+                ..Default::default()
+            },
             assertion_actions: false,
             deadline: None,
         });

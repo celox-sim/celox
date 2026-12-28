@@ -113,21 +113,40 @@ fn edge_clock(
     let mentioned = clock_references(pm, rest);
     let mut clock = None;
     for (item, &only) in items.iter().zip(allowed) {
-        let Expr::Ident(signal) = &item.expr else {
-            return None;
-        };
-        if item.iff.is_some() || !matches!(item.edge, EventEdge::Pos | EventEdge::Neg) {
+        // Keep a packed selection and its width and state conversions
+        // when testing the edge (9.4.2). Don't repeat a call or other
+        // side effect in the history guard.
+        let mut source = &item.expr;
+        while let Expr::Select { expr, .. }
+        | Expr::Resize { expr, .. }
+        | Expr::Unary {
+            op: sv::ir::UnaryOp::ToTwoState,
+            expr,
+        } = source
+        {
+            source = expr;
+        }
+        if !matches!(source, Expr::Ident(_))
+            || item.iff.is_some()
+            || !matches!(item.edge, EventEdge::Pos | EventEdge::Neg)
+        {
             return None;
         }
-        if only || !mentioned(signal) {
-            if clock.is_some() {
-                return None;
+        if !only {
+            // An index is also a term of the event expression (16.14.6).
+            let mut terms = HashSet::default();
+            procedural::expr_idents(&item.expr, &mut terms);
+            if terms.iter().any(|term| mentioned(term)) {
+                continue;
             }
-            clock = Some(Clock::Edge {
-                signal: signal.clone(),
-                rising: item.edge == EventEdge::Pos,
-            });
         }
+        if clock.is_some() {
+            return None;
+        }
+        clock = Some(Clock::Edge {
+            signal: Box::new(item.expr.clone()),
+            rising: item.edge == EventEdge::Pos,
+        });
     }
     clock
 }

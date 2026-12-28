@@ -136,6 +136,50 @@
     },
     {
       "category": "Sequential",
+      "detail": "Verilator 5.054 returns 4 after the reset. The clock and reset are distinct members of the same packed port. Only the positive clock edge qualifies and the previous one sampled 2 (IEEE 1800-2023 16.14.6 c.2, 16.9.3).",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "src/sv/cases/concurrent_assertions.vtest"
+        ],
+        "id": "sv_verilator_packed_clock_history",
+        "observed_version": "Verilator 5.054",
+        "phase": "execute",
+        "reason": "Verilator 5.054 returns 4 after the reset. The clock and reset are distinct members of the same packed port. Only the positive clock edge qualifies and the previous one sampled 2 (IEEE 1800-2023 16.14.6 c.2, 16.9.3).",
+        "upstream": []
+      },
+      "name": "concurrent_assertions::history_on_packed_clock_and_reset",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator 5.054 returns 50 after the reset. Only the low bit of timing[5:3] determines its positive edges (IEEE 1800-2023 9.4.2). The previous positive edge sampled 23. The intervening reset must not advance $past (16.14.6 c.2, 16.9.3).",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "src/sv/cases/concurrent_assertions.vtest"
+        ],
+        "id": "sv_verilator_part_select_clock_history",
+        "observed_version": "Verilator 5.054",
+        "phase": "execute",
+        "reason": "Verilator 5.054 returns 50 after the reset. Only the low bit of timing[5:3] determines its positive edges (IEEE 1800-2023 9.4.2). The previous positive edge sampled 23. The intervening reset must not advance $past (16.14.6 c.2, 16.9.3).",
+        "upstream": []
+      },
+      "name": "concurrent_assertions::history_on_part_select",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator reports zero matches for two chained ##[0:40] windows when each operand matches at its last possible tick. IEEE 1800-2023 16.7 permits both endpoints. xezim 0.11.7 reports one match.",
       "expectation": "Simulation",
       "known_issue": {

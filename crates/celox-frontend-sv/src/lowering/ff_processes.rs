@@ -1491,7 +1491,7 @@ pub(super) fn inferred_clock(
                 ff::Clock::Single
             } else {
                 ff::Clock::Edge {
-                    signal: clock.signal().to_owned(),
+                    signal: Box::new(sv::ir::Expr::Ident(clock.signal().to_owned())),
                     rising: clock.edge() == sv::ir::FfEdge::Pos,
                 }
             })
