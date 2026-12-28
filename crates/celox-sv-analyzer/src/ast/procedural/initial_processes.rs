@@ -602,6 +602,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             None => Vec::new(),
         };
         let mut watchers = std::mem::take(&mut builder.disable_watchers);
+        let mut clocks = std::mem::take(&mut builder.multiclock_watchers);
         let mut finals = std::mem::take(&mut builder.assertion_finals);
         let mut validation_body = if is_final {
             std::mem::take(&mut builder.sensitivity_body)
@@ -636,6 +637,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             .iter_mut()
             .chain(&mut validation_body)
             .chain(watchers.iter_mut().flatten())
+            .chain(clocks.iter_mut().flatten())
             .chain(monitors.iter_mut().flatten())
             .chain(finals.iter_mut().flatten())
         {
@@ -643,13 +645,21 @@ pub(in crate::ast) fn initial_processes_of_classes(
             qualify_stmt(item, stmt);
             substitute_stmt_constants(tree, builder.session, stmt, const_env, parameter_literals);
         }
-        // The processes that record the disable conditions of its
-        // concurrent assertions between the ticks of their clocks.
-        for watcher in watchers {
+        // Each multiclock watcher has an explicit assertion clock.
+        // References to the clock in its sampled operands are legal.
+        for (watcher, explicit) in watchers
+            .into_iter()
+            .map(|watcher| (watcher, false))
+            .chain(clocks.into_iter().map(|clock| (clock, true)))
+        {
             processes.push(InitialProcess {
                 creation_order,
                 site: process_site(
-                    "disable iff",
+                    if explicit {
+                        "multiclocked sequence"
+                    } else {
+                        "disable iff"
+                    },
                     tree.declarations().body_item(item.id).tokens,
                     tree,
                 ),
@@ -659,7 +669,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 validation_body: Vec::new(),
                 synthetic: true,
                 repeats: false,
-                clock_only_in_assertions: false,
+                clock_only_in_assertions: explicit,
                 assertion_actions: false,
                 deadline: None,
             });

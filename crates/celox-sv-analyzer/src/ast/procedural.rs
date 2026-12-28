@@ -391,9 +391,11 @@ pub(super) struct BodyBuilder<'s, 't, 'a> {
     /// The bodies of the processes that a concurrent assertion needs beside
     /// the process the builder lowers: those that record a disable condition
     /// becoming true between the ticks of its clock (see
-    /// `assertions::DisableHistory`), and those that count the ticks of each
-    /// clock of a multiclocked sequence (see `multiclock`).
+    /// `assertions::DisableHistory`), and sequence endpoint notifications.
     pub(super) disable_watchers: Vec<Vec<Stmt>>,
+    /// The ticks and sampled value functions of each explicit clock
+    /// of a multiclocked sequence (see `multiclock`).
+    pub(super) multiclock_watchers: Vec<Vec<Stmt>>,
     /// Final procedures that resolve pending concurrent assertion attempts.
     pub(super) assertion_finals: Vec<Vec<Stmt>>,
     /// Whether the body is that of a module's concurrent assertion, whose
@@ -880,6 +882,7 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
             return_chandle: None,
             sensitivity_body: Vec::new(),
             disable_watchers: Vec::new(),
+            multiclock_watchers: Vec::new(),
             assertion_finals: Vec::new(),
             concurrent_assertion: false,
             embedded: None,
