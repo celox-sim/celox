@@ -1289,6 +1289,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::queue_slice_last_index_uses_the_evaluated_source at 3935:3: assert_eq good: expected 0xf, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::queue_slice_last_index_uses_the_evaluated_source",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

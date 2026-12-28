@@ -1769,6 +1769,26 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq good: expected 0x1f, got 0x10",
                         ),
+                        (
+                            "icarus",
+                            "containers::queue_slice_last_index_uses_the_evaluated_source",
+                        ) => ("compile_error", "compile", "source_0.sv:12: syntax error"),
+                        (
+                            "verilator",
+                            "containers::queue_slice_last_index_uses_the_evaluated_source",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Expecting expression to be constant, but can't determine constant for FUNCREF 'read_q'",
+                        ),
+                        (
+                            "xezim",
+                            "containers::queue_slice_last_index_uses_the_evaluated_source",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0xf, got 0x0",
+                        ),
                         ("icarus", "containers::queue_slice_starting_at_last") => {
                             ("compile_error", "compile", "source_0.sv:5: syntax error")
                         }

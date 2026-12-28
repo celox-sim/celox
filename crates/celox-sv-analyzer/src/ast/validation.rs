@@ -697,6 +697,9 @@ pub(crate) struct Facts {
     /// Expressions that are constant values of a scope, and the roots they
     /// are under: none of what follows the name of a covergroup.
     constant_nodes: HashSet<ExprId>,
+    /// Calls that require a constant value only if their enclosing
+    /// ranges select something other than queues (7.10.1).
+    range_calls: HashMap<ExprId, Vec<ExprId>>,
     /// Evaluated expressions in attribute values (5.12).
     attributes: Ranges,
     attribute_queries: Ranges,
@@ -1093,6 +1096,7 @@ impl Facts {
                 constant_roots.extend(items.iter().filter_map(|item| item.value));
             }
         }
+        let mut select_ranges = Vec::new();
         let mut attribute_queries = Vec::new();
         let mut attribute_members = HashMap::default();
         for (id, expression) in native.expression_nodes() {
@@ -1135,7 +1139,14 @@ impl Facts {
                             constant_roots.push(width)
                         }
                         celox_sv_syntax::DimensionKind::Range { left, right } => {
-                            constant_roots.extend([left, right])
+                            if let ExprKind::Select {
+                                expression: base, ..
+                            } = expression.kind
+                            {
+                                select_ranges.push((base, dimension.tokens, left, right));
+                            } else {
+                                constant_roots.extend([left, right]);
+                            }
                         }
                         _ => {}
                     }
@@ -1143,14 +1154,40 @@ impl Facts {
                 _ => {}
             }
         }
-        // What follows the name of a covergroup is no constant value of
-        // the scope that declares it.
-        constant_roots.retain(|id| !covergroups.contain(native.expression(*id).tokens));
-        let mut constant = constant_roots;
+        // The constant-function scan still needs every potential bound.
+        // Visit required constants first so an enclosing queue range can
+        // never exempt a parameter, replication count or indexed width.
+        let bounds = Ranges::new(select_ranges.iter().map(|&(_, tokens, ..)| tokens));
+        let roots = constant_roots.into_iter().map(|id| (id, false)).chain(
+            select_ranges
+                .iter()
+                .flat_map(|&(_, _, left, right)| [(left, true), (right, true)]),
+        );
+        let mut range_calls = HashMap::default();
         let mut constant_nodes = HashSet::default();
-        while let Some(id) = constant.pop() {
-            if constant_nodes.insert(id) {
-                constant.extend(parameters::skipped::children(id, native));
+        let mut pending = Vec::new();
+        for (root, range) in roots {
+            if covergroups.contain(native.expression(root).tokens) {
+                continue;
+            }
+            pending.push(root);
+            while let Some(id) = pending.pop() {
+                if !constant_nodes.insert(id) {
+                    continue;
+                }
+                let expr = native.expression(id);
+                if range
+                    && (matches!(expr.kind, ExprKind::Call { .. })
+                        || matches!(&expr.kind, ExprKind::Name(name) if name.spelling.starts_with('$') && name.spelling != "$"))
+                {
+                    let bases = bounds
+                        .containing(expr.tokens)
+                        .into_iter()
+                        .map(|i| select_ranges[i].0)
+                        .collect();
+                    range_calls.insert(id, bases);
+                }
+                pending.extend(parameters::skipped::children(id, native));
             }
         }
         let first_arguments = native
@@ -1195,6 +1232,7 @@ impl Facts {
             named_pattern_keys,
             namespace_qualifiers,
             constant_nodes,
+            range_calls,
             attributes,
             attribute_queries: Ranges::new(attribute_queries),
             attribute_members,
@@ -1969,8 +2007,40 @@ fn reject_constant_calls(
             }
         }
     }
+    // Queue ranges can use runtime bounds, including calls that read
+    // module variables. Resolve the receiver in the active scope before
+    // consulting the constant-only lowering of a function.
+    let mut runtime = HashSet::default();
+    if !facts.range_calls.is_empty() {
+        let mut queue = |&base: &ExprId| {
+            let ty = dimensions::query_context_for_operand(base, tree, session, dimensions)
+                .and_then(|context| {
+                    expression_types::type_of(tree, session, base, native, &context)
+                });
+            ty.is_ok_and(|ty| {
+                matches!(
+                    session.types.data(ty),
+                    semantic_types::TyData::Array {
+                        kind: semantic_types::ArrayKind::Queue { .. },
+                        ..
+                    }
+                )
+            })
+        };
+        for &id in candidates {
+            if let Some(bases) = facts.range_calls.get(&id)
+                && selected(native.expression(id).tokens)
+                && !bases.is_empty()
+                && bases.iter().all(&mut queue)
+            {
+                runtime.insert(id);
+            }
+        }
+    }
     validate_constant_calls(tree, session, dimensions, item, candidates, |id| {
-        facts.constant_nodes.contains(&id) && selected(native.expression(id).tokens)
+        facts.constant_nodes.contains(&id)
+            && !runtime.contains(&id)
+            && selected(native.expression(id).tokens)
     })
 }
 
@@ -2614,6 +2684,23 @@ fn check_indexed_width(
 mod traversal_tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn queue_range_calls_still_check_nested_constant_contexts() {
+        for bound in ["v[$time:0]", "v[0+:$time]", "{$time{1'b0}}"] {
+            let source = format!(
+                "module M; int q[$],r[$]; logic [31:0] v;
+                 initial r = q[{bound}:$]; endmodule"
+            );
+            let error = crate::analyze_source(&source, Path::new("nested-bound.sv")).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("not permitted in a constant-value expression"),
+                "{bound}: {error}"
+            );
+        }
+    }
 
     #[test]
     fn packed_range_bounds_require_known_values_even_for_unused_parameters() {

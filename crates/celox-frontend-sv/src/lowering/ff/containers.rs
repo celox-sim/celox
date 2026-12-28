@@ -380,7 +380,9 @@ impl Ff<'_, '_> {
                     Some(celox_design::ValueKind::ObjRef),
                 )?;
             }
-            for (index, arg) in args.iter_mut().enumerate() {
+            for index in 0..count {
+                let (previous, current) = args.split_at_mut(index);
+                let arg = &mut current[0];
                 let (context, kind) = match operand(op, index, count) {
                     Operand::Receiver => continue,
                     // Assignment to an element or a typed index uses
@@ -398,7 +400,11 @@ impl Ff<'_, '_> {
                     }
                     Operand::Comparison => (Some((64, false)), None),
                     Operand::Size => (Some((64, true)), None),
-                    Operand::Bound => (None, None),
+                    Operand::Bound => {
+                        // The first operand is now a snapshot of the queue.
+                        bind_queue_size(arg, &previous[0]);
+                        (None, None)
+                    }
                     Operand::Key => (
                         key_context(layout.kind, op)
                             .map(|(width, _)| (width, self.expr_signed(arg))),
@@ -1504,6 +1510,35 @@ impl Ff<'_, '_> {
         let result = self.b.alloc_logic(width);
         self.b.emit(SIRInstruction::Slice(result, word, 0, width));
         result
+    }
+}
+
+/// Bind only implicit uses of the enclosing queue in `$` arithmetic.
+/// A nested slice binds its own source and an explicit `.size()` must
+/// evaluate its own receiver, even if it looks just like the slice's.
+pub(super) fn bind_queue_size(bound: &mut sv::ir::Expr, source: &sv::ir::Expr) {
+    use sv::ir::{Callee, Expr, ObjectOp};
+    match bound {
+        Expr::Binary { left, right, .. } => {
+            bind_queue_size(left, source);
+            bind_queue_size(right, source);
+        }
+        Expr::Call {
+            callee: Callee::Object(op),
+            args,
+            ..
+        } if args.is_empty()
+            && matches!(
+                op.as_ref(),
+                ObjectOp::Container {
+                    op: ContainerOp::Size,
+                    ..
+                }
+            ) =>
+        {
+            args.push(Some(source.clone()));
+        }
+        _ => {}
     }
 }
 

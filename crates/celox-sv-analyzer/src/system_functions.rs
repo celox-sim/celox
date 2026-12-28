@@ -1608,6 +1608,8 @@ pub enum ContainerOp {
     RefValue,
     /// Store through a captured queue reference, including after detachment.
     RefStore,
+    /// Number of elements in a container. In a slice bound, a missing
+    /// receiver denotes the source of that slice (the queue for `$`).
     Size,
     Get,
     Set,
