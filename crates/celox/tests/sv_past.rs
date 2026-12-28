@@ -363,6 +363,24 @@ endmodule"#);
                 }
             }
 
+            /// Only the call inside the assertion evaluates the default
+            /// argument that reads the clock (16.14.6 c.2).
+            #[test]
+            fn assertion_only_calls_do_not_disqualify_a_clock() {
+                let mut sim = simulation(r#"
+  function automatic bit pin(input bit v = clk); return v; endfunction
+  always_ff @(posedge clk or posedge en) begin
+    if (en) p1 <= 0;
+    else p1 <= $past(a) ^ pin(0);
+    assert (pin()) else p2 <= 1;
+  end
+  initial begin #2 a = 7; #2 a = 11; end
+"#);
+                sim.run_until(5).unwrap();
+                assert_eq!(value(&mut sim, "p1"), 7);
+                assert_eq!(value(&mut sim, "p2"), 0);
+            }
+
             /// Without one clock to infer, the functions are rejected.
             #[test]
             fn a_clock_must_be_inferable() {
@@ -370,6 +388,29 @@ endmodule"#);
                     "initial #1 p1 = $past(a);",
                     "always_comb p1 = $past(a);",
                     "always @(posedge clk or posedge en) p1 <= $past(a);",
+                    "always @(posedge clk or posedge en) begin assert(clk) else p2 <= 1; p1 <= $past(a); end",
+                    "always_ff @(posedge clk or posedge en) begin if (en || clk) p1 <= $past(a); assert(clk) else p2 <= 1; end",
+                    "function automatic bit read_clk(); return clk; endfunction
+                     always_ff @(posedge clk or posedge en) begin
+                       if (en) p1 <= 0; else p1 <= $past(a) ^ read_clk();
+                       assert (1);
+                     end",
+                    "function automatic bit read_clk(); return clk; endfunction
+                     function automatic bit nested(); return read_clk(); endfunction
+                     always @(posedge clk or posedge en) begin
+                       if (en) p1 <= 0; else p1 <= $past(a) ^ nested();
+                       assert (nested());
+                     end",
+                    "function automatic bit clear_b(); b = 0; return 0; endfunction
+                     always @(posedge b or posedge en) begin
+                       if (en) p1 <= 0; else p1 <= $past(a) ^ clear_b();
+                       assert (b) else p2 <= 1;
+                     end",
+                    "function automatic bit pin(input bit v = clk); return v; endfunction
+                     always_ff @(posedge clk or posedge en) begin
+                       if (en) p1 <= 0; else p1 <= $past(a) ^ pin();
+                       assert (pin(1));
+                     end",
                     "always @(posedge clk) begin #1; p1 = $past(a); end",
                     "always @(posedge en) begin en <= 0; p1 <= $past(a); end",
                     "always @(posedge clk) begin assert(clk); if (clk) p1 = $past(a); end",

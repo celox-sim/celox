@@ -366,6 +366,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "class::waits_on_instance_properties",
                 "class::waits_on_properties_in_package_subroutines",
                 "clocking::real_constant_skews",
+                "concurrent_assertions::asserted_clock_with_async_reset",
                 "concurrent_assertions::boolean_iff_properties",
                 "concurrent_assertions::expect_statements",
                 "concurrent_assertions::named_sequence_leading_clock",

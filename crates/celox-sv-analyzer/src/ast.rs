@@ -1046,7 +1046,6 @@ pub enum CombProcessKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FfProcess {
-    pub(crate) clock_only_in_assertions: bool,
     always_ff: bool,
     suspendable: bool,
     /// A procedure of the analysis, not of the source.
@@ -1054,6 +1053,9 @@ pub struct FfProcess {
     creation_order: usize,
     site: Option<crate::procedural::ProcessSite>,
     events: Vec<FfEvent>,
+    /// Calls in assertions, with the argument positions supplied at each
+    /// call. Consumed when the scope's subroutines are available.
+    assertion_calls: Vec<(String, Vec<bool>)>,
     body: Vec<Stmt>,
 }
 
@@ -1087,6 +1089,7 @@ pub enum FfEdge {
 pub struct FfEvent {
     edge: FfEdge,
     signal: String,
+    pub(crate) only_in_assertions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

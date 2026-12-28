@@ -720,7 +720,8 @@ pub(in crate::ast) fn initial_processes_of_classes(
             validation_body,
             synthetic: false,
             repeats,
-            clock_only_in_assertions: clock_only_in_assertions(procedure, tree.declarations()),
+            clock_only_in_assertions: assertion_clock_uses(procedure, tree.declarations())
+                == [true],
             assertion_actions: builder.concurrent_assertion,
             deadline: None,
         });

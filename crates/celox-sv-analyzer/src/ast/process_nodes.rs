@@ -142,11 +142,11 @@ impl FfProcess {
         Self {
             always_ff: false,
             suspendable: false,
-            clock_only_in_assertions: false,
             synthetic: false,
             creation_order: 0,
             site: None,
             events,
+            assertion_calls: Vec::new(),
             body,
         }
     }
@@ -224,7 +224,11 @@ impl InitialProcess {
 
 impl FfEvent {
     pub(super) fn new(edge: FfEdge, signal: String) -> Self {
-        Self { edge, signal }
+        Self {
+            edge,
+            signal,
+            only_in_assertions: false,
+        }
     }
 
     pub fn edge(&self) -> FfEdge {
