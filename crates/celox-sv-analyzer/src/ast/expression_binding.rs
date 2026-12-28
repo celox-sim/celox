@@ -224,6 +224,30 @@ pub(super) fn unbounded_endpoint(
         )
 }
 
+/// Visit expressions in an inside set. The standalone endpoints in
+/// [$:high] and [low:$] denote unbounded ranges (6.20.7, 11.4.13),
+/// even inside a queue select where other uses of $ name its last index.
+pub(super) fn push_inside_operands(
+    items: &[celox_sv_syntax::Dimension],
+    native: &Declarations,
+    dims: &PackedDimensions,
+    jobs: &mut Vec<ExprId>,
+) {
+    for item in items {
+        match item.kind {
+            DimensionKind::Index(value) => jobs.push(value),
+            DimensionKind::Range { left, right } => {
+                jobs.extend(
+                    [left, right]
+                        .into_iter()
+                        .filter(|&id| !unbounded_endpoint(id, native, dims)),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Bind a selected destination for values whose type depends on its
 /// context: assignment patterns take the selected element type (10.8,
 /// 10.9), and fixed chandle arrays may only be copied to compatible arrays.

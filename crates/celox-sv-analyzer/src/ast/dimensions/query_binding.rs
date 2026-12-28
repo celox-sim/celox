@@ -1037,6 +1037,11 @@ fn reject_unbounded(
     let mut jobs = vec![root];
     let mut seen = HashSet::default();
     while let Some(id) = jobs.pop() {
+        if matches!(&native.expression(id).kind, ExprKind::Name(name) if name.spelling == "$")
+            && context.effect_values.contains_key(&id)
+        {
+            continue;
+        }
         if !seen.insert(id) {
             continue;
         }
@@ -1113,6 +1118,7 @@ fn reject_unbounded(
                     tree,
                     session,
                     context,
+                    Some(function),
                 )?;
             }
             ExprKind::Pattern { target, items } => {
@@ -1123,9 +1129,7 @@ fn reject_unbounded(
                 }
             }
             ExprKind::Set(parts) => {
-                for part in parts {
-                    dimension_jobs(&part.kind, &mut jobs);
-                }
+                expression_binding::push_inside_operands(parts, native, context, &mut jobs);
             }
             ExprKind::Streaming {
                 slice, expressions, ..
@@ -1145,9 +1149,9 @@ fn reject_unbounded(
     Ok(())
 }
 
-/// A queue index can use the last position, `$`, in its arithmetic
-/// (6.20.7, 7.10). A query checks the other terms without evaluating
-/// them. Only the selected queue provides a meaning for `$` here.
+/// Validate a queue index as an expression without evaluating it (20.6.2,
+/// 20.7). A dummy int supplies the type of the queue's last index. This
+/// does not change the meaning of an unbounded parameter elsewhere.
 fn selection_jobs(
     base: ExprId,
     dimension: &DimensionKind,
@@ -1155,40 +1159,22 @@ fn selection_jobs(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     context: &PackedDimensions,
+    query: Option<SystemFunction>,
 ) -> Converted<()> {
     let native = tree.declarations();
     if let DimensionKind::Index(index) = dimension
-        && (matches!(
-            &native.expression(*index).kind,
-            ExprKind::Group(_) | ExprKind::Binary { .. }
-        ) || matches!(&native.expression(*index).kind, ExprKind::Name(n) if n.spelling == "$"))
+        && let Some(bound) = containers::queue_index_context(*index, native, context, || {
+            Ok(Expr::Literal("0".into()))
+        })?
+        && containers::native_type(base, native, tree, session, context)?
+            .is_some_and(|ty| matches!(ty.layout.kind, ContainerKind::Queue { .. }))
     {
-        let start = jobs.len();
-        let mut terms = vec![*index];
-        let mut last = false;
-        while let Some(term) = terms.pop() {
-            match &native
-                .expression(expression_binding::ungroup(term, native))
-                .kind
-            {
-                ExprKind::Name(name) if name.spelling == "$" => last = true,
-                ExprKind::Binary {
-                    left,
-                    operator,
-                    right,
-                } if operator == "+" || operator == "-" => {
-                    terms.extend([*right, *left]);
-                }
-                _ => jobs.push(term),
-            }
+        if let Some(function) = query {
+            reject_unbounded(*index, function, tree, session, &bound)?;
+        } else {
+            validate_index(*index, tree, session, &bound)?;
         }
-        if last
-            && containers::native_type(base, native, tree, session, context)?
-                .is_some_and(|ty| matches!(ty.layout.kind, ContainerKind::Queue { .. }))
-        {
-            return Ok(());
-        }
-        jobs.truncate(start);
+        return Ok(());
     }
     dimension_jobs(dimension, jobs);
     Ok(())
@@ -1246,6 +1232,11 @@ fn validate_query_references(
     let native = tree.declarations();
     let mut jobs = vec![root];
     while let Some(id) = jobs.pop() {
+        if matches!(&native.expression(id).kind, ExprKind::Name(name) if name.spelling == "$")
+            && context.effect_values.contains_key(&id)
+        {
+            continue;
+        }
         match &native.expression(id).kind {
             ExprKind::Name(_) | ExprKind::Literal(_) => {
                 validate(id, session)?;
@@ -1267,6 +1258,7 @@ fn validate_query_references(
                                 tree,
                                 session,
                                 context,
+                                None,
                             )?;
                             base = *expression;
                         }
@@ -1299,6 +1291,9 @@ fn validate_query_references(
                     continue;
                 }
                 jobs.extend(arguments.iter().filter_map(|argument| argument.value));
+            }
+            ExprKind::Set(parts) => {
+                expression_binding::push_inside_operands(parts, native, context, &mut jobs);
             }
             ExprKind::Concatenation(parts) => jobs.extend(parts),
             ExprKind::Replication { count, expressions } => {
@@ -1658,6 +1653,7 @@ pub(in crate::ast) fn shape(
                                         tree,
                                         session,
                                         context,
+                                        None,
                                     )?;
                                 }
                                 base = *inner;
