@@ -935,6 +935,64 @@ endmodule
   (eval)
   (assert_eq width 17))
 
+(case generated_function_reads_interface_port
+  ; The macro expands in r. The output formal in w does not make
+  ; the reference to p.x a write (22.5, 23.9, 27.5).
+  (source "functions.sv" #"
+`define READ_MEMBER touch(p.x)
+interface Bus;
+    int x;
+endinterface
+module View(Bus p, output int read);
+    if (1) begin : w
+        function automatic int touch(output int v);
+            v = 13;
+            return v;
+        endfunction
+        int copy, result;
+        initial result = touch(copy);
+    end
+    if (1) begin : r
+        function automatic int touch(input int v);
+            return v;
+        endfunction
+        initial #2 read = `READ_MEMBER;
+    end
+endmodule
+module Top(output int value);
+    Bus bus();
+    View v(bus, value);
+    initial #1 bus.x = 42;
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq value 42))
+
+(case generated_modport_argument_directions
+  ; The two declarations of touch are in sibling scopes (23.9, 27.5).
+  (source "tasks.sv" #"
+interface Bus;
+    int x;
+    modport writer(output x);
+endinterface
+module View(Bus.writer p, output int read);
+    if (1) begin : w
+        task automatic touch(output int v); v = 42; endtask
+        initial #1 touch(p.x);
+    end
+    if (1) begin : r
+        task automatic touch(input int v); read = v; endtask
+        initial #2 touch(.v(p.x));
+    end
+endmodule
+module Top(output int value);
+    Bus bus();
+    View v(bus, value);
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq value 42))
+
 (case keeps_lexical_names_in_interface_scopes
   (source "interface_lexical_names.sv" #"
         interface I;
