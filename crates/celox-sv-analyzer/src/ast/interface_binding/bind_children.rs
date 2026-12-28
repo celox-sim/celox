@@ -141,6 +141,21 @@ impl ModuleBinding<'_> {
                 } else {
                     format!("{}${ordinal}", port.name)
                 };
+                // The declaring instance participates in the specialization
+                // just like the port's array shape. Match elements by ordinal,
+                // including through a port with different bounds (25.3).
+                if !self.enum_instances.is_empty() {
+                    let qualified = item.and_then(|item| item.interface_handle(handle));
+                    if let Some(instance) = self
+                        .enum_instances
+                        .get(qualified.as_ref().unwrap_or(handle))
+                    {
+                        parameters.push(ParameterOverride::new(
+                            format!("{}$$enum{ordinal}", port.name),
+                            Some(ConstExpr::Literal(format!("{instance:?}"))),
+                        ));
+                    }
+                }
                 let targets = port_references(port, &active_scope, Some(handle));
                 for (member, _) in port.members.iter().chain(&targets) {
                     let actual = active_scope

@@ -5728,16 +5728,8 @@ fn rejects_unsupported_interface_uses() {
     );
     for (interface, message) in [
         (
-            "interface I; enum {Idle, Busy} state; endinterface",
-            "enum type in interface `I`",
-        ),
-        (
             "interface I; assign x = 1'b1; endinterface",
             "implicit net `x` in interface `I`",
-        ),
-        (
-            "interface I; typedef enum {Idle, Busy} state_t; state_t state; endinterface",
-            "enum type in interface `I`",
         ),
         (
             "interface I; logic a; modport m(inout a); endinterface",
@@ -6282,6 +6274,25 @@ fn interface_signatures_skip_unrequested_unsupported_syntax() {
                 .unwrap()
                 .is_empty()
         );
+    }
+}
+
+#[test]
+fn enum_types_belong_to_their_interface_instance() {
+    for second in ["", "#(1)", "#(2)"] {
+        let source = format!(
+            "interface I #(parameter int N = 1);
+                typedef enum {{ A, B }} E;
+                E s;
+             endinterface
+             module Top;
+                I first();
+                I {second} other();
+                initial first.s = other.s;
+             endmodule"
+        );
+        let error = analyze_source(&source, Path::new("instance_enum.sv")).unwrap_err();
+        assert!(error.to_string().contains("distinct enum types"), "{error}");
     }
 }
 

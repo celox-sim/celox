@@ -191,6 +191,38 @@ impl ScopeElaboration<'_> {
             &self.parameters,
             &self.imported.parameter_values,
         );
+        // A virtual interface's signature can omit a default or supply a
+        // value converted by the declared parameter type. Its subroutines
+        // are bound with all values explicit (25.9). Give their types the
+        // same identity before binding enumeration members and signals.
+        if !self.parameters.is_empty()
+            && syntax_tree
+                .root_unit()
+                .is_ok_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Interface)
+        {
+            let mut values = self.applicable_parameter_overrides.clone();
+            for parameter in &self.parameters {
+                if !parameter.is_local
+                    && let Some(&value) = self.const_env.get(parameter.name())
+                {
+                    values.insert(
+                        parameter.name().to_owned(),
+                        parameters::const_expr_from_i128(value),
+                    );
+                }
+            }
+            let types = type_parameters::names(syntax_tree)?
+                .into_iter()
+                .filter_map(|name| self.type_aliases.get(&name).cloned().map(|ty| (name, ty)))
+                .collect::<Vec<_>>();
+            session.scope = Some(source::analysis_scope(
+                &self.name,
+                &values,
+                &types,
+                &[],
+                &mut session.types,
+            ));
+        }
         // Hold the first evaluation through the declarations that can add
         // bindings. Keep the same snapshot only for a self-contained list
         // of integral parameters whose inputs cannot change on a later pass.

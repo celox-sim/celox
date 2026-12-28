@@ -176,11 +176,13 @@ impl Source {
             // A type argument of the module is a type of the analysis, whether
             // or not a source names it: interning it interns the types it is
             // made of, a chandle element of a container included.
-            session.scope = Some(module_scope(
+            session.scope = Some(analysis_scope(
                 packages
                     .configured_module_name(module_name)
                     .unwrap_or(module_name),
-                &bindings,
+                bindings.values,
+                bindings.types,
+                bindings.patterns,
                 &mut session.types,
             ));
             let source = Self::from_indexed_syntax_module_in(
@@ -483,26 +485,27 @@ impl Source {
     }
 }
 
-/// The elaborated scope of an analysis of module `module_name` with
-/// `bindings`, whose type arguments it interns in `table`: instances with
+/// The elaborated scope of an analysis of module or interface `module_name` with
+/// its parameter bindings, whose type arguments it interns in `table`: instances with
 /// the same parameter values and type arguments share one analysis, and so
 /// the types it declares (IEEE 1800-2023 6.22 makes them types of each
 /// instance; see the design notes). A type argument is told by its semantic
 /// type, which names its declaration, and the bindings by their names, in
 /// whatever order the instance gives them. Hierarchical signals do not
 /// change a type, so they do not tell scopes apart.
-fn module_scope(
+pub(super) fn analysis_scope(
     module_name: &str,
-    bindings: &ModuleParameterBindings<'_>,
+    values: &HashMap<String, ConstExpr>,
+    type_arguments: &[(String, Type)],
+    patterns: &[(String, BoundPattern)],
     table: &mut semantic_types::TyTable,
 ) -> Arc<str> {
     use std::hash::{Hash, Hasher};
     let mut hasher = fxhash::FxHasher::default();
-    let mut values = bindings.values.iter().collect::<Vec<_>>();
+    let mut values = values.iter().collect::<Vec<_>>();
     values.sort_by(|left, right| left.0.cmp(right.0));
     values.hash(&mut hasher);
-    let mut types = bindings
-        .types
+    let mut types = type_arguments
         .iter()
         .map(|(name, ty)| {
             let id = semantic_types::of_type(
@@ -517,7 +520,7 @@ fn module_scope(
         .collect::<Vec<_>>();
     types.sort_by(|left, right| left.0.cmp(right.0));
     types.hash(&mut hasher);
-    let mut patterns = bindings.patterns.iter().collect::<Vec<_>>();
+    let mut patterns = patterns.iter().collect::<Vec<_>>();
     patterns.sort_by(|left, right| left.0.cmp(&right.0));
     patterns.hash(&mut hasher);
     let scope: Arc<str> = format!("{module_name}#{:016x}", hasher.finish()).into();
@@ -527,8 +530,7 @@ fn module_scope(
         let values = values
             .iter()
             .map(|(name, value)| format!("{name}={}", canonical_text::const_expr(value)));
-        let types = bindings
-            .types
+        let types = type_arguments
             .iter()
             .map(|(name, ty)| {
                 let ty = classes::specializations::spelling(
@@ -568,18 +570,7 @@ mod scope_tests {
             .iter()
             .map(|(name, value)| (name.to_string(), ConstExpr::Literal(value.to_string())))
             .collect::<HashMap<_, _>>();
-        module_scope(
-            "Leaf",
-            &ModuleParameterBindings {
-                declarations_only: false,
-                values: &values,
-                types,
-                patterns: &[],
-                hierarchical: HierarchicalObjects::default(),
-                forced: &[],
-            },
-            table,
-        )
+        analysis_scope("Leaf", &values, types, &[], table)
     }
 
     /// `logic [1:0]` as an enumeration declared by typedef `name`.
