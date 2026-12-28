@@ -1575,6 +1575,11 @@ pub enum ContainerOp {
     Concat,
     /// A new queue containing the inclusive range of its source queue.
     Slice,
+    /// A constant-width queue slice. A positive span counts from the
+    /// base up (`+:`), a negative span from the base down (`-:`).
+    IndexedSlice {
+        span: i64,
+    },
     /// The value of a fixed-size unpacked array of `count` elements that
     /// the dynamically sized array in the first argument is assigned (IEEE
     /// 1800-2023 7.6): a run-time error unless it has `count` elements. The

@@ -391,6 +391,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:8:14: Illegal +: or -: select; type already selected, or bad dimension: data type is 'int$[$]'\n                               : ... note: In instance 'celox_suite_tb.dut'\n    8 |         r = q[i++ +: N];\n      |              ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:10:14: Illegal +: or -: select; type already selected, or bad dimension: data type is 'int$[$]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   10 |         r = q[i++ -: N];\n      |              ^\n%Error: <case>/source_0.sv:12:14: Illegal +: or -: select; type already selected, or bad dimension: data type is 'int$[$]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   12 |         r = q[-2 +: N];\n      |              ^\n%Error: <case>/source_0.sv:14:14: Illegal +: or -: select; type already selected, or bad dimension: data type is 'int$[$]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   14 |         r = q[5 -: N];\n      |              ^\n%Error: <case>/source_0.sv:16:14: Illegal +: or -: select; type already selected, or bad dimension: data type is 'int$[$]'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   16 |         r = q[8 -: N];\n      |              ^\n%Error: Exiting due to 5 error(s)\n",
+      "expectation": "Simulation",
+      "name": "containers::queue_indexed_slices_clip_the_selected_range",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
