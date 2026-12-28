@@ -1326,6 +1326,12 @@ rows such as `int data[][5:3]`. The dimensions can come from a typedef.
 With `typedef int rows_t[][5:3];`, an imported formal `input rows_t data`
 keeps the caller's outer bounds and uses `[5:3]` for each row.
 
+An unsized packed dimension can use a scalar typedef. Given
+`typedef logic sample_t;`, the import formal `inout sample_t [] a[]`
+accepts `logic [40:0] data[3:2]`. In C, `svSize(a, 0)` returns 41 and
+`svSize(a, 1)` returns 2. The typedef itself cannot include another
+packed dimension.
+
 Elements can be unpacked structs with
 integral, string, `real` or `shortreal` fields. A fixed-size array field may
 contain integers, enums, packed structs, untagged packed unions,

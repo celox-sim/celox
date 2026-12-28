@@ -25,6 +25,24 @@ pub(in crate::ast) fn bind_in(
     Ok(ty)
 }
 
+/// Bind the element of the sole unsized packed dimension of an
+/// imported DPI argument. Dimensions inside a typedef still apply.
+pub(in crate::ast) fn dpi_packed_element(
+    root: TypeId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Converted<Option<Type>> {
+    bind_in_mode(
+        root,
+        tree.declarations(),
+        tree,
+        session,
+        context,
+        BindingMode::DpiPackedElement,
+    )
+}
+
 /// Typedef discovery precedes enum constant resolution, so dependent aliases
 /// may still have provisional widths. The initial pass can also wait for
 /// enclosing constants before specializing a class default.
@@ -49,6 +67,7 @@ pub(in crate::ast) fn bind_alias_in(
 #[derive(Clone, Copy)]
 enum BindingMode {
     Use,
+    DpiPackedElement,
     Alias { defer_defaults: bool },
 }
 
@@ -194,7 +213,9 @@ fn bind_in_mode(
             }
             Job::Enter(id) => {
                 let data = native.data_type(id);
-                let ranges = if matches!(data.kind, DataTypeKind::Struct { .. }) {
+                let ranges = if id == root && matches!(mode, BindingMode::DpiPackedElement) {
+                    Vec::new()
+                } else if matches!(data.kind, DataTypeKind::Struct { .. }) {
                     bind_ranges(&data.packed_dimensions, tree, session, context)?
                 } else {
                     packed_ranges(&data.packed_dimensions, tree, session, context)?
@@ -858,7 +879,7 @@ fn bind_enum(
     mode: BindingMode,
 ) -> Converted<()> {
     let domain = enum_values(id, native, tree, session, context, ty);
-    let exact = if matches!(mode, BindingMode::Use) {
+    let exact = if !matches!(mode, BindingMode::Alias { .. }) {
         validate_enum_initializers(id, native, tree, session, context, ty, domain.is_none())?
     } else if domain.is_none() {
         // An alias can still await the values of its parameters.
