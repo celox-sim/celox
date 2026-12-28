@@ -317,7 +317,7 @@ fn enter_system_call(
                 )?),
             };
             if scope.is_none() {
-                dimensions::validate_data_operand(argument, function, tree, &context)?;
+                dimensions::validate_data_operand(argument, function, tree, session, &context)?;
             }
             jobs.push(Job::Finish(
                 Finish::Bits(argument),

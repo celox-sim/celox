@@ -4872,6 +4872,39 @@ int edit(const svOpenArrayHandle a, const svOpenArrayHandle b) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_queue_outputs_keep_indices_relative_to_the_original_end() {
+        let sv = r#"module top;
+    int q[$];
+    import "DPI-C" context task edit(inout int a, output int b);
+    export "DPI-C" task tick;
+    task automatic tick();
+        #1;
+        q[0] = 77;
+        q.push_back(78);
+    endtask
+    initial begin
+        q = '{20,21,22,23};
+        if ($bits(q[(($))]) != 32) $fatal(1, "queue element type");
+        edit(q[$-1], q[$-2]);
+        if ($time != 1 || q.size() != 5 || q[0] != 77 || q[1] != 41 ||
+            q[2] != 40 || q[3] != 23 || q[4] != 78)
+            $fatal(1, "indices relative to the end of the queue");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(int *a, int *b) {
+    if (*a != 22 || tick()) return 1;
+    *a = 40;
+    *b = 41;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_arrays_distinguish_slices_and_part_selects() {
         let sv = r#"module top;
     import "DPI-C" context function int edit(inout bit [] bits);

@@ -4125,3 +4125,29 @@ endmodule
     endmodule
   "#)
   (top Top) (expect reject))
+
+(case queue_element_queries_and_copy_out_relative_to_last
+  (source "queue_query_index.sv" #"
+    module Top(output bit [3:0] good);
+      int q[$], calls;
+      function automatic int offset();
+        ++calls;
+        return 1;
+      endfunction
+      task automatic update(inout int a, output int b);
+        a += 10;
+        b = 29;
+      endtask
+      initial begin
+        q = '{7, 8, 9};
+        good[0] = $bits(q[$-offset()]) == 32 && calls == 0;
+        good[1] = $dimensions(q[$-1]) == 1;
+        good[2] = $size(q[$-1]) == 32;
+        update(q[$-1], q[$-2]);
+        good[3] = q[0] == 29 && q[1] == 18 && q[2] == 9;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 15))
