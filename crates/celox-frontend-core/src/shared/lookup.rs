@@ -98,6 +98,20 @@ impl fmt::Debug for VariableInfo {
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstancePath(pub Vec<(String, usize)>);
 
+impl InstancePath {
+    /// Format the name of an instance array element for display and lookup.
+    /// An escaped SystemVerilog identifier needs a terminator before the
+    /// index (5.6.1). Inside a generated path it already has one.
+    pub fn element_name(name: &str, index: usize) -> String {
+        let terminator = if name.starts_with('\\') && !name.contains(' ') {
+            " "
+        } else {
+            ""
+        };
+        format!("{name}{terminator}[{index}]")
+    }
+}
+
 /// Source-language-independent lookup retained for diagnostics and public paths.
 /// Parser-native IDs are projected into [`SourceVarId`] before this artifact is
 /// built and do not cross into runtime metadata.
@@ -142,7 +156,7 @@ impl FrontendLookup {
                 prefix.push((name.clone(), *index));
                 let instance = self.instance_ids.get(&InstancePath(prefix.clone()));
                 if instance.is_some_and(|id| self.indexed_instances.contains(id)) {
-                    format!("{name}[{index}]")
+                    InstancePath::element_name(name, *index)
                 } else {
                     name.clone()
                 }

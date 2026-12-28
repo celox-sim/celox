@@ -19,7 +19,7 @@ pub(crate) fn elaborated_scope_name(
                 .get(&InstancePath(prefix.clone()))
                 .is_some_and(|id| indexed_instances.contains(id));
             if indexed {
-                format!("{name}[{index}]")
+                InstancePath::element_name(name, *index)
             } else {
                 name.clone()
             }
