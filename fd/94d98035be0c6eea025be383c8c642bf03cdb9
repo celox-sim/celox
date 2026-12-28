@@ -1,1 +1,6 @@
-Address review on #7337. Keep non-assertion subroutine accesses in clock inference and retain only the reviewed asynchronous reset comparison results.
+Revision history for #7337:
+
+rev 2 (content) 2026-12-28 11:27 UTC — Address review on #7337. Keep non-assertion subroutine accesses in clock inference and retain only the reviewed asynchronous reset comparison results.
+rev 1 (initial) 2026-12-28 11:27 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7337,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f6058de5bea3ec86f4e839ff539c07798ce0df93","timestamp_iso":"2026-12-28T11:27:53Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f6058de5bea3ec86f4e839ff539c07798ce0df93","new_sha":"fd94d98035be0c6eea025be383c8c642bf03cdb9","timestamp_iso":"2026-12-28T11:27:53Z","reason":"Address review on #7337. Keep non-assertion subroutine accesses in clock inference and retain only the reviewed asynchronous reset comparison results.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f6058de5bea3ec86f4e839ff539c07798ce0df93...fd94d98035be0c6eea025be383c8c642bf03cdb9"}]} -->
