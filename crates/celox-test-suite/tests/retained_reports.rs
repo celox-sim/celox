@@ -582,6 +582,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "native testbench exited without reaching $finish",
                         ),
+                        ("icarus", "system_functions::typename_function_result") => (
+                            "runtime_error",
+                            "execute",
+                            "System task/function $typename() is not defined by any module.",
+                        ),
+                        ("xezim", "system_functions::typename_function_result") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
                         ("icarus", "system_functions::real_array_function_bounds") => {
                             ("compile_error", "compile", "source_0.sv:10: syntax error")
                         }

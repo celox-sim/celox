@@ -1146,6 +1146,17 @@
     },
     {
       "category": "Functions",
+      "detail": "system_functions::typename_function_result at 4177:3: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "system_functions::typename_function_result",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "system_functions::typename_scopes_and_string_operands at 3342:46: assert_eq local_int: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::typename_scopes_and_string_operands",

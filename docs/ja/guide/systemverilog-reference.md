@@ -257,7 +257,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
   - packed 構造体のメンバである構造体の packed 配列における、要素メンバへの実行時部分選択および要素選択（`s.regs[i].q[j +: 4]` など）。
   - パラメータ式中の縮約演算子（[#456](https://github.com/celox-sim/celox/issues/456)）。
   - 型演算子（6.23）: 型参照と値の比較、型に対する `case` の範囲項目、ポートを読む式や generate ブロック内の式への `type(...)` 適用。
-  - `$typename` <a id="type-names"></a>（20.6.1）: 一意な綴りを持たない型に対して処理系生成名を作らず拒否します。匿名 enum・構造体・union、soft/tagged union、unpacked 配列メンバを持つ unpacked 構造体、enum や符号付き typedef の packed 配列、整数でない値パラメータを持つクラス、`$typename(a + b)` のような名前やデータ型でない被演算子が該当します。20.6.1 に規則のない virtual interface 型は宣言どおり出力します（`virtual bus_if`、`virtual bus_if.mp`、`virtual bus_if#(8, 4)`）。
+  - `$typename` <a id="type-names"></a>（20.6.1）: 一意な綴りを持たない型に対して処理系生成名を作らず拒否します。匿名 enum・構造体・union、soft/tagged union、unpacked 配列メンバを持つ unpacked 構造体、enum や符号付き typedef の packed 配列、整数でない値パラメータを持つクラス、`$typename(a + b)` のように、名前・データ型・戻り値の型が宣言された関数呼び出しのいずれにも当てはまらない被演算子が該当します。20.6.1 に規則のない virtual interface 型は宣言どおり出力します（`virtual bus_if`、`virtual bus_if.mp`、`virtual bus_if#(8, 4)`）。
   - unpacked 配列パラメータはシミュレーション開始時から値を持ちます。定数式では、X/Z を含む場合も、packed 整数からなる1次元配列の要素を選択できます。要素が符号付き名前付き型の packed 配列の場合を除き、その packed 次元も選択できます。配列全体は定数式に使えません。
 - **プロセスとサブルーチン:**
   - static 引数を持つ package および `$unit` の時間付き task。
