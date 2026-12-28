@@ -1244,6 +1244,7 @@ argument of `svPutPartSelectBit` always passes by value.
 | Interface calls | Call an import through an instance, interface port or virtual interface. A modport must list the subroutine as an `import` |
 | Function types | `bit`, `logic`, integer types, `real`, `shortreal`, `chandle`, `string`, packed arrays, typedefs, enums, packed structs and unions, and fixed-layout unpacked structs. Results are small types or `void` under 35.5.5 |
 | Array arguments | Fixed-size unpacked arrays and open arrays (35.5.6.1). Inputs can take array expressions, including selected rows and function results. Dynamic arrays and queues can hold wide packed vectors |
+| Unqualified calls | A module or program can call an enclosing instance’s DPI import by name. Local declarations and subroutines of the caller’s compilation unit take precedence (23.8.1). A `context` import runs in the declaring instance |
 | Interface writes | Exported module functions and tasks can write to interface members through a port without a modport. A selected modport still enforces its directions |
 | Callbacks | A `context` import can call an exported function or task. Functions can call only functions. Tasks can wait for simulation time to advance in SV before returning to C |
 

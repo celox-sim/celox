@@ -342,6 +342,28 @@ pub(super) fn bound_callable_name(
     dimensions: &PackedDimensions,
 ) -> Converted<Option<String>> {
     if let Some(name) = callable_name(tree, id, native) {
+        // Wait for the elaborated module's complete signatures. A bare
+        // call that neither this scope nor the compilation unit binds
+        // can name a subroutine of an enclosing instance (23.8.1).
+        if session.scope.is_some()
+            && dimensions.scope_types_complete
+            && !dimensions.constant_function_bodies
+            && matches!(native.expression(id).kind, ExprKind::Name(_))
+            && !is_system_callee(id, native)
+            && !dimensions.subroutine_param_names.contains_key(&name)
+            && !dimensions.subroutine_directions.contains_key(&name)
+            && dimensions.get(&name).is_none()
+            && !tree.imported.declarations_only
+            && tree
+                .root_unit()
+                .is_ok_and(|unit| unit.kind.is_module_like())
+        {
+            return Err(AnalyzerError::HierarchicalReference {
+                path: name.clone(),
+                components: vec![name],
+                interface: None,
+            });
+        }
         return Ok(Some(name));
     }
     if let Some((name, _, objects::Receiver::Static)) =
