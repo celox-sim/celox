@@ -379,7 +379,12 @@ pub(super) fn imports(
                         import.name()
                     )));
                 }
-                imports.push(import);
+                // The generated path qualifies the SV name only (35.5.4).
+                imports.push(if item.scope_name().is_empty() {
+                    import
+                } else {
+                    import.renamed(item.name(import.name()))
+                });
             } else {
                 export(
                     declaration,
