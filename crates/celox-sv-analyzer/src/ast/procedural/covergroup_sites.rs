@@ -489,7 +489,7 @@ fn sampler_of<'a>(
         // otherwise make it a level-sensitive procedure, which two-state
         // simulation runs once at time zero (see `InitialProcess::repeats`).
         repeats: false,
-        clock_only_in_assertions: false,
+        assertion_clock_uses: AssertionClockUses::default(),
         assertion_actions: false,
         deadline: None,
     }))

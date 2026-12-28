@@ -32,8 +32,8 @@ fn edge(native: &Declarations, clock: TimingControlId) -> Option<(TimingEdge, &s
 
 /// An immediate assertion becomes an ordinary conditional in the IR.
 /// Before that distinction is lost, check each event expression for
-/// uses outside assertions (16.14.6 c.2). Leave the ordinary inference
-/// path alone for procedures without assertions.
+/// uses outside assertions (16.14.6 c.2). A packed member selection
+/// also needs this check before lowering loses its member name.
 pub(in crate::ast) fn assertion_clock_uses(
     procedure: &Procedure,
     tree: &AnalysisContext<'_>,
@@ -59,7 +59,25 @@ pub(in crate::ast) fn assertion_clock_uses(
         return Vec::new();
     };
     if spans.is_empty() {
-        return Vec::new();
+        let TimingControlKind::Event(EventControl::Items(items)) = &event.kind else {
+            return Vec::new();
+        };
+        if !items.iter().any(|item| {
+            matches!(
+                &native
+                    .expression(expression_binding::ungroup(item.expression, native))
+                    .kind,
+                ExprKind::Member { .. }
+            )
+        }) {
+            // Use the bound reads and writes. A list on a timed process
+            // must still identify every event of the original control.
+            return if items.len() > 1 {
+                vec![false; items.len()]
+            } else {
+                Vec::new()
+            };
+        }
     }
     spans.push(event.tokens);
     let Some(other) = outside_terms(
@@ -91,6 +109,21 @@ pub(in crate::ast) fn assertion_clock_uses(
     }
 }
 
+impl BodyBuilder<'_, '_, '_> {
+    pub(in crate::ast) fn take_assertion_calls(
+        &mut self,
+        item: &generate::Item,
+    ) -> Vec<(String, Vec<bool>)> {
+        let mut calls = self.clock_assertion_calls.take().unwrap_or_default();
+        for (name, _) in &mut calls {
+            if !name.contains('@') {
+                *name = item.name(name);
+            }
+        }
+        calls
+    }
+}
+
 /// A call outside an assertion can use the clock without spelling its
 /// name in the procedure. Check it before the process is lowered to a
 /// kernel or retained as an edge-triggered process (16.14.6 c.2).
@@ -103,13 +136,76 @@ pub(super) fn check_indirect_clock_uses(
     if definitions.is_empty() || !process.events.iter().any(|event| event.only_in_assertions) {
         return;
     }
+    let uses = indirect_uses(&process.body, assertions, definitions);
+    for event in &mut process.events {
+        if aliases.any(&event.signal, |name| uses.contains_key(name)) {
+            event.only_in_assertions = false;
+        }
+    }
+}
+
+/// Event controls on packed fields lower to waits. A call that uses
+/// flags.reset doesn't disqualify flags.clk, but one that uses the whole
+/// record (or a dynamic selection that might overlap) does.
+pub(super) fn check_indirect_wait_uses(
+    process: &mut InitialProcess,
+    definitions: &HashMap<&str, &Subroutine>,
+    aliases: &crate::ir::InstanceAliases,
+) {
+    let info = &mut process.assertion_clock_uses;
+    let assertions = std::mem::take(&mut info.calls);
+    if process.synthetic || definitions.is_empty() || !info.events.contains(&true) {
+        return;
+    }
+    // Only the repeating procedures have a surrounding loop.
+    let body = match process.body.as_slice() {
+        [Stmt::Loop { body, .. }] => body.as_slice(),
+        body => body,
+    };
+    let Some((Stmt::WaitEvent(items), rest)) = body.split_first() else {
+        return;
+    };
+    let uses = indirect_uses(rest, assertions, definitions);
+    for (allowed, item) in info.events.iter_mut().zip(items) {
+        procedural_assigns::selected_reads(&item.expr, &mut |name, selection| {
+            if aliases.any(name, |term| {
+                let Some(ranges) = uses.get(term) else {
+                    return false;
+                };
+                let event = bit_range(selection);
+                ranges.iter().any(|access| match (event, *access) {
+                    (Some((a, b)), Some((c, d))) => a <= d && c <= b,
+                    _ => true,
+                })
+            }) {
+                *allowed = false;
+            }
+        });
+    }
+}
+
+type BitRange = Option<(i128, i128)>;
+
+fn bit_range(selection: Option<(&ConstExpr, &ConstExpr)>) -> BitRange {
+    let (msb, lsb) = selection?;
+    let env = ConstEnv::default();
+    let a = typecheck::eval_const_expr_in_env(msb, &env)?;
+    let b = typecheck::eval_const_expr_in_env(lsb, &env)?;
+    Some((a.min(b), a.max(b)))
+}
+
+fn indirect_uses(
+    body: &[Stmt],
+    assertions: Vec<(String, Vec<bool>)>,
+    definitions: &HashMap<&str, &Subroutine>,
+) -> HashMap<String, HashSet<BitRange>> {
     // The same subroutine can be used both inside and outside assertions.
     // Subtract occurrences, distinguishing calls that evaluate defaults.
     let mut counts = HashMap::default();
     for call in assertions {
         *counts.entry(call).or_insert(0usize) += 1;
     }
-    let mut roots = final_procedures::walk_calls(process.body.iter());
+    let mut roots = final_procedures::walk_calls(body.iter());
     roots.calls.retain(|call| {
         if let Some(count) = counts.get_mut(call)
             && *count != 0
@@ -122,13 +218,15 @@ pub(super) fn check_indirect_clock_uses(
 
     let mut pending = vec![roots];
     let mut visited = HashSet::default();
-    let mut reads = HashSet::default();
+    let mut uses: HashMap<String, HashSet<BitRange>> = HashMap::default();
     let mut writes = HashSet::default();
     while let Some(calls) = pending.pop() {
         let (_, _, callees, defaults) = final_procedures::expand(&calls, definitions);
         let mut read = |expr: &Expr| {
-            procedural_assigns::reads(expr, &mut |name| {
-                reads.insert(name.to_owned());
+            procedural_assigns::selected_reads(expr, &mut |name, selection| {
+                uses.entry(name.to_owned())
+                    .or_default()
+                    .insert(bit_range(selection));
             })
         };
         for default in defaults {
@@ -146,7 +244,11 @@ pub(super) fn check_indirect_clock_uses(
                 stmt.visit(
                     &mut read,
                     &mut |lhs| {
-                        writes.insert(lhs.name().to_owned());
+                        let selection = match lhs {
+                            LValue::Select { msb, lsb, .. } => Some((msb, lsb)),
+                            _ => None,
+                        };
+                        writes.insert((lhs.name().to_owned(), bit_range(selection)));
                     },
                     &mut |_| {},
                 );
@@ -154,13 +256,10 @@ pub(super) fn check_indirect_clock_uses(
             pending.push(final_procedures::walk_calls(body));
         }
     }
-    for event in &mut process.events {
-        if aliases.any(&event.signal, |name| {
-            reads.contains(name) || writes.contains(name)
-        }) {
-            event.only_in_assertions = false;
-        }
+    for (name, range) in writes {
+        uses.entry(name).or_default().insert(range);
     }
+    uses
 }
 
 /// A simple or hierarchical name, retaining escaped identifiers as

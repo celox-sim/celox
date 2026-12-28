@@ -142,6 +142,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: Errors in port declarations.\n",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::history_on_packed_clock_and_reset",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\n<case>/source_0.sv:11: Error: System task/function $past() is not defined by any module.\n",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::history_on_part_select",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "native testbench failed: exit status: 3; see runtime.log and protocol.log\n<case>/source_0.sv:17: Error: System task/function $past() is not defined by any module.\n<case>/source_0.sv:18: Error: System task/function $past() is not defined by any module.\n<case>/source_0.sv:22: Error: System task/function $past() is not defined by any module.\n",
       "expectation": "Simulation",
       "name": "concurrent_assertions::history_with_distinct_clock_names",

@@ -31,6 +31,15 @@ use crate::procedural::{EventEdge, EventItemBase, LoopKind};
 /// Call `f` with every name `expr` reads, the positions of its selects
 /// included.
 pub(super) fn reads(expr: &Expr, f: &mut impl FnMut(&str)) {
+    selected_reads(expr, &mut |name, _| f(name));
+}
+
+/// Preserve direct packed selections for consumers that distinguish
+/// different fields of the same variable.
+pub(super) fn selected_reads(
+    expr: &Expr,
+    f: &mut impl FnMut(&str, Option<(&ConstExpr, &ConstExpr)>),
+) {
     fn position(expr: &ConstExpr, f: &mut impl FnMut(&str)) {
         let mut pending = vec![expr];
         while let Some(expr) = pending.pop() {
@@ -57,16 +66,20 @@ pub(super) fn reads(expr: &Expr, f: &mut impl FnMut(&str)) {
     let mut pending = vec![expr];
     while let Some(expr) = pending.pop() {
         match expr {
-            Expr::Ident(name) => f(name),
+            Expr::Ident(name) => f(name, None),
             Expr::Literal(_) => {}
             Expr::Select { expr, msb, lsb, .. } => {
-                position(msb, f);
-                position(lsb, f);
-                pending.push(expr);
+                position(msb, &mut |name| f(name, None));
+                position(lsb, &mut |name| f(name, None));
+                if let Expr::Ident(name) = &**expr {
+                    f(name, Some((msb, lsb)));
+                } else {
+                    pending.push(expr);
+                }
             }
             Expr::Concat(parts) => pending.extend(parts),
             Expr::RepeatConcat { count, parts } => {
-                position(count, f);
+                position(count, &mut |name| f(name, None));
                 pending.extend(parts);
             }
             Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => pending.push(expr),
@@ -677,7 +690,7 @@ pub(super) fn lower(
             validation_body: Vec::new(),
             synthetic: true,
             repeats: false,
-            clock_only_in_assertions: false,
+            assertion_clock_uses: AssertionClockUses::default(),
             assertion_actions: false,
             deadline: None,
         });
