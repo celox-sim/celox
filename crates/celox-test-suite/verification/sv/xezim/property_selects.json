@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "property_selects::fixed_array_property_patterns_as_conditional_arms at 329:3: assert_eq last: expected 0x17, got 0x15",
+      "expectation": "Simulation",
+      "name": "property_selects::fixed_array_property_patterns_as_conditional_arms",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "property_selects::property_element_selects",
