@@ -1,0 +1,1 @@
+Check each forwarding path independently when a shared enum reaches #7394 through parents at different depths.
