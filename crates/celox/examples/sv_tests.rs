@@ -5103,6 +5103,72 @@ void fill(const svOpenArrayHandle row) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_conditional_record_arrays_use_the_declared_element_layout() {
+        let sv = r#"module top;
+    typedef struct { int tag; real x; } item_t;
+    item_t a[6:5], b[6:5], q[$], r[$];
+    logic pick;
+    import "DPI-C" context function int inspect(input item_t words[], input int left);
+    initial begin
+        a = '{'{11, 1.25}, '{12, 2.5}};
+        b = '{'{11, 1.25}, '{12, 3.5}};
+        q = a;
+        r = b;
+        pick = 1'bx;
+        if (!inspect(pick ? a : b, 6)) $fatal(1, "fixed array");
+        if (!inspect(pick ? q : r, 0)) $fatal(1, "queue");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle words, int left) {
+    if (svLeft(words, 1) != left || svSize(words, 1) != 2) return 0;
+    const item_t *a = svGetArrElemPtr1(words, left);
+    const item_t *b = svGetArrElemPtr1(words, left == 6 ? 5 : 1);
+    return a && b && a->tag == 11 && a->x == 1.25 && b->tag == 0 && b->x == 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_conditional_arrays_keep_property_bounds_on_either_arm() {
+        let sv = r#"module top;
+    typedef int row_t[5:3];
+    class C;
+        row_t words;
+    endclass
+    C h;
+    int calls;
+    row_t other;
+    function automatic logic pick(input logic value);
+        ++calls;
+        return value;
+    endfunction
+    import "DPI-C" function int read_row(input int row[]);
+    initial begin
+        h = new;
+        h.words = row_t'{5:11, 3:13, default:12};
+        other = '{21,22,23};
+        if (read_row(pick(1) ? h.words : other) != 111213) $fatal(1, "left");
+        if (read_row(pick(0) ? other : h.words) != 111213) $fatal(1, "right");
+        if (read_row(pick(1) ? row_t'{21,22,23} : h.words) != 212223)
+            $fatal(1, "pattern");
+        if (calls != 3) $fatal(1, "predicate calls");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_row(const svOpenArrayHandle a) {
+    int *p = svGetArrayPtr(a);
+    if (!p || svLeft(a,1) != 5 || svRight(a,1) != 3) return -1;
+    return p[2]*10000 + p[1]*100 + p[0];
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_array_expressions_preserve_class_and_row_bounds() {
         let sv = r#"module top;
     typedef int row_t[5:3];

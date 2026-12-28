@@ -1854,6 +1854,10 @@
     "sv_queue_index_function_receiver": {
       "title": "A queue index using $ evaluates a function receiver twice and reads zero",
       "standard": "IEEE 1800-2023 7.10, 11.4.2, 13.4.1"
+    },
+    "sv_property_descending_array_pattern": {
+      "title": "A positional pattern assigned to a descending fixed array class property reverses the elements",
+      "standard": "IEEE 1800-2023 7.4.2, 7.6, 10.9.1"
     }
   },
   "cases": [
@@ -8591,6 +8595,14 @@
       "classification": "xezim_bug",
       "bug": "sv_bits_evaluates_operand",
       "note": "xezim 0.11.7 invokes next_row twice inside $bits(q[($ % 3) + next_row()]), increasing calls from 1 to 3. The following read through an inside set correctly returns 11 and adds one call. The last $bits then increases calls from 4 to 8. IEEE 1800-2023 20.6.2 requires both size queries to leave the counter unchanged. Only the two explicit reads of rows[next_row()] should call the function."
+    },
+    {
+      "suite": "sv",
+      "name": "property_selects::fixed_array_property_patterns_as_conditional_arms",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_property_descending_array_pattern",
+      "note": "For typedef int row_t[5:3], row_t'{21,22,23} assigns 21 to index 5 and 23 to index 3 (7.4.2, 7.6, 10.9.1). The keyed pattern sets words[4] to 12, selecting this arm. Without the adapter, xezim 0.11.7 reads 23,22,21 at indices 5,4,3 of h.words after both the conditional and a direct positional assignment. It reads 21,22,23 for the same assignments to a module variable. Verilator 5.052 and 5.054 pass the shared case."
     }
   ]
 }

@@ -958,6 +958,18 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Array a needs an array index here.",
                         ),
+                        (
+                            "icarus",
+                            "property_selects::fixed_array_property_patterns_as_conditional_arms",
+                        ) => ("compile_error", "compile", "source_0.sv:11: syntax error"),
+                        (
+                            "xezim",
+                            "property_selects::fixed_array_property_patterns_as_conditional_arms",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq last: expected 0x17, got 0x15",
+                        ),
                         ("icarus", "operators::conditional_shared_z") => (
                             "mismatch",
                             "execute",
