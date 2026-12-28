@@ -3665,7 +3665,9 @@ impl InterfaceDecl {
             native::BodyItemKind::Dpi(id) => {
                 let decl = native.dpi_declaration(*id);
                 if decl.import {
-                    self.declare(native_name(&decl.name))?;
+                    let name = native_name(&decl.name);
+                    self.declare(name.clone())?;
+                    self.functions.push(Function { name, span });
                     self.items.push(Item::Function);
                 }
             }

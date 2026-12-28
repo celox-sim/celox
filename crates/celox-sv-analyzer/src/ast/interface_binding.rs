@@ -756,6 +756,17 @@ fn binding_names(
     names.extend(module.ports.iter().map(|port| port.name.clone()));
     names.extend(symbols.type_aliases.keys().cloned());
     names.extend(symbols.functions.keys().cloned());
+    // An imported DPI function belongs to the interface even though
+    // it has no SV body to contribute to the function table.
+    // An import with defaults has both a callable name in the parameter
+    // table and a hidden name used by its wrapper.
+    names.extend(symbols.subroutine_params.keys().cloned());
+    names.extend(
+        symbols
+            .dpi_imports
+            .iter()
+            .map(|import| import.name().to_owned()),
+    );
     names.extend(symbols.enum_constants.numbers.keys().cloned());
     names.retain(|name| !name.contains("::"));
     let mut names: HashMap<_, _> = names

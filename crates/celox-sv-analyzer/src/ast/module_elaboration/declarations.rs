@@ -370,6 +370,10 @@ impl ScopeElaboration<'_> {
             generate::SubroutineInstances::collect(&self.dpi_items, syntax_tree.declarations()),
         );
         self.dpi_imports = dpi::imports(&self.dpi_items, syntax_tree, session, &self.type_aliases)?;
+        // A direct DPI import has no SV body to copy. Bind the declaration
+        // with the callee's types and the caller's hierarchical spelling.
+        self.dpi_imports
+            .extend_from_slice(&self.imported.hierarchical_dpi);
         for import in &self.dpi_imports {
             // Shapes check the actuals as assignments to the formals.
             self.subroutine_shapes.insert(

@@ -114,11 +114,19 @@ pub(in crate::ast) fn hierarchical_function_name(
         && let Ok(unit) = tree.root_unit()
         && unit.kind == celox_sv_syntax::UnitKind::Module
         && unit.name.value() == module
-        && unit.items.iter().any(|&item| {
-            matches!(native.body_item(item).kind,
-                celox_sv_syntax::BodyItemKind::Subroutine(sub)
-                if native.subroutine(sub).name.value() == member)
-        })
+        && unit
+            .items
+            .iter()
+            .any(|&item| match native.body_item(item).kind {
+                celox_sv_syntax::BodyItemKind::Subroutine(sub) => {
+                    native.subroutine(sub).name.value() == member
+                }
+                celox_sv_syntax::BodyItemKind::Dpi(id) => {
+                    let declaration = native.dpi_declaration(id);
+                    declaration.import && declaration.name.value() == member
+                }
+                _ => false,
+            })
         && scope::module_name_unshadowed(native, unit)
     {
         return Some(member.clone());
