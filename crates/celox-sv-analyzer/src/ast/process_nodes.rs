@@ -142,6 +142,7 @@ impl FfProcess {
         Self {
             always_ff: false,
             suspendable: false,
+            clock_only_in_assertions: false,
             synthetic: false,
             creation_order: 0,
             site: None,

@@ -423,6 +423,7 @@ impl Module {
                 kind: celox_design::ProcessKind::Regular,
                 synthetic: false,
                 repeats: true,
+                clock_only_in_assertions: process.clock_only_in_assertions,
                 assertion_actions: false,
                 deadline: None,
             });
@@ -545,6 +546,7 @@ impl Module {
                 kind: celox_design::ProcessKind::Regular,
                 synthetic: false,
                 repeats: true,
+                clock_only_in_assertions: false,
                 assertion_actions: false,
                 deadline: None,
             });
@@ -2610,6 +2612,7 @@ pub enum CombProcessKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FfProcess {
+    clock_only_in_assertions: bool,
     always_ff: bool,
     synthetic: bool,
     process_id: ProcessId,
@@ -2620,6 +2623,12 @@ pub struct FfProcess {
 }
 
 impl FfProcess {
+    /// Whether the source clock has no uses outside its event control
+    /// and assertion statements (IEEE 1800-2023 16.14.6 c.2).
+    pub fn clock_only_in_assertions(&self) -> bool {
+        self.clock_only_in_assertions
+    }
+
     /// Whether the source used the restricted always_ff procedure.
     pub fn is_always_ff(&self) -> bool {
         self.always_ff
@@ -2650,6 +2659,7 @@ impl FfProcess {
     pub(crate) fn new(events: Vec<FfEvent>, body: Vec<Stmt>) -> Self {
         Self {
             always_ff: false,
+            clock_only_in_assertions: false,
             synthetic: false,
             process_id: ProcessId(0),
             creation_order: 0,
@@ -2671,6 +2681,7 @@ impl FfProcess {
 /// A scheduled procedure, including initial/always processes and final procedures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitialProcess {
+    clock_only_in_assertions: bool,
     process_id: ProcessId,
     creation_order: usize,
     site: Option<ProcessSite>,
@@ -2688,6 +2699,12 @@ pub struct InitialProcess {
 }
 
 impl InitialProcess {
+    /// Whether the source clock has no uses outside its event control
+    /// and assertion statements (IEEE 1800-2023 16.14.6 c.2).
+    pub fn clock_only_in_assertions(&self) -> bool {
+        self.clock_only_in_assertions
+    }
+
     /// The variable holding the absolute time, in ticks of the global
     /// precision, until which the process's level waits wait at most
     /// ([`celox_design::ProcessSlots::deadline`]).
@@ -2729,6 +2746,7 @@ impl InitialProcess {
             body,
             kind,
             synthetic: false,
+            clock_only_in_assertions: false,
             assertion_actions: false,
             deadline: None,
             repeats: false,
@@ -3705,6 +3723,7 @@ impl From<ast::FfProcess> for FfProcess {
         );
         result.always_ff = process.is_always_ff();
         result.synthetic = process.is_synthetic();
+        result.clock_only_in_assertions = process.clock_only_in_assertions;
         result.creation_order = process.creation_order();
         result.site = process.site().cloned();
         result
@@ -3722,6 +3741,7 @@ impl From<ast::InitialProcess> for InitialProcess {
                 .collect(),
             process.kind(),
         );
+        result.clock_only_in_assertions = process.clock_only_in_assertions;
         result.creation_order = process.creation_order();
         result.site = process.site().cloned();
         result.synthetic = process.is_synthetic();

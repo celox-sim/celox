@@ -90,7 +90,7 @@ impl<'p> Ff<'p, '_> {
     ) -> Result<KernelUnit, sv::AnalyzerError> {
         self.sites.process = process;
         let monitored;
-        let body = if let Some(clock) = timed_clock(self.m, body) {
+        let body = if let Some(clock) = timed_clock(self.m, source, body) {
             self.assertions.inferred_clock = Some(clock);
             self.declare_history(source.process_id(), body)?;
             if self.assertions.history.is_empty() {

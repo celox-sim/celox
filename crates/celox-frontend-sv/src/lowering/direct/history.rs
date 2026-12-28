@@ -76,27 +76,8 @@ impl Sampling {
             }
             if key.0 {
                 ff_processes::inferred_clock(pm, &module.ff_processes()[key.1])?;
-            } else if ff::monitors::timed_clock(pm, body).is_none() {
-                // Plain edge procedures can also be represented by a single
-                // event wait when the body contains blocking stores.
-                let [Stmt::Loop { body: repeated, .. }] = body else {
-                    return None;
-                };
-                let Some(Stmt::WaitEvent(items)) = repeated.first() else {
-                    return None;
-                };
-                let [event] = items.as_slice() else {
-                    return None;
-                };
-                if !module.initial_processes()[key.1].repeats()
-                    || repeated[1..]
-                        .iter()
-                        .any(|s| crate::lowering::drivers::stmt_may_suspend(module, s))
-                    || event.iff.is_some()
-                    || event.edge == sv::ir::EventEdge::Any
-                {
-                    return None;
-                }
+            } else {
+                ff::monitors::timed_clock(pm, &module.initial_processes()[key.1], body)?;
             }
             let process = if key.0 {
                 module.ff_processes()[key.1].process_id()

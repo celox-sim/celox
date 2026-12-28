@@ -30,6 +30,85 @@ fn edge(native: &Declarations, clock: TimingControlId) -> Option<(TimingEdge, &s
     Some((item.edge, name.value()))
 }
 
+/// An immediate assertion becomes an ordinary conditional in the IR.
+/// Before that distinction is lost, check whether the only other mentions
+/// of a single clock's terms are inside assertions (16.14.6 c.2).
+pub(in crate::ast) fn clock_only_in_assertions(
+    procedure: &Procedure,
+    native: &Declarations,
+) -> bool {
+    let mut event = None;
+    let mut spans = Vec::new();
+    for &id in &procedure.authored_statements {
+        let stmt = native.statement(id);
+        match stmt.kind {
+            StatementKind::Assertion { .. } => spans.push(stmt.tokens),
+            StatementKind::Timing { control, .. } => {
+                if event.replace(native.timing_control(control)).is_some() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(event) = event else {
+        return false;
+    };
+    if spans.is_empty() {
+        return false;
+    }
+    let expr = match &event.kind {
+        TimingControlKind::Event(EventControl::Named(expr)) => *expr,
+        TimingControlKind::Event(EventControl::Items(items)) => {
+            let [item] = items.as_slice() else {
+                return false;
+            };
+            item.expression
+        }
+        _ => return false,
+    };
+    let tokens = native.token_slice();
+    let Some(terms) = tokens.get_range(native.expression(expr).tokens.range()) else {
+        return false;
+    };
+    let terms: HashSet<_> = terms.filter_map(|token| token.identifier()).collect();
+    if terms.is_empty() {
+        return false;
+    }
+    spans.push(event.tokens);
+    only_in_spans(
+        native,
+        native.statement(procedure.body).tokens,
+        spans,
+        |name| terms.contains(name),
+    )
+}
+
+/// Check a source range while omitting the assertions and, if present,
+/// the clocking event itself. Nested assertions can overlap.
+fn only_in_spans(
+    native: &Declarations,
+    range: celox_sv_syntax::TokenRange,
+    mut spans: Vec<celox_sv_syntax::TokenRange>,
+    is_term: impl Fn(&str) -> bool,
+) -> bool {
+    let tokens = native.token_slice();
+    let uses_term = |start, end| {
+        tokens
+            .get_range(start..end)
+            .is_none_or(|items| items.filter_map(|token| token.identifier()).any(&is_term))
+    };
+    spans.sort_unstable_by_key(|span| span.start);
+    let mut start = range.start;
+    for span in spans {
+        if start < span.start && uses_term(start, span.start) {
+            return false;
+        }
+        start = start.max(span.end);
+    }
+    !uses_term(start, range.end)
+}
+
 impl EmbeddedAssertions {
     /// Only accept a single leading edge that also clocks every assertion.
     /// A different clock needs a queue that can outlive the current tick.
@@ -96,26 +175,8 @@ impl EmbeddedAssertions {
         {
             return None;
         }
-        if infer {
-            // The signal of the inferred event must not occur in the body
-            // except inside assertions (16.14.6). With declarations and
-            // pattern variables excluded, nothing can shadow its name.
-            assertions.sort_unstable_by_key(|span| span.start);
-            let uses_clock = |start, end| {
-                tokens
-                    .get_range(start..end)
-                    .is_none_or(|mut items| items.any(|t| t.identifier() == Some(event.1)))
-            };
-            let mut start = range.start;
-            for span in assertions {
-                if uses_clock(start, span.start) {
-                    return None;
-                }
-                start = span.end;
-            }
-            if uses_clock(start, range.end) {
-                return None;
-            }
+        if infer && !only_in_spans(native, range, assertions, |name| name == event.1) {
+            return None;
         }
         Some(Self {
             clock: control,
