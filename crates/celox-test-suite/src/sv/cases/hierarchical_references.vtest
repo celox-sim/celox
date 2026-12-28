@@ -1028,3 +1028,38 @@ endmodule
   "#)
   (top Top) (run_until 0)
   (assert_eq a 6) (assert_eq b 12) (assert_eq c 6))
+
+(case calls_search_enclosing_generate_blocks
+  ; The call from Worker starts in the instantiation scope of Link (23.8.1).
+  (source "generate_upward.sv" #"
+module Worker(output int result);
+    initial result = adjust(40);
+endmodule
+module Link(output int result);
+    Worker w(result);
+endmodule
+module Top(output int first, second, third, outer);
+    function automatic int adjust(input int n);
+        return n - 1;
+    endfunction
+    int selected[2];
+    for (genvar i = 0; i < 2; i++) begin : row
+        function automatic int adjust(input int n);
+            return n + i + 1;
+        endfunction
+        Link l(selected[i]);
+    end
+    if (1) begin
+        function automatic int adjust(input int n);
+            return n + 3;
+        endfunction
+        Link l(third);
+    end
+    Link l(outer);
+    assign first = selected[0];
+    assign second = selected[1];
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 41) (assert_eq second 42)
+  (assert_eq third 43) (assert_eq outer 39))
