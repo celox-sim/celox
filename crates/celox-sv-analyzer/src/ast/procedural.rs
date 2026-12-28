@@ -52,7 +52,7 @@ use crate::procedural::{
 use assertions::{assertion_failure, attribute_reports, deferred_action};
 pub(super) use class_methods::*;
 use display_formats::*;
-pub(super) use embedded::clock_only_in_assertions;
+pub(super) use embedded::assertion_clock_uses;
 pub(crate) use initial_processes::process_site;
 pub(super) use initial_processes::*;
 pub(super) use places::*;
@@ -405,6 +405,9 @@ pub(super) struct BodyBuilder<'s, 't, 'a> {
     /// Procedural concurrent assertions queued by this always procedure.
     embedded: Option<embedded::EmbeddedAssertions>,
     pub(super) sensitivity_body: Vec<Stmt>,
+    /// Only edge-triggered processes need to distinguish calls within
+    /// immediate assertions from calls in the rest of the body.
+    pub(super) clock_assertion_calls: Option<Vec<(String, Vec<bool>)>>,
     /// The name of the subroutine whose body this is, which the names of
     /// its variables carry (see [`Self::declare_static`], [`Self::declare`]).
     owner: Option<String>,
@@ -881,6 +884,7 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
             reference_formals: HashSet::default(),
             return_chandle: None,
             sensitivity_body: Vec::new(),
+            clock_assertion_calls: None,
             disable_watchers: Vec::new(),
             multiclock_watchers: Vec::new(),
             assertion_finals: Vec::new(),
