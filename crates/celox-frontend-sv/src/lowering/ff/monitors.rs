@@ -28,6 +28,16 @@ pub(in crate::lowering) fn timed_clock(
     let mut terms = HashSet::default();
     match wait {
         Stmt::WaitEvent(items) => {
+            // A watcher counts a single subsequence clock, including
+            // when a change or an event list specifies that clock (16.13).
+            // The procedural clock inference restrictions do not apply.
+            if process.is_synthetic()
+                && process.clock_only_in_assertions()
+                && !items.is_empty()
+                && samples_without_waiting(pm, rest)
+            {
+                return Some(Clock::Single);
+            }
             let [item] = items.as_slice() else {
                 return None;
             };

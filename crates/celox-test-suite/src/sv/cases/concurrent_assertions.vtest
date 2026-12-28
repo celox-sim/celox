@@ -1028,3 +1028,94 @@ endmodule
   (top Top) (run_until 7)
   (assert_eq ticks 4) (assert_eq last 73) (assert_eq older 7)
   (assert_eq gated 77) (assert_eq rises 2) (assert_eq changes 4))
+
+(case separate_subsequence_history
+  ; The extra b edge at time 6 has no waiting attempt. It advances
+  ; b's history, while a's history still holds 3 (16.9.3, 16.13.3).
+  (source "history.sv" #"
+module Top(output int passed, failed);
+    bit a, b, valid;
+    int data, previous, older, gated;
+    assert property (
+        @(posedge a) ($past(data) == previous && $past(data, 2) == older &&
+                      $past(data, 1, valid) == gated)
+        ##1 @(posedge b) ($past(data) == previous && $past(data, 2) == older &&
+                          $past(data, 1, valid) == gated)
+    ) passed++; else failed++;
+    task automatic tick(input bit first, enable, input int value, prior, second, qualified);
+        #1 a = 0; b = 0; valid = enable; data = value;
+        previous = prior; older = second; gated = qualified;
+        #1 if (first) a = 1; else b = 1;
+    endtask
+    initial begin
+        tick(1, 1, 3, 0, 0, 0);
+        tick(0, 1, 5, 0, 0, 0);
+        tick(0, 0, 9, 5, 0, 5);
+        tick(1, 0, 4, 3, 0, 3);
+        tick(0, 1, 8, 9, 5, 5);
+        tick(1, 0, 7, 4, 3, 3);
+        tick(0, 0, 2, 8, 9, 8);
+    end
+endmodule
+"#)
+  (top Top) (run_until 15)
+  (assert_eq passed 3) (assert_eq failed 0))
+
+(case subsequence_edge_history
+  ; Both clocks tick together, with the default sampled value X on the
+  ; first tick. Unknown transitions compare by case equality (16.9.3).
+  (four_state)
+  (source "changes.sv" #"
+module Top(output int passed, failed);
+    bit a, b;
+    logic [3:0] data;
+    bit [3:0] expected;
+    assert property (
+        @(posedge a) ({$rose(data), $fell(data), $changed(data), $stable(data)} == expected)
+        ##0 @(posedge b) ({$rose(data), $fell(data), $changed(data), $stable(data)} == expected)
+    ) passed++; else failed++;
+    task automatic tick(input logic [3:0] value, input bit [3:0] flags);
+        #1 a = 0; b = 0; data = value; expected = flags;
+        #1 a = 1; b = 1;
+    endtask
+    initial begin
+        tick(4'bx, 4'b0001);
+        tick(4'b1, 4'b1010);
+        tick(4'bz, 4'b0010);
+        tick(4'b0, 4'b0110);
+        tick(4'd8, 4'b0010);
+        tick(4'd8, 4'b0001);
+    end
+endmodule
+"#)
+  (top Top) (run_until 13)
+  (assert_eq passed 6) (assert_eq failed 0))
+
+(case subsequence_clock_list
+  ; The first clock is a list. Sample a at both its own edge and
+  ; the other edge. The surrounding call sees the NBA in Observed.
+  (source "list.sv" #"
+module Top(output int passed, failed);
+    bit a, other, b;
+    int data;
+    function automatic int current_value();
+        return data;
+    endfunction
+    always @(posedge a or posedge other) data <= data + 1;
+    assert property (
+        @(posedge a or posedge other)
+            ($past(a) == (data == 2) && current_value() == data + 1)
+        ##1 @(posedge b) ($past(data) == data - 1)
+    ) passed++; else failed++;
+    initial begin
+        #1 a = 1;
+        #1 b = 1;
+        #1 other = 1; b = 0;
+        #1 b = 1; a = 0;
+        #1 a = 1; b = 0;
+        #1 b = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq passed 3) (assert_eq failed 0))
