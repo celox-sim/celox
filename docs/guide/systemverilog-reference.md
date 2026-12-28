@@ -1414,6 +1414,8 @@ A queue slice can supply an `inout` argument. Use `q[first:last]`,
 `q[base +: width]` or `q[base -: width]`. Indexed slices evaluate
 the base once and require a positive constant width. Both directions
 pass the selected elements to C in increasing index order.
+In `rows[i++][$-1:$]`, Celox evaluates `i++` once. Both uses of `$`
+refer to the last index of that same queue before the call.
 The range is clipped to the queue. A reversed range or an unknown
 bound gives C an empty array. On return Celox writes back to the
 original range, preserving changes to other elements made during

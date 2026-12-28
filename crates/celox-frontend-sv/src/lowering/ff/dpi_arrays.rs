@@ -416,7 +416,9 @@ impl<'m> Ff<'_, 'm> {
             // Evaluate the sequence and then its bounds exactly once.
             // Keep the original location for a fresh read after any wait.
             let handle = self.heap_operand(&sequence, None, Some(ValueKind::ObjRef))?;
-            let start = self.heap_operand(lo, None, None)?;
+            let mut lo = lo.clone();
+            containers::bind_queue_size(&mut lo, &handle);
+            let start = self.heap_operand(&lo, None, None)?;
             let write_parameter = match slice_op {
                 sv::ir::ContainerOp::IndexedSlice { span, reverse } if *span < 0 => {
                     let offset = span.unsigned_abs() - 1;

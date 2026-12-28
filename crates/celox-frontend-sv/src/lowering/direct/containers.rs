@@ -358,6 +358,12 @@ impl Context<'_> {
             op: Op::Const(n.into(), BigUint::default()),
         };
         match op {
+            // The evaluator holds the slice source while evaluating its bounds.
+            Size if args.is_empty() => values.push(Expr {
+                width: 32,
+                signed: false,
+                op: Op::Container(Method::FixedSource, 0, Vec::new()),
+            }),
             BitSize {
                 depth,
                 element_bits,

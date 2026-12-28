@@ -506,13 +506,18 @@ impl Eval<'_> {
             values.push((0, 0));
         }
         for (i, arg) in args.iter().enumerate().skip(usize::from(update)) {
-            let v = self.expr(arg)?;
             if matches!(method, ContainerMethod::Slice) && i > 0
                 || matches!(
                     method,
                     ContainerMethod::Call(heap::INDEXED_SLICE | heap::REVERSED_SLICE)
                 ) && i == 1
             {
+                // Use the source evaluated at position zero for `$`. An
+                // inner slice or fixed conversion temporarily shadows it.
+                let previous = self.fixed_source.replace(values[0].0);
+                let v = self.expr(arg);
+                self.fixed_source = previous;
+                let v = v?;
                 // Keep the distance below zero when a slice starts
                 // before the queue, e.g. q[-2 +: 3] selects q[0].
                 let bound = if arg.signed && v.payload.bit(arg.width as u64 - 1) {
@@ -524,6 +529,7 @@ impl Eval<'_> {
                 };
                 values.push((bound, u64::from(!v.mask.is_zero())));
             } else {
+                let v = self.expr(arg)?;
                 values.push((word(&v.payload)?, word(&v.mask)?));
             }
         }
