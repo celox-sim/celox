@@ -1,0 +1,3 @@
+Check each forwarding path independently when a shared enum reaches #7394 through parents at different depths.
+
+Rebase the #7393 enum defaults and #7394 forwarding fix onto master after #7392 updated the analyzer.
