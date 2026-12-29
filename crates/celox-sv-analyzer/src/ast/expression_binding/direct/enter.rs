@@ -595,8 +595,34 @@ fn enter_kind(
                         .container()
                         .is_some_and(|container| container.element.is_chandle())
             }) {
-                // A cast to a virtual interface or an array of handles
-                // uses assignment compatibility (6.24.1).
+                // A cast to an assignment-compatible type gives its
+                // operand the target as an assignment context (6.24.1).
+                jobs.push(Job::Enter(
+                    *expression,
+                    shape.map(Arc::new).map(Destination::receiving),
+                    scope.clone(),
+                ));
+                return Ok(());
+            }
+            if let Some(array) = &shape
+                && !array.unpacked.is_empty()
+                && array.container().is_none()
+            {
+                // An untyped pattern gets its type from the cast (10.8,
+                // 10.9). Other operands must have an equivalent array type.
+                if !matches!(
+                    native.expression(ungroup(*expression, native)).kind,
+                    ExprKind::Pattern { target: None, .. }
+                ) {
+                    let target = array
+                        .type_id(&mut session.types, &tree.functions, &dimensions.const_env)
+                        .ok_or_else(|| unsupported("fixed array cast target"))?;
+                    jobs.push(Job::Finish(
+                        Finish::FixedArrayCast(*expression, target),
+                        1,
+                        scope.clone(),
+                    ));
+                }
                 jobs.push(Job::Enter(
                     *expression,
                     shape.map(Arc::new).map(Destination::receiving),

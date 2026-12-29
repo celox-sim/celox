@@ -292,6 +292,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:9:35: Unsupported: static cast to 'int$[5:3]' from 'int$[0:2]'\n                                           : ... note: In instance 'celox_suite_tb.dut'\n    9 |       localparam row_t row = row_t'(src);\n      |                                   ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: <case>/source_0.sv:10:30: Expecting expression to be constant, but variable isn't const: 'row'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   10 |       localparam int first = row[5];\n      |                              ^~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error-UNSUPPORTED: <case>/source_0.sv:12:25: Unsupported: static cast to 'int$[5:3]' from 'int$[0:2]'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   12 |       ReadRow #(.P(row_t'(src))) r(child_code);\n      |                         ^\n%Error: <case>/source_0.sv:12:18: Can't convert defparam value to constant: Param 'P' of 'r'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   12 |       ReadRow #(.P(row_t'(src))) r(child_code);\n      |                  ^\n%Error: Exiting due to 4 error(s)\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::cast_array_parameter_copies_and_overrides",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

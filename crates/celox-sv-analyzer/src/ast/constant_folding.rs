@@ -427,6 +427,25 @@ fn eval_const_integral_expr_preserving_mask(
                 .collect::<Option<Vec<_>>>()?,
         ),
         Expr::Call {
+            callee: Callee::Stream(stream),
+            args,
+            ..
+        } => {
+            let values = args
+                .iter()
+                .map(|arg| {
+                    eval_const_integral_expr_preserving_mask(
+                        tree,
+                        session,
+                        arg.as_ref()?,
+                        const_env,
+                        parameter_types,
+                    )
+                })
+                .collect::<Option<Vec<_>>>()?;
+            packed_stream_literal(stream, &values)
+        }
+        Expr::Call {
             callee: Callee::ElementConditional(layout),
             args,
             ..
@@ -637,6 +656,73 @@ pub(super) fn constant_with_folded_selections_with_lookup(
         }
         _ => expr_to_const(session, expr.clone()),
     }
+}
+
+/// A fixed-size bit-stream cast or streaming concatenation (IEEE
+/// 1800-2023 6.24.3, 11.4.14). The expression consumes the operands in
+/// declaration order and produces one result. Keep both planes of the
+/// literal through the permutation, including for streams wider than i128.
+fn packed_stream_literal(
+    stream: &crate::ir::Stream,
+    operands: &[typecheck::IntegralLiteral],
+) -> Option<typecheck::IntegralLiteral> {
+    let [target] = stream.targets.as_slice() else {
+        return None;
+    };
+    if stream.unpack
+        || target.width > MAX_CONSTANT_VALUE_BITS
+        || operands.len() != stream.args.len()
+    {
+        return None;
+    }
+    let mut source = Vec::with_capacity(target.width);
+    for (arg, layout) in operands.iter().zip(&stream.args) {
+        if layout.width > MAX_CONSTANT_VALUE_BITS {
+            return None;
+        }
+        for field in layout.source_ranges() {
+            if field.width > target.width - source.len() {
+                return None;
+            }
+            for offset in (0..field.width).rev() {
+                let (value, mask) = if let Some(lsb) = field.lsb {
+                    let bit = lsb.checked_add(offset)? as u64;
+                    (arg.value.bit(bit), arg.mask.bit(bit))
+                } else {
+                    // An out-of-range element has its type's default value.
+                    (true, true)
+                };
+                source.push(if field.two_state {
+                    (value && !mask, false)
+                } else {
+                    (value, mask)
+                });
+            }
+        }
+    }
+    // The leftmost stream bit enters the first element. The array
+    // representation places that element at the low end of the literal.
+    let width = source.len();
+    let mut bits = stream
+        .blocks(width)
+        .into_iter()
+        .flat_map(|(lsb, size)| source[width - lsb - size..width - lsb].iter().copied());
+    let mut value = num_bigint::BigUint::default();
+    let mut mask = num_bigint::BigUint::default();
+    for (lsb, size) in target.elements(target.width) {
+        for bit in (lsb..lsb + size).rev() {
+            // A shorter stream is padded on the right (11.4.14.3).
+            let (v, m) = bits.next().unwrap_or_default();
+            value.set_bit(bit as u64, v);
+            mask.set_bit(bit as u64, m);
+        }
+    }
+    Some(typecheck::IntegralLiteral {
+        width: target.width,
+        signed: false,
+        value,
+        mask,
+    })
 }
 
 fn concat_integral_literals(

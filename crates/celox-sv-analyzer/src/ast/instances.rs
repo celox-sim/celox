@@ -772,6 +772,16 @@ pub(super) fn array_argument_shape(
                     jobs.push(Job::Conditional);
                     jobs.push(Job::Enter(else_expression));
                     jobs.push(Job::Enter(then_expression));
+                } else if let ExprKind::Cast { target, .. } = native.expression(id).kind {
+                    // The cast establishes the shape, including when its
+                    // operand has a different index direction (6.24.1).
+                    let shape = expression_binding::cast_shape(target, native, tree, session, dims)
+                        .ok()
+                        .flatten()?;
+                    if shape.unpacked.is_empty() || shape.container().is_some() {
+                        return None;
+                    }
+                    values.push(shape);
                 } else {
                     values.push(
                         array_compatibility::native_unpacked_shape(id, tree, session, dims)

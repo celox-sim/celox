@@ -13,6 +13,17 @@
     },
     {
       "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:13:20: Unsupported: static cast to 'int$[5:3]' from 'int$[0:2]'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   13 |         row = row_t'(source);\n      |                    ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:15:20: Unsupported: static cast to 'int$[5:3]' from 'int$[0:2]'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   15 |         row = row_t'(source_t'(read_source()));\n      |                    ^\n%Error-UNSUPPORTED: <case>/source_0.sv:17:22: Unsupported/Illegal: Assignment pattern member not underneath a supported construct: CAST\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   17 |         row = row_t'('{7,8,9});\n      |                      ^~\n%Error-UNSUPPORTED: <case>/source_0.sv:17:20: Unsupported: static cast to 'int$[5:3]' from 'bit'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   17 |         row = row_t'('{7,8,9});\n      |                    ^\n%Error: Exiting due to 4 error(s)\n",
+      "expectation": "Simulation",
+      "name": "types::fixed_array_casts_preserve_element_order",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "types::packed_arrays_of_signed_named_types_have_signed_elements",

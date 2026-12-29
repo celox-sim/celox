@@ -202,6 +202,15 @@ pub(super) fn finish_value(
             virtual_interfaces::read(tree, session, handle, &ty, &member, dimensions, Ok)?
         }
         Finish::MethodCall(call) => finish_method_call(call, operands)?,
+        Finish::FixedArrayCast(id, target) => {
+            // Equivalent fixed arrays preserve element order even when
+            // the index ranges differ (IEEE 1800-2023 6.24.1, 7.6).
+            let source = expression_types::type_of(tree, session, id, native, dimensions)?;
+            if !session.types.equivalent(source, target) {
+                return Err(unsupported("cast between non-equivalent fixed arrays"));
+            }
+            operands.pop().ok_or_else(disagreement)?
+        }
         Finish::Cast(target) => {
             let operand = remove_real_division_guards(
                 guard_zero_divisions(tree, session, operands.pop().ok_or_else(disagreement)?),
