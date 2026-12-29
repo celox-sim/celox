@@ -1,0 +1,6 @@
+Revision history for #7454:
+
+rev 2 (content) 2026-12-29 14:25 UTC — Address review 5086725356 and 5086725378. Bind generated declarations in their own scope and retain whole structure variables and their leaves through a ref port. Add regressions for shadowing and nested fields.
+rev 1 (initial) 2026-12-29 14:25 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7454,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"add504283512262ba75e6ff030981c3c66c7163f","timestamp_iso":"2026-12-29T14:25:38Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"add504283512262ba75e6ff030981c3c66c7163f","new_sha":"b53c14e4cfadb127a6d359934012c33fa84b54a1","timestamp_iso":"2026-12-29T14:25:38Z","reason":"Address review 5086725356 and 5086725378. Bind generated declarations in their own scope and retain whole structure variables and their leaves through a ref port. Add regressions for shadowing and nested fields.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/add504283512262ba75e6ff030981c3c66c7163f...b53c14e4cfadb127a6d359934012c33fa84b54a1"}]} -->
