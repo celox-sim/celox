@@ -75,33 +75,15 @@ pub(in crate::ast) fn wrap_imports(
         };
         let tree = &item.scoped(tree);
         let dimensions = &item.dimensions(dimensions);
-        let mut subroutine = wrapper(tree, session, state, dimensions, import, &hidden)?;
-        for (position, (param, port)) in subroutine
-            .params
-            .iter_mut()
-            .zip(&declaration.ports)
-            .enumerate()
-        {
-            if let Some(root) = port.default {
-                let shape = dimensions
-                    .subroutine_param_shapes
-                    .get(import.name())
-                    .and_then(|shapes| shapes.get(position))
-                    .filter(|shape| shape.dpi.open.is_none());
-                let mut value =
-                    expression_binding::bind_value(root, syntax, tree, session, dimensions, shape)?;
-                item.expr(&mut value);
-                // As for a user-written subroutine, resolve genvars and
-                // localparams in this instance before the call is inlined.
-                param.default = Some(substitute_expr_constants_with_parameter_literals(
-                    tree,
-                    session,
-                    value,
-                    &item.env,
-                    &dimensions.parameter_values,
-                ));
-            }
-        }
+        let subroutine = wrapper(
+            tree,
+            session,
+            state,
+            dimensions,
+            import,
+            &hidden,
+            Some((item, declaration)),
+        )?;
         subroutines.push(subroutine);
         *import = import.renamed(hidden);
     }
@@ -163,7 +145,7 @@ pub(in crate::ast) fn report_through_uvm(
                 *known = known.renamed(hidden.clone());
             }
         }
-        let mut subroutine = wrapper(tree, session, state, dimensions, &import, &hidden)?;
+        let mut subroutine = wrapper(tree, session, state, dimensions, &import, &hidden, None)?;
         subroutine.body.push(pass_report(&report));
         subroutines.push(subroutine);
     }
@@ -178,6 +160,7 @@ fn wrapper(
     dimensions: &PackedDimensions,
     import: &DpiImport,
     hidden: &str,
+    source: Option<(&generate::Item, &celox_sv_syntax::DpiDeclaration)>,
 ) -> Converted<Subroutine> {
     let mut types = Vec::new();
     for argument in import.arguments() {
@@ -206,6 +189,50 @@ fn wrapper(
     builder.set_owner(import.name().to_owned());
     let first_local = builder.state.locals.len();
     builder.push_scope();
+    let mut defaults = vec![None; types.len()];
+    if let Some((item, declaration)) = source {
+        let syntax = tree.declarations();
+        for (position, ((default, port), ty)) in defaults
+            .iter_mut()
+            .zip(&declaration.ports)
+            .zip(&types)
+            .enumerate()
+        {
+            if matches!(
+                syntax.data_type(port.data_type).kind,
+                celox_sv_syntax::DataTypeKind::Enum { .. }
+            ) {
+                builder.bind_enum_members(port.data_type, ty)?;
+            }
+            if let Some(root) = port.default {
+                let shape = builder
+                    .dims
+                    .subroutine_param_shapes
+                    .get(import.name())
+                    .and_then(|shapes| shapes.get(position))
+                    .filter(|shape| shape.dpi.open.is_none());
+                let mut value = expression_binding::bind_value(
+                    root,
+                    syntax,
+                    tree,
+                    builder.session,
+                    &builder.dims,
+                    shape,
+                )?;
+                builder.names.rename_expr(&mut value);
+                item.expr(&mut value);
+                // As for a user-written subroutine, resolve genvars and
+                // localparams in this instance before the call is inlined.
+                *default = Some(substitute_expr_constants_with_parameter_literals(
+                    tree,
+                    builder.session,
+                    value,
+                    &item.env,
+                    &dimensions.parameter_values,
+                ));
+            }
+        }
+    }
     let formals = import
         .arguments()
         .iter()
@@ -226,7 +253,8 @@ fn wrapper(
         .iter()
         .zip(types)
         .zip(&formals)
-        .map(|((argument, r#type), name)| SubroutineParam {
+        .zip(defaults)
+        .map(|(((argument, r#type), name), default)| SubroutineParam {
             name: name.clone(),
             source_name: argument.name().to_owned(),
             // No fixed formal can hold an open array. Pass the actual
@@ -245,7 +273,7 @@ fn wrapper(
                 open: dpi::OpenArray::new(argument),
                 ..DpiFormal::default()
             }),
-            default: None,
+            default,
             leaves: Vec::new(),
         })
         .collect();

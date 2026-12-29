@@ -1090,11 +1090,30 @@ pub(in crate::ast) fn lower_subroutine(
     let mut this_name = this.as_ref().map(|(source, _, r#type, _)| {
         builder.declare_owned(source, r#type.clone(), native.tokens.start)
     });
+    // An inline enumeration on a DPI formal introduces its members
+    // before the defaults, even when the adapter needs a shared typedef.
+    let mut ports = native
+        .ports
+        .iter()
+        .flatten()
+        .map(|p| (p.tokens, p.data_type))
+        .chain(native.port_declarations.iter().flat_map(|group| {
+            group
+                .ports
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (if i == 0 { group.tokens } else { p.tokens }, p.data_type))
+        }));
     // Defaults bind in the enclosing declaration scope, before
     // any formal can shadow those names (IEEE 1800-2023 13.5.3).
     let defaults = params
         .iter()
         .map(|(formal, direction, ty, default)| {
+            if let Some((range, id)) = ports.next()
+                && let Some(id) = dpi::formal_enum(tree.declarations(), range, id)
+            {
+                builder.bind_enum_members(id, ty)?;
+            }
             default
                 .map(|root| {
                     // A default of an unpacked array formal is assigned to
@@ -1135,7 +1154,8 @@ pub(in crate::ast) fn lower_subroutine(
                     }
                     // Bind a default to its formal just as an explicit argument
                     // is bound, including the nominal type of a whole union.
-                    let shape = (ty.tagged_identity().is_some()
+                    let shape = (!ty.unpacked_ranges.is_empty()
+                        || ty.tagged_identity().is_some()
                         || ty.is_unpacked_union()
                         || ty.is_unpacked_struct_in(&builder.session.types)
                         || ty.is_chandle() && ty.unpacked_ranges.is_empty()

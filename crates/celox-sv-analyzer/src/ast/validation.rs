@@ -685,7 +685,7 @@ pub(crate) struct Facts {
     /// Value parameter defaults of parameter declarations.
     declared_defaults: Vec<ExprId>,
     declared_default_ranges: Ranges,
-    /// Procedures and subroutines.
+    /// Procedures, subroutines and DPI formal defaults.
     procedural: Ranges,
     /// Subroutines, void casts of discarded calls and indexed widths.
     cast_exclusions: Ranges,
@@ -812,6 +812,16 @@ impl Facts {
                 .iter()
                 .map(|id| native.expression(*id).tokens),
         );
+        // A DPI default is bound by its wrapper, with the enum names
+        // introduced by the prototype. Module-level checks lack that scope.
+        let dpi_defaults = || {
+            native
+                .dpi_declarations
+                .iter()
+                .flat_map(|declaration| &declaration.ports)
+                .filter_map(|port| port.default)
+                .map(|root| native.expression(root).tokens)
+        };
         let procedural = Ranges::new(
             native
                 .procedures
@@ -822,7 +832,8 @@ impl Facts {
                         .subroutines
                         .iter()
                         .map(|subroutine| subroutine.tokens),
-                ),
+                )
+                .chain(dpi_defaults()),
         );
         // Discarded calls own a void cast as statement syntax. The statement
         // binder validates this wrapper; it is not an integral value cast.
@@ -858,6 +869,7 @@ impl Facts {
                 .subroutines
                 .iter()
                 .map(|subroutine| subroutine.tokens)
+                .chain(dpi_defaults())
                 .chain(void_casts)
                 .chain(indexed_widths),
         );

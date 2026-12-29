@@ -16,23 +16,76 @@ use crate::ir::{
     DpiType,
 };
 
-/// Tags on the first attribute of a generated adapter's port.
+/// Tags on the leading attributes of a generated adapter's port.
 pub(super) fn marked(
     port: &celox_sv_syntax::SubroutinePort,
     syntax: &celox_sv_syntax::Declarations,
     attribute: &str,
 ) -> bool {
-    syntax
+    marked_range(port.tokens, syntax, attribute)
+}
+
+fn marked_range(
+    range: celox_sv_syntax::TokenRange,
+    syntax: &celox_sv_syntax::Declarations,
+    attribute: &str,
+) -> bool {
+    if !syntax
         .token_slice()
-        .get(port.tokens.start)
+        .get(range.start)
         .is_some_and(|t| t.text == "(*")
-        && syntax
-            .token_slice()
-            .range(port.tokens.range())
-            .filter(|token| !token.is_trivia())
-            .map(|token| token.text)
-            .take(3)
-            .eq(["(*", attribute, "*)"])
+    {
+        return false;
+    }
+    let mut tokens = syntax
+        .token_slice()
+        .range(range.range())
+        .filter(|token| !token.is_trivia())
+        .map(|token| token.text);
+    while tokens.next() == Some("(*") {
+        let name = tokens.next();
+        if tokens.next() != Some("*)") {
+            break;
+        }
+        if name == Some(attribute) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The generated typedef shares the formal type with the adapters, but
+/// only the original formal declares its members (6.19, 13.5.3). Recover
+/// the original enum from its unique typedef type(enum ...) declaration.
+pub(super) fn formal_enum(
+    syntax: &celox_sv_syntax::Declarations,
+    range: celox_sv_syntax::TokenRange,
+    ty: celox_sv_syntax::TypeId,
+) -> Option<celox_sv_syntax::TypeId> {
+    use celox_sv_syntax::{DataTypeKind, ExprKind, TypeAliasTarget};
+    if !marked_range(range, syntax, "celox_dpi_formal_enum") {
+        return None;
+    }
+    let DataTypeKind::Named(path) = &syntax.data_type(ty).kind else {
+        return None;
+    };
+    let [segment] = path.as_slice() else {
+        return None;
+    };
+    let alias = syntax
+        .type_aliases
+        .iter()
+        .find(|a| a.name.value() == segment.name.value())?;
+    let TypeAliasTarget::DataType(alias) = alias.target else {
+        return None;
+    };
+    let DataTypeKind::TypeOf(expr) = syntax.data_type(alias).kind else {
+        return None;
+    };
+    let ExprKind::Type(id) = syntax.expression(expr).kind else {
+        return None;
+    };
+    Some(id)
 }
 
 /// A module owns the adapter object for exports in its generate blocks and

@@ -71,15 +71,18 @@ struct Port {
     ty: DataType,
     dir: Direction,
     default: String,
+    inline_enum: bool,
 }
 
 // All the helper formals and the original exported subroutine must use
-// the same anonymous record declaration (IEEE 1800-2023 6.22.1).
-struct AnonymousRecord {
+// the same anonymous record or enum declaration (IEEE 1800-2023 6.22.1).
+struct AnonymousType {
     sv: String,
     site: usize,
     end: usize,
     exported: bool,
+    formal_enum: bool,
+    marker: Option<usize>,
 }
 
 // The C compiler fixes each record layout before the builder applies any
@@ -124,7 +127,7 @@ struct Bindings {
     runtime_prefix: String,
     // Keyed by file and start of the type so ports inheriting an omitted
     // type share its typedef, including non-ANSI port declarations.
-    anonymous: BTreeMap<(usize, usize), AnonymousRecord>,
+    anonymous: BTreeMap<(usize, usize), AnonymousType>,
     scopes: Vec<Scope>,
     specialized: BTreeSet<String>,
     linkage: BTreeMap<String, Linkage>,
@@ -173,13 +176,52 @@ impl Source<'_> {
             ..self.syntax.tokens[tokens.end - 1].origin.spelling.end
     }
 
+    fn anonymous_type(
+        &self,
+        data: &celox_sv_syntax::DataType,
+        sv: String,
+        site: usize,
+        definition: Option<&celox_sv_syntax::Subroutine>,
+        port: bool,
+    ) -> AnonymousType {
+        let formal_enum = port && matches!(data.kind, DataTypeKind::Enum { .. });
+        // The exported definition keeps the original ports. Mark the
+        // declaration that introduces the enumerators, once per group.
+        let marker = definition.filter(|_| formal_enum).and_then(|sub| {
+            let declares = |p: &celox_sv_syntax::SubroutinePort| {
+                self.syntax.data_type(p.data_type).tokens == data.tokens
+            };
+            let tokens = sub
+                .ports
+                .iter()
+                .flatten()
+                .find(|p| declares(p))
+                .map(|p| p.tokens)
+                .or_else(|| {
+                    sub.port_declarations
+                        .iter()
+                        .find(|g| g.ports.iter().any(declares))
+                        .map(|g| g.tokens)
+                })?;
+            Some(self.range(tokens).start)
+        });
+        AnonymousType {
+            sv,
+            site,
+            end: self.range(data.tokens).end,
+            exported: definition.is_some(),
+            formal_enum,
+            marker,
+        }
+    }
+
     fn data_type(
         &self,
         scope: &mut CallbackScope,
         id: Option<TypeId>,
         dimensions: &[Dimension],
         port: Option<usize>,
-        anonymous: Option<&AnonymousRecord>,
+        anonymous: Option<&AnonymousType>,
     ) -> Result<DataType, String> {
         let Some(id) = id else {
             return Ok(DataType {
@@ -190,8 +232,8 @@ impl Source<'_> {
             });
         };
         let ty = self.syntax.data_type(id);
-        let sv = if let Some(record) = anonymous {
-            record.sv.clone()
+        let sv = if let Some(alias) = anonymous {
+            alias.sv.clone()
         } else if ty.tokens.start == ty.tokens.end {
             "logic".to_owned()
         } else {
@@ -684,14 +726,73 @@ impl Bindings {
                     let mut direction = Direction::Input;
                     let mut previous = None;
                     let mut type_position = 0;
-                    let mut type_site = range.start;
+                    let definition = if decl.import {
+                        None
+                    } else {
+                        Some(
+                            group
+                                .iter()
+                                .filter_map(|id| match syntax.body_item(*id).kind {
+                                    BodyItemKind::Subroutine(id) => Some(syntax.subroutine(id)),
+                                    _ => None,
+                                })
+                                .find(|sub| {
+                                    sub.name.value() == decl.name.value()
+                                        && sub.scope.is_empty()
+                                        && !sub.prototype
+                                })
+                                .ok_or_else(|| format!("unknown DPI-C export {name}"))?,
+                        )
+                    };
+                    let site = definition.map_or(range.start, |sub| {
+                        range.start.min(src.range(sub.tokens).start)
+                    });
+                    // Repeating an inline enum declares a distinct type for
+                    // every copy. Share a typedef across the definition,
+                    // the wrapper and its temporaries, including the result.
+                    let mut bind_type =
+                        |types: &mut CallbackScope,
+                         ty: Option<TypeId>,
+                         dimensions: &[Dimension],
+                         port: Option<usize>| {
+                            let anonymous = if let Some(data) = ty.map(|id| syntax.data_type(id))
+                                && matches!(
+                                    data.kind,
+                                    DataTypeKind::Enum { .. }
+                                        | DataTypeKind::Struct {
+                                            packed: false,
+                                            union: false,
+                                            ..
+                                        }
+                                ) {
+                                let ty_range = src.range(data.tokens);
+                                let alias = self
+                                    .anonymous
+                                    .entry((file, ty_range.start))
+                                    .or_insert_with(|| {
+                                        let sv =
+                                            format!("{prefix}dpi$type_{file}_{}", ty_range.start);
+                                        src.anonymous_type(
+                                            data,
+                                            sv,
+                                            site,
+                                            definition,
+                                            port.is_some(),
+                                        )
+                                    });
+                                alias.site = alias.site.min(site);
+                                Some(&*alias)
+                            } else {
+                                None
+                            };
+                            src.data_type(types, ty, dimensions, port, anonymous)
+                        };
                     let mut add_port = |name: Option<&celox_sv_syntax::Name>,
                                         ty: TypeId,
                                         declared: Option<Direction>,
                                         dimensions: &[Dimension],
                                         constant: bool,
-                                        default: Option<celox_sv_syntax::ExprId>,
-                                        site: usize|
+                                        default: Option<celox_sv_syntax::ExprId>|
                      -> Result<(), String> {
                         let data = syntax.data_type(ty);
                         let bare_name = decl.import
@@ -725,32 +826,7 @@ impl Bindings {
                         if constant || direction == Direction::Ref {
                             return Err(format!("unsupported DPI-C callback formal {name}"));
                         }
-                        let anonymous = if let Some(data) = ty.map(|id| syntax.data_type(id))
-                            && matches!(
-                                data.kind,
-                                DataTypeKind::Struct {
-                                    packed: false,
-                                    union: false,
-                                    ..
-                                }
-                            ) {
-                            let ty_range = src.range(data.tokens);
-                            let record = self
-                                .anonymous
-                                .entry((file, ty_range.start))
-                                .or_insert_with(|| AnonymousRecord {
-                                    sv: format!("{prefix}dpi$record_{file}_{}", ty_range.start),
-                                    site,
-                                    end: ty_range.end,
-                                    exported: !decl.import,
-                                });
-                            record.site = record.site.min(site);
-                            Some(&*record)
-                        } else {
-                            None
-                        };
-                        let ty =
-                            src.data_type(types, ty, dimensions, Some(type_position), anonymous)?;
+                        let ty = bind_type(types, ty, dimensions, Some(type_position))?;
                         if ty.open && !decl.import {
                             return Err(format!("unsupported DPI-C callback array {name}"));
                         }
@@ -758,43 +834,17 @@ impl Bindings {
                             name: sv_identifier(name),
                             ty,
                             dir: direction,
+                            inline_enum: type_position == ports.len()
+                                && matches!(data.kind, DataTypeKind::Enum { .. }),
                             default: default.map_or_else(String::new, |id| {
                                 let value = &source[src.range(syntax.expression(id).tokens)];
-                                format!(" = {value}")
+                                // A trailing escaped identifier needs whitespace before the separator.
+                                format!(" = {value} ")
                             }),
                         });
                         Ok(())
                     };
-                    let result = if decl.import {
-                        if decl.property == Some(DpiProperty::Pure) {
-                            return Err(format!("pure DPI-C task {name}"));
-                        }
-                        for p in &decl.ports {
-                            add_port(
-                                p.name.as_ref(),
-                                p.data_type,
-                                p.direction,
-                                &p.dimensions,
-                                p.constant,
-                                p.default,
-                                type_site,
-                            )?;
-                        }
-                        decl.return_type
-                    } else {
-                        let sub = group
-                            .iter()
-                            .filter_map(|id| match syntax.body_item(*id).kind {
-                                BodyItemKind::Subroutine(id) => Some(syntax.subroutine(id)),
-                                _ => None,
-                            })
-                            .find(|sub| {
-                                sub.name.value() == decl.name.value()
-                                    && sub.scope.is_empty()
-                                    && !sub.prototype
-                            })
-                            .ok_or_else(|| format!("unknown DPI-C export {name}"))?;
-                        type_site = type_site.min(src.range(sub.tokens).start);
+                    let result = if let Some(sub) = definition {
                         for p in sub
                             .ports
                             .iter()
@@ -808,17 +858,31 @@ impl Bindings {
                                 &p.dimensions,
                                 p.constant,
                                 None,
-                                type_site,
                             )?;
                         }
                         sub.return_type
+                    } else {
+                        if decl.property == Some(DpiProperty::Pure) {
+                            return Err(format!("pure DPI-C task {name}"));
+                        }
+                        for p in &decl.ports {
+                            add_port(
+                                p.name.as_ref(),
+                                p.data_type,
+                                p.direction,
+                                &p.dimensions,
+                                p.constant,
+                                p.default,
+                            )?;
+                        }
+                        decl.return_type
                     };
                     let result = match result {
                         Some(id) if matches!(&syntax.data_type(id).kind, DataTypeKind::Builtin(name) if name == "void") => {
                             None
                         }
                         None if task => None,
-                        id => Some(src.data_type(types, id, &[], None, None)?),
+                        id => Some(bind_type(types, id, &[], None)?),
                     };
                     if result.as_ref().is_some_and(|ty| ty.by_pointer) {
                         return Err(format!("DPI-C packed array result for {name}"));
@@ -950,8 +1014,13 @@ impl Bindings {
                 } else {
                     ""
                 };
+                let members = if p.inline_enum {
+                    "(* celox_dpi_formal_enum *) "
+                } else {
+                    ""
+                };
                 format!(
-                    "{attr}{dir} {} {}{}{}",
+                    "{attr}{members}{dir} {} {}{}{}",
                     p.ty.sv, p.name, p.ty.dimensions, p.default
                 )
             })
@@ -1797,14 +1866,23 @@ int {prefix}registered = {prefix}dpi::{runtime}register(-1, $sformatf("%m"), $ti
             );
             edits.push((file, offset..offset, registration));
         }
-        for ((file, start), record) in bindings.anonymous {
-            let original = &sources[file].0[start..record.end];
-            let declaration = format!("typedef {original} {};\n", record.sv);
-            edits.push((file, record.site..record.site, declaration));
-            if record.exported {
+        for ((file, start), alias) in bindings.anonymous {
+            let original = &sources[file].0[start..alias.end];
+            let declaration = if alias.formal_enum {
+                // Keep only the type visible to the adapters. Unrelated
+                // subroutines may use the same names for their members.
+                format!("typedef type({original}) {};\n", alias.sv)
+            } else {
+                format!("typedef {original} {};\n", alias.sv)
+            };
+            if let Some(at) = alias.marker {
+                edits.push((file, at..at, "(* celox_dpi_formal_enum *) ".into()));
+            }
+            edits.push((file, alias.site..alias.site, declaration));
+            if alias.exported {
                 // The removed type may itself contain a line mapping. Restore
                 // the logical location at the next token, as for other edits.
-                edits.push((file, start..record.end, record.sv));
+                edits.push((file, start..alias.end, alias.sv));
             }
         }
         if let Some(scopes) = &scopes {
