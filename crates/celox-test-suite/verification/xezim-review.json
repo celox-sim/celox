@@ -1990,6 +1990,10 @@
     "sv_record_instance_rows": {
       "title": "An array of module instances receives zero-valued unpacked record rows and leaves the parent output at its defaults",
       "standard": "IEEE 1800-2023 7.2.2, 7.6, 23.3.3.5"
+    },
+    "sv_generated_array_bounds": {
+      "title": "Hierarchical array queries use integer bounds for fixed arrays inside a generate block",
+      "standard": "IEEE 1800-2023 20.7, 23.6, 27.6"
     }
   },
   "cases": [
@@ -9079,6 +9083,14 @@
       "classification": "xezim_bug",
       "bug": "sv_record_instance_rows",
       "note": "The first lane copies 11 from src[2][-2].n into dst[5][6].n. xezim 0.11.7 returns the default 7. In a reduction both lanes read zero fields with wildcard, positional and equal-bound connections. Two explicit instances see the correct inputs and compute the expected outputs, but the parent receives zeros as in sv_record_array_output_port. Verilator 5.052 and 5.054 pass."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::array_element_members_in_generate_blocks",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_generated_array_bounds",
+      "note": "The second unpacked dimension of lane[0].items is [6:5]. xezim 0.11.7 reads and writes the correct elements but returns 31 for $left instead of 6. A reduction with both int and record arrays reports 4, 6 and 5 for $left(a,1), $left(a,2) and $right(a,2) with local arrays, and 31, 31 and 0 through g[1].a. Verilator 5.052 and 5.054 pass."
     }
   ]
 }

@@ -1723,9 +1723,9 @@ pub(in crate::ast) fn shape(
                         separator,
                         name,
                     } if separator == "." => {
-                        if let Some(bound) = expression_binding::interface_variable(
-                            id, native, tree, session, context,
-                        ) && let Some(shape) = context.get(&bound)
+                        if let Some(bound) =
+                            expression_binding::path_signal(tree, session, id, native, context)
+                            && let Some(shape) = context.get(&bound)
                         {
                             values.push(shape.clone());
                             continue;

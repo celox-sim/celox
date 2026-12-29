@@ -278,7 +278,7 @@ pub(in crate::ast) fn operands(
 }
 
 /// A declared name, including constant indices within an instance path.
-pub(in crate::ast) fn alias_name(
+fn alias_name(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     id: ExprId,

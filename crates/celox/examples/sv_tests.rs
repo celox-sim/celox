@@ -8631,6 +8631,69 @@ int edit(const svOpenArrayHandle a, int *b, const svOpenArrayHandle c) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_generated_record_rows_survive_a_timed_callback() {
+        let source = r#"typedef struct { int n = 7; real m = 1.25; } item_t;
+module top;
+    for (genvar i = 0; i < 2; i++) begin : g
+        item_t a[4:2][6:5];
+    end
+    if (1) begin : \g.x
+        item_t a[4:2][6:5];
+    end
+    import "DPI-C" context task edit(inout item_t values[][]);
+    export "DPI-C" task tick;
+    int calls;
+    function automatic int base();
+        calls++;
+        return 4;
+    endfunction
+    task automatic tick();
+        #2;
+        g[1].a[4][6].n = 90;
+        g[1].a[3][6].n = 91;
+        g[1].a[2][6].n = 92;
+    endtask
+    initial begin
+        int row, col;
+        #1;
+        row = 4;
+        col = 6;
+        g[1].a[row][col].n = 10;
+        g[1].a[3][6].n = 11;
+        \g.x .a[4][6].n = 65;
+        edit(g[1].a[base() -: 2]);
+        if ($time != 3 || calls != 1 ||
+            g[1].a[row][col].n != 70 || g[1].a[3][6].n != 71 ||
+            g[1].a[2][6].n != 92 || \g.x .a[4][6].n != 65)
+            $fatal(1, "generated array writeback");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle h) {
+    if (svDimensions(h) != 2 || svLeft(h, 1) != 0 || svRight(h, 1) != 1 ||
+        svLeft(h, 2) != 6 || svRight(h, 2) != 5 || tick()) return 1;
+    for (int i = 0; i < 2; ++i) {
+        item_t *item = svGetArrElemPtr2(h, i, 6);
+        if (!item || item->n != 10 + i) return 1;
+        item->n = 70 + i;
+    }
+    return 0;
+}"#;
+        for fields in [
+            "int n; int m;",
+            "int n = 7; real m = 1.25;",
+            "int n; string m;",
+        ] {
+            let sv = source.replace("int n = 7; real m = 1.25;", fields);
+            for four_state in [false, true] {
+                run_dpi(&sv, c, four_state).unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_fixed_record_slices_keep_order_and_clip_writeback_after_a_callback() {
         let sv = r#"module top;
     typedef struct { int n = 7; real weight = 2.5; } item_t;

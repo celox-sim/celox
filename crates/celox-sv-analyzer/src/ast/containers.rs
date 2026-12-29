@@ -526,11 +526,14 @@ impl ContainerType {
     /// Whether the container's elements are of an unpacked structure type
     /// (7.2), from their semantic type.
     pub(super) fn element_is_unpacked_struct(&self, table: &semantic_types::TyTable) -> bool {
-        unpacked_structs::is_struct(
-            self.element_id(table),
-            table,
-            self.element.unpacked_struct().is_some(),
-        )
+        // A row stored as a handle retains the fixed array's semantic
+        // type. Its records are elements of the inner container (7.4.2).
+        self.element.container().is_none()
+            && unpacked_structs::is_struct(
+                self.element_id(table),
+                table,
+                self.element.unpacked_struct().is_some(),
+            )
     }
 
     /// The declaration of the unpacked structure type of the container's
@@ -539,6 +542,9 @@ impl ContainerType {
         &'a self,
         table: &'a semantic_types::TyTable,
     ) -> Option<&'a Arc<unpacked_structs::UnpackedStruct>> {
+        if self.element.container().is_some() {
+            return None;
+        }
         unpacked_structs::declaration_of(
             self.element_id(table),
             table,
@@ -781,10 +787,8 @@ pub(super) fn native_type(
     // A hierarchical name, or the name of a member of an interface, is
     // bound to a local variable of the type of the object it denotes.
     if matches!(native.expression(ungrouped).kind, ExprKind::Member { .. })
-        && let Some(name) = expression_binding::alias_name(tree, session, id, native, dims)
-        && let Some(shape) = scope::imported(tree)
-            .member_binding(&name, dims)
-            .and_then(|binding| dims.get(&binding))
+        && let Some(name) = expression_binding::path_signal(tree, session, ungrouped, native, dims)
+        && let Some(shape) = dims.get(&name)
     {
         return Ok(shape.container().cloned());
     }

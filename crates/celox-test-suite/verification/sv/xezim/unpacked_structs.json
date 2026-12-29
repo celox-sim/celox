@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "unpacked_structs::array_element_members_in_generate_blocks at 3403:3: assert_eq bound: expected 0x6, got 0x1f",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::array_element_members_in_generate_blocks",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "unpacked_structs::assignment_patterns",
