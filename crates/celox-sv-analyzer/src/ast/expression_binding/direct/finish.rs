@@ -181,6 +181,15 @@ pub(super) fn finish_value(
             let handle = operands.pop().ok_or_else(disagreement)?;
             objects::load(&property, handle)
         }
+        Finish::VirtualEnumName(ty, member) => {
+            let handle = operands.pop().ok_or_else(disagreement)?;
+            // Read through the handle so a null interface still faults.
+            let bytes =
+                virtual_interfaces::read(tree, session, handle, &ty, &member, dimensions, |_| {
+                    Ok(enums::member_bytes(&member))
+                })?;
+            strings::call(StringOp::FromBits, vec![bytes])
+        }
         Finish::VirtualMember(access) => {
             let (ty, member) = *access;
             let handle = operands.pop().ok_or_else(disagreement)?;

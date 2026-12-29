@@ -199,6 +199,17 @@ pub(super) fn enter(
         );
         return Ok(());
     }
+    if let Some((handle, ty, member)) =
+        virtual_interfaces::enumerator_name(tree, session, id, native, dimensions)?
+    {
+        jobs.push(Job::Finish(
+            Finish::VirtualEnumName(ty, member),
+            1,
+            scope.clone(),
+        ));
+        jobs.push(Job::Enter(handle, None, scope.clone()));
+        return Ok(());
+    }
     if let Some(call) = scheduler_call(tree, session, id, native, dimensions)? {
         values.push(*call);
         return Ok(());
