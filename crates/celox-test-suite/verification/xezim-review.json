@@ -8823,6 +8823,14 @@
       "classification": "xezim_bug",
       "bug": "sv_ambiguous_struct_initializers",
       "note": "When the real fields differ, the matching flags contain X or both scores are NaN, logical equality is not true. The whole structure must then take its default, including code=27 and score=1.25 from the member declarations. Running the source without the adapter, xezim 0.11.7 prints 0, 0.0, xxxxx for all three cases and passes the signed zero and known predicate checks."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::generated_array_parameters_in_instance_overrides",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_hier-X10",
+      "note": "The two generated VALUES arrays contain {4,5} and {5,6}. Assignment to A[1:0] maps their elements by position. Without the adapter, xezim 0.11.7 reports 0, 0, 113 instead of 45, 56, 113. The local elements, the explicit positional overrides and the outer instance are all correct, but both whole generated arrays arrive as {0,0}. Matching A's range to [3:2] or replacing the references with positional patterns gives 45, 56, 113."
     }
   ]
 }

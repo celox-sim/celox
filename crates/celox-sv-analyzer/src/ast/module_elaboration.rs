@@ -177,7 +177,12 @@ pub(super) fn callback_declarations(
         None,
     );
     let parameterized = scope.constants(&tree, session)?;
+    // A child can receive a whole array parameter by name. Bind its
+    // shape and value before walking instance overrides, as in the
+    // full module, without elaborating ports or procedural bodies.
+    scope.parameter_signals();
     scope.declared_shapes(&parameterized, session);
+    scope.array_parameter_values(&parameterized, session)?;
     Ok((parameterized.functions, scope.packed_dimensions))
 }
 

@@ -211,6 +211,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::generated_array_parameters_in_instance_overrides at 2439:3: assert_eq left: expected 0x2d, got 0x0",
+      "expectation": "Simulation",
+      "name": "hierarchy::generated_array_parameters_in_instance_overrides",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::generated_parameter_part_select_actuals",
