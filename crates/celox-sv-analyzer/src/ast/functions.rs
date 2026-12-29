@@ -82,6 +82,7 @@ pub(super) fn native_functions(
             subroutine_directions: &directions,
             automatic,
             statics: Vec::new(),
+            const_locals: Vec::new(),
             explicit_statics: HashSet::default(),
             subroutine_statics: HashMap::default(),
             static_initializers: Vec::new(),

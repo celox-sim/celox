@@ -472,6 +472,9 @@ impl BodyBuilder<'_, '_, '_> {
                 )
             };
             if signal.is_const {
+                self.state
+                    .const_locals
+                    .push((name.clone(), signal.name().to_owned()));
                 let mut shape = self.dims.get(signal.name()).unwrap().clone();
                 shape.randomizable = false;
                 self.dims.insert(signal.name().to_string(), shape);
