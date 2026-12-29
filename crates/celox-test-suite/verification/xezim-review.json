@@ -1891,6 +1891,10 @@
       "title": "A clock on a packed union member makes $past return the current sample",
       "standard": "IEEE 1800-2023 7.3.1, 16.9.3, 16.14.6 c.2"
     },
+    "sv_record_associative_copy": {
+      "title": "Copying an unpacked structure drops its associative array entries",
+      "standard": "IEEE 1800-2023 7.2, 7.8.3, 7.9.9"
+    },
     "sv_virtual_input_field": {
       "title": "The input direction of a virtual modport is lost on a structure member",
       "standard": "IEEE 1800-2023 25.5, 25.9"
@@ -8819,6 +8823,14 @@
       "classification": "xezim_bug",
       "bug": "sv_hier-X4",
       "note": "Each loop generate block declares its own enum and function. READY is 42 + i, so lane[1].advance(IDLE) must return 43. xezim returned 42 for both lanes."
+    },
+    {
+      "suite": "sv",
+      "name": "virtual_interfaces::virtual_record_class_keys",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_associative_copy",
+      "note": "Two distinct objects index entries holding 31 and 42. The copy must retain both entries. xezim 0.11.7 returns 0 for both after copying the structure, even in a local example with integer keys. The original entries still read 31 and 42. Celox and Verilator preserve both values."
     },
     {
       "suite": "sv",

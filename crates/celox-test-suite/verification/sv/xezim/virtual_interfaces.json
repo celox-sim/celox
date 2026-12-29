@@ -552,6 +552,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "virtual_interfaces::virtual_record_class_keys at 3351:3: assert_eq first: expected 0x1f, got 0x0",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::virtual_record_class_keys",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "invalid design was accepted: virtual_interfaces::virtual_record_reject_input_write",
       "expectation": "CompilationError",
       "name": "virtual_interfaces::virtual_record_reject_input_write",

@@ -387,7 +387,7 @@ pub struct VirtualInterfaceMember {
 /// The type of a member of an interface that virtual interface types name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MemberType {
-    /// A type that names no class.
+    /// A value type, including an unpacked structure with handle members.
     Value(Type),
     /// The declared enum type and the value of one of its named constants.
     Enumerator(Arc<Type>, String),
@@ -416,7 +416,11 @@ impl VirtualInterfaceMember {
     /// The type of the member, bound in `table` if it is a class handle.
     pub(super) fn type_in(&self, table: &mut semantic_types::TyTable) -> Type {
         match &self.r#type {
-            MemberType::Value(ty) | MemberType::ClockingTarget(ty) => ty.clone(),
+            MemberType::Value(ty) | MemberType::ClockingTarget(ty) => {
+                let mut ty = ty.clone();
+                ty.bind_signature_handles(table);
+                ty
+            }
             MemberType::Enumerator(ty, _) => ty.as_ref().clone(),
             MemberType::Handle(class, ranges) => {
                 let mut ty = classes::handle(table, class);

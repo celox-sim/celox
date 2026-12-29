@@ -3266,6 +3266,90 @@ endmodule
   (assert_eq first 31) (assert_eq second 42) (assert_eq saved 31)
   (assert_eq size 6))
 
+(case virtual_record_handle_members
+  ; A copy keeps the handles selected before v changes to another
+  ; instance. Its class and mailbox still refer to the same objects
+  ; as the original members (IEEE 1800-2023 7.2, 8.4, 15.4, 25.9).
+  (source "members.sv" #"
+package P;
+    class Item;
+        int id;
+    endclass
+    typedef struct { Item item; mailbox inbox; } Header;
+    typedef struct { Header h; int count; } Packet;
+endpackage
+interface Bus;
+    P::Packet data;
+    modport reader(input data);
+endinterface
+module Top(output int copied, current, received, count);
+    Bus a(), b();
+    virtual Bus.reader v;
+    P::Packet saved;
+    P::Item first = new, second = new;
+    mailbox q = new;
+    initial begin
+        P::Item item;
+        mailbox m;
+        first.id = 7;
+        second.id = 23;
+        a.data.h.item = first;
+        a.data.h.inbox = q;
+        a.data.count = 4;
+        b.data.h.item = second;
+        v = a;
+        #1 saved = v.data;
+        v = b;
+        first.id = 13;
+        a.data.count = 5;
+        q.put(first);
+        #1 item = saved.h.item;
+        copied = item.id;
+        item = v.data.h.item;
+        current = item.id;
+        m = saved.h.inbox;
+        m.get(item);
+        received = item.id;
+        count = saved.count;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq copied 13) (assert_eq current 23)
+  (assert_eq received 13) (assert_eq count 4))
+
+(case virtual_record_class_keys
+  ; The class occurs only in an associative index. The two keys are
+  ; different objects even though their properties are equal (7.8.3).
+  (source "keys.sv" #"
+package P;
+    class Key;
+        int id;
+    endclass
+    typedef struct { int values[Key]; } Index;
+endpackage
+interface Bus;
+    P::Index entries;
+endinterface
+module Top(output int first, second);
+    Bus bus();
+    virtual Bus view;
+    P::Index original, saved;
+    P::Key a = new, b = new;
+    initial begin
+        original.values[a] = 31;
+        original.values[b] = 42;
+        bus.entries = original;
+        view = bus;
+        #1 saved = view.entries;
+        first = saved.values[a];
+        second = saved.values[b];
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq first 31) (assert_eq second 42))
+
 (case virtual_record_updates
   ; IEEE 1800-2023 7.2, 10.4.2, 25.9. A nonblocking write updates
   ; the instance selected when the assignment was scheduled.
