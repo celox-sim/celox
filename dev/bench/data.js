@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798553329904,
+  "lastUpdate": 1798553582929,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -505607,6 +505607,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-tiered/heliodor_suite_71_linux_boot_end_to_end",
             "unit": "ms",
             "value": 192341.241011
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "9ae221ea39ae21f398c5d74efa10ecdc7a3554e5",
+          "message": "chore(deps): update dependency vite to v8.4.5 (#7327)",
+          "timestamp": "2026-12-28T09:51:52Z",
+          "url": "https://github.com/celox-sim/celox/commit/9ae221ea39ae21f398c5d74efa10ecdc7a3554e5"
+        },
+        "date": 1798553582929,
+        "cpu": "AMD EPYC 9V74",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-tiered-x86_64/heliodor_suite_71_linux_boot_end_to_end",
+            "unit": "ms",
+            "value": 162687.428503
           }
         ]
       }
