@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn specify_timing_items_retain_their_unsupported_diagnostic() {
-        for timing in ["pulsestyle_onevent y;", "$hold(posedge clk, a, D);"] {
+        for timing in ["pulsestyle_onevent y;", "$setuphold(posedge clk, a, D, D);"] {
             let code = format!(
                 "module M(input a, clk, output y); assign y=a; specify specparam D=1; {timing} endspecify endmodule"
             );
@@ -631,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_checks_require_constant_nonnegative_limits_and_variable_notifiers() {
+    fn timing_checks_require_constant_nonnegative_limits_and_variable_notifiers() {
         let path = Path::new("setup.sv");
         for args in [
             "a, clk, -1",
@@ -639,10 +639,12 @@ mod tests {
             "a, clk, 1, net",
             "a, clk, 0, missing",
         ] {
-            let code = format!(
-                "module M(input a, clk); wire net; specify $setup({args}); endspecify endmodule"
-            );
-            crate::analyze_source(&code, path).unwrap_err();
+            for name in ["$setup", "$hold", "$recovery", "$removal"] {
+                let code = format!(
+                    "module M(input a, clk); wire net; specify {name}({args}); endspecify endmodule"
+                );
+                crate::analyze_source(&code, path).unwrap_err();
+            }
         }
     }
 

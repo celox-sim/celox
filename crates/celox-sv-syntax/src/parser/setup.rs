@@ -2,13 +2,20 @@
 use super::*;
 
 impl Parser<'_> {
-    pub(super) fn setup_check(&mut self) -> Result<SetupCheck> {
+    pub(super) fn single_limit_check(&mut self) -> Result<SetupCheck> {
         let start = self.at;
-        self.expect("$setup")?;
+        // Only $setup takes the data event first (31.3).
+        let data_first = self.peek() == "$setup";
+        self.at += 1;
         self.expect("(")?;
-        let data = self.timing_check_event()?;
+        let first = self.timing_check_event()?;
         self.expect(",")?;
-        let reference = self.timing_check_event()?;
+        let second = self.timing_check_event()?;
+        let (data, reference) = if data_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
         self.expect(",")?;
         let limit = self.constant_parameter_expression()?;
         let notifier = if self.eat(",") && self.peek() != ")" {
@@ -115,6 +122,34 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_limit_checks_keep_their_event_roles() {
+        let code = "module M(input d,clk); specify
+                        $setup(d, posedge clk, 2);
+                        $hold(posedge clk, d, 2,);
+                        $recovery(posedge clk, d, 2);
+                        $removal(posedge clk, d, 2);
+                    endspecify endmodule";
+        let syntax = Declarations::parse(code, Path::new("checks.sv")).unwrap();
+        let BodyItemKind::Specify(block) = &syntax.body_item(syntax.units[0].items[0]).kind else {
+            panic!("expected a specify block");
+        };
+        let names = ["$setup", "$hold", "$recovery", "$removal"];
+        assert_eq!(block.setup_checks.len(), names.len());
+        for (check, name) in block.setup_checks.iter().zip(names) {
+            assert_eq!(check.name(&syntax), name);
+            assert_eq!(
+                syntax.token_text(syntax.expression(check.data.terminal).tokens),
+                "d"
+            );
+            assert_eq!(
+                syntax.token_text(syntax.expression(check.reference.terminal).tokens),
+                "clk"
+            );
+            assert!(check.notifier.is_none());
+        }
+    }
 
     #[test]
     fn setup_edge_descriptors_require_a_single_transition() {
