@@ -8663,6 +8663,14 @@
       "classification": "xezim_bug",
       "bug": "sv_past_packed_union_clock",
       "note": "xezim 0.11.7 returns 23. The low bit has positive edges at times 1 and 5. The high bit is a distinct term, so $past(a) at time 5 must return 11 from time 1. The mismatch persists with the high bit held low and disappears when a wire carries the low bit to the event control."
+    },
+    {
+      "suite": "sv",
+      "name": "generate::enum_members_in_generate_subroutines",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_hier-X4",
+      "note": "Each loop generate block declares its own enum and function. READY is 42 + i, so lane[1].advance(IDLE) must return 43. xezim returned 42 for both lanes."
     }
   ]
 }

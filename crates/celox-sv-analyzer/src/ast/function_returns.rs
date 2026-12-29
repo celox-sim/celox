@@ -103,39 +103,21 @@ impl FunctionReturnMetadata {
         }
     }
 
-    pub(super) fn from_dpi(
-        import: &DpiImport,
-        table: &mut semantic_types::TyTable,
-    ) -> Option<Self> {
+    pub(super) fn from_dpi(import: &DpiImport, session: &mut Session) -> Option<Self> {
         let ty = import.return_type()?;
-        // DPI's supported scalar ABI types have evaluated, fixed widths.
-        // chandle retains the existing representation until migration stage 7.
-        let keyword = match ty {
-            DpiType::Bit => Some("bit"),
-            DpiType::Logic => Some("logic"),
-            DpiType::Integer { width: 8, .. } => Some("byte"),
-            DpiType::Integer { width: 16, .. } => Some("shortint"),
-            DpiType::Integer { width: 32, .. } => Some("int"),
-            DpiType::Integer { width: 64, .. } => Some("longint"),
-            DpiType::Real => Some("real"),
-            DpiType::Shortreal => Some("shortreal"),
-            DpiType::String => Some("string"),
-            DpiType::Chandle => Some("chandle"),
-            // Not a result type (IEEE 1800-2023 35.5.5).
-            DpiType::Integer { .. } | DpiType::BitVector { .. } | DpiType::LogicVector { .. } => {
-                None
-            }
-        };
-        let semantic_type = keyword
-            .and_then(|name| type_binding::builtin_type(name, Some(ty.is_signed())))
-            .and_then(|ty| {
-                semantic_types::of_type(
-                    table,
-                    &const_functions::ConstantFunctions::default(),
-                    &ty,
-                    &ConstEnv::default(),
-                )
-            });
+        // A function call has the declared SV type (13.4.1, 35.5.5).
+        // Only synthetic imports lack a declaration. Recovering an enum
+        // from its C representation would lose its identity (6.19).
+        let result = import
+            .declared_result
+            .clone()
+            .or_else(|| dpi::argument_type(session, ty).map(Arc::new))?;
+        let semantic_type = semantic_types::of_type(
+            &mut session.types,
+            &const_functions::ConstantFunctions::default(),
+            &result,
+            &ConstEnv::default(),
+        );
         Some(Self {
             declared_result: import.declared_result.clone(),
             semantic_type,
