@@ -281,7 +281,12 @@ fn selects_storage(op: &crate::system_functions::ObjectOp) -> bool {
 fn written_target_in<'a>(actual: &'a Expr, matches: &dyn Fn(&str) -> bool) -> Option<&'a str> {
     match actual {
         Expr::Ident(ident) if matches(ident) => Some(ident.as_str()),
-        Expr::Select { expr, .. } | Expr::Resize { expr, .. } => written_target_in(expr, matches),
+        Expr::Select { expr, .. }
+        | Expr::Resize { expr, .. }
+        | Expr::Unary {
+            op: UnaryOp::ToTwoState,
+            expr,
+        } => written_target_in(expr, matches),
         Expr::Concat(parts) => parts
             .iter()
             .find_map(|part| written_target_in(part, matches)),
@@ -571,20 +576,14 @@ fn stmt_lvalues(stmt: &Stmt) -> &[LValue] {
     }
 }
 
-/// The variable matching `is_target` that statement `stmt` itself writes,
-/// not counting the statements it nests: the target of an assignment, or
-/// an actual of a formal or of a system task that writes it.
-fn stmt_write(
+/// A write through a call in this statement, including calls in
+/// the indices of its assignment target.
+fn stmt_call_write(
     stmt: &Stmt,
     is_target: &dyn Fn(&str) -> bool,
     directions: &lifetimes::Directions,
 ) -> Option<String> {
     let hit = match stmt {
-        Stmt::Assign { lhs, .. } => is_target(lhs.name()).then(|| lhs.name().to_owned()),
-        Stmt::AssignConcat { parts, .. } => parts
-            .iter()
-            .find(|part| is_target(part.name()))
-            .map(|part| part.name().to_owned()),
         Stmt::Call { name, args, .. } => written_by_call(
             &Callee::Subroutine(name.clone()),
             args,
@@ -620,23 +619,21 @@ fn stmt_write(
     })
 }
 
-/// The first variable matching `is_target` that a statement or continuous
-/// assignment of the bodies writes, but for the statements `exempt` takes,
-/// with the statements that `procedural` says are procedural writes too
-/// (procedural continuous assignments and forces, which write their
-/// target). A formal of a subroutine hides a variable of its name.
+/// The first write to a matching variable. Declaration initializers
+/// may assign their own constants, but writes through calls in the
+/// initializer still count. A formal hides a variable of its name.
 #[allow(clippy::too_many_arguments)]
 fn first_write<'a>(
     is_target: &dyn Fn(&str) -> bool,
     exempt: &dyn Fn(&Stmt) -> bool,
-    procedural: bool,
+    allow_initialization: bool,
     subroutines: impl Iterator<Item = &'a Subroutine>,
     comb: &[CombProcess],
     ff: &[FfProcess],
     processes: &[InitialProcess],
     directions: &lifetimes::Directions,
 ) -> Option<String> {
-    let check_stmts = |stmts: &[Stmt], shadowed: &HashSet<&str>| -> Option<String> {
+    let check_stmts = |stmts: &[Stmt], shadowed: &HashSet<&str>, init: bool| {
         let is_target = |name: &str| !shadowed.contains(name) && is_target(name);
         let mut hit: Option<String> = None;
         for stmt in stmts {
@@ -644,16 +641,11 @@ fn first_write<'a>(
                 if hit.is_some() || exempt(stmt) {
                     return;
                 }
-                hit = stmt_write(stmt, &is_target, directions).or_else(|| {
-                    procedural
-                        .then(|| {
-                            stmt_lvalues(stmt)
-                                .iter()
-                                .find(|lhs| is_target(lhs.name()))
-                                .map(|lhs| lhs.name().to_owned())
-                        })
-                        .flatten()
-                });
+                hit = stmt_lvalues(stmt)
+                    .iter()
+                    .find(|lhs| !init && is_target(lhs.name()))
+                    .map(|lhs| lhs.name().to_owned())
+                    .or_else(|| stmt_call_write(stmt, &is_target, directions));
             });
             if hit.is_some() {
                 return hit;
@@ -675,17 +667,21 @@ fn first_write<'a>(
                 return Some(target.to_owned());
             }
         }
-        if let Some(hit) = check_stmts(process.body(), &empty) {
+        if let Some(hit) = check_stmts(process.body(), &empty, false) {
             return Some(hit);
         }
     }
     for process in ff {
-        if let Some(hit) = check_stmts(process.body(), &empty) {
+        if let Some(hit) = check_stmts(process.body(), &empty, false) {
             return Some(hit);
         }
     }
     for process in processes {
-        if let Some(hit) = check_stmts(process.body(), &empty) {
+        if let Some(hit) = check_stmts(
+            process.body(),
+            &empty,
+            allow_initialization && process.is_initializer(),
+        ) {
             return Some(hit);
         }
     }
@@ -695,11 +691,55 @@ fn first_write<'a>(
             .iter()
             .map(|param| param.name.as_str())
             .collect();
-        if let Some(hit) = check_stmts(&subroutine.body, &shadowed) {
+        if let Some(hit) = check_stmts(&subroutine.body, &shadowed, false) {
             return Some(hit);
         }
     }
     None
+}
+
+/// A constant (6.20.6) takes its value from its declaration. Test the
+/// bound names so a mutable local may hide a constant and vice versa.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ast) fn validate_constants<'a>(
+    module: &str,
+    signals: &[Signal],
+    locals: &[(String, String)],
+    subroutines: impl Iterator<Item = &'a Subroutine>,
+    comb: &[CombProcess],
+    ff: &[FfProcess],
+    processes: &[InitialProcess],
+    directions: &lifetimes::Directions,
+) -> Result<(), AnalyzerError> {
+    let constants: HashMap<_, _> = signals
+        .iter()
+        .filter(|s| s.is_const())
+        .map(|s| (s.name(), s.name()))
+        .chain(
+            locals
+                .iter()
+                .map(|(unique, source)| (unique.as_str(), source.as_str())),
+        )
+        .collect();
+    if constants.is_empty() {
+        return Ok(());
+    }
+    if let Some(target) = first_write(
+        &|name| constants.contains_key(name),
+        &|_| false,
+        true,
+        subroutines,
+        comb,
+        ff,
+        processes,
+        directions,
+    ) {
+        let name = constants[target.as_str()];
+        return Err(unsupported(format!(
+            "write to const variable `{name}` of `{module}` (IEEE 1800-2023 6.20.6)"
+        )));
+    }
+    Ok(())
 }
 
 /// Check that no statement or continuous assignment in module `module` writes
@@ -761,7 +801,7 @@ pub(in crate::ast) fn written_variable<'a>(
     first_write(
         &|name| variables.contains(name),
         exempt,
-        true,
+        false,
         subroutines,
         comb,
         ff,
@@ -1067,6 +1107,49 @@ mod tests {
             "module Top; int g, r; function automatic int f(const ref int x); return x; \
              endfunction assign r = f(g); endmodule",
             Path::new("const_ref_continuous.sv"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn const_variables_reject_writes_and_output_actuals() {
+        for body in [
+            "const int x = 1; initial x++;",
+            "const int x = 1; initial force x = 2;",
+            "const int x = 1; initial release x;",
+            "const int x = 1; task automatic t(inout int v); endtask initial t(x);",
+            "const int x = 1; mailbox m = new; initial m.get(x);",
+            "const int x[2] = '{3,4}; mailbox m = new; initial m.peek(x[0]);",
+            "typedef struct packed { int a,b; } Pair; const Pair x = 0;
+             mailbox #(int) m = new; int ok; initial ok = m.try_get(x.a);",
+            "const int x = 1; mailbox #(int) m = new; int ok = m.try_peek(x);",
+            "mailbox #(int) m = new; initial begin const static int x = 3; m.get(x); end",
+            "mailbox m = new; task automatic t; const int x = 1; m.peek(x); endtask",
+        ] {
+            let source = format!("module Top; {body} endmodule");
+            let error = analyze_source(&source, Path::new("const.sv")).unwrap_err();
+            let message = error.to_string();
+            assert!(
+                message.contains("write to const variable `x`"),
+                "{body}: {error}"
+            );
+        }
+        // A const handle protects the handle, not the referenced object.
+        // A nested declaration and a formal each hide the module constant.
+        analyze_source(
+            "class Item; int field; endclass
+             module Top;
+               const int x = 7;
+               const Item item = new;
+               const mailbox #(int) m = new;
+               task automatic t(inout int x); x++; endtask
+               initial begin
+                 m.put(x);
+                 m.get(item.field);
+                 begin int x; m.peek(x); t(x); end
+               end
+             endmodule",
+            Path::new("const_reads.sv"),
         )
         .unwrap();
     }

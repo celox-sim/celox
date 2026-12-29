@@ -107,6 +107,8 @@ pub(super) struct BodyState<'a> {
     /// The locals declared with a static lifetime: their unique names and
     /// types.
     pub statics: Vec<(String, Type)>,
+    /// Bound and source names of local constants, including automatic ones.
+    pub const_locals: Vec<(String, String)>,
     /// The statics declared with the `static` keyword.
     pub explicit_statics: HashSet<String>,
     /// The variables with a static lifetime of each subroutine lowered so
@@ -178,6 +180,7 @@ struct LoweredClass {
     methods: Converted<Vec<Subroutine>>,
     locals: Vec<LocalVariable>,
     statics: Vec<(String, Type)>,
+    const_locals: Vec<(String, String)>,
     explicit_statics: Vec<String>,
     static_initializers: Vec<StaticInitializer>,
     inline_randomizations: Vec<classes::constraints::Inline>,
@@ -196,6 +199,7 @@ impl std::fmt::Debug for LoweredClass {
 struct Mark {
     locals: usize,
     statics: usize,
+    const_locals: usize,
     explicit_statics: HashSet<String>,
     static_initializers: usize,
     inline_randomizations: usize,
@@ -206,6 +210,7 @@ impl Mark {
         Self {
             locals: state.locals.len(),
             statics: state.statics.len(),
+            const_locals: state.const_locals.len(),
             explicit_statics: state.explicit_statics.clone(),
             static_initializers: state.static_initializers.len(),
             inline_randomizations: session.inline_randomizations.len(),
@@ -225,6 +230,7 @@ impl LoweredClass {
             methods,
             locals: state.locals[mark.locals..].to_vec(),
             statics: state.statics[mark.statics..].to_vec(),
+            const_locals: state.const_locals[mark.const_locals..].to_vec(),
             explicit_statics: state
                 .explicit_statics
                 .difference(&mark.explicit_statics)
@@ -240,6 +246,7 @@ impl LoweredClass {
     fn replay(&self, session: &mut Session, state: &mut BodyState<'_>) {
         state.locals.extend(self.locals.iter().cloned());
         state.statics.extend(self.statics.iter().cloned());
+        state.const_locals.extend(self.const_locals.iter().cloned());
         state
             .explicit_statics
             .extend(self.explicit_statics.iter().cloned());
