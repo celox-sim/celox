@@ -4036,6 +4036,30 @@ int start(void) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_private_runtime_avoids_user_linkage_names() {
+        let sv = r#"module top;
+    import "DPI-C" context celox_dpi_begin = function int start(input bit [7:0] data);
+    import "DPI-C" context celox_dpi_set_import_0_0 = function int bump(input int x);
+    export "DPI-C" celox_dpi_cleanup = function inc;
+    function automatic int inc(input int x); return x + 1; endfunction
+    int celox_dpi_0_register = 19;
+    initial begin
+        if (start(8'd40) != 41 || bump(41) != 42 || celox_dpi_0_register != 19)
+            $fatal(1, "private helper collision");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int celox_dpi_begin(const svBitVecVal *p) {
+    return svGetScope() ? celox_dpi_cleanup(*p) : -1;
+}
+int celox_dpi_set_import_0_0(int x) { return x + 1; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_generated_header_avoids_cpp_keywords_and_field_collisions() {
         let sv = r#"module top;
     typedef struct {
