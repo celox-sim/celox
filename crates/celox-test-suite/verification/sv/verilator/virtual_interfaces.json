@@ -240,6 +240,28 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Verilator 5.054 reports an internal error for STRUCTSEL at a character assignment to a string in an unpacked structure through a virtual interface (IEEE 1800-2023 6.16, 25.9).",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_internal_error",
+        "evidence": [
+          "src/sv/cases/virtual_interfaces.vtest"
+        ],
+        "id": "sv_verilator_virtual_string_character",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 reports an internal error for STRUCTSEL at a character assignment to a string in an unpacked structure through a virtual interface (IEEE 1800-2023 6.16, 25.9).",
+        "upstream": []
+      },
+      "name": "virtual_interfaces::virtual_string_updates",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Verilator 5.052 aborts with \"Null pointer dereferenced\" at an event control or a `wait` on a member through a static virtual interface variable, even one assigned before the wait. IEEE 1800-2023 9.4.2, 9.4.3 and 25.9 wait on the member of the instance the variable denotes. Celox passes the cases.",
       "expectation": "Simulation",
       "known_issue": {
