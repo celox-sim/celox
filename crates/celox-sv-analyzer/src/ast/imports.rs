@@ -477,13 +477,18 @@ pub(super) fn item_names(id: celox_sv_syntax::BodyItemId, tree: &SyntaxTree) -> 
                 add(&instance.name);
             }
         }
-        // The classes a class item declares (IEEE 1800-2023 8.3).
+        // A nested class belongs to its enclosing class (8.23).
         BodyItemKind::Unconverted { category, .. } if category == "class" => {
             let tokens = native.body_item(id).tokens;
-            for class in &native.classes {
-                if tokens.start <= class.tokens.start && class.tokens.end <= tokens.end {
-                    add(&class.name);
-                }
+            if let Some(class) = native
+                .classes
+                .iter()
+                .filter(|class| {
+                    tokens.start <= class.tokens.start && class.tokens.end <= tokens.end
+                })
+                .min_by_key(|class| class.tokens.start)
+            {
+                add(&class.name);
             }
         }
         // The type a covergroup declares (IEEE 1800-2023 19.3).

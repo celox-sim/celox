@@ -586,6 +586,9 @@ impl BodyBuilder<'_, '_, '_> {
                             }
                         }
                         StatementKind::Loop { kind, body } => {
+                            if let Some(label) = scope::statement_label(native.statement(id)) {
+                                jobs.push(self.enter_scope_name(label));
+                            }
                             let mut prologue = Vec::new();
                             let (kind, condition, scope) = match kind {
                                 LoopSyntax::While(value) => match self.loop_condition(*value)? {
