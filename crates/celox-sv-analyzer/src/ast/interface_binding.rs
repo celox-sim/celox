@@ -1041,7 +1041,9 @@ fn instance_elements(
                     } else {
                         left - offset as i128
                     };
-                    format!("{prefix}[{index}]")
+                    let mut element = prefix.clone();
+                    instances::push_hierarchical_index(&mut element, index);
+                    element
                 })
             })
             .collect();
@@ -1330,11 +1332,14 @@ pub(super) fn actual_handle_key(
         }
     };
     let context = PackedDimensions::new(HashMap::default(), env, aliases);
+    // An index terminates only the escaped component it selects.
+    let mut prefix = String::new();
     for suffix in suffixes.into_iter().rev() {
         match suffix {
             Suffix::Member(name) => {
-                handle.push('.');
-                handle.push_str(&name);
+                prefix.push_str(&handle);
+                prefix.push('.');
+                handle = name;
             }
             Suffix::Index(root) => {
                 let value = constant_binding::bind(root, tree, session, &context)?
@@ -1342,9 +1347,13 @@ pub(super) fn actual_handle_key(
                     .ok_or_else(|| AnalyzerError::InvalidInterfaceSelection {
                         detail: "nonconstant interface index".to_string(),
                     })?;
-                handle.push_str(&format!("[{value}]"));
+                instances::push_hierarchical_index(&mut handle, value);
             }
         }
     }
-    Ok(handle)
+    if prefix.is_empty() {
+        Ok(handle)
+    } else {
+        Ok(prefix + &handle)
+    }
 }

@@ -2122,6 +2122,46 @@ void edit(msg_t *m, const char *s) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_preserves_literal_brackets_in_escaped_actuals() {
+        let sv = r#"module Row;
+    int value;
+    function automatic int get();
+        return value;
+    endfunction
+endmodule
+module top;
+    if (1) begin : g
+        Row \row.id [1:0]();
+        Row \row.id[1] ();
+    end
+    import "DPI-C" context task update(inout int element, inout int literal);
+    export "DPI-C" task tick;
+    task automatic tick();
+        #1;
+    endtask
+    initial begin
+        g.\row.id [1].value = 7;
+        g.\row.id[1] .value = 42;
+        update(g.\row.id [1].value, g.\row.id[1] .value);
+        if ($time != 1 || g.\row.id [1].get() != 8 ||
+            g.\row.id[1] .get() != 44 || g.\row.id [0].get() != 0)
+            $fatal(1, "escaped actuals");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int update(int *element, int *literal) {
+    if (tick()) return 1;
+    *element += 1;
+    *literal += 2;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_selects_negative_instance_indices_by_name() {
         let sv = r#"module Counter;
     int count;
@@ -2151,6 +2191,102 @@ int step(void) {
     svSetScope(caller);
     return status;
 }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_generated_scope_names_accept_escaped_identifier_terminators() {
+        let sv = r#"module Leaf;
+    import "DPI-C" context function int check_scope();
+    initial if (!check_scope()) $fatal(1, "scope %m");
+endmodule
+module top;
+    if (1) begin : g
+        Leaf \d.ev [1:0]();
+        Leaf \d.ev[1] ();
+        Leaf ch$1 [1:0]();
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_scope(void) {
+    svScope self = svGetScope();
+    svScope element = svGetScopeFromName("top.g.\\d.ev [1]");
+    svScope literal = svGetScopeFromName("top.g.\\d.ev[1]");
+    svScope channel = svGetScopeFromName("top.g.ch$1[1]");
+    return self && svGetScopeFromName(svGetNameFromScope(self)) == self &&
+        channel && channel == svGetScopeFromName("\\top .g.\\ch$1 [1]") &&
+        !svGetScopeFromName("top.g.\\ch$1[1]") &&
+        element && literal && element != literal &&
+        svGetScopeFromName("top.g.\\d.ev\t [1]") == element &&
+        svGetScopeFromName("top.g.\\d.ev[1] ") == literal &&
+        !svGetScopeFromName("top.g.\\d.ev[0]") &&
+        !svGetScopeFromName("top.g.\\d.ev [1]x");
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_reads_and_calls_escaped_interface_array_elements() {
+        let sv = r#"interface Bus;
+    int value;
+    function automatic int get_value();
+        return value;
+    endfunction
+endinterface
+module top;
+    import "DPI-C" context function int combine(input int a, input int b);
+    Bus \b.x [1:0]();
+    Bus \b.x[0] ();
+    if (1) begin : g
+        Bus \b.x [1:0]();
+    end
+    initial begin
+        \b.x [0].value = 40;
+        \b.x [1].value = 2;
+        \b.x[0] .value = 7;
+        g.\b.x [1].value = 3;
+        #1;
+        if (combine(\b.x [0].value, \b.x [1].get_value()) != 402 || \b.x[0] .value != 7)
+            $fatal(1, "indexed interface");
+        if (combine(g.\b.x [1].value, g.\b.x [1].get_value()) != 33)
+            $fatal(1, "generated interface");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = "int combine(int a, int b) { return 10 * a + b; }";
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_reads_members_of_hierarchical_arrays_with_escaped_names() {
+        let sv = r#"module Child;
+    struct { int value; } \s.x [2];
+    struct packed { int value; } \s.x[0] [2];
+    initial begin
+        \s.x [0].value = 40;
+        \s.x[0] [1].value = 2;
+    end
+endmodule
+module top;
+    import "DPI-C" context function int combine(input int a, input int b);
+    Child u();
+    initial begin
+        #1;
+        if (combine(u.\s.x [0].value, u.\s.x[0] [1].value) != 402)
+            $fatal(1, "indexed member");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = "int combine(int a, int b) { return 10 * a + b; }";
         for four_state in [false, true] {
             run_dpi(sv, c, four_state).unwrap();
         }

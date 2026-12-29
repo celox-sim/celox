@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 4 descriptions, 0 errors, 0 warnings\nSimulation error: duplicate instance name 'row.id[1]' in the same scope (IEEE 1800-2017 §23.3.2); a second #() override would silently apply to both instances\n",
+      "expectation": "Simulation",
+      "name": "hierarchical_references::escaped_instance_indices_are_separate_from_literal_brackets",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchical_references::foreign_bit_writes_survive_nonblocking_writes_of_other_bits",
