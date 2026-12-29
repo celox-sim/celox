@@ -8044,6 +8044,59 @@ int swap_handles(const svOpenArrayHandle items) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_constant_slices_clip_both_ends_without_crossing_rows() {
+        let sv = r#"module top;
+    int down[3][4:2], up[3][-2:0];
+    int calls;
+    function automatic int row();
+        calls++;
+        return 1;
+    endfunction
+    import "DPI-C" context task edit(inout int a[], inout int b[3], inout int out_of_range[]);
+    export "DPI-C" task tick;
+    task automatic tick();
+        #1;
+        down[1][2] = 93;
+        up[1][-2] = 94;
+    endtask
+    initial begin
+        down[0][2] = 35;
+        down[2][4] = 37;
+        down[1] = '{10, 11, 12};
+        up[1] = '{20, 21, 22};
+        up[2][-2] = 36;
+        edit(down[row()][5:3], up[row()][1:-1], down[2][6:5]);
+        if ($time != 1 || calls != 2 || down[0][2] != 35 || up[2][-2] != 36 ||
+            down[2][4] != 37 ||
+            down[1][4] != 51 || down[1][3] != 52 || down[1][2] != 93 ||
+            up[1][0] != 61 || up[1][-1] != 62 || up[1][-2] != 94)
+            $fatal(1, "constant range crossed a row");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle h, int *b, const svOpenArrayHandle invalid) {
+    int *a = svGetArrayPtr(h);
+    int *empty = svGetArrayPtr(invalid);
+    if (!empty || svSize(invalid, 1) != 2 || empty[0] || empty[1]) return 1;
+    if (!a || svLeft(h, 1) != 0 || svRight(h, 1) != 2 ||
+        a[0] != 0 || a[1] != 10 || a[2] != 11 ||
+        b[0] != 0 || b[1] != 22 || b[2] != 21) return 1;
+    if (tick()) return 1;
+    empty[0] = 71;
+    empty[1] = 72;
+    for (int i = 0; i < 3; i++) {
+        a[i] = 50 + i;
+        b[i] = 60 + i;
+    }
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_indexed_slices_capture_and_clip_each_row_across_a_callback() {
         let sv = r#"module top;
     typedef struct { int data[3][3:0]; int tail; } packet_t;
