@@ -847,7 +847,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "tagged_unions::writable_task_arguments"
                             | "tagged_unions::default_arguments"
                             | "tagged_unions::factory_and_union_arguments"
-                            | "tagged_unions::nested_and_void_constructors",
+                            | "tagged_unions::nested_and_void_constructors"
+                            | "tagged_unions::packed_union_array_field",
                         ) => ("compile_error", "compile", "Unsupported: tagged union"),
                         (
                             "icarus",
@@ -861,6 +862,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "tagged_unions::default_arguments"
                             | "tagged_unions::factory_and_union_arguments"
                             | "tagged_unions::nested_and_void_constructors"
+                            | "tagged_unions::packed_union_array_field"
                             | "tagged_unions::wide_four_state_payload",
                         ) => ("compile_error", "compile", "syntax error"),
                         (

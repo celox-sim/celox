@@ -554,3 +554,26 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq different 1) (assert_eq zeros 1) (assert_eq nan 1))
+
+(case packed_union_array_field
+  (source "packed_union_array_field.sv" #"
+module Top(input bit index, output logic [7:0] result, neighbor);
+    typedef union tagged packed { void Empty; logic [7:0] Data; } item_t;
+    typedef struct { item_t slots[1:0]; } frame_t;
+    frame_t frame;
+    always_comb begin
+        frame.slots[0] = tagged Data 8'h21;
+        frame.slots[1] = tagged Data 8'h43;
+        frame.slots[index].Data[3:0] = 4'h5;
+        result = frame.slots[index].Data;
+        neighbor = frame.slots[!index].Data;
+    end
+endmodule
+"#)
+  (top Top)
+  (modify (set index 0))
+  (assert_eq result 0x25)
+  (assert_eq neighbor 0x43)
+  (modify (set index 1))
+  (assert_eq result 0x45)
+  (assert_eq neighbor 0x21))

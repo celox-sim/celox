@@ -328,7 +328,10 @@ pub(super) fn selected_assignment(
         || (!direct::needs_assignment_context(right, native)
             && chandles::array_operand(left, native, tree, session, dimensions).is_none()
             && chandles::array_operand(right, native, tree, session, dimensions).is_none()
-            && virtual_interfaces::operand(tree, session, right, native, dimensions).is_none())
+            && virtual_interfaces::operand(tree, session, right, native, dimensions).is_none()
+            // The destination supplies the nominal union type even for a
+            // plain integral RHS. Its bits cannot set the tag (7.3.2).
+            && !direct::targets_tagged_union(left, native, tree, session, dimensions)?)
     {
         return Ok(None);
     }
