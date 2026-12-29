@@ -639,21 +639,20 @@ fn enter_subroutine_call(
             {
                 virtual_interfaces::check_output(tree, session, *id, native, dimensions)?;
             }
-            // An open array accepts the actual's bounds. Check its element
-            // type before lowering erases container types to heap handles.
             if let Some(shape) = dimensions
                 .subroutine_param_shapes
                 .get(&name)
                 .and_then(|shapes| shapes.get(position))
             {
                 if let Some(open) = shape.dpi.open {
-                    open.check(shape, *id, native, tree, session, dimensions)?;
-                    // The original actual is an array, while a generated
-                    // adapter forwards a name of its checked element type.
-                    if shape.chandle {
+                    // An open-array actual is an aggregate. Let the DPI
+                    // shape check diagnose incompatible chandle arrays
+                    // after binding, before any scalar use of the value.
+                    if open.rank > 0 && session.types.has_chandle() {
                         permits.grant_array(*id, native);
-                        permits.grant(*id);
                     }
+                    // A generated adapter forwards the element itself.
+                    permits.grant_if(shape.chandle, *id);
                     continue;
                 }
                 // Keep the heap storage of a sequence variable or a
@@ -1195,6 +1194,14 @@ pub(super) fn finish_subroutine_call(
             .subroutine_param_shapes
             .get(&name)
             .and_then(|params| params.get(position));
+        // Bind hierarchical actuals before checking their element type.
+        // Use the original expression, as the bound value may already
+        // represent the array by its heap handle.
+        if let (Some(id), Some(shape)) = (id, formal)
+            && let Some(open) = shape.dpi.open
+        {
+            open.check(shape, id, native, tree, session, dimensions)?;
+        }
         let array = formal.is_some_and(|shape| {
             shape.dpi.sized || shape.dpi.open.is_some_and(|open| open.rank > 0)
         });
@@ -1221,6 +1228,19 @@ pub(super) fn finish_subroutine_call(
                         ..
                     })
                 );
+        if let Some(id) = id
+            && written
+            && matches!(
+                native.expression(ungroup(id, native)).kind,
+                ExprKind::Cast { .. }
+            )
+            && formal.is_some_and(|shape| array || !shape.unpacked.is_empty())
+        {
+            return Err(unsupported(format!(
+                "non-writable argument {} of `{name}`",
+                position + 1
+            )));
+        }
         if let Some(id) = id
             && encoded
             && matches!(

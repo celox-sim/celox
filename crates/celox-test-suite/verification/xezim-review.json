@@ -1950,6 +1950,14 @@
     "sv_nested_module_declaration_scope": {
       "title": "Nested modules with the same name in different parents overwrite each other",
       "standard": "IEEE 1800-2023 23.4"
+    },
+    "sv_nested_fixed_array_cast_on_function_result": {
+      "title": "Nested static casts of an equivalent fixed-array function result lose the middle element",
+      "standard": "IEEE 1800-2023 6.24.1 and 7.6"
+    },
+    "sv_localparam_array_bit_stream_cast": {
+      "title": "A local array parameter loses its elements when initialized by a bit-stream cast from a packed vector",
+      "standard": "IEEE 1800-2023 6.20.2 and 6.24.3"
     }
   },
   "cases": [
@@ -8943,6 +8951,30 @@
       "classification": "xezim_bug",
       "bug": "sv_nested_module_declaration_scope",
       "note": "East.Child declares word and West.Child declares data. Both declarations are local to their parent. In an isolated top, xezim 0.11.7 warns that Child was redefined and rejects the word port. Reversing the two parent declarations instead rejects data. Renaming only West's nested module and its instantiation to OtherChild produces the expected 11 and 23."
+    },
+    {
+      "suite": "sv",
+      "name": "types::fixed_array_casts_preserve_element_order",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_nested_fixed_array_cast_on_function_result",
+      "note": "The type casts preserve each element in declaration order. The result of read_source has 11, 12 and 13, so the middle element must be 12. With xezim 0.11.7 the nested cast of read_source() leaves second at zero even though the function runs once. In an isolated module, removing either cast gives 12. Applying the nested cast to the source variable also gives 12."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::cast_array_parameter_copies_and_overrides",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_localparam_unpacked_array_alias",
+      "note": "IEEE 1800-2023 6.20.2, 6.24.1 and 7.6 preserve the order 11, 12, 13 across the cast and the parameter override, so both codes must be 111213. In isolation xezim 0.11.7 produces 0 twice, even with both casts removed. Spelling the source range directly on src makes child_code 111213. With both ranges explicit and row[5] read directly, local_code stays 0 with the cast and becomes 111213 when row is initialized from src without the cast."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::wide_bit_stream_array_parameter_casts",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_localparam_array_bit_stream_cast",
+      "note": "The cast distributes the 216 bits in declaration order across three 72-bit elements, preserving X and Z. With xezim 0.11.7 in isolation, local_ok is 0 and child_ok is 1 even when all bits are known. Giving row its range directly leaves local_ok at 0 with the cast but makes it 1 with a positional pattern of the three slices. Both forms of the initializer give 0 when a typedef supplies the range of row."
     }
   ]
 }

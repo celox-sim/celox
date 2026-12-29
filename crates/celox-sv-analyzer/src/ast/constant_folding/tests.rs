@@ -3,6 +3,65 @@ use std::{cell::Cell, fmt::Write, path::Path};
 use super::*;
 
 #[test]
+fn constant_streams_place_fields_masks_and_padding_in_array_order() {
+    use crate::ir::{Stream, StreamArg, StreamField};
+    let literal = |text| typecheck::parse_integral_literal(text).unwrap();
+    let mut stream = Stream {
+        args: vec![StreamArg {
+            width: 4,
+            ranges: vec![
+                StreamField {
+                    lsb: Some(0),
+                    width: 4,
+                    two_state: true,
+                },
+                StreamField::bits(0, 4),
+                StreamField {
+                    lsb: None,
+                    width: 4,
+                    two_state: false,
+                },
+            ],
+            element: None,
+        }],
+        slice: None,
+        unpack: false,
+        targets: vec![StreamArg {
+            width: 16,
+            ranges: Vec::new(),
+            element: Some(4),
+        }],
+    };
+    let args = [literal("4'b1xz1")];
+    assert_eq!(
+        packed_stream_literal(&stream, &args),
+        Some(literal("16'b0000_xxxx_1xz1_1001"))
+    );
+    stream.targets[0].width = MAX_CONSTANT_VALUE_BITS + 1;
+    assert!(packed_stream_literal(&stream, &args).is_none());
+}
+
+#[test]
+fn constant_stream_blocks_agree_with_integer_evaluation() {
+    use crate::ir::{Stream, StreamArg};
+    for slice in [None, Some(1), Some(3), Some(7), Some(16)] {
+        let stream = Stream {
+            args: vec![StreamArg::packed(6), StreamArg::packed(4)],
+            slice,
+            unpack: false,
+            targets: vec![StreamArg::packed(12)],
+        };
+        let args = ["6'b100101", "4'b1001"].map(|s| typecheck::parse_integral_literal(s).unwrap());
+        let result = packed_stream_literal(&stream, &args).unwrap();
+        assert_eq!(result.width, 12);
+        assert_eq!(
+            typecheck::integral_literal_as_i128(&result, false),
+            stream.evaluate(&[0b100101, 0b1001])
+        );
+    }
+}
+
+#[test]
 fn nested_resizes_do_not_retry_an_unresolved_operand_at_every_level() {
     let syntax = crate::source_tree::SourceTree::empty();
     let tree = AnalysisContext::unspecialized(&syntax);

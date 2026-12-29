@@ -112,6 +112,17 @@
     },
     {
       "category": "Types",
+      "detail": "types::fixed_array_casts_preserve_element_order at 1424:3: assert_eq second: expected 0xc, got 0x0",
+      "expectation": "Simulation",
+      "name": "types::fixed_array_casts_preserve_element_order",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "types::fixed_chandle_arrays",
