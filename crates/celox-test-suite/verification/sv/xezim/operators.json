@@ -211,6 +211,28 @@
     },
     {
       "category": "Operators",
+      "detail": "operators::inside_real_constants at 2875:3: assert_eq hits: expected 0xf, got 0x4",
+      "expectation": "Simulation",
+      "name": "operators::inside_real_constants",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "operators::inside_real_fixed_arrays at 2898:3: assert_eq hits: expected 0xf, got 0x0",
+      "expectation": "Simulation",
+      "name": "operators::inside_real_fixed_arrays",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "operators::let_captures_generate_parameters_and_signals at 2586:3: assert_eq a: expected 0x4, got 0x9",
       "expectation": "Simulation",
       "name": "operators::let_captures_generate_parameters_and_signals",

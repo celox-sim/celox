@@ -2448,7 +2448,10 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ),
                         (
                             "icarus",
-                            "string::fixed_string_array_inside"
+                            "operators::inside_real_constants"
+                            | "operators::inside_real_fixed_arrays"
+                            | "operators::inside_real_values"
+                            | "string::fixed_string_array_inside"
                             | "string::fixed_string_subarray_inside"
                             | "synthesizable::fixed_array_inside_membership"
                             | "synthesizable::fixed_array_inside_wildcard"

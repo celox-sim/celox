@@ -823,6 +823,7 @@ impl BodyBuilder<'_, '_, '_> {
                             let fill_width = context.map(|ty| ty.width);
                             if let Some(width) = fill_width {
                                 expression_binding::size_inside_fill(&mut selector, width);
+                                selector = expression_binding::inside_selector(selector, context);
                             }
                             output.extend(effects);
                             let mut arrays = HashMap::default();
@@ -839,7 +840,10 @@ impl BodyBuilder<'_, '_, '_> {
                                     }
                                 }
                             }
-                            let containers = if arrays.is_empty() {
+                            let capture = kind == CaseKind::Inside
+                                && !strings
+                                && inlining::effectful(&selector);
+                            let containers = if arrays.is_empty() && !capture {
                                 None
                             } else {
                                 // Compare each label against one saved selector (12.5.4).
@@ -2414,9 +2418,7 @@ impl BodyBuilder<'_, '_, '_> {
                         high: sized(high),
                     },
                 };
-                result.push(CaseLabel::Value(
-                    case.selector.compare_item(item, &self.dims),
-                ));
+                result.push(CaseLabel::Value(case.selector.compare_item(item)));
             }
         }
         Ok(result)

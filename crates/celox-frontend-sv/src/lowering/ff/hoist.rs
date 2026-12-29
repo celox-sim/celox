@@ -850,7 +850,7 @@ impl Ff<'_, '_> {
                 matches!(item, sv::ir::InsideItem::Range { low, high } if self.m.expr_is_string(low) || self.m.expr_is_string(high))
             }) => {
                 let selector = self.heap_operand(expr, Some((32, false)), Some(celox_design::ValueKind::StrRef))?;
-                self.hoist(&inside_as_comparisons(&selector, items, true))?
+                self.hoist(&inside_as_comparisons(&selector, items, true, |_| false))?
             }
             Expr::Inside { expr, items } => Expr::Inside {
                 expr: Box::new(self.hoist(expr)?),

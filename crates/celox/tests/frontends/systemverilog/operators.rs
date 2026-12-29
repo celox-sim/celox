@@ -103,6 +103,54 @@ sv_backends! {
         assert_eq!(sim.get(sim.signal("hits")), 0x7ffu32.into());
     }
 
+    fn inside_captures_the_selector_once_and_keeps_integral_wildcards(sim) {
+        @setup {
+            let source = r#"
+                module Top(output int calls, output bit [7:0] hits);
+                    shortreal rows[2][2];
+                    logic [3:0] key = 4'b01x1;
+                    function automatic real sample();
+                        calls++;
+                        return 1.25;
+                    endfunction
+                    function automatic bit [7:0] last();
+                        calls++;
+                        return 8'hff;
+                    endfunction
+                    initial begin
+                        rows[1][0] = 1.25;
+                        rows[1][1] = -3.5;
+                        hits[0] = sample() inside {0, 1.25};
+                        hits[1] = sample() inside {[1.0:2.0]};
+                        case (sample()) inside
+                            1: hits[2] = 0;
+                            rows[1]: hits[2] = 1;
+                            default: hits[2] = 0;
+                        endcase
+                        hits[3] = -3.5 inside {rows[1]};
+                        hits[4] = key inside {3.5, 4'b01?1};
+                        case (key) inside
+                            3.5: hits[5] = 0;
+                            4'b01?1: hits[5] = 1;
+                            default: hits[5] = 0;
+                        endcase
+                        hits[6] = !((last() + 8'd1) inside {8'd0, 9'd258});
+                        case (last() + 8'd1) inside
+                            8'd0: hits[7] = 0;
+                            9'd256: hits[7] = 1;
+                            default: hits[7] = 0;
+                        endcase
+                    end
+                endmodule
+            "#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("inside_pairs.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("calls")), 5u32.into());
+        assert_eq!(sim.get(sim.signal("hits")), 0xffu32.into());
+    }
+
     fn runtime_inside_fills_match_constant_binding(sim) {
         @setup { let source = r#"
             module Top(input logic [7:0] word, output logic [2:0] result, output logic [2:0] cases);

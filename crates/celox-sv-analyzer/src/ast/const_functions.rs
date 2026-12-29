@@ -3134,11 +3134,11 @@ impl<'a> Frame<'a> {
         let mut result = Some(false);
         for item in items {
             let comparison = match item {
-                InsideItem::Value(item) => ConstExpr::Binary {
-                    left: Box::new(selector.clone()),
-                    op: BinaryOp::EqWildcard,
-                    right: Box::new(self.lower(item)?),
-                },
+                InsideItem::Value(item) => constant_folding::inside_value(
+                    &selector,
+                    self.lower(item)?,
+                    self.scope.constants.functions(),
+                ),
                 InsideItem::Range { low, high } => {
                     let mut bound = |expr: &Expr| {
                         if matches!(expr, Expr::Literal(text) if text == "$") {
