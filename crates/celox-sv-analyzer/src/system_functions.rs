@@ -1294,9 +1294,26 @@ pub struct ContainerLayout {
     /// takes the default of its type has as many default elements (Table
     /// 7-1).
     pub fixed_elements: Option<Box<FixedElements>>,
+    /// A default record for elements with explicit member initializers.
+    /// A null handle alone would give each field its type default.
+    pub record_default: Option<std::sync::Arc<RecordDefault>>,
+}
+
+/// The default of a structure element (IEEE 1800-2023 Table 7-1).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RecordDefault {
+    pub record: Record,
+    /// Sized binary literal in declaration order, including X and Z.
+    pub literal: String,
 }
 
 impl ContainerLayout {
+    /// A non-null element default needs a row of its declared length
+    /// or a record populated with its member defaults.
+    pub fn needs_element_default(&self) -> bool {
+        self.fixed_elements.is_some() || self.record_default.is_some()
+    }
+
     /// Convert an authored element to its heap word, rounding shortreal on store.
     pub fn encode_element<T>(&self, value: T, call: impl FnOnce(SystemFunction, T) -> T) -> T {
         if self.real {
@@ -1341,6 +1358,7 @@ impl ContainerLayout {
             enum_values: None,
             key_enum_values: None,
             fixed_elements: None,
+            record_default: None,
         }
     }
 }

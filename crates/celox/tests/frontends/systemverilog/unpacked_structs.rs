@@ -683,10 +683,6 @@ fn unsupported_and_illegal_uses_are_rejected() {
             "unpacked structure",
         ),
         (
-            "typedef struct { int a = 1; } defaults_t; defaults_t v[2];",
-            "array of unpacked structures with",
-        ),
-        (
             "typedef struct packed { i_t x; } p_t; p_t v;",
             "unsupported packed struct member",
         ),
@@ -755,10 +751,6 @@ fn member_initial_value_boundaries_are_explicit() {
         (
             "module Top; struct packed { int value = 3; } row; endmodule",
             "unsupported packed struct member",
-        ),
-        (
-            "module Top; typedef struct { int value = 3; } row_t; row_t rows[]; endmodule",
-            "dynamic container of an unpacked structure with member initial values",
         ),
         (
             "typedef struct { int value = 3; } row_t; module Top(input row_t row); endmodule",

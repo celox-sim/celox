@@ -276,6 +276,7 @@ pub(in crate::lowering) trait Queries: Traversal {
                         enum_values: None,
                         key_enum_values: None,
                         fixed_elements: None,
+                        record_default: None,
                     };
                     let seen = handle(self, "locator_seen");
                     let position = self.scratch(
@@ -361,6 +362,7 @@ pub(in crate::lowering) trait Queries: Traversal {
                         enum_values: None,
                         key_enum_values: None,
                         fixed_elements: None,
+                        record_default: None,
                     };
                     let seen = handle(self, "locator_seen");
                     stmts.push(local(

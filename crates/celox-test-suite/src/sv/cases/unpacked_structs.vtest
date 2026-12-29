@@ -3272,3 +3272,34 @@ endmodule
     endmodule
   "#)
   (top Top) (run_until 0) (assert_eq good 31))
+
+(case member_initial_values_in_container_elements
+  (source "element_defaults.sv" #"
+    module Top(output bit [5:0] good);
+      typedef struct { int code = 7; int tag = -3; } item_t;
+      class Box;
+        item_t rows[7:5];
+      endclass
+      item_t data[7:5], dyn[], q[$], missing;
+      Box obj;
+      int index;
+      initial begin
+        obj = new;
+        good[0] = data[7].code == 7 && data[5].tag == -3;
+        obj.rows[6].code++;
+        good[1] = obj.rows[6].code == 8 && obj.rows[5].code == 7;
+        dyn = new[2];
+        dyn[0].tag = 12;
+        dyn = new[3](dyn);
+        good[2] = dyn[0].tag == 12 && dyn[1].tag == -3 && dyn[2].code == 7;
+        q = dyn;
+        index = 5;
+        missing = q[index];
+        good[3] = missing.code == 7 && missing.tag == -3;
+        good[4] = q[0].code == 7 && q[0].tag == 12;
+        q[0].code++;
+        good[5] = q[0].code == 8 && q[1].code == 7 && dyn[0].code == 7;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 63))
