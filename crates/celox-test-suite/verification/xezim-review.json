@@ -2050,6 +2050,10 @@
     "sv_wide_real_element": {
       "title": "Real values assigned to wide array elements lose the bits above bit 63",
       "standard": "IEEE 1800-2023 6.12.1, 10.10"
+    },
+    "sv_constant_concatenation_casts": {
+      "title": "Casts of unpacked concatenations lose signed constant array elements",
+      "standard": "IEEE 1800-2023 6.24.1, 10.8, 10.10"
     }
   },
   "cases": [
@@ -9291,6 +9295,14 @@
       "classification": "xezim_bug",
       "bug": "sv_wide_real_element",
       "note": "xezim 0.11.7 converts -3.5 to 0xfffffffffffffffc with 33 zero bits above it in a signed 97-bit queue element. The real value 2^78 converts to zero. A dynamic array, individually named real items and push_back give the same results. The integer control preserves all 97 bits of -4 and the set bit at position 78."
+    },
+    {
+      "suite": "sv",
+      "name": "wide_container_elements::constant_concatenation_casts",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_constant_concatenation_casts",
+      "note": "The signed byte elements -2 and 40 are converted separately to 97 bits in declaration order. A full source array and two slices must give the same pair and a 40-bit word. The function operand yields -3 and 9 in one call. Both standalone and wrapped xezim 0.11.7 give two zero pairs, a two-bit word ([-1:0]) and two zero runtime elements in one call. Slang 12 folds both constant pairs to -2 and 40. Verilator 5.052 and 5.054 reject the static cast."
     }
   ]
 }

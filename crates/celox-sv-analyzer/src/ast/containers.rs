@@ -1444,8 +1444,8 @@ fn numeric_array_item(
         return Ok(None);
     };
     let fixed = match kind {
-        ArrayKind::Fixed(range) => Some(*range),
-        ArrayKind::Dynamic | ArrayKind::Queue { .. } => None,
+        ArrayKind::Fixed(_) => true,
+        ArrayKind::Dynamic | ArrayKind::Queue { .. } => false,
         ArrayKind::Associative { .. } => return Ok(None),
     };
     let Some(destination) = semantic_types::of_type(
@@ -1488,23 +1488,10 @@ fn numeric_array_item(
         )?;
         let value = fixed_array_literal(id, tree, &session.types, dims, &item)?;
         (item, value)
-    } else if let Some(range) = fixed {
+    } else if fixed {
         // Slices and function results are flat values. Split them at
         // the source width before performing any element conversions.
-        let mut ty = Type::numeric(session.types.data(element))
-            .ok_or_else(|| unsupported("numeric array concatenation item"))?;
-        ty.unpacked_ranges_mut().push(UnpackedRange::new(
-            parameters::const_expr_from_i128(range.left),
-            parameters::const_expr_from_i128(range.right),
-        ));
-        ty.bind(&session.types, source);
-        let item = fixed_storage(
-            &ty,
-            &session.types,
-            tree,
-            dims,
-            "numeric concatenation item",
-        )?;
+        let item = numeric_storage(source, tree, &session.types, dims)?;
         let value = expression_binding::array_value(id, native, tree, session, dims)?;
         let value = store_fixed_expression(value, &item)?;
         (item, value)
@@ -1514,12 +1501,39 @@ fn numeric_array_item(
     if equivalent {
         return Ok(Some(value));
     }
+    Ok(Some(convert_numeric_elements(value, &item, target)))
+}
+
+fn numeric_storage(
+    source: semantic_types::TyId,
+    tree: &AnalysisContext<'_>,
+    table: &semantic_types::TyTable,
+    dims: &PackedDimensions,
+) -> Converted<Arc<ContainerType>> {
+    let semantic_types::TyData::Array {
+        kind: semantic_types::ArrayKind::Fixed(range),
+        element,
+    } = *table.data(source)
+    else {
+        return Err(unsupported("fixed numeric array operand"));
+    };
+    let mut ty = Type::numeric(table.data(element))
+        .ok_or_else(|| unsupported("numeric array concatenation item"))?;
+    ty.unpacked_ranges_mut().push(UnpackedRange::new(
+        parameters::const_expr_from_i128(range.left),
+        parameters::const_expr_from_i128(range.right),
+    ));
+    ty.bind(table, source);
+    fixed_storage(&ty, table, tree, dims, "numeric concatenation item")
+}
+
+fn convert_numeric_elements(value: Expr, item: &ContainerType, target: &ContainerType) -> Expr {
     // Numeric elements wider than a word use a record whose handle is
     // unsigned and two-state. Convert the declared field, not that handle.
     let wide = |array: &ContainerType| array.record.as_ref().map(|record| record.fields[0]);
     let shape = |field: crate::system_functions::ObjectField| (field.width, field.four_state);
-    let source_field = wide(&item);
-    Ok(Some(call(
+    let source_field = wide(item);
+    call(
         ContainerOp::ConvertElements {
             signed: source_field.map_or(item.layout.signed, |field| field.signed),
             wide_source: source_field.map(shape),
@@ -1530,7 +1544,7 @@ fn numeric_array_item(
             ..target.layout.clone()
         },
         vec![value],
-    )))
+    )
 }
 
 /// Read a sequence once for assignment or as the initializer of new[].
@@ -1625,37 +1639,155 @@ pub(super) fn fixed_numeric_cast(
     let ty =
         type_names::declared_type(shape).ok_or_else(|| unsupported("fixed array cast type"))?;
     let target = fixed_storage(ty, &session.types, tree, dims, "array cast")?;
-    // Keep scalar integral items in the same flat form as an assignment
-    // pattern. Array parameters need this value before a heap exists.
-    let native = tree.declarations();
-    if !target.layout.real
-        && target.fixed_size() == Some(items.len() as u64)
-        && let Some(signs) = items
-            .iter()
-            .map(|&item| {
-                let ty = expression_types::type_of(tree, session, item, native, dims).ok()?;
-                let semantic_types::TyData::Packed(bits) = session.types.data(ty) else {
-                    return None;
-                };
-                Some(bits.signed)
-            })
-            .collect::<Option<Vec<_>>>()
-    {
-        let element = procedural::dimensions_from_type(&target.element);
-        let mut parts = Vec::with_capacity(items.len());
-        for (&item, signed) in items.iter().zip(signs) {
-            let value =
-                expression_binding::bind_value(item, native, tree, session, dims, Some(&element))?;
-            parts.push(patterns::assignment_value(
-                tree, session, &value, signed, None, &element, dims, false,
-            )?);
-        }
-        // The first declared index occupies the low bits.
-        parts.reverse();
-        return Ok(Expr::Concat(parts));
+    // Parameters are evaluated before the runtime heap exists. Keep a
+    // concatenation of integral scalars and flat arrays in its bit layout.
+    if let Some(value) = flat_integral_cast(items, tree, session, dims, &target)? {
+        return Ok(value);
     }
     let value = fixed_concatenation(id, items, tree, session, dims, &target)?;
     fixed_bits(value, &target)
+}
+
+fn flat_integral_cast(
+    items: &[ExprId],
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Option<Expr>> {
+    use semantic_types::{ArrayKind, TyData};
+
+    let native = tree.declarations();
+    let Some(destination) = semantic_types::of_type(
+        &mut session.types,
+        &tree.functions,
+        &target.element,
+        &dims.const_env,
+    ) else {
+        return Ok(None);
+    };
+    let TyData::Packed(bits) = session.types.data(destination) else {
+        return Ok(None);
+    };
+    let width = bits.bits();
+    let size = u128::from(target.fixed_size().expect("fixed cast"));
+    let limit = constant_folding::MAX_CONSTANT_VALUE_BITS as u128;
+    if width == 0 || size.saturating_mul(width) > limit {
+        return Ok(None);
+    }
+    // Decide the representation before binding any operands. A call
+    // must be bound once even when its result needs a runtime conversion.
+    let mut layout = Vec::with_capacity(items.len());
+    let mut length = 0u128;
+    for &id in items {
+        let Ok(ty) = expression_types::type_of(tree, session, id, native, dims) else {
+            return Ok(None);
+        };
+        let (element, row) = match *session.types.data(ty) {
+            TyData::Array {
+                kind: ArrayKind::Fixed(range),
+                element,
+            } => {
+                if native_type(id, native, tree, session, dims)?.is_some() {
+                    return Ok(None);
+                }
+                (element, Some(range.size()))
+            }
+            _ => (ty, None),
+        };
+        let TyData::Packed(source) = session.types.data(element) else {
+            return Ok(None);
+        };
+        if session.types.assignable(element, destination).is_err() {
+            return Ok(None);
+        }
+        let count = row.unwrap_or(1);
+        if source.bits() == 0 || source.bits().saturating_mul(count) > limit {
+            return Ok(None);
+        }
+        length = length.saturating_add(count);
+        layout.push((id, ty, row, source.bits(), source.signed));
+    }
+    if length != size {
+        return Ok(None);
+    }
+    let element = procedural::dimensions_from_type(&target.element);
+    let mut parts = Vec::with_capacity(items.len());
+    for (id, ty, row, source, signed) in layout {
+        let Some(count) = row else {
+            let value =
+                expression_binding::bind_value(id, native, tree, session, dims, Some(&element))?;
+            parts.push(patterns::assignment_value(
+                tree, session, &value, signed, None, &element, dims, false,
+            )?);
+            continue;
+        };
+        let value = expression_binding::array_value(id, native, tree, session, dims)?;
+        let part = if source == width {
+            Expr::Resize {
+                expr: Box::new(value),
+                width: (count * width) as usize,
+                signed: false,
+            }
+        } else {
+            let flat = substitute_expr_idents(value.clone(), &dims.array_parameter_values);
+            if let Expr::Literal(text) =
+                fold_const_integral_expr_preserving_mask(tree, session, flat, &dims.const_env)
+                && let Some(literal) = typecheck::parse_integral_literal(&text)
+                && source * count == literal.width as u128
+            {
+                resize_integral_row(literal, source as usize, width as usize, signed)
+            } else {
+                // Use the same element conversion as an open array for
+                // a nonconstant row. Capture the source only once.
+                let storage = numeric_storage(ty, tree, &session.types, dims)?;
+                let stored = store_fixed_expression(value, &storage)?;
+                let mut row = target.clone();
+                row.fixed = storage.fixed;
+                let converted = convert_numeric_elements(stored, &storage, &row);
+                fixed_bits(converted, &row)?
+            }
+        };
+        parts.push(if element.is_2state {
+            Expr::Unary {
+                op: UnaryOp::ToTwoState,
+                expr: Box::new(part),
+            }
+        } else {
+            part
+        });
+    }
+    // The first declared index occupies the low bits.
+    parts.reverse();
+    Ok(Some(Expr::Concat(parts)))
+}
+
+/// A wider element extends its own sign and four-state mask. Extending
+/// the entire row would shift the boundaries between adjacent elements.
+fn resize_integral_row(
+    row: typecheck::IntegralLiteral,
+    source: usize,
+    width: usize,
+    signed: bool,
+) -> Expr {
+    let mut result = typecheck::IntegralLiteral {
+        width: row.width / source * width,
+        signed: false,
+        value: Default::default(),
+        mask: Default::default(),
+    };
+    for index in 0..row.width / source {
+        for bit in 0..width {
+            if bit >= source && !signed {
+                break;
+            }
+            let from = (index * source + bit.min(source - 1)) as u64;
+            let to = (index * width + bit) as u64;
+            result.value.set_bit(to, row.value.bit(from));
+            result.mask.set_bit(to, row.mask.bit(from));
+        }
+    }
+    Expr::Literal(typecheck::format_integral_literal_binary(&result))
 }
 
 /// An array contributes each of its elements, including when its own

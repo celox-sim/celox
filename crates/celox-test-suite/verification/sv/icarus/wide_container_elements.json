@@ -146,6 +146,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:5: error: Unable to evaluate parameter S value: '{8'sd40, 8'sd-2}\n<case>/source_0.sv:6: sorry: This cast operation is not yet supported.\n<case>/source_0.sv:7: sorry: This cast operation is not yet supported.\n3 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::constant_concatenation_casts",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
