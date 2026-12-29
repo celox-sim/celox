@@ -718,6 +718,17 @@ mod tests {
     }
 
     #[test]
+    fn callback_bound_merges_ambiguous_array_parameters() {
+        let code = r#"module Child;
+            typedef int row_t[1:0];
+            localparam row_t A = '{8, 7}, B = '{8, 4};
+            localparam row_t W = 1'bx ? A : B;
+            import "DPI-C" context function void consume(input bit [W[1]+W[0]-1:0] data);
+        endmodule"#;
+        assert_eq!(argument(code).unwrap().packed, [(7, 0)]);
+    }
+
+    #[test]
     fn callback_bound_uses_local_array_parameter_elements() {
         let code = r#"module Child;
             localparam int WIDTHS[2] = '{8, 16};

@@ -2507,3 +2507,27 @@ endmodule
 "#)
   (top Top) (run_until 1)
   (assert_eq observed 23))
+
+(case ambiguous_array_parameter_conditionals
+  (four_state)
+  (source "parameter_conditional.sv" #"
+    module Sink #(parameter int DATA[5:3] = '{1,2,3})(output int selected);
+      localparam int VALUE = DATA[5] + DATA[4] + DATA[3];
+      initial selected = VALUE;
+    endmodule
+    module Top(output int sum, output bit [2:0] good);
+      typedef logic [7:0] row_t[5:3];
+      localparam row_t a = '{11,12,13}, b = '{11,14,9};
+      localparam row_t merged = 1'bx ? a : b;
+      localparam row_t chosen = 2'b1x ? b : a;
+      localparam int x[5:3] = '{11,12,13}, y[5:3] = '{11,14,9};
+      Sink #(.DATA(2'b0z ? x : y)) s(sum);
+      initial begin
+        good[0] = merged[5] === 8'd11 && merged[4] === 8'hxx && merged[3] === 8'hxx;
+        good[1] = chosen[5] === 8'd11 && chosen[4] === 8'd14 && chosen[3] === 8'd9;
+        good[2] = a[4] === 8'd12 && b[4] === 8'd14;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq sum 11) (assert_eq good 7))

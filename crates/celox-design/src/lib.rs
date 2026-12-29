@@ -3043,6 +3043,118 @@ pub struct ConditionalLayout {
     pub element: ConditionalElement,
 }
 
+impl ConditionalLayout {
+    /// Merge the (value, mask) planes of an ambiguous conditional (11.4.11).
+    /// Keep an element only when its values are logically equal. Unknown
+    /// bits prevent equality even when the two masks are identical.
+    /// Return None for an invalid element width or floating-point range.
+    pub fn merge_elements(
+        &self,
+        (left, left_mask): (BigUint, BigUint),
+        (right, right_mask): (BigUint, BigUint),
+    ) -> Option<(BigUint, BigUint)> {
+        if self.width == 0
+            || self.element_width == 0
+            || !self.width.is_multiple_of(self.element_width)
+        {
+            return None;
+        }
+        if let ConditionalElement::Real(precision) = self.element
+            && !self.element_width.is_multiple_of(precision.width())
+        {
+            return None;
+        }
+        if let ConditionalElement::Record(record) = &self.element
+            && record.floats.iter().any(|(offset, precision)| {
+                offset
+                    .checked_add(precision.width())
+                    .is_none_or(|end| end > self.element_width)
+            })
+        {
+            return None;
+        }
+        let mut different = left_mask | right_mask;
+        if let ConditionalElement::Real(precision) = self.element {
+            // A subarray may contain several reals. Numeric equality handles
+            // signed zeros and NaN, including NaNs with identical bit patterns.
+            let mut a = left.iter_u64_digits();
+            let mut b = right.iter_u64_digits();
+            for base in (0..self.width).step_by(64) {
+                let a = a.next().unwrap_or_default();
+                let b = b.next().unwrap_or_default();
+                for shift in (0..64).step_by(precision.width()) {
+                    if eval_float_binary(FloatBinaryOp::Eq, precision, a >> shift, b >> shift) == 0
+                    {
+                        different.set_bit((base + shift) as u64, true);
+                    }
+                }
+            }
+        } else {
+            let mut bits = &left ^ &right;
+            if let ConditionalElement::Record(record) = &self.element {
+                // Replace each real field's bitwise difference with the
+                // numerical comparison, including unaligned fields.
+                for base in (0..self.width).step_by(self.element_width) {
+                    for &(offset, precision) in &record.floats {
+                        let start = base + offset;
+                        let value = |payload: &BigUint| {
+                            // Read at most two digits without shifting a copy
+                            // of the entire structure for each member.
+                            let mut words = payload.iter_u64_digits();
+                            let low = words.nth(start / 64).unwrap_or_default();
+                            let shift = start % 64;
+                            if shift == 0 {
+                                low
+                            } else {
+                                (low >> shift) | (words.next().unwrap_or_default() << (64 - shift))
+                            }
+                        };
+                        let equal = eval_float_binary(
+                            FloatBinaryOp::Eq,
+                            precision,
+                            value(&left),
+                            value(&right),
+                        );
+                        for bit in start..start + precision.width() {
+                            bits.set_bit(bit as u64, false);
+                        }
+                        bits.set_bit(start as u64, equal == 0);
+                    }
+                }
+            }
+            different |= bits;
+        }
+        let mut value_bits = left;
+        let mut mask_bits = BigUint::default();
+        for lsb in (0..self.width).step_by(self.element_width) {
+            let bits = lsb as u64..(lsb + self.element_width) as u64;
+            if bits.clone().any(|bit| different.bit(bit)) {
+                for bit in bits {
+                    let (value, mask) = match &self.element {
+                        ConditionalElement::Record(record) => {
+                            let index = bit - lsb as u64;
+                            (
+                                record.default_value.bit(index),
+                                record.default_mask.bit(index),
+                            )
+                        }
+                        ConditionalElement::Logic => (true, true),
+                        _ => (false, false),
+                    };
+                    value_bits.set_bit(bit, value);
+                    if mask {
+                        mask_bits.set_bit(bit, true);
+                    }
+                }
+            }
+        }
+        if value_bits.bits() > self.width as u64 {
+            value_bits &= (BigUint::from(1u8) << self.width) - 1u8;
+        }
+        Some((value_bits, mask_bits))
+    }
+}
+
 /// Leaf type used to compare and default complete elements of an
 /// unpacked conditional expression (IEEE 1800-2023 11.4.11).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
