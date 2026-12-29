@@ -764,13 +764,8 @@ pub(super) fn analyze(
         let Some(parent_elab) = elaborated.get(&parent_id) else {
             continue;
         };
-        let mut positions: HashMap<&str, usize> = HashMap::default();
         for instance in parent_elab.instances() {
-            let position = positions
-                .entry(instance.instance_name.as_str())
-                .or_default();
-            let index = instance.array_index_base + *position;
-            *position += 1;
+            let index = instance.element_index().unwrap_or(0);
 
             let Some(&child_id) = module_ids.get(&LoweredSvModuleKey::instance_key(instance))
             else {

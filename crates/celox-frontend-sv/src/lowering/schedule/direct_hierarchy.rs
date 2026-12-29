@@ -830,7 +830,7 @@ impl Hierarchy<'_> {
                     if *offset >= instance.array_element.map_or(1, |(_, count)| count) {
                         return None;
                     }
-                    let index = instance.array_index_base.checked_add(*offset)?;
+                    let index = instance.element_index().unwrap_or(0);
                     *offset += 1;
                     let key = LoweredSvModuleKey::instance_key(instance);
                     let source = self.source(&key)?;
@@ -1421,7 +1421,7 @@ pub(super) fn connect(
             },
         ));
     }
-    if instance.array_element.is_some() {
+    if instance.element_index().is_some() {
         let first = parent.instances.len();
         let name = &instance.instance_name;
         parent.append(

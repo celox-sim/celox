@@ -92,27 +92,17 @@ pub(super) fn lower_instances(
                 continue;
             }
         }
-        // An instance array is one instance per element, all under one name.
-        // Elements are listed from the lowest index up and numbered from the
-        // lower bound, so the hierarchy uses the declared indices; each keeps
-        // its position in declaration order, which decides its connections.
-        let array_index_base = match instance.array_range() {
+        // List elements in increasing numeric order. Port slicing still
+        // uses declaration order (IEEE 1800-2023 23.3.3.5).
+        let lower_bound = match instance.array_range() {
             Some((left, right)) => {
-                // Every declared index must fit the hierarchy's address type.
-                let base = left.min(right);
-                if base < 0 {
+                if left.max(right) > usize::MAX as i128 {
                     return Err(sv::AnalyzerError::Unsupported(format!(
-                        "module instance array `{}` with a negative index",
+                        "module instance array `{}` with an unaddressable index",
                         instance.name()
                     )));
                 }
-                usize::try_from(left.max(right)).map_err(|_| {
-                    sv::AnalyzerError::Unsupported(format!(
-                        "module instance array `{}` with an unaddressable index",
-                        instance.name()
-                    ))
-                })?;
-                base as usize
+                left.min(right)
             }
             None => 0,
         };
@@ -156,7 +146,7 @@ pub(super) fn lower_instances(
             let mut parameter_overrides: Vec<_> =
                 instance.parameter_overrides().iter().map(lower).collect();
             let mut defparams = Vec::new();
-            let element = array_len.map(|_| (array_index_base + offset) as i128);
+            let element = array_len.map(|_| lower_bound + offset as i128);
             if let Some(mut assigned) = bindings.remove(&element) {
                 // Source order, independent of how many scopes the paths
                 // traversed. A defparam supersedes an instance assignment.
@@ -179,7 +169,12 @@ pub(super) fn lower_instances(
             }
             instances.push(LoweredSvInstance {
                 module_name: instance.module_name().to_string(),
-                instance_name: instance.name().to_string(),
+                instance_name: match element {
+                    Some(index) if index < 0 => {
+                        LoweredSvInstance::negative_name(instance.name(), index)
+                    }
+                    _ => instance.name().to_string(),
+                },
                 force_signals: Vec::new(),
                 interconnect_descriptor: Vec::new(),
                 upward_variant: None,
@@ -198,7 +193,7 @@ pub(super) fn lower_instances(
                     })
                     .collect(),
                 array_element,
-                array_index_base,
+                array_index: element,
                 interface_actuals: instance.interface_actuals().to_vec(),
                 interface_array_actuals: instance.interface_array_actuals().to_vec(),
             });
@@ -791,4 +786,24 @@ pub(super) fn bind_port_patterns(
         })?);
     }
     Ok(())
+}
+
+impl LoweredSvInstance {
+    /// Hierarchy indices use usize. A negative element, like a generated
+    /// scope, carries its complete indexed name and uses a scalar slot.
+    /// Keep the terminator of an escaped identifier before its index.
+    pub(super) fn negative_name(name: &str, index: i128) -> String {
+        let terminator = if name.starts_with('\\') && !name.contains(' ') {
+            " "
+        } else {
+            ""
+        };
+        format!("{name}{terminator}[{index}]")
+    }
+
+    /// A separate index only for elements addressed numerically by the
+    /// hierarchy. Unindexed instances and negative elements both use slot 0.
+    pub(super) fn element_index(&self) -> Option<usize> {
+        self.array_index.and_then(|index| index.try_into().ok())
+    }
 }

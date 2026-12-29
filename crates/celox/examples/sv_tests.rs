@@ -2099,6 +2099,42 @@ void edit(msg_t *m, const char *s) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_selects_negative_instance_indices_by_name() {
+        let sv = r#"module Counter;
+    int count;
+    export "DPI-C" task update;
+    task automatic update(input int delta);
+        #1;
+        count += delta;
+    endtask
+endmodule
+module top;
+    Counter c[1:-1]();
+    import "DPI-C" context task step();
+    initial begin
+        step();
+        if ($time != 1 || c[-1].count != 42 || c[0].count != 0 || c[1].count != 0)
+            $fatal(1, "instance index");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int step(void) {
+    svScope target = svGetScopeFromName("top.c[-1]");
+    if (!target || strcmp(svGetNameFromScope(target), "top.c[-1]") ||
+        target == svGetScopeFromName("top.c[0]")) return 0;
+    svScope caller = svSetScope(target);
+    int status = update(42);
+    svSetScope(caller);
+    return status;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_scope_distinguishes_escaped_instance_arrays_from_literal_indices() {
         let sv = r#"module Row;
     import "DPI-C" context function int row_scope(input int literal_index);
