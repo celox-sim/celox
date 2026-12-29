@@ -11,3 +11,5 @@ rev 1 (initial) 2026-12-29 15:39 UTC
 Honor the declared type for invalid packed indices in four-state mode (11.5.1). Keep part-select padding distinct and handle constant bounds consistently with solved positions.
 
 Add coverage for the reviewed bit-vector part-select and zero-count inline replication. IEEE 11.5.1 distinguishes invalid indices from missing part-select bits. IEEE 11.4.12.1 requires evaluating the repeated operand once even at count zero.
+
+Rebase the reviewed randomization changes on f88b8d7506 and recheck the selection defaults in constraints, nested modules and class property arrays.
