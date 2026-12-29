@@ -258,6 +258,10 @@ impl SuspensionKind {
 }
 
 impl Process {
+    /// Origin of the implicit SystemVerilog process that supplies storage
+    /// defaults before any user initializer can read a variable.
+    pub const STORAGE_INITIALIZER: &'static str = "implicit storage initialization";
+
     /// Only a process that can still run after declaration initialization
     /// needs continuations at the first time-slot boundary. A static
     /// initializer must finish without suspending. Regular forks from it
@@ -1765,6 +1769,14 @@ impl Plan {
             ));
         }
         for (index, p) in self.processes.iter_mut().enumerate() {
+            // An implicit allocation is needed even when a port will
+            // drive the variable at time zero. It contributes no driver.
+            if p.sv_index.is_some()
+                && p.kind == ProcessKind::Initializer
+                && p.origin.construct == Process::STORAGE_INITIALIZER
+            {
+                continue;
+            }
             if p.sv_index.is_some() && p.origin.construct == "always_ff" {
                 for action in &p.actions {
                     driven

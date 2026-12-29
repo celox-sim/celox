@@ -159,6 +159,9 @@ pub(super) fn lower<'a>(
             body = repeated;
         }
         let mut origin = process_origin(source);
+        if initial_processes::initializes_storage(source) {
+            origin.construct = Process::STORAGE_INITIALIZER.into();
+        }
         origin.scope = Some(plan.name.clone());
         context.unrolled = 0;
         let mut features = tasks::Features::default();
