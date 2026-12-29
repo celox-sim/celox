@@ -293,23 +293,53 @@ impl Type {
 
     /// Whether a value of the type may hold a handle of a class that `class`
     /// is true of, as the classes its bindings retain tell, without a table:
-    /// a handle or a fixed-size array of them, a container of any of these,
-    /// or an unpacked structure with such a member (IEEE 1800-2023 8.4, 7.2,
-    /// 7.4, 7.5, 7.8, 7.10).
+    /// a handle or a fixed-size array of them, a container with such
+    /// elements or keys, or an unpacked structure with such a member
+    /// (IEEE 1800-2023 8.4, 7.2, 7.4, 7.5, 7.8, 7.10).
     pub(in crate::ast) fn retains_class(&self, class: &dyn Fn(&str) -> bool) -> bool {
         [&self.binding, &self.element]
             .into_iter()
             .filter_map(semantic_types::Binding::retained_class)
             .any(|name| class(name))
-            || self
-                .container()
-                .is_some_and(|container| container.element.retains_class(class))
+            || self.container().is_some_and(|container| {
+                container.element.retains_class(class)
+                    || container
+                        .key
+                        .as_ref()
+                        .is_some_and(|key| key.retains_class(class))
+            })
             || self.unpacked_struct().is_some_and(|structure| {
                 structure
                     .members()
                     .iter()
                     .any(|member| member.r#type.retains_class(class))
             })
+    }
+
+    /// A virtual interface signature comes from a separate analysis.
+    /// Preserve the class names of its handles and bind them in the
+    /// reader's table, including those inside records and associative
+    /// arrays (7.2, 7.8, 8.4, 25.9).
+    pub(in crate::ast) fn bind_signature_handles(&mut self, table: &mut semantic_types::TyTable) {
+        if !self.retains_class(&|_| true) {
+            return;
+        }
+        let mut pending = vec![self];
+        while let Some(ty) = pending.pop() {
+            for binding in [&mut ty.binding, &mut ty.element] {
+                if let Some(name) = binding.retained_class() {
+                    let id = classes::handle_type_id(table, name);
+                    binding.set(table, id);
+                }
+            }
+            if let Some(record) = ty.structure.declaration_mut() {
+                pending.extend(record.member_types_mut());
+            }
+            if let Some(container) = ty.kept_container.declaration_mut() {
+                pending.push(&mut container.element);
+                pending.extend(container.key.iter_mut());
+            }
+        }
     }
 
     /// The class of an object handle type, or of the elements of a
