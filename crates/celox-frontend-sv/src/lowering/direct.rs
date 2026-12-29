@@ -3064,7 +3064,7 @@ impl<'module> Context<'module> {
                     width: layout.width,
                     signed: false,
                     op: Op::ElementMux(
-                        **layout,
+                        layout.as_ref().clone(),
                         Box::new(self.logical(condition)?),
                         Box::new(self.sized(then_expr, layout.width, false)?),
                         Box::new(self.sized(else_expr, layout.width, false)?),

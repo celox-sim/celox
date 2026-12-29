@@ -167,16 +167,58 @@ fn merge_elements(
             }
         }
     } else {
-        different |= &left.payload ^ &right.payload;
+        let mut bits = &left.payload ^ &right.payload;
+        if let ConditionalElement::Record(record) = &layout.element {
+            // Replace each real field's bitwise difference with the
+            // numerical comparison, including unaligned fields.
+            for base in (0..layout.width).step_by(layout.element_width) {
+                for &(offset, precision) in &record.floats {
+                    let start = base + offset;
+                    let value = |payload: &BigUint| {
+                        // Read at most two digits without shifting a copy
+                        // of the entire structure for each member.
+                        let mut words = payload.iter_u64_digits();
+                        let low = words.nth(start / 64).unwrap_or_default();
+                        let shift = start % 64;
+                        if shift == 0 {
+                            low
+                        } else {
+                            (low >> shift) | (words.next().unwrap_or_default() << (64 - shift))
+                        }
+                    };
+                    let equal = eval_float_binary(
+                        FloatBinaryOp::Eq,
+                        precision,
+                        value(&left.payload),
+                        value(&right.payload),
+                    );
+                    for bit in start..start + precision.width() {
+                        bits.set_bit(bit as u64, false);
+                    }
+                    bits.set_bit(start as u64, equal == 0);
+                }
+            }
+        }
+        different |= bits;
     }
     let mut result = SIRValue::new(left.payload);
-    let unknown = matches!(layout.element, ConditionalElement::Logic);
     for lsb in (0..layout.width).step_by(layout.element_width) {
         let bits = lsb as u64..(lsb + layout.element_width) as u64;
         if bits.clone().any(|bit| different.bit(bit)) {
             for bit in bits {
-                result.payload.set_bit(bit, unknown);
-                if unknown {
+                let (value, mask) = match &layout.element {
+                    ConditionalElement::Record(record) => {
+                        let index = bit - lsb as u64;
+                        (
+                            record.default_value.bit(index),
+                            record.default_mask.bit(index),
+                        )
+                    }
+                    ConditionalElement::Logic => (true, true),
+                    _ => (false, false),
+                };
+                result.payload.set_bit(bit, value);
+                if mask {
                     result.mask.set_bit(bit, true);
                 }
             }
