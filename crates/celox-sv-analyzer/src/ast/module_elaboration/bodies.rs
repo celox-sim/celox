@@ -43,7 +43,10 @@ impl ScopeElaboration<'_> {
             self.ff_processes,
             self.initial_processes,
         ) = if self.imported.declarations_only {
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            // These synthetic assignments carry constant array values
+            // across package and compilation-unit imports. Keep them even
+            // when procedural bodies are omitted for DPI specialization.
+            (Vec::new(), Vec::new(), Vec::new(), array_initial_processes)
         } else if let Some(only_classes) = only_classes {
             let subroutines = procedural::subroutines_of_classes(
                 syntax_tree,

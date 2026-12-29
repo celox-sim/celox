@@ -571,6 +571,14 @@ impl Item {
                 local.insert(name.clone(), value.clone());
                 signedness.insert(name.clone(), value.signed);
             }
+            // The generate-local name refers to the value of this
+            // particular array parameter, just as it does its shape.
+            // Instance overrides are frozen before qualification.
+            if let Some(value) = dimensions.array_parameter_values.get(qualified) {
+                local
+                    .array_parameter_values
+                    .insert(name.clone(), value.clone());
+            }
         }
         // Bind the first component of a dotted name in the nearest
         // enclosing scope (IEEE 1800-2023 23.7, 23.8). A missing member
