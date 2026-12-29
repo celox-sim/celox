@@ -27,16 +27,17 @@ Measured conformance is published on the [verification page](/verification/).
 
 ## Unsupported features {#what-is-not-supported}
 
-Celox rejects pulse control in `specify` blocks (30.7) at compile time.
-This includes `PATHPULSE$` limits and the `pulsestyle_onevent`,
-`pulsestyle_ondetect`, `showcancelled` and `noshowcancelled` declarations.
-Module path delays and timing checks have [partial support](#partial-support).
+Celox rejects pulse style and cancellation declarations in `specify` blocks
+(30.7.4) at compile time. These are `pulsestyle_onevent`, `pulsestyle_ondetect`,
+`showcancelled` and `noshowcancelled`.
+Module path pulse limits have [partial support](#partial-support).
 
 ## Partially supported features {#partial-support}
 
 | Feature | Supported | Not supported |
 | --- | --- | --- |
 | Checker instantiation (17.3) | Module items that instantiate a checker declared at compilation-unit or module scope | Instantiations in procedural code |
+| Module path pulse limits (30.7.1) | In a `specify` block, `specparam PATHPULSE$ = (2)` rejects pulses narrower than two time units and preserves the path delay. `PATHPULSE$a$y` overrides the module default for the path from `a` to `y`. In a multiple path declaration the first input and output select the limit for all pairs | Separate reject and error limits, limits longer than the path delay, paths without one fixed delay and limit per output, vector outputs, edge-sensitive paths and SDF annotation |
 | System timing checks (31) | `$setup`, `$hold`, `$recovery` and `$removal` in `specify` blocks, subject to the [timing restrictions](#ports-and-gates) | Other checks, including `$setuphold` and `$recrem` |
 | `disable` (9.6.2) | Named blocks and module-scope tasks in the same instance | Targets in another instance. See also [call and scope restrictions](#timing-controls) |
 | Parallel blocks (9.3.2) | `fork` with `join`, `join_any` or `join_none` in `initial` and `always` processes | `fork` in `always_ff`. See [process scheduling](#timing-controls) for initialization and `final` |

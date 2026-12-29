@@ -1373,7 +1373,7 @@ impl Parser<'_> {
             let start = self.at;
             let item = match self.peek() {
                 "specparam" => self
-                    .parameter_declaration()
+                    .parameter_declaration_in_scope(true)
                     .map(|id| block.declarations.push(id)),
                 "(" | "if" | "ifnone" => self.module_path().map(|path| block.paths.push(path)),
                 "pulsestyle_onevent"
@@ -1561,10 +1561,17 @@ impl Parser<'_> {
     }
 
     pub(super) fn parameter_declaration(&mut self) -> Result<ParameterDeclarationId> {
+        self.parameter_declaration_in_scope(false)
+    }
+
+    fn parameter_declaration_in_scope(
+        &mut self,
+        in_specify: bool,
+    ) -> Result<ParameterDeclarationId> {
         let start = self.at;
         let specparam = self.eat("specparam");
         let parameters = if specparam {
-            self.specparam_assignments()?
+            self.specparam_assignments(in_specify)?
         } else {
             self.parameters(";")?
         };
@@ -1594,7 +1601,7 @@ impl Parser<'_> {
     }
 
     /// specparam [packed_dimension] name = constant_mintypmax_expression, ...
-    fn specparam_assignments(&mut self) -> Result<Vec<Parameter>> {
+    fn specparam_assignments(&mut self, in_specify: bool) -> Result<Vec<Parameter>> {
         let start = self.at;
         let data_type = self.implicit_type()?;
         if self.peek() == "[" {
@@ -1609,11 +1616,25 @@ impl Parser<'_> {
         loop {
             let start = self.at;
             let name = self.name()?;
-            if name.value().starts_with("PATHPULSE$") {
+            let pulse = name.value().starts_with("PATHPULSE$");
+            if pulse && (!in_specify || !self.types[data_type.0].packed_dimensions.is_empty()) {
                 return Err(self.unsupported("PATHPULSE$ specify parameter"));
             }
             self.expect("=")?;
-            let value = self.constant_parameter_expression()?;
+            let value = if pulse {
+                // A single limit is both the reject and error limit (30.7.1).
+                self.expect("(")?;
+                let value = self.constant_parameter_expression()?;
+                if self.peek() == "," {
+                    return Err(
+                        self.unsupported("PATHPULSE$ with separate reject and error limits")
+                    );
+                }
+                self.expect(")")?;
+                value
+            } else {
+                self.constant_parameter_expression()?
+            };
             let id = ParameterId(self.next_parameter_id);
             self.next_parameter_id += 1;
             parameters.push(Parameter {

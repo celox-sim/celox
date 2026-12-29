@@ -715,6 +715,37 @@ mod tests {
     }
 
     #[test]
+    fn pulse_limits_validate_values_terminals_and_supported_delays() {
+        let analyze = |items: &str| {
+            let code = format!(
+                "module M(input wire a,b, output wire y); assign y = a; specify {items} endspecify endmodule"
+            );
+            crate::analyze_source(&code, Path::new("pulse.sv")).unwrap_err()
+        };
+        for limit in ["-1", "a", "1'bx"] {
+            analyze(&format!("specparam PATHPULSE$=({limit}); (a=>y)=5;"));
+        }
+        for name in ["PATHPULSE$a$missing", "PATHPULSE$y$a", "PATHPULSE$a$b"] {
+            assert!(matches!(
+                analyze(&format!("specparam {name}=(1); (a=>y)=5;")),
+                AnalyzerError::InvalidModulePathTerminal { .. }
+            ));
+        }
+        for items in [
+            "specparam PATHPULSE$=(1,2); (a=>y)=5;",
+            "specparam PATHPULSE$=(1); (a=>y)=(5,6);",
+            "specparam PATHPULSE$=(6); (a=>y)=5;",
+            "specparam PATHPULSE$a$y=(1); (a=>y)=5; (b=>y)=5;",
+        ] {
+            let err = analyze(items);
+            assert!(
+                matches!(&err, AnalyzerError::Unsupported(s) if s.contains("PATHPULSE$")),
+                "{items}: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn module_paths_reject_drivers_requiring_additional_timing_rules() {
         for (driver, paths, reason) in [
             (

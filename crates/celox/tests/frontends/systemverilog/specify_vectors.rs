@@ -3,6 +3,87 @@ use celox::Simulation;
 use std::path::Path;
 
 sv_backends! {
+    fn pulse_limit_for_first_pair_overrides_the_module_default(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Cell(input wire a, b, output wire y, z, w);
+                    assign y = a ^ b;
+                    assign z = a | b;
+                    assign w = a;
+                    specify
+                        (b, a *> z, y) = 6;
+                        (a => w) = 6;
+                    endspecify
+                    specify
+                        specparam SHORT = 1;
+                        specparam PATHPULSE$b$z = (SHORT);
+                        specparam PATHPULSE$a$y = (5);
+                        specparam PATHPULSE$ = (4);
+                    endspecify
+                endmodule
+                module Top(output wire y, z, w);
+                    bit a, b;
+                    Cell dut(a, b, y, z, w);
+                    initial begin
+                        #10 a = 1;
+                        #2 a = 0;
+                        #8 a = 1;
+                        #4 a = 0;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("paths.sv"))], "Top").four_state(false);
+        // The first pair, b and z, sets the limit for all four
+        // connections. Only w uses the module default (30.7.1).
+        for (time, yz, w) in [(15, 0u8, 0u8), (16, 1, 0), (18, 0, 0), (26, 1, 1), (30, 0, 0)] {
+            sim.run_until(time).unwrap();
+            for (name, expected) in [("y", yz), ("z", yz), ("w", w)] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name} at {time}");
+            }
+        }
+    }
+
+    fn zero_pulse_limit_preserves_in_flight_transitions_across_restore(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Cell(input wire a, output wire q);
+                    assign q = a;
+                    specify
+                        specparam PATHPULSE$ = (0);
+                        (a => q) = 6;
+                    endspecify
+                endmodule
+                module Top(output wire [1:0] observed);
+                    logic a;
+                    wire q;
+                    Cell dut(a, q);
+                    assign observed = (q === 1'bz) ? 3 : (q === 1'bx) ? 2 : q;
+                    initial begin
+                        a = 0;
+                        #10 a = 1;
+                        #1 a = 1'bz;
+                        #1 a = 1'bx;
+                        #1 a = 0;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("edges.sv"))], "Top").four_state(true);
+        let observed = sim.signal("observed");
+        sim.run_until(14).unwrap();
+        let saved = sim.checkpoint().unwrap();
+        for pass in 0..2 {
+            if pass == 1 {
+                sim.restore(&saved).unwrap();
+            }
+            for (time, value) in [(15, 0u8), (16, 1), (17, 3), (18, 2), (19, 0)] {
+                sim.run_until(time).unwrap();
+                assert_eq!(sim.get(observed), value.into(), "pass {pass}, tick {time}");
+            }
+        }
+    }
+
     fn parallel_paths_preserve_bit_order_and_independent_pending_changes(sim) {
         @setup {
             let source = r#"

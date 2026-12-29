@@ -170,7 +170,7 @@ fn specparam_result(tool: &str, name: &str) -> Option<(&'static str, &'static st
             | "module_path_four_state"
             | "module_path_transition_tables",
         ) => ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0"),
-        ("icarus", "module_path_inertial" | "scalar_module_paths") => {
+        ("icarus", "module_path_inertial" | "module_path_pulse_limit" | "scalar_module_paths") => {
             ("mismatch", "execute", "assert_eq y: expected 0x0, got 0x1")
         }
         ("icarus", "module_path_rounding") => {
@@ -274,6 +274,9 @@ fn specparam_result(tool: &str, name: &str) -> Option<(&'static str, &'static st
             "compile",
             "Expecting expression to be constant, but variable isn't const: 'D'",
         ),
+        ("xezim", "module_path_pulse_limit") => {
+            ("mismatch", "execute", "assert_eq y: expected 0x1, got 0x0")
+        }
         ("xezim", "local_enumerators_shadow_later_specparam") => (
             "mismatch",
             "execute",
