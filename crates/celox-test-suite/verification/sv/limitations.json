@@ -3464,6 +3464,8 @@
       "icarus": [
         "interfaces::forwarded_struct_view",
         "interfaces::interface_struct_member_bindings",
+        "mailboxes::virtual_record_array_element",
+        "mailboxes::virtual_record_receive",
         "unpacked_structs::assignment_patterns",
         "unpacked_structs::class_properties",
         "unpacked_structs::class_properties_inheritance_and_collections",
@@ -4256,6 +4258,7 @@
         "mailboxes::first_hierarchical_mailbox_argument",
         "mailboxes::hierarchical_mailbox_destinations",
         "mailboxes::imported_task_updates_mailbox",
+        "mailboxes::virtual_record_receive",
         "virtual_interfaces::virtual_record_snapshot"
       ]
     }

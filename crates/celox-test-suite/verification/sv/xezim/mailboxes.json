@@ -54,6 +54,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "mailboxes::virtual_record_array_element at 1533:3: assert_eq saved: expected 0x13, got 0x0",
+      "expectation": "Simulation",
+      "name": "mailboxes::virtual_record_array_element",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "mailboxes::virtual_record_receive at 1501:3: assert_eq first: expected 0x25, got 0x0",
+      "expectation": "Simulation",
+      "name": "mailboxes::virtual_record_receive",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

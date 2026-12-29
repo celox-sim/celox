@@ -1463,3 +1463,71 @@ endmodule
 "#)
   (top Top) (run_until 3)
   (assert_eq first 23) (assert_eq second 41))
+
+(case virtual_record_receive
+  ; A get holds a reference to the selected unpacked member across a
+  ; change of the handle. A later try_peek uses the new instance
+  ; (IEEE 1800-2023 13.5.2, 15.4.5, 15.4.8, 25.9).
+  (source "receive.sv" #"
+package P;
+    typedef struct { int id; bit valid; } Header;
+    typedef struct { Header h; int payload; } Packet;
+endpackage
+interface Bus;
+    P::Packet packet;
+endinterface
+module Top(output int first, second, keep, ok, count);
+    Bus a(), b();
+    virtual Bus v;
+    mailbox q = new;
+    initial begin
+        a.packet.payload = 85;
+        v = a;
+        q.get(v.packet.h.id);
+        q.put(int'(42));
+        ok = q.try_peek(v.packet.h.id);
+        first = a.packet.h.id;
+        second = b.packet.h.id;
+        keep = a.packet.payload;
+        count = q.num();
+    end
+    initial begin
+        #1 v = b;
+        #1 q.put(int'(37));
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first 37) (assert_eq second 42)
+  (assert_eq keep 85) (assert_eq ok 1) (assert_eq count 1))
+
+(case virtual_record_array_element
+  ; Both the handle and the array index select the ref argument
+  ; at the call, before the task waits for a message.
+  (source "element.sv" #"
+interface Bus;
+    typedef struct { int words[2]; } Packet;
+    Packet packet;
+endinterface
+module Top(output int saved, other, current);
+    Bus a(), b();
+    virtual Bus v;
+    mailbox #(int) q = new;
+    int index;
+    initial begin
+        v = a;
+        index = 1;
+        q.peek(v.packet.words[index]);
+        saved = a.packet.words[1];
+        other = a.packet.words[0];
+        current = b.packet.words[0];
+    end
+    initial begin
+        #1 v = b;
+        index = 0;
+        #1 q.put(19);
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq saved 19) (assert_eq other 0) (assert_eq current 0))
