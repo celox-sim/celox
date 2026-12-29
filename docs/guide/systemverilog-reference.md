@@ -61,9 +61,11 @@ Celox reports unimplemented calls by name even in unused code.
 
 ### Ports, nets, `defparam`, and gate primitives {#ports-and-gates}
 
-Celox accepts `const ref` on module ports as an extension. IEEE 1800-2023
-allows `const ref` on subroutine arguments (13.5.2). Module port declarations
-use `ref` without `const` (23.2.2.1, 23.2.2.2).
+Celox accepts `const ref` on module and program ports as a
+read-only reference and issues one [`const_ref_port`](./celox-toml.md#diagnostics)
+warning per declaration. Strict mode makes this an error. IEEE 1800-2023
+port declarations use `ref` without `const` (23.2.2.1, 23.2.2.2).
+Subroutine arguments may use `const ref` without a warning (13.5.2).
 
 | Feature | Not supported |
 | --- | --- |

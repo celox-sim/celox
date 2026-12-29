@@ -1179,6 +1179,17 @@ fn systemverilog_extensions_warn_by_default_and_error_in_strict_mode() {
 
     for (code, source, count) in [
         (
+            "const_ref_port",
+            "module Read(const ref int a, b); endmodule
+             module Legacy(a, b); const ref int a, b; endmodule
+             module Top;
+                int x, y;
+                Read first(x, y), second(y, x);
+                Legacy third(x, y);
+             endmodule",
+            2,
+        ),
+        (
             "packed_to_unpacked_assignment",
             "module Child(input logic [7:0] data[2], output wire [15:0] packed_data);
                 assign packed_data = {data[0], data[1]};
@@ -1328,6 +1339,62 @@ fn systemverilog_extensions_warn_by_default_and_error_in_strict_mode() {
             .unwrap();
         assert!(!sim.warnings().iter().any(matches_code));
     }
+}
+
+#[test]
+fn const_ref_port_warnings_follow_the_instantiated_nested_module() {
+    use miette::Diagnostic;
+    use std::path::Path;
+
+    let source = r#"module East;
+        module Read(const ref int a); endmodule
+        int x;
+        Read first(x), second(x);
+    endmodule
+    module West;
+        module Read(ref int a); endmodule
+        int x;
+        Read reader(x);
+    endmodule
+    module Read(ref int a); endmodule
+    module Top;
+        int x;
+        Read reader(x);
+    endmodule"#;
+    for (top, count) in [("East", 1), ("West", 0), ("Top", 0)] {
+        let sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("nested.sv"))], top)
+            .build()
+            .unwrap();
+        let warnings = sim.warnings().iter().filter(|w| {
+            w.code()
+                .is_some_and(|code| code.to_string() == "const_ref_port")
+        });
+        assert_eq!(warnings.count(), count, "{top}: {:?}", sim.warnings());
+    }
+}
+
+#[test]
+fn standard_ref_ports_and_const_ref_formals_are_quiet_in_strict_mode() {
+    use std::path::Path;
+
+    let source = r#"module Read(ref int a);
+        function automatic int read(const ref int x);
+            return x;
+        endfunction
+        task automatic show(const ref int x);
+            $display("%0d", read(x));
+        endtask
+        initial show(a);
+    endmodule
+    module Top;
+        int x;
+        Read child(x);
+    endmodule"#;
+    let sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("ref.sv"))], "Top")
+        .strict(true)
+        .build()
+        .unwrap();
+    assert!(sim.warnings().is_empty());
 }
 
 #[test]

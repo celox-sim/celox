@@ -1723,6 +1723,14 @@ sv_backends! {
     }
 }
 
+// These aliasing tests count latch diagnostics and use the read-only
+// port extension. Keep all other strict-mode diagnostics enabled.
+fn allow_const_ref_ports() -> celox::DiagnosticPolicy {
+    let mut policy = celox::DiagnosticPolicy::default();
+    policy.set("const_ref_port", celox::DiagnosticLevel::Allow);
+    policy
+}
+
 #[test]
 fn aliased_comb_controls_with_reports_keep_their_activation() {
     let source = r#"
@@ -1740,6 +1748,7 @@ fn aliased_comb_controls_with_reports_keep_their_activation() {
     "#;
     let build = || {
         celox::Simulation::from_sv_sources(vec![(source, Path::new("alias_report.sv"))], "Top")
+            .diagnostic_policy(allow_const_ref_ports())
             .four_state(false)
     };
     fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
@@ -1768,6 +1777,7 @@ fn aliased_activation_checks_each_concatenated_output_separately() {
     endmodule"#;
     let build = || {
         celox::Simulation::from_sv_sources(vec![(source, Path::new("parts.sv"))], "Top")
+            .diagnostic_policy(allow_const_ref_ports())
             .four_state(true)
             .strict(true)
     };
@@ -1798,6 +1808,7 @@ fn aliased_activations_keep_static_loop_coverage() {
                     vec![(&source, Path::new("alias_loop.sv"))],
                     "Top",
                 )
+                .diagnostic_policy(allow_const_ref_ports())
                 .four_state(four_state)
                 .strict(true)
             };
@@ -1849,6 +1860,7 @@ fn exhaustive_cases_in_aliased_activations_preserve_strict_policy() {
         );
         let build = || {
             celox::Simulation::from_sv_sources(vec![(&source, Path::new("exhaustive.sv"))], "Top")
+                .diagnostic_policy(allow_const_ref_ports())
                 .four_state(true)
                 .strict(true)
         };
@@ -1880,6 +1892,7 @@ fn disjoint_ref_bits_only_warn_on_incomplete_outputs() {
                 vec![(source.as_str(), Path::new("disjoint_ref.sv"))],
                 "Top",
             )
+            .diagnostic_policy(allow_const_ref_ports())
         };
         assert_eq!(
             build().build_cranelift().unwrap().warnings().len(),
@@ -1918,6 +1931,7 @@ fn a_read_through_a_ref_alias_preserves_unrelated_latch_diagnostics() {
     "#;
     let build = || {
         celox::Simulation::from_sv_sources(vec![(source, Path::new("alias_and_latch.sv"))], "Top")
+            .diagnostic_policy(allow_const_ref_ports())
     };
     fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
         assert_eq!(sim.warnings().len(), 1, "{:?}", sim.warnings());

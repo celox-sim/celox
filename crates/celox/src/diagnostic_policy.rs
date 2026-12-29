@@ -26,9 +26,10 @@ pub enum DiagnosticLevel {
 /// diagnostic severity at all. The `[compatibility]` opt-in of the same
 /// name selects per-block temporaries, which changes simulation
 /// results, so it is controlled by that boolean, never by a level.
-pub(crate) const STRICT_CODES: [&str; 16] = [
+pub(crate) const STRICT_CODES: &[&str] = &[
     "mixed_timescale",
     "duplicate_module",
+    "const_ref_port",
     "interface_array_query",
     "interface_array_parameter",
     "unpacked_port_default",
