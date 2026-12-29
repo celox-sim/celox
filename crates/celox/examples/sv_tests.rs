@@ -5913,6 +5913,65 @@ int start(batch_t *b) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_argument_width_uses_the_default_member_of_a_static_result() {
+        let sv = r#"module top;
+    typedef struct { int n = 7; } item_t;
+    function item_t get_defaults();
+    endfunction
+    function automatic int width();
+        item_t tmp = get_defaults();
+        return tmp.n;
+    endfunction
+    localparam int N = width();
+    import "DPI-C" function int examine(input bit [N-1:0] data);
+    bit [N-1:0] word;
+    initial begin
+        word = '1;
+        if (examine(word) != 127) $fatal(1, "default result");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int examine(const svBitVecVal *data) { return data[0]; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_record_defaults_initialize_each_automatic_export_after_copy_in() {
+        let sv = r#"module top;
+    typedef struct { int n = 7; real weight = 1.25; logic [4:0] flags = 3; } item_t;
+    import "DPI-C" context task round_trip(input item_t x, inout item_t y, output int ok);
+    export "DPI-C" task produce;
+    task automatic produce(output item_t z, input int delta);
+        #1;
+        z.n += delta;
+        z.weight += 2.0;
+    endtask
+    item_t a,b;
+    int ok;
+    initial begin
+        a = '{11,2.5,13};
+        b = '{12,4.5,14};
+        round_trip(a,b,ok);
+        if (!ok || $time != 2 || b.n != 9 || b.weight != 3.25 || b.flags !== 3)
+            $fatal(1,"record copy");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int round_trip(const item_t *x, item_t *y, int *ok) {
+    *ok = x->n == 11 && x->weight == 2.5 && y->n == 12 && y->weight == 4.5;
+    if (produce(y, 1)) return 1;
+    *ok &= y->n == 8 && y->weight == 3.25 && y->flags[0].aval == 3 && !y->flags[0].bval;
+    return produce(y, 2);
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_exported_tasks_keep_string_members_through_return() {
         let sv = r#"module top;
     typedef struct { byte length; string name; string words[2:1]; } item_t;

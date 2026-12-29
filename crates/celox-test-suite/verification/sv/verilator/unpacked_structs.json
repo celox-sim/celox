@@ -654,6 +654,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::member_initial_values_in_subroutine_interfaces at 3205:27: assert_eq good: expected 0x1f, got 0xf",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::member_initial_values_in_subroutine_interfaces",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-WIDTHEXPAND: <case>/source_0.sv:9:22: Operator ADD expects 32 bits on the RHS, but RHS's STRUCTSEL 'tag' generates 8 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    9 |         return tmp.n + tmp.tag;\n      |                      ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.052\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Error: <case>/source_0.sv:11:26: Expecting expression to be constant, but can't determine constant for FUNCREF 'read'\n                                : ... note: In instance 'celox_suite_tb.dut'\n        <case>/source_0.sv:5:14: ... Location of non-constant STRUCTSEL 'n': Unknown node type, perhaps missing visitor in SimulateVisitor\n        <case>/source_0.sv:8:22: ... Called from 'step()' with parameters:\n           amount = 32'h1\n        <case>/source_0.sv:11:26: ... Called from 'read()' with parameters:\n           amount = ?32?h1\n   11 |       localparam int A = read(1);\n      |                          ^~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:12:26: Expecting expression to be constant, but can't determine constant for FUNCREF 'read'\n                                : ... note: In instance 'celox_suite_tb.dut'\n        <case>/source_0.sv:5:14: ... Location of non-constant STRUCTSEL 'n': Unknown node type, perhaps missing visitor in SimulateVisitor\n        <case>/source_0.sv:8:22: ... Called from 'step()' with parameters:\n           amount = 32'h2\n        <case>/source_0.sv:12:26: ... Called from 'read()' with parameters:\n           amount = ?32?h2\n   12 |       localparam int B = read(2);\n      |                          ^~~~\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::constant_structure_results",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

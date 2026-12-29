@@ -1902,6 +1902,14 @@
     "sv_generate_sibling_call": {
       "title": "A hierarchical call skips the sibling in its enclosing generate block",
       "standard": "IEEE 1800-2023 23.8, 23.8.1"
+    },
+    "sv_structure_output_member_values": {
+      "title": "A task output of unpacked structure type loses declared initial values and updates to its members",
+      "standard": "IEEE 1800-2023 7.2.2, 13.3.2, 13.5.1"
+    },
+    "sv_constant_record_results": {
+      "title": "An unpacked structure result loses its member initializers during constant evaluation",
+      "standard": "IEEE 1800-2023 7.2.2, 13.4.1, 13.4.3"
     }
   },
   "cases": [
@@ -8775,6 +8783,22 @@
       "classification": "xezim_bug",
       "bug": "sv_generate_sibling_call",
       "note": "The interface instance row[0].c calls src.adjust(40) through its read_value function. Its sibling has BIAS 1, so the result is 41 as in Icarus 13. xezim 0.11.7 returns 43 from the outer instance. Verilator 5.052 and 5.054 reject the dotted call."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::member_initial_values_in_subroutine_interfaces",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_structure_output_member_values",
+      "note": "The automatic task's output starts at {7,-3} and becomes {17,-3}. The static task increments its output on each call, producing {8,-3} then {9,-3} (7.2.2, 13.3.2). Without the adapter, xezim 0.11.7 passes both function checks but fails all three task checks and prints {0,0} twice for the static output. Verilator 5.052 and 5.054 pass the automatic task and print {8,-3} twice."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::constant_structure_results",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_constant_record_results",
+      "note": "Each constant call starts with n = 7 and tag = -3, yielding widths 5 and 6. The static result at simulation time starts independently and retains the first update, yielding 7 then 11. In a standalone top xezim 0.11.7 gives 1 and 2 at elaboration and 7 then 8 at runtime. Instantiating it under a wrapper gives two zero parameters and hence two widths of 2 ([-1:0]), also with explicit assignments to both fields. Verilator 5.052 rejects the constant member selection. 5.054 computes a first width of 1."
     }
   ]
 }

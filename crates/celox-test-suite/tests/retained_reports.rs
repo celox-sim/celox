@@ -1525,7 +1525,9 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::arrays_of_records_as_members_four_state"
                             | "unpacked_structs::conditional_integral_struct_elements"
                             | "unpacked_structs::conditional_record_array_comparisons"
+                            | "unpacked_structs::constant_structure_results"
                             | "unpacked_structs::arrays_of_records_as_members"
+                            | "unpacked_structs::member_initial_values_in_subroutine_interfaces"
                             | "unpacked_structs::real_member_format"
                             | "unpacked_structs::real_member_nonblocking_copy"
                             | "unpacked_structs::real_member_port_patterns"
@@ -1534,6 +1536,32 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::real_members_copy_and_patterns"
                             | "wide_container_elements::bits_of_popped_record_and_vector",
                         ) => ("compile_error", "compile", "Unpacked structs not supported"),
+                        ("verilator", "unpacked_structs::constant_structure_results") => (
+                            "compile_error",
+                            "compile",
+                            "Location of non-constant STRUCTSEL 'n'",
+                        ),
+                        ("xezim", "unpacked_structs::constant_structure_results") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0x5, got 0x2",
+                        ),
+                        (
+                            "verilator",
+                            "unpacked_structs::member_initial_values_in_subroutine_interfaces",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x1f, got 0xf",
+                        ),
+                        (
+                            "xezim",
+                            "unpacked_structs::member_initial_values_in_subroutine_interfaces",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq good: expected 0x1f, got 0x3",
+                        ),
                         ("verilator", "unpacked_structs::real_members_copy_and_patterns") => (
                             "mismatch",
                             "execute",
