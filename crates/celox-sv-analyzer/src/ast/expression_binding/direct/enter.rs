@@ -1189,7 +1189,7 @@ fn enter_inside(
         .iter()
         .map(|(id, _)| inside_element_type(tree, session, *id, native, dimensions))
         .collect();
-    let mut types = types.iter().map(|id| id.map(|id| session.types.data(id)));
+    let types = types.iter().map(|id| id.map(|id| session.types.data(id)));
     let is_string =
         |ty: Option<&semantic_types::TyData>| matches!(ty, Some(semantic_types::TyData::String));
     let comparison = if types.clone().any(is_string) {
@@ -1198,21 +1198,7 @@ fn enter_inside(
         }
     } else {
         // An array contributes its element type. An open bound contributes no operand.
-        let context = types.try_fold(
-            ExprType {
-                width: 1,
-                signed: true,
-            },
-            |context, ty| {
-                let semantic_types::TyData::Packed(packed) = ty? else {
-                    return None;
-                };
-                Some(ExprType {
-                    width: context.width.max(usize::try_from(packed.bits()).ok()?),
-                    signed: context.signed && packed.signed,
-                })
-            },
-        );
+        let context = inside_context(types);
         InsideComparison::Numeric { context }
     };
     Ok((Finish::Inside(*left, ranges, comparison), children))

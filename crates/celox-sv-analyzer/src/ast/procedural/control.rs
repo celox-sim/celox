@@ -50,6 +50,11 @@ struct IfState {
     index: usize,
     branches: Vec<(Expr, Vec<Stmt>)>,
 }
+struct ContainerCase {
+    selector: array_reductions::SetOperand,
+    arrays: HashMap<celox_sv_syntax::ExprId, Arc<ContainerType>>,
+}
+
 struct CaseState {
     id: StatementId,
     index: usize,
@@ -60,6 +65,7 @@ struct CaseState {
     /// Whether it compares strings (see [`BodyState::case_header`]).
     strings: bool,
     fill_width: Option<usize>,
+    containers: Option<Box<ContainerCase>>,
     items: Vec<CaseItemBase<Expr, LValue>>,
     default: Option<Vec<Stmt>>,
 }
@@ -785,34 +791,79 @@ impl BodyBuilder<'_, '_, '_> {
                             let (effects, kind, mut selector, chandles, strings) = self
                                 .case_header(keyword, mode.as_deref(), *value, &labels, &bounds)?;
                             // 12.5 sizes the selector and all labels together, across arms.
-                            let fill_width = if kind == CaseKind::Inside && !strings {
+                            let context = if kind == CaseKind::Inside && !strings {
                                 let bounded = bounds.iter().filter(|id| {
                                     !expression_binding::unbounded_endpoint(
                                         **id, native, &self.dims,
                                     )
                                 });
-                                std::iter::once(value)
+                                let ids = std::iter::once(value)
                                     .chain(&labels)
                                     .chain(bounded)
-                                    .try_fold(1usize, |width, &id| {
-                                        let ty = expression_binding::inside_element_type(
+                                    .map(|&id| {
+                                        expression_binding::inside_element_type(
                                             &self.tree,
                                             self.session,
                                             id,
                                             native,
                                             &self.dims,
-                                        )?;
-                                        Some(width.max(expression_binding::inside_packed_width(
-                                            self.session.types.data(ty),
-                                        )?))
+                                        )
                                     })
+                                    .collect::<Vec<_>>();
+                                expression_binding::inside_context(
+                                    ids.iter()
+                                        .map(|id| id.map(|ty| self.session.types.data(ty))),
+                                )
                             } else {
                                 None
                             };
+                            let fill_width = context.map(|ty| ty.width);
                             if let Some(width) = fill_width {
                                 expression_binding::size_inside_fill(&mut selector, width);
                             }
                             output.extend(effects);
+                            let mut arrays = HashMap::default();
+                            if kind == CaseKind::Inside {
+                                for label in labels {
+                                    if let Some(container) = containers::native_type(
+                                        label,
+                                        native,
+                                        &self.tree,
+                                        self.session,
+                                        &self.dims,
+                                    )? {
+                                        arrays.insert(label, container);
+                                    }
+                                }
+                            }
+                            let containers = if arrays.is_empty() {
+                                None
+                            } else {
+                                // Compare each label against one saved selector (12.5.4).
+                                // Only a definite true may select a branch. In particular
+                                // an unknown match is not a wildcard on the right of a case.
+                                let mut saved = array_reductions::set_operand(
+                                    *value,
+                                    selector,
+                                    strings,
+                                    context,
+                                    &self.tree,
+                                    self.session,
+                                    &self.dims,
+                                )?;
+                                let name = self.hidden(saved.ty.clone()).1;
+                                output.push(Stmt::Assign {
+                                    lhs: LValue::Ident(name.clone()),
+                                    rhs: saved.value,
+                                    nonblocking: false,
+                                });
+                                saved.value = Expr::Ident(name);
+                                selector = Expr::Literal("1'b1".into());
+                                Some(Box::new(ContainerCase {
+                                    selector: saved,
+                                    arrays,
+                                }))
+                            };
                             jobs.push(Job::CaseNext(CaseState {
                                 id,
                                 index: 0,
@@ -821,6 +872,7 @@ impl BodyBuilder<'_, '_, '_> {
                                 chandles,
                                 strings,
                                 fill_width,
+                                containers,
                                 items: Vec::new(),
                                 default: None,
                             }));
@@ -1808,7 +1860,11 @@ impl BodyBuilder<'_, '_, '_> {
                     };
                     if state.index == arms.len() {
                         output.push(Stmt::Case {
-                            kind: state.kind,
+                            kind: if state.containers.is_some() {
+                                CaseKind::Exact
+                            } else {
+                                state.kind
+                            },
                             selector: state.selector,
                             items: state.items,
                             default: state.default,
@@ -1817,6 +1873,13 @@ impl BodyBuilder<'_, '_, '_> {
                         let arm = &arms[state.index];
                         let labels = if arm.default {
                             None
+                        } else if let Some(case) = &state.containers {
+                            Some(self.container_case_labels(
+                                case,
+                                &arm.matches,
+                                state.strings,
+                                state.fill_width,
+                            )?)
                         } else {
                             let mut labels = self.native_case_labels(
                                 &arm.matches,
@@ -2292,6 +2355,68 @@ impl BodyBuilder<'_, '_, '_> {
     fn unpacked_array_typed(&mut self, id: celox_sv_syntax::ExprId) -> bool {
         let native = self.syntax().declarations();
         expression_binding::unpacked_array(&self.tree, self.session, id, native, &self.dims)
+    }
+
+    /// Test dynamic collections by element, preserving the evaluation
+    /// order of labels and arms, including scalar and range labels.
+    fn container_case_labels(
+        &mut self,
+        case: &ContainerCase,
+        labels: &[celox_sv_syntax::CaseMatch],
+        strings: bool,
+        fill_width: Option<usize>,
+    ) -> Converted<Vec<CaseLabel<Expr>>> {
+        let mut result = Vec::new();
+        for label in labels {
+            if let celox_sv_syntax::CaseMatch::Expression(id) = label
+                && let Some(container) = case.arrays.get(id)
+            {
+                let array = array_reductions::SetArray {
+                    container: container.clone(),
+                    receiver: self.native_value(*id)?,
+                    to_string: strings
+                        && !expression_binding::inside_string(
+                            &self.tree,
+                            self.session,
+                            *id,
+                            self.tree.declarations(),
+                            &self.dims,
+                        ),
+                };
+                let matches = array_reductions::membership(
+                    *id,
+                    case.selector.clone(),
+                    Vec::new(),
+                    vec![array],
+                    &self.tree,
+                    self.session,
+                    &self.dims,
+                )?;
+                result.push(CaseLabel::Value(matches));
+                continue;
+            }
+            let sized = |mut value| {
+                if let Some(width) = fill_width {
+                    expression_binding::size_inside_fill(&mut value, width);
+                }
+                value
+            };
+            for label in
+                self.native_case_labels(std::slice::from_ref(label), true, false, strings)?
+            {
+                let item = match label {
+                    CaseLabel::Value(v) => InsideItem::Value(sized(v)),
+                    CaseLabel::Range { low, high } => InsideItem::Range {
+                        low: sized(low),
+                        high: sized(high),
+                    },
+                };
+                result.push(CaseLabel::Value(
+                    case.selector.compare_item(item, &self.dims),
+                ));
+            }
+        }
+        Ok(result)
     }
 
     pub(super) fn native_case_labels(

@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Operators",
+      "detail": "Icarus build exit status: 7; see <case>/build.log\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:11: error: Incomprehensible case expression.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:16: error: Incomprehensible case expression.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: Syntax in assignment statement l-value.\n<case>/source_0.sv:18: error: Incomprehensible case expression.\n",
+      "expectation": "Simulation",
+      "name": "operators::case_inside_collection_selector",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:8: error: Incomprehensible case expression.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: Syntax in assignment statement l-value.\n<case>/source_0.sv:11: error: Incomprehensible case expression.\n",
+      "expectation": "Simulation",
+      "name": "operators::case_inside_collections",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:3: sorry: let declarations (f) are not currently supported.\n<case>/source_0.sv:4: sorry: let declarations (k) are not currently supported.\n<case>/source_0.sv:8: sorry: let declarations (h) are not currently supported.\n",
       "expectation": "Simulation",
       "name": "operators::let_captures_generate_parameters_and_signals",

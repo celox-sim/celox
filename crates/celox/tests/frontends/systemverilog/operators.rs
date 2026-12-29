@@ -68,7 +68,7 @@ sv_backends! {
     fn inside_dynamic_sets_compare_real_scalars_and_ranges(sim) {
         @setup {
             let source = r#"
-                module Top(output bit [7:0] hits);
+                module Top(output bit [10:0] hits);
                     real values[];
                     initial begin
                         hits[0] = 5.25 inside {values, 5.25};
@@ -81,6 +81,18 @@ sv_backends! {
                         hits[5] = 5 inside {values, 5.0};
                         hits[6] = !(5 inside {values, 5.5});
                         hits[7] = 4'd5 inside {values, 5.5, 4'b01??};
+                        case (3.25) inside
+                            values: hits[8] = 0;
+                            3.25: hits[8] = 1;
+                        endcase
+                        case (4'd5) inside
+                            5.5, values: hits[9] = 0;
+                            4'b01??: hits[9] = 1;
+                        endcase
+                        case (5.25) inside
+                            values: hits[10] = 1;
+                            [4.75:5.25]: hits[10] = 0;
+                        endcase
                     end
                 endmodule
             "#;
@@ -88,7 +100,7 @@ sv_backends! {
         @build celox::Simulation::from_sv_sources(vec![(source, Path::new("inside_real.sv"))], "Top")
             .four_state(true);
         sim.run_until(0).unwrap();
-        assert_eq!(sim.get(sim.signal("hits")), 0xffu32.into());
+        assert_eq!(sim.get(sim.signal("hits")), 0x7ffu32.into());
     }
 
     fn runtime_inside_fills_match_constant_binding(sim) {
