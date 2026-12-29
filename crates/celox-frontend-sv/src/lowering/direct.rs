@@ -2170,6 +2170,13 @@ impl<'module> Context<'module> {
             // Elaboration folds scope and parameter queries to literals.
             SourceStmt::Eval(SourceExpr::Literal(_)) => Some(Stmt::Block(Vec::new())),
             SourceStmt::Eval(expr)
+                if driver == Driver::Comb && !self.clocked
+                    && let Some((row, source)) = record_row_assignment(self.module, expr, self.constants, self.parameters) =>
+            {
+                let value = self.expr(source, Some(celox_design::HANDLE_WIDTH))?;
+                self.drive_record_row(row, value, driver)
+            }
+            SourceStmt::Eval(expr)
                 // Inlined calls lower their blocking body with Driver::Comb
                 // but still execute exactly once on the enclosing edge.
                 if driver == Driver::Ff

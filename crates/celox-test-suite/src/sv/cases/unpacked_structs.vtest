@@ -3332,3 +3332,40 @@ endmodule
   (assert_eq first 7)
   (assert_eq middle 23)
   (assert_eq last 11))
+
+(case fixed_record_rows_across_instance_arrays
+  (source "fixed_record_rows.sv" #"
+    typedef struct { int n = 7; int m = -3; } item_t;
+    module Update(input var item_t src[4:2], output item_t dst[0:2]);
+        initial begin
+            #1;
+            dst[2].n = src[4].n;
+            dst[0].m = src[2].m;
+            #2;
+            dst[1].n = src[3].n + 1;
+        end
+    endmodule
+    module Top(output int first, last, original, changed, other);
+        item_t src[2:3][-2:0], dst[5:4][8:6];
+        Update lanes[1:0](.*);
+        initial begin
+            src[2][-2].n = 11;
+            src[3][0].m = 23;
+            #2;
+            original = dst[4][7].n;
+            src[2][-1].n = 33;
+            #2;
+            first = dst[5][6].n;
+            last = dst[4][8].m;
+            changed = dst[5][7].n;
+            other = dst[4][7].n;
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 5)
+  (assert_eq first 11)
+  (assert_eq last 23)
+  (assert_eq original 7)
+  (assert_eq changed 34)
+  (assert_eq other 8))

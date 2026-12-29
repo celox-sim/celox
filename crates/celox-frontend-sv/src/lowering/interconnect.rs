@@ -1217,6 +1217,7 @@ pub(super) fn resolve_types<M: Clone>(
                 Some((position, count)) => match array_element_connections(
                     &authored_connections,
                     None,
+                    (&parent.source, &child.source),
                     (&child.signal_names, &child.variables),
                     position,
                     count,

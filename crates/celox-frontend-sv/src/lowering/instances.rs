@@ -384,6 +384,253 @@ pub(super) fn element_lsb(
     index.checked_mul(port_width)
 }
 
+pub(super) fn port_actual_type<'a>(
+    parent: &'a sv::ir::Module,
+    name: &str,
+) -> Option<&'a sv::ir::Type> {
+    parent
+        .ports()
+        .iter()
+        .find(|port| port.name() == name)
+        .map(|port| port.r#type())
+        .or_else(|| {
+            parent
+                .signals()
+                .iter()
+                .find(|signal| signal.name() == name)
+                .map(|signal| signal.r#type())
+        })
+}
+
+/// Each fixed sequence is represented by one handle, irrespective of its
+/// rank. Select a row before applying the equal-width broadcast rule.
+pub(super) fn record_port_row(
+    parent: &sv::ir::Module,
+    child: &sv::ir::Module,
+    connection: &LoweredSvPortConnection,
+    position: usize,
+    count: usize,
+    design: Option<&sv::Design>,
+) -> Option<LoweredSvPortConnection> {
+    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp};
+    let actual = connection.actual_expr.as_ref()?;
+    let (name, indices) = record_path(actual)?;
+    let ty = port_actual_type(parent, name)?;
+    let (_, dimensions) = ty.fixed_record_array()?;
+    let dimensions = dimensions.get(indices.len()..)?;
+    let mut array = ty.container()?;
+    for _ in indices {
+        array = array.sequence_dimension()?.1;
+    }
+    let layout = array.sequence_layout()?;
+    let port = child
+        .ports()
+        .iter()
+        .find(|p| p.name() == connection.formal)?;
+    if port.direction() == sv::ir::PortDirection::Ref {
+        return None;
+    }
+    let (_, formal) = port.r#type().fixed_record_array()?;
+    if dimensions.split_first()? != (&(count as u128), formal.as_slice()) {
+        return None;
+    }
+    let mut selected = connection.clone();
+    selected.actual_expr = Some(Expr::Call {
+        callee: Callee::Object(Box::new(ObjectOp::Container {
+            op: ContainerOp::Get,
+            layout: layout.clone(),
+        })),
+        args: vec![
+            Some(actual.clone()),
+            Some(Expr::Literal(format!("64'd{position}"))),
+        ],
+        arg_order: Vec::new(),
+    });
+    selected.record_array = connection
+        .record_array
+        .and_then(|array| design?.record_port_array_element(array));
+    Some(selected)
+}
+
+/// A heap-backed array stores one handle per row. Keep the receiver of
+/// the final store and the occupied range of records in declaration order.
+pub(super) struct RecordRow<'a> {
+    pub name: &'a str,
+    pub receiver: &'a sv::ir::Expr,
+    pub position: i128,
+    pub range: (i128, i128),
+    pub layout: &'a sv::ir::ContainerLayout,
+}
+
+pub(super) fn output_record_row<'a>(
+    parent: &'a sv::ir::Module,
+    actual: &'a sv::ir::Expr,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> Option<RecordRow<'a>> {
+    let (receiver, index) = sequence_get(actual)?;
+    // Output connections drive a subarray. A procedural SET can also
+    // replace the boxed record at the last dimension.
+    record_row_store(parent, receiver, index, constants, parameter_types)
+        .filter(|row| row.layout.fixed_elements.is_some())
+}
+
+/// A statically selected SET in a combinational process. A dynamic
+/// index cannot be used to establish ownership of one row.
+pub(super) fn record_row_assignment<'a>(
+    module: &'a sv::ir::Module,
+    expr: &'a sv::ir::Expr,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> Option<(RecordRow<'a>, &'a sv::ir::Expr)> {
+    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp};
+    if let Expr::Call {
+        callee: Callee::Object(op),
+        args,
+        ..
+    } = expr
+        && matches!(
+            **op,
+            ObjectOp::Container {
+                op: ContainerOp::Set,
+                ..
+            }
+        )
+        && let [Some(receiver), Some(index), Some(source)] = args.as_slice()
+    {
+        let row = record_row_store(module, receiver, index, constants, parameter_types)?;
+        return Some((row, source));
+    }
+    None
+}
+
+fn record_row_store<'a>(
+    parent: &'a sv::ir::Module,
+    receiver: &'a sv::ir::Expr,
+    index: &'a sv::ir::Expr,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> Option<RecordRow<'a>> {
+    let (name, mut path) = record_path(receiver)?;
+    path.push(index);
+    let ty = port_actual_type(parent, name)?;
+    let rows = selected_rows(ty, &path, constants, parameter_types)?;
+    let (position, layout) = rows.slot?;
+    Some(RecordRow {
+        name,
+        receiver,
+        position,
+        layout,
+        range: rows.range,
+    })
+}
+
+pub(super) fn record_path(mut base: &sv::ir::Expr) -> Option<(&str, Vec<&sv::ir::Expr>)> {
+    let mut indices = Vec::new();
+    while let Some((outer, key)) = sequence_get(base) {
+        indices.push(key);
+        base = outer;
+    }
+    let sv::ir::Expr::Ident(name) = base else {
+        return None;
+    };
+    indices.reverse();
+    Some((name, indices))
+}
+
+pub(super) fn sequence_get(expr: &sv::ir::Expr) -> Option<(&sv::ir::Expr, &sv::ir::Expr)> {
+    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp};
+    if let Expr::Call {
+        callee: Callee::Object(op),
+        args,
+        ..
+    } = expr
+        && matches!(
+            **op,
+            ObjectOp::Container {
+                op: ContainerOp::Get,
+                ..
+            }
+        )
+        && let [Some(base), Some(index)] = args.as_slice()
+    {
+        Some((base, index))
+    } else {
+        None
+    }
+}
+
+pub(super) struct SelectedRows<'a> {
+    pub range: (i128, i128),
+    slot: Option<(i128, &'a sv::ir::ContainerLayout)>,
+}
+
+/// Each static index narrows the range to a contiguous set of records.
+/// A variable index ends the longest static prefix (IEEE 1800-2023 6.5).
+/// Only a fully static selection of an array can be a port destination.
+pub(super) fn selected_rows<'a>(
+    ty: &'a sv::ir::Type,
+    indices: &[&sv::ir::Expr],
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> Option<SelectedRows<'a>> {
+    let (_, dimensions) = ty.fixed_record_array()?;
+    let mut current = ty.container()?;
+    let mut count = dimensions
+        .iter()
+        .try_fold(1i128, |n, &size| n.checked_mul(i128::try_from(size).ok()?))?;
+    let mut first = 0;
+    let mut slot = None;
+    for (depth, index) in indices.iter().enumerate() {
+        let (bounds, element) = current.sequence_dimension()?;
+        let Some(position) = record_row_position(index, bounds?, constants, parameter_types) else {
+            break;
+        };
+        count /= i128::try_from(*dimensions.get(depth)?).ok()?;
+        first += count * position;
+        if depth + 1 == indices.len() {
+            slot = Some((position, current.sequence_layout()?));
+        }
+        current = element;
+    }
+    Some(SelectedRows {
+        range: (first, first + count - 1),
+        slot,
+    })
+}
+
+fn record_row_position(
+    index: &sv::ir::Expr,
+    (left, right): (i128, i128),
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> Option<i128> {
+    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp};
+    let constant = |expr: &Expr| {
+        sv::typecheck::eval_const_expr_with_types(&expr.to_const()?, constants, parameter_types)
+    };
+    let position = if let Expr::Call {
+        callee: Callee::Object(op),
+        args,
+        ..
+    } = index
+        && let ObjectOp::Container {
+            op: ContainerOp::Position { .. },
+            ..
+        } = **op
+        && let [Some(value)] = args.as_slice()
+    {
+        let index = constant(value)?;
+        if !(left.min(right)..=left.max(right)).contains(&index) {
+            return None;
+        }
+        i128::try_from(left.abs_diff(index)).ok()?
+    } else {
+        constant(index)?
+    };
+    (position >= 0 && position as u128 <= left.abs_diff(right)).then_some(position)
+}
+
 /// The port connections of element `position` of an array of `count`
 /// instances. A connection as wide as the port is shared by every element; one
 /// `count` times as wide is divided between them, the first element taking the
@@ -391,7 +638,8 @@ pub(super) fn element_lsb(
 pub(super) fn array_element_connections(
     connections: &[LoweredSvPortConnection],
     design: Option<&sv::Design>,
-    child: (&VariableNames, &HashMap<SourceVarId, SvVariable>),
+    (parent, child): (&sv::ir::Module, &sv::ir::Module),
+    (child_names, child_variables): (&VariableNames, &HashMap<SourceVarId, SvVariable>),
     position: usize,
     count: usize,
     parent_variables: &HashMap<SourceVarId, SvVariable>,
@@ -414,11 +662,18 @@ pub(super) fn array_element_connections(
             let Some(actual_expr) = connection.actual_expr.as_ref() else {
                 return Ok(connection.clone());
             };
-            let Some(port_var) = child.0.get(&connection.formal)
-                .and_then(|id| child.1.get(id))
+            let Some(port_var) = child_names.get(&connection.formal)
+                .and_then(|id| child_variables.get(id))
             else {
                 return Ok(connection.clone());
             };
+            if port_var.value_kind == celox_design::ValueKind::ObjRef
+                && let Some(selected) = record_port_row(
+                    parent, child, connection, position, count, design,
+                )
+            {
+                return Ok(selected);
+            }
             let port_width = port_var.width;
             let Some(actual_width) = sv_expr_natural_width(
                 actual_expr,
@@ -585,20 +840,7 @@ pub(super) fn check_aggregate_port_connections(
     connections: &[LoweredSvPortConnection],
     design: &sv::Design,
 ) -> Result<(), ParserError> {
-    let type_of = |name: &str| {
-        parent
-            .ports()
-            .iter()
-            .find(|port| port.name() == name)
-            .map(|port| port.r#type())
-            .or_else(|| {
-                parent
-                    .signals()
-                    .iter()
-                    .find(|signal| signal.name() == name)
-                    .map(|signal| signal.r#type())
-            })
-    };
+    let type_of = |name: &str| port_actual_type(parent, name);
     for connection in connections {
         let Some(port) = child
             .ports()

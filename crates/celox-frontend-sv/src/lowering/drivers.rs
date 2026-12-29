@@ -522,6 +522,7 @@ impl<'a> DriverScan<'a> {
     pub(super) fn body(&self, record: &mut dyn FnMut(&sv::ir::LValue), body: &[sv::ir::Stmt]) {
         self.body_at(
             &mut |lvalue, _| record(lvalue),
+            &mut |_, _| false,
             body,
             None,
             &mut HashSet::default(),
@@ -538,12 +539,20 @@ impl<'a> DriverScan<'a> {
         body: &[sv::ir::Stmt],
         bounds: &procedural::LoopBounds<'_>,
     ) {
-        self.body_at(record, body, Some(bounds), &mut HashSet::default(), 0);
+        self.body_at(
+            record,
+            &mut |_, _| false,
+            body,
+            Some(bounds),
+            &mut HashSet::default(),
+            0,
+        );
     }
 
     fn body_at(
         &self,
         record: &mut dyn FnMut(&sv::ir::LValue, &procedural::LoopValues),
+        row: &mut dyn FnMut(&sv::ir::Expr, Option<&sv::ir::Expr>) -> bool,
         body: &[sv::ir::Stmt],
         bounds: Option<&procedural::LoopBounds<'_>>,
         visited: &mut HashSet<String>,
@@ -578,6 +587,17 @@ impl<'a> DriverScan<'a> {
         let mut seen_defaults = procedural::SeenDefaults::default();
         while let Some((callee, args)) = calls.pop() {
             if let sv::ir::Callee::Object(op) = &callee {
+                if matches!(
+                    **op,
+                    sv::ir::ObjectOp::Container {
+                        op: sv::ir::ContainerOp::Set,
+                        ..
+                    }
+                ) && let [Some(base), Some(index), ..] = args.as_slice()
+                    && row(base, Some(index))
+                {
+                    continue;
+                }
                 for lhs in procedural::written_object_arguments(op, &args) {
                     record(&lhs, &outside);
                 }
@@ -598,6 +618,13 @@ impl<'a> DriverScan<'a> {
                 sv::ir::Callee::Subroutine(name) => name,
             };
             if let Some(import) = self.dpi_import(&name) {
+                for (formal, arg) in import.arguments().iter().zip(&args) {
+                    if formal.is_output()
+                        && let Some(expr) = arg
+                    {
+                        row(expr, None);
+                    }
+                }
                 for lvalue in procedural::written_dpi_arguments(import, &args) {
                     record(&lvalue, &outside);
                 }
@@ -609,7 +636,9 @@ impl<'a> DriverScan<'a> {
             procedural::default_calls(subroutine, &args, &mut calls, &mut seen_defaults);
             for (param, arg) in subroutine.params.iter().zip(&args) {
                 if param.direction.is_written()
-                    && let Some(lvalues) = arg.as_ref().and_then(procedural::lvalue_from_expr)
+                    && let Some(expr) = arg
+                    && !row(expr, None)
+                    && let Some(lvalues) = procedural::lvalue_from_expr(expr)
                 {
                     for lvalue in &lvalues {
                         record(lvalue, &outside);
@@ -619,7 +648,7 @@ impl<'a> DriverScan<'a> {
             // A subroutine body writes a module variable for each caller;
             // its own formals and locals have module-unique names.
             if visited.insert(name) {
-                self.body_at(record, &subroutine.body, bounds, visited, depth + 1);
+                self.body_at(record, row, &subroutine.body, bounds, visited, depth + 1);
             }
         }
     }
@@ -754,6 +783,9 @@ pub(super) fn redundant_net_drivers(module: &sv::ir::Module) -> HashSet<usize> {
 /// walk of each process. Each query returns the drivers in process order.
 pub(super) struct ModuleDrivers {
     pub(super) writes: HashMap<String, Vec<DriverWrite>>,
+    /// Writes inside a row conflict with a port driving that row. They
+    /// need not overlap each other (different fields or inner indices).
+    pub(super) inside_rows: HashMap<String, Vec<(i128, i128)>>,
 }
 
 impl ModuleDrivers {
@@ -780,6 +812,7 @@ impl ModuleDrivers {
         // run-time element.
         let mut shapes: HashMap<String, Option<(usize, usize)>> = HashMap::default();
         let mut writes: HashMap<String, Vec<DriverWrite>> = HashMap::default();
+        let mut inside_rows: HashMap<String, Vec<(i128, i128)>> = HashMap::default();
         let scan = DriverScan::with_written_names(module);
         // The variables `for` loops declare are locals of the module.
         let locals: HashMap<&str, &sv::ir::Type> = module
@@ -814,7 +847,8 @@ impl ModuleDrivers {
             if local.is_none() && continuous.is_none() && initial.is_none() {
                 return;
             }
-            scan.body_in_loops(
+            let mut rows = Vec::new();
+            scan.body_at(
                 &mut |lvalue, loops| {
                     let name = lvalue.name();
                     // The analyzer promotes every local whose value can
@@ -898,9 +932,46 @@ impl ModuleDrivers {
                         None => entry.push(write(range, element)),
                     }
                 },
+                // Track the longest static prefix through every selected
+                // dimension, including writes through an output argument.
+                &mut |base, index| {
+                    let Some((name, mut path)) = record_path(base) else {
+                        return false;
+                    };
+                    path.extend(index);
+                    if path.is_empty() {
+                        return false;
+                    }
+                    let Some(selected) = types
+                        .get(name)
+                        .and_then(|ty| selected_rows(ty, &path, constants, parameter_types))
+                    else {
+                        return false;
+                    };
+                    if path.len() > 1 {
+                        inside_rows
+                            .entry(name.to_owned())
+                            .or_default()
+                            .push(selected.range);
+                    } else {
+                        rows.push((name.to_owned(), selected.range));
+                    }
+                    true
+                },
                 body,
-                &bounds,
+                Some(&bounds),
+                &mut HashSet::default(),
+                0,
             );
+            for (name, range) in rows {
+                writes.entry(name).or_default().push(DriverWrite {
+                    local,
+                    continuous,
+                    initial,
+                    range: Some(range),
+                    element: None,
+                });
+            }
         };
         let comb = module.comb_processes();
         let ff = module.ff_processes();
@@ -946,7 +1017,10 @@ impl ModuleDrivers {
                 true,
             );
         }
-        Self { writes }
+        Self {
+            writes,
+            inside_rows,
+        }
     }
 
     fn drivers(

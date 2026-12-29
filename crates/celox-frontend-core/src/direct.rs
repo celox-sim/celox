@@ -1024,6 +1024,36 @@ impl Expr {
         }
     }
 
+    /// A fixed row store replaces its receiver's handle, including the
+    /// enclosing handles when the selected row is itself nested.
+    fn row_destination(&self) -> Option<usize> {
+        let Op::Container(
+            ContainerMethod::Update {
+                opcode: celox_heap::containers::SET,
+                pop: false,
+                back: false,
+            },
+            _,
+            args,
+        ) = &self.op
+        else {
+            return None;
+        };
+        if !matches!(args.get(1)?.op, Op::Const(..)) {
+            return None;
+        }
+        let mut receiver = args.first()?;
+        while let Op::Container(ContainerMethod::Element { fixed_row: true }, _, parts) =
+            &receiver.op
+        {
+            receiver = parts.first()?;
+        }
+        match receiver.op {
+            Op::Read(slot) => Some(slot),
+            _ => None,
+        }
+    }
+
     pub fn reads(&self, f: &mut impl FnMut(usize)) {
         self.inputs(&mut |input| {
             if let Input::Signal(i) = input {
@@ -1353,6 +1383,15 @@ impl Stmt {
         read: &mut impl FnMut(Input),
         write: &mut impl FnMut(usize, Option<(&Expr, usize)>),
     ) {
+        self.walk_accesses(read, write, &mut |_| {});
+    }
+
+    fn walk_accesses(
+        &self,
+        read: &mut impl FnMut(Input),
+        write: &mut impl FnMut(usize, Option<(&Expr, usize)>),
+        eval: &mut impl FnMut(&Expr),
+    ) {
         match self {
             Self::Assign(i, e) => {
                 write(*i, None);
@@ -1368,10 +1407,13 @@ impl Stmt {
                 spec.end.inputs(read);
                 write(spec.counter, None);
                 for stmt in &spec.body {
-                    stmt.access_ranges(read, write);
+                    stmt.walk_accesses(read, write, eval);
                 }
             }
-            Self::Eval(e) => e.inputs(read),
+            Self::Eval(e) => {
+                eval(e);
+                e.inputs(read);
+            }
             Self::Emit(_, args) => args.iter().for_each(|expr| expr.inputs(read)),
             Self::Continue | Self::Disable(_) | Self::Break => {}
             Self::Loop {
@@ -1384,16 +1426,16 @@ impl Stmt {
                     LoopTest::Always => {}
                 }
                 for s in body.iter().chain(step) {
-                    s.access_ranges(read, write);
+                    s.walk_accesses(read, write, eval);
                 }
             }
             Self::Blocking(stmt) | Self::Active(stmt) | Self::CopyOut(stmt) => {
-                stmt.access_ranges(read, write)
+                stmt.walk_accesses(read, write, eval)
             }
             Self::RandomStream { state, body, .. } => {
                 write(*state, None);
                 for s in body {
-                    s.access_ranges(read, write);
+                    s.walk_accesses(read, write, eval);
                 }
             }
             Self::Named(_, _, stmts)
@@ -1407,13 +1449,13 @@ impl Stmt {
                     }
                 }
                 for s in stmts {
-                    s.access_ranges(read, write);
+                    s.walk_accesses(read, write, eval);
                 }
             }
             Self::If(e, a, b) => {
                 e.inputs(read);
                 for stmt in a.iter().chain(b) {
-                    stmt.access_ranges(read, write);
+                    stmt.walk_accesses(read, write, eval);
                 }
             }
         }
@@ -1653,6 +1695,10 @@ impl Plan {
         let name = |slot: usize| self.variables[slot].path.join(".");
         let n = self.variables.len();
         let mut driver = vec![None; n];
+        // Independent row stores can share a heap handle. The frontend
+        // checks ownership per row, so these are ordering dependencies
+        // only, not competing assignments to the whole handle.
+        let mut row_drivers: HashMap<usize, Vec<usize>> = HashMap::default();
         let mut shared = Vec::new();
         let mut block_reads = HashMap::default();
         let mut slices = HashMap::default();
@@ -1676,10 +1722,9 @@ impl Plan {
                 reads.retain(|v| v != dest);
             }
             reads.retain(|v| !locals.contains(v));
-            block_reads.insert(i, reads);
             let mut conflict = None;
             let mut incomplete = None;
-            stmt.visit(&mut |_| {}, &mut |v| {
+            let mut write = |v: usize, _: Option<(&Expr, usize)>| {
                 if locals.contains(&v) {
                     return;
                 }
@@ -1705,7 +1750,24 @@ impl Plan {
                 {
                     incomplete = Some(v);
                 }
+            };
+            stmt.walk_accesses(&mut |_| {}, &mut write, &mut |expr| {
+                if let Some(v) = expr.row_destination()
+                    && !locals.contains(&v)
+                {
+                    // The receiver is read to preserve the other rows.
+                    // Remove that occurrence only. An explicit read of
+                    // the array on the RHS still needs its other drivers.
+                    if let Some(pos) = reads.iter().position(|&r| r == v) {
+                        reads.swap_remove(pos);
+                    }
+                    let rows = row_drivers.entry(v).or_default();
+                    if rows.last() != Some(&i) {
+                        rows.push(i);
+                    }
+                }
             });
+            block_reads.insert(i, reads);
             if let Some(v) = conflict {
                 return Err(format!("conflicting combinational writes to `{}`", name(v)));
             }
@@ -1880,6 +1942,14 @@ impl Plan {
         let mut order = Vec::with_capacity(self.comb.len());
         for (i, stmt) in self.comb.iter().enumerate() {
             let mut read = |v: usize| {
+                if let Some(rows) = row_drivers.get(&v) {
+                    for &d in rows {
+                        if d != i {
+                            users[d].push(i);
+                            degree[i] += 1;
+                        }
+                    }
+                }
                 if let Some(d) = driver[v] {
                     // A level-sensitive procedure is disarmed while it
                     // runs. Reading its own target can use retained state.

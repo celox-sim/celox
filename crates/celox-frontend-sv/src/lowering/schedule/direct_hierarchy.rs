@@ -814,6 +814,7 @@ impl Hierarchy<'_> {
             identities.map(|ids| ids.recording(id, nets.get(key).map_or(id, |(id, _)| *id))),
             |ctx, plan, mut identities| {
                 let mut indices = HashMap::default();
+                let mut row_drivers = HashMap::default();
                 let has_aggregate = !children.is_empty()
                     && (module
                         .ports()
@@ -856,6 +857,44 @@ impl Hierarchy<'_> {
                             .any(|p| needs_aggregate_check(p.r#type()))
                         || connections.iter().any(|c| c.union_actual.is_some())
                     {
+                        for i in 0..connections.len() {
+                            if let Some((position, count)) = instance.array_element
+                                && let Some(selected) = record_port_row(
+                                    module,
+                                    source,
+                                    &connections[i],
+                                    position,
+                                    count,
+                                    Some(design),
+                                )
+                            {
+                                connections.to_mut()[i] = selected;
+                            }
+                            let conn = &connections[i];
+                            if let Some(expr) = &conn.actual_expr
+                                && let Some(port) =
+                                    source.ports().iter().find(|p| p.name() == conn.formal)
+                                && port.direction() == sv::ir::PortDirection::Output
+                                && port.r#type().container().is_some()
+                                && port.r#type().fixed_record_array().is_some()
+                            {
+                                let (name, range) = match expr {
+                                    sv::ir::Expr::Ident(name) => (name.as_str(), None),
+                                    _ => {
+                                        let RecordRow { name, range, .. } = output_record_row(
+                                            module,
+                                            expr,
+                                            ctx.constants,
+                                            ctx.parameters,
+                                        )?;
+                                        (name, Some(range))
+                                    }
+                                };
+                                let drivers: &mut Vec<_> =
+                                    row_drivers.entry(name.to_owned()).or_default();
+                                drivers.push((drivers.len(), range));
+                            }
+                        }
                         check_aggregate_port_connections(module, source, &connections, design)
                             .ok()?;
                     }
@@ -886,6 +925,12 @@ impl Hierarchy<'_> {
                         ));
                         None
                     })?;
+                }
+                if !row_drivers.is_empty() {
+                    let drivers = ModuleDrivers::new(module, ctx.constants, ctx.parameters);
+                    for (name, ranges) in row_drivers {
+                        validate_output_drivers(&drivers, &name, ranges).ok()?;
+                    }
                 }
                 Some(())
             },
@@ -1229,6 +1274,26 @@ pub(super) fn connect(
             // The common ref-port analysis validates equivalent types,
             // constness and conflicting writes across all instances.
             parent.bindings.insert(base + index, actual?);
+            continue;
+        }
+        if port.value_kind == celox_design::ValueKind::ObjRef
+            && let Some(row) = output_record_row(ctx.module, expr, ctx.constants, ctx.parameters)
+        {
+            let id = base + index;
+            let stmt = match port.var_kind {
+                VariableKind::Input => Stmt::Assign(id, ctx.expr(expr, Some(port.width))?),
+                VariableKind::Output => ctx.drive_record_row(
+                    row,
+                    Expr {
+                        width: port.width,
+                        signed: false,
+                        op: Op::Read(id),
+                    },
+                    direct::Driver::Continuous,
+                )?,
+                _ => return None,
+            };
+            parent.comb.push(stmt);
             continue;
         }
         if let Some((position, count)) = instance.array_element {
@@ -1800,6 +1865,123 @@ mod tests {
                 &format!("input {ty} [3:0] a[4:5]"),
             );
             assert!(lower_rtl(&wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn direct_comb_reads_follow_disjoint_output_row_stores() {
+        let source = r#"
+            typedef struct { int n = 7; } item_t;
+            module Child(output item_t row[3]);
+                initial #1 row[0].n = 2;
+            endmodule
+            module Top(output int result);
+                item_t dst[2][2][3];
+                Child a(dst[1][0]);
+                Child b(dst[1][1]);
+                always_comb result = dst[0][0][0].n + dst[1][1][0].n;
+                always_comb dst[0][0] = dst[1][0];
+            endmodule
+        "#;
+        let Lowered::Direct(plan) = lower(source, Interpretation::Timed).unwrap() else {
+            panic!("expected a direct plan");
+        };
+        // Both child stores must precede the parent read. The row copy
+        // also reads dst explicitly, so it must follow its source.
+        assert!(plan.feedback.is_empty());
+        assert_eq!(plan.comb.len(), 4);
+        assert!(matches!(plan.comb.last(), Some(Stmt::Assign(i, _))
+            if plan.variables[*i].path == ["result"]));
+    }
+
+    #[test]
+    fn direct_comb_row_feedback_tracks_the_updated_array() {
+        // At handle granularity the two row copies form a cycle. A
+        // change to the inner row must trigger another pass.
+        let source = r#"
+            typedef struct { int n = 7; } item_t;
+            module Top;
+                item_t dst[3][2];
+                always_comb dst[2] = dst[1];
+                always_comb dst[1] = dst[0];
+                initial begin
+                    #1 dst[0][0].n = 2;
+                    #1 $display("%0d", dst[2][0].n);
+                end
+            endmodule
+        "#;
+        let Lowered::Direct(plan) = lower(source, Interpretation::Timed).unwrap() else {
+            panic!("expected a direct plan");
+        };
+        assert!(plan.feedback.iter().any(|group| {
+            group
+                .signals
+                .iter()
+                .any(|&i| plan.variables[i].path == ["dst"])
+        }));
+    }
+
+    #[test]
+    fn direct_record_row_drivers_must_be_disjoint() {
+        let source = r#"
+            typedef struct { int n = 7; } item_t;
+            module Child(output item_t row[3]);
+                initial #1 row[0].n = 2;
+            endmodule
+            module Top;
+                item_t dst[4:3][0:2], src[3];
+                Child u(dst[4]);
+                always_comb dst[3] = src;
+                initial #2 $display("%0d %0d", dst[4][0].n, dst[3][0].n);
+            endmodule
+        "#;
+        assert!(matches!(
+            lower(source, Interpretation::Timed).unwrap(),
+            Lowered::Direct(_)
+        ));
+        for write in ["always_comb dst[4] = src;", "initial dst[4][0].n = 3;"] {
+            let bad = source.replace("always_comb dst[3] = src;", write);
+            let error = lower(&bad, Interpretation::Timed)
+                .err()
+                .expect("overlapping row drivers");
+            assert!(
+                error.to_string().contains("multiple variable drivers"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn direct_output_rows_use_the_entire_static_prefix() {
+        let source = r#"
+            typedef struct { int n = 7; } item_t;
+            module Child(output item_t row[3]);
+                initial #1 row[0].n = 2;
+            endmodule
+            module Top;
+                item_t dst[7:6][-4:-3][0:2], src[3];
+                Child u(dst[6][-4]);
+                always_comb dst[6][-3] = src;
+                initial #2 $display("%0d", dst[6][-4][0].n);
+            endmodule
+        "#;
+        assert!(matches!(
+            lower(source, Interpretation::Timed).unwrap(),
+            Lowered::Direct(_)
+        ));
+        for write in [
+            "Child v(dst[6][-4]);",
+            "initial dst[6][-4][0].n = 3;",
+            "int i = -3; initial dst[6][i][0].n = 3;",
+        ] {
+            let bad = source.replace("always_comb dst[6][-3] = src;", write);
+            let err = lower(&bad, Interpretation::Timed)
+                .err()
+                .expect("a write overlapping the driven row");
+            assert!(
+                err.to_string().contains("multiple variable drivers"),
+                "{err}"
+            );
         }
     }
 

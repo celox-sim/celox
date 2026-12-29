@@ -74,6 +74,39 @@ impl Context<'_> {
         self.property_changes.get(&ff::QUEUE_CELL_CHANGES)
     }
 
+    /// Write a port or combinational value to a single fixed row.
+    /// The heap operation replaces just that row, keeping unrelated stores.
+    pub(in crate::lowering) fn drive_record_row(
+        &mut self,
+        row: RecordRow<'_>,
+        value: Expr,
+        driver: Driver,
+    ) -> Option<Stmt> {
+        let (_, width) = self.target(row.name, driver)?;
+        let layout = row.layout;
+        let receiver = self.expr(row.receiver, Some(width))?;
+        let index = Expr {
+            width: 64,
+            signed: false,
+            op: Op::Const(u64::try_from(row.position).ok()?.into(), BigUint::default()),
+        };
+        let mut args = vec![receiver, index, value];
+        args.extend(self.cell_counter().cloned());
+        Some(Stmt::Eval(Expr {
+            width,
+            signed: false,
+            op: Op::Container(
+                Method::Update {
+                    pop: false,
+                    opcode: heap::SET,
+                    back: false,
+                },
+                containers::parameter(layout, self.four_state),
+                args,
+            ),
+        }))
+    }
+
     pub(super) fn container(
         &mut self,
         object: &ObjectOp,
