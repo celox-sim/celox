@@ -579,6 +579,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "fork_deferred::sibling_event_queues_are_independent",
                 "fork_deferred::sibling_wait_queues_are_independent",
                 "fork_deferred::zero_delay_is_not_a_flush_point",
+                "generate::enum_members_in_generate_subroutines",
                 "generate::let_scopes_in_generate_blocks",
                 "hierarchical_references::nested_module_keeps_its_own_ports",
                 "hierarchical_references::unqualified_calls_search_enclosing_instances",

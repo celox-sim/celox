@@ -112,6 +112,17 @@
     },
     {
       "category": "ControlFlow",
+      "detail": "generate::enum_members_in_generate_subroutines at 1045:24: assert_eq second: expected 0x2b, got 0x2a",
+      "expectation": "Simulation",
+      "name": "generate::enum_members_in_generate_subroutines",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
       "detail": "",
       "expectation": "Simulation",
       "name": "generate::evaluates_module_constant_functions_in_generate_schemes",

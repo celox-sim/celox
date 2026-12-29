@@ -1891,23 +1891,27 @@ impl<'a> Elaborator<'a, '_> {
                     binding.clone(),
                 );
             }
-            for (name, number) in enums.numbers {
+            for (name, literal) in enums.exprs {
                 if !declared.insert(name.clone()) {
                     return Err(unsupported(format!(
                         "duplicate generate-local declaration `{name}`"
                     )));
                 }
                 forget_variable(&mut scope.env, &name);
-                scope.env.insert(name.clone(), number);
+                if let Some(&number) = enums.numbers.get(&name) {
+                    scope.env.insert(name.clone(), number);
+                } else {
+                    // A wide or four-state member can hide a numeric outer constant.
+                    scope.env.remove(&name);
+                }
                 insert_parameter_type_markers(&mut scope.env, &name, enums.types[&name]);
                 scope.env.insert(enum_marker(&name), 1);
-                scope
-                    .literals
-                    .insert(name.clone(), enums.exprs[&name].clone());
-                scope.names.insert(
-                    name.clone(),
-                    format!("{}.{}", scope.path, scope_component(&name)),
-                );
+                // Constant expressions use the local spelling. Subroutine bodies
+                // qualify their references before substituting parameter literals.
+                let qualified = format!("{}.{}", scope.path, scope_component(&name));
+                scope.literals.insert(name.clone(), literal.clone());
+                scope.literals.insert(qualified.clone(), literal);
+                scope.names.insert(name.clone(), qualified);
                 Arc::make_mut(&mut scope.shadowed).insert(name);
             }
             self.aliases = Cow::Owned(aliases);

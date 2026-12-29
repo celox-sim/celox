@@ -708,7 +708,7 @@ impl ScopeElaboration<'_> {
         self.packed_dimensions
             .function_return_types
             .extend(self.dpi_imports.iter().filter_map(|import| {
-                FunctionReturnMetadata::from_dpi(import, &mut session.types)
+                FunctionReturnMetadata::from_dpi(import, session)
                     .map(|metadata| (import.name().to_string(), metadata))
             }));
         // Class methods are subroutines `class::method` (IEEE 1800-2023 8.6).

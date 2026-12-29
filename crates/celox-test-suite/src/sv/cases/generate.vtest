@@ -1019,3 +1019,28 @@ endmodule
   (top Top)
   (run_to_finish)
   (expect_output "1011\n0100\n"))
+
+(case enum_members_in_generate_subroutines
+  ; Each generate iteration declares its own enumerators (27.4, 6.19).
+  (source "generate_enum.sv" #"
+module Top(output int first, second, outside);
+    localparam int READY = 7;
+    int values[2];
+    for (genvar i = 0; i < 2; ++i) begin : lane
+        typedef enum int { IDLE = 17, READY = 42 + i } code_t;
+        function automatic code_t advance(input code_t value);
+            return value == IDLE ? READY : IDLE;
+        endfunction
+        task automatic sample(output int result);
+            result = advance(IDLE);
+        endtask
+        initial sample(values[i]);
+    end
+    assign first = values[0];
+    assign second = values[1];
+    assign outside = READY;
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 42) (assert_eq second 43)
+  (assert_eq outside 7))

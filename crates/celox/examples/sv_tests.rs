@@ -1814,6 +1814,31 @@ int total(const svOpenArrayHandle data) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callback_uses_generate_local_enum_members() {
+        let sv = r#"module top;
+    if (1) begin : g
+        typedef enum int { IDLE = 17, READY = 42 } code_t;
+        import "DPI-C" context function code_t step(input code_t c);
+        export "DPI-C" function change;
+        function automatic code_t change(input code_t c);
+            return c == IDLE ? READY : IDLE;
+        endfunction
+        code_t current;
+        initial begin
+            current = step(IDLE);
+            if (current != READY) $fatal(1, "unexpected callback result");
+        end
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int step(int c) { return change(c); }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
         let sv = r#"module Model;
     import "DPI-C" context function void combine(inout int pair[2]);
