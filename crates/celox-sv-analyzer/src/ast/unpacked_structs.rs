@@ -92,7 +92,10 @@ impl Leaf {
     /// Keep this separate from a user-specified member initializer.
     pub(in crate::ast) fn storage_default(&self) -> Option<Expr> {
         let record = self.r#type.unpacked_struct()?;
-        if self.r#type.kind() != TypeKind::Logic || !record.separate_fields() {
+        if self.default.is_some()
+            || self.r#type.kind() != TypeKind::Logic
+            || !record.separate_fields()
+        {
             return None;
         }
         fn bits(record: &UnpackedStruct, width: usize) -> Expr {
@@ -162,6 +165,24 @@ pub(in crate::ast) fn leaf_name(base: &str, path: &[String]) -> String {
         name.push_str(part);
     }
     name
+}
+
+impl Type {
+    /// Element width and initial bits for the missing entries of a
+    /// fixed record array with member initializers (7.4.5, Table 7-1).
+    pub fn record_element_default(&self) -> Option<(usize, String)> {
+        let record = self.unpacked_struct()?;
+        if !record.has_member_defaults() {
+            return None;
+        }
+        let width = record.width();
+        let literal = record.default_literal(
+            width,
+            &const_functions::ConstantFunctions::default(),
+            &ConstEnv::default(),
+        )?;
+        Some((width, literal))
+    }
 }
 
 impl UnpackedStruct {
@@ -299,6 +320,32 @@ impl UnpackedStruct {
     /// Bits of a flat value.
     pub(in crate::ast) fn width(&self) -> usize {
         self.members.iter().map(|member| member.width).sum()
+    }
+
+    pub(super) fn has_member_defaults(&self) -> bool {
+        self.leaves().iter().any(|leaf| leaf.default.is_some())
+    }
+
+    /// Initial bits of a record, repeated in declaration order when a
+    /// fixed array of these records is one field of another (7.2.2).
+    pub(super) fn default_literal(
+        &self,
+        width: usize,
+        functions: &const_functions::ConstantFunctions,
+        env: &ConstEnv,
+    ) -> Option<String> {
+        if width > MAX_CONSTANT_VALUE_BITS {
+            return None;
+        }
+        let (value, mask) = packed_structs::record_default(self, width, functions, env)?;
+        Some(typecheck::format_integral_literal_binary(
+            &typecheck::IntegralLiteral {
+                width,
+                value,
+                mask,
+                signed: false,
+            },
+        ))
     }
 
     /// The leaves in declaration order.
@@ -514,8 +561,7 @@ fn storage_type(
                     // the declared type of each subfield for conversion
                     // at its own precision and state count.
                     if aggregate.leaves().iter().any(|leaf| {
-                        leaf.default.is_some()
-                            || leaf.r#type.container().is_some()
+                        leaf.r#type.container().is_some()
                             || !matches!(
                                 leaf.r#type.kind,
                                 TypeKind::Bit
@@ -547,6 +593,18 @@ fn storage_type(
                     },
                 )?;
                 (ty, width)
+            };
+            // An array is a single leaf. Carry the defaults of its
+            // individual records with that leaf, including unknown bits.
+            let default = if !ty.unpacked_ranges.is_empty()
+                && let Some(record) = ty.unpacked_struct()
+                && record.has_member_defaults()
+            {
+                Some(Expr::Literal(
+                    record.default_literal(width, functions, env)?,
+                ))
+            } else {
+                default
             };
             Some(Member {
                 name,
@@ -1595,7 +1653,7 @@ pub(in crate::ast) fn record(
     env: &ConstEnv,
 ) -> Converted<Option<crate::system_functions::Record>> {
     // A mailbox has no container layout to supply a missing record.
-    if aggregate.leaves().iter().any(|leaf| leaf.default.is_some()) {
+    if aggregate.has_member_defaults() {
         return Err(unsupported(
             "dynamic container of an unpacked structure with member initial values",
         ));

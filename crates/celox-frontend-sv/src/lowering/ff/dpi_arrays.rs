@@ -877,6 +877,126 @@ impl<'m> Ff<'_, 'm> {
         ))
     }
 
+    /// A slice can select from an intermediate row of a record field.
+    /// Keep the member layout and whether to check the row separately.
+    fn array_field(&self, source: &Expr, slice: bool) -> (Option<(sv::ast::Type, usize)>, bool) {
+        let Expr::Select { expr, .. } = source else {
+            return (None, false);
+        };
+        let field = self.dpi_member_layout(expr);
+        if slice
+            && field.is_none()
+            && let Expr::Select { expr: base, .. } = &**expr
+        {
+            return (self.dpi_member_layout(base), true);
+        }
+        (field, false)
+    }
+
+    /// An invalid index of an unpacked array of records reads the
+    /// declared member values (7.4.5, Table 7-1). Extend only the read.
+    /// Copy-out still clips to the original row after any callback.
+    pub(super) fn record_array_read(
+        &mut self,
+        actual: &Expr,
+        read: &mut Expr,
+    ) -> Result<(), sv::AnalyzerError> {
+        let (source, slice) = array_payload(actual);
+        if !matches!(source, Expr::Select { .. }) {
+            return Ok(());
+        }
+        let (member, row) = self.array_field(source, slice);
+        let ty = member.as_ref().map(|(ty, _)| ty).or_else(|| {
+            let (id, _) = self.dpi_array_source(source).ok()?;
+            self.m.fixed_structure(id?)
+        });
+        let Some((stride, initial)) = ty.and_then(sv::ast::Type::record_element_default) else {
+            return Ok(());
+        };
+        let mut select = read;
+        if let Expr::Concat(parts) = select {
+            let [part] = parts.as_mut_slice() else {
+                return Ok(());
+            };
+            select = part;
+        }
+        if let Expr::Call {
+            callee: sv::ir::Callee::Stream(_),
+            args,
+            ..
+        } = select
+        {
+            let [Some(part)] = args.as_mut_slice() else {
+                return Ok(());
+            };
+            select = part;
+        }
+        // Use the captured indices for an inout. An input may still
+        // have calls in its bounds. Evaluate these exactly once.
+        if self.m.calls(select) {
+            *select = self.hoist(select)?;
+        }
+        if row && let Expr::Select { expr, .. } = select {
+            self.pad_record_selection(expr, stride, &initial);
+        }
+        self.pad_record_selection(select, stride, &initial);
+        Ok(())
+    }
+
+    fn pad_record_selection(&self, select: &mut Expr, stride: usize, initial: &str) {
+        use sv::ir::BinaryOp;
+        let Some(width) = self.m.comparison_width(select, select) else {
+            return;
+        };
+        let Expr::Select { expr, msb, lsb, .. } = select else {
+            return;
+        };
+        let Some(bits) = self.m.comparison_width(expr, expr) else {
+            return;
+        };
+        if let Some(pos) =
+            sv::typecheck::eval_const_expr_with_types(lsb, self.m.constants, self.m.parameter_types)
+            && pos >= 0
+            && pos <= bits as i128 - width as i128
+        {
+            return;
+        }
+        if width == 0 || !width.is_multiple_of(stride) {
+            return;
+        }
+        let binary = |left, op, right| ConstExpr::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        };
+        let literal = |n: usize| ConstExpr::Literal(n.to_string());
+        // The analyzer uses the first bit beyond the row for a miss.
+        // A partial overlap can miss at most one result width on either
+        // side. An unknown index must also read a full default row.
+        let fill = Expr::RepeatConcat {
+            count: literal(width / stride),
+            parts: vec![Expr::Literal(initial.into())],
+        };
+        let value = std::mem::replace(&mut **expr, Expr::Concat(Vec::new()));
+        **expr = Expr::Concat(vec![fill.clone(), value, fill]);
+        let start = binary(lsb.clone(), BinaryOp::Add, literal(width));
+        *lsb = if self.m.four_state {
+            let valid = binary(start.clone(), BinaryOp::Le, literal(bits + width));
+            ConstExpr::Mux {
+                condition: Box::new(binary(
+                    valid,
+                    BinaryOp::EqCase,
+                    ConstExpr::Literal("1'b1".into()),
+                )),
+                then_expr: Box::new(start),
+                else_expr: Box::new(literal(0)),
+            }
+        } else {
+            start
+        };
+        *msb = binary(lsb.clone(), BinaryOp::Add, literal(width - 1));
+    }
+
     /// Keep the unpacked dimensions of a row or function result while
     /// evaluating the expression exactly once. Open formals use the
     /// actual bounds and sized formals map the positions to their own
@@ -914,15 +1034,7 @@ impl<'m> Ff<'_, 'm> {
             return Ok(Expr::Ident(name));
         }
         let (source, slice) = array_payload(actual);
-        let field = match source {
-            Expr::Select { expr, .. } => self.dpi_member_layout(expr).or_else(|| {
-                if slice && let Expr::Select { expr: base, .. } = &**expr {
-                    return self.dpi_member_layout(base);
-                }
-                None
-            }),
-            _ => None,
-        };
+        let (field, _) = self.array_field(source, slice);
         // If selecting a field inside an array of records, prefer its
         // own dimensions over those of the array containing the records.
         let layout = if slice {

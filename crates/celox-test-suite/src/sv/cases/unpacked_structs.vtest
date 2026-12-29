@@ -3401,3 +3401,33 @@ endmodule
   (assert_eq other 7)
   (assert_eq width 32)
   (assert_eq bound 6))
+
+(case defaults_of_records_in_fixed_array_members
+  (source "record_member_defaults.sv" #"
+    typedef struct { int n = 7; real scale = 1.25; } item_t;
+    typedef struct { int tag = 31; item_t a[4:2][6:5]; } box_t;
+    module Top(output int first, other, changed, copy, scale, tag);
+        box_t b, c;
+        initial begin
+            #1;
+            first = b.a[4][6].n;
+            b.a[3][5].n = 42;
+            c = b;
+            b.a[3][5].n = 19;
+            #1;
+            other = b.a[3][6].n;
+            changed = b.a[3][5].n;
+            copy = c.a[3][5].n;
+            scale = $rtoi(c.a[2][5].scale * 100.0);
+            tag = c.tag;
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 3)
+  (assert_eq first 7)
+  (assert_eq other 7)
+  (assert_eq changed 19)
+  (assert_eq copy 42)
+  (assert_eq scale 125)
+  (assert_eq tag 31))

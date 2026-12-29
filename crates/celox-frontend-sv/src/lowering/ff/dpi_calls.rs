@@ -69,13 +69,16 @@ impl Ff<'_, '_> {
                 let value;
                 let actual = if !matches!(actual, sv::ir::Expr::Ident(name) if self.m.id(name).is_some())
                 {
-                    let read = if argument.is_output() {
+                    let mut read = if argument.is_output() {
                         let (target, read, guards) = self.capture_dpi_array_actual(actual)?;
                         targets[position] = Some((target, guards));
                         read
                     } else {
                         actual.clone()
                     };
+                    if argument.structure().is_some() && argument.is_input() {
+                        self.record_array_read(actual, &mut read)?;
+                    }
                     value = if argument.is_open()
                         || (argument.is_output()
                             && self
