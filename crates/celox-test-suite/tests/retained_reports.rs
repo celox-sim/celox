@@ -2512,6 +2512,15 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "types::enum_methods_on_packed_array_elements") => {
                             ("compile_error", "compile", "has no method \"name(...)\"")
                         }
+                        (
+                            "icarus",
+                            "operators::case_inside_collection_selector"
+                            | "operators::case_inside_collections",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Incomprehensible case expression.",
+                        ),
                         ("icarus", "operators::unbounded_inside_ranges") => {
                             ("compile_error", "compile", "source_0.sv:2: syntax error")
                         }

@@ -2469,6 +2469,73 @@ endmodule
   (set x 0) (assert_eq result 4) (assert_eq selected 0)
   (set x 127) (assert_eq result 6) (assert_eq selected 1))
 
+; Each array item contributes its elements when the statement runs
+; (11.4.13, 12.5.4). The first matching item wins.
+(case case_inside_collections
+  (source "collections.sv" #"
+    module Top(output int first, second, third, last);
+      int q[$];
+      int words[];
+      int table_by_id[int];
+      task automatic select_value(input int key, output int arm);
+        case (key) inside
+          0, q: arm = 1;
+          words: arm = 2;
+          table_by_id: arm = 3;
+          [40:50]: arm = 4;
+          default: arm = 5;
+        endcase
+      endtask
+      initial begin
+        q.push_back(42);
+        words = new[2];
+        words[1] = 42;
+        table_by_id[-7] = 42;
+        select_value(42, first);
+        q.delete();
+        select_value(42, second);
+        words.delete();
+        select_value(42, third);
+        table_by_id.delete();
+        table_by_id[42] = 8;
+        select_value(42, last);
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq first 1) (assert_eq second 2)
+  (assert_eq third 3) (assert_eq last 4))
+
+; The selector runs once even with an empty first item. A wildcard in a
+; queue element is on the right of the comparison (12.5.4).
+(case case_inside_collection_selector
+  (four_state)
+  (source "selector.sv" #"
+    module Top(output int calls, hit, empty);
+      logic [3:0] q[$];
+      function automatic logic [3:0] key();
+        calls++;
+        return 4'b1101;
+      endfunction
+      initial begin
+        calls = 0;
+        case (key()) inside
+          q: empty = 0;
+          default: empty = 1;
+        endcase
+        q.push_back(4'b1?0?);
+        case (key()) inside
+          4'd1: hit = 0;
+          q: hit = 1;
+          [4'd9:4'd15]: hit = 2;
+          default: hit = 3;
+        endcase
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq calls 2) (assert_eq hit 1) (assert_eq empty 1))
+
 ; The reduction operand is self-determined. The declaration's width and
 ; signedness, the value of an override and the known bits all affect the result.
 (case parameter_reduction_width

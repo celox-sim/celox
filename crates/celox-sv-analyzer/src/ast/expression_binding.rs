@@ -166,12 +166,26 @@ pub(super) fn inside_string(
         .is_some_and(|ty| matches!(session.types.data(ty), semantic_types::TyData::String))
 }
 
-/// Packed width contributed by a scalar or array member to an inside set.
-pub(super) fn inside_packed_width(ty: &semantic_types::TyData) -> Option<usize> {
-    let semantic_types::TyData::Packed(packed) = ty else {
-        return None;
-    };
-    usize::try_from(packed.bits()).ok()
+/// All packed operands contribute their width and signedness, including
+/// the elements of unpacked arrays (11.4.13, 12.5.4).
+pub(super) fn inside_context<'a>(
+    mut types: impl Iterator<Item = Option<&'a semantic_types::TyData>>,
+) -> Option<ExprType> {
+    types.try_fold(
+        ExprType {
+            width: 1,
+            signed: true,
+        },
+        |context, ty| {
+            let semantic_types::TyData::Packed(packed) = ty? else {
+                return None;
+            };
+            Some(ExprType {
+                width: context.width.max(usize::try_from(packed.bits()).ok()?),
+                signed: context.signed && packed.signed,
+            })
+        },
+    )
 }
 
 /// Size a fill before an inside set is lowered to individual comparisons.
