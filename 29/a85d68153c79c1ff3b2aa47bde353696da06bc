@@ -1,0 +1,8 @@
+Revision history for #7899:
+
+rev 2 (content) 2027-01-01 12:25 UTC — Review #7899: resolve qualified program references in their lexical interface and rebase local and forwarded scalar and array interface handles.
+rev 1 (initial) 2027-01-01 12:25 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7899,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"149db8fc28c5220de972f6204706c5f5c7597b11","timestamp_iso":"2027-01-01T12:25:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"149db8fc28c5220de972f6204706c5f5c7597b11","new_sha":"7e04c3ac1a50b5dc2e8cb3595faec3f56076f638","timestamp_iso":"2027-01-01T12:25:45Z","reason":"Review #7899: resolve qualified program references in their lexical interface and rebase local and forwarded scalar and array interface handles.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/149db8fc28c5220de972f6204706c5f5c7597b11...7e04c3ac1a50b5dc2e8cb3595faec3f56076f638"}]} -->
+
+Review #7899: bind qualified interface parameters and localparams in nested programs while keeping private generate scopes and flattened names hidden.
