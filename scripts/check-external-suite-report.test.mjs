@@ -817,6 +817,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unions::unpacked_overlay",
                 "unions::unpacked_stream_members",
                 "unions::unpacked_whole_values",
+                "unpacked_structs::array_element_members_in_generate_blocks",
                 "unpacked_structs::arrays_of_records_as_members",
                 "unpacked_structs::arrays_of_records_as_members_four_state",
                 "unpacked_structs::class_array_record_member_inout",

@@ -122,7 +122,11 @@ pub(in crate::ast) fn element_member(
         let mut path = root;
         path.extend(prefix);
         if !packed_structs::bind_interface_path(tree, &mut path, dimensions) {
-            return None;
+            // A generate block declares its variable in this module. Resolve
+            // its scope (including relative names) before indexing the array.
+            path = vec![super::path_signal(
+                tree, session, array, native, dimensions,
+            )?];
         }
         name = path.remove(0);
         prefix = path;

@@ -34,15 +34,25 @@ pub(in crate::ast) fn bind_interface_path(
 /// names, such as `gen_ecc.err_a` for `logic err_a` of `begin : gen_ecc`
 /// (IEEE 1800-2023 27.6, 23.6): its first component names no variable, and
 /// the scope declares the block's variable by the whole path.
-fn generate_scope_signal(
+pub(in crate::ast) fn generate_scope_signal(
     path: &[String],
-    bound_interface: bool,
     dimensions: &PackedDimensions,
 ) -> Option<String> {
-    if bound_interface || path.len() < 2 || dimensions.get(&path[0]).is_some() {
+    if path.len() < 2 || dimensions.get(&path[0]).is_some() {
         return None;
     }
-    let name = path.join(".");
+    // Terminate escaped names just as the declaration does. A component
+    // with an instance index already includes the terminator (5.6.1).
+    let mut name = String::new();
+    for component in path {
+        if !name.is_empty() {
+            name.push('.');
+        }
+        name.push_str(component);
+        if component.starts_with('\\') && !component.contains(' ') {
+            name.push(' ');
+        }
+    }
     dimensions.get(&name).is_some().then_some(name)
 }
 
@@ -443,7 +453,7 @@ pub(in crate::ast) fn whole_member(
     if bound_interface && path.len() == 1 {
         return Ok(LValue::Ident(path[0].clone()));
     }
-    if let Some(name) = generate_scope_signal(&path, bound_interface, dimensions) {
+    if !bound_interface && let Some(name) = generate_scope_signal(&path, dimensions) {
         return Ok(LValue::Ident(name));
     }
     let (offset, ty) = selected_member(tree, &path, dimensions)
@@ -481,7 +491,7 @@ pub(in crate::ast) fn select_member(
     if bound_interface && path.len() == 1 {
         return select(path[0].clone(), dimensions, false);
     }
-    if let Some(name) = generate_scope_signal(&path, bound_interface, dimensions) {
+    if !bound_interface && let Some(name) = generate_scope_signal(&path, dimensions) {
         return select(name, dimensions, false);
     }
     let (offset, ty) = selected_member(tree, &path, dimensions)

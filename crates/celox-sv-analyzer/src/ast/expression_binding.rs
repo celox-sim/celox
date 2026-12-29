@@ -64,11 +64,11 @@ pub(super) use streams::{
     take as stream_take, unpack as stream_unpack,
 };
 pub(super) use strings::{
-    alias_name, array_elements as string_array_elements, bit_size as string_bit_size,
-    call as string_call, fixed_array_element as fixed_string_array_element,
-    method as string_method, method_arguments as string_method_arguments, native_string,
-    range_bound as string_range_bound, reject_dynamic_size_calls, string_value,
-    to_string as string_operand, typed_string, unpacked_array,
+    array_elements as string_array_elements, bit_size as string_bit_size, call as string_call,
+    fixed_array_element as fixed_string_array_element, method as string_method,
+    method_arguments as string_method_arguments, native_string, range_bound as string_range_bound,
+    reject_dynamic_size_calls, string_value, to_string as string_operand, typed_string,
+    unpacked_array,
 };
 /// A fixed array of packed values, strings or reals stored in the module or frame.
 /// The bounds' directions affect traversal order only, which 11.4.13 leaves open.
@@ -371,13 +371,13 @@ pub(super) fn rereadable(value: &Expr) -> bool {
     !effects
 }
 
-/// The variable that `id`, a path through an interface, names: a signal of
-/// the interface, bound as a variable of the scope.
-pub(super) fn interface_variable(
-    id: ExprId,
-    native: &Declarations,
+/// The signal named by a hierarchical path, including variables of
+/// generate scopes and members of interface instances (23.6, 25.5, 27.6).
+pub(super) fn path_signal(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
+    id: ExprId,
+    native: &Declarations,
     dimensions: &PackedDimensions,
 ) -> Option<String> {
     let ExprKind::Member { .. } = &native.expression(id).kind else {
@@ -392,8 +392,8 @@ pub(super) fn interface_variable(
     if dimensions.type_query && parts.len() == 1 {
         return parts.pop();
     }
-    if parts.len() < 2 || !packed_structs::bind_interface_path(tree, &mut parts, dimensions) {
-        return None;
+    if !packed_structs::bind_interface_path(tree, &mut parts, dimensions) {
+        return packed_structs::generate_scope_signal(&parts, dimensions);
     }
     let [variable] = parts.as_slice() else {
         return None;
@@ -627,27 +627,5 @@ mod query_depth_tests {
         let value = bind(root, &tree, session, &context);
         drop(tree);
         assert_eq!(value.unwrap(), Expr::Literal("32".into()));
-    }
-}
-
-/// The signal of another scope, such as a variable of an interface
-/// instance, that path native expression `id` names, by its name in this
-/// scope (IEEE 1800-2023 25.5).
-pub(super) fn path_signal(
-    tree: &AnalysisContext<'_>,
-    session: &mut Session,
-    id: ExprId,
-    native: &Declarations,
-    dims: &PackedDimensions,
-) -> Option<String> {
-    let (mut parts, None) = direct::path(id, native, tree, session, dims).ok()? else {
-        return None;
-    };
-    if parts.len() < 2 || !packed_structs::bind_interface_path(tree, &mut parts, dims) {
-        return None;
-    }
-    match parts.as_slice() {
-        [name] => Some(name.clone()),
-        _ => None,
     }
 }
