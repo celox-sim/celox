@@ -1,0 +1,1 @@
+Address #7457 review 5087496101. Use qualified declarations and lexical instance targets for timescale lookup while keeping authored instance paths. Check explicit nested namesakes from both SystemVerilog and DPI-C.
