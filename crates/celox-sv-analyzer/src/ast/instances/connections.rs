@@ -179,7 +179,12 @@ fn implicit_connection(
         .and_then(|shape| shape.type_id(&mut session.types, &tree.functions, &dims.const_env));
     let record_array = dims
         .get(&name)
-        .filter(|shape| !shape.unpacked.is_empty() && shape.is_unpacked_struct_in(&session.types))
+        .filter(|shape| {
+            (!shape.unpacked.is_empty() && shape.is_unpacked_struct_in(&session.types))
+                || shape
+                    .container()
+                    .is_some_and(|container| container.fixed.is_some())
+        })
         .and_then(|shape| shape.type_id(&mut session.types, &tree.functions, &dims.const_env))
         .and_then(|ty| record_array_actual(&session.types, ty));
     let mut connection = PortConnection::new(name.clone(), name.clone(), Some(Expr::Ident(name)));

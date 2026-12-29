@@ -7345,6 +7345,129 @@ void map_records(const svOpenArrayHandle a, const svOpenArrayHandle b) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_record_rows_across_timed_instance_callbacks() {
+        let source = r#"typedef struct { int n = 7; int m = -3; } item_t;
+module Map(input var item_t src[4:2], output item_t dst[0:2]);
+    import "DPI-C" context task transform(input item_t a[], output item_t b[]);
+    export "DPI-C" task sample;
+    task automatic sample(input int seed, output int value);
+        #1;
+        value = seed + src[4].n;
+    endtask
+    initial begin
+        #1;
+        transform(src, dst);
+        #2;
+        transform(src, dst);
+    end
+endmodule
+module top;
+    item_t src[2:3][-2:0], dst[5:4][8:6];
+    item_t bank[1:0][2:3][-2:0], result[3:5][5:4][8:6];
+    int copied;
+    always_comb copied = result[5][4][8].n;
+    always_comb result[5][4] = result[5][5];
+    always_comb result[5][5] = result[4][4];
+    INSTANCES
+    Map group[1:0](bank[1], result[3]);
+    Map first(bank[0][2], result[4][5]), second(bank[0][3], result[4][4]);
+    initial begin
+        bank[1][2][-2].n = 41;
+        bank[1][3][-2].n = 43;
+        bank[0][2][-2].n = 47;
+        bank[0][3][-2].n = 53;
+        src[2][-2].n = 11;
+        src[3][-2].n = 23;
+        src[3][0].m = 71;
+        #3;
+        if (dst[5][8].n != 22 || dst[4][8].n != 46 ||
+            dst[5][7].n != 18 || dst[4][7].n != 30 ||
+            dst[5][6].m != -3 || dst[4][6].m != 71) $fatal(1, "initial rows");
+        if (result[3][5][8].n != 82 || result[3][4][8].n != 86 ||
+            result[4][5][8].n != 94 || result[4][4][8].n != 106 || copied != 106)
+            $fatal(1, "nested rows");
+        src[2][-2].n = 31;
+        bank[0][3][-2].n = 59;
+        #3;
+        if (copied != 118 || result[4][4][8].n != 118 || result[4][5][8].n != 94)
+            $fatal(1, "nested row update");
+        if (dst[5][8].n != 62 || dst[5][7].n != 38 ||
+            dst[4][8].n != 46 || dst[4][6].m != 71) $fatal(1, "updated rows");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+typedef struct { int n, m; } row_value;
+int transform(const svOpenArrayHandle a, const svOpenArrayHandle b) {
+    if (svLeft(a, 1) != 4 || svRight(a, 1) != 2 ||
+        svLeft(b, 1) != 0 || svRight(b, 1) != 2) return 1;
+    int value;
+    if (sample(0, &value)) return 1;
+    for (int i = 0; i < 3; i++) {
+        const row_value *src = svGetArrElemPtr1(a, 4 - i);
+        row_value *dst = svGetArrElemPtr1(b, i);
+        if (!src || !dst) return 1;
+        dst->n = src->n + value;
+        dst->m = src->m;
+    }
+    return 0;
+}"#;
+        for instances in [
+            "Map lanes[1:0](.*);",
+            "Map lanes[7:8](src, dst);",
+            "Map a(src[2], dst[5]), b(src[3], dst[4]);",
+        ] {
+            let sv = source.replace("INSTANCES", instances);
+            for four_state in [false, true] {
+                run_dpi(&sv, c, four_state).unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_output_and_procedural_stores_may_drive_separate_rows() {
+        let source = r#"typedef struct { int n = 7; int m = -3; } row_t;
+module Child(output row_t a[2:0]);
+    initial begin #1; a[2].n = 33; a[0].m = -57; end
+endmodule
+module top;
+    row_t dst[-5:-3][0:2];
+    Child u(dst[-4]);
+    import "DPI-C" function void set_field(inout row_t a[]);
+    WRITER
+    initial begin
+        #2;
+        if (dst[-4][0].n != 33 || dst[-4][2].m != -57) $fatal(1,"copy");
+        if (dst[-5][0].n != 41) $fatal(1,"dpi");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void set_field(const svOpenArrayHandle a) {
+    int *p = svGetArrElemPtr1(a, 0);
+    if (p) *p = 41;
+}"#;
+        for writer in ["initial set_field(dst[-5]);", "initial dst[-5][0].n = 41;"] {
+            run_dpi(&source.replace("WRITER", writer), c, true).unwrap();
+        }
+        for writer in [
+            "initial set_field(dst[-4]);",
+            "initial dst[-4][0].n = 41;",
+            "int idx = -5; initial dst[idx][0].n = 41;",
+            "Child second(dst[-4]);",
+        ] {
+            let error = run_dpi(&source.replace("WRITER", writer), c, true).unwrap_err();
+            assert!(
+                error.contains("multiple variable drivers")
+                    || error.contains("procedural initialization"),
+                "{writer}: {error}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_record_array_output_port_keeps_defaults_through_a_timed_callback() {
         let sv = r#"typedef struct { int n = 7; int m = -3; } item_t;
 module Producer(output item_t values[4:2]);

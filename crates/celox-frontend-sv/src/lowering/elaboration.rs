@@ -93,6 +93,7 @@ pub(crate) fn elaborate_instances(
                 array_element_connections(
                     &authored_connections,
                     Some(design),
+                    (&lowered.source, &child.source),
                     (&child.signal_names, &child.variables),
                     position,
                     count,
@@ -148,11 +149,32 @@ pub(crate) fn elaborate_instances(
             four_state,
             warnings,
         );
+        let mut rows = std::collections::BTreeMap::<SourceVarId, PortAssignment>::new();
         for (_, _, child, connections) in &mut resolved_instances {
             for connection in connections {
                 let Some(actual) = &connection.actual_expr else {
                     continue;
                 };
+                if let Some(row) = output_record_row(
+                    &lowered.source,
+                    actual,
+                    &lowered.constants,
+                    &lowered.parameter_types,
+                ) && let Some(target) = pm.id(row.name)
+                    && child
+                        .signal_names
+                        .get(&connection.formal)
+                        .and_then(|id| child.variables.get(id))
+                        .is_some_and(|p| p.kind == VariableKind::Output)
+                {
+                    let assignment = rows
+                        .entry(target)
+                        .or_insert_with(|| PortAssignment::new(target, Vec::new()));
+                    let name = drive_record_row(&mut pm, row, assignment);
+                    connection.actual_expr = Some(sv::ir::Expr::Ident(name.clone()));
+                    connection.actual = name;
+                    continue;
+                }
                 if !pm.reads_simulation_state(&[sv::ir::Stmt::Eval(actual.clone())]) {
                     continue;
                 }
@@ -174,7 +196,13 @@ pub(crate) fn elaborate_instances(
                     port.signed,
                     four_state && port.is_4state,
                 );
-                port_assignments.push((
+                if port.value_kind == celox_design::ValueKind::ObjRef {
+                    pm.variables
+                        .get_mut(&id)
+                        .expect("new port buffer")
+                        .value_kind = port.value_kind;
+                }
+                port_assignments.push(PortAssignment::new(
                     id,
                     vec![sv::ir::Stmt::Assign {
                         lhs: sv::ir::LValue::Ident(name.clone()),
@@ -185,6 +213,7 @@ pub(crate) fn elaborate_instances(
                 connection.actual_expr = Some(sv::ir::Expr::Ident(name));
             }
         }
+        port_assignments.extend(rows.into_values());
         for id in &pm.created {
             module
                 .variables
@@ -193,7 +222,12 @@ pub(crate) fn elaborate_instances(
     }
     // An event expression is one more continuous assignment to a hidden
     // buffer the processes watch.
-    port_assignments.extend(lowered.event_assignments.iter().cloned());
+    port_assignments.extend(
+        lowered
+            .event_assignments
+            .iter()
+            .map(|(id, body)| PortAssignment::new(*id, body.clone())),
+    );
     // The repeated writes of flip-flops and combinational processes are
     // counted only in a design with a wait, so a design without one, such
     // as pure RTL, lowers exactly as before.
@@ -256,7 +290,7 @@ pub(crate) fn elaborate_instances(
                 .iter()
                 .filter_map(|name| signal_names.get(name).copied()),
         );
-        seeds.extend(port_assignments.iter().map(|(target, _)| *target));
+        seeds.extend(port_assignments.iter().map(|assignment| assignment.target));
         seeds.extend(module.hierarchical_bindings.keys().copied());
         seeds.extend(
             hierarchical_targets
@@ -281,7 +315,7 @@ pub(crate) fn elaborate_instances(
         &tables,
         module_ids[current_key],
         port_drivers,
-        &port_assignments,
+        &mut port_assignments,
         &mut parent_variables,
         &mut signal_names,
         &lowered.constants,
@@ -1158,6 +1192,39 @@ fn connect_port_bits(
         }
     }
     Ok(coerce_node_width(arena, value, Some(width), signed)?)
+}
+
+/// A row is a sequence handle, not a bit range within the outer handle.
+/// Let the child drive a typed buffer and update all driven rows of the
+/// parent in one continuous process. A write preserves undriven rows.
+fn drive_record_row(
+    pm: &mut procedural::ProcModule<'_>,
+    row: RecordRow<'_>,
+    assignment: &mut PortAssignment,
+) -> String {
+    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp, Stmt};
+    let width = celox_design::HANDLE_WIDTH;
+    let (buffer, name) = pm.module_temp("port_row", width, false, false);
+    pm.variables
+        .get_mut(&buffer)
+        .expect("new port buffer")
+        .value_kind = celox_design::ValueKind::ObjRef;
+    assignment.body.push(Stmt::Eval(Expr::Call {
+        callee: Callee::Object(Box::new(ObjectOp::Container {
+            op: ContainerOp::Set,
+            layout: row.layout.clone(),
+        })),
+        args: vec![
+            Some(row.receiver.clone()),
+            Some(Expr::Literal(format!("64'd{}", row.position))),
+            Some(Expr::Ident(name.clone())),
+        ],
+        arg_order: Vec::new(),
+    }));
+    assignment
+        .rows
+        .push((row.range, VarAtomBase::new(buffer, 0, width - 1)));
+    name
 }
 
 fn lower_port_connections(

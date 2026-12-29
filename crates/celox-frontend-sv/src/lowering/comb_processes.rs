@@ -2,13 +2,100 @@
 
 use super::*;
 
+/// A continuous port or event expression. An output that updates one
+/// row of a stored array reads a hidden buffer driven by the child.
+/// Hidden variables do not contribute to ordinary implicit sensitivity.
+pub(super) struct PortAssignment {
+    pub target: SourceVarId,
+    pub body: Vec<sv::ir::Stmt>,
+    pub rows: Vec<((i128, i128), VarAtomBase<SourceVarId>)>,
+}
+
+impl PortAssignment {
+    pub fn new(target: SourceVarId, body: Vec<sv::ir::Stmt>) -> Self {
+        Self {
+            target,
+            body,
+            rows: Vec::new(),
+        }
+    }
+
+    fn reads(&self, pm: &procedural::ProcModule<'_>) -> HashSet<VarAtomBase<SourceVarId>> {
+        let mut reads = pm.implicit_reads(&self.body, true);
+        reads.extend(self.rows.iter().map(|&(_, buffer)| buffer));
+        reads
+    }
+}
+
+/// The scheduler needs one definition of the array handle. Append pure
+/// copies reachable from a child-driven row in dataflow order, regardless
+/// of declaration order. Other procedures keep their own sensitivity.
+fn join_row_copies(
+    module: &sv::ir::Module,
+    pm: &procedural::ProcModule<'_>,
+    assignments: &mut [PortAssignment],
+    eligible: impl Fn(usize) -> bool,
+) -> HashSet<usize> {
+    use sv::ir::{CombProcessKind, Stmt};
+    let mut joined = HashSet::default();
+    if !assignments.iter().any(|a| !a.rows.is_empty()) {
+        return joined;
+    }
+    let mut copies = HashMap::default();
+    for (index, process) in module.comb_processes().iter().enumerate() {
+        if let [Stmt::Eval(expr)] = process.body()
+            && matches!(
+                process.kind(),
+                CombProcessKind::AlwaysComb | CombProcessKind::ContinuousAssign
+            )
+            && eligible(index)
+            && condition_is_active(process.condition(), pm.constants, pm.parameter_types)
+            && let Some((dst, source)) =
+                record_row_assignment(module, expr, pm.constants, pm.parameter_types)
+            && let Some(src) = output_record_row(module, source, pm.constants, pm.parameter_types)
+            && src.name == dst.name
+            && let Some(id) = pm.id(dst.name)
+        {
+            copies
+                .entry((id, src.range))
+                .or_insert_with(Vec::new)
+                .push((index, dst.range));
+        }
+    }
+    for assignment in assignments {
+        let mut ready: Vec<_> = assignment.rows.iter().map(|&(range, _)| range).collect();
+        let mut next = 0;
+        while let Some(&range) = ready.get(next) {
+            next += 1;
+            let Some(users) = copies.remove(&(assignment.target, range)) else {
+                continue;
+            };
+            for (index, dst) in users {
+                // Leave conflicts to the ordinary driver diagnostics.
+                if ready
+                    .iter()
+                    .any(|&other| net_driver_ranges_overlap(Some(other), Some(dst)))
+                {
+                    continue;
+                }
+                assignment
+                    .body
+                    .extend_from_slice(module.comb_processes()[index].body());
+                joined.insert(index);
+                ready.push(dst);
+            }
+        }
+    }
+    joined
+}
+
 pub(super) fn lower_comb_processes(
     mut arena: SLTNodeArena<SourceVarId>,
     module: &sv::ir::Module,
     tables: &procedural::ModuleTables,
     owner: ModuleId,
     port_drivers: &PortDrivers,
-    port_assignments: &[(SourceVarId, Vec<sv::ir::Stmt>)],
+    port_assignments: &mut [PortAssignment],
     variables: &mut HashMap<SourceVarId, SvVariable>,
     name_to_id: &mut VariableNames,
     constants: &HashMap<String, i128>,
@@ -135,6 +222,9 @@ pub(super) fn lower_comb_processes(
         names.sort_unstable();
         net_resolution::multiple_drivers(names.first().map_or("", |name| name.as_str()))
     };
+    let joined = join_row_copies(module, &pm, port_assignments, |index| {
+        !redundant.contains(&index) && !resolved_nets.drives(index)
+    });
     for (index, process) in module.comb_processes().iter().enumerate() {
         if redundant.contains(&index) {
             continue;
@@ -152,6 +242,9 @@ pub(super) fn lower_comb_processes(
             }
         }
         let net_driver = resolved_nets.drives(index);
+        if joined.contains(&index) {
+            continue;
+        }
         pm.call_unit();
         // A wildcard control waits for its first source event even when
         // every output is assigned. A symbolic combinational definition
@@ -633,10 +726,11 @@ pub(super) fn lower_comb_processes(
             &[],
         )?);
     }
-    for (target, body) in port_assignments {
+    for assignment in port_assignments.iter() {
+        let PortAssignment { target, body, .. } = assignment;
         pm.call_unit();
         pm.runtime.event_sites = std::mem::take(&mut sites);
-        let mut reads = pm.implicit_reads(body, true);
+        let mut reads = assignment.reads(&pm);
         // The continuous expressions of event controls can refer directly
         // to a static task formal. It is hidden from implicit sensitivity
         // but a copy-in from another caller must refresh the event (9.4.2).
@@ -687,7 +781,7 @@ pub(super) fn lower_comb_processes(
 fn watchable_variables(
     pm: &procedural::ProcModule<'_>,
     module: &sv::ir::Module,
-    port_assignments: &[(SourceVarId, Vec<sv::ir::Stmt>)],
+    port_assignments: &[PortAssignment],
     seeds: &HashSet<SourceVarId>,
 ) -> HashSet<SourceVarId> {
     let mut groups: Vec<Vec<SourceVarId>> = Vec::new();
@@ -706,10 +800,11 @@ fn watchable_variables(
         reads.extend(pm.implicit_reads(process.sensitivity_body(), true));
         group(pm.written_variables(process.body()), reads);
     }
-    for (target, body) in port_assignments {
+    for assignment in port_assignments {
+        let PortAssignment { target, body, .. } = assignment;
         let mut writes = pm.written_variables(body);
         writes.insert(*target);
-        group(writes, pm.implicit_reads(body, true));
+        group(writes, assignment.reads(pm));
     }
     let mut watchable = seeds.clone();
     loop {
