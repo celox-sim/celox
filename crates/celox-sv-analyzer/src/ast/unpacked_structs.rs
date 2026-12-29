@@ -735,6 +735,59 @@ pub(in crate::ast) fn flat_array_two_state(leaves: &[Leaf]) -> Option<bool> {
     Some(two_state)
 }
 
+/// The merge layout for a flat unpacked structure or a row of them.
+/// Each member supplies its own default, but a mismatch defaults the
+/// entire element (IEEE 1800-2023 11.4.11, Table 7-1).
+pub(in crate::ast) fn conditional_record(
+    record: &UnpackedStruct,
+    leaves: &[Leaf],
+    width: usize,
+    tree: &AnalysisContext<'_>,
+    dims: &PackedDimensions,
+) -> Option<crate::ir::ConditionalElement> {
+    use celox_design::{ConditionalElement, ConditionalRecord, FloatPrecision};
+    if !record.variants.is_empty() || width > MAX_CONSTANT_VALUE_BITS {
+        return None;
+    }
+    let (default_value, default_mask) =
+        packed_structs::record_default(record, width, &tree.functions, &dims.const_env)?;
+    let mut floats = Vec::new();
+    let mut four_state = false;
+    for leaf in leaves {
+        let ty = &leaf.r#type;
+        if ty.container().is_some()
+            || ty.unpacked_struct().is_some()
+            || ty.plain_union_identity().is_some()
+        {
+            return None;
+        }
+        let precision = match ty.kind() {
+            TypeKind::Real => FloatPrecision::F64,
+            TypeKind::Shortreal => FloatPrecision::F32,
+            TypeKind::Logic | TypeKind::Reg | TypeKind::Implicit => {
+                four_state = true;
+                continue;
+            }
+            _ => continue,
+        };
+        if !leaf.width.is_multiple_of(precision.width()) {
+            return None;
+        }
+        for base in (0..width).step_by(record.width()) {
+            for bit in (0..leaf.width).step_by(precision.width()) {
+                floats.push((base + leaf.offset + bit, precision));
+            }
+        }
+    }
+    floats.sort_unstable_by_key(|&(offset, _)| offset);
+    Some(ConditionalElement::Record(Arc::new(ConditionalRecord {
+        default_value,
+        default_mask,
+        four_state,
+        floats,
+    })))
+}
+
 /// Describe each field as a selection of the same flat structure value.
 pub(in crate::ast) fn flat_structure_storage(ty: Type) -> Type {
     enum Job {

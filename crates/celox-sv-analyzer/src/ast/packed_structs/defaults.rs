@@ -1,4 +1,4 @@
-//! Initial storage of an untagged unpacked union (IEEE 1800-2023 7.2.2, 7.3).
+//! Defaults of unpacked structures and unions (IEEE 1800-2023 7.2.2, 7.3, Table 7-1).
 
 use super::*;
 use num_bigint::BigUint;
@@ -70,16 +70,7 @@ fn default_bits(
         return Some((value << first.offset(), mask << first.offset()));
     }
     if let Some(structure) = ty.unpacked_struct() {
-        let (mut value, mut mask) = (zero(), zero());
-        for member in structure.members() {
-            let (bits, unknown) = match &member.default {
-                Some(default) => literal_bits(default, member.r#type.kind())?,
-                None => default_bits(&member.r#type, member.width, functions, env)?,
-            };
-            value = (value << member.width) | bits;
-            mask = (mask << member.width) | unknown;
-        }
-        return Some((value, mask));
+        return record_default(structure, width, functions, env);
     }
     if matches!(
         ty.kind(),
@@ -89,6 +80,29 @@ fn default_bits(
         return Some((mask.clone(), mask));
     }
     Some((zero(), zero()))
+}
+
+/// A structure value or a fixed row of such values (Table 7-1).
+pub(in crate::ast) fn record_default(
+    structure: &unpacked_structs::UnpackedStruct,
+    width: usize,
+    functions: &const_functions::ConstantFunctions,
+    env: &ConstEnv,
+) -> Option<(BigUint, BigUint)> {
+    let (mut value, mut mask) = (BigUint::default(), BigUint::default());
+    for member in structure.members() {
+        let (bits, unknown) = match &member.default {
+            Some(default) => literal_bits(default, member.r#type.kind())?,
+            None => default_bits(&member.r#type, member.width, functions, env)?,
+        };
+        value = (value << member.width) | bits;
+        mask = (mask << member.width) | unknown;
+    }
+    let stride = structure.width();
+    if stride == 0 || !width.is_multiple_of(stride) {
+        return None;
+    }
+    Some((repeat(value, stride, width), repeat(mask, stride, width)))
 }
 
 fn literal_bits(default: &Expr, kind: TypeKind) -> Option<(BigUint, BigUint)> {

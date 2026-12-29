@@ -1914,6 +1914,10 @@
     "sv_constant_record_results": {
       "title": "An unpacked structure result loses its member initializers during constant evaluation",
       "standard": "IEEE 1800-2023 7.2.2, 13.4.1, 13.4.3"
+    },
+    "sv_ambiguous_struct_initializers": {
+      "title": "An ambiguous structure conditional uses zero for members with explicit defaults",
+      "standard": "IEEE 1800-2023 11.4.11, 7.2.2, Table 7-1"
     }
   },
   "cases": [
@@ -8811,6 +8815,14 @@
       "classification": "xezim_bug",
       "bug": "sv_constant_record_results",
       "note": "Each constant call starts with n = 7 and tag = -3, yielding widths 5 and 6. The static result at simulation time starts independently and retains the first update, yielding 7 then 11. In a standalone top xezim 0.11.7 gives 1 and 2 at elaboration and 7 then 8 at runtime. Instantiating it under a wrapper gives two zero parameters and hence two widths of 2 ([-1:0]), also with explicit assignments to both fields. Verilator 5.052 rejects the constant member selection. 5.054 computes a first width of 1."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::conditional_record_member_defaults",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ambiguous_struct_initializers",
+      "note": "When the real fields differ, the matching flags contain X or both scores are NaN, logical equality is not true. The whole structure must then take its default, including code=27 and score=1.25 from the member declarations. Running the source without the adapter, xezim 0.11.7 prints 0, 0.0, xxxxx for all three cases and passes the signed zero and known predicate checks."
     }
   ]
 }

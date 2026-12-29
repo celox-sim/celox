@@ -3235,3 +3235,40 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq first 5) (assert_eq again 6)
   (assert_eq live 7) (assert_eq next 11))
+
+; IEEE 1800-2023 11.4.11 and Table 7-1. Numeric equality includes
+; both signs of zero. A mismatch uses the declared member defaults.
+(case conditional_record_member_defaults
+  (four_state)
+  (source "conditional_defaults.sv" #"
+    module Top(output bit [4:0] good);
+      typedef struct { int code = 27; real score = 1.25; logic [4:0] flags; } entry_t;
+      entry_t a, b, r;
+      logic [1:0] cond;
+      initial begin
+        cond = 2'b0x;
+        a = '{9, -0.0, 5'd6};
+        b = '{9, 0.0, 5'd6};
+        r = cond ? a : b;
+        good[0] = r.code == 9 && r.score == 0.0 && r.flags === 5'd6;
+        b.score = 2.0;
+        r = cond ? a : b;
+        good[1] = r.code == 27 && r.score == 1.25 && r.flags === 5'bxxxxx;
+        b = a;
+        a.flags = 5'b0x101;
+        b.flags = 5'b0x101;
+        r = cond ? a : b;
+        good[2] = r.code == 27 && r.score == 1.25 && r.flags === 5'bxxxxx;
+        cond = 2'b1z;
+        r = cond ? a : b;
+        good[3] = r.code == 9 && r.flags === 5'b0x101;
+        cond = 2'b0z;
+        a.score = $bitstoreal(64'h7ff8000000000001);
+        a.flags = 5'd7;
+        b = a;
+        r = cond ? a : b;
+        good[4] = r.code == 27 && r.score == 1.25 && r.flags === 5'bxxxxx;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 31))
