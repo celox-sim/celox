@@ -1886,6 +1886,10 @@
     "sv_mailbox_try_get_type": {
       "title": "An untyped mailbox loses an int on a mismatched try_get",
       "standard": "IEEE 1800-2023 15.4.6"
+    },
+    "sv_escaped_instance_brackets": {
+      "title": "An escaped instance name ending in brackets collides with an instance array element",
+      "standard": "IEEE 1800-2023 5.6.1, 23.3.2"
     }
   },
   "cases": [
@@ -8719,6 +8723,14 @@
       "classification": "xezim_bug",
       "bug": "sv_mailbox_try_get_type",
       "note": "An int is at the front of the mailbox. A try_get into a real must return a negative value and leave the message available. With xezim 0.11.7 the following get leaves a at 0 instead of 9. A separate probe with an int literal returned 1 for the mismatched try_get and 0 for num()."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchical_references::escaped_instance_indices_are_separate_from_literal_brackets",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_escaped_instance_brackets",
+      "note": "The scalar named \\row.id[1] and element 1 of the array named \\row.id have distinct identifiers. Icarus and Verilator preserve their separate values, 42 and 7. xezim 0.11.7 rejects the two declarations as a duplicate instance named row.id[1]."
     }
   ]
 }

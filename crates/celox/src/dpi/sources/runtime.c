@@ -106,8 +106,38 @@ svScope svSetScope(const svScope handle) {
     return previous;
 }
 svScope svGetScopeFromName(const char *name) {
-    for (dpi_scope *s = scopes; name && s; s = s->next)
-        if (strcmp(name, s->name) == 0) return s;
+    if (!name) return NULL;
+    for (dpi_scope *s = scopes; s; s = s->next) {
+        const char *actual = s->name, *query = name;
+        while (*actual && *query) {
+            int actual_escaped = *actual == '\\';
+            int query_escaped = *query == '\\';
+            if (!actual_escaped && !query_escaped) {
+                if (*actual != *query) break;
+                ++actual;
+                ++query;
+                continue;
+            }
+            if (actual != s->name && actual[-1] != '.') break;
+            // Escapes end at whitespace. A simple name may be escaped
+            // too (5.6.1), but \a[0] and \a [0] name different objects.
+            const char *space = " \t\n\r\f";
+            const char *simple = "abcdefghijklmnopqrstuvwxyz"
+                                 "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789$";
+            const char *x = actual + actual_escaped, *y = query + query_escaped;
+            size_t len = actual_escaped ? strcspn(x, space) : strspn(x, simple);
+            size_t other = query_escaped ? strcspn(y, space) : strspn(y, simple);
+            if (!len || len != other || memcmp(x, y, len) != 0) break;
+            if (actual_escaped != query_escaped &&
+                (*x == '$' || (*x >= '0' && *x <= '9')))
+                break;
+            actual = x + len;
+            query = y + len;
+            if (actual_escaped) actual += strspn(actual, space);
+            if (query_escaped) query += strspn(query, space);
+        }
+        if (!*actual && !*query) return s;
+    }
     return NULL;
 }
 const char *svGetNameFromScope(const svScope handle) {

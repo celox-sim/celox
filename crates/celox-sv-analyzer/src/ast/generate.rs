@@ -22,11 +22,9 @@ pub(super) const OUTER_BINDING: &str = "\0generate_outer:";
 /// Component `name` of a hierarchical name as one spells it: an escaped
 /// identifier keeps the white space that ends it (IEEE 1800-2023 5.6.1).
 pub(super) fn scope_component(name: &str) -> String {
-    if name.starts_with('\\') {
-        format!("{name} ")
-    } else {
-        name.to_string()
-    }
+    let mut name = name.to_string();
+    instances::terminate_escaped_component(&mut name);
+    name
 }
 
 /// The name of the instance that `path` names from generate scope `scope`
@@ -37,7 +35,6 @@ pub(super) fn scope_component(name: &str) -> String {
 pub(super) fn scoped_instance_name(scope: &str, path: &[(String, Option<i128>)]) -> String {
     match path {
         [(name, None)] if scope.is_empty() => name.clone(),
-        [(name, Some(index))] if scope.is_empty() => format!("{name}[{index}]"),
         _ => {
             let mut name = scope.to_string();
             for (component, index) in path {

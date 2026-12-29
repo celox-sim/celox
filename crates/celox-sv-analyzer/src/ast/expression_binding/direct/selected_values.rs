@@ -243,8 +243,16 @@ pub(in crate::ast::expression_binding) fn path(
                     });
                 };
                 let (mut prefix, base) = path(*expression, native, tree, session, dimensions)?;
+                let local = base.is_some()
+                    || prefix
+                        .first()
+                        .is_some_and(|root| dimensions.get(root).is_some());
                 let last = prefix.last_mut().ok_or_else(disagreement)?;
-                last.push_str(&format!("[{value}]"));
+                if local {
+                    last.push_str(&format!("[{value}]"));
+                } else {
+                    instances::push_hierarchical_index(last, value);
+                }
                 prefix.extend(parts.into_iter().rev());
                 if base.is_none()
                     && let Some(name) = interface_binding::unindexed_parameter(

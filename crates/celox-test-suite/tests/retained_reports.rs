@@ -2254,6 +2254,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Can't find definition of task/function: 'adjust'",
                         ),
+                        (
+                            "xezim",
+                            "hierarchical_references::escaped_instance_indices_are_separate_from_literal_brackets",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "duplicate instance name 'row.id[1]' in the same scope",
+                        ),
                         ("icarus", "virtual_interfaces::memberless_array_port_order")
                         | ("icarus", "virtual_interfaces::memberless_interface_port_identity") => (
                             "compile_error",

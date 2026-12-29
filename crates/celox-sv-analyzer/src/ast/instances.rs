@@ -642,6 +642,21 @@ pub(super) fn expr_ident_name(expr: &Expr) -> Option<String> {
     }
 }
 
+/// A bracket in an escaped identifier belongs to the name. Terminate
+/// the identifier before appending a real index (IEEE 1800-2023 5.6.1).
+/// An indexed component already has a terminator before its first index.
+pub(super) fn terminate_escaped_component(name: &mut String) {
+    if name.starts_with('\\') && !name.contains(' ') {
+        name.push(' ');
+    }
+}
+
+pub(crate) fn push_hierarchical_index(name: &mut String, index: impl std::fmt::Display) {
+    use std::fmt::Write;
+    terminate_escaped_component(name);
+    write!(name, "[{index}]").unwrap();
+}
+
 /// An escaped identifier is the same identifier as its text without the
 /// backslash (IEEE 1800-2023 5.6.1): `\a` names `a`. One that cannot be written
 /// without escaping, such as `\a.b`, keeps its backslash. A keyword is the
