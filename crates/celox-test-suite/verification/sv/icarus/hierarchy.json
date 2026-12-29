@@ -671,6 +671,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:2: sorry: unpacked array parameters are not supported yet.\n<case>/source_0.sv:11: sorry: unpacked array parameters are not supported yet.\n<case>/source_0.sv:11: sorry: unpacked array parameters are not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::ambiguous_array_parameter_conditionals",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

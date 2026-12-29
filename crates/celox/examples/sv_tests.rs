@@ -7192,6 +7192,32 @@ int inspect(const svOpenArrayHandle words, int left) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_array_parameters_keep_ambiguous_element_masks() {
+        let sv = r#"module Consumer #(parameter logic [7:0] DATA[5:3] = '{1,2,3});
+    import "DPI-C" context function int inspect(input logic [7:0] values[]);
+    initial begin
+        if (!inspect(DATA)) $fatal(1, "parameter conditional");
+        $display("PASS");
+    end
+endmodule
+module top;
+    typedef logic [7:0] row_t[5:3];
+    localparam row_t a = '{11,12,13}, b = '{11,14,9};
+    Consumer #(.DATA(1'bx ? a : b)) c();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle a) {
+    const svLogicVecVal *p = svGetArrElemPtr1(a, 5);
+    const svLogicVecVal *q = svGetArrElemPtr1(a, 4);
+    const svLogicVecVal *r = svGetArrElemPtr1(a, 3);
+    return p && q && r && p->aval == 11 && !p->bval
+        && (q->aval & q->bval & 255) == 255 && (r->aval & r->bval & 255) == 255;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_array_parameters_retain_typedef_bounds_during_initialization() {
         let sv = r#"module top;
     typedef int row_t[5:3];

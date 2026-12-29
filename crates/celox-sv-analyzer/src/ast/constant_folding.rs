@@ -426,6 +426,54 @@ fn eval_const_integral_expr_preserving_mask(
                 })
                 .collect::<Option<Vec<_>>>()?,
         ),
+        Expr::Call {
+            callee: Callee::ElementConditional(layout),
+            args,
+            ..
+        } => {
+            let [
+                Some(Expr::Mux {
+                    condition,
+                    then_expr,
+                    else_expr,
+                }),
+            ] = args.as_slice()
+            else {
+                return None;
+            };
+            if layout.width > MAX_CONSTANT_VALUE_BITS {
+                return None;
+            }
+            let mut evaluate = |arg| {
+                eval_const_integral_expr_preserving_mask(
+                    tree,
+                    session,
+                    arg,
+                    const_env,
+                    parameter_types,
+                )
+            };
+            let cond = evaluate(condition.as_ref())?;
+            let left = evaluate(then_expr.as_ref())?;
+            let right = evaluate(else_expr.as_ref())?;
+            if left.width != layout.width || right.width != layout.width {
+                return None;
+            }
+            match typecheck::integral_literal_truth(&cond) {
+                Some(true) => Some(left),
+                Some(false) => Some(right),
+                None => {
+                    let (value, mask) = layout
+                        .merge_elements((left.value, left.mask), (right.value, right.mask))?;
+                    Some(typecheck::IntegralLiteral {
+                        width: layout.width,
+                        signed: false,
+                        value,
+                        mask,
+                    })
+                }
+            }
+        }
         // A constant string value, as `$typename` makes of its type name,
         // is the packed value of its bytes (6.16).
         Expr::Call {
