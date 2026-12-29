@@ -2410,3 +2410,30 @@ endmodule
 "#)
   (top Top) (eval)
   (assert_eq x 0x15) (assert_eq y 0x61))
+
+(case generated_array_parameters_in_instance_overrides
+  (source "local_array_arguments.sv" #"
+    module Child #(parameter int A[1:0] = '{0,0})(output int result);
+      initial result = A[1] * 10 + A[0];
+    endmodule
+    module Top(output int left, right, sum);
+      localparam int VALUES[3:2] = '{1,2};
+      for (genvar i=0; i<2; i++) begin: g
+        localparam int VALUES[3:2] = '{i+4,i+5};
+        wire signed [31:0] x, y;
+        Child #(.A(VALUES)) u(x);
+        if (1) begin: nested
+          Child #(.A('{VALUES[3],VALUES[2]})) v(y);
+        end
+      end
+      wire signed [31:0] outer;
+      Child #(.A(VALUES)) root_instance(outer);
+      always_comb begin
+        left = g[0].x;
+        right = g[1].x;
+        sum = g[0].y + g[1].y + outer;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq left 45) (assert_eq right 56) (assert_eq sum 113))

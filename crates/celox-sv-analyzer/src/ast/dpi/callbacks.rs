@@ -686,6 +686,27 @@ mod tests {
     }
 
     #[test]
+    fn callback_bounds_follow_whole_array_overrides() {
+        let code = r#"module Child #(parameter int W[1:0]='{1,2});
+            typedef struct { int slots[W[0]]; } payload_t;
+            import "DPI-C" context function void consume(input payload_t data);
+        endmodule
+        module top;
+            localparam int X[5:4]='{7,15}, Y[5:4]='{3,8};
+            Child #(.W(1 ? X : Y)) first();
+            if (0) Child #(Y) second();
+        endmodule"#;
+        assert_eq!(argument(code).unwrap().structure.unwrap().bytes, 60);
+        let error = argument(&code.replace("if (0)", "if (1)"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("incompatible DPI-C callback layouts"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn callback_bound_uses_local_array_parameter_elements() {
         let code = r#"module Child;
             localparam int WIDTHS[2] = '{8, 16};
