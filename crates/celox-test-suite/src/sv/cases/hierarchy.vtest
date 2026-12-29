@@ -2531,3 +2531,24 @@ endmodule
   "#)
   (top Top) (run_until 0)
   (assert_eq sum 11) (assert_eq good 7))
+
+(case nested_module_enclosing_typedef
+  (source "nested_scope.sv" #"
+module Owner #(parameter int W = 8) (output int result);
+    typedef bit [W-1:0] word_t;
+    module Leaf;
+        localparam int W = 3;
+        word_t data;
+        int count;
+        initial count = $bits(data) + W;
+    endmodule
+    Leaf l();
+    assign result = l.count;
+endmodule
+module Top(output int narrow, wide);
+    Owner #(.W(8)) a(narrow);
+    Owner #(.W(40)) b(wide);
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq narrow 11) (assert_eq wide 43))

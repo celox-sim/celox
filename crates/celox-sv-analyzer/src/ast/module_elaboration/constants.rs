@@ -220,6 +220,7 @@ impl ScopeElaboration<'_> {
                 &values,
                 &types,
                 &[],
+                None,
                 &mut session.types,
             ));
         }

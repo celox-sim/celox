@@ -113,6 +113,7 @@ pub(crate) use constants::binary_op_from_text;
 pub(crate) use procedural::source_span_in;
 pub(crate) use procedural::{process_site as procedure_site, source_span as expression_span};
 mod scope;
+pub use scope::EnclosingScope;
 mod scoped_map;
 mod selects;
 pub(crate) mod semantic_types;
@@ -275,6 +276,7 @@ pub(crate) struct ModuleBodies {
 /// Overrides supplied by one instantiation. Types have been resolved in its scope.
 #[derive(Clone, Copy)]
 pub(crate) struct ModuleParameterBindings<'a> {
+    pub enclosing: Option<&'a EnclosingScope>,
     pub declarations_only: bool,
     pub values: &'a HashMap<String, ConstExpr>,
     pub types: &'a [(String, Type)],
@@ -568,6 +570,7 @@ pub struct Signal {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
+    enclosing: Option<Arc<EnclosingScope>>,
     pub(crate) defparams: Option<Box<Defparams>>,
     module_name: String,
     name: String,
