@@ -1323,6 +1323,17 @@ If several files register compilation-unit scopes, look them up by
 `$unit[i]`, where `i` is the zero-based source file index.
 Use `svPutUserData` and `svGetUserData` to store data per scope.
 
+A callback declared in a nested module can use constants and typedefs
+from the enclosing module. Celox resolves them for each instance. For
+example, when the parent defines `typedef bit [W-1:0] word_t;`, the
+callback uses the parent's `W` even if the nested module declares its
+own `W`. All active instances that share a C name must agree on the
+callback layout.
+
+A portless nested module with no explicit instance uses its declaration
+name as its instance name. If `worker` is such a module inside `top.u`,
+use `svGetScopeFromName("top.u.worker")` to find its scope.
+
 An exported task can use `disable top.worker` to stop the named block
 that called the import. If a named block disable, `disable fork` or
 `p.kill()` ends the caller while C is waiting for an export, the suspended

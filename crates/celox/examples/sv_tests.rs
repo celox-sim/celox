@@ -2490,6 +2490,42 @@ void update(svBitVecVal *v) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_nested_callback_uses_the_enclosing_specialization() {
+        let sv = r#"module Owner #(parameter int W = 8);
+    typedef bit [W-1:0] word_t;
+    module worker;
+        localparam int W = 3;
+        import "DPI-C" context task relay(input word_t data, output int seen);
+        export "DPI-C" task advance;
+        task automatic advance(input word_t data, output int seen);
+            #2;
+            seen = $bits(data) == 40 && W == 3 && data == 40'h123456789a;
+        endtask
+        initial begin
+            int got;
+            relay(40'h123456789a, got);
+            if (got != 1 || $time != 2) $fatal(1, "callback");
+            $display("PASS");
+        end
+    endmodule
+endmodule
+module top;
+    Owner #(.W(40)) u();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int relay(const svBitVecVal *data, int *seen) {
+    svScope s = svGetScope();
+    if (!s || s != svGetScopeFromName("top.u.worker")) {
+        *seen = -1;
+        return 0;
+    }
+    return advance(data, seen);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_interface_scope() {
         check_dpi_scope("interface");
     }

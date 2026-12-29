@@ -52,7 +52,7 @@ impl EnclosingScope {
             .iter()
             .filter_map(|id| {
                 let child = native.unit(*id);
-                (child.kind.is_module_like() && !child.external).then(|| child.name.value())
+                (child.kind.is_module_like() && !child.external).then(|| tree.module_key(child))
             })
             .collect()
     }

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::AnalyzerError;
 mod scopes;
-pub(crate) use scopes::{ScopeHandle, unit_items};
+pub(crate) use scopes::{ScopeHandle, qualify_nested, unit_items};
 mod binds;
 pub(crate) use binds::visible_nested_unit;
 mod spans;
@@ -83,6 +83,7 @@ impl Drop for ArenaMut<'_> {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct SourceTree {
+    nested: std::sync::Arc<scopes::NestedModules>,
     declarations: Arena,
     scope: scopes::View,
     compilation_path: std::sync::Arc<std::path::PathBuf>,
@@ -296,6 +297,7 @@ fn source_tree(
     path: &Path,
 ) -> Result<SourceTree, AnalyzerError> {
     let mut tree = SourceTree {
+        nested: Default::default(),
         declarations: declarations.into(),
         scope: scopes::View::default(),
         compilation_path: std::sync::Arc::new(path.to_owned()),
