@@ -360,8 +360,7 @@ fn prepare_direct_collecting(
             base,
             &mut design,
             &key,
-            sv::ast::HierarchicalObjects::default(),
-            &[],
+            sv::ast::ResolvedHierarchy::default(),
             warnings,
         )?;
         let source = ir
@@ -1045,8 +1044,7 @@ impl DirectExternalHierarchy {
                     let Some(decl) = self.elaborated.get(&parent_module) else {
                         continue;
                     };
-                    let Some(child) = decl.instances().iter().find(|c| c.instance_name == name.0)
-                    else {
+                    let Some(child) = decl.instance_at(name) else {
                         continue;
                     };
                     let Some(&child_id) = self

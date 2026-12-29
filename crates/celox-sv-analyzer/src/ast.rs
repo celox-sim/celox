@@ -279,10 +279,20 @@ pub(crate) struct ModuleParameterBindings<'a> {
     pub values: &'a HashMap<String, ConstExpr>,
     pub types: &'a [(String, Type)],
     pub patterns: &'a [(String, BoundPattern)],
-    pub hierarchical: HierarchicalObjects<'a>,
-    /// The variables and nets of the module that other modules force
-    /// through hierarchical names.
+    pub hierarchy: ResolvedHierarchy<'a>,
+}
+
+/// Names resolved against the elaborated instances before analyzing a
+/// specialization (IEEE 1800-2023 23.8).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ResolvedHierarchy<'a> {
+    /// Objects supplied by the hierarchy.
+    pub objects: HierarchicalObjects<'a>,
+    /// Variables and nets that other modules force through hierarchical names.
     pub forced: &'a [String],
+    /// Paths back to the calling instance and the local subroutine names
+    /// they denote. Such a call uses the original body, defaults and scope.
+    pub local_calls: &'a [(String, String)],
 }
 
 /// The objects of other instances that hierarchical names of the analyzed

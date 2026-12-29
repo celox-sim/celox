@@ -178,7 +178,7 @@ fn hierarchical_function_name(
     }
     scope::imported(tree)
         .hierarchical_subroutine(&path)
-        .map(|subroutine| subroutine.name.clone())
+        .map(str::to_owned)
         .or(enclosing)
 }
 
@@ -231,13 +231,13 @@ pub(in crate::ast) fn callable_name(
     if separator != "." {
         return None;
     }
-    // A subroutine of another instance (IEEE 1800-2023 23.8), which the
+    // A hierarchically named subroutine (IEEE 1800-2023 23.8), which the
     // module calls by the name its hierarchical names resolve to.
     let imported = scope::imported(tree);
     if let Some(path) = dotted_name(id, native)
         && let Some(subroutine) = imported.hierarchical_subroutine(&path)
     {
-        return Some(subroutine.name.clone());
+        return Some(subroutine.to_owned());
     }
     let handle = call_name(tree, *expression, native)?;
     imported

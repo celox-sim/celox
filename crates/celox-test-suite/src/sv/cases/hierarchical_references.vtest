@@ -1124,3 +1124,70 @@ endmodule
   "#)
   (top Top) (run_until 0)
   (assert_eq first 42) (assert_eq second 47))
+
+(case calls_back_into_the_calling_instance
+  (source "local_call.sv" #"
+module Counter(output int value);
+    int count;
+    function automatic int add(input int delta);
+        count += delta;
+        return count;
+    endfunction
+    task automatic finish_count(input int delta);
+        value = add(delta);
+    endtask
+    initial begin
+        count = 37;
+        value = Top.worker.add(2);
+        Top.worker.finish_count(3);
+    end
+endmodule
+module Top(output int result);
+    Counter worker(result);
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq result 42))
+
+(case sibling_and_local_calls_share_the_selected_instance
+  (source "sibling_call.sv" #"
+module Counter(input int base, output int value);
+    function automatic int add(input int delta);
+        return base + delta;
+    endfunction
+    initial begin
+        #1;
+        value = Top.selected.add(base);
+    end
+endmodule
+module Top(output int first, second);
+    Counter other(2, first), selected(40, second);
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq first 42) (assert_eq second 80))
+
+(case instance_array_calls_update_the_selected_element
+  (source "array_calls.sv" #"
+module Counter;
+    int count;
+    function automatic void add(input int n);
+        count += n;
+    endfunction
+    initial begin
+        #1;
+        Top.c[4].add(7);
+    end
+endmodule
+module Top(output int low, middle, high);
+    Counter c[5:3]();
+    initial begin
+        #2;
+        low = c[3].count;
+        middle = c[4].count;
+        high = c[5].count;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq low 0) (assert_eq middle 21) (assert_eq high 0))

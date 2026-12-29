@@ -447,10 +447,7 @@ impl Hierarchy<'_> {
         for (i, instance) in plan.instances.iter().enumerate() {
             let (name, parent) = instance.path.split_last()?;
             let (_, module) = scopes.get(parent)?;
-            let child = self.instances[module]
-                .instances()
-                .iter()
-                .find(|c| c.instance_name == name.0)?;
+            let child = self.instances[module].instance_at(name)?;
             let id = *self.ids.get(&LoweredSvModuleKey::instance_key(child))?;
             scopes.insert(instance.path.as_slice(), (i + 1, id));
             scopes_in_order.push((instance.path.as_slice(), i + 1, id));
