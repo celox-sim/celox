@@ -1,3 +1,6 @@
-Resolve formal enum members in default expressions of DPI imports and wrappers (#7393 review).
+Revision history for #7393:
 
-Rebase the #7393 enum defaults and #7394 forwarding fix onto master after #7392 updated the analyzer.
+rev 2 (content) 2026-12-29 01:30 UTC — Resolve formal enum members in default expressions of DPI imports and wrappers (#7393 review).  Rebase the #7393 enum defaults and #7394 forwarding fix onto master after #7392 updated the analyzer.
+rev 1 (initial) 2026-12-29 01:30 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7393,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"afbc39eb4e39d2e3351b0bf7ce25f5a2c61d30d3","timestamp_iso":"2026-12-29T01:30:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"afbc39eb4e39d2e3351b0bf7ce25f5a2c61d30d3","new_sha":"af6b37c17afa4cfae061fb336f2c5f6dca3eaac0","timestamp_iso":"2026-12-29T01:30:30Z","reason":"Resolve formal enum members in default expressions of DPI imports and wrappers (#7393 review).\n\nRebase the #7393 enum defaults and #7394 forwarding fix onto master after #7392 updated the analyzer.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/afbc39eb4e39d2e3351b0bf7ce25f5a2c61d30d3...af6b37c17afa4cfae061fb336f2c5f6dca3eaac0"}]} -->
