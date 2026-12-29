@@ -483,11 +483,7 @@ impl BodyBuilder<'_, '_, '_> {
                 declarations,
                 &self.dims,
             ) {
-                return Err(AnalyzerError::HierarchicalReference {
-                    path: components.join("."),
-                    components,
-                    interface: None,
-                });
+                return Err(interface_binding::unresolved_call(&self.tree, components));
             }
             return Err(unsupported("system task or function name"));
         };

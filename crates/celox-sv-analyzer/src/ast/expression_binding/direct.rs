@@ -374,11 +374,7 @@ fn resolved_callable_name(
             {
                 return Ok(Some(name));
             }
-            return Err(AnalyzerError::HierarchicalReference {
-                path: name.clone(),
-                components: vec![name],
-                interface: None,
-            });
+            return Err(interface_binding::unresolved_call(tree, vec![name]));
         }
         return Ok(Some(name));
     }

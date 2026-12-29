@@ -755,15 +755,44 @@ impl<'a> Hierarchy<'a> {
     ) -> Result<Option<Found>, ResolutionError> {
         let module = &self.elaborated[&parent.id];
         let target = |index: usize| {
+            let instance = &module.instances[index].instance_name;
             module
                 .generated_parameters
-                .enclosing_subroutine(&module.instances[index].instance_name, components)
+                .find_enclosing_call(instance, components, |path, local| {
+                    if let Some(name) = local {
+                        return Some(Ok(Found::subroutine(
+                            parent.id,
+                            Vec::new(),
+                            components.len(),
+                            name.to_owned(),
+                            None,
+                        )));
+                    }
+                    if components.len() < 2 || !starts_at_instance(module, path) {
+                        return None;
+                    }
+                    // The block prefix belongs to the path of the instance,
+                    // but is not part of the name written by the caller.
+                    self.walk(parent.id, path, 0, Lookup::Subroutine)
+                        .map(|found| {
+                            found.map(|f| Found {
+                                length: components.len(),
+                                ..f
+                            })
+                        })
+                        .transpose()
+                })
+                .transpose()
         };
-        let name = target(parent.indices[0]);
-        if parent.indices.iter().skip(1).any(|&i| target(i) != name) {
-            let mut groups: HashMap<Option<&str>, Vec<usize>> = HashMap::default();
+        let first = target(parent.indices[0])?;
+        for &index in &parent.indices[1..] {
+            if target(index)? == first {
+                continue;
+            }
+            let mut groups = HashMap::default();
             for &index in &parent.indices {
-                groups.entry(target(index)).or_default().push(index);
+                let key = target(index)?.map(|f| (f.path, f.target, f.receiver));
+                groups.entry(key).or_insert_with(Vec::new).push(index);
             }
             return Err(ResolutionError::Specialize {
                 child,
@@ -776,15 +805,7 @@ impl<'a> Hierarchy<'a> {
                     .collect(),
             });
         }
-        Ok(name.map(|name| {
-            Found::subroutine(
-                parent.id,
-                Vec::new(),
-                components.len(),
-                name.to_owned(),
-                None,
-            )
-        }))
+        Ok(first)
     }
 
     /// Follow a name upwards from every instance of `module` (IEEE 1800-2023
@@ -1521,6 +1542,44 @@ fn resolve_name(
             .collect(),
     });
     Ok(true)
+}
+
+pub(super) enum InterfaceCall {
+    Local(String),
+    Sibling(Vec<String>),
+}
+
+/// A generated block and a sibling instance can introduce the same
+/// spelling. Search them together, starting in the innermost block.
+/// A nearer instance without the requested subroutine still permits
+/// an outer match (IEEE 1800-2023 23.8 b).
+pub(super) fn interface_call(
+    hierarchy: &Hierarchy<'_>,
+    module: ModuleId,
+    scope: &sv::InterfaceBodyScope,
+    components: &[String],
+) -> Result<Option<InterfaceCall>, sv::AnalyzerError> {
+    let parent = &hierarchy.elaborated[&module];
+    let generated = &parent.generated_parameters;
+    let found = generated
+        .find_enclosing_call(&scope.handle, components, |path, local| {
+            if let Some(name) = local {
+                return Some(Ok(InterfaceCall::Local(name.to_owned())));
+            }
+            if !starts_at_instance(parent, path) {
+                return None;
+            }
+            hierarchy
+                .walk(module, path, 0, Lookup::Subroutine)
+                .map(|found| found.map(|_| InterfaceCall::Sibling(path.to_vec())))
+                .transpose()
+        })
+        .transpose()?;
+    Ok(found.or_else(|| {
+        generated
+            .subroutine(components)
+            .map(|name| InterfaceCall::Local(name.to_owned()))
+    }))
 }
 
 /// Add the reference of hierarchical name `components` of the body of

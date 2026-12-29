@@ -1000,10 +1000,17 @@ impl Bindings {
         .unwrap();
     }
 
+    // An interface and its generate blocks can each have a DPI scope.
+    // Keep their registration variables distinct when both are visible.
+    fn scope_variable(&self, index: usize) -> String {
+        format!("{}scope_{index}", self.sv_prefix)
+    }
+
     fn wrapper(&self, index: usize) -> String {
         let runtime = &self.runtime_prefix;
         let prefix = &self.sv_prefix;
         let sub = &self.imports[index];
+        let registration = self.scope_variable(sub.scope);
         let mut signature = sub
             .ports
             .iter()
@@ -1100,7 +1107,7 @@ impl Bindings {
         }
         writeln!(
             sv,
-            "{handle} = {prefix}dpi::{runtime}begin({index}, {prefix}scope, {caller});"
+            "{handle} = {prefix}dpi::{runtime}begin({index}, {registration}, {caller});"
         )
         .unwrap();
         writeln!(
@@ -1226,6 +1233,7 @@ endclass
         let argument = |i: usize| format!("{prefix}value{i}");
         let sub = &self.exports[index];
         let scope = &self.scopes[sub.scope];
+        let registration = self.scope_variable(sub.scope);
         let id = index + 1;
         let key = format!("export_{id}");
         let (helpers, _) = sub.vector_helpers(&key, None, runtime);
@@ -1242,13 +1250,13 @@ endclass
             writeln!(
                 sv,
                 r#"function automatic void {prefix}attach{id}(input {prefix}dpi::callback_{kind} receiver);
-    {prefix}dpi::targets_{kind}[{{{prefix}scope, 32'd{id}}}] = receiver;
+    {prefix}dpi::targets_{kind}[{{{registration}, 32'd{id}}}] = receiver;
 endfunction
 {kind} automatic {ret}{prefix}invoke{id}(input longint {handle});"#
             )
             .unwrap();
         } else {
-            writeln!(sv, "class {prefix}callback{id} extends {prefix}dpi::callback_{kind};\nfunction new(); {prefix}dpi::targets_{kind}[{{{prefix}scope, 32'd{id}}}] = this; endfunction\nvirtual {kind} {ret}{prefix}invoke(longint {handle});").unwrap();
+            writeln!(sv, "class {prefix}callback{id} extends {prefix}dpi::callback_{kind};\nfunction new(); {prefix}dpi::targets_{kind}[{{{registration}, 32'd{id}}}] = this; endfunction\nvirtual {kind} {ret}{prefix}invoke(longint {handle});").unwrap();
         }
         if let Some(ty) = &sub.result {
             writeln!(sv, "{} {result};", ty.sv).unwrap();
@@ -1259,7 +1267,7 @@ endfunction
         if scope.lexical_adapter {
             writeln!(
                 sv,
-                "if ({prefix}dpi::{runtime}scope({handle}) != {prefix}scope) return;"
+                "if ({prefix}dpi::{runtime}scope({handle}) != {registration}) return;"
             )
             .unwrap();
         }
@@ -1832,7 +1840,7 @@ impl DpiSources {
         // svGetScopeFromName can also select instances with no import
         // or export. They have no C entry or export dispatch number.
         if bindings.imports.iter().any(|s| s.context) {
-            for &(file, ref site) in &bindings.unbound_sites {
+            for (index, &(file, ref site)) in bindings.unbound_sites.iter().enumerate() {
                 let offset = site.start;
                 let begin = if site.is_empty() {
                     ""
@@ -1842,7 +1850,7 @@ impl DpiSources {
                 };
                 let registration = format!(
                     r#"{begin}
-int {prefix}registered = {prefix}dpi::{runtime}register(-1, $sformatf("%m"), $timeunit(), $timeprecision(), $timeprecision($root));
+int {prefix}registered_{index} = {prefix}dpi::{runtime}register(-1, $sformatf("%m"), $timeunit(), $timeprecision(), $timeprecision($root));
 "#
                 );
                 edits.push((file, offset..offset, registration));
@@ -1871,8 +1879,9 @@ int {prefix}registered = {prefix}dpi::{runtime}register(-1, $sformatf("%m"), $ti
             // A single-item generate body must enclose the registration,
             // helper declarations and replacement wrapper together.
             let begin = if scope.implicit { "begin\n" } else { "" };
+            let variable = bindings.scope_variable(index);
             let registration = format!(
-                "{begin}int {prefix}scope = {prefix}dpi::{runtime}register({index}, {name}, $timeunit(), $timeprecision(), $timeprecision($root));\n"
+                "{begin}int {variable} = {prefix}dpi::{runtime}register({index}, {name}, $timeunit(), $timeprecision(), $timeprecision($root));\n"
             );
             edits.push((file, offset..offset, registration));
         }
