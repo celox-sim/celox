@@ -1417,18 +1417,21 @@ fn array_member_select(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Option<Expr>> {
-    // Each fixed row of a variable-size sequence is stored as a
-    // separate array. Keep the expansion bound by fixed_slice.
+    // A fixed array in a heap sequence or a class property holds
+    // each row separately. Preserve both slice operations and row
+    // loads instead of selecting bits of the container handle.
     if let ExprKind::Select {
         expression,
         dimension,
     } = &native.expression(ungroup(id, native)).kind
-        && matches!(
-            dimension.kind,
-            DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
-        )
-        && containers::native_type(*expression, native, tree, session, dimensions)?
-            .is_some_and(|ty| ty.fixed.is_some())
+        && let Some(container) =
+            containers::native_type(*expression, native, tree, session, dimensions)?
+        && container.fixed.is_some()
+        && (container.layout.fixed_elements.is_some()
+            || matches!(
+                dimension.kind,
+                DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
+            ))
     {
         if written {
             containers::check_written_storage(*expression, tree, session, dimensions)?;

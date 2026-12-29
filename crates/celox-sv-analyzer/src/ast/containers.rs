@@ -325,21 +325,15 @@ fn container_type(
         _ => None,
     };
     let record_default = if let (Some(record), Some(aggregate)) = (&record, base.unpacked_struct())
-        && aggregate.leaves().iter().any(|leaf| leaf.default.is_some())
+        && aggregate.has_member_defaults()
     {
         let width = aggregate.width();
         if width > MAX_CONSTANT_VALUE_BITS {
             return Err(unsupported("structure default width"));
         }
-        let (value, mask) =
-            packed_structs::record_default(aggregate, width, &tree.functions, &context.const_env)
-                .ok_or_else(|| unsupported("structure element default"))?;
-        let literal = typecheck::format_integral_literal_binary(&typecheck::IntegralLiteral {
-            width,
-            value,
-            mask,
-            signed: false,
-        });
+        let literal = aggregate
+            .default_literal(width, &tree.functions, &context.const_env)
+            .ok_or_else(|| unsupported("structure element default"))?;
         Some(Arc::new(system_functions::RecordDefault {
             record: record.clone(),
             literal,

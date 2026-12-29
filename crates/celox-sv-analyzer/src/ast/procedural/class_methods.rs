@@ -440,6 +440,11 @@ impl BodyBuilder<'_, '_, '_> {
                     let property = class
                         .property(&leaf.name(&aggregate.name))
                         .ok_or_else(|| unsupported("unpacked structure property member"))?;
+                    // A fixed record array property gets a separate container
+                    // in the constructor. Its layout already has the defaults.
+                    if property.storage.is_some() {
+                        continue;
+                    }
                     body.push(Stmt::Eval(classes::object_call(
                         system_functions::ObjectOp::Store(property.field),
                         vec![Expr::Ident(this.to_owned()), value.clone()],

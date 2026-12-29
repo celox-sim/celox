@@ -799,12 +799,13 @@ impl Ff<'_, '_> {
         }) else {
             return Ok(None);
         };
-        let (read, target) = if param.direction.is_written() {
+        let (mut read, target) = if param.direction.is_written() {
             let (target, read, guards) = self.capture_dpi_array_actual(expr)?;
             (read, Some((target, guards)))
         } else {
             (expr.clone(), None)
         };
+        self.record_array_read(expr, &mut read)?;
         let value = self.selected_dpi_array_value(rank, expr, &read, sized)?;
         let Expr::Ident(temp) = &value else {
             unreachable!()
