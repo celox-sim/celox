@@ -2568,7 +2568,9 @@
     "cases": {
       "icarus": [
         "system_functions::scope_randomize_enum_order",
-        "system_functions::scope_randomize_enum_values"
+        "system_functions::scope_randomize_enum_values",
+        "system_functions::scope_randomize_enum_with_constraints",
+        "system_functions::scope_randomize_enum_unsatisfiable"
       ]
     }
   },
@@ -2587,6 +2589,22 @@
       "verilator": [
         "system_functions::scope_randomize_enum_order",
         "system_functions::scope_randomize_enum_values"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_failed_enum_scope_solve",
+    "category": "simulator_disagreement",
+    "phase": "execute",
+    "observed_version": "Verilator 5.054 2026-11-01 rev v5.054",
+    "reason": "Verilator returns 0 when std::randomize(op) requires the unnamed value 5, but replaces the previous enumerator DONE (12) with 8. An independent run after a successful draw of DONE also returns 0 and changes op to 2. IEEE 1800-2023 18.3, 18.6.3 and 18.12 require a failed draw to preserve the original value. The separate satisfiable enum case passes.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/system_functions.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "system_functions::scope_randomize_enum_unsatisfiable"
       ]
     }
   },
@@ -2811,7 +2829,16 @@
         "class::constrained_randomize_inline_inputs",
         "class::constrained_randomize_inline_input_methods",
         "class::constrained_randomize_inline_input_hooks",
-        "wide_class_properties::wide_random_properties_with_scalar_constraints"
+        "class::constrained_randomize_div_mod_and_reductions",
+        "class::constrained_randomize_unique_arrays",
+        "class::constrained_randomize_array_reductions_with",
+        "class::constrained_randomize_chapter18_expressions",
+        "class::constraint_logical_result_width",
+        "class::constraint_wide_logical_operands",
+        "class::constraint_inline_conditional_input",
+        "class::constraint_soft_arrow_precedence",
+        "wide_class_properties::wide_random_properties_with_scalar_constraints",
+        "wide_class_properties::constrained_randomize_wide_properties_and_arrays"
       ]
     }
   },
