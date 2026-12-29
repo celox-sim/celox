@@ -1397,6 +1397,34 @@ endmodule
   "#)
   (four_state) (top Top) (run_until 0) (assert_eq good 1))
 
+(case fixed_array_casts_preserve_element_order
+  (source "casts.sv" #"
+    module Top(output int first, second, third, calls);
+      typedef int source_t[0:2];
+      typedef int row_t[5:3];
+      source_t source;
+      row_t row;
+      function automatic source_t read_source();
+        ++calls;
+        return source;
+      endfunction
+      initial begin
+        source = '{11,12,13};
+        row = row_t'(source);
+        first = row[5];
+        row = row_t'(source_t'(read_source()));
+        second = row[4];
+        row = row_t'('{7,8,9});
+        third = row[3];
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 11)
+  (assert_eq second 12)
+  (assert_eq third 9)
+  (assert_eq calls 1))
+
 (case enum_members_on_function_results
   (source "result_enum.sv" #"
 module Top(output int from_call, from_scope);

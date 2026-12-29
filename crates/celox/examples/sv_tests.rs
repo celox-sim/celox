@@ -4754,6 +4754,13 @@ module Child #(parameter int S[2:1]='{1,2});
 endmodule"#;
         let c = r#"#include "sv_dpi.h"
 int invoke(const item_t *v, item_t *result) { return plus(v, result); }"#;
+        let cast = sv.replace(
+            "Child #(.S(S))",
+            "typedef int row_t[0:1]; Child #(.S(row_t'(S)))",
+        );
+        run_dpi(&cast, c, true).unwrap();
+        let bits = cast.replace("row_t'(S)", "row_t'({32'd8,32'd40})");
+        run_dpi(&bits, c, true).unwrap();
         run_dpi(sv, c, true).unwrap();
     }
 
@@ -7171,6 +7178,58 @@ int read_row(const svOpenArrayHandle a) {
         for four_state in [false, true] {
             run_dpi(sv, c, four_state).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_array_casts_use_the_target_range_once() {
+        let sv = r#"module Source;
+    localparam int ROW[0:2] = '{11,12,13};
+endmodule
+module top;
+    Source source();
+    typedef int source_t[0:2];
+    typedef int row_t[5:3];
+    source_t data;
+    int calls;
+    function automatic source_t next_row();
+        ++calls;
+        return data;
+    endfunction
+    import "DPI-C" context function int read_row(input int a[]);
+    initial begin
+        if (read_row(row_t'(source.ROW)) != 111213) $fatal(1, "hierarchical");
+        data = '{11,12,13};
+        if (read_row(row_t'(data)) != 111213) $fatal(1, "cast");
+        if (read_row(row_t'(next_row())) != 111213 || calls != 1) $fatal(1, "call");
+        if (read_row(row_t'('{7,8,9})) != 70809) $fatal(1, "pattern");
+        if (read_row(row_t'(source_t'(data))) != 111213) $fatal(1, "nested");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_row(const svOpenArrayHandle a) {
+    if (svLeft(a, 1) != 5 || svRight(a, 1) != 3) return -1;
+    int *p = svGetArrayPtr(a);
+    return p ? p[2] * 10000 + p[1] * 100 + p[0] : -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+
+        let bad = r#"module top;
+    typedef int row_t[5:3];
+    int data[0:2];
+    import "DPI-C" context task update(inout int a[]);
+    initial begin
+        update(row_t'(data));
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int update(const svOpenArrayHandle a) { return a == 0; }"#;
+        let error = run_dpi(bad, c, false).unwrap_err();
+        assert!(error.contains("non-writable argument"), "{error}");
     }
 
     #[cfg(unix)]

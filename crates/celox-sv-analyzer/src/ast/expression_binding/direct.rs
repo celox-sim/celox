@@ -869,6 +869,8 @@ enum Finish {
         system: Option<SystemFunction>,
     },
     Cast(casts::RuntimeCastTarget),
+    /// Check equivalence after the operand's hierarchical names bind.
+    FixedArrayCast(ExprId, semantic_types::TyId),
     /// A replication of count `count`; `literals` when every replicated
     /// operand is a string literal, which a non-constant count makes a
     /// string replication.
@@ -1722,7 +1724,7 @@ fn path_context(
     Ok(Some((guards, member)))
 }
 
-fn cast_shape(
+pub(in crate::ast) fn cast_shape(
     target: ExprId,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
@@ -1739,7 +1741,7 @@ fn cast_shape(
     Ok(ty
         .filter(|ty| {
             !ty.members.is_empty()
-                || ty.is_chandle() && !ty.unpacked_ranges().is_empty()
+                || !ty.unpacked_ranges().is_empty()
                 || ty.binding.get(&session.types).is_some_and(|id| {
                     matches!(
                         session.types.data(id),

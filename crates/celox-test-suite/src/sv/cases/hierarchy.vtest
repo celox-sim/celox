@@ -2574,3 +2574,45 @@ endmodule
 "#)
   (top Top) (run_until 1)
   (assert_eq east 11) (assert_eq west 23))
+
+(case cast_array_parameter_copies_and_overrides
+  (source "array_parameter_casts.sv" #"
+    module ReadRow #(parameter int P[5:3] = '{0,0,0})(output int code);
+      initial code = P[5] * 10000 + P[4] * 100 + P[3];
+    endmodule
+    module Top(output int local_code, child_code);
+      typedef int source_t[0:2];
+      typedef int row_t[5:3];
+      localparam source_t src = '{11,12,13};
+      localparam row_t row = row_t'(src);
+      localparam int first = row[5];
+      initial local_code = first * 10000 + row[4] * 100 + row[3];
+      ReadRow #(.P(row_t'(src))) r(child_code);
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq local_code 111213)
+  (assert_eq child_code 111213))
+
+(case wide_bit_stream_array_parameter_casts
+  (four_state)
+  (source "bit_stream_array_casts.sv" #"
+    module Sink #(parameter logic [71:0] P[4:2]='{0,0,0})(output bit ok);
+      initial ok = P[4] === 72'h10_11223344_55667788
+                && P[3] === 72'hx1_0000000z_76543210
+                && P[2] === 72'hfe_01234567_89abcdef;
+    endmodule
+    module Top(output bit local_ok, child_ok);
+      typedef logic [71:0] row_t[0:2];
+      localparam logic [215:0] BITS = {
+        72'h10_11223344_55667788, 72'hx1_0000000z_76543210, 72'hfe_01234567_89abcdef
+      };
+      localparam row_t row = row_t'(BITS);
+      initial local_ok = row[0] === BITS[215:144] && row[1] === BITS[143:72]
+                      && row[2] === BITS[71:0];
+      Sink #(.P(row_t'(BITS))) u(child_ok);
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq local_ok 1)
+  (assert_eq child_ok 1))
