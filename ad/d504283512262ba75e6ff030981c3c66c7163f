@@ -1,0 +1,1 @@
+Address review 5086725356 and 5086725378. Bind generated declarations in their own scope and retain whole structure variables and their leaves through a ref port. Add regressions for shadowing and nested fields.
