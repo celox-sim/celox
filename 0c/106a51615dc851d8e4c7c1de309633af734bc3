@@ -1,1 +1,6 @@
-Address review 5084819968 on #7436. Dispatch nonblocking mailbox destinations with the existing selected read to preserve .name() on wide and X/Z virtual enum constants. Rebase on the merged struct fixes.
+Revision history for #7436:
+
+rev 2 (content) 2026-12-29 11:07 UTC — Address review 5084819968 on #7436. Dispatch nonblocking mailbox destinations with the existing selected read to preserve .name() on wide and X/Z virtual enum constants. Rebase on the merged struct fixes.
+rev 1 (initial) 2026-12-29 11:07 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7436,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"68e34e02c2dcd9e8c0d057ec8483b3aed82dd97d","timestamp_iso":"2026-12-29T11:07:22Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"68e34e02c2dcd9e8c0d057ec8483b3aed82dd97d","new_sha":"0c106a51615dc851d8e4c7c1de309633af734bc3","timestamp_iso":"2026-12-29T11:07:22Z","reason":"Address review 5084819968 on #7436. Dispatch nonblocking mailbox destinations with the existing selected read to preserve .name() on wide and X/Z virtual enum constants. Rebase on the merged struct fixes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/68e34e02c2dcd9e8c0d057ec8483b3aed82dd97d...0c106a51615dc851d8e4c7c1de309633af734bc3"}]} -->
