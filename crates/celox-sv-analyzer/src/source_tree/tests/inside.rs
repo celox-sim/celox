@@ -26,6 +26,15 @@ fn native_membership_operand_values_and_range_endpoints_drive_production() {
             "{value:?}"
         )
     };
+    // The nested membership contributes its unsigned bit to the context.
+    let Expr::Resize {
+        expr,
+        width: 32,
+        signed: false,
+    } = &**expr
+    else {
+        panic!("{expr:?}")
+    };
     subtraction(expr);
     let [
         InsideItem::Value(first),

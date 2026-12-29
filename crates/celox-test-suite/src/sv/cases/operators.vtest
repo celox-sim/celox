@@ -2820,3 +2820,79 @@ endmodule
   (modify (set pick 0))
   (assert_eq unequal 9)
   (assert_eq different 6))
+
+; IEEE 1800-2023 11.4.13 and 12.5.4. A comparison involving a real
+; uses ordinary equality without rounding a fractional item to an integer.
+(case inside_real_values
+  (source "inside_real_values.sv" #"
+    module Top(output bit [5:0] hits);
+      real r;
+      int n;
+      initial begin
+        r = 3.25;
+        n = 3;
+        hits[0] = r inside {1.5, 3.25};
+        hits[1] = !(n inside {r});
+        hits[2] = n inside {3.0};
+        hits[3] = 0.0 inside {-0.0};
+        case (r) inside
+          n: hits[4] = 0;
+          3.25: hits[4] = 1;
+          default: hits[4] = 0;
+        endcase
+        case (n) inside
+          r: hits[5] = 0;
+          3.0: hits[5] = 1;
+          default: hits[5] = 0;
+        endcase
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq hits 63))
+
+(case inside_real_constants
+  (source "inside_real_constants.sv" #"
+    module Top(output bit [3:0] hits);
+      function automatic bit matches_value(input real value);
+        return value inside {0.75, 1.25};
+      endfunction
+      function automatic bit selects_value(input real value);
+        case (value) inside
+          1: return 0;
+          1.25: return 1;
+          default: return 0;
+        endcase
+      endfunction
+      localparam bit HIT = 1.25 inside {1, 1.25};
+      localparam bit MISS = !(1 inside {1.25});
+      localparam bit FUNC = matches_value(1.25);
+      localparam bit ARM = selects_value(1.25);
+      assign hits = {HIT, MISS, FUNC, ARM};
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq hits 15))
+
+(case inside_real_fixed_arrays
+  (source "inside_real_fixed_arrays.sv" #"
+    module Top(output bit [3:0] hits);
+      real a[2][2];
+      initial begin
+        a[0][0] = 0.5;
+        a[0][1] = 4.5;
+        a[1][0] = 1.25;
+        a[1][1] = -3.0;
+        hits[0] = 1.25 inside {a};
+        hits[1] = !(1 inside {a});
+        hits[2] = -3 inside {a[1]};
+        case (4.5) inside
+          a[1]: hits[3] = 0;
+          a[0]: hits[3] = 1;
+          default: hits[3] = 0;
+        endcase
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq hits 15))

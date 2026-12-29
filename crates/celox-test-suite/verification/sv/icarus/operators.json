@@ -24,6 +24,39 @@
     },
     {
       "category": "Operators",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:4: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:8: error: Incomprehensible case expression.\n<case>/source_0.sv:13: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:13: error: localparam must have a value.\n<case>/source_0.sv:14: sorry: \"inside\" expressions not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "operators::inside_real_constants",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:9: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:10: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:11: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:13: error: Incomprehensible case expression.\n",
+      "expectation": "Simulation",
+      "name": "operators::inside_real_fixed_arrays",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:8: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:9: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:10: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:11: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:13: error: Incomprehensible case expression.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:18: error: Incomprehensible case expression.\n",
+      "expectation": "Simulation",
+      "name": "operators::inside_real_values",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:3: sorry: let declarations (f) are not currently supported.\n<case>/source_0.sv:4: sorry: let declarations (k) are not currently supported.\n<case>/source_0.sv:8: sorry: let declarations (h) are not currently supported.\n",
       "expectation": "Simulation",
       "name": "operators::let_captures_generate_parameters_and_signals",

@@ -69,11 +69,12 @@ pub(super) use strings::{
     range_bound as string_range_bound, reject_dynamic_size_calls, string_value,
     to_string as string_operand, typed_string, unpacked_array,
 };
-/// A fixed array of packed elements stored in the module or procedural frame.
+/// A fixed array of packed values, strings or reals stored in the module or frame.
 /// The bounds' directions affect traversal order only, which 11.4.13 leaves open.
 pub(super) struct InsideArray {
     count: usize,
     element: ExprType,
+    precision: Option<TypeKind>,
 }
 
 impl InsideArray {
@@ -86,7 +87,7 @@ impl InsideArray {
         let unsupported_array = || unsupported("an unpacked array in the set of inside");
         let native = tree.declarations();
         // Fixed class properties are heap containers. Only a variable stored
-        // as packed elements (or a selection of that variable) can be sliced.
+        // as contiguous elements (or a selection of that variable) can be sliced.
         let mut base = ungroup(id, native);
         while let ExprKind::Select { expression, .. } = native.expression(base).kind {
             base = ungroup(expression, native);
@@ -111,17 +112,18 @@ impl InsideArray {
             count = count.checked_mul(size).ok_or_else(unsupported_array)?;
             ty = *element;
         }
-        let element = match session.types.data(ty) {
-            semantic_types::TyData::Packed(packed) => ExprType {
-                width: usize::try_from(packed.bits()).map_err(|_| unsupported_array())?,
-                signed: packed.signed,
-            },
-            semantic_types::TyData::String => ExprType {
-                width: classes::HANDLE_WIDTH,
-                signed: false,
-            },
+        let (width, signed, precision) = match session.types.data(ty) {
+            semantic_types::TyData::Packed(packed) => (
+                usize::try_from(packed.bits()).map_err(|_| unsupported_array())?,
+                packed.signed,
+                None,
+            ),
+            semantic_types::TyData::Real => (64, false, Some(TypeKind::Real)),
+            semantic_types::TyData::Shortreal => (32, false, Some(TypeKind::Shortreal)),
+            semantic_types::TyData::String => (classes::HANDLE_WIDTH, false, None),
             _ => return Err(unsupported_array()),
         };
+        let element = ExprType { width, signed };
         // Each element becomes a comparison in the elaborated design.
         if count > 65_536 {
             return Err(unsupported(
@@ -131,7 +133,11 @@ impl InsideArray {
         if count.checked_mul(element.width).is_none() {
             return Err(unsupported_array());
         }
-        Ok(Self { count, element })
+        Ok(Self {
+            count,
+            element,
+            precision,
+        })
     }
 
     pub(super) fn elements(&self, array: Expr) -> Converted<impl Iterator<Item = Expr> + '_> {
@@ -141,14 +147,22 @@ impl InsideArray {
                 "an effectful array expression in the set of inside",
             ));
         }
+        // A selected row is represented by its payload bits. Recover the
+        // element precision for each comparison, just as for a scalar read.
+        let precision = if matches!(array, Expr::Ident(_)) {
+            None
+        } else {
+            self.precision
+        };
         Ok((0..self.count).map(move |index| {
             let offset = index * self.element.width;
-            Expr::Select {
+            let selected = Expr::Select {
                 expr: Box::new(array.clone()),
                 msb: ConstExpr::Literal((offset + self.element.width - 1).to_string()),
                 lsb: ConstExpr::Literal(offset.to_string()),
                 signed: self.element.signed,
-            }
+            };
+            unpacked_structs::real_from_bits(precision, selected)
         }))
     }
 }
@@ -186,6 +200,19 @@ pub(super) fn inside_context<'a>(
             })
         },
     )
+}
+
+/// The full set supplies one comparison context. Apply it before arithmetic
+/// and before the selector is saved or split across comparisons (11.8.2).
+pub(super) fn inside_selector(selector: Expr, context: Option<ExprType>) -> Expr {
+    match context {
+        Some(ExprType { width, signed }) => Expr::Resize {
+            expr: Box::new(selector),
+            width,
+            signed,
+        },
+        None => selector,
+    }
 }
 
 /// Size a fill before an inside set is lowered to individual comparisons.

@@ -83,6 +83,14 @@
       "title": "Membership ranges on string variables disagree with the inclusive lexicographic comparisons",
       "standard": "IEEE 1800-2023 6.16, 11.4.13, 12.5.4"
     },
+    "sv_inside_real_constants": {
+      "title": "Real membership in a localparam can disagree with the same runtime comparison",
+      "standard": "IEEE 1800-2023 11.4.13, 12.5.4"
+    },
+    "sv_inside_real_fixed_arrays": {
+      "title": "Membership tests miss elements of multidimensional real arrays",
+      "standard": "IEEE 1800-2023 11.4.13, 12.5.4"
+    },
     "sv_inside_unbounded_localparam": {
       "title": "An open inside range in a child module's local parameter disagrees with the same expression at run time",
       "standard": "IEEE 1800-2023 6.20.2, 11.4.13"
@@ -2144,6 +2152,22 @@
       "classification": "xezim_bug",
       "bug": "sv_string_inside_lexicographic_ranges",
       "note": "The initial string \"azure\" lies between \"amber\" and \"blue\". xezim 0.11.3 drives the combinational inside expression low at time zero."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::inside_real_constants",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_real_constants",
+      "note": "Slang evaluates all four localparams to one. xezim 0.11.7 gives hits = 4. A standalone bit localparam initialized with 3.25 inside {3.25} is zero even though the same values match in an initial block."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::inside_real_fixed_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_real_fixed_arrays",
+      "note": "The array contains 1.25 and -3.0, excludes 1, and only the first row contains 4.5. xezim 0.11.7 gives hits = 0. A standalone initialized two-dimensional array also misses 1.25 in both an inside expression and a case inside label. A one-dimensional array with the same row matches."
     },
     {
       "suite": "sv",

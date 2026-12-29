@@ -951,7 +951,9 @@ pub(super) fn lower_bits_with_context(
             ))
         }
         sv::ir::Expr::Inside { expr, items } => lower_expr_with_context(
-            &inside_as_comparisons(expr, items, false),
+            &inside_as_comparisons(expr, items, false, |e| {
+                floating::precision(e, variables, name_to_id).is_some()
+            }),
             variables,
             name_to_id,
             constants,

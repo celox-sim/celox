@@ -279,8 +279,8 @@ pub(in crate::lowering) fn expr_calls(
     expr_calls_in(expr, &mut |callee, _| is_callee(callee))
 }
 
-/// Direct processes must also stage an ordinary subroutine in a select
-/// position. The flattened bounds can mention the same call repeatedly.
+/// The flag marks a call that can be repeated by lowering a select position
+/// or an inside expression. Direct processes must stage such calls once.
 pub(in crate::lowering) fn expr_calls_in(
     expr: &sv::ir::Expr,
     is_callee: &mut dyn FnMut(&sv::ir::Callee, bool) -> bool,
@@ -318,11 +318,14 @@ pub(in crate::lowering) fn expr_calls_in(
                     .any(|arg| expr_calls_in(arg, is_callee))
         }
         sv::ir::Expr::Inside { expr, items } => {
-            expr_calls_in(expr, is_callee)
-                || items
-                    .iter()
-                    .flat_map(sv::ir::InsideItem::exprs)
-                    .any(|operand| expr_calls_in(operand, is_callee))
+            let repeated =
+                items.len() > 1 || matches!(items.first(), Some(sv::ir::InsideItem::Range { .. }));
+            expr_calls_in(expr, &mut |callee, position| {
+                is_callee(callee, repeated || position)
+            }) || items
+                .iter()
+                .flat_map(sv::ir::InsideItem::exprs)
+                .any(|operand| expr_calls_in(operand, is_callee))
         }
     }
 }
