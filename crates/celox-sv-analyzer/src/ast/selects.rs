@@ -417,11 +417,19 @@ pub(super) fn invalid_unpacked_read(
         lsb,
         signed,
         is_2state,
+        array_slice_width,
+        window,
         ..
     } = lhs
     else {
         return None;
     };
+    // A clipped array slice must keep its receiver and bounds even if
+    // every position is invalid. A constant would lose the destination
+    // of an output or inout argument (7.4.5, 13.5).
+    if array_slice_width.is_some() && window.is_some() {
+        return None;
+    }
     let variable = dimensions.get(name)?;
     if variable.unpacked.is_empty() || variable.real || variable.class_in(table).is_some() {
         return None;
@@ -472,6 +480,13 @@ pub(super) fn lvalue_from_range(
     let (array_slice_width, array_slice_reversed) =
         unpacked_select_range_metadata(tree, &name, &indices, &msb, &lsb, packed_dimensions)
             .map_or((None, false), |(width, reversed)| (Some(width), reversed));
+    if clip_packed
+        && array_slice_width.is_none()
+        && let Some(slice) =
+            clipped_unpacked_range(tree, &name, &indices, &msb, &lsb, packed_dimensions)
+    {
+        return Ok(slice);
+    }
     let window = if array_slice_width.is_none() {
         element_window(
             tree,
@@ -663,14 +678,61 @@ pub(super) fn indexed_unpacked_slice(
     plus: bool,
     dimensions: &PackedDimensions,
 ) -> Option<LValue> {
-    let variable = dimensions.get(name)?;
-    let dimension = variable.unpacked.get(indices.len())?;
+    dimensions.get(name)?.unpacked.get(indices.len())?;
     let constant =
         |expr: &ConstExpr| eval_ast_const_expr(&tree.functions, expr, &dimensions.const_env);
     if constant(base).is_some() && !tree.functions.constant_calls_system_tasks(base) {
         return None;
     }
     let count = usize::try_from(constant(width)?).ok().filter(|n| *n > 0)?;
+    windowed_unpacked_slice(tree, name, indices, base, count, plus, dimensions)
+}
+
+/// A constant range that extends beyond a row has the same clipping
+/// rules as an indexed slice (7.4.5). A reversed range also reverses
+/// the order of elements, including the invalid slots.
+fn clipped_unpacked_range(
+    tree: &AnalysisContext<'_>,
+    name: &str,
+    indices: &[ConstExpr],
+    first: &ConstExpr,
+    last: &ConstExpr,
+    dimensions: &PackedDimensions,
+) -> Option<LValue> {
+    let dimension = dimensions.get(name)?.unpacked.get(indices.len())?;
+    let constant =
+        |expr: &ConstExpr| eval_ast_const_expr(&tree.functions, expr, &dimensions.const_env);
+    let (left, right) = (constant(&dimension.left)?, constant(&dimension.right)?);
+    let (a, b) = (constant(first)?, constant(last)?);
+    let range = left.min(right)..=left.max(right);
+    if range.contains(&a) && range.contains(&b) {
+        return None;
+    }
+    let count = usize::try_from(a.abs_diff(b)).ok()?.checked_add(1)?;
+    let mut slice = windowed_unpacked_slice(tree, name, indices, first, count, a <= b, dimensions)?;
+    if let LValue::Select {
+        array_slice_reversed,
+        ..
+    } = &mut slice
+    {
+        *array_slice_reversed = a != b && (a < b) != (left < right);
+    }
+    Some(slice)
+}
+
+fn windowed_unpacked_slice(
+    tree: &AnalysisContext<'_>,
+    name: &str,
+    indices: &[ConstExpr],
+    base: &ConstExpr,
+    count: usize,
+    plus: bool,
+    dimensions: &PackedDimensions,
+) -> Option<LValue> {
+    let variable = dimensions.get(name)?;
+    let dimension = variable.unpacked.get(indices.len())?;
+    let constant =
+        |expr: &ConstExpr| eval_ast_const_expr(&tree.functions, expr, &dimensions.const_env);
     let stride = remaining_unpacked_selection_width(variable, indices.len() + 1);
     let bits = usize::try_from(constant(&stride)?)
         .ok()?

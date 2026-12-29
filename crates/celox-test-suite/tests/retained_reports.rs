@@ -1399,8 +1399,17 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ),
                         (
                             "icarus",
-                            "indexed_select::unpacked_indexed_slice_preserves_order_and_position",
+                            "indexed_select::unpacked_constant_slices_keep_their_row"
+                            | "indexed_select::unpacked_indexed_slice_preserves_order_and_position",
                         ) => ("compile_error", "compile", "doesn't match the context type"),
+                        (
+                            "verilator",
+                            "indexed_select::unpacked_constant_slices_keep_their_row",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Slice selection index '[5:3]' outside data type's '[4:2]'",
+                        ),
                         (
                             "verilator",
                             "indexed_select::unpacked_indexed_slice_preserves_order_and_position",
