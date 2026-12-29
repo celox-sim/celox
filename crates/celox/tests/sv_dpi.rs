@@ -272,6 +272,27 @@ dpi_backends! {
         assert_eq!(sim.get(sim.signal("value")), BigUint::from(44u32));
     }
 
+    fn dpi_inline_results_declare_enumerators_in_the_import_scope(sim) {
+        @build unsafe {
+            builder(r#"
+                module Top(input logic clk, output int value);
+                    import "DPI-C" function enum int { Idle = 17, Busy = 42 } step(
+                        input int current, input int amount
+                    );
+                    typedef type(Idle) state_t;
+                    state_t state;
+                    always_ff @(posedge clk) begin
+                        state = step(Idle, 25);
+                        value <= state == Busy ? Busy : Idle;
+                    end
+                endmodule
+            "#).dpi_function("step", dpi_add as *const ())
+        };
+        let clk = sim.event("clk");
+        sim.tick(clk).unwrap();
+        assert_eq!(sim.get(sim.signal("value")), BigUint::from(42u32));
+    }
+
     fn int_function_in_nonblocking_assignment(sim) {
         @build unsafe {
             builder(r#"

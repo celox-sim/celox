@@ -3110,6 +3110,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "types::type_operator") => {
                             ("compile_error", "compile", "syntax error")
                         }
+                        ("xezim", "types::enum_members_on_function_results") => (
+                            "compile_error",
+                            "compile",
+                            "Undeclared identifier 'Ready' at <case>/source_0.sv:8:22",
+                        ),
                         ("xezim", "types::type_operator") => (
                             "mismatch",
                             "execute",

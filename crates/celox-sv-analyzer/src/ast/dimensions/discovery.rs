@@ -451,6 +451,14 @@ fn declaration(
                 parameter(item, tree, session, context, key, false)?;
             }
         }
+        BodyItemKind::Dpi(_) | BodyItemKind::Subroutine(_) => {
+            if let Some((ty, _)) = parameters::inline_enum(native, id)
+                && let Some(declared) = type_binding::bind(ty, tree, session, context)?
+            {
+                publish_enum_constants(ty, &declared, tree, session, context)?;
+                publish(&mut session.dimensions, key, context);
+            }
+        }
         BodyItemKind::TypeAlias(id) => {
             let alias = native.type_alias(*id);
             if let TypeAliasTarget::DataType(id) = alias.target
