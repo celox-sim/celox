@@ -1388,9 +1388,7 @@ pub(in crate::ast) fn native_union(
     Ok(match &native.expression(base).kind {
         ExprKind::Name(_) | ExprKind::Member { .. } => {
             expression_binding::scoped_name(tree, base, native)
-                .or_else(|| {
-                    expression_binding::interface_variable(base, native, tree, session, dims)
-                })
+                .or_else(|| expression_binding::path_signal(tree, session, base, native, dims))
                 .or_else(|| native_member(base, native, &session.types, dims))
                 .and_then(|name| dims.get(&name))
                 .filter(|shape| indices == shape.unpacked.len())

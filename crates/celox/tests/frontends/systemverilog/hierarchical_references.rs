@@ -781,6 +781,27 @@ fn forced_targets_of_hierarchical_names_stay_forceable() {
 }
 
 #[test]
+fn generated_array_members_require_all_indices_and_a_visible_scope() {
+    let source = r#"
+        typedef struct { int n = 7; real r; } item_t;
+        module Top;
+            if (1) begin : g
+                item_t a[4:2][6:5];
+            end
+            initial begin STATEMENT end
+        endmodule
+    "#;
+    for (statement, expected) in [
+        ("g.a[3].n = 1;", "g.a[3].n"),
+        ("$display(g.a[3].n);", "g.a[3].n"),
+        ("int g; g.a[3][6].n = 1;", "structure member"),
+    ] {
+        let error = build_error(&source.replace("STATEMENT", statement));
+        assert!(error.contains(expected), "{statement}: {error}");
+    }
+}
+
+#[test]
 fn a_relative_generate_name_stops_at_the_nearest_declaration() {
     for (outer, inner, name) in [
         ("if (1)", "if (1)", "g"),

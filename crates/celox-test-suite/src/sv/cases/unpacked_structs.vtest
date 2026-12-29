@@ -3369,3 +3369,35 @@ endmodule
   (assert_eq original 7)
   (assert_eq changed 34)
   (assert_eq other 8))
+
+(case array_element_members_in_generate_blocks
+  (source "generate_record_arrays.sv" #"
+    typedef struct { int n; int m; } pair_t;
+    typedef struct { int n = 7; int m = -3; } item_t;
+    module Top(output int plain, stored, other, width, bound);
+        for (genvar i = 0; i < 2; i++) begin : lane
+            pair_t pairs[4:2];
+            item_t items[4:2][6:5];
+        end
+        initial begin
+            int row, col;
+            row = 3;
+            col = 5;
+            lane[0].pairs[row].m = 13;
+            lane[1].items[row][col].n = 27;
+            #1;
+            plain = lane[0].pairs[3].m;
+            stored = lane[1].items[3][5].n;
+            other = lane[0].items[row][col].n;
+            width = $bits(lane[1].items[row][col].n);
+            bound = $left(lane[0].items, 2);
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 2)
+  (assert_eq plain 13)
+  (assert_eq stored 27)
+  (assert_eq other 7)
+  (assert_eq width 32)
+  (assert_eq bound 6))
