@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798560354858,
+  "lastUpdate": 1798561117739,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -505949,6 +505949,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-veryl-cc-aarch64/heliodor_suite_smp_linux_boot_2hart_execution",
             "unit": "ms",
             "value": 367544.891912
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "9ae221ea39ae21f398c5d74efa10ecdc7a3554e5",
+          "message": "chore(deps): update dependency vite to v8.4.5 (#7327)",
+          "timestamp": "2026-12-28T09:51:52Z",
+          "url": "https://github.com/celox-sim/celox/commit/9ae221ea39ae21f398c5d74efa10ecdc7a3554e5"
+        },
+        "date": 1798561117739,
+        "cpu": "Neoverse-N2",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-native-aarch64/heliodor_suite_smp_linux_boot_2hart_compilation",
+            "unit": "ms",
+            "value": 74947.097828
+          },
+          {
+            "name": "heliodor-native-aarch64/heliodor_suite_smp_linux_boot_2hart_execution",
+            "unit": "ms",
+            "value": 638225.279939
           }
         ]
       }
