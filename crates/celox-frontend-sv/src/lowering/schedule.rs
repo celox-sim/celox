@@ -1222,39 +1222,64 @@ fn schedule_sources_collecting(
             }
             pending = deferred;
         }
+        // Check every elaborated declaration, including unused imports. C
+        // prototypes alone cannot distinguish [7:0] from [0:7] (35.5.4).
+        let mut linkage = HashMap::default();
+        for (module_id, ir) in analyses.iter().chain(&discovery_analyses) {
+            let key = keys[module_id];
+            let Some(module) = ir.modules().iter().find(|module| module.name() == key.name) else {
+                continue;
+            };
+            for import in module.dpi_imports() {
+                let owners = import
+                    .prototype_enumerations()
+                    .filter_map(|(_, name, scope)| scope.map(|scope| (name, scope)))
+                    .map(|(name, scope)| {
+                        hierarchy.dpi_enum_instance(*module_id, scope, import.c_name(), name)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (previous, previous_owners) = match linkage.entry(import.c_name()) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert((import, owners));
+                        continue;
+                    }
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                };
+                if !import.same_prototype(previous) || owners != *previous_owners {
+                    let describe = |decl: &sv::ir::DpiImport| {
+                        let property = if decl.is_context() { "context " } else { "" };
+                        let mut details = format!(
+                            "packed bounds {:?}",
+                            decl.packed_bounds().collect::<Vec<_>>()
+                        );
+                        for (position, name, scope) in decl.prototype_enumerations() {
+                            use std::fmt::Write;
+                            if position == 0 {
+                                details.push_str(", result");
+                            } else {
+                                write!(details, ", argument {position}").unwrap();
+                            }
+                            details.push_str(" enum ");
+                            if let Some(scope) = scope {
+                                write!(details, "{scope}::").unwrap();
+                            }
+                            details.push_str(name);
+                        }
+                        format!("{property}{} ({details})", procedural::dpi_function(decl))
+                    };
+                    return Err(ParserError::ExternSignatureMismatch {
+                        name: import.c_name().into(),
+                        first: describe(previous),
+                        second: describe(import),
+                    }
+                    .into());
+                }
+            }
+        }
         break (keys, outward, references, analyses, foreign_references);
     };
     let mut foreign_writes: HashMap<ModuleId, HashMap<String, hierarchy::ForeignWrites>> =
         HashMap::default();
-    // Check every elaborated declaration, including unused imports. C
-    // prototypes alone cannot distinguish [7:0] from [0:7] (35.5.4).
-    let mut linkage = HashMap::default();
-    for (module_id, ir) in analyses.iter().chain(&discovery_analyses) {
-        let key = keys[module_id];
-        let Some(module) = ir.modules().iter().find(|module| module.name() == key.name) else {
-            continue;
-        };
-        for import in module.dpi_imports() {
-            if let Some(previous) = linkage.insert(import.c_name(), import)
-                && !import.same_prototype(previous)
-            {
-                let describe = |decl: &sv::ir::DpiImport| {
-                    let property = if decl.is_context() { "context " } else { "" };
-                    format!(
-                        "{property}{} (packed bounds {:?})",
-                        procedural::dpi_function(decl),
-                        decl.packed_bounds().collect::<Vec<_>>()
-                    )
-                };
-                return Err(ParserError::ExternSignatureMismatch {
-                    name: import.c_name().into(),
-                    first: describe(previous),
-                    second: describe(import),
-                }
-                .into());
-            }
-        }
-    }
     // The variables and nets that `force` statements force through
     // hierarchical names (IEEE 1800-2023 10.6.2), by specialization: the
     // forcing module's companion controls denote their controls, which

@@ -5522,6 +5522,39 @@ int check_words(const svBitVecVal *data) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callback_linkage_checks_enum_arguments_and_results() {
+        let sv = r#"package P;
+    typedef enum int { A, B } code_t;
+    typedef code_t alias_t;
+    typedef enum int { C, D } other_t;
+endpackage
+module Child;
+    import "DPI-C" context step = function int first(input P::code_t x);
+    export "DPI-C" read_code = function read_first;
+    function automatic P::code_t read_first(); return P::A; endfunction
+endmodule
+module top;
+    Child u();
+    import "DPI-C" context step = function int second(input P::alias_t y);
+    export "DPI-C" read_code = function read_second;
+    typedef P::alias_t result_t;
+    function automatic result_t read_second(); return result_t'(1); endfunction
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int step(int x) { return x; }"#;
+        run_dpi(sv, c, false).unwrap();
+        for (from, to, symbol) in [
+            ("P::alias_t y", "P::other_t y", "step"),
+            ("P::alias_t result_t", "P::other_t result_t", "read_code"),
+        ] {
+            let changed = sv.replace(from, to);
+            let error = run_dpi(&changed, c, false).unwrap_err();
+            assert!(error.contains(symbol) && error.contains("enum"), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callback_linkage_uses_specialized_bounds() {
         let sv = r#"module A #(parameter int W = 8);
     import "DPI-C" context function void sink(input bit [W-1:0] a);

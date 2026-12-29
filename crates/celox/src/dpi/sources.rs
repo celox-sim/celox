@@ -964,7 +964,16 @@ impl Bindings {
     // Tasks use a void function here because this prototype is never called.
     fn specialized_prototype(&self, sub: &Subroutine, key: &str, sv: &mut String) {
         let prefix = &self.sv_prefix;
-        if !self.specialized.contains(&sub.c) {
+        // The generated C declarations also erase the identity of enum
+        // arguments and results. Leave their SV type names in scope so
+        // linkage can distinguish separate declarations from aliases.
+        if !self.specialized.contains(&sub.c)
+            && !sub
+                .result
+                .iter()
+                .chain(sub.ports.iter().map(|port| &port.ty))
+                .any(|ty| ty.enumeration)
+        {
             return;
         }
         let args = sub
