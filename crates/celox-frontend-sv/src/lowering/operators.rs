@@ -161,9 +161,43 @@ fn element_equal<A: std::hash::Hash + Eq + Clone>(
     left: NodeId,
     right: NodeId,
     width: usize,
-    element: sv::ir::ConditionalElement,
+    element: &sv::ir::ConditionalElement,
 ) -> Option<NodeId> {
-    let sv::ir::ConditionalElement::Real(precision) = element else {
+    use sv::ir::ConditionalElement;
+    if let ConditionalElement::Record(record) = element {
+        // The gaps between real fields contain integral values and handles.
+        // A record never contains another record descriptor.
+        let mut equal = None;
+        let mut compare = |lsb, bits, kind| {
+            let a = slice(arena, left, (lsb, bits))?;
+            let b = slice(arena, right, (lsb, bits))?;
+            let same = element_equal(arena, a, b, bits, &kind)?;
+            equal = Some(match equal {
+                Some(prev) => arena
+                    .alloc(SLTNode::Binary(prev, BinaryOp::And, same))
+                    .ok()?,
+                None => same,
+            });
+            Some(())
+        };
+        let mut next = 0;
+        for &(offset, precision) in &record.floats {
+            if next < offset {
+                compare(next, offset - next, ConditionalElement::Bits)?;
+            }
+            compare(
+                offset,
+                precision.width(),
+                ConditionalElement::Real(precision),
+            )?;
+            next = offset + precision.width();
+        }
+        if next < width {
+            compare(next, width - next, ConditionalElement::Bits)?;
+        }
+        return equal;
+    }
+    let &ConditionalElement::Real(precision) = element else {
         let equal = arena
             .alloc(SLTNode::Binary(left, BinaryOp::Eq, right))
             .ok()?;
@@ -207,7 +241,7 @@ pub(super) fn lower_element_conditional<A: std::hash::Hash + Eq + Clone>(
     let sv::ir::ConditionalLayout {
         width,
         element_width,
-        element,
+        ref element,
     } = *layout;
     let selected = arena
         .alloc(SLTNode::Mux {
@@ -234,13 +268,18 @@ pub(super) fn lower_element_conditional<A: std::hash::Hash + Eq + Clone>(
     let known = arena
         .alloc(SLTNode::Unary(UnaryOp::ToTwoState, definite))
         .ok()?;
-    let mask = if matches!(element, sv::ir::ConditionalElement::Logic) {
-        (BigUint::from(1u8) << element_width) - 1u8
-    } else {
-        BigUint::default()
+    let (value, mask) = match element {
+        sv::ir::ConditionalElement::Logic => {
+            let x = (BigUint::from(1u8) << element_width) - 1u8;
+            (x.clone(), x)
+        }
+        sv::ir::ConditionalElement::Record(record) => {
+            (record.default_value.clone(), record.default_mask.clone())
+        }
+        _ => (BigUint::default(), BigUint::default()),
     };
     let default = arena
-        .alloc(SLTNode::Constant(mask.clone(), mask, element_width, false))
+        .alloc(SLTNode::Constant(value, mask, element_width, false))
         .ok()?;
     let mut elements = Vec::new();
     for index in (0..width / element_width).rev() {
