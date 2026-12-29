@@ -1882,6 +1882,10 @@
     "sv_result_enum_scope": {
       "title": "The enumerators of a function result type are unavailable in the enclosing module",
       "standard": "IEEE 1800-2023 6.19, 13.4"
+    },
+    "sv_mailbox_try_get_type": {
+      "title": "An untyped mailbox loses an int on a mismatched try_get",
+      "standard": "IEEE 1800-2023 15.4.6"
     }
   },
   "cases": [
@@ -8707,6 +8711,14 @@
       "classification": "xezim_bug",
       "bug": "sv_result_enum_scope",
       "note": "The enum returned by choose declares Idle and Ready in Top. Their values are 17 and 42. Icarus and Verilator also accept both references. xezim 0.11.7 reports Ready as undeclared in the initial block."
+    },
+    {
+      "suite": "sv",
+      "name": "mailboxes::first_hierarchical_mailbox_argument",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_mailbox_try_get_type",
+      "note": "An int is at the front of the mailbox. A try_get into a real must return a negative value and leave the message available. With xezim 0.11.7 the following get leaves a at 0 instead of 9. A separate probe with an int literal returned 1 for the mismatched try_get and 0 for num()."
     }
   ]
 }
