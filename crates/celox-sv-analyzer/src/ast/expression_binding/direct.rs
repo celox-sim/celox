@@ -710,6 +710,18 @@ pub(in crate::ast) fn cast_target_native(
     dimensions: &PackedDimensions,
 ) -> Converted<casts::RuntimeCastTarget> {
     let target = ungroup(target, native);
+    // An unevaluated type reference may be the only use of a variable.
+    // Keep its declaration visible when binding the cast (6.23, 6.24).
+    let context;
+    let dimensions = if let ExprKind::Type(id) = native.expression(target).kind
+        && let celox_sv_syntax::DataTypeKind::TypeOf(expression) = native.data_type(id).kind
+        && std::ptr::eq(native, tree.declarations())
+    {
+        context = dimensions::type_reference_context(expression, tree, session, dimensions)?;
+        &context
+    } else {
+        dimensions
+    };
     if let ExprKind::Type(id) = native.expression(target).kind
         && matches!(&native.data_type(id).kind, celox_sv_syntax::DataTypeKind::Builtin(name) if name == "string")
     {

@@ -855,7 +855,10 @@ impl CallTargets {
             let (names, shapes, directions) =
                 procedural::subroutine_argument_names(tree, session, &scope.const_env, &aliases)?;
             let results = procedural::function_returns(tree, session, &aliases, &scope.const_env)?;
-            let imports = dpi::imports(&items.items, tree, session, &scope.type_aliases)?;
+            let mut dimensions =
+                PackedDimensions::new(HashMap::default(), &scope.const_env, &scope.type_aliases);
+            dimensions.constant_types = scope.constant_types.clone().into_iter().collect();
+            let imports = dpi::imports(&items.items, tree, session, &dimensions)?;
             let signatures = Arc::make_mut(&mut signatures);
             // The declaration view used to bind the caller's header
             // omits generate constructs. Collect results in their own

@@ -897,7 +897,7 @@ impl GenerateScope {
     }
 
     /// Whether the type at `tokens` of `declarations` is declared in it.
-    fn holds(
+    pub(super) fn holds(
         &self,
         declarations: &celox_sv_syntax::Declarations,
         tokens: celox_sv_syntax::TokenRange,
