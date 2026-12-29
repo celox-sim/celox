@@ -1282,10 +1282,18 @@ pub(in crate::ast) fn validate_scope(
                 .kind,
             ExprKind::Pattern { .. }
         ) && needs_selected(tree, root, native)
+            && !(*is_prefix
+                && array_parameters::uses_signal_representation(
+                    parameter,
+                    scope,
+                    session,
+                    &dimensions.const_env,
+                    &dimensions.type_aliases,
+                )?)
         {
-            // An assignment pattern takes its shape from the declared type
-            // (IEEE 1800-2023 10.9): it is checked where it is bound to it,
-            // casts of its items included.
+            // Fold singular values here. The array parameter binder
+            // evaluates an aggregate with its declared element type and
+            // ranges, including casts and patterns (6.20.2, 10.9).
             let context = dimensions::query_context_for_operand(root, scope, session, dimensions)?;
             selects::selected_parameter_initializer(root, scope, session, &context, None)?;
         }

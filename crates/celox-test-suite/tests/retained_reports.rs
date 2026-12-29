@@ -2212,6 +2212,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Operator ASSIGN expected 'State' interface on Assign RHS",
                         ),
+                        ("icarus", "types::fixed_array_casts_preserve_element_order") => (
+                            "compile_error",
+                            "compile",
+                            "the type of the variable 'source' doesn't match the context type",
+                        ),
+                        ("verilator", "types::fixed_array_casts_preserve_element_order") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: static cast to 'int$[5:3]' from 'int$[0:2]'",
+                        ),
+                        ("xezim", "types::fixed_array_casts_preserve_element_order") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq second: expected 0xc, got 0x0",
+                        ),
                         ("icarus", "types::fixed_chandle_arrays") => (
                             "compile_error",
                             "compile",
@@ -2481,6 +2496,26 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unable to evaluate parameter a value",
                         ),
+                        ("icarus", "hierarchy::cast_array_parameter_copies_and_overrides") => (
+                            "compile_error",
+                            "compile",
+                            "unpacked array parameters are not supported yet.",
+                        ),
+                        ("verilator", "hierarchy::cast_array_parameter_copies_and_overrides") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: static cast to 'int$[5:3]' from 'int$[0:2]'",
+                        ),
+                        ("xezim", "hierarchy::cast_array_parameter_copies_and_overrides") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq local_code: expected 0x1b26d, got 0x0",
+                        ),
+                        ("xezim", "hierarchy::wide_bit_stream_array_parameter_casts") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq local_ok: expected 0x1, got 0x0",
+                        ),
                         ("xezim", "hierarchy::ambiguous_array_parameter_conditionals") => (
                             "mismatch",
                             "execute",
@@ -2537,7 +2572,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "hierarchy::ambiguous_array_parameter_conditionals"
                             | "hierarchy::generated_array_parameters_in_instance_overrides"
                             | "hierarchy::imported_array_constants_in_generate_conditions"
-                            | "hierarchy::wide_array_parameter_elements",
+                            | "hierarchy::wide_array_parameter_elements"
+                            | "hierarchy::wide_bit_stream_array_parameter_casts",
                         ) => (
                             "compile_error",
                             "compile",

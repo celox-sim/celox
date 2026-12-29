@@ -112,6 +112,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::cast_array_parameter_copies_and_overrides at 2594:3: assert_eq local_code: expected 0x1b26d, got 0x0",
+      "expectation": "Simulation",
+      "name": "hierarchy::cast_array_parameter_copies_and_overrides",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::child_ports_keep_the_bit_ranges_of_selected_connections",
@@ -1072,6 +1083,17 @@
       "detail": "hierarchy::wide_array_parameter_elements at 2341:33: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "hierarchy::wide_array_parameter_elements",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "hierarchy::wide_bit_stream_array_parameter_casts at 2617:3: assert_eq local_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "hierarchy::wide_bit_stream_array_parameter_casts",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,
