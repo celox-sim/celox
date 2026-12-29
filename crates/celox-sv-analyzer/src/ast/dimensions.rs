@@ -181,7 +181,9 @@ pub(super) fn packed_dimensions_from_ports_and_signals(
         );
     }
     for port in ports {
-        if let Some(aggregate) = port.r#type().unpacked_struct() {
+        if port.r#type().unpacked_ranges().is_empty()
+            && let Some(aggregate) = port.r#type().unpacked_struct()
+        {
             for (name, ty) in unpacked_structs::aggregates(port.name(), port.r#type()) {
                 dimensions.insert(name, procedural::dimensions_from_type(&ty));
             }

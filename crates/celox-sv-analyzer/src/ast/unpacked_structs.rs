@@ -860,9 +860,11 @@ pub(in crate::ast) fn real_bits(short: bool, value: Expr) -> Expr {
 
 /// The flat value of the variable or member `name` of unpacked structure
 /// type: the concatenation of its leaf variables.
+/// A hierarchical array can keep the structure type of its elements.
+/// Its container handle denotes the whole array (23.6, 7.4.2).
 pub(in crate::ast) fn whole(name: &str, dims: &PackedDimensions) -> Option<Expr> {
     let shape = dims.get(name)?;
-    if !shape.unpacked.is_empty() || shape.dpi.open.is_some() {
+    if !shape.unpacked.is_empty() || shape.dpi.open.is_some() || shape.container().is_some() {
         return None;
     }
     let aggregate = shape.structure_declaration()?.clone();
@@ -879,7 +881,7 @@ pub(in crate::ast) fn whole(name: &str, dims: &PackedDimensions) -> Option<Expr>
 /// `name` of unpacked structure type writes, first declared first.
 pub(in crate::ast) fn targets(name: &str, dims: &PackedDimensions) -> Option<Vec<LValue>> {
     let shape = dims.get(name)?;
-    if !shape.unpacked.is_empty() || shape.dpi.open.is_some() {
+    if !shape.unpacked.is_empty() || shape.dpi.open.is_some() || shape.container().is_some() {
         return None;
     }
     let aggregate = shape.structure_declaration()?.clone();
