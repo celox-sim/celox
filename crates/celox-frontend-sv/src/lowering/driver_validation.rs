@@ -383,34 +383,7 @@ pub(super) fn validate_specialized_instance_net_drivers(
             );
         for signal_name in variable_names {
             let child_driver_ranges = child_output_driver_ranges(module, &children, signal_name);
-            let local_drivers = drivers.local(signal_name);
-            let child_overlaps = driver_ranges_overlap(&child_driver_ranges);
-            let child_local_overlap = child_driver_ranges.iter().any(|(_, child_range)| {
-                local_drivers
-                    .iter()
-                    .any(|(_, local_range)| net_driver_ranges_overlap(*child_range, *local_range))
-            });
-            if child_overlaps || child_local_overlap {
-                return Err(sv::AnalyzerError::Unsupported(format!(
-                    "multiple variable drivers for `{signal_name}`"
-                )));
-            }
-            // A variable written by a continuous assignment or an output
-            // port may not also be written procedurally, including by its
-            // initializer or an `initial` block (IEEE 1800-2023 6.5).
-            let mut continuous = child_driver_ranges
-                .into_iter()
-                .chain(drivers.continuous(signal_name));
-            let initial = drivers.initial(signal_name);
-            if continuous.any(|(_, continuous)| {
-                initial
-                    .iter()
-                    .any(|(_, initial)| net_driver_ranges_overlap(continuous, *initial))
-            }) {
-                return Err(sv::AnalyzerError::Unsupported(format!(
-                    "procedural initialization of `{signal_name}`, which a continuous assignment or output port also drives"
-                )));
-            }
+            validate_output_drivers(&drivers, signal_name, child_driver_ranges)?;
         }
     }
     let switches = strength_format::ports::shared::switches(module_ids, modules, allow_shared)?;
@@ -422,6 +395,49 @@ pub(super) fn validate_specialized_instance_net_drivers(
         switches,
         disjoint,
     })
+}
+
+pub(super) fn validate_output_drivers(
+    drivers: &ModuleDrivers,
+    signal_name: &str,
+    child_driver_ranges: Vec<(usize, Option<(i128, i128)>)>,
+) -> Result<(), sv::AnalyzerError> {
+    let local_drivers = drivers.local(signal_name);
+    let child_overlaps = driver_ranges_overlap(&child_driver_ranges);
+    let child_local_overlap = child_driver_ranges.iter().any(|(_, child_range)| {
+        local_drivers
+            .iter()
+            .any(|(_, local_range)| net_driver_ranges_overlap(*child_range, *local_range))
+    });
+    let nested_overlap = drivers.inside_rows.get(signal_name).is_some_and(|ranges| {
+        child_driver_ranges.iter().any(|(_, child)| {
+            ranges
+                .iter()
+                .any(|&range| net_driver_ranges_overlap(*child, Some(range)))
+        })
+    });
+    if child_overlaps || child_local_overlap || nested_overlap {
+        return Err(sv::AnalyzerError::Unsupported(format!(
+            "multiple variable drivers for `{signal_name}`"
+        )));
+    }
+    // A variable written by a continuous assignment or an output
+    // port may not also be written procedurally, including by its
+    // initializer or an `initial` block (IEEE 1800-2023 6.5).
+    let mut continuous = child_driver_ranges
+        .into_iter()
+        .chain(drivers.continuous(signal_name));
+    let initial = drivers.initial(signal_name);
+    if continuous.any(|(_, continuous)| {
+        initial
+            .iter()
+            .any(|(_, initial)| net_driver_ranges_overlap(continuous, *initial))
+    }) {
+        return Err(sv::AnalyzerError::Unsupported(format!(
+            "procedural initialization of `{signal_name}`, which a continuous assignment or output port also drives"
+        )));
+    }
+    Ok(())
 }
 
 /// The ranges of the signals of `module` that output and driven `inout`
@@ -437,6 +453,30 @@ fn child_output_drivers(
         signal_drivers.push((signal_drivers.len(), range));
     };
     visit_child_outputs(module, module_ids, modules, |_, _, actual_expr| {
+        if let Some(RecordRow { name, range, .. }) = output_record_row(
+            &module.source,
+            actual_expr,
+            &module.constants,
+            &module.parameter_types,
+        ) && let Some(id) = module.signal_names.get(name)
+        {
+            push(*id, Some(range));
+            return;
+        }
+        // A whole handle drives every row, even beyond the handle's bit width.
+        if let sv::ir::Expr::Ident(name) = actual_expr
+            && let Some(id) = module.signal_names.get(name)
+            && module
+                .variables
+                .get(id)
+                .is_some_and(|v| v.value_kind == celox_design::ValueKind::ObjRef)
+            && port_actual_type(&module.source, name)
+                .and_then(sv::ir::Type::fixed_record_array)
+                .is_some()
+        {
+            push(*id, None);
+            return;
+        }
         let Some(accesses) = output_lvalue_accesses(
             actual_expr,
             &module.variables,
@@ -493,6 +533,7 @@ fn visit_child_outputs(
             Some((position, count)) => match array_element_connections(
                 &authored_connections,
                 None,
+                (&module.source, &child.source),
                 (&child.signal_names, &child.variables),
                 position,
                 count,

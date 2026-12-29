@@ -45,6 +45,7 @@ pub(in crate::lowering) fn switches(
                 elements = array_element_connections(
                     &authored,
                     None,
+                    (&module.source, &child.source),
                     (&child.signal_names, &child.variables),
                     position,
                     count,

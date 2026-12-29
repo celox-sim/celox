@@ -1982,6 +1982,10 @@
     "sv_instance_array_port_rows": {
       "title": "An array of module instances receives unknown values for unpacked rows with different declared bounds",
       "standard": "IEEE 1800-2023 23.3.3.5"
+    },
+    "sv_record_instance_rows": {
+      "title": "An array of module instances receives zero-valued unpacked record rows and leaves the parent output at its defaults",
+      "standard": "IEEE 1800-2023 7.2.2, 7.6, 23.3.3.5"
     }
   },
   "cases": [
@@ -9055,6 +9059,14 @@
       "classification": "xezim_bug",
       "bug": "sv_instance_array_port_rows",
       "note": "The parent drives 0x12 and 0x34. The first instance inverts the second nibble of its row, so the combined output is 0xd143. The two-state check reads 0. In a four-state reduction with xezim 0.11.7 both instances receive unknown data while their packed tags are correct. Both stimuli pass with matching bounds or with two explicit row connections. Verilator 5.052 and 5.054 pass the original case."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::fixed_record_rows_across_instance_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_instance_rows",
+      "note": "The first lane copies 11 from src[2][-2].n into dst[5][6].n. xezim 0.11.7 returns the default 7. In a reduction both lanes read zero fields with wildcard, positional and equal-bound connections. Two explicit instances see the correct inputs and compute the expected outputs, but the parent receives zeros as in sv_record_array_output_port. Verilator 5.052 and 5.054 pass."
     }
   ]
 }

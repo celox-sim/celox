@@ -65,11 +65,17 @@ impl Plan {
             // Only values consumed before their definition can require
             // another iteration. Compare both value and X/Z planes.
             let mut signals = Vec::new();
+            let mut rows = Vec::new();
             for &node in &order[start..] {
                 if users[node].iter().any(|&user| index[user] <= index[node]) {
-                    self.comb[node].visit(&mut |_| {}, &mut |i| signals.push(i));
+                    self.comb[node].walk_accesses(
+                        &mut |_| {},
+                        &mut |i, _| signals.push(i),
+                        &mut |expr| rows.extend(expr.row_destination()),
+                    );
                 }
             }
+            signals.extend(rows);
             signals.sort_unstable();
             signals.dedup();
             self.feedback.push(Feedback {

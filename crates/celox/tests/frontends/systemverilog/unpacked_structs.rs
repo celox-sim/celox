@@ -4,6 +4,37 @@ use super::*;
 
 sv_backends! {
 
+    fn comb_reads_observe_all_child_record_rows_after_one_settle(sim) {
+        @setup {
+            let source = r#"
+                typedef struct { int n = 7; } item_t;
+                module Child(input int x, output item_t row[2]);
+                    always_comb row = '{'{n: x}, '{n: 0}};
+                endmodule
+                module Partial(input int x, output item_t row[2]);
+                    always_comb row[0].n = x;
+                endmodule
+                module Top(input int x, output int result, untouched, copied);
+                    item_t dst[3][2];
+                    Child a(x, dst[0]);
+                    Partial b(x + 1, dst[1]);
+                    always_comb result = dst[0][0].n + dst[1][0].n;
+                    always_comb untouched = dst[1][1].n;
+                    always_comb copied = dst[2][0].n;
+                    always_comb dst[2] = dst[0];
+                endmodule
+            "#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("row_order.sv"))], "Top");
+        let input = sim.signal("x");
+        for x in [1u32, 22, 4] {
+            sim.modify(|io| io.set(input, x)).unwrap();
+            assert_eq!(sim.get(sim.signal("result")), BigUint::from(2 * x + 1));
+            assert_eq!(sim.get(sim.signal("untouched")), BigUint::from(7u32));
+            assert_eq!(sim.get(sim.signal("copied")), BigUint::from(x));
+        }
+    }
+
     fn nba_stages_real_struct_members_at_their_own_precision(sim) {
         @setup {
             let source = r#"`timescale 1ns/1ns
