@@ -902,6 +902,11 @@ enum Finish {
     ObjectLoad(Box<crate::ast::classes::Property>),
     /// A read of a member through the virtual interface child.
     VirtualMember(Box<(crate::ast::virtual_interfaces::VirtualInterface, String)>),
+    /// The name of an enumerator selected through the virtual interface child.
+    VirtualEnumName(
+        Arc<crate::ast::virtual_interfaces::VirtualInterface>,
+        String,
+    ),
     MethodCall(Box<MethodCall>),
 }
 

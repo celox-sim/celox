@@ -349,6 +349,22 @@ pub(in crate::ast) fn membership(
     }
 }
 
+pub(super) fn member_bytes(name: &str) -> Expr {
+    let bytes = name.as_bytes();
+    Expr::Literal(if bytes.is_empty() {
+        "8'h0".to_string()
+    } else {
+        format!(
+            "{}'h{}",
+            8 * bytes.len(),
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        )
+    })
+}
+
 /// The bytes of the name of the member that `receiver` has the value of,
 /// which a value that is no member replaces by the empty string (6.19.5.6).
 fn name_bytes(domain: &EnumDomain, receiver: Expr) -> Expr {
@@ -363,21 +379,7 @@ fn name_bytes(domain: &EnumDomain, receiver: Expr) -> Expr {
         domain,
         receiver,
         width,
-        |member| {
-            let bytes = member.name.as_bytes();
-            Expr::Literal(if bytes.is_empty() {
-                "8'h0".to_string()
-            } else {
-                format!(
-                    "{}'h{}",
-                    8 * bytes.len(),
-                    bytes
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>()
-                )
-            })
-        },
+        |member| member_bytes(&member.name),
         Expr::Literal(format!("{width}'h0")),
     )
 }

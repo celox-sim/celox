@@ -854,6 +854,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "virtual_interfaces::memberless_array_port_order",
                 "virtual_interfaces::memberless_interface_port_identity",
                 "virtual_interfaces::package_function_return_queries",
+                "virtual_interfaces::specialized_enum_members",
                 "virtual_interfaces::unit_import_package_variables",
                 "wide_container_elements::bits_of_popped_record_and_vector",
                 "wide_container_elements::four_state_reductions",
@@ -1138,6 +1139,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::reference_formals",
                 "unpacked_structs::runtime_bit_stream_size",
                 "unpacked_structs::structure_array_dimensions",
+                "virtual_interfaces::specialized_enum_members",
                 "wide_container_elements::integral_reductions",
               ],
         );

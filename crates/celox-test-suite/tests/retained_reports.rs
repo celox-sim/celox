@@ -2263,6 +2263,19 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq ends: expected 0x4b5, got 0x2bc",
                         ),
+                        ("icarus", "virtual_interfaces::specialized_enum_members") => {
+                            ("compile_error", "compile", "source_0.sv:12: syntax error")
+                        }
+                        ("verilator", "virtual_interfaces::specialized_enum_members") => (
+                            "compile_error",
+                            "compile",
+                            "Member 'READY' not found in interface 'Bus__N2a'",
+                        ),
+                        ("xezim", "virtual_interfaces::specialized_enum_members") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq negative: expected 0xffffffff, got 0xff",
+                        ),
                         ("icarus", "virtual_interfaces::unit_import_package_variables") => {
                             ("compile_error", "compile", "source_0.sv:17: syntax error")
                         }
