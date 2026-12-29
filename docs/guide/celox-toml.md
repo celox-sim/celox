@@ -195,6 +195,11 @@ At `warn` (the default) or `allow`, Celox displays each bit's strength
 from the most significant bit to the least significant bit, separated by
 `_`. At `error` (the strict default), Celox rejects the vector argument.
 
+`const_ref_port` diagnoses `const ref` on module and program ports.
+It defaults to `warn` and becomes `error` in strict mode. Setting it to `allow`
+silences the warning. Writes through the port still fail. This setting
+does not affect function or task arguments.
+
 `interface_array_query` defaults to `warn` (`error` in strict mode). Set it to `allow` to enable it silently, or keep `warn` to enable
 `$size` on fixed-size interface arrays and index-selected subarrays as a compatibility
 extension. IEEE 1800-2023 §20.7 specifies queries on data arrays; interface
