@@ -1,0 +1,3 @@
+Follow the lexical module keys introduced by #7457 so a nested const ref declaration can only warn for its own module, even with a same-named sibling or top-level module. Add regression coverage for selective elaboration.
+
+The nested Read regression reproduced zero warnings instead of one on the integrated tree. Key port warnings by the same lexical identifier used for module lookup and check the selected top in the public diagnostic policy tests.
