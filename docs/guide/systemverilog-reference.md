@@ -12,8 +12,8 @@ Celox implements SystemVerilog as specified by IEEE Std 1800™-2023.
 This page does not restate the standard.
 It organizes every difference into five categories:
 
-1. **Unsupported features** — entire constructs or clauses not implemented and rejected at compile time.
-2. **Partially supported features** — features where Celox implements a specific subset; each table states **Supported** and **Not supported** side by side.
+1. **Unsupported features** have no implemented form.
+2. **Partially supported features** work for specific forms, types or contexts.
 3. **Narrow limitations** — specific edge-case restrictions in features that otherwise follow the standard.
 4. **Intentional deviations** — split into [deviations affecting standard-conforming code](#deviations-standard-code) and [permissive acceptance of non-standard code](#deviations-nonstandard-code).
 5. **Implementation-defined choices and the Celox execution model** — tool choices where the standard leaves behavior unspecified, plus Celox's Rust `Simulator` / `Simulation` split, host clocks, multiple top modules, checkpoints, memory files, mixed-language designs, and DPI-C registration.
@@ -27,14 +27,22 @@ Measured conformance is published on the [verification page](/verification/).
 
 ## Unsupported features {#what-is-not-supported}
 
-These constructs and clauses are not implemented and are always rejected at compile time:
-
-- **Verification and timing:** Procedural checker instances, timing checks other than `$setup`, and pulse control.
-- **Control flow:** Cross-instance targets of `disable`. A `fork` inside a declaration initializer, `final`, `always_comb`, or `always_ff` also requires a process scheduler that these contexts lack.
-- **Set membership (11.4.13):** Dynamic arrays, queues, associative arrays and array properties in `case inside` items. Fixed-array expansion above 65,536 elements or with side effects. Arrays of unpacked aggregates or handles in `inside` expressions.
-- **System tasks and functions:** Unsupported IEEE 1800-2023 and Annex D calls are diagnosed by name, including in unused code.
+Celox rejects pulse control in `specify` blocks (30.7) at compile time.
+This includes `PATHPULSE$` limits and the `pulsestyle_onevent`,
+`pulsestyle_ondetect`, `showcancelled` and `noshowcancelled` declarations.
+Module path delays and timing checks have [partial support](#partial-support).
 
 ## Partially supported features {#partial-support}
+
+| Feature | Supported | Not supported |
+| --- | --- | --- |
+| Checker instantiation (17.3) | Module items that instantiate a checker declared at compilation-unit or module scope | Instantiations in procedural code |
+| System timing checks (31) | `$setup` in `specify` blocks, subject to the [timing restrictions](#ports-and-gates) | Other checks, including `$hold` and `$setuphold` |
+| `disable` (9.6.2) | Named blocks and module-scope tasks in the same instance | Targets in another instance. See also [call and scope restrictions](#timing-controls) |
+| Parallel blocks (9.3.2) | `fork` with `join`, `join_any` or `join_none` in `initial` and `always` processes | `fork` in `always_ff`. See [process scheduling](#timing-controls) for initialization and `final` |
+| `inside` expressions (11.4.13) | Individual values, ranges and array elements, including dynamic arrays, queues and associative arrays of integers | Arrays of handles or unpacked aggregates, and fixed-array expressions with side effects |
+| `case … inside` (12.5.4) | Individual values, ranges, and fixed arrays or subarrays of packed values or strings | Dynamic arrays, queues, associative arrays and array properties as items. A case can compile and miss a matching element |
+| System tasks and functions (20, 21, Annex D) | Examples include `$time`, `$display` and `$sreadmemh`. See [I/O and formatting restrictions](#formatted-output-to-strings) | Examples include `$countdrivers`, `$save` and `$restart`. Celox diagnoses unimplemented calls by name even in unused code |
 
 ### Ports, nets, `defparam`, and gate primitives {#ports-and-gates}
 
@@ -123,6 +131,12 @@ Forcing an instance's input port forces that port rather than the connected net;
 | **Independent net delays (`wire #d w;`)** | Delayed nets in instance port connections; delayed `input` or `inout` ports; unpacked or non-integral delayed nets; drivers with dynamic destination selects |
 
 ### Event controls and waits {#timing-controls}
+
+The standard prohibits `fork` in `always_comb` (9.2.2.2).
+When a declaration initializer calls a function containing `fork … join_none`,
+Celox reports a run-time error only if the call reaches the fork (13.4.4).
+A `fork … join_none` in a [`final` procedure](#final-procedures) initializes
+its child processes, but they never start.
 
 | Construct | Not supported |
 | --- | --- |
@@ -242,6 +256,8 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 | **Time queries, `$timeformat`, and `%t`** | `%t` of a `string` value; `$timeunit`/`$timeprecision`/`$printtimescale` on selected instance array elements or generate paths; a scope time unit finer than the design's global precision. `$timeformat` precision and field width are limited to 4096. See [Time and precision](#time-and-precision). |
 
 ## Narrow limitations in otherwise supported features {#narrow-limitations}
+
+- **Set membership (11.4.13, 12.5.4)** expands at most 65,536 elements per fixed array in `inside` expressions and `case … inside` items.
 
 - **Enumeration ranges (6.19.2)** generate up to 65,536 members per range. Counts must be positive, and both endpoints of a range must be known, nonnegative integral numbers. Suffixes can exceed 64 bits. An explicit value initializes the first generated member. Subsequent values increase by one, even when the suffixes decrease.
 - **Design structure:**
