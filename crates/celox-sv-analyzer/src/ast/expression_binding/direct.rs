@@ -858,7 +858,7 @@ enum Finish {
     Binary(String),
     TaggedEquality(Box<Type>, String),
     /// A conditional and its element-wise merge, if the type requires one.
-    Mux(Option<Callee>),
+    Mux(Option<Callee>, Option<Box<Expr>>),
     Bits(ExprId),
     Concat,
     Call {

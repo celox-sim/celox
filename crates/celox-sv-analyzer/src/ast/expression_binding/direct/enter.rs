@@ -928,7 +928,8 @@ fn enter_name(
     Ok(())
 }
 
-/// A chandle is one indivisible value. In a fixed unpacked array,
+/// A chandle or an unpacked structure is an indivisible value.
+/// In a fixed unpacked array,
 /// the first dimension determines the elements compared under an
 /// ambiguous predicate (IEEE 1800-2023 11.4.11 and Table 7-1).
 fn element_conditional(
@@ -942,7 +943,11 @@ fn element_conditional(
     use crate::ir::{ConditionalElement, ConditionalLayout};
     use celox_design::FloatPrecision;
     use semantic_types::{ArrayKind, TyData};
-    if !session.types.has_chandle() && target.is_some_and(|shape| shape.unpacked.is_empty()) {
+    if !session.types.has_chandle()
+        && target.is_some_and(|shape| {
+            shape.unpacked.is_empty() && shape.structure_declaration().is_none()
+        })
+    {
         return Ok(None);
     }
     let native = tree.declarations();
@@ -965,17 +970,26 @@ fn element_conditional(
             .ok_or_else(|| unsupported("array conditional width"))?;
         ty = *element;
     }
+    let integral = |four_state| {
+        if four_state {
+            ConditionalElement::Logic
+        } else {
+            ConditionalElement::Bits
+        }
+    };
     let (bits, element) = match session.types.data(ty) {
         TyData::Chandle => (64, ConditionalElement::Bits),
         TyData::Real if count.is_some() => (64, ConditionalElement::Real(FloatPrecision::F64)),
         TyData::Shortreal if count.is_some() => (32, ConditionalElement::Real(FloatPrecision::F32)),
-        TyData::Packed(packed) if count.is_some() => {
-            let element = if packed.four_state {
-                ConditionalElement::Logic
-            } else {
-                ConditionalElement::Bits
+        TyData::Packed(packed) if count.is_some() => (packed.bits(), integral(packed.four_state)),
+        TyData::UnpackedStruct(_) => {
+            let Some(record) = session.types.unpacked_struct(ty) else {
+                return Ok(None);
             };
-            (packed.bits(), element)
+            let Some(two_state) = unpacked_structs::flat_array_two_state(&record.leaves()) else {
+                return Ok(None);
+            };
+            (record.width() as u128, integral(!two_state))
         }
         _ => return Ok(None),
     };
@@ -1034,7 +1048,7 @@ fn enter_conditional(
         None => containers::native_type(id, native, tree, session, dimensions)?
             .map(|container| Destination::receiving(Arc::new(containers::shape(&container)))),
     };
-    let merge = match containers::conditional(
+    let (merge, records) = match containers::conditional(
         *condition,
         target.as_deref(),
         tree,
@@ -1042,14 +1056,22 @@ fn enter_conditional(
         native,
         dimensions,
     ) {
-        Some(layout) => Some(Callee::Object(Box::new(ObjectOp::Container {
-            op: ContainerOp::Conditional,
-            layout,
-        }))),
-        None => element_conditional(id, *condition, target.as_deref(), tree, session, dimensions)?,
+        Some(container) => {
+            let op = ContainerOp::Conditional;
+            let records = containers::element_records(container, op)?.map(Box::new);
+            let callee = Callee::Object(Box::new(ObjectOp::Container {
+                op,
+                layout: container.layout.clone(),
+            }));
+            (Some(callee), records)
+        }
+        None => (
+            element_conditional(id, *condition, target.as_deref(), tree, session, dimensions)?,
+            None,
+        ),
     };
     Ok((
-        Finish::Mux(merge),
+        Finish::Mux(merge, records),
         vec![
             (*condition, None),
             (*then_expression, target.clone()),

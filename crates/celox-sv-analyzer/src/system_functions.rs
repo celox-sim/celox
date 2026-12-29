@@ -1566,10 +1566,10 @@ pub enum ContainerOp {
     /// elements, their elements combined, an element that differs taking
     /// its type's default (Table 7-1); otherwise an empty container.
     Merge,
-    /// A conditional operator, the one argument, whose operands are
-    /// containers and whose condition may be ambiguous (IEEE 1800-2023
-    /// 11.4.11): the condition selects the operand evaluated; an ambiguous
-    /// one evaluates both and takes their [`Self::Merge`].
+    /// A conditional of containers (IEEE 1800-2023 11.4.11). The first
+    /// argument is a mux. An ambiguous predicate evaluates both arms
+    /// and takes their [`Self::Merge`]. The optional second argument
+    /// describes record fields for logical comparison, as in [`Self::Equal`].
     Conditional,
     Convert,
     /// A new sequence of the elements of the sequence in the first argument

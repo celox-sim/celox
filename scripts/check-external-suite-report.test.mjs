@@ -810,6 +810,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::class_record_integral_array_fields",
                 "unpacked_structs::class_record_string_array_fields",
                 "unpacked_structs::conditional_bit_stream_size",
+                "unpacked_structs::conditional_integral_struct_elements",
+                "unpacked_structs::conditional_record_array_comparisons",
                 "unpacked_structs::dynamic_string_records_to_fixed_arrays",
                 "unpacked_structs::fixed_string_record_array",
                 "unpacked_structs::fixed_string_record_array_formals",
