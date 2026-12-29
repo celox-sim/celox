@@ -8407,6 +8407,83 @@ int edit(const svOpenArrayHandle a, int *b, const svOpenArrayHandle c) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_fixed_record_slices_keep_order_and_clip_writeback_after_a_callback() {
+        let sv = r#"module top;
+    typedef struct { int n = 7; real weight = 2.5; } item_t;
+    item_t down[4:2][6:5], up[-2:0];
+    int calls;
+    function automatic int start();
+        calls++;
+        return 5;
+    endfunction
+    import "DPI-C" context task edit(inout item_t a[][], inout item_t b[8:7]);
+    export "DPI-C" task tick;
+    task automatic tick();
+        #2;
+        down[2][6].n = 92;
+        up[-2].n = 90;
+    endtask
+    initial begin
+        down[4][6].n = 10;
+        down[3][6].n = 11;
+        down[3][5].weight = 9.5;
+        up[-1].n = 20;
+        up[0].n = 21;
+        edit(down[start() -: 3], up[0 -: 2]);
+        if (calls != 1 || $time != 2 ||
+            down[4][6].n != 51 || down[3][6].n != 52 || down[2][6].n != 92 ||
+            down[3][5].weight != 8.5 || down[4][5].weight != 2.5 ||
+            up[-2].n != 90 || up[-1].n != 61 || up[0].n != 60)
+            $fatal(1, "fixed record slice");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle h, item_t *b) {
+    if (svDimensions(h) != 2 || svLeft(h, 1) != 0 || svRight(h, 1) != 2 ||
+        svLeft(h, 2) != 6 || svRight(h, 2) != 5 ||
+        b[0].n != 21 || b[1].n != 20) return 1;
+    if (tick()) return 1;
+    const int expected[] = {7, 10, 11};
+    for (int i = 0; i < 3; i++) {
+        item_t *v = svGetArrElemPtr2(h, i, 6);
+        if (!v || v->n != expected[i] || v->weight != 2.5) return 1;
+        v->n = 50 + i;
+    }
+    item_t *last = svGetArrElemPtr2(h, 2, 5);
+    if (!last || last->weight != 9.5) return 1;
+    last->weight = 8.5;
+    b[0].n = 60;
+    b[1].n = 61;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_array_slices_reject_writes_through_const_ref() {
+        let sv = r#"module top;
+    typedef struct { int n; real scale; } item_t;
+    item_t source[4:2];
+    import "DPI-C" context task edit(inout item_t row[2:1]);
+    task automatic pass(const ref item_t v[4:2], input int i);
+        edit(v[i -: 2]);
+    endtask
+    initial pass(source, 4);
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(item_t *row) { return 0; }"#;
+        let error = run_dpi(sv, c, true).unwrap_err();
+        assert!(
+            error.contains("const ref argument cannot be written"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_dynamic_slices_preserve_invalid_indices_and_capture_the_receiver() {
         let sv = r#"module top;
     class Holder;
