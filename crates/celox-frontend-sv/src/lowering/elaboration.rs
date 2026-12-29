@@ -80,13 +80,15 @@ pub(crate) fn elaborate_instances(
         .into_owned();
         let mut connections = match instance.array_element {
             Some((position, count)) => {
-                module
-                    .indexed_instance_names
-                    .insert(instance.instance_name.clone());
-                if instance.array_index_base != 0 {
+                if let Some(index) = instance.element_index()
+                    && module
+                        .indexed_instance_names
+                        .insert(instance.instance_name.clone())
+                    && index != 0
+                {
                     module
                         .instance_index_bases
-                        .insert(instance.instance_name.clone(), instance.array_index_base);
+                        .insert(instance.instance_name.clone(), index);
                 }
                 array_element_connections(
                     &authored_connections,

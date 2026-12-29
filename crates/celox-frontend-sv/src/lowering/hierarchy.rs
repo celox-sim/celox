@@ -1309,14 +1309,18 @@ const MAX_PATTERN_EXPANSIONS: usize = 4096;
 
 /// The element indices of the instance arrays and interface instance arrays
 /// named `base` in any specialization of the design.
-fn element_indices(hierarchy: &Hierarchy<'_>, base: &str) -> std::collections::BTreeSet<usize> {
+fn element_indices(hierarchy: &Hierarchy<'_>, base: &str) -> std::collections::BTreeSet<i128> {
     let mut indices = std::collections::BTreeSet::new();
     for module in hierarchy.elaborated.values() {
         for instance in &module.instances {
-            if let Some((index, _)) = instance.array_element
-                && instance.instance_name == base
+            if let Some(index) = instance.array_index
+                && (if index < 0 {
+                    instance.instance_name == LoweredSvInstance::negative_name(base, index)
+                } else {
+                    instance.instance_name == base
+                })
             {
-                indices.insert(instance.array_index_base + index);
+                indices.insert(index);
             }
         }
         for scope in &module.interface_scopes {
@@ -1324,7 +1328,7 @@ fn element_indices(hierarchy: &Hierarchy<'_>, base: &str) -> std::collections::B
                 .strip_prefix(base)
                 .and_then(|rest| rest.strip_prefix('['))
                 .and_then(|rest| rest.strip_suffix(']'))
-                .and_then(|index| index.parse::<usize>().ok())
+                .and_then(|index| index.parse::<i128>().ok())
             {
                 indices.insert(index);
             }
@@ -2104,11 +2108,8 @@ fn declares(module: &ElaboratedModule, name: &str) -> bool {
 fn instance_segments(
     module: &ElaboratedModule,
 ) -> impl Iterator<Item = ((&str, usize), &LoweredSvInstance)> {
-    let mut positions: HashMap<&str, usize> = HashMap::default();
-    module.instances().iter().map(move |instance| {
-        let position = positions.entry(&instance.instance_name).or_default();
-        let index = instance.array_index_base + *position;
-        *position += 1;
+    module.instances().iter().map(|instance| {
+        let index = instance.element_index().unwrap_or(0);
         ((instance.instance_name.as_str(), index), instance)
     })
 }
@@ -2129,7 +2130,7 @@ fn find_instance<'a>(
         } else {
             suffix
         };
-        let matches = if instance.array_element.is_some() {
+        let matches = if instance.element_index().is_some() {
             suffix == format!("[{index}]")
         } else {
             suffix.is_empty()

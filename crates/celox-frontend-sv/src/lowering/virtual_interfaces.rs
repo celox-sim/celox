@@ -165,12 +165,8 @@ impl Instances {
                     .identities
                     .insert((path.clone(), handle.handle.clone()), id);
             }
-            let mut positions: HashMap<&str, usize> = HashMap::default();
             for instance in module.instances() {
-                // Hierarchy indices follow listing order.
-                let position = positions.entry(&instance.instance_name).or_default();
-                let index = instance.array_index_base + *position;
-                *position += 1;
+                let index = instance.element_index().unwrap_or(0);
                 let Some(&child) = module_ids.get(&LoweredSvModuleKey::instance_key(instance))
                 else {
                     continue;
@@ -468,12 +464,8 @@ pub(super) fn port_homes(
             };
             homes.insert((path.clone(), handle.handle.clone()), home);
         }
-        let mut positions: HashMap<&str, usize> = HashMap::default();
         for instance in module.instances() {
-            // Hierarchy indices follow listing order.
-            let position = positions.entry(&instance.instance_name).or_default();
-            let index = instance.array_index_base + *position;
-            *position += 1;
+            let index = instance.element_index().unwrap_or(0);
             let Some(&child) = module_ids.get(&LoweredSvModuleKey::instance_key(instance)) else {
                 continue;
             };
