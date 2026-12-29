@@ -1181,10 +1181,24 @@ int advance(void) { return update(2); }"#;
     int data;
 endinterface
 module Driver(Bus bus);
+    if (1) begin : g
+        int Driver;
+    end
+    class Outer;
+        class driver; endclass
+    endclass
+    module Nested;
+        Other driver();
+    endmodule
+    Nested nested();
+    initial for (int i = 0; i < 1; i++) begin : top
+        int local_value;
+        local_value = i;
+    end
     import "DPI-C" context task drive();
-    task automatic write_data(input int value);
+    task automatic write_data(input int driver);
         #1;
-        bus.data = value;
+        bus.data = driver;
     endtask
     task automatic update(input int value);
         Driver.write_data(value);
@@ -1192,8 +1206,14 @@ module Driver(Bus bus);
     export "DPI-C" set_value = task update;
     initial drive();
 endmodule
+module Other;
+endmodule
+module Neighbor;
+    Other driver();
+endmodule
 module top;
     Bus bus();
+    Neighbor neighbor();
     Driver driver(bus);
     initial begin
         #2;
@@ -1203,7 +1223,10 @@ module top;
 endmodule"#;
         let c = r#"#include "sv_dpi.h"
 int drive(void) { return set_value(42); }"#;
-        run_dpi(sv, c, true).unwrap();
+        for path in ["Driver", "driver", "top.driver", "$root.top.driver"] {
+            let sv = sv.replace("Driver.write_data", &format!("{path}.write_data"));
+            run_dpi(&sv, c, true).unwrap();
+        }
     }
 
     #[cfg(unix)]
