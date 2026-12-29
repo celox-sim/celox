@@ -1990,6 +1990,10 @@
     "sv_generated_array_bounds": {
       "title": "Hierarchical array queries use integer bounds for fixed arrays inside a generate block",
       "standard": "IEEE 1800-2023 20.7, 23.6, 27.6"
+    },
+    "sv_nested_record_initialization": {
+      "title": "Instantiating a module drops the explicit scalar initializer alongside a fixed array of unpacked records",
+      "standard": "IEEE 1800-2023 7.2.2, 7.4.5, 10.5"
     }
   },
   "cases": [
@@ -9079,6 +9083,14 @@
       "classification": "xezim_bug",
       "bug": "sv_generated_array_bounds",
       "note": "The second unpacked dimension of lane[0].items is [6:5]. xezim 0.11.7 reads and writes the correct elements but returns 31 for $left instead of 6. A reduction with both int and record arrays reports 4, 6 and 5 for $left(a,1), $left(a,2) and $right(a,2) with local arrays, and 31, 31 and 0 through g[1].a. Verilator 5.052 and 5.054 pass."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::defaults_of_records_in_fixed_array_members",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_nested_record_initialization",
+      "note": "Both b and c have a tag initialized to 31. In xezim 0.11.7 the module run directly reads 31 from the copy, but instantiating it in a wrapper leaves the original and copied tags at 0 even when read inside the module. Reordering, connecting and renaming the port do not change the result. The array elements retain their declared values. Verilator 5.052 reads both tags as 31 but initializes the real field to 0.0 instead of 1.25, including in a standalone record."
     }
   ]
 }

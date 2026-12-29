@@ -200,6 +200,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::defaults_of_records_in_fixed_array_members at 3433:3: assert_eq tag: expected 0x1f, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::defaults_of_records_in_fixed_array_members",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::dynamic_string_records_to_fixed_arrays at 1938:3: assert_eq assigned: expected 0xeb, got 0x0",
       "expectation": "Simulation",
       "name": "unpacked_structs::dynamic_string_records_to_fixed_arrays",

@@ -7542,6 +7542,120 @@ int check_row(item_t *row) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_defaults_of_nested_record_arrays_in_callback_arguments() {
+        let sv = r#"module top;
+    typedef struct { int n = 7; real x = 1.25; logic [4:0] v = 3; } item_t;
+    typedef struct { byte tag = 5; item_t items[4:2][6:5]; int tail = -3; } batch_t;
+    import "DPI-C" context task edit(inout batch_t b, output int ok);
+    export "DPI-C" task fresh;
+    task automatic fresh(output batch_t b);
+        #1;
+        b.items[3][6].n += 35;
+        b.items[4][5].x += 0.5;
+        b.items[2][6].v += 1;
+    endtask
+    batch_t b;
+    int ok;
+    initial begin
+        #1;
+        b.items[3][6].n = 11;
+        edit(b, ok);
+        if (!ok || $time != 2 || b.tag != 5 || b.tail != -3 ||
+            b.items[2][6].v !== 4 || b.items[3][6].n != 42 ||
+            b.items[4][5].x != 1.75 || b.items[2][5].n != 7)
+            $fatal(1, "defaults after callback");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(batch_t *b, int *ok) {
+    *ok = b->tag == 5 && b->tail == -3;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            const item_t *item = &b->items[i][j];
+            if (item->n != (i == 1 && j == 1 ? 11 : 7) ||
+                item->x != 1.25 || item->v[0].aval != 3 || item->v[0].bval)
+                *ok = 0;
+        }
+    }
+    return fresh(b);
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_defaults_of_nested_record_arrays_across_missing_rows() {
+        let sv = r#"module top;
+    typedef struct { int n = 7; real scale = 1.25; } item_t;
+    typedef struct { int tag = 31; item_t items[4:2][6:5]; } box_t;
+    import "DPI-C" context task edit(inout item_t rows[][], output int ok);
+    import "DPI-C" function int visit(inout item_t row[]);
+    export "DPI-C" task tick;
+    class holder;
+        box_t value;
+    endclass
+    box_t b;
+    int calls;
+    function automatic int start_row();
+        calls++;
+        return 5;
+    endfunction
+    task automatic tick();
+        #2;
+        b.items[2][6].n = 92;
+    endtask
+    initial begin
+        int ok;
+        holder h;
+        h = new;
+        #1;
+        b.items[4][6].n = 10;
+        b.items[3][6].n = 11;
+        edit(b.items[start_row() -: 3], ok);
+        if (!ok || $time != 3 || calls != 1 || b.tag != 31 ||
+            b.items[4][6].n != 71 || b.items[3][6].n != 72 ||
+            b.items[2][6].n != 92)
+            $fatal(1, "record slice defaults");
+        if (!visit(h.value.items[3]) || h.value.items[3][6].n != 40 ||
+            h.value.items[2][6].n != 7)
+            $fatal(1, "stored row defaults");
+        if (!visit(b.items[start_row()][6:5]) || calls != 2 ||
+            b.items[4][6].n != 71 || b.items[2][6].n != 92)
+            $fatal(1, "missing row defaults");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const svOpenArrayHandle rows, int *ok) {
+    *ok = svLeft(rows, 1) == 0 && svRight(rows, 1) == 2;
+    if (tick()) return 1;
+    for (int i = 0; i < 3; i++) {
+        item_t *v = svGetArrElemPtr2(rows, i, 6);
+        if (!v || v->n != (i ? 9 + i : 7) || v->scale != 1.25)
+            *ok = 0;
+        if (v) v->n = 70 + i;
+    }
+    return 0;
+}
+int visit(const svOpenArrayHandle row) {
+    for (int i = 0; i < 2; i++) {
+        int index = svLeft(row, 1) == 6 ? 6 - i : i;
+        item_t *v = svGetArrElemPtr1(row, index);
+        if (!v || v->n != 7 || v->scale != 1.25) return 0;
+        v->n = 40 + i;
+    }
+    return 1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_defaults_initialize_record_array_elements_across_a_timed_export() {
         let sv = r#"module top;
     typedef struct { int n = 7; real weight = 1.25; logic [4:0] flags = 3; } item_t;

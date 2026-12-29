@@ -676,6 +676,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::defaults_of_records_in_fixed_array_members at 3432:3: assert_eq scale: expected 0x7d, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::defaults_of_records_in_fixed_array_members",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
