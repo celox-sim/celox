@@ -2489,3 +2489,21 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq first 5)
   (assert_eq second 7))
+
+(case implicit_nested_module_instance
+  (source "implicit_nested.sv" #"
+module Top(output int observed);
+    module counter;
+        int n;
+        initial n = 17;
+    endmodule
+    module addend;
+        int n;
+        initial n = 6;
+    endmodule
+    addend chosen();
+    assign observed = counter.n + chosen.n;
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq observed 23))

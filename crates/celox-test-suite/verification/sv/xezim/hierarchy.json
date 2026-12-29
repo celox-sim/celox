@@ -321,6 +321,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::implicit_nested_module_instance reads observed with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "hierarchy::implicit_nested_module_instance",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "hierarchy::imported_array_constants_in_generate_conditions at 2490:3: assert_eq first: expected 0x5, got 0xffffffff",
       "expectation": "Simulation",
       "name": "hierarchy::imported_array_constants_in_generate_conditions",

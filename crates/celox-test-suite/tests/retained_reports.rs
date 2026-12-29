@@ -2495,6 +2495,19 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                                 "assert_eq first: expected 0x5, got 0xffffffff",
                             )
                         }
+                        ("icarus", "hierarchy::implicit_nested_module_instance") => {
+                            ("compile_error", "compile", "Unknown module type: addend")
+                        }
+                        ("verilator", "hierarchy::implicit_nested_module_instance") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: module decls within module decls",
+                        ),
+                        ("xezim", "hierarchy::implicit_nested_module_instance") => (
+                            "mismatch",
+                            "execute",
+                            "reads observed with unknown bits in a two-state run",
+                        ),
                         ("icarus", "hierarchy::large_array_parameter_elements_are_constants") => {
                             ("compile_error", "compile", "Invalid module item.")
                         }

@@ -627,7 +627,10 @@ impl Bindings {
                 SourceItemKind::Unit(_) => None,
             })
             .collect();
-        for unit in std::iter::once(None).chain(syntax.units.iter().map(Some)) {
+        // Nested modules and programs have their own import and export
+        // scopes, just like the source units enclosing them (23.4, 24.3).
+        let units = scopes.registration_units(file).map_err(|e| e.to_string())?;
+        for unit in std::iter::once(None).chain(units.map(Some)) {
             let unit_name = unit.map_or("$unit", |unit| unit.name.spelling.as_str());
             let items = unit.map_or(compilation.as_slice(), |unit| unit.items.as_slice());
             let src = Source {
@@ -713,8 +716,19 @@ impl Bindings {
                         let Some(unit) = unit else {
                             return (file, range.start, String::new());
                         };
-                        let start = syntax.tokens[unit.tokens.start].origin.spelling.start;
-                        let timing = unit
+                        // The helper is a package. Even if the first callback
+                        // is nested, place it before the enclosing source unit
+                        // and copy that unit's time declarations.
+                        let owner = syntax
+                            .units
+                            .iter()
+                            .find(|owner| {
+                                owner.tokens.start <= unit.tokens.start
+                                    && unit.tokens.end <= owner.tokens.end
+                            })
+                            .unwrap_or(unit);
+                        let start = syntax.tokens[owner.tokens.start].origin.spelling.start;
+                        let timing = owner
                             .time_declarations
                             .iter()
                             .map(|&id| &source[src.range(syntax.time_declaration(id).tokens)])

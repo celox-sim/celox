@@ -259,9 +259,9 @@ fn merge(
 
 /// Scope positions are native token indices, shared by all native expression
 /// and declaration IDs, including macro expansions.
-/// An uninstantiated portless nested module has one implicit instance
-/// in its parent (IEEE 1800-2023 23.4). An explicit instantiation must name
-/// this lexical declaration, not another module with the same spelling.
+/// An uninstantiated portless nested module or program has one implicit
+/// instance in its parent (IEEE 1800-2023 23.4 and 24.3). An explicit
+/// instantiation must name this lexical declaration.
 fn implicit_modules(
     native: &celox_sv_syntax::Declarations,
 ) -> Result<HashSet<usize>, AnalyzerError> {
@@ -273,7 +273,7 @@ fn implicit_modules(
         let mut names = HashSet::default();
         for &id in &parent.children {
             let child = native.unit(id);
-            if child.kind != celox_sv_syntax::UnitKind::Module || child.external {
+            if !child.kind.is_module_like() || child.external {
                 continue;
             }
             let name = normalize_identifier(&child.name.spelling);
@@ -299,23 +299,53 @@ fn implicit_modules(
 /// An implicit instance containing only time declarations has no objects
 /// or processes to elaborate. Keep the lexical time scope without exporting
 /// it as a separately selectable root in the global module namespace.
+pub(crate) fn time_only(
+    child: &celox_sv_syntax::Unit,
+    native: &celox_sv_syntax::Declarations,
+) -> bool {
+    child.kind == celox_sv_syntax::UnitKind::Module
+        && child.parameters.is_none()
+        && child.items.iter().all(|id| {
+            matches!(
+                native.body_item(*id).kind,
+                celox_sv_syntax::BodyItemKind::Time(_)
+            )
+        })
+}
+
 pub(super) fn time_only_modules(
     native: &celox_sv_syntax::Declarations,
 ) -> Result<HashSet<usize>, AnalyzerError> {
     let mut implicit = implicit_modules(native)?;
     for child in &native.nested_units {
-        if child.parameters.is_some()
-            || !child.items.iter().all(|id| {
-                matches!(
-                    native.body_item(*id).kind,
-                    celox_sv_syntax::BodyItemKind::Time(_)
-                )
-            })
-        {
+        if !time_only(child, native) {
             implicit.remove(&child.tokens.start);
         }
     }
     Ok(implicit)
+}
+
+/// Reuse the same lexical instance selection as time-scope queries.
+pub(super) fn implicit_module(
+    tree: &AnalysisContext<'_>,
+    parent: &celox_sv_syntax::Unit,
+    child: &celox_sv_syntax::Unit,
+) -> Converted<bool> {
+    let native = tree.declarations();
+    if time_only(child, native) {
+        return Ok(false);
+    }
+    if let Some(unit) = tree.timescale.design.units.get(&key(tree))
+        && let Ok(i) = unit
+            .scopes
+            .binary_search_by_key(&parent.tokens.start, |scope| scope.start)
+    {
+        return Ok(unit.scopes[i]
+            .implicit_instances
+            .get(&normalize_identifier(&child.name.spelling))
+            .is_some_and(|(_, index)| unit.scopes[*index].start == child.tokens.start));
+    }
+    Ok(implicit_modules(native)?.contains(&child.tokens.start))
 }
 
 fn scope_node(unit: &celox_sv_syntax::Unit, native: &celox_sv_syntax::Declarations) -> Scope {
