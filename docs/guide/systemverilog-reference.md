@@ -196,7 +196,7 @@ declared in `cb`.
 | Aspect | Supported | Not supported |
 | --- | --- | --- |
 | Declarations (14.3, 14.4) | Named and default clocking blocks, including blocks exposed through interface modports | `$global_clock` (14.14), property, sequence and `let` declarations in a clocking block, named local clocking blocks in generate blocks |
-| Clockvars (14.5) | Sampling inputs and driving outputs, including connections to constant slices and concatenations | Unpacked structures and containers, unpacked arrays of real numbers, strings, events, class handles or unpacked unions |
+| Clockvars (14.5) | Sampling inputs and driving outputs, including connections to constant slices and concatenations. A block can sample an unpacked structure variable directly as an input. Through a modport that exposes the block, a reader can access the whole sample or individual fields, even through a virtual interface | Other uses of unpacked structures, containers (including those inside structures), and unpacked arrays of structures, real numbers, strings, events, class handles or unpacked unions |
 
 ### Named events and mailboxes {#named-events}
 

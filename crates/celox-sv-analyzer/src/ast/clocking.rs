@@ -589,6 +589,54 @@ pub(super) fn check_scope(tree: &AnalysisContext<'_>, id: ClockingId) -> Convert
     Ok(())
 }
 
+/// An unpacked structure has one storage location per leaf (7.2).
+/// Keep the member path on every stage of the input skew, including
+/// the private captures. The block still publishes one event (14.13).
+pub(super) struct InputSignal {
+    pub(super) skew: InputSkew,
+    source: String,
+    target: String,
+    delayed: String,
+    captured: String,
+}
+
+pub(super) fn input_signals(
+    block: &Block<'_>,
+    dimensions: &PackedDimensions,
+    table: &semantic_types::TyTable,
+) -> Vec<InputSignal> {
+    let mut inputs = Vec::new();
+    for var in &block.vars {
+        let Some(skew) = var.input else { continue };
+        let target = sampled(&block.name, &var.name);
+        let delayed = skewed(&block.name, &var.name);
+        let captured = edge_sample(&block.name, &var.name);
+        if let Some(record) = dimensions
+            .get(&target)
+            .and_then(|ty| ty.unpacked_struct_in(table))
+        {
+            for leaf in record.leaves() {
+                inputs.push(InputSignal {
+                    skew,
+                    source: leaf.name(&var.signal),
+                    target: leaf.name(&target),
+                    delayed: leaf.name(&delayed),
+                    captured: leaf.name(&captured),
+                });
+            }
+        } else {
+            inputs.push(InputSignal {
+                skew,
+                source: var.signal.clone(),
+                target,
+                delayed,
+                captured,
+            });
+        }
+    }
+    inputs
+}
+
 /// The type of the variable that holds the sampled values of a clockvar
 /// whose signal has type `ty`.
 fn sample_type(ty: &Type) -> Type {
@@ -650,7 +698,11 @@ fn edge_process(events: Vec<EventItemBase<Expr>>, action: Stmt) -> Stmt {
 
 /// An edge skew may differ from the clocking event that publishes
 /// samples and counts cycles.
-pub(super) fn edge_processes(block: &Block<'_>, wait: &Stmt) -> Converted<Vec<Stmt>> {
+pub(super) fn edge_processes(
+    block: &Block<'_>,
+    wait: &Stmt,
+    inputs: &[InputSignal],
+) -> Converted<Vec<Stmt>> {
     let mut processes = Vec::new();
     let event = |edge| {
         let unsupported_clock =
@@ -700,24 +752,24 @@ pub(super) fn edge_processes(block: &Block<'_>, wait: &Stmt) -> Converted<Vec<St
         let mut events = vec![changed(stamp.clone())];
         let mut samples = Vec::new();
         let mut watched = HashSet::default();
-        for var in &block.vars {
-            if let Some(InputSkew::Edge {
+        for var in inputs {
+            if let InputSkew::Edge {
                 edge: selected,
                 delay,
-            }) = var.input
+            } = var.skew
                 && selected == edge
             {
                 let value = match delay {
-                    Some(SkewDelay::Step) => prior_sample(var.signal.clone()),
-                    Some(SkewDelay::Value(_)) => Expr::Ident(skewed(&block.name, &var.name)),
-                    None => Expr::Ident(var.signal.clone()),
+                    Some(SkewDelay::Step) => prior_sample(var.source.clone()),
+                    Some(SkewDelay::Value(_)) => Expr::Ident(var.delayed.clone()),
+                    None => Expr::Ident(var.source.clone()),
                 };
                 if let Expr::Ident(name) = &value
                     && watched.insert(name.clone())
                 {
                     events.push(changed(name.clone()));
                 }
-                samples.push(assign(edge_sample(&block.name, &var.name), value));
+                samples.push(assign(var.captured.clone(), value));
             }
         }
         if !samples.is_empty() {
@@ -819,11 +871,22 @@ pub(super) fn signals(
                 var.name, block.name
             ))
         })?;
+        let record = ty.unpacked_struct_in(table);
+        if let Some(record) = &record
+            && (var.expression.is_some()
+                || var.output.is_some()
+                || !ty.unpacked_ranges().is_empty()
+                || record.holds_container())
+        {
+            return Err(unsupported(format!(
+                "clockvar `{}.{}` requires a directly connected unpacked structure input without containers",
+                block.name, var.name
+            )));
+        }
         // A fixed array of integral elements already has contiguous
         // storage. Keep its unpacked dimensions on the snapshot so a
         // select uses the bounds of the original declaration (7.4, 14.13).
-        if ty.is_unpacked_struct_in(table)
-            || ty.container().is_some()
+        if ty.container().is_some()
             || (!ty.unpacked_ranges().is_empty()
                 && (ty.is_unpacked_union()
                     || !matches!(
@@ -832,24 +895,40 @@ pub(super) fn signals(
                     )))
         {
             return Err(unsupported(format!(
-                "clockvar `{}.{}` of an unpacked structure, an unpacked array of non-integral elements or a container",
+                "clockvar `{}.{}` of an unpacked array of non-integral elements or a container",
                 block.name, var.name
             )));
         }
+        let mut declare = |name: String, clocking_input| {
+            let mut add = |mut signal: Signal| {
+                signal.clocking_input = clocking_input;
+                push(signal);
+            };
+            if let Some(record) = &record {
+                for (base, ty) in unpacked_structs::aggregates(&name, ty) {
+                    add(Signal::new(base, ty));
+                }
+                for leaf in record.leaves() {
+                    add(Signal::new(leaf.name(&name), leaf.r#type));
+                }
+            } else {
+                add(Signal::new(name, sample_type(ty)));
+            }
+        };
         if delayed {
-            push(Signal::new(skew, sample_type(ty)));
+            declare(skew, None);
         }
         if edge {
-            push(Signal::new(captured, sample_type(ty)));
+            declare(captured, None);
         }
-        // Only the published input is already a clocking sample. The
-        // intermediate captures for delayed and edge skews are private.
-        let mut signal = Signal::new(name, sample_type(ty));
-        signal.clocking_input = Some(match input {
-            InputSkew::Step => crate::ir::ClockingInputSkew::OneStep,
-            _ => crate::ir::ClockingInputSkew::Other,
-        });
-        push(signal);
+        // Only the published input is already a clocking sample.
+        declare(
+            name,
+            Some(match input {
+                InputSkew::Step => crate::ir::ClockingInputSkew::OneStep,
+                _ => crate::ir::ClockingInputSkew::Other,
+            }),
+        );
     }
     Ok(signals)
 }
@@ -921,55 +1000,30 @@ fn prior_sample(signal: String) -> Expr {
 /// The body of the process of clocking block `block`, which `wait` waits
 /// for the clocking event of (see the module documentation): one round,
 /// which the process repeats.
-pub(super) fn process(block: &Block<'_>, wait: Stmt) -> Vec<Stmt> {
+pub(super) fn process(block: &Block<'_>, wait: Stmt, inputs: &[InputSignal]) -> Vec<Stmt> {
     let mut body = vec![wait, assign(marker(&block.name), timestamp())];
-    let inputs = |skew: InputSkew| {
-        block
-            .vars
-            .iter()
-            .filter(move |var| var.input == Some(skew))
-            .map(|var| (sampled(&block.name, &var.name), var.signal.clone()))
-    };
     // A #1step sample is the previous slot's final value (14.4, 4.4.2.1).
     // Publish it at the clocking event so a process woken by its change
     // can wait for the block event in Observed (14.10, 14.13). If any
     // input needs a #0 sample or a delayed NBA, wait for those too before
     // publishing the block's inputs together.
-    let wait_for_samples = block
-        .vars
+    let wait_for_samples = inputs
         .iter()
-        .any(|var| matches!(var.input, Some(InputSkew::Zero | InputSkew::Delay(_))));
+        .any(|var| matches!(var.skew, InputSkew::Zero | InputSkew::Delay(_)));
     if wait_for_samples {
         body.push(Stmt::AssertionRegion { reactive: false });
     }
-    body.extend(
-        inputs(InputSkew::Step).map(|(target, signal)| assign(target, prior_sample(signal))),
-    );
-    // If this clocking event is also the selected edge, publish the
-    // preceding capture regardless of which process runs first (14.3).
-    for var in &block.vars {
-        if matches!(var.input, Some(InputSkew::Edge { .. })) {
-            body.push(assign(
-                sampled(&block.name, &var.name),
-                prior_sample(edge_sample(&block.name, &var.name)),
-            ));
-        }
+    for var in inputs {
+        let value = match var.skew {
+            InputSkew::Step => prior_sample(var.source.clone()),
+            // Publish the preceding capture even when the selected edge
+            // and clocking event coincide (14.3).
+            InputSkew::Edge { .. } => prior_sample(var.captured.clone()),
+            InputSkew::Zero => Expr::Ident(var.source.clone()),
+            InputSkew::Delay(_) => Expr::Ident(var.delayed.clone()),
+        };
+        body.push(assign(var.target.clone(), value));
     }
-    body.extend(
-        inputs(InputSkew::Zero).map(|(target, signal)| assign(target, Expr::Ident(signal))),
-    );
-    body.extend(
-        block
-            .vars
-            .iter()
-            .filter(|var| matches!(var.input, Some(InputSkew::Delay(_))))
-            .map(|var| {
-                assign(
-                    sampled(&block.name, &var.name),
-                    Expr::Ident(skewed(&block.name, &var.name)),
-                )
-            }),
-    );
     if !wait_for_samples {
         body.push(Stmt::AssertionRegion { reactive: false });
     }
@@ -1510,11 +1564,11 @@ pub(super) fn reject_block_use(
     Ok(())
 }
 
-/// The body of the process that delays the signal of input clockvar `var`
-/// of clocking block `block` by its skew of `ticks` global precision ticks
+/// The body of the process that delays input signal `var`
+/// by its skew of `ticks` global precision ticks
 /// (see the module documentation): its first statement, which assigns the
 /// signal's value at the start, and one round, which the process repeats.
-pub(super) fn skew_process(block: &str, var: &Clockvar, ticks: u64) -> (Stmt, Vec<Stmt>) {
+pub(super) fn skew_process(var: &InputSignal, ticks: u64) -> (Stmt, Vec<Stmt>) {
     let delayed = || Stmt::DelayedNonblocking {
         control: Box::new(Stmt::Delay {
             amount: Expr::Literal(format!("64'd{ticks}")),
@@ -1523,15 +1577,15 @@ pub(super) fn skew_process(block: &str, var: &Clockvar, ticks: u64) -> (Stmt, Ve
             precision_steps_per_tick: 1,
         }),
         assignment: Box::new(Stmt::Assign {
-            lhs: LValue::Ident(skewed(block, &var.name)),
-            rhs: Expr::Ident(var.signal.clone()),
+            lhs: LValue::Ident(var.delayed.clone()),
+            rhs: Expr::Ident(var.source.clone()),
             nonblocking: true,
         }),
         drive: None,
     };
     let change = Stmt::WaitEvent(vec![crate::procedural::EventItemBase {
         edge: crate::procedural::EventEdge::Any,
-        expr: Expr::Ident(var.signal.clone()),
+        expr: Expr::Ident(var.source.clone()),
         iff: None,
     }]);
     (delayed(), vec![change, delayed()])

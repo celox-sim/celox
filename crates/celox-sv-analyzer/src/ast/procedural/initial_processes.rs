@@ -382,7 +382,8 @@ pub(in crate::ast) fn initial_processes_of_classes(
             );
             block.bind_drivers(|name| item_dimensions.get(name).is_some());
             let wait = builder.native_timing_control(event)?;
-            let edges = clocking::edge_processes(&block, &wait)?;
+            let inputs = clocking::input_signals(&block, item_dimensions, &builder.session.types);
+            let edges = clocking::edge_processes(&block, &wait, &inputs)?;
             let mut bodies = vec![(
                 "clocking block",
                 vec![Stmt::Loop {
@@ -390,18 +391,18 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     init: Vec::new(),
                     condition: None,
                     step: Vec::new(),
-                    body: clocking::process(&block, wait),
+                    body: clocking::process(&block, wait, &inputs),
                 }],
             )];
             for edge in edges {
                 bodies.push(("clocking block skew edge", vec![edge]));
             }
             // The signals that inputs of a delay skew sample, delayed.
-            for var in &block.vars {
-                if let Some(value) = var.input.and_then(clocking::InputSkew::delay) {
+            for var in &inputs {
+                if let Some(value) = var.skew.delay() {
                     let ticks =
                         clocking::delay_ticks(value, tree, builder.session, item_dimensions)?;
-                    let (first, round) = clocking::skew_process(&block.name, var, ticks);
+                    let (first, round) = clocking::skew_process(var, ticks);
                     bodies.push((
                         "clocking block input skew",
                         vec![

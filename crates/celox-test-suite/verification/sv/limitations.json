@@ -3492,6 +3492,9 @@
     ],
     "cases": {
       "icarus": [
+        "clocking::clockvar_record_modport",
+        "clocking::clockvar_record_snapshot",
+        "clocking::reject_receive_into_sampled_member",
         "interfaces::forwarded_struct_view",
         "interfaces::interface_struct_member_bindings",
         "interfaces::unpacked_interface_ref_storage",
@@ -4290,6 +4293,7 @@
     "cases": {
       "verilator": [
         "clocking::clocking_with_mailbox_ref",
+        "clocking::reject_receive_into_sampled_member",
         "mailboxes::first_hierarchical_mailbox_argument",
         "mailboxes::hierarchical_mailbox_destinations",
         "mailboxes::imported_task_updates_mailbox",
@@ -4410,6 +4414,22 @@
     "cases": {
       "verilator": [
         "interfaces::reject_modport_ref_net"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_input_edge_skew",
+    "category": "simulator_unsupported",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 rejects an input skew specified as negedge on a clocking block triggered by posedge. IEEE 1800-2023 14.4 permits this edge override on a simple clock.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/clocking.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "clocking::clockvar_record_modport"
       ]
     }
   },
