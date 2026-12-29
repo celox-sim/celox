@@ -84,10 +84,16 @@ Configurations use only the `work` library. Library maps, nested configurations,
 
 ### Interfaces {#interface-restrictions}
 
+An interface can share a variable with its caller through a `ref` port
+(23.3.3.2). For example, given `interface Bus(ref int data);`, the
+declarations `int value;` and `Bus b(value);` make `b.data` and `value`
+refer to the same storage. Celox accepts whole variables of equivalent
+type, including unpacked structures.
+
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations** | Implicit nets, module instances, macros, and compiler directives inside an interface; recursive specializations or nesting beyond 64 levels; variable declaration initializers on members of an interface array; default lifetime (`interface automatic`) differing from the using module |
-| **Modports and connections** | `inout`, `ref`, expression ports, and `export`; writes through a port without a modport from generate constructs or module subroutines outside the call tree of a DPI export; member connections from a modport-less port to a non-ANSI module |
+| **Modports and connections** | `inout`, `ref`, expression ports, and `export` in modports. Binding an interface declaration’s `ref` port to a fixed array element such as `a[1]`. Writes through a port without a modport from generate constructs or module subroutines outside the call tree of a DPI export. Member connections from a modport-less port to a non-ANSI module |
 | **Dependencies, names, and identifiers** | Member references in parameter, constant, type, or member declarations of an interface used through a port; references to implicit generate names (`genblk1`) and paths through generate blocks (`g.h.x`); declarations reusing an interface instance or port name; package names imported via an interface colliding with another imported package item or module declaration; user identifiers containing `$` or non-simple escaped identifiers in designs with interfaces (`$` is reserved for interface expansion) |
 
 ### Virtual interfaces {#virtual-interfaces}

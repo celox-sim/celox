@@ -343,6 +343,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "interfaces::interface_ref_chain at 2085:3: assert_eq seen: expected 0x11, got 0x2",
+      "expectation": "Simulation",
+      "name": "interfaces::interface_ref_chain",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "interfaces::keeps_lexical_names_in_interface_scopes",
@@ -513,6 +524,17 @@
       "name": "interfaces::state_of_nested_interface_instances",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "interfaces::unpacked_interface_ref_storage at 2146:40: assert_eq seen: expected 0x9, got 0x0",
+      "expectation": "Simulation",
+      "name": "interfaces::unpacked_interface_ref_storage",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

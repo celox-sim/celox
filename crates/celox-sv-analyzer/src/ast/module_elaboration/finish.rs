@@ -593,8 +593,10 @@ impl ScopeElaboration<'_> {
             .collect::<Vec<_>>();
         interface_scope_names.sort_unstable();
         interface_scope_names.dedup();
-        let interface_handles = virtual_interfaces::handles(session, self.imported, &self.ports);
-        let home_handles = virtual_interfaces::home_handles(self.imported, &self.ports);
+        // An instance's ref port can alias an ordinary module port.
+        // Identify interface ports by their declarations in both views.
+        let interface_handles = virtual_interfaces::handles(session, self.imported);
+        let home_handles = virtual_interfaces::home_handles(self.imported);
         let mut interface_port_arrays: Vec<_> =
             self.imported
                 .interface_arrays

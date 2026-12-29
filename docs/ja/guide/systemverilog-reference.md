@@ -81,10 +81,15 @@ Celox は未実装の呼び出しを未使用のコード内でも名前を示�
 
 ### interface {#interface-restrictions}
 
+interface の `ref` ポートは、接続元と同じ変数を参照します（23.3.3.2）。
+たとえば `interface Bus(ref int data);` に対して `int value;` と `Bus b(value);`
+を宣言すると、`b.data` と `value` は同じ変数を指します。
+Celox は型が等価な変数全体の接続に対応しており、非パック構造体も渡せます。
+
 | 観点 | 未対応 |
 | --- | --- |
 | **宣言** | interface 内の暗黙ネット・モジュールインスタンス・マクロ・コンパイラ指令。再帰的特殊化や64段を超える入れ子。interface 配列のメンバに対する変数宣言初期化子。使用先モジュールと異なる既定寿命（`interface automatic`） |
-| **modport と接続** | `inout`・`ref`・式ポート・`export`。modport を指定しないポートに対する generate 構文からの書き込み、および DPI コールバックから呼び出されないモジュール内サブルーチンからの書き込み。modport 無しポートから non-ANSI モジュールへのメンバ接続 |
+| **modport と接続** | modport 内の `inout`・`ref`・式ポート・`export`。interface 宣言の `ref` ポートに `a[1]` のような固定長配列の要素を接続する形式。modport を指定しないポートに対する generate 構文からの書き込み、および DPI コールバックから呼び出されないモジュール内サブルーチンからの書き込み。modport 無しポートから non-ANSI モジュールへのメンバ接続 |
 | **依存・名前・識別子** | ポート越しに使う interface のパラメータ・定数・型・メンバ宣言内でのメンバ参照。暗黙の generate 名（`genblk1`）への参照と generate ブロック越しのパス（`g.h.x`）。interface インスタンス名・ポート名の再利用。interface 経由で取り込んだ package 名と他 package 項目・モジュール宣言との衝突。interface を含むデザインでの `$` を含む識別子または単純識別子でないエスケープ識別子（展開が `$` を予約するため） |
 
 ### virtual interface {#virtual-interfaces}

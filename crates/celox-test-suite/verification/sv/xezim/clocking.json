@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "clocking::clocking_ref_ports at 3411:3: assert_eq seen: expected 0x25, got 0x0",
+      "expectation": "Simulation",
+      "name": "clocking::clocking_ref_ports",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "clocking::drives_before_an_event_mature_in_their_order at 104:36: assert_eq f6: expected 0x0, got 0x5",
       "expectation": "Simulation",
       "name": "clocking::drives_before_an_event_mature_in_their_order",

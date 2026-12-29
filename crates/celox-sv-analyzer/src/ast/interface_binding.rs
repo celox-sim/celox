@@ -949,9 +949,14 @@ fn binding_names(
     // 1800-2023 23.6, 25.3).
     for (path, target) in &symbols.interface_members {
         if let Some(bound) = names.get(target) {
-            imported
-                .interface_members
-                .insert(format!("{handle}.{path}"), bound.clone());
+            let nested = format!("{handle}.{path}");
+            if imported
+                .local_aliases
+                .contains(&format!("{handle}.{target}"))
+            {
+                imported.local_aliases.insert(nested.clone());
+            }
+            imported.interface_members.insert(nested, bound.clone());
         }
     }
     // A name an import makes visible is no instance-local declaration,

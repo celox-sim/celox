@@ -98,6 +98,22 @@ impl ModuleBinding<'_> {
                 if pending.is_empty() {
                     break;
                 }
+                // The signature above contains only the module's declarations.
+                // A generated instance also sees variables of the active blocks,
+                // including a new binding for every iteration of a loop (27.3).
+                let locals = items
+                    .items
+                    .iter()
+                    .filter(|item| !item.scope_name().is_empty());
+                self.caller_symbols
+                    .signals
+                    .extend(declarations::signals_from_items(
+                        tree,
+                        session,
+                        locals,
+                        &current.type_aliases,
+                        false,
+                    )?);
                 generated = Some(CallTargets::bind(tree, session, Some(&items))?);
                 if let Some(dependencies) = dependencies {
                     order_connected(pending.make_contiguous(), dependencies, &self.name)?;
@@ -473,6 +489,75 @@ impl ModuleBinding<'_> {
                         references.insert(port.name.clone(), actual.clone());
                         continue;
                     }
+                    // A ref declared in the interface header denotes its
+                    // caller's variable throughout the body (23.3.3.2).
+                    if port.direction == PortDirection::Ref {
+                        let connection = connections.iter().find(|c| c.formal == port.name);
+                        let source = if connection.is_some_and(|c| c.actual_expr.is_some()) {
+                            let native = tree.declarations();
+                            connection_expression(authored, &port.name, Some(&interface))?.map(
+                                |id| {
+                                    &native
+                                        .expression(expression_binding::ungroup(id, native))
+                                        .kind
+                                },
+                            )
+                        } else {
+                            None
+                        };
+                        let (actual, storage) = ref_variable(
+                            &interface_name,
+                            port,
+                            connection,
+                            source,
+                            generated_item.as_ref(),
+                            &current.signals,
+                            &connection_ports,
+                        )?;
+                        let formal_type = port_dimensions.get(&port.name).and_then(|shape| {
+                            shape.type_id(
+                                &mut session.types,
+                                &port_tree.functions,
+                                &port_dimensions.const_env,
+                            )
+                        });
+                        let actual_type = dimensions.get(actual).and_then(|shape| {
+                            shape.type_id(
+                                &mut session.types,
+                                &tree.functions,
+                                &dimensions.const_env,
+                            )
+                        });
+                        let Some((formal, source)) = formal_type.zip(actual_type) else {
+                            return Err(unsupported(format!(
+                                "type of ref port `{}` of `{interface_name}`",
+                                port.name
+                            )));
+                        };
+                        if !session.types.equivalent(formal, source) {
+                            return Err(AnalyzerError::InvalidRefArgument {
+                                subroutine: interface_name.clone(),
+                                argument: port.name.clone(),
+                                detail: "the actual must have an equivalent type (IEEE 1800-2023 6.22.2, 23.3.3.2)".into(),
+                            });
+                        }
+                        if !session.types.queue_bounds_match(formal, source) {
+                            return Err(unsupported(format!(
+                                "ref port `{}` binding queues with different bounds",
+                                port.name
+                            )));
+                        }
+                        for name in std::iter::once(port.name.clone())
+                            .chain(structure_member_paths(&port.name, &port.r#type))
+                        {
+                            self.imported
+                                .local_aliases
+                                .insert(format!("{handle}.{name}"));
+                            let target = format!("{storage}{}", &name[port.name.len()..]);
+                            references.insert(name, target);
+                        }
+                        continue;
+                    }
                     let signal = Signal {
                         name: port.name.clone(),
                         r#type: port.r#type.clone(),
@@ -679,6 +764,68 @@ impl ModuleBinding<'_> {
         }
         Ok(())
     }
+}
+
+/// A reference port connects to a variable, with no intermediate signal or
+/// continuous assignment. The same variable may be shared by an entire
+/// array of instances.
+fn ref_variable<'a>(
+    interface: &str,
+    port: &Port,
+    connection: Option<&'a PortConnection>,
+    source: Option<&celox_sv_syntax::ExprKind>,
+    item: Option<&generate::Item>,
+    signals: &[Signal],
+    ports: &[Port],
+) -> Converted<(&'a str, String)> {
+    let invalid = |detail: &str| AnalyzerError::InvalidRefArgument {
+        subroutine: interface.to_string(),
+        argument: port.name.clone(),
+        detail: format!("{detail} (IEEE 1800-2023 23.3.3.2)"),
+    };
+    use celox_sv_syntax::ExprKind;
+    let Some(connection) = connection.filter(|c| c.actual_expr.is_some()) else {
+        return Err(invalid("a ref port must be connected to a variable"));
+    };
+    let name = match (source, &connection.actual_expr) {
+        // An implicit named connection denotes a variable of the same name.
+        (None | Some(ExprKind::Name(_) | ExprKind::Member { .. }), Some(Expr::Ident(name))) => name,
+        // A whole unpacked structure lowers to a concatenation. The
+        // connection retains its name, unlike a source concatenation.
+        (Some(ExprKind::Name(_)), Some(Expr::Concat(_))) => &connection.actual,
+        (Some(ExprKind::Select { .. } | ExprKind::Member { .. }), _) => {
+            return Err(unsupported(format!(
+                "ref port `{}` of `{interface}` connected to other than a whole variable",
+                port.name
+            )));
+        }
+        _ => return Err(invalid("a ref port requires a variable")),
+    };
+    // Dimensions use lexical names. Storage uses the elaborated name.
+    let storage = item.map_or_else(|| name.clone(), |item| item.name(name));
+    let (net, constant) = signals
+        .iter()
+        .find(|s| s.name == storage)
+        .map(|s| (s.is_net, s.is_const))
+        .or_else(|| {
+            ports
+                .iter()
+                .find(|p| p.name == storage)
+                .map(|p| (p.is_net, p.is_const))
+        })
+        .ok_or_else(|| invalid("a ref port requires a variable"))?;
+    if net {
+        return Err(invalid("a net cannot be connected to a ref port"));
+    }
+    if port.is_const {
+        return Err(unsupported("const ref interface declaration port"));
+    }
+    if constant {
+        return Err(invalid(
+            "a constant cannot be connected to a non-const ref port",
+        ));
+    }
+    Ok((name, storage))
 }
 
 /// Whether the processes or the other subroutines of `symbols`, those of an

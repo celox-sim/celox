@@ -82,6 +82,29 @@
     },
     {
       "category": "Sequential",
+      "detail": "Verilator 5.054 requires a type parameter on a mailbox variable. IEEE 1800-2023 15.4 permits an unparameterized mailbox. Its messages can have different types.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/mailboxes.vtest",
+          "src/sv/cases/virtual_interfaces.vtest"
+        ],
+        "id": "sv_verilator_generic_mailbox_variable",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 requires a type parameter on a mailbox variable. IEEE 1800-2023 15.4 permits an unparameterized mailbox. Its messages can have different types.",
+        "upstream": []
+      },
+      "name": "mailboxes::mailbox_ref_port",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "mailboxes::messages_come_out_in_put_order",

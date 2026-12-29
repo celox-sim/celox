@@ -2048,12 +2048,10 @@ pub(super) fn identity(
     )))
 }
 
-/// The interface instances and ports of a scope with symbols `symbols` and
-/// ports `ports` that a virtual interface may denote.
+/// The interface instances and ports that a virtual interface may denote.
 pub(super) fn handles(
     state: &Session,
     symbols: &scope::ScopeSymbols,
-    ports: &[Port],
 ) -> Vec<crate::ir::InterfaceHandle> {
     let Some(declarations) = declarations(state) else {
         return Vec::new();
@@ -2081,15 +2079,10 @@ pub(super) fn handles(
                     Some((member.name.clone(), signal.clone()))
                 })
                 .collect::<Vec<_>>();
-            // A port with no signal members still denotes its actual.
-            let port = symbols.interface_port_handles.contains(handle)
-                || members
-                    .iter()
-                    .any(|(_, signal)| ports.iter().any(|port| port.name() == signal));
             Some(crate::ir::InterfaceHandle {
                 handle: handle.clone(),
                 interface: interface.clone(),
-                port,
+                port: symbols.interface_port_handles.contains(handle),
                 members,
                 blocks: symbols
                     .interface_blocks
@@ -2102,13 +2095,10 @@ pub(super) fn handles(
     handles
 }
 
-/// Every interface instance and port of a module with `symbols` and `ports`,
+/// Every interface instance and port of a module with `symbols`,
 /// each with the signals or ports that hold its members (see
 /// [`crate::ir::Module::home_handles`]).
-pub(super) fn home_handles(
-    symbols: &scope::ScopeSymbols,
-    ports: &[Port],
-) -> Vec<crate::ir::InterfaceHandle> {
+pub(super) fn home_handles(symbols: &scope::ScopeSymbols) -> Vec<crate::ir::InterfaceHandle> {
     let mut handles = symbols
         .interface_types
         .iter()
@@ -2125,14 +2115,10 @@ pub(super) fn home_handles(
                 })
                 .collect();
             members.sort();
-            let port = symbols.interface_port_handles.contains(handle)
-                || members
-                    .iter()
-                    .any(|(_, signal)| ports.iter().any(|port| port.name() == signal));
             crate::ir::InterfaceHandle {
                 handle: handle.clone(),
                 interface: interface.clone(),
-                port,
+                port: symbols.interface_port_handles.contains(handle),
                 members,
                 blocks: Vec::new(),
             }

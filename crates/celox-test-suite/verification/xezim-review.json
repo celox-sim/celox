@@ -1891,6 +1891,18 @@
       "title": "A suspended mailbox receive loses the field selected through a virtual interface",
       "standard": "IEEE 1800-2023 13.5.2, 15.4, 25.9"
     },
+    "sv_nested_interface_ref_read": {
+      "title": "An interface reference port reads a stale nested structure member",
+      "standard": "IEEE 1800-2023 23.3.3.2, 7.2"
+    },
+    "sv_ref_clocking_port": {
+      "title": "A modport reader misses the sampled values of reference ports",
+      "standard": "IEEE 1800-2023 14.9, 14.13, 23.3.3.2"
+    },
+    "sv_ref_interface_port": {
+      "title": "A variable keeps its old value after an imported task writes a reference port",
+      "standard": "IEEE 1800-2023 23.3.3.2, 25.5"
+    },
     "sv_virtual_enum_sign_extension": {
       "title": "A negative byte enumerator read through a virtual interface is zero-extended on assignment to int",
       "standard": "IEEE 1800-2023 6.11.3, 6.19, 11.8, 25.9"
@@ -8779,6 +8791,30 @@
       "classification": "xezim_bug",
       "bug": "sv_virtual_mailbox_field_reference",
       "note": "The peek argument denotes a.packet.words[1] when the call starts. Changing v and index while the task waits does not change this reference. xezim 0.11.7 reads 0 from that element where 19 was expected. Verilator 5.054 reads 19."
+    },
+    {
+      "suite": "sv",
+      "name": "clocking::clocking_ref_ports",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_clocking_port",
+      "note": "The modport reader samples 3 and 7 on two rising edges of the same bit. Verilator and Celox produce 37. xezim 0.11.7 reports 0."
+    },
+    {
+      "suite": "sv",
+      "name": "interfaces::unpacked_interface_ref_storage",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_nested_interface_ref_read",
+      "note": "The caller writes 9 to original.item.data. In the same process xezim 0.11.7 reads 9 directly and 0 through bus.packet.item.data. A standalone run reads 9 through both names one time unit later. The ref port aliases the variable immediately, as Verilator and Celox demonstrate."
+    },
+    {
+      "suite": "sv",
+      "name": "interfaces::interface_ref_chain",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_interface_port",
+      "note": "The task assigns 17 to the variable connected by reference. The caller still reads the initial value 2 in xezim 0.11.7. Verilator and Celox report 17."
     },
     {
       "suite": "sv",
