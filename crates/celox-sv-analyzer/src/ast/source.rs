@@ -147,6 +147,7 @@ impl Source {
                 types: &[],
                 patterns: &[],
                 hierarchy: ResolvedHierarchy::default(),
+                access: HierarchicalAccess::default(),
             },
             extra_interfaces,
             &packages,
@@ -264,6 +265,7 @@ impl Source {
                     imported
                         .local_calls
                         .extend(bindings.hierarchy.local_calls.iter().cloned());
+                    let read_only: HashSet<_> = bindings.access.read_only.iter().copied().collect();
                     for signal in bindings.hierarchy.objects.signals {
                         // A parameter of another instance is read as its
                         // value (23.6).
@@ -286,7 +288,7 @@ impl Source {
                                 .push(signal.clone());
                             if !signal.local {
                                 imported.state_signals.push(Signal {
-                                    is_const: false,
+                                    is_const: read_only.contains(signal.name.as_str()),
                                     name: signal.name.clone(),
                                     r#type: signal.bound_type(&mut session.types),
                                     is_net: signal.is_net,
@@ -322,7 +324,7 @@ impl Source {
                                 .push((signal.name.clone(), local.clone()));
                         }
                         imported.state_signals.push(Signal {
-                            is_const: false,
+                            is_const: read_only.contains(signal.name.as_str()),
                             name: signal.name.clone(),
                             r#type: signal.bound_type(&mut session.types),
                             is_net: signal.is_net,

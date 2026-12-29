@@ -120,19 +120,20 @@ fn specialization_overrides(
     Ok((overrides, types, patterns))
 }
 
-/// Analyze specialization `key` of `module`, whose hierarchical names denote
-/// `hierarchical`.
+/// Analyze specialization `key` of `module` with its resolved hierarchical
+/// names and the access rights of those names.
 pub(super) fn analyze_specialization(
     module: &AnalyzedSvModule,
     design: &mut sv::Design,
     key: &LoweredSvModuleKey,
     hierarchy: sv::ast::ResolvedHierarchy<'_>,
+    access: sv::ast::HierarchicalAccess<'_>,
     warnings: &mut Vec<crate::warning::PendingWarning>,
 ) -> Result<sv::Ir, sv::AnalyzerError> {
     #[cfg(test)]
     tests::record_analysis(key);
     let (overrides, type_overrides, pattern_overrides) = specialization_overrides(module, key)?;
-    let analyzed = module.parsed().analyze_module_with_resolved_hierarchy(
+    let analyzed = module.parsed().analyze_module_with_qualified_hierarchy(
         &module.name,
         &overrides,
         &type_overrides,
@@ -141,6 +142,7 @@ pub(super) fn analyze_specialization(
         &module.packages,
         design,
         hierarchy,
+        access,
     );
     if let Err(error) = &analyzed {
         warnings.extend(crate::warning::analyzer_warnings(error.warnings()));
@@ -280,6 +282,7 @@ pub(super) fn prepare_specialization<'a>(
                             forced: hierarchical.forced,
                             local_calls: &[],
                         },
+                        hierarchical.access,
                         warnings,
                     )?;
                     match hierarchical.instances {

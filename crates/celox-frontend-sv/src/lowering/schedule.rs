@@ -853,6 +853,7 @@ fn schedule_sources_collecting(
                             context,
                             key,
                             sv::ast::ResolvedHierarchy::default(),
+                            sv::ast::HierarchicalAccess::default(),
                             &mut found,
                         )
                         .ok()
@@ -890,6 +891,7 @@ fn schedule_sources_collecting(
                 &mut design,
                 &key,
                 sv::ast::ResolvedHierarchy::default(),
+                sv::ast::HierarchicalAccess::default(),
                 warnings,
             )
         }
@@ -1110,6 +1112,8 @@ fn schedule_sources_collecting(
                             local_calls: &aliases,
                             forced: &[],
                         },
+                        sv::ast::HierarchicalAccess::default()
+                            .with_read_only(&hierarchy::read_only_names(&resolved, &elaborated)),
                         &mut Vec::new(),
                     ) {
                         Ok(mut ir) => {
@@ -1364,6 +1368,10 @@ fn schedule_sources_collecting(
                 local_calls: local_calls.get(&module_id).map_or(&[], Vec::as_slice),
                 forced: names,
             },
+            sv::ast::HierarchicalAccess::default().with_read_only(&hierarchy::read_only_names(
+                &references[&module_id],
+                &elaborated,
+            )),
             &mut Vec::new(),
         )?;
         analyses.insert(module_id, ir);
@@ -1713,6 +1721,15 @@ fn schedule_sources_collecting(
             }
         }
     }
+    // A scheduled specialization can need a new analysis after the
+    // elaborated modules have been released.
+    let read_only: HashMap<_, _> = references
+        .iter()
+        .filter_map(|(&id, refs)| {
+            let names = hierarchy::read_only_names(refs, &elaborated);
+            (!names.is_empty()).then_some((id, names))
+        })
+        .collect();
     drop(elaborated);
     checkpoint!("hierarchy");
 
@@ -1863,6 +1880,8 @@ fn schedule_sources_collecting(
                             .get(&module_id)
                             .unwrap_or(&no_foreign_writes),
                         forced: forced.get(&module_id).map_or(&[], Vec::as_slice),
+                        access: sv::ast::HierarchicalAccess::default()
+                            .with_read_only(read_only.get(&module_id).map_or(&[], Vec::as_slice)),
                         analyzed: analyses.get(&module_id),
                         recursion_report: analysis_options.recursion_report.as_deref(),
                         force_out_of_line: analysis_options.force_out_of_line_calls,
