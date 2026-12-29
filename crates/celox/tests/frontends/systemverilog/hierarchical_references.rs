@@ -1645,6 +1645,31 @@ fn wide_parameters_of_other_instances() {
     );
 }
 
+#[test]
+fn interface_parameters_do_not_expose_synthesized_names() {
+    for path in ["Top.left.inner$N", "Top.genblk1.bus.N"] {
+        let source = format!(
+            r#"
+            interface Inner #(parameter int N = 11); endinterface
+            interface Outer; Inner inner(); endinterface
+            module Reader(output wire [31:0] q);
+                assign q = {path};
+            endmodule
+            module Top(output wire [31:0] q);
+                Outer left();
+                if (1) begin Inner bus(); end
+                Reader r(q);
+            endmodule
+        "#
+        );
+        let error = build_error(&source);
+        assert!(
+            error.contains(&format!("unresolved hierarchical reference `{path}`")),
+            "{error}"
+        );
+    }
+}
+
 // A hierarchical name of a parameter is no constant expression (IEEE
 // 1800-2023 11.2.1, A.8.4), so a declaration's range cannot use one.
 #[test]

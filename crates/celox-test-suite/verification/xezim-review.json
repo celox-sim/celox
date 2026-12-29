@@ -2070,6 +2070,10 @@
     "sv_nested_program_ports": {
       "title": "A nested program with ports is missing when its enclosing module instantiates it",
       "standard": "IEEE 1800-2023 24.3"
+    },
+    "sv_interface_program_ports": {
+      "title": "An interface cannot instantiate its nested program with ports",
+      "standard": "IEEE 1800-2023 24.3"
     }
   },
   "cases": [
@@ -9391,6 +9395,14 @@
       "classification": "xezim_bug",
       "bug": "sv_nested_program_ports",
       "note": "Check is local to Top. Its named input receives 41 and the output must settle to 42 before $finish. Unused has a port and no instance. Celox passes and slang 12.0.0 accepts the source. With the harness wrapper xezim 0.11.7 cannot find Check. Without the wrapper it rejects the declared output observed, even after removing Unused. Moving Check to file scope succeeds. Verilator 5.052 and 5.054 report unsupported nested programs and Icarus 13.0 cannot find Check."
+    },
+    {
+      "suite": "sv",
+      "name": "program::program_ports_in_an_interface_follow_net_updates",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_interface_program_ports",
+      "note": "Bus instantiates its nested program Sample. It reads 8 at time 1 and adds 20 at time 3, so observed must settle to 28. Celox passes and slang 12.0.0 accepts the source. xezim 0.11.7 cannot find Sample with or without the harness wrapper. Moving its declaration to file scope or replacing the instance with the same sampling process works. Icarus 13.0 rejects the instance in an interface and Verilator 5.052 and 5.054 report unsupported nested programs."
     }
   ]
 }

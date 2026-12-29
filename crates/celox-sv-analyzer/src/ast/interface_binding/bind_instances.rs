@@ -709,6 +709,14 @@ impl ModuleBinding<'_> {
                 // The placeholders of the scope's objects stay, or name the
                 // scope's own signal they alias.
                 names.retain(|name, _| !outward.iter().any(|signal| signal.name == *name));
+                // The synthesized names of unnamed blocks do not grant
+                // access to the interfaces they contain (27.6).
+                if generated_item
+                    .as_ref()
+                    .is_none_or(|item| item.unnamed_scope_len == 0)
+                {
+                    bind_parameter_paths(&mut self.parameter_paths, &handle, &module, &names);
+                }
                 if let Some(item) = &generated_item {
                     let scope = self
                         .imported
@@ -734,6 +742,17 @@ impl ModuleBinding<'_> {
                         .targets()
                         .map(|name| (parent.key(name), name.clone())),
                 );
+                if !module.instances.is_empty() {
+                    let active = scope::imported(tree);
+                    bind_programs(
+                        &mut module.instances,
+                        &handle,
+                        &names,
+                        symbols,
+                        alias.and_then(|_| active.interface_instances.get(&(id, index))),
+                    );
+                    self.imported.interface_programs.extend(module.instances);
+                }
                 let mut bound = instance_symbols(symbols, &names);
                 // The body of an interface exports the subroutines of its
                 // own covergroup types, not those of the interface instances
@@ -765,6 +784,53 @@ impl ModuleBinding<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Interface behavior is bound into its host. A program is still a separate
+/// instance with its own reactive processes and DPI scope (24.3). Its ports
+/// can denote local instances or forward the enclosing interface's ports.
+fn bind_programs(
+    programs: &mut [Instance],
+    handle: &str,
+    names: &HashMap<String, String>,
+    symbols: &scope::ScopeSymbols,
+    binding: Option<&InstanceBinding>,
+) {
+    let mut forwarded = HashMap::default();
+    if let Some(binding) = binding {
+        for (formal, actual) in &binding.interface_actuals.scalar {
+            forwarded.insert(formal, actual);
+        }
+        // A port can renumber its elements, including reversing the bounds.
+        for (formal, actuals) in &binding.interface_actuals.arrays {
+            if let Some(array) = symbols.interface_arrays.get(formal) {
+                forwarded.extend(array.elements.iter().zip(actuals));
+            }
+        }
+    }
+    let owner = generate::scope_component(handle);
+    let rename = scope::Renamer { names };
+    for child in programs {
+        EnclosingScope::bind_interface(&mut child.enclosing, names, symbols);
+        child.name = format!("{owner}.{}", child.name);
+        for port in &mut child.port_connections {
+            port.actual = rename.name(&port.actual);
+            port.map_expressions(|expr| rename.expr(expr));
+        }
+        let ports = &mut child.interface_actuals;
+        for actual in ports
+            .scalar
+            .iter_mut()
+            .map(|(_, actual)| actual)
+            .chain(ports.arrays.iter_mut().flat_map(|(_, elements)| elements))
+        {
+            if let Some(bound) = forwarded.get(&*actual) {
+                actual.clone_from(bound);
+            } else {
+                *actual = format!("{owner}.{actual}");
+            }
+        }
     }
 }
 

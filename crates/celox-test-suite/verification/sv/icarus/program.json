@@ -95,6 +95,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:12: error: Module instantiations are not allowed in interfaces.\n",
+      "expectation": "Simulation",
+      "name": "program::program_ports_in_an_interface_follow_net_updates",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator 5.052 and Icarus 13.0 run the initial procedures of a program in the active region set: a program reads design values before the design's nonblocking updates of the same time slot, its #0 resumes before the design's, and a flip-flop clocked by a program write runs before the program's #0 and its nonblocking update of the flip-flop's input. IEEE 1800-2023 24.3.1 schedules program procedures, their delays and event controls in the Reactive region, #0 in the Re-Inactive region and their nonblocking updates in the Re-NBA region, and 4.5 runs the reactive region set only once the active region set is empty and empties it before the active region set runs again.",
       "expectation": "Simulation",
       "known_issue": {
