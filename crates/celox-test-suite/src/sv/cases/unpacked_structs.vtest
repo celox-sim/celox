@@ -3105,3 +3105,66 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq good 7))
+
+; IEEE 1800-2023 11.4.5, 11.4.11 and Table 7-1. Compare each
+; record by its members, including the numerical value of signed zeros.
+(case conditional_record_array_comparisons
+  (four_state)
+  (source "record_choices.sv" #"
+    module Top(output bit [3:0] good);
+      typedef struct { int tag; real v; logic [3:0] state_; } item_t;
+      item_t a[4], b[4], x[4];
+      logic pick;
+      initial begin
+        a = '{'{11, -0.0, 4'b1001}, '{12, 1.0, 4'b10x0},
+              '{13, 1.0, 4'b0010}, '{14, 2.5, 4'b1001}};
+        b = '{'{11, 0.0, 4'b1001}, '{12, 1.0, 4'b10x0},
+              '{13, 2.0, 4'b0010}, '{14, 2.5, 4'b1001}};
+        pick = 1'bz;
+        x = pick ? a : b;
+        good[0] = x[0].tag == 11 && x[0].v == 0.0 && x[0].state_ == 9;
+        good[1] = x[1].tag == 0 && x[1].v == 0.0 && x[1].state_ === 'x;
+        good[2] = x[2].tag == 0 && x[2].v == 0.0 && x[2].state_ === 'x;
+        good[3] = x[3].tag == 14 && x[3].v == 2.5 && x[3].state_ == 9;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 15))
+
+; IEEE 1800-2023 11.4.11. A mismatch in one field defaults the
+; entire structure. Equal array elements remain unchanged.
+(case conditional_integral_struct_elements
+  (four_state)
+  (source "conditional_struct.sv" #"
+    module Top(output bit [4:0] good);
+      typedef struct { int tag; byte value; } item_t;
+      typedef struct { logic valid; logic [3:0] data; } word_t;
+      item_t a[6:5], b[6:5], result[6:5], x, y, scalar;
+      word_t l, r, merged;
+      logic [1:0] pick;
+      initial begin
+        a = '{'{11, 12}, '{13, 14}};
+        b = '{'{11, 12}, '{13, 15}};
+        x = a[5];
+        y = b[5];
+        l = '{1, 4'd10};
+        r = '{1, 4'd11};
+        pick = 2'b0x;
+        result = pick ? a : b;
+        good[0] = result[6].tag == 11 && result[6].value == 12;
+        good[1] = result[5].tag == 0 && result[5].value == 0;
+        scalar = pick ? x : y;
+        good[2] = scalar.tag == 0 && scalar.value == 0;
+        merged = pick ? l : r;
+        good[3] = merged.valid === 1'bx && merged.data === 4'bxxxx;
+        pick = 2'b1z;
+        scalar = pick ? x : y;
+        good[4] = scalar.tag == 13 && scalar.value == 14;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq good 31))

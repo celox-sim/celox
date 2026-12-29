@@ -6605,6 +6605,79 @@ int read_row(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_record_queue_choices_compare_floating_and_unknown_fields() {
+        let sv = r#"module top;
+    typedef struct { int tag; real x; logic [3:0] flags; } item_t;
+    item_t a[$], b[$];
+    logic pick;
+    real nan;
+    import "DPI-C" context function int check_items(input item_t items[]);
+    initial begin
+        nan = $bitstoreal(64'h7ff8000000000001);
+        a = '{'{11,-0.0,9}, '{12,nan,4}, '{13,1.5,4'b1x01}};
+        b = '{'{11, 0.0,9}, '{12,nan,4}, '{13,1.5,4'b1x01}};
+        pick = 1'bx;
+        if (!check_items(pick ? a : b)) $fatal(1, "record fields");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_items(const svOpenArrayHandle items) {
+    const item_t *first = svGetArrElemPtr1(items, 0);
+    if (!first || first->tag != 11 || first->x != 0.0 || svSize(items, 1) != 3) return 0;
+    for (int i = 1; i < 3; ++i) {
+        const item_t *p = svGetArrElemPtr1(items, i);
+        if (!p || p->tag || p->x != 0.0 || (p->flags[0].bval & 15) != 15
+            || (p->flags[0].aval & 15) != 15) return 0;
+    }
+    return 1;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_conditional_structs_default_as_whole_values_before_a_callback() {
+        let sv = r#"module top;
+    typedef struct { int tag; byte value; } item_t;
+    item_t a[6:5], b[6:5], first, second;
+    logic choice;
+    int calls;
+    function automatic logic pick();
+        ++calls;
+        return choice;
+    endfunction
+    export "DPI-C" task advance;
+    task automatic advance();
+        #1;
+        a[6].value = 99;
+        choice = 1;
+    endtask
+    import "DPI-C" context task inspect(input item_t x, input item_t y[], output int ok);
+    int ok;
+    initial begin
+        a = '{'{11,12}, '{13,14}};
+        b = '{'{11,12}, '{13,15}};
+        first = a[5];
+        second = b[5];
+        choice = 1'bx;
+        inspect(pick() ? first : second, pick() ? a : b, ok);
+        if (!ok || calls != 2 || $time != 1 || a[6].value != 99) $fatal(1);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const item_t *x, const svOpenArrayHandle y, int *ok) {
+    if (advance()) return 1;
+    const item_t *p = svGetArrElemPtr1(y, 6);
+    const item_t *q = svGetArrElemPtr1(y, 5);
+    *ok = p && q && x->tag == 0 && x->value == 0 && p->tag == 11 && p->value == 12
+        && q->tag == 0 && q->value == 0;
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_ambiguous_fixed_array_conditionals_compare_real_values() {
         let sv = r#"module top;
     import "DPI-C" function int check_rows(input real a[][], input shortreal b[]);

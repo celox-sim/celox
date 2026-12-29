@@ -1282,6 +1282,7 @@ impl Ff<'_, '_> {
                 then_expr,
                 else_expr,
             }),
+            comparison @ ..,
         ] = args
         else {
             return Err(unsupported("container conditional operand"));
@@ -1322,7 +1323,12 @@ impl Ff<'_, '_> {
         if let Some(unknown) = unknown {
             let code = encode(heap::MERGE, self.container_parameter(&layout));
             self.when(unknown, |this| {
-                let merged = this.heap_call(code, &[then_handle, else_handle]);
+                let records = match comparison {
+                    [] => this.constant64(0),
+                    [Some(fields)] => this.integer_of_width(fields, 64, false)?,
+                    _ => return Err(unsupported("container conditional comparison")),
+                };
+                let merged = this.heap_call(code, &[then_handle, else_handle, records]);
                 let merged = this.fill_fixed_elements(&layout, merged);
                 this.store(temp, SIROffset::Static(0), 32, merged);
                 Ok(())

@@ -166,15 +166,21 @@ impl Context<'_> {
                     then_expr,
                     else_expr,
                 }),
+                comparison @ ..,
             ] = args
             else {
                 return None;
             };
-            let values = vec![
+            let mut values = vec![
                 self.condition(condition)?,
                 self.expr(then_expr, Some(32))?,
                 self.expr(else_expr, Some(32))?,
             ];
+            match comparison {
+                [] => {}
+                [Some(fields)] => values.push(self.expr(fields, Some(64))?),
+                _ => return None,
+            }
             return Some(fill_rows(
                 Expr {
                     width: 32,

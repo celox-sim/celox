@@ -476,7 +476,7 @@ impl Eval<'_> {
             return Ok(SIRValue::new(BigUint::from(status) & low_mask(width)));
         }
         if let ContainerMethod::Conditional = method {
-            let [test, yes, no] = args else {
+            let [test, yes, no, comparison @ ..] = args else {
                 return Err(SimulatorErrorCode::InternalError);
             };
             let value = self.expr(test)?;
@@ -496,11 +496,20 @@ impl Eval<'_> {
                 .payload
                 .to_u64()
                 .ok_or(SimulatorErrorCode::InternalError)?;
+            let records = match comparison {
+                [] => 0,
+                [fields] => self
+                    .expr(fields)?
+                    .payload
+                    .to_u64()
+                    .ok_or(SimulatorErrorCode::InternalError)?,
+                _ => return Err(SimulatorErrorCode::InternalError),
+            };
             return Ok(SIRValue::new(self.backend.heap.call(
                 encode(heap::MERGE, layout),
                 a,
                 b,
-                0,
+                records,
             )));
         }
         // Resolve the receiver's owner once before the arguments. Read

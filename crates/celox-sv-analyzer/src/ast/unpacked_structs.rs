@@ -664,7 +664,7 @@ pub(in crate::ast) fn record_array_storage(
         return Ok(ty);
     };
     let leaves = aggregate.leaves();
-    if flat_array_elements(&leaves) {
+    if flat_array_two_state(&leaves).is_some() {
         return Ok(ty);
     }
     let strings = leaves
@@ -695,7 +695,7 @@ pub(in crate::ast) fn array_storage(
     dims: &PackedDimensions,
 ) -> Converted<Type> {
     let aggregate = ty.unpacked_struct().expect("an unpacked structure");
-    if flat_array_elements(&aggregate.leaves()) {
+    if flat_array_two_state(&aggregate.leaves()).is_some() {
         return Ok(flat_structure_storage(ty));
     }
     let ty = record_array_storage(ty, tree, table, dims)?;
@@ -707,11 +707,13 @@ pub(in crate::ast) fn array_storage(
     Ok(ty)
 }
 
-fn flat_array_elements(leaves: &[Leaf]) -> bool {
+/// The common state representation of members that can share a flat
+/// array element. All such members also have the same default bit.
+pub(in crate::ast) fn flat_array_two_state(leaves: &[Leaf]) -> Option<bool> {
     let two_state = leaves
         .first()
         .is_some_and(|leaf| matches!(leaf.r#type.kind, TypeKind::Bit | TypeKind::Chandle));
-    !leaves.iter().any(|leaf| {
+    if leaves.iter().any(|leaf| {
         leaf.default.is_some()
             || !matches!(
                 leaf.r#type.kind,
@@ -727,7 +729,10 @@ fn flat_array_elements(leaves: &[Leaf]) -> bool {
                 .unpacked_struct()
                 .is_some_and(|s| s.separate_fields())
             || (matches!(leaf.r#type.kind, TypeKind::Bit | TypeKind::Chandle)) != two_state
-    })
+    }) {
+        return None;
+    }
+    Some(two_state)
 }
 
 /// Describe each field as a selection of the same flat structure value.
