@@ -41,7 +41,7 @@ pub(super) fn resolve(
         && let Some(unit) = classes::enclosing_unit(native, tokens)
         && unit.kind == UnitKind::Module
         && unit.name.value() == module
-        && scope::module_name_unshadowed(native, unit)
+        && scope::scope_name_unshadowed(native, unit, module, tokens.start)
     {
         for item in &unit.items {
             let BodyItemKind::Subroutine(id) = native.body_item(*item).kind else {

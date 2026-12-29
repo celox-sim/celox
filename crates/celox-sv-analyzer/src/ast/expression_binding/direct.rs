@@ -108,6 +108,7 @@ fn hierarchical_function_name(
     native: &Declarations,
     dimensions: &PackedDimensions,
 ) -> Option<String> {
+    let at = native.expression(id).tokens.start;
     let parts = hierarchical_callee(tree, session, id, native, dimensions)?;
     let root = usize::from(matches!(&parts[..], [prefix, module, ..]
         if prefix == "$root" && timescales::is_design_root(tree, module)));
@@ -131,7 +132,7 @@ fn hierarchical_function_name(
                 }
                 _ => false,
             })
-        && (root == 1 || scope::module_name_unshadowed(native, unit))
+        && (root == 1 || scope::scope_name_unshadowed(native, unit, module, at))
     {
         return Some(member.clone());
     }
@@ -157,7 +158,7 @@ fn hierarchical_function_name(
             && let Ok(unit) = tree.root_unit()
             && unit.kind == celox_sv_syntax::UnitKind::Module
             && unit.name.value() == module
-            && (root == 1 || scope::module_name_unshadowed(native, unit))
+            && (root == 1 || scope::scope_name_unshadowed(native, unit, module, at))
         {
             let candidate = rest.join(".");
             if generated.contains(&candidate) {
