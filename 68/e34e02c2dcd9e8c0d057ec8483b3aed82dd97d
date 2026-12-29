@@ -1,0 +1,1 @@
+Address review 5084819968 on #7436. Dispatch nonblocking mailbox destinations with the existing selected read to preserve .name() on wide and X/Z virtual enum constants. Rebase on the merged struct fixes.
