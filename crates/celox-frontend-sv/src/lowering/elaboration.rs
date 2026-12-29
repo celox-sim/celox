@@ -116,7 +116,7 @@ pub(crate) fn elaborate_instances(
         // Patterns are bound in the context of a single formal and are
         // shared by the instances of an array.
         bind_port_patterns(&mut connections, &child.source, design)?;
-        check_union_port_connections(&lowered.source, &child.source, &connections, design)?;
+        check_aggregate_port_connections(&lowered.source, &child.source, &connections, design)?;
         ensure_parent_output_signals(
             module,
             &mut parent_variables,

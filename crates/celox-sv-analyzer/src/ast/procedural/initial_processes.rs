@@ -95,8 +95,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
     };
     for native in ports {
         direction = native.direction.or(direction);
-        let (Some(value), Some(celox_sv_syntax::Direction::Output)) = (native.default, direction)
-        else {
+        if direction != Some(celox_sv_syntax::Direction::Output) {
             continue;
         };
         let (celox_sv_syntax::PortKind::Named(name)
@@ -105,6 +104,24 @@ pub(in crate::ast) fn initial_processes_of_classes(
             continue;
         };
         let name = instances::normalize_identifier(&name.spelling);
+        if let Some(storage) = packed_dimensions
+            .get(&name)
+            .and_then(|shape| shape.container())
+            .filter(|ty| ty.fixed.is_some())
+        {
+            // A variable output has its own storage, even when a caller
+            // connects an array that already has values (23.2.2.2).
+            state
+                .static_initializers
+                .push(StaticInitializer::StorageDefault(Stmt::Assign {
+                    lhs: LValue::Ident(name.clone()),
+                    rhs: containers::fixed_default(storage),
+                    nonblocking: false,
+                }));
+        }
+        let Some(value) = native.default else {
+            continue;
+        };
         let mut stmt =
             declaration_initializer(tree, session, state, None, packed_dimensions, name, value)?;
         substitute_stmt_constants(tree, session, &mut stmt, const_env, parameter_literals);

@@ -192,8 +192,10 @@ pub(super) struct Declarations {
 
 // The analyzer splits scalar unpacked structures into their member
 // signals. The parent declaration carries type information only.
+// A fixed array can carry the same nominal element type, even when
+// its entire storage is a single container handle (7.4.2, 23.6).
 pub(super) fn is_structure_parent(ty: &sv::ir::Type) -> bool {
-    ty.structure_identity().is_some() && ty.unpacked_ranges().is_empty()
+    ty.structure_identity().is_some() && ty.unpacked_ranges().is_empty() && ty.container().is_none()
 }
 
 // The direct image provides each element's implicit initial value (X for
@@ -228,7 +230,7 @@ pub(super) fn declare_variables(
     let mut initial_memory_values = Vec::new();
 
     for port in module.ports() {
-        if port.r#type().structure_identity().is_some() {
+        if is_structure_parent(port.r#type()) {
             continue;
         }
         if name_to_id.contains_key(port.name()) {

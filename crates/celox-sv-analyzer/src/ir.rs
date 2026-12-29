@@ -2043,6 +2043,32 @@ impl Type {
         self.enumeration.as_deref()
     }
 
+    /// Nominal element type and dimension lengths for comparing fixed
+    /// arrays of unpacked structures (6.22.2, 7.6). A uniform integral
+    /// array has a flat layout. Other records use a heap sequence.
+    pub fn fixed_record_array(&self) -> Option<(&str, Vec<u128>)> {
+        if !self.unpacked_ranges().is_empty() {
+            let identity = self.structure_identity()?;
+            let lengths = self
+                .unpacked_ranges()
+                .iter()
+                .map(|range| {
+                    let (left, right) = range.resolved_bounds()?;
+                    left.abs_diff(right).checked_add(1)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            return Some((identity, lengths));
+        }
+        let mut ty = self.container()?;
+        let mut lengths = Vec::new();
+        while let Some((bounds, element)) = ty.sequence_dimension() {
+            let (left, right) = bounds?;
+            lengths.push(left.abs_diff(right).checked_add(1)?);
+            ty = element;
+        }
+        Some((ty.structure_identity()?, lengths))
+    }
+
     /// Nominal identity of a non-storage unpacked structure declaration.
     pub fn structure_identity(&self) -> Option<&str> {
         self.structure

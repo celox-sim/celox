@@ -211,6 +211,12 @@ fn waits_after_startup(body: &[sv::ir::Stmt], module: &sv::ir::Module) -> bool {
             .all(|stmt| !stmt_may_suspend(module, stmt))
 }
 
+/// Storage allocated by the compiler before any declaration initializer
+/// runs. Keep user declarations and clocking block events as writers.
+pub(super) fn initializes_storage(process: &sv::ir::InitialProcess) -> bool {
+    process.is_initializer() && process.is_synthetic() && process.site().is_none()
+}
+
 pub(super) fn process_origin(process: &sv::ir::InitialProcess) -> celox_design::ProcessOrigin {
     let construct = match process.site() {
         Some(site) => site.construct,

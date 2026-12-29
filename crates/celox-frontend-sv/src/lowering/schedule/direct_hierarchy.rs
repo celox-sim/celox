@@ -814,12 +814,15 @@ impl Hierarchy<'_> {
             identities.map(|ids| ids.recording(id, nets.get(key).map_or(id, |(id, _)| *id))),
             |ctx, plan, mut identities| {
                 let mut indices = HashMap::default();
-                let union = |ty: &sv::ir::Type| {
-                    ty.tagged_identity().is_some() || ty.unpacked_union_port_type().is_some()
-                };
-                let has_union = !children.is_empty()
-                    && (module.ports().iter().any(|p| union(p.r#type()))
-                        || module.signals().iter().any(|s| union(s.r#type())));
+                let has_aggregate = !children.is_empty()
+                    && (module
+                        .ports()
+                        .iter()
+                        .any(|p| needs_aggregate_check(p.r#type()))
+                        || module
+                            .signals()
+                            .iter()
+                            .any(|s| needs_aggregate_check(s.r#type())));
                 for instance in children {
                     // Static interface members use the ordinary port connections.
                     // The separate interface actuals identify the home of %m
@@ -846,11 +849,15 @@ impl Hierarchy<'_> {
                     if connections.iter().any(|conn| conn.bound_pattern.is_some()) {
                         bind_port_patterns(connections.to_mut(), source, design).ok()?;
                     }
-                    if has_union
-                        || source.ports().iter().any(|p| union(p.r#type()))
+                    if has_aggregate
+                        || source
+                            .ports()
+                            .iter()
+                            .any(|p| needs_aggregate_check(p.r#type()))
                         || connections.iter().any(|c| c.union_actual.is_some())
                     {
-                        check_union_port_connections(module, source, &connections, design).ok()?;
+                        check_aggregate_port_connections(module, source, &connections, design)
+                            .ok()?;
                     }
                     let child = self.instance(
                         &key,
