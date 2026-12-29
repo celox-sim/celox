@@ -1,0 +1,3 @@
+Rebase #7457 on the lexical callback keys moved to #7456. Keep the general elaboration and time-scope changes in #7457.
+
+Address #7457 by applying the selected parameter overrides during all validation and constant collection passes, including for qualified nested modules. Cover unknown, local and valid overrides.
