@@ -2709,6 +2709,38 @@ int visit(void) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_tagged_union_array_field_keeps_the_selected_tag() {
+        let sv = r#"module top;
+    typedef union tagged packed { void Empty; logic [38:0] Data; } item_t;
+    typedef struct { item_t slots[3:2]; int stamp; } frame_t;
+    import "DPI-C" context function int update(inout frame_t packet);
+    frame_t frame;
+    int i;
+    initial begin
+        i = 2;
+        frame.stamp = 17;
+        frame.slots[3] = tagged Data 39'h0102030405;
+        frame.slots[i] = tagged Data 39'h123456789a;
+        if (!update(frame)) $fatal(1, "layout");
+        if (frame.slots[i].Data !== 39'h123456781b) $fatal(1, "copy-back");
+        if (frame.slots[3].Data !== 39'h0102030405 || frame.stamp != 17)
+            $fatal(1, "neighbor");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int update(frame_t *p) {
+    svLogicVecVal *word = p->slots[0];
+    if (p->stamp != 17 || word[0].aval != 0x3456789aU || word[0].bval ||
+        (word[1].aval & 255) != 0x92 || (word[1].bval & 255)) return 0;
+    word[0].aval = 0x3456781bU;
+    return 1;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_interface_scope() {
         check_dpi_scope("interface");
     }

@@ -90,6 +90,17 @@
     },
     {
       "category": "Types",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7:38: error: expected Semicolon, found IntegerLiteral '8'h21'\n    7 |         frame.slots[0] = tagged Data 8'h21;\n      |                                      ^~~~~\n<case>/source_0.sv:8:38: error: expected Semicolon, found IntegerLiteral '8'h43'\n    8 |         frame.slots[1] = tagged Data 8'h43;\n      |                                      ^~~~~\nParsed 2 file(s): 2 descriptions, 2 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "tagged_unions::packed_union_array_field",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7:28: error: expected Semicolon, found Identifier 'data'\n    7 |         item = tagged Full data;\n      |                            ^~~~\nParsed 2 file(s): 2 descriptions, 1 errors, 0 warnings\n",
       "expectation": "Simulation",
       "name": "tagged_unions::wide_four_state_payload",

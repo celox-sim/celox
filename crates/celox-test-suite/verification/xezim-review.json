@@ -8987,6 +8987,14 @@
       "classification": "xezim_bug",
       "bug": "sv_missing_structure_element_initializers",
       "note": "The index 5 is outside the three-element queue. The missing element should read as code 7 and tag -3, so good[3] should be set. In isolation xezim 0.11.7 reads both fields as 0 at an invalid index of a fixed array, a dynamic array, an associative array and a queue, including an empty queue. The existing elements and the standalone structure have the declared values 7 and -3."
+    },
+    {
+      "suite": "sv",
+      "name": "tagged_unions::packed_union_array_field",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "xezim expects a semicolon at the payload literal in both `tagged Data 8'h21` and `tagged Data 8'h43`. A tagged union constructor accepts a primary as its payload (IEEE 1800-2023 11.9)."
     }
   ]
 }
