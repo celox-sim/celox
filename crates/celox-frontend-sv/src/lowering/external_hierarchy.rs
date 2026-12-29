@@ -532,8 +532,7 @@ fn prepare_external_hierarchy_collecting(
                 base,
                 &mut design,
                 key,
-                sv::ast::HierarchicalObjects::default(),
-                &[],
+                sv::ast::ResolvedHierarchy::default(),
                 warnings,
             )?,
         );

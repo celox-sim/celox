@@ -1925,6 +1925,82 @@ int step(int value) { return value + 25; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_calls_select_one_element_of_a_shared_instance_array() {
+        let sv = r#"module Counter;
+    import "DPI-C" context task advance(input int delta, output int result);
+    export "DPI-C" task update;
+    int count;
+    task automatic update(input int x, output int y);
+        #1;
+        count += x;
+        y = x + 1;
+    endtask
+    initial begin
+        int result;
+        top.c[4].advance(41, result);
+        if (result != 42 || $time != 1) $fatal(1, "call");
+    end
+endmodule
+module top;
+    Counter c[5:3]();
+    initial begin
+        #2;
+        if (c[3].count != 0 || c[4].count != 123 || c[5].count != 0) $fatal(1, "scope");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int advance(int delta, int *result) {
+    if (svGetScope() != svGetScopeFromName("top.c[4]")) {
+        *result = -1;
+        return 0;
+    }
+    return update(delta, result);
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_self_calls_keep_the_original_defaults_and_scope() {
+        let sv = r#"module Counter;
+    import "DPI-C" context task advance(input int delta = 2, output int result);
+    export "DPI-C" task update;
+    int count;
+    task automatic add(input int x, output int y);
+        #1;
+        count += x;
+        y = count;
+    endtask
+    task automatic update(input int x, output int y);
+        top.c.add(x, y);
+    endtask
+    initial begin
+        int result;
+        count = 40;
+        $root.top.c.advance(, result);
+        if (result != 42 || count != 42 || $time != 1) $fatal(1, "self call");
+    end
+endmodule
+module top;
+    Counter c();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int advance(int delta, int *result) {
+    if (svGetScope() != svGetScopeFromName("top.c")) {
+        *result = -1;
+        return 0;
+    }
+    return update(delta, result);
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
         let sv = r#"module Model;
     import "DPI-C" context function void combine(inout int pair[2]);

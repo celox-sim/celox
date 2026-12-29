@@ -126,6 +126,13 @@ impl ElaboratedModule {
     pub(super) fn instances(&self) -> &[LoweredSvInstance] {
         &self.instances
     }
+
+    /// Array elements with the same name can have different bindings.
+    pub(super) fn instance_at(&self, segment: &(String, usize)) -> Option<&LoweredSvInstance> {
+        instance_segments(self).find_map(|((name, index), child)| {
+            (name == segment.0 && index == segment.1).then_some(child)
+        })
+    }
 }
 
 /// The ports and signals of a module that a hierarchical name can denote:
@@ -177,6 +184,8 @@ pub(super) struct HierarchicalReference {
 /// module calls (IEEE 1800-2023 23.8).
 #[derive(Clone)]
 pub(super) struct HierarchicalCall {
+    /// The path denotes the calling instance's own subroutine.
+    pub local: bool,
     /// The name, as [`sv::ParsedSource::hierarchical_names`] spells it,
     /// which is also the name the module calls the subroutine by.
     pub written: String,
@@ -877,6 +886,54 @@ impl<'a> Hierarchy<'a> {
         Ok(found)
     }
 
+    /// Follow the written path back up before treating a call as local.
+    /// If a specialization covers both the target and other instances,
+    /// distinguish those bindings first. The lexical scan skips this call
+    /// until analysis actually needs it, as for upward resolution (23.8).
+    fn calls_self(
+        &self,
+        mut module: ModuleId,
+        start: HierarchicalStart,
+        found: &Found,
+    ) -> Result<bool, ResolutionError> {
+        if found.receiver.is_some()
+            || found.modules != [module]
+            || matches!(start, HierarchicalStart::Ancestor(n) if n != found.path.len())
+        {
+            return Ok(false);
+        }
+        for step in found.path.iter().rev() {
+            let Some(parents) = self.parents.get(&module) else {
+                return Ok(false);
+            };
+            let [parent] = parents.as_slice() else {
+                return Err(ResolutionError::Specialize {
+                    child: module,
+                    groups: parents.clone(),
+                });
+            };
+            let target = instance_segments(&self.elaborated[&parent.id])
+                .position(|((name, index), _)| name == step.0 && index == step.1);
+            let Some(index) = target.filter(|i| parent.indices.contains(i)) else {
+                return Ok(false);
+            };
+            if parent.indices.len() > 1 {
+                let mut siblings = parent.clone();
+                siblings.indices.retain(|&i| i != index);
+                let selected = Parent {
+                    id: parent.id,
+                    indices: vec![index],
+                };
+                return Err(ResolutionError::Specialize {
+                    child: module,
+                    groups: vec![selected, siblings],
+                });
+            }
+            module = parent.id;
+        }
+        Ok(start != HierarchicalStart::Root || module == self.root)
+    }
+
     /// The path of the only instance of `module` in the design, from the top
     /// instance; `None` if it has several instances.
     fn instance_path(&self, module: ModuleId) -> Option<Vec<(String, usize)>> {
@@ -894,23 +951,13 @@ impl<'a> Hierarchy<'a> {
 
     /// The segment of the only instance of `module` under `parent`.
     fn only_segment(&self, parent: ModuleId, module: ModuleId) -> Option<(String, usize)> {
-        let mut positions: HashMap<&str, usize> = HashMap::default();
-        let mut segments = Vec::new();
-        for instance in self.elaborated[&parent].instances() {
-            // As `find_instance` numbers the elements of an instance array.
-            let position = positions.entry(&instance.instance_name).or_default();
-            let index = instance.array_index_base + *position;
-            *position += 1;
-            if self
-                .module_ids
+        let mut matches = instance_segments(&self.elaborated[&parent]).filter(|(_, instance)| {
+            self.module_ids
                 .get(&LoweredSvModuleKey::instance_key(instance))
                 == Some(&module)
-            {
-                segments.push((instance.instance_name.clone(), index));
-            }
-        }
-        let [segment] = segments.try_into().ok()?;
-        Some(segment)
+        });
+        let ((name, index), _) = matches.next()?;
+        matches.next().is_none().then(|| (name.to_owned(), index))
     }
 
     /// Variables, enumeration constants and subroutine signatures of a
@@ -1592,6 +1639,7 @@ fn resolve_call(
         return Ok(false);
     }
     calls.push(HierarchicalCall {
+        local: hierarchy.calls_self(module, start, &found)?,
         written,
         start,
         path: found.path,
@@ -2019,17 +2067,25 @@ fn declares(module: &ElaboratedModule, name: &str) -> bool {
             .any(|instance| instance.instance_name.starts_with(&format!("{name}.")))
 }
 
+/// Hierarchical array indices follow listing order, including nonzero bounds.
+fn instance_segments(
+    module: &ElaboratedModule,
+) -> impl Iterator<Item = ((&str, usize), &LoweredSvInstance)> {
+    let mut positions: HashMap<&str, usize> = HashMap::default();
+    module.instances().iter().map(move |instance| {
+        let position = positions.entry(&instance.instance_name).or_default();
+        let index = instance.array_index_base + *position;
+        *position += 1;
+        ((instance.instance_name.as_str(), index), instance)
+    })
+}
+
 /// The instance path segment and instance of the element named `name`.
 fn find_instance<'a>(
     module: &'a ElaboratedModule,
     name: &str,
 ) -> Option<((String, usize), &'a LoweredSvInstance)> {
-    let mut positions: HashMap<&str, usize> = HashMap::default();
-    for instance in &module.instances {
-        // Hierarchy indices follow listing order.
-        let position = positions.entry(&instance.instance_name).or_default();
-        let index = instance.array_index_base + *position;
-        *position += 1;
+    for ((_, index), instance) in instance_segments(module) {
         let Some(suffix) = name.strip_prefix(instance.instance_name.as_str()) else {
             continue;
         };

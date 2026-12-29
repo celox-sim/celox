@@ -146,8 +146,7 @@ impl Source {
                 values: parameter_overrides,
                 types: &[],
                 patterns: &[],
-                hierarchical: HierarchicalObjects::default(),
-                forced: &[],
+                hierarchy: ResolvedHierarchy::default(),
             },
             extra_interfaces,
             &packages,
@@ -261,8 +260,11 @@ impl Source {
                         type_parameters::bind_patterns(syntax_tree, bindings.patterns)?;
                     // A hierarchical name reads and writes the local signal
                     // bound to the other instance's object.
-                    imported.external_forces = bindings.forced.to_vec();
-                    for signal in bindings.hierarchical.signals {
+                    imported.external_forces = bindings.hierarchy.forced.to_vec();
+                    imported
+                        .local_calls
+                        .extend(bindings.hierarchy.local_calls.iter().cloned());
+                    for signal in bindings.hierarchy.objects.signals {
                         // A parameter of another instance is read as its
                         // value (23.6).
                         if let Some(literal) = &signal.constant {
@@ -340,8 +342,8 @@ impl Source {
                     // the caller supplies; the calls bind by its signature.
                     imported
                         .hierarchical_dpi
-                        .extend_from_slice(bindings.hierarchical.dpi_imports);
-                    for subroutine in bindings.hierarchical.subroutines {
+                        .extend_from_slice(bindings.hierarchy.objects.dpi_imports);
+                    for subroutine in bindings.hierarchy.objects.subroutines {
                         let formals = subroutine
                             .formals
                             .iter()
