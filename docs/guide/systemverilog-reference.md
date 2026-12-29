@@ -148,17 +148,43 @@ its child processes, but they never start.
 
 ### Clocking blocks {#clocking-blocks}
 
-| Aspect | Not supported |
-| --- | --- |
-| **Declarations (14.3, 14.4)** | `$global_clock` (14.14). Edge skews on complex clocking events. Property, sequence and `let` declarations in a clocking block. Clocking blocks in generate blocks. |
-| **Clockvars (14.5)** | Unpacked structures and containers. Unpacked arrays of real numbers, strings, events, class handles or unpacked unions. Nonconstant selects in output and inout connections. |
+A modport can expose a clocking block (25.5). For example, given
+`modport driver(clocking cb)` and a port `Bus.driver bus`, a process can
+wait on `@(bus.cb)`, read a sampled input such as `bus.cb.ready` or drive
+an output with `bus.cb.data <= value`. Each access follows the direction
+declared in `cb`.
+
+| Aspect | Supported | Not supported |
+| --- | --- | --- |
+| Declarations (14.3, 14.4) | Named and default clocking blocks, including blocks exposed through interface modports | `$global_clock` (14.14), edge skews on complex clocking events, property, sequence and `let` declarations in a clocking block, clocking blocks in generate blocks |
+| Clockvars (14.5) | Sampling inputs and driving outputs, including connections to constant slices and concatenations | Unpacked structures and containers, unpacked arrays of real numbers, strings, events, class handles or unpacked unions, nonconstant selects in output and inout connections |
 
 ### Named events and mailboxes {#named-events}
 
-| Feature | Not supported |
+Named events (15.5) support triggers, event controls and `wait (e.triggered)`.
+Celox does not support arrays of events, event ports, event members of
+unpacked structures, functions returning an `event` or `triggered` in a
+`wait` that requires separate pattern setup.
+
+#### Mailboxes {#mailboxes}
+
+Both kinds support `put`, `get`, `peek`, their nonblocking `try_` forms
+and `num`. They differ in when the message type is checked (15.4).
+
+| Declaration | Type checking |
 | --- | --- |
-| **Named `event` (15.5)** | Arrays of events; event ports; event members of unpacked structures; functions returning an `event`; `triggered` in a `wait` that requires separate pattern setup |
-| **Mailboxes (15.4)** | Both typed and untyped mailboxes support integral values, `real`, `shortreal`, `chandle`, strings, virtual interfaces, unpacked structures supported as queue elements, and class, `mailbox`, `semaphore`, `process`, and `event` handles. Unpacked arrays and unpacked unions are unsupported. |
+| `mailbox m` | Each message keeps its type. If the destination type does not match the first message, `get` and `peek` report a run-time error. `try_get` and `try_peek` return a negative value and leave the message in place. An empty mailbox returns zero for these two calls. |
+| `mailbox #(T) m` | Celox checks calls against the declared message type `T` at compile time. |
+
+Message types include integral types, `real`, `shortreal`, `chandle`,
+strings, virtual interfaces and handles to classes, mailboxes, semaphores,
+processes and events.
+
+IEEE 1800-2023 requires a singular message expression (6.4, 15.4.3–15.4.8).
+For example, `m.get(q[i])` can write one element of an integer queue.
+An entire unpacked array, structure or union is an aggregate.
+Celox also accepts unpacked structures that it can store as queue elements.
+It does not accept whole unpacked arrays or unions as messages.
 
 ### Classes {#classes}
 
