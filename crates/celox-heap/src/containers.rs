@@ -121,11 +121,12 @@ pub const SHUFFLE: u64 = 105;
 /// its capacity (IEEE 1800-2023 7.10.5), as converting a container to one
 /// whose elements are bounded queues assigns each element.
 pub const BOUND: u64 = 106;
-/// `merge(a, b)`: the result of a conditional operator whose condition is
+/// `merge(a, b, c)`: the result of a conditional operator whose condition is
 /// ambiguous, of containers `a` and `b` (IEEE 1800-2023 11.4.11): `a` if the
 /// two are logically equal (11.4.5); for sequences of as many elements, their
 /// elements combined, an element that is not equal in both taking the
 /// default of the layout (Table 7-1); otherwise an empty container.
+/// The optional record descriptor `c` has the same meaning as for [`EQUAL`].
 pub const MERGE: u64 = 107;
 /// `filled(a, b)`: container `a`, which holds a fixed-size unpacked array of
 /// `b` elements (IEEE 1800-2023 7.4), or, when `a` is null, a new one of
@@ -1387,7 +1388,13 @@ impl Heap {
     }
 
     /// The [`MERGE`] of containers `a` and `b`.
-    fn merge(&mut self, a: Handle, b: Handle, layout: Layout) -> Handle {
+    fn merge(
+        &mut self,
+        a: Handle,
+        b: Handle,
+        layout: Layout,
+        records: Option<Records<'_>>,
+    ) -> Handle {
         let [left, right] = [a, b].map(|handle| {
             self.container(handle)
                 .map(Cow::into_owned)
@@ -1395,7 +1402,7 @@ impl Heap {
         });
         // Logically equivalent operands give the first (11.4.11); an
         // associative array also has its default.
-        if self.equality(a, b, false, layout, None) == 1 && left.default == right.default {
+        if self.equality(a, b, false, layout, records) == 1 && left.default == right.default {
             return a;
         }
         match (&left.contents, &right.contents) {
@@ -1411,7 +1418,7 @@ impl Heap {
                     .iter()
                     .zip(y)
                     .map(|(&x, &y)| {
-                        if self.element_equality(x, y, false, layout, None) == 1 {
+                        if self.element_equality(x, y, false, layout, records) == 1 {
                             x
                         } else {
                             default
@@ -1705,9 +1712,6 @@ impl Heap {
         if op == BOUND {
             return self.bound(a as Handle, b, Layout(parameter)) as u64;
         }
-        if op == MERGE {
-            return self.merge(a as Handle, b as Handle, Layout(parameter)) as u64;
-        }
         if op == FILLED {
             if self.containers.contains_key(&(a as Handle)) {
                 return a;
@@ -1853,7 +1857,7 @@ impl Heap {
                 }
                 return a;
             }
-            EQUAL | CASE_EQUAL => {
+            EQUAL | CASE_EQUAL | MERGE => {
                 // Decode the layout once for the entire comparison. A
                 // single wide vector still needs no string or allocation.
                 let wide;
@@ -1881,6 +1885,9 @@ impl Heap {
                         fields: &fields,
                     })
                 };
+                if op == MERGE {
+                    return self.merge(a as Handle, b as Handle, layout, records).into();
+                }
                 return match self.equality(
                     a as Handle,
                     b as Handle,
@@ -2652,6 +2659,12 @@ mod tests {
         let c = array(&mut heap, value);
         assert_eq!(call(&mut heap, EQUAL, layout, c, c, records), 0);
         assert_eq!(call(&mut heap, CASE_EQUAL, layout, c, c, records), 0);
+        // Neither an unknown comparison nor a NaN keeps the element,
+        // even when both branches refer to exactly the same box.
+        for both in [b, c] {
+            let merged = call(&mut heap, MERGE, layout, both, both, records);
+            assert_eq!(call(&mut heap, GET, layout, merged, 0, 0), 0);
+        }
     }
 
     #[test]

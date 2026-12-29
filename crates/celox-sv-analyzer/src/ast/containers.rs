@@ -899,14 +899,14 @@ fn returned_container(
 /// `condition` may be ambiguous: a condition with X or Z bits evaluates both
 /// operands, which the target receives converted, and merges them rather
 /// than selecting one (IEEE 1800-2023 11.4.11), see `ContainerOp::Conditional`.
-pub(super) fn conditional(
+pub(super) fn conditional<'a>(
     condition: ExprId,
-    target: Option<&VariableDimensions>,
+    target: Option<&'a VariableDimensions>,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     native: &celox_sv_syntax::Declarations,
     dims: &PackedDimensions,
-) -> Option<ContainerLayout> {
+) -> Option<&'a ContainerType> {
     let target = target
         .filter(|shape| shape.unpacked.is_empty())
         .and_then(|shape| shape.container().map(|c| &**c))?;
@@ -917,7 +917,7 @@ pub(super) fn conditional(
                 semantic_types::TyData::Packed(packed) if packed.four_state
             )
         })
-        .then_some(target.layout.clone())
+        .then_some(target)
 }
 
 pub(super) fn call(op: ContainerOp, layout: ContainerLayout, args: Vec<Expr>) -> Expr {
@@ -2232,7 +2232,8 @@ pub(super) fn element_records(target: &ContainerType, op: ContainerOp) -> Conver
     let Some(record) = &level.record else {
         return Ok(None);
     };
-    let logical = op == ContainerOp::Equal && record.fields.iter().any(|field| field.four_state);
+    let logical = matches!(op, ContainerOp::Equal | ContainerOp::Conditional)
+        && record.fields.iter().any(|field| field.four_state);
     let Some(aggregate) = level.element.unpacked_struct() else {
         // A wide integral value occupies one field at byte zero.
         return Ok(logical.then(|| {
@@ -2242,6 +2243,11 @@ pub(super) fn element_records(target: &ContainerType, op: ContainerOp) -> Conver
     };
     let leaves = aggregate.stored_members()?;
     if leaves.iter().any(|leaf| leaf.r#type.container().is_some()) {
+        // The flat field descriptor cannot describe a nested dynamic
+        // member. Preserve the existing merge for those records.
+        if op == ContainerOp::Conditional {
+            return Ok(None);
+        }
         return Err(unsupported(
             "comparison of dynamic containers of unpacked structures with dynamic container members",
         ));

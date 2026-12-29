@@ -76,7 +76,7 @@ pub(super) fn finish_value(
                 .ok_or_else(|| unsupported("operand of `$bits`"))?;
             Expr::Literal(ty.width.to_string())
         }
-        Finish::Mux(merge) => {
+        Finish::Mux(merge, records) => {
             let mut else_expr = operands.pop().ok_or_else(disagreement)?;
             let mut then_expr = operands.pop().ok_or_else(disagreement)?;
             let condition = operands.pop().ok_or_else(disagreement)?;
@@ -92,11 +92,17 @@ pub(super) fn finish_value(
                 else_expr: Box::new(else_expr),
             };
             match merge {
-                Some(callee) => Expr::Call {
-                    callee,
-                    args: vec![Some(value)],
-                    arg_order: Vec::new(),
-                },
+                Some(callee) => {
+                    let mut args = vec![Some(value)];
+                    if let Some(records) = records {
+                        args.push(Some(*records));
+                    }
+                    Expr::Call {
+                        callee,
+                        args,
+                        arg_order: Vec::new(),
+                    }
+                }
                 None => value,
             }
         }
