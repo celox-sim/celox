@@ -1,0 +1,1 @@
+Declare structure result members with their initializers for each constant function evaluation while preserving runtime static storage (#7431).
