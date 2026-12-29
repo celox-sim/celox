@@ -68,6 +68,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::array_parameter_typedef_copies_and_initializers at 2462:3: assert_eq first: expected 0x15, got 0x0",
+      "expectation": "Simulation",
+      "name": "hierarchy::array_parameter_typedef_copies_and_initializers",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "hierarchy::bits_query_parameter_overrides at 560:3: assert_eq variable_bits: expected 0xc, got 0x0",
       "expectation": "Simulation",
       "name": "hierarchy::bits_query_parameter_overrides",
@@ -304,6 +315,17 @@
       "name": "hierarchy::hierarchical_string_variables",
       "phase": "execute",
       "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "hierarchy::imported_array_constants_in_generate_conditions at 2490:3: assert_eq first: expected 0x5, got 0xffffffff",
+      "expectation": "Simulation",
+      "name": "hierarchy::imported_array_constants_in_generate_conditions",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

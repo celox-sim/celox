@@ -480,20 +480,9 @@ impl ScopeElaboration<'_> {
     ) -> Result<(Vec<InitialProcess>, HashMap<String, Expr>), AnalyzerError> {
         // Array parameters retain a constant value as well as their signal layout.
         // Bind their values in declaration order before child parameter arguments.
-        for process in &self.imported.initial_processes {
-            for statement in &process.body {
-                if let Stmt::Assign {
-                    lhs: LValue::Ident(name),
-                    rhs,
-                    ..
-                } = statement
-                {
-                    self.packed_dimensions
-                        .array_parameter_values
-                        .insert(name.clone(), rhs.clone());
-                }
-            }
-        }
+        self.packed_dimensions
+            .array_parameter_values
+            .extend(self.imported.array_parameter_values());
         let mut array_initial_processes = Vec::new();
         let mut packed_pattern_values = HashMap::default();
         for parameter in &self.array_parameters {

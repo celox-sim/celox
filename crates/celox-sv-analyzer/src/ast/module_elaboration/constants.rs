@@ -492,19 +492,8 @@ impl ScopeElaboration<'_> {
                 self.imported,
             );
             let constant_types: ConstantTypes = self.enum_constant_types().into_iter().collect();
-            let mut arrays: HashMap<String, Expr> = HashMap::default();
-            for process in &self.imported.initial_processes {
-                for statement in &process.body {
-                    if let Stmt::Assign {
-                        lhs: LValue::Ident(name),
-                        rhs,
-                        ..
-                    } = statement
-                    {
-                        arrays.insert(name.clone(), rhs.clone());
-                    }
-                }
-            }
+            let mut arrays: HashMap<String, Expr> =
+                self.imported.array_parameter_values().collect();
             // An array names the arrays before it and those of the
             // packages the module uses by their shapes.
             let mut shapes =
