@@ -601,6 +601,7 @@ pub struct PortConnection {
     actual_expr: Option<Expr>,
     bound_pattern: Option<BoundPattern>,
     pub(crate) union_actual: Option<crate::ir::UnionPortType>,
+    pub(crate) record_array: Option<crate::ir::RecordArrayPortType>,
     array_operand: Option<crate::ir::ArrayAssignmentOperand>,
 }
 

@@ -2666,6 +2666,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "unpacked array parameters are not supported yet",
                         ),
+                        ("icarus", "synthesizable::instance_array_distributes_unpacked_rows") => (
+                            "compile_error",
+                            "compile",
+                            "failed assertion prts.size()==1",
+                        ),
+                        ("xezim", "synthesizable::instance_array_distributes_unpacked_rows") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq y: expected 0xd143, got 0x0",
+                        ),
                         ("verilator", "synthesizable::fixed_array_inside_constant") => (
                             "compile_error",
                             "compile",

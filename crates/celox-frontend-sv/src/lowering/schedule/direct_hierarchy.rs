@@ -1234,17 +1234,32 @@ pub(super) fn connect(
         if let Some((position, count)) = instance.array_element {
             let i = actual?;
             let var = &parent.variables[i];
-            if var.width != port.width {
-                if port.width.checked_mul(count)? != var.width || !port.array_dims.is_empty() {
+            let row = distributes_row(&var.array_dims, &port.array_dims, count);
+            if row || var.width != port.width {
+                if port.width.checked_mul(count)? != var.width {
                     return None;
                 }
-                let lsb = super::super::instances::element_lsb(
-                    &var.array_dims,
-                    &var.packed_ranges,
-                    position,
-                    count,
-                    port.width,
-                )?;
+                let lsb = if row {
+                    if var.signed != port.signed
+                        || var.is_4state != port.is_4state
+                        || var.value_kind != port.value_kind
+                        || var.type_kind != port.type_kind
+                    {
+                        return None;
+                    }
+                    position.checked_mul(port.width)?
+                } else {
+                    if !port.array_dims.is_empty() {
+                        return None;
+                    }
+                    element_lsb(
+                        &var.array_dims,
+                        &var.packed_ranges,
+                        position,
+                        count,
+                        port.width,
+                    )?
+                };
                 let port_id = base + index;
                 let stmt = match port.var_kind {
                     VariableKind::Input => {
@@ -1767,6 +1782,25 @@ mod tests {
                           Child #(.N(3)) u(.a('{0, 1, x}), .y(y));
                       endmodule";
         assert!(matches!(lower_rtl(source), Ok(Lowered::Direct(_))));
+    }
+
+    #[test]
+    fn direct_instance_arrays_distribute_whole_unpacked_rows() {
+        let source = "module Child(input logic [3:0] a[2:1], output logic [3:0] y[1:0]);
+                          assign y[1] = a[1];
+                          assign y[0] = a[2];
+                      endmodule
+                      module Top(input logic [3:0] a[4:5][6:7], output logic [3:0] y[3:2][-2:-1]);
+                          Child u[1:0](a, y);
+                      endmodule";
+        assert!(matches!(lower_rtl(source), Ok(Lowered::Direct(_))));
+        for ty in ["bit", "logic signed"] {
+            let wrong = source.replace(
+                "input logic [3:0] a[4:5]",
+                &format!("input {ty} [3:0] a[4:5]"),
+            );
+            assert!(lower_rtl(&wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

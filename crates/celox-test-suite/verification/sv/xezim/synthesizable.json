@@ -178,6 +178,17 @@
     },
     {
       "category": "Combinational",
+      "detail": "synthesizable::instance_array_distributes_unpacked_rows at 1006:3: assert_eq y: expected 0xd143, got 0x0",
+      "expectation": "Simulation",
+      "name": "synthesizable::instance_array_distributes_unpacked_rows",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::instance_array_unpacked_connection_ascending_to_descending",

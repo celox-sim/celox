@@ -758,6 +758,30 @@ fn fixed_record_array_ports_check_element_identity_and_dimensions() {
 }
 
 #[test]
+fn record_port_rows_keep_their_nominal_type_and_remaining_dimensions() {
+    for (actual, connection) in [
+        ("other_t a[2][3]", "Child u[1:0](a)"),
+        ("other_t a[2][3]", "Child u[1:0](.*)"),
+        ("other_t a[2][3]", "Child u(a[1])"),
+        ("row_t a[2][1][3]", "Child u(a[1])"),
+    ] {
+        let source = format!(
+            r#"
+            typedef struct {{ int n; int m; }} row_t;
+            typedef struct {{ int n; int m; }} other_t;
+            module Child(input row_t a[4:2]); endmodule
+            module Top; {actual}; {connection}; endmodule
+            "#,
+        );
+        let error = Simulator::from_sv_sources(vec![(&source, Path::new("record_rows.sv"))], "Top")
+            .build_native()
+            .expect_err("selecting a row must preserve the array's type")
+            .to_string();
+        assert!(error.contains("unpacked structure"), "{source}: {error}");
+    }
+}
+
+#[test]
 fn unpacked_struct_port_connections_check_nominal_types_and_expressions() {
     for (actual, declarations) in [
         (

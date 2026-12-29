@@ -147,6 +147,17 @@ pub(super) fn connections(
     Ok(lowered)
 }
 
+// Remember the type of an explicitly selected row before the selection
+// becomes a flat bit range. The child port has not been specialized yet.
+fn record_array_actual(
+    table: &semantic_types::TyTable,
+    ty: semantic_types::TyId,
+) -> Option<crate::ir::RecordArrayPortType> {
+    table.unpacked_element(ty, 1)?;
+    table.unpacked_struct(ty)?;
+    Some(crate::ir::RecordArrayPortType(ty))
+}
+
 fn plain_union_shape(shape: &VariableDimensions) -> bool {
     shape
         .members
@@ -166,8 +177,14 @@ fn implicit_connection(
         .get(&name)
         .filter(|shape| plain_union_shape(shape))
         .and_then(|shape| shape.type_id(&mut session.types, &tree.functions, &dims.const_env));
+    let record_array = dims
+        .get(&name)
+        .filter(|shape| !shape.unpacked.is_empty() && shape.is_unpacked_struct_in(&session.types))
+        .and_then(|shape| shape.type_id(&mut session.types, &tree.functions, &dims.const_env))
+        .and_then(|ty| record_array_actual(&session.types, ty));
     let mut connection = PortConnection::new(name.clone(), name.clone(), Some(Expr::Ident(name)));
     connection.union_actual = ty.map(crate::ir::UnionPortType);
+    connection.record_array = record_array;
     connection
 }
 
@@ -237,6 +254,7 @@ fn expression_connection(
         .unwrap_or_else(|| formal.clone());
     let mut connection = PortConnection::new(formal, actual, Some(expr));
     connection.union_actual = union.and(actual_type).map(crate::ir::UnionPortType);
+    connection.record_array = actual_type.and_then(|ty| record_array_actual(&session.types, ty));
     let source = native.expression(root);
     if let Some(ty) = actual_type
         && let Some(value) = array_compatibility::packed_value(&source.kind, session.types.data(ty))

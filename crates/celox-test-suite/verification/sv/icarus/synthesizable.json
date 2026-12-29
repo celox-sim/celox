@@ -461,6 +461,17 @@
           "LIMITATIONS.md#systemverilog-suite"
         ]
       }
+    },
+    {
+      "category": "Combinational",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:13: assert: elaborate.cc:1574: failed assertion prts.size()==1\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "synthesizable::instance_array_distributes_unpacked_rows",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
