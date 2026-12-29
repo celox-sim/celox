@@ -26,6 +26,9 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 
 ## 未対応の機能 {#what-is-not-supported}
 
+プログラマブルロジックアレイ（PLA）をモデル化する 16 種類のタスク（20.16）は未対応です。
+`$sync$or$plane` などの同期形式と `$async$and$array` などの非同期形式が該当します。
+
 Celox は `specify` ブロックでパルススタイルと負のパルスの表示方法を指定する宣言（30.7.4）に対応していません。
 `pulsestyle_onevent`、`pulsestyle_ondetect`、`showcancelled`、`noshowcancelled` をコンパイル時に拒否します。
 モジュールパスのパルス幅制限は[部分対応](#partial-support)です。
@@ -41,7 +44,13 @@ Celox は `specify` ブロックでパルススタイルと負のパルスの表
 | 並列ブロック（9.3.2） | `initial` や `always` での `fork` と `join`、`join_any`、`join_none` | `always_ff` 内の `fork`。初期化時と `final` の挙動は[プロセスの実行条件](#timing-controls)を参照 |
 | `inside` 式（11.4.13） | 単一値、範囲、固定長配列とその部分配列、動的配列、キュー、連想配列。整数同士は `==?`、一方が `real` または `shortreal` の場合は `==` で比較 | ハンドルや非パック集約型の配列、副作用を伴う固定長配列式 |
 | `case … inside`（12.5.4） | 単一値、範囲、固定長配列とその部分配列、動的配列、キュー、連想配列。連想配列は格納した値を照合し、最初に一致した分岐を実行 | ハンドルや非パック構造体の配列、入れ子の動的コンテナ |
-| システムタスク・関数（20、21、附属書 D） | `$time`、`$display`、`$sreadmemh` など。[I/O と書式の制約](#formatted-output-to-strings)を参照 | `$countdrivers`、`$save`、`$restart` など。未実装の呼び出しは未使用のコード内でも名前を示して報告します |
+| アサーション制御（20.11） | モジュールの `initial` ブロックでの引数なしの `$asserton` と `$assertoff` | `$assertkill`、`$assertcontrol`、スコープやアサーションを指定する引数。[アサーション制御の制約](#sampled-values)を参照 |
+| 書式付き表示（21.2.1） | `$display("%0t", $time)` | `%p` による packed union の表示。[書式の制約](#formatted-output-to-strings)を参照 |
+| 値の変化の監視（21.2.3） | `$monitor("%0d %b", v + 1, a[1])` は引数の値の変化を報告します。`a[0]` だけが変わっても出力しません。固定長配列の要素やパック配列の一部も監視できます | `v++` や `$time + v` といった引数。[監視の制約](#formatted-output-to-strings)を参照 |
+| 任意のシステムタスク・関数（附属書 D） | `$sreadmemb` と `$sreadmemh` による文字列からのメモリ読み込み（D.14） | `$countdrivers`、`$save`、`$restart` など |
+
+附属書 D は参考情報で、そこに記載されたタスクと関数の実装は任意です（D.1）。
+Celox は未実装の呼び出しを未使用のコード内でも名前を示して報告します。
 
 ### ポート・ネット・`defparam`・ゲートプリミティブ {#ports-and-gates}
 
@@ -267,7 +276,7 @@ Celox はキューの要素にできる非パック構造体も受け付けま�
 | 機能 | 未対応 |
 | --- | --- |
 | **`$strobe` / `$fstrobe`（21.2.2、21.3.2）** | サブルーチン内の呼び出し。引数内の手続きローカル、展開済みループ変数、更新、または副作用のある呼び出し |
-| **`$monitor` / `$fmonitor`（21.2.3、21.3.2）** | 配列要素、スライス、一般式、および上記 `$strobe` と同じ呼び出し文脈制約 |
+| **`$monitor` / `$fmonitor`（21.2.3、21.3.2）** | `$time + v` のように時刻を返す関数と変数を組み合わせた式、および上記の `$strobe` と同じ制約 |
 | **`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`** | 非 UTF-8 のファイル名やモード。動的配列や連想配列への `$writememh`/`$writememb` |
 | **`$fgets`（21.3.4.2）** | クラスプロパティまたは動的コンテナへの出力 |
 | **`$ferror`（21.3.7）** | クラスプロパティまたは動的コンテナへの出力。packed バッファには 640 ビット以上が必要です。 |

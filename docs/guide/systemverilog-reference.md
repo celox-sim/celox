@@ -27,6 +27,10 @@ Measured conformance is published on the [verification page](/verification/).
 
 ## Unsupported features {#what-is-not-supported}
 
+Celox does not implement the 16 programmable logic array (PLA) modeling
+tasks (20.16). This includes synchronous and asynchronous calls such as
+`$sync$or$plane` and `$async$and$array`.
+
 Celox rejects pulse style and cancellation declarations in `specify` blocks
 (30.7.4) at compile time. These are `pulsestyle_onevent`, `pulsestyle_ondetect`,
 `showcancelled` and `noshowcancelled`.
@@ -43,7 +47,13 @@ Module path pulse limits have [partial support](#partial-support).
 | Parallel blocks (9.3.2) | `fork` with `join`, `join_any` or `join_none` in `initial` and `always` processes | `fork` in `always_ff`. See [process scheduling](#timing-controls) for initialization and `final` |
 | `inside` expressions (11.4.13) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. Integral pairs use `==?`. Comparisons with a `real` or `shortreal` use `==` | Arrays of handles or unpacked aggregates, and fixed-array expressions with side effects |
 | `case … inside` (12.5.4) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. An associative array contributes its values. The first matching arm wins | Arrays of handles or unpacked structures and nested dynamic containers |
-| System tasks and functions (20, 21, Annex D) | Examples include `$time`, `$display` and `$sreadmemh`. See [I/O and formatting restrictions](#formatted-output-to-strings) | Examples include `$countdrivers`, `$save` and `$restart`. Celox diagnoses unimplemented calls by name even in unused code |
+| Assertion control (20.11) | `$asserton` and `$assertoff` without arguments in a module's `initial` block | `$assertkill`, `$assertcontrol` and arguments that select a scope or assertion. See [assertion controls](#sampled-values) |
+| Formatted display (21.2.1) | `$display("%0t", $time)` | Printing a packed union with `%p`. See [formatting restrictions](#formatted-output-to-strings) |
+| Value change monitoring (21.2.3) | `$monitor("%0d %b", v + 1, a[1])` reports changes in the argument values. Changing only `a[0]` does not trigger a report. Fixed array elements and packed slices are also supported | Arguments such as `v++` or `$time + v`. See [monitor restrictions](#formatted-output-to-strings) |
+| Optional system tasks and functions (Annex D) | `$sreadmemb` and `$sreadmemh` load memory from strings (D.14) | `$countdrivers`, `$save` and `$restart`, among others |
+
+Annex D is informative. Its tasks and functions are optional (D.1).
+Celox reports unimplemented calls by name even in unused code.
 
 ### Ports, nets, `defparam`, and gate primitives {#ports-and-gates}
 
@@ -273,7 +283,7 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 | Feature | Not supported |
 | --- | --- |
 | **`$strobe` / `$fstrobe` (21.2.2, 21.3.2)** | Calls in subroutines; procedural locals, unrolled loop variables, updates, or effectful calls in arguments |
-| **`$monitor` / `$fmonitor` (21.2.3, 21.3.2)** | Array elements, slices, general expressions, and the `$strobe` call-context restrictions above |
+| **`$monitor` / `$fmonitor` (21.2.3, 21.3.2)** | Expressions combining a time query with a variable, such as `$time + v`, and the `$strobe` restrictions above |
 | **`$fopen`, `$fdisplay`/`$fwrite`, `$writememh`/`$writememb`** | Non-UTF-8 file names or modes; `$writememh`/`$writememb` on dynamic or associative arrays |
 | **`$fgets` (21.3.4.2)** | Class properties or dynamic containers as destinations |
 | **`$ferror` (21.3.7)** | Class properties or dynamic containers as destinations. Packed buffers must be at least 640 bits wide. |
