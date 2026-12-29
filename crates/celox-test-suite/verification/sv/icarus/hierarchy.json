@@ -660,6 +660,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:11: error: Unknown module type: addend\n2 error(s) during elaboration.\n*** These modules were missing:\n        addend referenced 1 times.\n***\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::implicit_nested_module_instance",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

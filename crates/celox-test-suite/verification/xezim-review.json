@@ -1926,6 +1926,10 @@
     "sv_localparam_unpacked_array_alias": {
       "title": "An array parameter initialized by a positional pattern reads as zero when a typedef supplies the unpacked range",
       "standard": "IEEE 1800-2023 6.18, 6.20.2, 10.9.1"
+    },
+    "sv_implicit_nested_module": {
+      "title": "An uninstantiated portless nested module does not expose the value of its implicit instance",
+      "standard": "IEEE 1800-2023 23.4"
     }
   },
   "cases": [
@@ -8871,6 +8875,14 @@
       "classification": "xezim_bug",
       "bug": "sv_localparam_unpacked_array_alias",
       "note": "The package initializes VALUES[3] to 5, and the inner block explicitly copies data::VALUES despite the local VALUES. A standalone top on xezim 0.11.7 reads 0 from data::VALUES[3], VALUES[3], A[3] and N, and both fallback branches run. Spelling the same [3:2] dimensions after each declarator yields the expected 5 and 7. Changing only the package declaration or only the copies still produces -1 and -1."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::implicit_nested_module_instance",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_implicit_nested_module",
+      "note": "The portless nested counter has no explicit instantiation, so its implicit instance is named counter. In an isolated top, xezim 0.11.7 prints X for counter.n and 6 for chosen.n after initialization. Instantiating counter explicitly and reading that instance gives 23 for observed, as does using two explicit top-level definitions. With only counter present, its implicit instance reads X and an explicit one reads 17."
     }
   ]
 }
