@@ -1,1 +1,6 @@
-Limit callback qualifier shadowing to declarations visible at the call site, including generate and loop scopes (#7415).
+Revision history for #7415:
+
+rev 2 (content) 2026-12-29 05:29 UTC — Limit callback qualifier shadowing to declarations visible at the call site, including generate and loop scopes (#7415).
+rev 1 (initial) 2026-12-29 05:29 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7415,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"6480e887355fb934067df7c0154414e81ac752e9","timestamp_iso":"2026-12-29T05:29:09Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"6480e887355fb934067df7c0154414e81ac752e9","new_sha":"7b67ec39ca5d3fc688fa4d78ce859b602b3710a4","timestamp_iso":"2026-12-29T05:29:09Z","reason":"Limit callback qualifier shadowing to declarations visible at the call site, including generate and loop scopes (#7415).","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6480e887355fb934067df7c0154414e81ac752e9...7b67ec39ca5d3fc688fa4d78ce859b602b3710a4"}]} -->
