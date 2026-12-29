@@ -2052,3 +2052,95 @@ endmodule
 "#)
   (top Top) (run_until 6)
   (assert_eq first_sum 7) (assert_eq last_sum 13))
+
+(case interface_ref_chain
+  ; The nested instance aliases the enclosing reference. It is an
+  ; interface instance even when its member denotes a port.
+  (source "nested.sv" #"
+interface Leaf(ref int data);
+    task automatic write(input int item);
+        data = item;
+    endtask
+    modport writer(import write);
+endinterface
+interface Wrapper(ref int value);
+    Leaf leaf(value);
+endinterface
+module Client(Leaf.writer port);
+    initial port.write(17);
+endmodule
+module Top(output int seen, direct);
+    int state = 2;
+    Wrapper outer(state);
+    Leaf writer(state);
+    Client client(writer);
+    initial begin
+        #1 seen = state;
+        outer.leaf.write(23);
+        direct = state;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq seen 17) (assert_eq direct 23))
+
+(case generated_interface_ref_storage
+  ; 27.3. Each generated instance shares storage with its own local variable.
+  (source "generated_ref.sv" #"
+interface Bus(ref int value);
+    task automatic increment(); value++; endtask
+endinterface
+module Top(output int outer, a, b, local_read);
+    int value = 7;
+    for (genvar i = 0; i < 2; ++i) begin : g
+        int value = 10 + i;
+        Bus bus(.value(value));
+        initial #1 bus.increment();
+    end
+    if (1) begin : inner
+        int word;
+        Bus bus(word);
+        initial begin
+            #1 bus.value = 42;
+            local_read = word;
+        end
+    end
+    initial begin
+        #2 outer = value;
+        a = g[0].value;
+        b = g[1].value;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq outer 7) (assert_eq a 11) (assert_eq b 12)
+  (assert_eq local_read 42))
+
+(case unpacked_interface_ref_storage
+  ; 23.3.3.2. A whole structure connects all of its fields by reference.
+  (source "record_ref.sv" #"
+package p;
+    typedef struct { int id; byte data; } item_t;
+    typedef struct { item_t item; int count; } packet_t;
+endpackage
+interface Bus(ref p::packet_t packet);
+    task automatic update();
+        packet.item.id = packet.count + 1;
+        packet.item.data = 7;
+    endtask
+endinterface
+module Top(output int id, data, seen);
+    p::packet_t original;
+    Bus bus(original);
+    initial begin
+        #1 original.count = 41;
+        bus.update();
+        id = original.item.id;
+        data = original.item.data;
+        original.item.data = 9;
+        seen = bus.packet.item.data;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq id 42) (assert_eq data 7) (assert_eq seen 9))

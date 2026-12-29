@@ -440,12 +440,29 @@ pub(super) fn signals_from_scope_with_declaration_ranges(
     type_aliases: &TypeAliases,
     preserve_parameters: bool,
 ) -> Result<Vec<Signal>, AnalyzerError> {
+    let items = generate::items(syntax_tree, session, const_env, type_aliases)?;
+    signals_from_items(
+        syntax_tree,
+        session,
+        items.iter(),
+        type_aliases,
+        preserve_parameters,
+    )
+}
+
+pub(super) fn signals_from_items<'a>(
+    syntax_tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    items: impl Iterator<Item = &'a generate::Item>,
+    type_aliases: &TypeAliases,
+    preserve_parameters: bool,
+) -> Result<Vec<Signal>, AnalyzerError> {
     let mut signals = Vec::new();
     // A variable or net type names a type visible in the design element or
     // in its generate block, whose typedefs `item` binds (IEEE 1800-2023
     // 6.18).
     let declarations = types::scope_type_declarations(syntax_tree)?;
-    for item in generate::items(syntax_tree, session, const_env, type_aliases)?.iter() {
+    for item in items {
         let mut env = std::borrow::Cow::Borrowed(&*item.env);
         let syntax_tree = &item.scoped(syntax_tree);
         if preserve_parameters {

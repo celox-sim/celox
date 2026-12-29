@@ -46,6 +46,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus 13.0 rejects the generic mailbox declaration in an interface that exposes the handle by reference (IEEE 1800-2023 15.4, 23.3.3.2, 25.5).",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/mailboxes.vtest"
+        ],
+        "id": "sv_icarus_interface_mailbox_ref",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects the generic mailbox declaration in an interface that exposes the handle by reference (IEEE 1800-2023 15.4, 23.3.3.2, 25.5).",
+        "upstream": []
+      },
+      "name": "mailboxes::mailbox_ref_port",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:2: syntax error\n<case>/source_0.sv:2: error: Invalid module instantiation\n",
       "expectation": "Simulation",
       "name": "mailboxes::messages_come_out_in_put_order",

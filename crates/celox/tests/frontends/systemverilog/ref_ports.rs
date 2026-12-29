@@ -2088,6 +2088,26 @@ fn ordinary_const_variables_cannot_receive_output_or_inout_connections() {
 }
 
 #[test]
+fn interface_ref_ports_require_equivalent_variables() {
+    for (formal, declaration, actual, error) in [
+        ("int", "", "", "must be connected to a variable"),
+        ("logic", "wire logic v;", "v", "a net cannot"),
+        ("int", "const int v = 1;", "v", "a constant cannot"),
+        ("int", "int unsigned v;", "v", "equivalent type"),
+        ("bit", "logic v;", "v", "equivalent type"),
+        ("mailbox", "mailbox #(int) v;", "v", "equivalent type"),
+    ] {
+        assert_sv_rejected(
+            &format!(
+                "interface Bus(ref {formal} data); endinterface
+                 module Top; {declaration} Bus bus(.data({actual})); endmodule"
+            ),
+            error,
+        );
+    }
+}
+
+#[test]
 fn ref_port_illegal_syntax_and_connection_cases_are_rejected() {
     let cases = [
         (

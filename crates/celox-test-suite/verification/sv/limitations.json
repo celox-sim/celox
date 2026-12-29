@@ -792,6 +792,7 @@
         "interfaces::elaborates_net_members_typedefs_and_localparams",
         "interfaces::forwards_header_ports_through_modports",
         "interfaces::infers_directions_of_ports_without_modport",
+        "interfaces::interface_ref_chain",
         "interfaces::mixes_module_contracts_with_local_interface_connections",
         "interfaces::overrides_body_parameters_and_drives_members_from_imported_functions",
         "interfaces::reads_undriven_interface_members_as_unknown",
@@ -3464,6 +3465,7 @@
       "icarus": [
         "interfaces::forwarded_struct_view",
         "interfaces::interface_struct_member_bindings",
+        "interfaces::unpacked_interface_ref_storage",
         "mailboxes::virtual_record_array_element",
         "mailboxes::virtual_record_receive",
         "unpacked_structs::assignment_patterns",
@@ -4259,6 +4261,7 @@
         "mailboxes::first_hierarchical_mailbox_argument",
         "mailboxes::hierarchical_mailbox_destinations",
         "mailboxes::imported_task_updates_mailbox",
+        "mailboxes::mailbox_ref_port",
         "mailboxes::virtual_record_receive",
         "virtual_interfaces::virtual_record_snapshot"
       ]
@@ -4293,6 +4296,54 @@
     "cases": {
       "verilator": [
         "virtual_interfaces::virtual_string_updates"
+      ]
+    }
+  },
+  {
+    "id": "sv_icarus_generated_interface_ref",
+    "category": "simulator_unsupported",
+    "phase": "compile",
+    "observed_version": "Icarus 13.0",
+    "reason": "Icarus 13.0 rejects the ref port declaration of an interface instantiated in a generate block (IEEE 1800-2023 23.3.3.2 and 27.3). Verilator and xezim pass the same case.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/interfaces.vtest"
+    ],
+    "cases": {
+      "icarus": [
+        "interfaces::generated_interface_ref_storage"
+      ]
+    }
+  },
+  {
+    "id": "sv_icarus_interface_clocking_ref",
+    "category": "simulator_unsupported",
+    "phase": "compile",
+    "observed_version": "Icarus 13.0",
+    "reason": "Icarus 13.0 rejects a clocking block in an interface whose clock and data are reference ports (IEEE 1800-2023 14.9, 23.3.3.2). Verilator passes this case.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/clocking.vtest"
+    ],
+    "cases": {
+      "icarus": [
+        "clocking::clocking_ref_ports"
+      ]
+    }
+  },
+  {
+    "id": "sv_icarus_interface_mailbox_ref",
+    "category": "simulator_unsupported",
+    "phase": "compile",
+    "observed_version": "Icarus 13.0",
+    "reason": "Icarus 13.0 rejects the generic mailbox declaration in an interface that exposes the handle by reference (IEEE 1800-2023 15.4, 23.3.3.2, 25.5).",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/mailboxes.vtest"
+    ],
+    "cases": {
+      "icarus": [
+        "mailboxes::mailbox_ref_port"
       ]
     }
   },
