@@ -7,7 +7,8 @@
       "known_issue": {
         "category": "simulator_unsupported",
         "evidence": [
-          "src/sv/cases/mailboxes.vtest"
+          "src/sv/cases/mailboxes.vtest",
+          "src/sv/cases/virtual_interfaces.vtest"
         ],
         "id": "sv_verilator_generic_mailbox_variable",
         "observed_version": "Verilator 5.054",
@@ -40,7 +41,8 @@
       "known_issue": {
         "category": "simulator_unsupported",
         "evidence": [
-          "src/sv/cases/mailboxes.vtest"
+          "src/sv/cases/mailboxes.vtest",
+          "src/sv/cases/virtual_interfaces.vtest"
         ],
         "id": "sv_verilator_generic_mailbox_variable",
         "observed_version": "Verilator 5.054",
@@ -62,7 +64,8 @@
       "known_issue": {
         "category": "simulator_unsupported",
         "evidence": [
-          "src/sv/cases/mailboxes.vtest"
+          "src/sv/cases/mailboxes.vtest",
+          "src/sv/cases/virtual_interfaces.vtest"
         ],
         "id": "sv_verilator_generic_mailbox_variable",
         "observed_version": "Verilator 5.054",
