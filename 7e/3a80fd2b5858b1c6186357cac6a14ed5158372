@@ -1,1 +1,1 @@
-Replay #7394 on the enum-default correction and distinguish paths forwarding the same declaring enum instance.
+Check each forwarding path independently when a shared enum reaches #7394 through parents at different depths.
