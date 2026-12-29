@@ -169,12 +169,16 @@ impl Lane {
                         B::LogicOr if w == 1 => u64::from(x != 0 || y != 0),
                         B::Eq | B::EqCase if wa == wb && w == 1 => u64::from(x == y),
                         B::Ne | B::NeCase if wa == wb && w == 1 => u64::from(x != y),
+                        // Bounds checks and index adjustment for dynamic bit selects.
+                        B::LtU if wa == wb && w == 1 => u64::from(x < y),
+                        B::GtU if wa == wb && w == 1 => u64::from(x > y),
                         B::GeU if wa == wb && w == 1 => u64::from(x >= y),
                         B::LeU if wa == wb && w == 1 => u64::from(x <= y),
                         B::LtS if wa == wb && w == 1 => {
                             let sign = 1u64 << (wa - 1);
                             u64::from((x ^ sign) < (y ^ sign))
                         }
+                        B::Add if wa == w && wb == w => x.wrapping_add(y),
                         B::Sub if wa == w && wb == w => x.wrapping_sub(y),
                         B::Shl if wa == w && y < w as u64 => x << y,
                         B::Shr if wa == w && y < w as u64 => x >> y,
@@ -457,6 +461,73 @@ mod tests {
             *offset += 1;
         }
         assert!(check(&code).is_none());
+    }
+
+    #[test]
+    fn native_word_checks_guarded_dynamic_lookups() {
+        // Only indices 1 and 2 select a set bit. Indices 0 and 3 would
+        // also select set bits without the two bounds checks. Each lane
+        // uses two adjacent bits of the same source.
+        let mut u = empty();
+        let mut c = Code::new(&mut u);
+        let src = c.reg(16);
+        let mut imm = |width, n: u64| {
+            let r = c.reg(width);
+            c.out.push(I::Imm(r, SIRValue::new(n)));
+            r
+        };
+        let table = imm(5, 0b1_1110);
+        let zero = imm(1, 0);
+        let lower = imm(3, 1);
+        let upper = imm(3, 2);
+        let fallback = imm(3, 0);
+        let addend = c.reg(3);
+        let mut parts = Vec::new();
+        for i in (0..8).rev() {
+            let hi = c.reg(1);
+            let lo = c.reg(1);
+            let index = c.reg(3);
+            let below = c.reg(1);
+            let above = c.reg(1);
+            let bad = c.reg(1);
+            let offset = c.reg(3);
+            let guarded = c.reg(3);
+            let shifted = c.reg(5);
+            let bit = c.reg(1);
+            c.out.extend([
+                I::Slice(hi, src, 2 * i + 1, 1),
+                I::Slice(lo, src, 2 * i, 1),
+                I::Concat(index, vec![zero, hi, lo]),
+                I::Binary(below, index, B::LtU, lower),
+                I::Binary(above, index, B::GtU, upper),
+                I::Binary(bad, below, B::Or, above),
+                I::Binary(offset, index, B::Add, addend),
+                I::Mux(guarded, bad, fallback, offset),
+                I::Binary(shifted, table, B::Shr, guarded),
+                I::Slice(bit, shifted, 0, 1),
+            ]);
+            parts.push(bit);
+        }
+        let dst = c.reg(8);
+        let check = |offset: u64| {
+            let imm = I::Imm(addend, SIRValue::new(offset));
+            let mut defs: Defs<'_> = c
+                .out
+                .iter()
+                .map(|i| (i.defined_register().unwrap(), i))
+                .collect();
+            defs.insert(addend, &imm);
+            analyze(c.unit, &defs, dst, &parts)
+        };
+        let plan = check(1).unwrap();
+        assert_eq!(plan.inputs, [(src, 1), (src, 0)]);
+        assert_eq!(plan.stride, 2);
+        assert_eq!(plan.truth, 0x6666);
+
+        // Three-bit addition wraps: indices 1 and 2 become 0 and 1.
+        assert_eq!(check(7).unwrap().truth, 0x2222);
+        // Index 2 plus 3 reaches the table width, so decline the rewrite.
+        assert!(check(3).is_none());
     }
 
     #[test]
