@@ -2473,12 +2473,35 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: Unbounded ('$') outside of queue or string operations",
                         ),
+                        (
+                            "icarus",
+                            "hierarchy::array_parameter_typedef_copies_and_initializers",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Unable to evaluate parameter a value",
+                        ),
+                        ("xezim", "hierarchy::array_parameter_typedef_copies_and_initializers") => {
+                            (
+                                "mismatch",
+                                "execute",
+                                "assert_eq first: expected 0x15, got 0x0",
+                            )
+                        }
+                        ("xezim", "hierarchy::imported_array_constants_in_generate_conditions") => {
+                            (
+                                "mismatch",
+                                "execute",
+                                "assert_eq first: expected 0x5, got 0xffffffff",
+                            )
+                        }
                         ("icarus", "hierarchy::large_array_parameter_elements_are_constants") => {
                             ("compile_error", "compile", "Invalid module item.")
                         }
                         (
                             "icarus",
                             "hierarchy::generated_array_parameters_in_instance_overrides"
+                            | "hierarchy::imported_array_constants_in_generate_conditions"
                             | "hierarchy::wide_array_parameter_elements",
                         ) => (
                             "compile_error",

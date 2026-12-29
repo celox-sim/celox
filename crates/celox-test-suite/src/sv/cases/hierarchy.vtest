@@ -2437,3 +2437,55 @@ endmodule
   "#)
   (top Top) (run_until 0)
   (assert_eq left 45) (assert_eq right 56) (assert_eq sum 113))
+
+(case array_parameter_typedef_copies_and_initializers
+  (source "array_parameter_typedef.sv" #"
+    module Top(output int first, middle, last, generated);
+      typedef int row_t[5:3];
+      localparam row_t a = '{11,12,13}, b = '{21,22,23};
+      localparam row_t selected = 1'b0 ? a : b;
+      localparam row_t copied = selected;
+      localparam int value = copied[4];
+      const row_t initialized = copied;
+      if (1) begin: g
+        localparam row_t named = a;
+        initial generated = named[4];
+      end
+      initial begin
+        first = initialized[5];
+        middle = value;
+        last = selected[3];
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 21)
+  (assert_eq middle 22)
+  (assert_eq last 23)
+  (assert_eq generated 12))
+
+(case imported_array_constants_in_generate_conditions
+  (source "imported_array_conditions.sv" #"
+    package data;
+      typedef int row_t[3:2];
+      localparam row_t VALUES = '{5,6};
+    endpackage
+    module Top(output int first, second);
+      import data::*;
+      if (1) begin: g
+        localparam row_t A = VALUES;
+        localparam int N = A[3];
+        if (N == 5) initial first = N;
+        else initial first = -1;
+        if (1) begin: inner
+          localparam int VALUES[3:2] = '{1,2};
+          localparam row_t B = data::VALUES;
+          if (B[2] == 6) initial second = VALUES[3] + B[2];
+          else initial second = -1;
+        end
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 5)
+  (assert_eq second 7))

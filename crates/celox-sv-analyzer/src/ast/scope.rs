@@ -407,6 +407,21 @@ pub(super) fn split_marker(key: &str) -> Option<(&str, &str)> {
 }
 
 impl ScopeSymbols {
+    /// Constant arrays are exported as signals and their initializing
+    /// assignments. A package import can also expose a local alias.
+    pub(super) fn array_parameter_values(&self) -> impl Iterator<Item = (String, Expr)> + '_ {
+        self.initial_processes.iter().flat_map(|process| {
+            process.body.iter().filter_map(|statement| match statement {
+                Stmt::Assign {
+                    lhs: LValue::Ident(name),
+                    rhs,
+                    ..
+                } => Some((name.clone(), rhs.clone())),
+                _ => None,
+            })
+        })
+    }
+
     /// The signal bound to a hierarchical or interface path in this scope.
     /// A qualified reference to this module keeps the module declaration's
     /// storage and shape when a local declaration hides its simple name.

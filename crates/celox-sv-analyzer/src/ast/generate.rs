@@ -781,6 +781,7 @@ struct Scope {
     literals: SharedMap<Expr>,
     // An iteration inherits its surrounding declarations until it binds one of its own.
     parameters: Arc<Vec<Parameter>>,
+    array_shapes: SharedMap<VariableDimensions>,
     dimension_source: std::sync::Weak<Vec<Parameter>>,
     parameter_dimensions: Arc<VariablePackedDimensions>,
     qualified_types: SharedAliases,
@@ -801,6 +802,88 @@ impl Scope {
         {
             Arc::make_mut(&mut self.parameters).retain(|p| p.name() != name);
         }
+    }
+
+    /// Give later declarations and nested generate conditions the
+    /// constants of an array of this block, including an array copied
+    /// from an enclosing scope (6.20.2, 27.2).
+    fn array_constants(
+        &mut self,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        aliases: &TypeAliases,
+        module_aliases: &TypeAliases,
+        name: &str,
+        parameter: &celox_sv_syntax::Parameter,
+    ) -> Converted<()> {
+        let Some(root) = parameters::ownership::default(parameter) else {
+            return Ok(());
+        };
+        let mut dims =
+            PackedDimensions::new(Arc::clone(&self.parameter_dimensions), &self.env, aliases);
+        dims.parameter_values = self.literals.clone();
+        // Package and compilation-unit arrays have both a declared
+        // shape and a value. Import them before selecting which nested
+        // blocks to elaborate (26.3, 27.5).
+        dims.array_parameter_values.extend(
+            self.imported
+                .array_parameter_values()
+                .filter(|(name, _)| !self.shadowed.contains(name)),
+        );
+        for signal in &self.imported.signals {
+            if dims.array_parameter_values.contains_key(signal.name()) {
+                dims.insert(
+                    signal.name().to_string(),
+                    procedural::dimensions_from_type(signal.r#type()),
+                );
+            }
+        }
+        for (local, target) in self.block_imports().bindings() {
+            if let Some(value) = dims.array_parameter_values.get(target).cloned()
+                && let Some(shape) = dims.get(target).cloned()
+            {
+                dims.array_parameter_values.insert(local.clone(), value);
+                dims.insert(local.clone(), shape);
+            }
+        }
+        let mut inherited = HashSet::default();
+        for source in native_expression_dependencies(root, tree.declarations()) {
+            let Some(text) = parameters::array_parameter_literal(&source, &self.env) else {
+                continue;
+            };
+            dims.array_parameter_values
+                .insert(source.clone(), Expr::Literal(text));
+            if let Some(shape) = self.array_shapes.get(&source) {
+                dims.insert(source, shape.clone());
+            } else {
+                inherited.insert(source);
+            }
+        }
+        if !inherited.is_empty() {
+            for array in array_parameters::array_parameters_from_scope(
+                tree,
+                session,
+                &self.env,
+                module_aliases,
+                &self.parameters,
+            )? {
+                let source = array.signal.name();
+                if inherited.contains(source) {
+                    dims.insert(
+                        source.to_string(),
+                        procedural::dimensions_from_type(array.signal.r#type()),
+                    );
+                }
+            }
+        }
+        if let Some((Some(elements), shape)) =
+            array_parameters::constant_elements_and_shape(parameter, tree, session, &dims)
+        {
+            self.array_shapes.insert(name.to_owned(), shape);
+            self.env
+                .extend(parameters::element_markers(name, &elements));
+        }
+        Ok(())
     }
 
     fn refresh_parameter_dimensions(&mut self) {
@@ -1454,6 +1537,7 @@ impl<'a> Elaborator<'a, '_> {
                 }
                 scope.literals.remove(&name);
                 scope.hide_parameter(&name);
+                scope.array_shapes.remove(&name);
                 scope.names.remove(&name);
                 Arc::make_mut(&mut scope.shadowed).insert(name.clone());
                 pending.push((name, *id, dependencies, single));
@@ -1573,19 +1657,8 @@ impl<'a> Elaborator<'a, '_> {
                         else {
                             self.local_array_parameter(scope, &name, id)?;
                             order.complete(next);
-                            let Some(ready) = order.peek_ready().filter(|ready| {
-                                *ready >= signal_count
-                                    && pending[*ready - signal_count]
-                                        .as_ref()
-                                        .is_some_and(|(_, _, _, single)| *single)
-                            }) else {
-                                break;
-                            };
-                            next = order
-                                .pop_ready()
-                                .expect("the ready frontier was just inspected");
-                            debug_assert_eq!(next, ready);
-                            continue;
+                            // Resume with the array's element constants.
+                            break;
                         };
                         constants::bind_generate_parameter_with_types(
                             &self.tree,
@@ -1677,22 +1750,36 @@ impl<'a> Elaborator<'a, '_> {
         name: &str,
         id: celox_sv_syntax::BodyItemId,
     ) -> Result<(), AnalyzerError> {
-        let is_array = parameters::ownership::body(id, &self.tree)?
+        let authored = parameters::ownership::body(id, &self.tree)?;
+        let parameter = authored
             .iter()
-            .any(|parameter| {
-                instances::normalize_identifier(&parameter.name.spelling) == name
-                    && array_parameters::is_array_parameter(parameter, self.tree.declarations())
-            });
-        if !is_array {
-            return Err(AnalyzerError::Unsupported(format!(
-                "generate-local parameter `{name}`"
-            )));
+            .find(|parameter| instances::normalize_identifier(&parameter.name.spelling) == name);
+        if let Some(parameter) = parameter
+            && array_parameters::uses_signal_representation(
+                parameter,
+                &self.tree,
+                self.session,
+                &scope.env,
+                &self.aliases,
+            )?
+        {
+            scope.array_constants(
+                &self.tree,
+                self.session,
+                &self.aliases,
+                self.module_aliases,
+                name,
+                parameter,
+            )?;
+            scope.names.insert(
+                name.to_string(),
+                format!("{}.{}", scope.path, scope_component(name)),
+            );
+            return Ok(());
         }
-        scope.names.insert(
-            name.to_string(),
-            format!("{}.{}", scope.path, scope_component(name)),
-        );
-        Ok(())
+        Err(AnalyzerError::Unsupported(format!(
+            "generate-local parameter `{name}`"
+        )))
     }
 
     fn prepare_block_contents(
