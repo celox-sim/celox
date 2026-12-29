@@ -190,6 +190,7 @@ pub(super) fn lower_instances(
                         actual_expr: connection.actual_expr().cloned(),
                         bound_pattern: connection.bound_pattern().cloned(),
                         union_actual: connection.unpacked_union_actual(),
+                        record_array: connection.fixed_record_array_actual(),
                         array_operand: connection.array_assignment_operand().cloned(),
                     })
                     .collect(),
@@ -357,6 +358,13 @@ pub(super) fn const_expr_from_i128(value: i128) -> sv::ir::ConstExpr {
     }
 }
 
+/// An unpacked port takes a whole row if the slowest varying dimension
+/// matches the instance array and the remaining dimensions match the port
+/// (23.3.3.5). A singleton array also consumes its outer dimension.
+pub(super) fn distributes_row(actual: &[usize], port: &[usize], count: usize) -> bool {
+    !port.is_empty() && actual.split_first() == Some((&count, port))
+}
+
 /// Position is in declaration order. Unpacked elements are laid out
 /// first-to-last, whereas a packed vector starts with its low bits.
 pub(super) fn element_lsb(
@@ -449,7 +457,16 @@ pub(super) fn array_element_connections(
                     None,
                 ));
             }
-            if actual_width == port_width {
+            let variable = match actual_expr {
+                sv::ir::Expr::Ident(name) => parent_signal_names
+                    .get(name)
+                    .and_then(|id| parent_variables.get(id)),
+                _ => None,
+            };
+            let row = variable.is_some_and(|var| {
+                distributes_row(&var.array_dims, &port_var.array_dims, count)
+            });
+            if !row && actual_width == port_width {
                 return Ok(connection.clone());
             }
             // Any other width is an error (IEEE 1800-2023 23.3.3.5), including
@@ -467,18 +484,29 @@ pub(super) fn array_element_connections(
             if actual_width as u128 != distributed_width {
                 return Err(mismatch());
             }
-            let sv::ir::Expr::Ident(name) = actual_expr else {
+            let Some(var) = variable else {
                 return Err(unsupported(format!(
                     "`{}` is split between the elements only from a named vector or array",
                     connection.formal
                 )));
             };
-            let variable = parent_signal_names
-                .get(name)
-                .and_then(|id| parent_variables.get(id));
-            let Some(lsb) = variable.and_then(|var| {
+            let offset = if row {
+                if var.signed != port_var.signed
+                    || var.is_4state != port_var.is_4state
+                    || var.value_kind != port_var.value_kind
+                    || var.float != port_var.float
+                {
+                    return Err(ParserError::illegal_context(
+                        "systemverilog module instance array connection",
+                        format!("port `{}` requires an equivalent array element type", connection.formal),
+                        None,
+                    ));
+                }
+                position.checked_mul(port_width)
+            } else {
                 element_lsb(&var.array_dims, &var.packed_ranges, position, count, port_width)
-            }) else {
+            };
+            let Some(lsb) = offset else {
                 return Err(unsupported(format!(
                     "`{}` is split between the elements only from a vector declared [N-1:0]",
                     connection.formal
@@ -490,6 +518,11 @@ pub(super) fn array_element_connections(
                 lsb: sv::ir::ConstExpr::Literal(lsb.to_string()),
                 signed: false,
             };
+            let operand = if row {
+                array_assignment_value(port_var)
+            } else {
+                array_assignment_value(var).map(|_| sv::ir::ArrayAssignmentValue::Packed(port_width as u128))
+            };
             Ok(LoweredSvPortConnection {
                 formal: connection.formal.clone(),
                 actual: connection.actual.clone(),
@@ -498,11 +531,12 @@ pub(super) fn array_element_connections(
                 union_actual: connection.union_actual.map(|actual| {
                     design.and_then(|d| d.union_port_array_element(actual)).unwrap_or(actual)
                 }),
-                array_operand: variable.and_then(array_assignment_value).map(|_| {
-                    sv::ir::ArrayAssignmentOperand {
-                        value: sv::ir::ArrayAssignmentValue::Packed(port_width as u128),
-                        site: connection.array_operand.as_ref().and_then(|actual| actual.site.clone()),
-                    }
+                record_array: connection.record_array.and_then(|array| {
+                    design?.record_port_array_element(array)
+                }),
+                array_operand: operand.map(|value| sv::ir::ArrayAssignmentOperand {
+                    value,
+                    site: connection.array_operand.as_ref().and_then(|actual| actual.site.clone()),
                 }),
             })
         })
@@ -582,7 +616,9 @@ pub(super) fn check_aggregate_port_connections(
             None
         };
         let formal_array = port.r#type().fixed_record_array();
-        let actual_array = actual.and_then(sv::ir::Type::fixed_record_array);
+        let actual_array = actual
+            .and_then(sv::ir::Type::fixed_record_array)
+            .or_else(|| design.record_port_array_shape(connection.record_array?));
         if formal_array != actual_array {
             return Err(ParserError::illegal_context(
                 "systemverilog unpacked structure port connection",
@@ -720,6 +756,7 @@ pub(super) fn expand_structure_connections<'a>(
                     actual_expr: Some(value),
                     bound_pattern: None,
                     union_actual: None,
+                    record_array: None,
                     array_operand: None,
                 });
             }
@@ -768,6 +805,7 @@ pub(super) fn expand_structure_connections<'a>(
                 actual_expr: Some(sv::ir::Expr::Ident(actual)),
                 bound_pattern: None,
                 union_actual: None,
+                record_array: None,
                 array_operand: None,
             });
         }

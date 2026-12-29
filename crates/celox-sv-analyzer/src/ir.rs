@@ -1845,6 +1845,10 @@ impl ParameterOverride {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnionPortType(pub(crate) crate::ast::semantic_types::TyId);
 
+/// The fixed array type of a record port actual in the published type table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordArrayPortType(pub(crate) crate::ast::semantic_types::TyId);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortConnection {
     formal: String,
@@ -1852,6 +1856,7 @@ pub struct PortConnection {
     actual_expr: Option<Expr>,
     bound_pattern: Option<crate::ast::BoundPattern>,
     pub(crate) union_actual: Option<UnionPortType>,
+    pub(crate) record_array: Option<RecordArrayPortType>,
     array_operand: Option<ArrayAssignmentOperand>,
 }
 
@@ -1915,6 +1920,7 @@ impl PortConnection {
             bound_pattern,
             array_operand,
             union_actual: None,
+            record_array: None,
         }
     }
 
@@ -1938,6 +1944,10 @@ impl PortConnection {
 
     pub fn unpacked_union_actual(&self) -> Option<UnionPortType> {
         self.union_actual
+    }
+
+    pub fn fixed_record_array_actual(&self) -> Option<RecordArrayPortType> {
+        self.record_array
     }
 
     pub fn array_assignment_operand(&self) -> Option<&ArrayAssignmentOperand> {
