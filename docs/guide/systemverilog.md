@@ -83,7 +83,7 @@ For a partially supported feature, check the specific form and data type you use
 
 | Category | Summary | Reference |
 | --- | --- | --- |
-| **Not supported** | Pulse style and cancellation declarations in `specify` blocks | [Unsupported features](./systemverilog-reference#what-is-not-supported) |
+| **Not supported** | Pulse style and cancellation declarations in `specify` blocks and PLA modeling tasks (20.16) | [Unsupported features](./systemverilog-reference#what-is-not-supported) |
 | **Partially supported** | Examples include checkers, timing checks, module path pulse limits, `disable`, `fork`, `inside`, `case … inside`, interfaces, classes, assertions, coverage and system tasks | [Partially supported features](./systemverilog-reference#partial-support) |
 | **Narrow limitations** | Specific restrictions such as non-ANSI port expressions, and loop unrolling bounds | [Narrow limitations](./systemverilog-reference#narrow-limitations) |
 | **Deviations (standard code)** | Deliberate differences on valid IEEE 1800-2023 code: program continuous assignment region, cross-module interface static storage, procedural `assign` override timing, run-time `%p`, and `$exit` warnings | [Deviations affecting standard code](./systemverilog-reference#deviations-standard-code) |
