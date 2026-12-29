@@ -1226,3 +1226,57 @@ endmodule
 "#)
   (top Top) (run_until 2)
   (assert_eq element 7) (assert_eq literal 42))
+
+(case calls_choose_a_sibling_in_the_enclosing_generate_block
+  (source "generate_sibling.sv" #"
+module Source #(parameter int BIAS = 0);
+    function automatic int adjust(input int value);
+        return value + BIAS;
+    endfunction
+endmodule
+module Client(output int value);
+    initial value = src.adjust(40);
+endmodule
+module Top(output int first, second, outer);
+    Source #(.BIAS(3)) src();
+    int selected[2];
+    for (genvar i = 0; i < 2; i++) begin : row
+        Source #(.BIAS(i + 1)) src();
+        Client c(selected[i]);
+    end
+    Client c(outer);
+    assign first = selected[0];
+    assign second = selected[1];
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq first 41) (assert_eq second 42) (assert_eq outer 43))
+
+(case interface_calls_choose_the_sibling_of_each_instance
+  (source "interface_sibling.sv" #"
+module Source #(parameter int BIAS = 0);
+    function automatic int adjust(input int value);
+        return value + BIAS;
+    endfunction
+endmodule
+interface Client;
+    function automatic int read_value();
+        return src.adjust(40);
+    endfunction
+endinterface
+module Top(output int first, second, outer);
+    Source #(.BIAS(3)) src();
+    int selected[2];
+    for (genvar i = 0; i < 2; i++) begin : row
+        Source #(.BIAS(i + 1)) src();
+        Client c();
+        initial selected[i] = c.read_value();
+    end
+    Client c();
+    initial outer = c.read_value();
+    assign first = selected[0];
+    assign second = selected[1];
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq first 41) (assert_eq second 42) (assert_eq outer 43))

@@ -220,11 +220,7 @@ pub(super) fn enter_call(
         if let Some(components) =
             hierarchical_callee(tree, session, *expression, native, dimensions)
         {
-            return Err(AnalyzerError::HierarchicalReference {
-                path: components.join("."),
-                components,
-                interface: None,
-            });
+            return Err(interface_binding::unresolved_call(tree, components));
         }
         return Err(unsupported("method or randomize call"));
     };

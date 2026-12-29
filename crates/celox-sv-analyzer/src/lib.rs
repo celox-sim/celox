@@ -499,6 +499,15 @@ pub struct InterfaceBodyScope {
     pub interface: String,
 }
 
+impl InterfaceBodyScope {
+    /// A call in a generated interface is resolved in the scope that
+    /// instantiated it. Distinguish its spelling from the same call in
+    /// the host or in another interface (23.8).
+    pub fn call_key(handle: &str, path: &str) -> String {
+        format!("{path} (from interface {handle})")
+    }
+}
+
 impl miette::Diagnostic for AnalyzerError {}
 
 /// Roadmap issue for the SystemVerilog frontend, used for rejections that have
