@@ -289,6 +289,20 @@ fn members_of(
             })
         })
         .collect();
+    // Elaborated enumerators already carry the specialization's type
+    // and full literal, including X/Z and values wider than i128 (6.19).
+    let mut literals = module.enum_literals().iter().collect::<Vec<_>>();
+    literals.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    members.extend(
+        literals
+            .into_iter()
+            .map(|(name, (literal, ty))| VirtualInterfaceMember {
+                name: name.clone(),
+                clocking_input: None,
+                r#type: MemberType::Enumerator(ty.clone(), literal.clone()),
+                is_net: false,
+            }),
+    );
     // A virtual drive also needs a placeholder for each target of
     // a hierarchical output connection. The signature keeps nested
     // variables as internal signals, outside the interface's ports.
@@ -329,7 +343,13 @@ impl VirtualInterfaceDeclaration {
     /// The members that can be referenced by generated code, including
     /// storage private to the interface's tasks and functions.
     pub fn instance_members(&self) -> impl Iterator<Item = &VirtualInterfaceMember> {
-        self.members.iter().chain(&self.statics)
+        self.stored_members().chain(&self.statics)
+    }
+
+    /// An enumerator is a constant of the specialization, with no storage
+    /// or placeholder signal in the selected instance.
+    pub(super) fn stored_members(&self) -> impl Iterator<Item = &VirtualInterfaceMember> {
+        self.members.iter().filter(|m| m.enumerator().is_none())
     }
 
     /// Whether some members are objects that the subroutines' hierarchical
@@ -374,6 +394,8 @@ pub struct VirtualInterfaceMember {
 pub(crate) enum MemberType {
     /// A type that names no class.
     Value(Type),
+    /// The declared enum type and the value of one of its named constants.
+    Enumerator(Arc<Type>, String),
     /// A nested variable reachable through a clocking block only.
     ClockingTarget(Type),
     /// A handle or fixed array of handles (IEEE 1800-2023 8.4, 9.7).
@@ -383,6 +405,13 @@ pub(crate) enum MemberType {
 }
 
 impl VirtualInterfaceMember {
+    fn enumerator(&self) -> Option<&str> {
+        match &self.r#type {
+            MemberType::Enumerator(_, literal) => Some(literal),
+            _ => None,
+        }
+    }
+
     /// The type of the member as the analyses of `design` read it, such as
     /// that of a signal which denotes the member of an instance.
     pub fn declared_type(&self, design: &mut super::packages::Design) -> Type {
@@ -393,6 +422,7 @@ impl VirtualInterfaceMember {
     pub(super) fn type_in(&self, table: &mut semantic_types::TyTable) -> Type {
         match &self.r#type {
             MemberType::Value(ty) | MemberType::ClockingTarget(ty) => ty.clone(),
+            MemberType::Enumerator(ty, _) => ty.as_ref().clone(),
             MemberType::Handle(class, ranges) => {
                 let mut ty = classes::handle(table, class);
                 ty.unpacked_ranges_mut().clone_from(ranges);
@@ -1078,7 +1108,10 @@ pub(super) fn member<'a>(
             ty.interface
         ))
     })?;
+    // Modport directions constrain access to signals. Constants are
+    // visible through every view of the interface (25.5).
     if let Some(modport) = &ty.modport
+        && found.enumerator().is_none()
         && !declaration.modports[modport]
             .iter()
             .any(|(listed, _)| listed == member)
@@ -1108,19 +1141,26 @@ pub(super) fn placeholder(ty: &VirtualInterface, member: String) -> String {
     .name()
 }
 
-/// An error if member `member` of a virtual interface of type `ty` is an
-/// input of its modport, which may not be assigned (IEEE 1800-2023 25.5,
-/// 23.3.3.4).
+/// Reject writes to enumerators and modport inputs (IEEE 1800-2023
+/// 6.19, 25.5, 23.3.3.4).
 pub(super) fn check_write(
     state: &Session,
     ty: &VirtualInterface,
     member: &str,
 ) -> Result<(), AnalyzerError> {
+    let declaration =
+        declarations(state).and_then(|declarations| declarations.interfaces.get(&ty.key()));
+    if declaration
+        .and_then(|d| d.member(member))
+        .and_then(VirtualInterfaceMember::enumerator)
+        .is_some()
+    {
+        return types::invalid_enumeration(format!("cannot assign to enumerator `{member}`"));
+    }
     let Some(modport) = &ty.modport else {
         return Ok(());
     };
-    let input = declarations(state)
-        .and_then(|declarations| declarations.interfaces.get(&ty.key()))
+    let input = declaration
         .and_then(|declaration| declaration.modports.get(modport))
         .is_some_and(|members| {
             members
@@ -1180,7 +1220,7 @@ pub(super) fn member_signals(
             unresolved_net: false,
             net_resolution: NetResolution::Wire,
             net_drive: NetDrive::None,
-            is_const: false,
+            is_const: member.enumerator().is_some(),
             package_variable: None,
             hierarchical: None,
             shared_process_control: false,
@@ -1216,7 +1256,7 @@ pub(super) fn member_signals(
             package_variable: None,
             site: None,
         });
-        signals.extend(declaration.members.iter().map(|member| {
+        signals.extend(declaration.stored_members().map(|member| {
             let name = VirtualInterfaceSignal::Placeholder {
                 definition: DefinitionId::of(interface),
                 member: member.name.clone(),
@@ -1302,6 +1342,49 @@ pub(super) fn template(interface: &str, member: &str) -> String {
 
 type NativeMember = (celox_sv_syntax::ExprId, Arc<VirtualInterface>, String);
 
+/// A named constant is its own member even for X/Z or a value wider
+/// than the numeric domain used to look up a variable's name (6.19.5.6).
+pub(super) fn enumerator_name(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    dimensions: &PackedDimensions,
+) -> Converted<Option<NativeMember>> {
+    use celox_sv_syntax::ExprKind;
+    let callee = match &native.expression(id).kind {
+        ExprKind::Call {
+            expression,
+            arguments,
+        } if arguments.is_empty()
+            || matches!(arguments.as_slice(), [a] if a.name.is_none() && a.value.is_none()) =>
+        {
+            *expression
+        }
+        ExprKind::Member { .. } => id,
+        _ => return Ok(None),
+    };
+    if let ExprKind::Member {
+        expression,
+        separator,
+        name,
+    } = &native.expression(callee).kind
+        && separator == "."
+        && name.value() == "name"
+        && let Some(value) = native_member(tree, session, *expression, native, dimensions)
+    {
+        let access = value?;
+        if declarations(session)
+            .and_then(|d| d.interfaces.get(&access.1.key()))
+            .and_then(|d| d.member(&access.2))
+            .is_some_and(|m| m.enumerator().is_some())
+        {
+            return Ok(Some(access));
+        }
+    }
+    Ok(None)
+}
+
 /// The interface member an expression selects into, as `h.m[i]`,
 /// `h.m.f` or `h.cb.words[i].data`.
 pub(super) fn native_selected_member(
@@ -1358,7 +1441,7 @@ pub(super) fn selected_read(
     selected: Expr,
     dimensions: &PackedDimensions,
 ) -> Converted<Expr> {
-    let (_, signals) = self::member(session, ty, member)?;
+    let (found, signals) = self::member(session, ty, member)?;
     check_pure(&handle)?;
     let width = expr_static_width(tree, &selected, dimensions)
         .ok_or_else(|| unsupported(format!("width of a select of `{member}`")))?;
@@ -1369,7 +1452,14 @@ pub(super) fn selected_read(
     for (id, signal) in signals.into_iter().rev() {
         value = Expr::Mux {
             condition: Box::new(denotes(&handle, &id)),
-            then_expr: Box::new(rename(selected.clone(), &from, &signal)),
+            then_expr: Box::new(match found.enumerator() {
+                Some(literal) => replace(
+                    selected.clone(),
+                    &Expr::Ident(from.clone()),
+                    &Expr::Literal(literal.to_owned()),
+                ),
+                None => rename(selected.clone(), &from, &signal),
+            }),
             else_expr: Box::new(value),
         };
     }
@@ -1664,25 +1754,33 @@ pub(super) fn read(
 ) -> Converted<Expr> {
     let functions = &tree.functions;
     let (found, signals) = self::member(session, ty, member)?;
-    let found = found.clone().type_in(&mut session.types);
+    let found = found.clone();
+    let declared_type = found.type_in(&mut session.types);
     check_pure(&handle)?;
     let mut arms = Vec::new();
     for (id, signal) in signals {
-        arms.push((id, select(Expr::Ident(signal))?));
+        // Keep the null check even if every matching instance has the
+        // same enumerator (25.9).
+        let value = match found.enumerator() {
+            Some(literal) => Expr::Literal(literal.to_owned()),
+            None => Expr::Ident(signal),
+        };
+        arms.push((id, select(value)?));
     }
     // The width of the selected member as the scope reads it, or else as
     // the interface declares it: a scope outside the instances, such as a
     // package's class, does not see their signals.
     let declared = || {
-        casts::expr_type_from_type(functions, &found, &ConstEnv::default()).map(|shape| shape.width)
+        casts::expr_type_from_type(functions, &declared_type, &ConstEnv::default())
+            .map(|shape| shape.width)
     };
     let (width, signed) = match arms.first() {
         Some((_, value)) => (
             expr_static_width(tree, value, dimensions).or_else(declared),
             dimensions::expression_signedness(value, dimensions, &dimensions.const_env)
-                .unwrap_or_else(|| found.is_signed()),
+                .unwrap_or_else(|| declared_type.is_signed()),
         ),
-        None => (declared(), found.is_signed()),
+        None => (declared(), declared_type.is_signed()),
     };
     let width = width
         .ok_or_else(|| unsupported(format!("width of virtual interface member `{member}`")))?;

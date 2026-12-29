@@ -1864,6 +1864,30 @@ int step(int state) { return update(state); }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_reads_the_enum_member_of_a_virtual_interface() {
+        let sv = r#"interface Bus #(parameter int N = 1);
+    typedef enum int { IDLE, READY = N } code_t;
+    typedef enum logic [159:0] { START = 0, DONE = 160'h1_00000000_00000000_00000000_00000000 } wide_t;
+endinterface
+module top;
+    import "DPI-C" context function int step(input int value, input string state);
+    Bus #(42) bus();
+    virtual Bus #(42) view;
+    initial begin
+        view = bus;
+        if (step(view.READY, view.DONE.name()) != 43) $fatal(1, "expected the specialized value");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int step(int value, const char *state) { return strcmp(state, "DONE") ? 0 : value + 1; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
         let sv = r#"module Model;
     import "DPI-C" context function void combine(inout int pair[2]);
