@@ -452,8 +452,8 @@ pub(crate) struct LoweredSvInstance {
     /// For an element of an instance array: its position in declaration order
     /// and the number of elements.
     pub array_element: Option<(usize, usize)>,
-    /// The lower bound of the instance array, which numbers its elements.
-    pub array_index_base: usize,
+    /// The declared element index, independent of port slice order.
+    pub array_index: Option<i128>,
     /// See [`sv::ir::Instance::interface_actuals`].
     pub interface_actuals: Vec<(String, String)>,
     /// See [`sv::ir::Instance::interface_array_actuals`].

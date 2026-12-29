@@ -575,12 +575,8 @@ pub(super) fn propagate_force_signals(
     force_signals: &[String],
 ) {
     for instance in instances {
-        let name = if let Some((index, _)) = instance.array_element {
-            format!(
-                "{}[{}]",
-                instance.instance_name,
-                instance.array_index_base + index
-            )
+        let name = if let Some(index) = instance.element_index() {
+            celox_frontend_core::InstancePath::element_name(&instance.instance_name, index)
         } else {
             instance.instance_name.clone()
         };
