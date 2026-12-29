@@ -96,10 +96,17 @@ interface の `ref` ポートは、接続元と同じ変数を参照します（
 を宣言すると、`b.data` と `value` は同じ変数を指します。
 Celox は型が等価な変数全体の接続に対応しており、非パック構造体も渡せます。
 
+`interface Channel(ref mailbox messages)` のように mailbox の変数も接続できます。
+modport でも変数を参照渡しできます（25.5）。
+例えば `modport reader(clocking cb, ref messages)` を宣言すると、
+モニターは `Bus.reader p` ポートを通じて `@(p.cb)` でイベントを待ち、
+`p.messages = new()` で mailbox を置き換えられます。
+interface 側のハンドルも更新されます。先にコピーしておいたハンドルは元の mailbox を指したままです。
+
 | 観点 | 未対応 |
 | --- | --- |
 | **宣言** | interface 内の暗黙ネット・マクロ・コンパイラ指令。再帰的特殊化や64段を超える入れ子。interface 配列のメンバに対する変数宣言初期化子。使用先モジュールと異なる既定寿命（`interface automatic`） |
-| **modport と接続** | modport 内の `inout`・`ref`・式ポート・`export`。interface 宣言の `ref` ポートに `a[1]` のような固定長配列の要素を接続する形式。modport を指定しないポートに対する generate 構文からの書き込み、および DPI コールバックから呼び出されないモジュール内サブルーチンからの書き込み。modport 無しポートから non-ANSI モジュールへのメンバ接続 |
+| **modport と接続** | modport 内の `inout`・式ポート・`export`。interface 宣言の `ref` ポートに `a[1]` のような固定長配列の要素を接続する形式。modport を指定しないポートに対する generate 構文からの書き込み、および DPI コールバックから呼び出されないモジュール内サブルーチンからの書き込み。modport 無しポートから non-ANSI モジュールへのメンバ接続 |
 | **依存・名前・識別子** | ポート越しに使う interface のパラメータ・定数・型・メンバ宣言内でのメンバ参照。名前付き generate ブロック越しのパス（`g.h.x`）。内側のスコープでの interface インスタンス名・ポート名の再利用。interface を含むデザインでの `$` を含む識別子または単純識別子でないエスケープ識別子（展開が `$` を予約するため） |
 
 ### virtual interface {#virtual-interfaces}

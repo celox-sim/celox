@@ -2144,3 +2144,68 @@ endmodule
 "#)
   (top Top) (run_until 2)
   (assert_eq id 42) (assert_eq data 7) (assert_eq seen 9))
+
+(case shared_modport_references
+  ; The two modules can update the same object through their modports
+  ; even when the port is forwarded (23.3.3.2 and 25.5).
+  (source "ref.sv" #"
+interface Counter;
+    int value;
+    modport user(ref value);
+endinterface
+module Add(Counter.user p);
+    initial #1 p.value += 3;
+endmodule
+module Forward(Counter.user p);
+    Add user(p);
+endmodule
+module Scale(Counter p);
+    initial #2 p.value *= 5;
+endmodule
+module Top(output int got);
+    Counter c();
+    Forward one(c);
+    Scale two(c.user);
+    initial begin
+        c.value = 4;
+        #3 got = c.value;
+    end
+endmodule
+"#)
+  (top Top) (run_until 4) (assert_eq got 35))
+
+(case queue_through_modport_reference
+  ; A method can update the queue without assigning the member (7.10.2).
+  (source "queue.sv" #"
+interface Link;
+    int packets[$];
+    modport io(ref packets);
+endinterface
+module Send(Link.io link);
+    initial #1 link.packets.push_front(12);
+endmodule
+module Top(output int first, second);
+    Link bus();
+    Send s(bus);
+    initial begin
+        bus.packets.push_back(27);
+        #2 first = bus.packets.pop_front();
+        second = bus.packets.pop_front();
+    end
+endmodule
+"#)
+  (top Top) (run_until 3)
+  (assert_eq first 12) (assert_eq second 27))
+
+(case reject_modport_ref_net
+  ; A ref port connects to a variable (23.3.3.2).
+  (source "ref.sv" #"
+interface Bus;
+    wire signal;
+    modport user(ref signal);
+endinterface
+module Top;
+    Bus bus();
+endmodule
+"#)
+  (top Top) (expect reject))

@@ -420,6 +420,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "invalid design was accepted: interfaces::reject_modport_ref_net",
+      "expectation": "CompilationError",
+      "name": "interfaces::reject_modport_ref_net",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "interfaces::rewrites_nested_references_and_keeps_declaration_functions reads last with unknown bits in a two-state run",
       "expectation": "Simulation",
       "name": "interfaces::rewrites_nested_references_and_keeps_declaration_functions",

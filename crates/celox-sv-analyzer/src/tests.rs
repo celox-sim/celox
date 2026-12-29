@@ -5192,6 +5192,8 @@ fn resolves_declaration_dependencies_scopes_and_implicit_connections() {
     );
     for (modport, name, expected) in [
         ("modport m(input y);", "y", "a member"),
+        ("modport m(ref y);", "y", "a variable"),
+        ("wire w; modport m(ref w);", "w", "a variable"),
         ("modport m(input x, import typo);", "typo", "a function"),
         ("modport m(clocking x);", "x", "a clocking block"),
         ("modport m(clocking cb);", "cb", "a clocking block"),
@@ -5751,7 +5753,7 @@ fn rejects_unsupported_interface_uses() {
         ),
         (
             "interface I; logic a; modport m(inout a); endinterface",
-            "inout or ref modport port in interface `I`",
+            "inout modport port in interface `I`",
         ),
         (
             "interface I; function new(); endfunction endinterface",

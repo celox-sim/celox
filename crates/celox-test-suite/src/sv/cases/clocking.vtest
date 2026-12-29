@@ -3409,3 +3409,40 @@ endmodule
 "#)
   (top Top) (run_until 4)
   (assert_eq seen 37) (assert_eq written 7))
+
+(case clocking_with_mailbox_ref
+  ; A clocking modport can also expose the handle variable by reference.
+  ; Replacing it in the monitor updates the interface instance.
+  (source "cb.sv" #"
+interface Bus(input bit clk);
+    int data;
+    mailbox messages = new();
+    clocking cb @(posedge clk);
+        input data;
+    endclocking
+    modport reader(clocking cb, ref messages);
+endinterface
+module Monitor(Bus.reader p);
+    initial begin
+        @(p.cb);
+        p.messages = new();
+        p.messages.put(p.cb.data);
+    end
+endmodule
+module Top(output int status, message, retained);
+    bit clk;
+    Bus bus(clk);
+    Monitor monitor(bus);
+    mailbox previous;
+    initial begin
+        previous = bus.messages;
+        previous.put(int'(21));
+        #1 bus.data = 8;
+        #1 clk = 1; bus.data = 4;
+        #1 status = bus.messages.try_get(message) > 0;
+        if (previous.try_get(retained) > 0) status++;
+    end
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq status 2) (assert_eq message 8) (assert_eq retained 21))

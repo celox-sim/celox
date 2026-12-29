@@ -1911,6 +1911,10 @@
       "title": "A variable keeps its old value after an imported task writes a reference port",
       "standard": "IEEE 1800-2023 23.3.3.2, 25.5"
     },
+    "sv_ref_modport_net": {
+      "title": "A modport accepts a net as a reference port",
+      "standard": "IEEE 1800-2023 23.2.2.3, 23.3.3.2, 25.5"
+    },
     "sv_virtual_enum_sign_extension": {
       "title": "A negative byte enumerator read through a virtual interface is zero-extended on assignment to int",
       "standard": "IEEE 1800-2023 6.11.3, 6.19, 11.8, 25.9"
@@ -8863,6 +8867,14 @@
       "classification": "xezim_bug",
       "bug": "sv_ref_interface_port",
       "note": "The task assigns 17 to the variable connected by reference. The caller still reads the initial value 2 in xezim 0.11.7. Verilator and Celox report 17."
+    },
+    {
+      "suite": "sv",
+      "name": "interfaces::reject_modport_ref_net",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_modport_net",
+      "note": "The ref port denotes a wire. xezim 0.11.7 accepts the declaration. Slang reports InvalidRefArg on the declaration and Celox rejects it. Changing wire to logic supplies a variable."
     },
     {
       "suite": "sv",
