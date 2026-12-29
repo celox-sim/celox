@@ -369,7 +369,12 @@ impl ScopeElaboration<'_> {
         self.packed_dimensions.generated_subroutines = Arc::new(
             generate::SubroutineInstances::collect(&self.dpi_items, syntax_tree.declarations()),
         );
-        self.dpi_imports = dpi::imports(&self.dpi_items, syntax_tree, session, &self.type_aliases)?;
+        self.dpi_imports = dpi::imports(
+            &self.dpi_items,
+            syntax_tree,
+            session,
+            &self.packed_dimensions,
+        )?;
         // A direct DPI import has no SV body to copy. Bind the declaration
         // with the callee's types and the caller's hierarchical spelling.
         self.dpi_imports

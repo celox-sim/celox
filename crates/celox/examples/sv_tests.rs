@@ -1839,6 +1839,31 @@ int step(int c) { return change(c); }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_binds_type_references_in_callback_signatures() {
+        let sv = r#"module top;
+    if (1) begin : g
+        typedef enum int { IDLE = 17, READY = 42 } state_t;
+        state_t current;
+        import "DPI-C" context function type(READY) step(input type(current) state);
+        export "DPI-C" function update;
+        function automatic type(IDLE) update(input type(READY) state);
+            return state == IDLE ? READY : IDLE;
+        endfunction
+        initial begin
+            current = step(type(current)'(17));
+            if (current != READY) $fatal(1, "enum type reference");
+        end
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int step(int state) { return update(state); }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
         let sv = r#"module Model;
     import "DPI-C" context function void combine(inout int pair[2]);

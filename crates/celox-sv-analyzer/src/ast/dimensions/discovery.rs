@@ -460,7 +460,12 @@ fn declaration(
                 // The typedef names its type, as when the scope's typedefs
                 // are bound; that of a generate block is named by the path
                 // of its elaborated scope.
-                if top && !types::is_type_reference(native, alias) {
+                let generate = tree
+                    .generate_scope
+                    .as_ref()
+                    .filter(|scope| scope.holds(native, alias.tokens))
+                    .map(|scope| scope.path.as_ref());
+                if (top || generate.is_some()) && !types::is_type_reference(native, alias) {
                     let scope = types::declaring_scope(
                         classes::enclosing_unit(tree.declarations(), alias.tokens),
                         tree.declarations(),
@@ -469,7 +474,7 @@ fn declaration(
                         ty.has_enumeration(),
                         session,
                     );
-                    ty.name_declaration(scope, || types::declaration_name(tree, alias, None));
+                    ty.name_declaration(scope, || types::declaration_name(tree, alias, generate));
                 }
                 if context.constant_types.contains_key(&name(&alias.name)) {
                     context.constant_types.remove(&name(&alias.name));
