@@ -3446,3 +3446,105 @@ endmodule
 "#)
   (top Top) (run_until 4)
   (assert_eq status 2) (assert_eq message 8) (assert_eq retained 21))
+
+(case clockvar_record_snapshot
+  ; A whole copy and a member select see the same sample. Each skew
+  ; applies to all members, including those of nested records (14.13).
+  (source "packet.sv" #"
+module Top(output int old_id, new_id, delayed_id, valid);
+    typedef struct { int id; bit ok; } Header;
+    typedef struct { Header h; string text; } Packet;
+    bit clk;
+    Packet packet;
+    clocking cb @(posedge clk);
+        input packet;
+        input #0 current = packet;
+        input #2 delayed = packet;
+    endclocking
+    initial begin
+        #1 packet.h.id = 3;
+        #2 packet.h.id = 7;
+        packet.h.ok = 1;
+        packet.text = "first";
+        #1 clk = 1;
+        packet.h.id = 9;
+        packet.h.ok = 0;
+        packet.text = "second";
+    end
+    initial begin
+        Packet saved;
+        @(cb);
+        saved = cb.packet;
+        #1;
+        old_id = saved.h.id;
+        new_id = cb.current.h.id;
+        delayed_id = cb.delayed.h.id;
+        valid = saved.h.ok && !cb.current.h.ok
+                && saved.text == "first" && cb.current.text == "second";
+    end
+endmodule
+"#)
+  (top Top) (run_until 6)
+  (assert_eq old_id 7) (assert_eq new_id 9)
+  (assert_eq delayed_id 3) (assert_eq valid 1))
+
+(case clockvar_record_modport
+  ; The clocking modport exposes a sampled field. Its type determines
+  ; the message type of the generic mailbox (14.13, 15.4.9, 25.5.5).
+  (source "sample.sv" #"
+package Types;
+    typedef struct { int id; bit valid; } Frame;
+endpackage
+interface Link(input bit clk);
+    Types::Frame data;
+    clocking cb @(posedge clk);
+        input negedge data;
+    endclocking
+    modport reader(clocking cb);
+endinterface
+module Reader(Link.reader bus, output int first, second);
+    mailbox q = new;
+    initial begin
+        #2;
+        @(bus.cb);
+        if (bus.cb.data.valid) q.put(bus.cb.data.id);
+        @(bus.cb);
+        q.get(first);
+        second = bus.cb.data.id;
+    end
+endmodule
+module Top(output int a, b);
+    bit clk;
+    Link link(clk);
+    Reader r(link, a, b);
+    initial begin
+        #1 clk = 1;
+        link.data.id = 7;
+        link.data.valid = 1;
+        #2 clk = 0;
+        #1 link.data.id = 9;
+        link.data.valid = 0;
+        #1 clk = 1;
+        #2 clk = 0;
+        #2 clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 10)
+  (assert_eq a 7) (assert_eq b 9))
+
+(case reject_receive_into_sampled_member
+  ; A member of a sampled record remains an input (14.13, 14.16).
+  (source "member.sv" #"
+module Top;
+    typedef struct { int id; bit ok; } Frame;
+    bit clk;
+    Frame data;
+    clocking cb @(posedge clk);
+        input data;
+    endclocking
+    mailbox q = new;
+    initial q.get(cb.data.id);
+endmodule
+"#)
+  (top Top) (expect reject))

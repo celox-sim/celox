@@ -13,6 +13,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "clocking::clockvar_record_modport at 3534:3: assert_eq a: expected 0x7, got 0x0",
+      "expectation": "Simulation",
+      "name": "clocking::clockvar_record_modport",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "clocking::clockvar_record_snapshot at 3488:3: assert_eq old_id: expected 0x7, got 0x0",
+      "expectation": "Simulation",
+      "name": "clocking::clockvar_record_snapshot",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "clocking::drives_before_an_event_mature_in_their_order at 104:36: assert_eq f6: expected 0x0, got 0x5",
       "expectation": "Simulation",
       "name": "clocking::drives_before_an_event_mature_in_their_order",
@@ -40,6 +62,17 @@
       "name": "clocking::interface_clocking_blocks_through_virtual_interfaces",
       "phase": "execute",
       "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: clocking::reject_receive_into_sampled_member",
+      "expectation": "CompilationError",
+      "name": "clocking::reject_receive_into_sampled_member",
+      "phase": "execute",
+      "status": "unexpected_accept",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
