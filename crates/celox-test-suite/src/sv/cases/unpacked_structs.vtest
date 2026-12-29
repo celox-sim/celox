@@ -3168,3 +3168,70 @@ endmodule
   (top Top)
   (run_until 0)
   (assert_eq good 31))
+
+(case member_initial_values_in_subroutine_interfaces
+  (source "formal_defaults.sv" #"
+    module Top(output bit [4:0] good);
+      typedef struct { int n = 7; int tag = -3; } item_t;
+      function automatic item_t make(input int delta);
+        make.n += delta;
+      endfunction
+      function automatic item_t explicit_value();
+        return '{default:0};
+      endfunction
+      task automatic step(input item_t source, inout item_t target, output item_t result);
+        result.n += source.n;
+        target.n += result.tag;
+      endtask
+      task static keep(output item_t result);
+        result.n++;
+      endtask
+      item_t a, b, c;
+      initial begin
+        a = make(3);
+        b = make(4);
+        good[0] = a.n == 10 && a.tag == -3 && b.n == 11;
+        c = explicit_value();
+        good[1] = c.n == 0 && c.tag == 0;
+        step(a, b, c);
+        good[2] = c.n == 17 && c.tag == -3 && b.n == 8;
+        keep(c);
+        good[3] = c.n == 8 && c.tag == -3;
+        keep(c);
+        good[4] = c.n == 9 && c.tag == -3;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq good 31))
+
+; Constant calls receive independent initial values (13.4.3). The
+; simulation-time static return variable starts at its own initial value.
+(case constant_structure_results
+  (source "constant_structure_results.sv" #"
+    module Top(output int first, again, live, next);
+      typedef struct { int n = 7; byte tag = -3; } item_t;
+      function static item_t step(input int amount);
+        step.n += amount;
+      endfunction
+      function automatic int read(input int amount);
+        item_t tmp = step(amount);
+        return tmp.n + tmp.tag;
+      endfunction
+      localparam int A = read(1);
+      localparam int B = read(2);
+      bit [A-1:0] small_word;
+      bit [B-1:0] large_word;
+      item_t value;
+      initial begin
+        first = $bits(small_word);
+        again = $bits(large_word);
+        value = step(3);
+        live = value.n + value.tag;
+        value = step(4);
+        next = value.n + value.tag;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 5) (assert_eq again 6)
+  (assert_eq live 7) (assert_eq next 11))

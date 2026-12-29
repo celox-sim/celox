@@ -3230,6 +3230,46 @@ impl<'a> Frame<'a> {
         Some(Flow::Next)
     }
 
+    /// A structure result is a single flat value. Local initializers
+    /// and argument copy-in unpack it into the members, most significant
+    /// first. Read the entire right-hand side before changing any local.
+    fn assign_members(&mut self, parts: &[LValue], rhs: &Expr) -> Option<()> {
+        let mut targets = Vec::with_capacity(parts.len());
+        let mut width = 0usize;
+        for part in parts {
+            let LValue::Ident(name) = part else {
+                return None;
+            };
+            // Input members have no separate declaration statement.
+            if !self.scope.types.contains_key(name) {
+                let ty = self.scope.constants.functions()?.locals.get(name)?.clone();
+                self.declare(name, &ty)?;
+            }
+            let bits = self.type_of(name)?.0;
+            width = width.checked_add(bits)?;
+            if width > constant_folding::MAX_CONSTANT_CONCAT_BITS {
+                return None;
+            }
+            targets.push((name, bits));
+        }
+        let row = self
+            .assignment_value(rhs, width, None)?
+            .resize(width, false)?
+            .into_literal();
+        for (name, bits) in targets {
+            width -= bits;
+            let keep = (BigUint::from(1u8) << bits) - BigUint::from(1u8);
+            let part = typecheck::IntegralLiteral {
+                width: bits,
+                signed: false,
+                value: (&row.value >> width) & &keep,
+                mask: (&row.mask >> width) & keep,
+            };
+            self.set(name, Value::from_literal(part))?;
+        }
+        Some(())
+    }
+
     fn assign(&mut self, lhs: &LValue, value: Value) -> Option<()> {
         match lhs {
             LValue::Object { .. } => crate::ast::lowered_object(),
@@ -3361,6 +3401,13 @@ impl<'a> Frame<'a> {
                 };
                 let value = self.assignment_value(rhs, width, floating)?;
                 self.assign(lhs, value)?;
+            }
+            Stmt::AssignConcat {
+                parts,
+                rhs,
+                nonblocking: false,
+            } if self.budget.two_state.is_none() => {
+                self.assign_members(parts, rhs)?;
             }
             Stmt::Local { name, init } => {
                 let r#type = self

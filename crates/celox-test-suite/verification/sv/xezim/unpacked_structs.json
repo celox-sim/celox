@@ -123,6 +123,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::constant_structure_results at 3236:3: assert_eq first: expected 0x5, got 0x2",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::constant_structure_results",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "unpacked_structs::container_element_four_state_defaults",
@@ -688,6 +699,17 @@
       "name": "unpacked_structs::member_initial_values_four_state",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::member_initial_values_in_subroutine_interfaces at 3205:27: assert_eq good: expected 0x1f, got 0x3",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::member_initial_values_in_subroutine_interfaces",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
