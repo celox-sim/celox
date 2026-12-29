@@ -293,6 +293,9 @@ impl BodyBuilder<'_, '_, '_> {
             body.extend(self.emit_assign(written, rhs, nonblocking)?);
             return Ok(body);
         }
+        if let Some(stmt) = self.virtual_string_update(string, &op, &args, nonblocking)? {
+            return Ok(vec![stmt]);
+        }
         let (written, _) = self.native_lvalue(string, false)?;
         let LValue::Ident(name) = &written else {
             return Err(unsupported(format!(

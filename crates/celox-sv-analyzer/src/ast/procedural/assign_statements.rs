@@ -1,6 +1,42 @@
 //! Assignment statements: the value, the target and the form of each write.
 use super::*;
 
+/// A writable member and the selection bound against its template, if
+/// any. Both an assignment and a mutating string method must update the
+/// instance the handle denotes (IEEE 1800-2023 6.16, 25.9).
+struct VirtualWrite {
+    handle: celox_sv_syntax::ExprId,
+    ty: Arc<virtual_interfaces::VirtualInterface>,
+    member: String,
+    target: Type,
+    selected: Option<(LValue, LValue)>,
+}
+
+impl VirtualWrite {
+    fn lhs(&self, template: &str, signal: String) -> Converted<LValue> {
+        Ok(match &self.selected {
+            Some((_, lhs)) => {
+                let mut lhs = lhs.clone();
+                let unsupported_select = || {
+                    unsupported(format!(
+                        "assignment to a select of `{}` through a virtual interface",
+                        self.member
+                    ))
+                };
+                let name = match &mut lhs {
+                    LValue::Ident(name) if self.target.structure_identity().is_some() => name,
+                    LValue::Select { name, .. } => name,
+                    _ => return Err(unsupported_select()),
+                };
+                *name = virtual_interfaces::instance_path(name, template, &signal)
+                    .ok_or_else(unsupported_select)?;
+                lhs
+            }
+            None => LValue::Ident(signal),
+        })
+    }
+}
+
 impl BodyBuilder<'_, '_, '_> {
     /// The parts of a concatenated assignment target, most significant first,
     /// before renaming.
@@ -1088,15 +1124,7 @@ impl BodyBuilder<'_, '_, '_> {
         ]))
     }
 
-    /// An assignment to a member of the interface instance that a virtual
-    /// interface denotes, `h.m = v` or `h.m <= v` (IEEE 1800-2023 25.9).
-    pub(super) fn virtual_member_assignment(
-        &mut self,
-        op: &str,
-        nonblocking: bool,
-        left: celox_sv_syntax::ExprId,
-        right: celox_sv_syntax::ExprId,
-    ) -> Result<Option<Stmt>, AnalyzerError> {
+    fn virtual_write(&mut self, left: celox_sv_syntax::ExprId) -> Converted<Option<VirtualWrite>> {
         let native = self.syntax().declarations();
         let (handle, ty, member, selected) = match virtual_interfaces::native_member(
             &self.tree,
@@ -1133,9 +1161,6 @@ impl BodyBuilder<'_, '_, '_> {
             },
         };
         clocking::reject_write(left, native, &self.tree, self.session, &self.dims)?;
-        if op != "=" {
-            self.reject_tagged_integral_target(left)?;
-        }
         let (found, _) = virtual_interfaces::member(self.session, &ty, &member)?;
         let found = found.clone();
         virtual_interfaces::check_write(self.session, &ty, &member)?;
@@ -1145,10 +1170,85 @@ impl BodyBuilder<'_, '_, '_> {
             )));
         }
         let target = found.type_in(&mut self.session.types);
+        Ok(Some(VirtualWrite {
+            handle,
+            ty,
+            member,
+            target,
+            selected,
+        }))
+    }
+
+    pub(super) fn virtual_string_update(
+        &mut self,
+        string: celox_sv_syntax::ExprId,
+        op: &StringOp,
+        args: &[Expr],
+        nonblocking: bool,
+    ) -> Converted<Option<Stmt>> {
+        let Some(write) = self.virtual_write(string)? else {
+            return Ok(None);
+        };
+        let handle = self.native_value(write.handle)?;
+        let template = virtual_interfaces::template(&write.ty.key(), &write.member);
+        let mut args = args.to_vec();
+        for arg in &mut args {
+            self.rename_expr(arg);
+        }
+        virtual_interfaces::dispatch(
+            self.session,
+            handle,
+            &write.ty,
+            &write.member,
+            |_, signal| {
+                let lhs = write.lhs(&template, signal)?;
+                let LValue::Ident(name) = &lhs else {
+                    return Err(unsupported(format!(
+                        "string method `{op}` on an array element"
+                    )));
+                };
+                let receiver = (*op == StringOp::Putc).then(|| Expr::Ident(name.clone()));
+                let rhs = expression_binding::string_call(
+                    op.clone(),
+                    receiver.into_iter().chain(args.iter().cloned()).collect(),
+                );
+                Ok(vec![Stmt::Assign {
+                    lhs,
+                    rhs,
+                    nonblocking,
+                }])
+            },
+        )
+        .map(Some)
+    }
+
+    /// An assignment to a member of the interface instance that a virtual
+    /// interface denotes, `h.m = v` or `h.m <= v` (IEEE 1800-2023 25.9).
+    pub(super) fn virtual_member_assignment(
+        &mut self,
+        op: &str,
+        nonblocking: bool,
+        left: celox_sv_syntax::ExprId,
+        right: celox_sv_syntax::ExprId,
+    ) -> Result<Option<Stmt>, AnalyzerError> {
+        let Some(write) = self.virtual_write(left)? else {
+            return Ok(None);
+        };
+        if op != "=" {
+            self.reject_tagged_integral_target(left)?;
+        }
+        let VirtualWrite {
+            handle,
+            ty,
+            member,
+            target,
+            selected,
+        } = &write;
+        let native = self.syntax().declarations();
         // As on a local variable, a field supplies the assignment context
         // and a write through a tagged union must check the active tag.
         let (mut guards, context) = if selected.is_none() {
-            (Vec::new(), Some(dimensions_from_type(&target)))
+            (Vec::new(), Some(dimensions_from_type(target)))
         } else if (target.has_packed_members() || target.structure_identity().is_some())
             && let Some((guards, ty)) = expression_binding::member_context(
                 left,
@@ -1171,7 +1271,7 @@ impl BodyBuilder<'_, '_, '_> {
         for guard in &mut guards {
             self.rename_expr(guard);
         }
-        let mut value = match (&selected, op) {
+        let mut value = match (selected, op) {
             (Some((written, _)), "=") if context.is_none() => expression_binding::expression(
                 right,
                 native,
@@ -1191,36 +1291,18 @@ impl BodyBuilder<'_, '_, '_> {
             _ => expression_binding::value(right, native, &self.tree, self.session, &self.dims)?,
         };
         let mut handle =
-            expression_binding::value(handle, native, &self.tree, self.session, &self.dims)?;
+            expression_binding::value(*handle, native, &self.tree, self.session, &self.dims)?;
         self.rename_expr(&mut handle);
         self.rename_expr(&mut value);
-        let template = virtual_interfaces::template(&ty.key(), &member);
+        let template = virtual_interfaces::template(&ty.key(), member);
         let stmt =
-            virtual_interfaces::dispatch(self.session, handle, &ty, &member, |session, signal| {
+            virtual_interfaces::dispatch(self.session, handle, ty, member, |session, signal| {
                 let checks: Vec<_> = guards
                     .iter()
                     .cloned()
                     .map(|guard| virtual_interfaces::rename(guard, &template, &signal))
                     .collect();
-                let lhs = match &selected {
-                    Some((_, lhs)) => {
-                        let mut lhs = lhs.clone();
-                        let unsupported_select = || {
-                            unsupported(format!(
-                                "assignment to a select of `{member}` through a virtual interface"
-                            ))
-                        };
-                        let name = match &mut lhs {
-                            LValue::Ident(name) if target.structure_identity().is_some() => name,
-                            LValue::Select { name, .. } => name,
-                            _ => return Err(unsupported_select()),
-                        };
-                        *name = virtual_interfaces::instance_path(name, &template, &signal)
-                            .ok_or_else(unsupported_select)?;
-                        lhs
-                    }
-                    None => LValue::Ident(signal),
-                };
+                let lhs = write.lhs(&template, signal)?;
                 // A write of an entire record updates all the leaves of
                 // the selected instance, using a single evaluation of rhs.
                 if let LValue::Ident(name) = &lhs

@@ -3323,3 +3323,34 @@ endmodule
 "#)
   (top Top)
   (expect reject))
+
+(case virtual_string_updates
+  ; Character assignment and putc update the string held by the
+  ; selected instance, including a record member (6.16.2, 25.9).
+  (source "text.sv" #"
+interface Bus;
+    typedef struct { string label_text; int id; } Packet;
+    Packet packet;
+    string name;
+    modport writer(output name, packet);
+endinterface
+module Top(output int first, second, original);
+    Bus a(), b();
+    virtual Bus.writer v;
+    initial begin
+        a.packet.label_text = "blue";
+        b.packet.label_text = "gray";
+        v = a;
+        v.packet.label_text[0] = "c";
+        v = b;
+        v.packet.label_text.putc(2, "e");
+        v.name.itoa(123);
+        v.name[1] = "7";
+        first = a.packet.label_text == "clue";
+        second = b.packet.label_text == "grey";
+        original = b.name == "173" && a.name == "";
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq first 1) (assert_eq second 1) (assert_eq original 1))
