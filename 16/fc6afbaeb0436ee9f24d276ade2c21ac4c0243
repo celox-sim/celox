@@ -1,0 +1,1 @@
+Address #7456 by distinguishing lexical declarations in the callback traversal before taking implicit edges. Test an explicit 40-bit Child next to an unrelated implicit namesake.
