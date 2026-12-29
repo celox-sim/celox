@@ -1,0 +1,1 @@
+Document the declaration context precisely. The same type of input port is accepted in an initial block and rejected at module scope. A generate-local variable is a separate example.
