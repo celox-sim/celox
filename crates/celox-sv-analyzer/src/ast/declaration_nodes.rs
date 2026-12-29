@@ -554,6 +554,7 @@ impl Instance {
             port_connections,
             array_range,
             defparams: None,
+            enclosing: None,
             interface_actuals: crate::ir::InterfaceActuals::default(),
         }
     }
@@ -595,6 +596,7 @@ impl Instance {
             self.array_range,
         )
         .with_defparams(self.defparams)
+        .with_enclosing(self.enclosing)
         .with_interface_actuals(self.interface_actuals)
     }
 

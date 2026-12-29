@@ -1523,7 +1523,16 @@ pub(super) fn resolve_imports(
     packages: &packages::Packages,
     unit: Option<&packages::Unit>,
 ) -> Result<ResolvedImports, AnalyzerError> {
-    let mut resolved = resolve_scope_imports(tree, packages, unit)?;
+    resolve_nested_imports(tree, packages, unit, None)
+}
+
+pub(super) fn resolve_nested_imports(
+    tree: &SyntaxTree,
+    packages: &packages::Packages,
+    unit: Option<&packages::Unit>,
+    enclosing: Option<&EnclosingScope>,
+) -> Result<ResolvedImports, AnalyzerError> {
+    let mut resolved = resolve_scope_imports(tree, packages, unit, enclosing)?;
     resolved.symbols.design_subroutines = packages.design_subroutines.clone();
     // Every scope may reach the interface instances through virtual
     // interfaces (IEEE 1800-2023 25.9), but those of an interface would be
@@ -1554,6 +1563,7 @@ fn resolve_scope_imports(
     tree: &SyntaxTree,
     packages: &packages::Packages,
     unit: Option<&packages::Unit>,
+    enclosing: Option<&EnclosingScope>,
 ) -> Result<ResolvedImports, AnalyzerError> {
     let imports = ScopeImports::from_scope(tree)?;
     // A module sees the compilation-unit items declared before it, which are
@@ -1713,7 +1723,7 @@ fn resolve_scope_imports(
     ) {
         packages.closure(package, &mut used);
     }
-    if used.is_empty() && unit.is_none() {
+    if used.is_empty() && unit.is_none() && enclosing.is_none() {
         if let (Some(own), Some(name)) = (&own, own_exported.first()) {
             return Err(AnalyzerError::UnknownPackageItem {
                 package: own.clone(),
@@ -1733,7 +1743,7 @@ fn resolve_scope_imports(
             .iter()
             .map(|(name, target)| (name.as_str(), target.as_str())),
     );
-    let local = scope_declarations(tree)?;
+    let mut local = scope_declarations(tree)?;
     // The declaration `package_name::name` denotes, for an import.
     let provided = |package_name: &String, name: &String| -> Result<String, AnalyzerError> {
         package(package_name)?
@@ -2116,6 +2126,26 @@ fn resolve_scope_imports(
                 });
             }
         }
+    }
+    // Inside a nested declaration, the parent precedes the compilation
+    // unit in lexical lookup. Child declarations and imports take priority.
+    if let Some(enclosing) = enclosing {
+        let hidden = local
+            .keys()
+            .cloned()
+            .chain(bindings.iter().map(|b| b.name.clone()))
+            .collect();
+        let visible = enclosing.symbols().without(&hidden);
+        for name in visible
+            .type_aliases
+            .keys()
+            .chain(visible.parameter_values.keys())
+            .chain(visible.constant_types.keys())
+            .chain(visible.const_env.keys())
+        {
+            local.insert(name.clone(), 0);
+        }
+        symbols.extend(&visible);
     }
     // The compilation unit encloses the module: a name the module neither
     // declares nor imports is looked up among the unit's items declared

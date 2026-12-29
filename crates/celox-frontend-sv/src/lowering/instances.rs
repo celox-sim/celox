@@ -168,6 +168,7 @@ pub(super) fn lower_instances(
                 }
             }
             instances.push(LoweredSvInstance {
+                enclosing: instance.enclosing().cloned(),
                 module_name: instance.module_name().to_string(),
                 instance_name: match element {
                     Some(index) if index < 0 => {

@@ -761,6 +761,7 @@ fn schedule_sources_collecting(
         .cloned()
         .unwrap_or_else(|| top.to_string());
     let root_key = LoweredSvModuleKey {
+        enclosing: None,
         name: top.clone(),
         // A path starts at the top, or below the root of several tops at
         // one of them.

@@ -52,6 +52,7 @@ fn header(unit: &Unit, native: &Declarations) -> Vec<PackageBindingId> {
 fn body_ids(
     ids: &[BodyItemId],
     tree: &Declarations,
+    include_nested: bool,
 ) -> Converted<Vec<(PackageBindingId, Option<usize>)>> {
     let mut pending = ids.iter().rev().copied().collect::<Vec<_>>();
     let mut statements: Vec<(celox_sv_syntax::StatementId, usize)> = Vec::new();
@@ -83,7 +84,9 @@ fn body_ids(
                         .map(|statement| (*statement, end)),
                 )
             }
-            BodyItemKind::Unit(id) => {
+            // An item's dependencies include its nested units, but those
+            // units' own imports do not bind names in the parent.
+            BodyItemKind::Unit(id) if include_nested => {
                 let unit = tree.unit(*id);
                 result.extend(header(unit, tree).into_iter().map(|id| (id, None)));
                 pending.extend(unit.items.iter().rev().copied());
@@ -158,7 +161,7 @@ fn bindings(
         .collect()
 }
 pub(super) fn item(id: BodyItemId, tree: &SyntaxTree) -> Converted<Vec<Binding>> {
-    bindings(body_ids(&[id], tree.declarations())?, tree)
+    bindings(body_ids(&[id], tree.declarations(), true)?, tree)
 }
 pub(super) fn scope(tree: &SyntaxTree) -> Converted<Vec<Binding>> {
     let mut ids: Vec<(PackageBindingId, Option<usize>)> = if let Ok(unit) = tree.root_unit() {
@@ -169,7 +172,11 @@ pub(super) fn scope(tree: &SyntaxTree) -> Converted<Vec<Binding>> {
     } else {
         Vec::new()
     };
-    ids.extend(body_ids(&tree.body_membership()?, tree.declarations())?);
+    ids.extend(body_ids(
+        &tree.body_membership()?,
+        tree.declarations(),
+        false,
+    )?);
     bindings(ids, tree)
 }
 pub(super) fn compilation(tree: &SyntaxTree) -> Converted<Vec<Binding>> {

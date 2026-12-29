@@ -2441,6 +2441,55 @@ int visit(int value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_nested_import_uses_the_enclosing_specialization() {
+        let sv = r#"module Owner #(parameter int W = 8);
+    typedef bit [W-1:0] word_t;
+    module Leaf;
+        import "DPI-C" function int check_word(input word_t value);
+        word_t data;
+        initial begin
+            if ($bits(data) != 40) $fatal(1, "typedef");
+            if (!check_word(40'h123456789a)) $fatal(1, "width");
+            $display("PASS");
+        end
+    endmodule
+    Leaf l();
+endmodule
+module top;
+    Owner #(.W(40)) u();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_word(const svBitVecVal *value) {
+    return value[0] == 0x3456789a && (value[1] & 255) == 0x12;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_nested_enumerators_keep_their_declared_type() {
+        let sv = r#"module top;
+    typedef enum bit [39:0] { ONE = 40'h123456789a, TWO = 40'h223456789a } word_t;
+    module worker;
+        import "DPI-C" function void update(inout word_t data);
+        word_t v;
+        initial begin
+            v = ONE;
+            update(v);
+            if (v != TWO) $fatal(1, "enum");
+            $display("PASS");
+        end
+    endmodule
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void update(svBitVecVal *v) {
+    if (v[0] == 0x3456789a && (v[1] & 255) == 0x12) v[1] = 0x22;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_interface_scope() {
         check_dpi_scope("interface");
     }

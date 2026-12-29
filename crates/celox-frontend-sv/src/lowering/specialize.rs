@@ -133,7 +133,7 @@ pub(super) fn analyze_specialization(
     #[cfg(test)]
     tests::record_analysis(key);
     let (overrides, type_overrides, pattern_overrides) = specialization_overrides(module, key)?;
-    let analyzed = module.parsed().analyze_module_with_qualified_hierarchy(
+    let analyzed = module.parsed().analyze_module_in_scope(
         &module.name,
         &overrides,
         &type_overrides,
@@ -141,8 +141,8 @@ pub(super) fn analyze_specialization(
         &module.interfaces,
         &module.packages,
         design,
-        hierarchy,
-        access,
+        key.enclosing.as_deref(),
+        Some((hierarchy, access)),
     );
     if let Err(error) = &analyzed {
         warnings.extend(crate::warning::analyzer_warnings(error.warnings()));
@@ -595,7 +595,7 @@ pub(super) fn specialize_module_declarations(
     key: &LoweredSvModuleKey,
 ) -> Result<hierarchy::ElaboratedModule, sv::AnalyzerError> {
     let (overrides, type_overrides, pattern_overrides) = specialization_overrides(module, key)?;
-    let ir = module.parsed().analyze_module_hierarchy(
+    let ir = module.parsed().analyze_module_in_scope(
         &module.name,
         &overrides,
         &type_overrides,
@@ -603,6 +603,8 @@ pub(super) fn specialize_module_declarations(
         &module.interfaces,
         &module.packages,
         design,
+        key.enclosing.as_deref(),
+        None,
     )?;
     let specialized = ir
         .modules()

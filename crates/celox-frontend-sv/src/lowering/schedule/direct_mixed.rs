@@ -437,7 +437,11 @@ fn prepare_direct_collecting(
 
     let mut roots: HashMap<_, _> = module_ids
         .keys()
-        .filter(|key| key.parameter_overrides.is_empty() && key.defparams.is_empty())
+        .filter(|key| {
+            key.enclosing.is_none()
+                && key.parameter_overrides.is_empty()
+                && key.defparams.is_empty()
+        })
         .map(|key| (key.name.clone(), key.clone()))
         .collect();
     roots.extend(requested_roots);

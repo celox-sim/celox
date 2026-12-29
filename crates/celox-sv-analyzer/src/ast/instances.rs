@@ -134,6 +134,18 @@ pub(super) fn instances_from_scope(
         }
     }
     instances.retain(|instance| !type_aliases.contains_key(instance.module_name()));
+    // A generate block changes the instantiation scope, but the nested
+    // declaration still sees its parent's constants. Share them across
+    // all instances elaborated in this specialization.
+    let nested = EnclosingScope::children(syntax_tree);
+    if !nested.is_empty() {
+        let enclosing = EnclosingScope::capture(packed_dimensions);
+        for instance in &mut instances {
+            if nested.contains(instance.module_name()) {
+                instance.enclosing = enclosing.clone();
+            }
+        }
+    }
     // The last `defparam` of a parameter in the source text gives its value
     // (IEEE 1800-2023 23.10.1).
     defparams.sort_by_key(|(_, assignment)| assignment.tokens.start);
