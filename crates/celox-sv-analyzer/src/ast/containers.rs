@@ -1440,12 +1440,13 @@ fn numeric_array_item(
     let Ok(source) = expression_types::type_of(tree, session, id, native, dims) else {
         return Ok(None);
     };
-    let TyData::Array {
-        kind: ArrayKind::Fixed(_) | ArrayKind::Dynamic | ArrayKind::Queue { .. },
-        element,
-    } = *session.types.data(source)
-    else {
+    let TyData::Array { ref kind, element } = *session.types.data(source) else {
         return Ok(None);
+    };
+    let fixed = match kind {
+        ArrayKind::Fixed(range) => Some(*range),
+        ArrayKind::Dynamic | ArrayKind::Queue { .. } => None,
+        ArrayKind::Associative { .. } => return Ok(None),
     };
     let Some(destination) = semantic_types::of_type(
         &mut session.types,
@@ -1455,10 +1456,13 @@ fn numeric_array_item(
     ) else {
         return Ok(None);
     };
-    if !session.types.data(element).is_numeric()
-        || !session.types.data(destination).is_numeric()
-        || session.types.equivalent(element, destination)
-    {
+    if !session.types.data(element).is_numeric() || !session.types.data(destination).is_numeric() {
+        return Ok(None);
+    }
+    let equivalent = session.types.equivalent(element, destination);
+    let variable = array_variable_name(id, tree).and_then(|name| dims.get(&name));
+    let storage = native_type(id, native, tree, session, dims)?;
+    if equivalent && (storage.is_some() || variable.is_some()) {
         return Ok(None);
     }
     session
@@ -1467,15 +1471,12 @@ fn numeric_array_item(
         .map_err(|_| {
             unsupported("incompatible numeric element of an unpacked array concatenation")
         })?;
-    let (item, value) = if let Some(item) = native_type(id, native, tree, session, dims)? {
+    let (item, value) = if let Some(item) = storage {
         (
             item,
             expression_binding::array_value(id, native, tree, session, dims)?,
         )
-    } else {
-        let Some(shape) = array_variable_name(id, tree).and_then(|name| dims.get(&name)) else {
-            return Ok(None);
-        };
+    } else if let Some(shape) = variable {
         let declared = type_names::declared_type(shape)
             .ok_or_else(|| unsupported("type of a fixed array concatenation item"))?;
         let item = fixed_storage(
@@ -1487,7 +1488,32 @@ fn numeric_array_item(
         )?;
         let value = fixed_array_literal(id, tree, &session.types, dims, &item)?;
         (item, value)
+    } else if let Some(range) = fixed {
+        // Slices and function results are flat values. Split them at
+        // the source width before performing any element conversions.
+        let mut ty = Type::numeric(session.types.data(element))
+            .ok_or_else(|| unsupported("numeric array concatenation item"))?;
+        ty.unpacked_ranges_mut().push(UnpackedRange::new(
+            parameters::const_expr_from_i128(range.left),
+            parameters::const_expr_from_i128(range.right),
+        ));
+        ty.bind(&session.types, source);
+        let item = fixed_storage(
+            &ty,
+            &session.types,
+            tree,
+            dims,
+            "numeric concatenation item",
+        )?;
+        let value = expression_binding::array_value(id, native, tree, session, dims)?;
+        let value = store_fixed_expression(value, &item)?;
+        (item, value)
+    } else {
+        return Ok(None);
     };
+    if equivalent {
+        return Ok(Some(value));
+    }
     // Numeric elements wider than a word use a record whose handle is
     // unsigned and two-state. Convert the declared field, not that handle.
     let wide = |array: &ContainerType| array.record.as_ref().map(|record| record.fields[0]);
@@ -1561,6 +1587,128 @@ fn fixed_sequence_operand(
         .ok_or_else(|| unsupported("type of a fixed array sequence operand"))?;
     let storage = fixed_storage(declared, &session.types, tree, dims, "sequence operand")?;
     fixed_array_literal(id, tree, &session.types, dims, &storage).map(Some)
+}
+
+/// Capture a flat fixed array once, then extract its elements in
+/// declaration order. The two-argument Convert shares that snapshot
+/// across the selectors even when the expression has side effects.
+fn store_fixed_expression(value: Expr, target: &ContainerType) -> Converted<Expr> {
+    let array = target.record_array();
+    let width = array
+        .checked_width()
+        .filter(|width| (1..=constant_folding::MAX_CONSTANT_VALUE_BITS).contains(width))
+        .ok_or_else(|| unsupported("fixed array storage width"))?;
+    let value = Expr::Resize {
+        expr: Box::new(value),
+        width,
+        signed: false,
+    };
+    let elements = array.store(&value.clone().into(), 0).into();
+    Ok(call(
+        ContainerOp::Convert,
+        target.layout.clone(),
+        vec![value, elements],
+    ))
+}
+
+/// A cast gives its operand an assignment context (6.24.1, 10.8).
+/// In particular, a concatenation of reals has no packed type to
+/// convert. Collect its items directly in the fixed element type.
+pub(super) fn fixed_numeric_cast(
+    id: ExprId,
+    items: &[ExprId],
+    shape: &VariableDimensions,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Expr> {
+    let ty =
+        type_names::declared_type(shape).ok_or_else(|| unsupported("fixed array cast type"))?;
+    let target = fixed_storage(ty, &session.types, tree, dims, "array cast")?;
+    // Keep scalar integral items in the same flat form as an assignment
+    // pattern. Array parameters need this value before a heap exists.
+    let native = tree.declarations();
+    if !target.layout.real
+        && target.fixed_size() == Some(items.len() as u64)
+        && let Some(signs) = items
+            .iter()
+            .map(|&item| {
+                let ty = expression_types::type_of(tree, session, item, native, dims).ok()?;
+                let semantic_types::TyData::Packed(bits) = session.types.data(ty) else {
+                    return None;
+                };
+                Some(bits.signed)
+            })
+            .collect::<Option<Vec<_>>>()
+    {
+        let element = procedural::dimensions_from_type(&target.element);
+        let mut parts = Vec::with_capacity(items.len());
+        for (&item, signed) in items.iter().zip(signs) {
+            let value =
+                expression_binding::bind_value(item, native, tree, session, dims, Some(&element))?;
+            parts.push(patterns::assignment_value(
+                tree, session, &value, signed, None, &element, dims, false,
+            )?);
+        }
+        // The first declared index occupies the low bits.
+        parts.reverse();
+        return Ok(Expr::Concat(parts));
+    }
+    let value = fixed_concatenation(id, items, tree, session, dims, &target)?;
+    fixed_bits(value, &target)
+}
+
+/// An array contributes each of its elements, including when its own
+/// length differs from the destination's (10.10).
+fn fixed_concatenation(
+    id: ExprId,
+    items: &[ExprId],
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Expr> {
+    let native = tree.declarations();
+    let size = target.fixed_size().expect("fixed array concatenation");
+    let mut length = Some(0u128);
+    for &item in items {
+        let ty = expression_types::type_of(tree, session, item, native, dims)?;
+        let count = match session.types.data(ty) {
+            semantic_types::TyData::Array {
+                kind: semantic_types::ArrayKind::Fixed(range),
+                ..
+            } => range.size(),
+            semantic_types::TyData::Array { .. } => {
+                length = None;
+                break;
+            }
+            _ => 1,
+        };
+        length = length.map(|n| n.saturating_add(count));
+    }
+    if let Some(n) = length
+        && n != u128::from(size)
+    {
+        return Err(AnalyzerError::IncompatibleAssignment {
+            context: "fixed-size array".into(),
+            actual: format!(
+                "an unpacked array concatenation of {n} element{}",
+                if n == 1 { "" } else { "s" }
+            ),
+            target: format!("an array of {size} elements"),
+        });
+    }
+    // Check the element type of every part, and the length of
+    // the whole result only after capturing dynamically sized parts.
+    let mut sequence = target.clone();
+    sequence.fixed = None;
+    sequence.binding = Default::default();
+    let value = assignment_value(id, tree, session, dims, &sequence)?;
+    Ok(if length.is_none() {
+        checked_fixed_value(value, &target.layout, size)
+    } else {
+        value
+    })
 }
 
 /// Materialize a fixed array pattern in declaration order. The pattern
@@ -1646,48 +1794,8 @@ pub(super) fn fixed_assignment(
                 )));
             }
         }
-        // A record array contributes each of its elements, including
-        // when its own length differs from the destination's (10.10).
         ExprKind::Concatenation(items) if target.element_is_unpacked_struct(&session.types) => {
-            let mut length = Some(0u128);
-            for &item in items {
-                let ty = expression_types::type_of(tree, session, item, native, dims)?;
-                let count = match session.types.data(ty) {
-                    semantic_types::TyData::Array {
-                        kind: semantic_types::ArrayKind::Fixed(range),
-                        ..
-                    } => range.size(),
-                    semantic_types::TyData::Array { .. } => {
-                        length = None;
-                        break;
-                    }
-                    _ => 1,
-                };
-                length = length.map(|n| n.saturating_add(count));
-            }
-            if let Some(n) = length
-                && n != u128::from(size)
-            {
-                return Err(AnalyzerError::IncompatibleAssignment {
-                    context: "fixed-size record array".into(),
-                    actual: format!(
-                        "an unpacked array concatenation of {n} element{}",
-                        if n == 1 { "" } else { "s" }
-                    ),
-                    target: format!("an array of {size} elements"),
-                });
-            }
-            // Check the element type of every part, and the length of
-            // the whole result only after capturing dynamically sized parts.
-            let mut sequence = target.clone();
-            sequence.fixed = None;
-            sequence.binding = Default::default();
-            let value = assignment_value(id, tree, session, dims, &sequence)?;
-            return Ok(if length.is_none() {
-                checked_fixed_value(value, &target.layout, size)
-            } else {
-                value
-            });
+            return fixed_concatenation(id, items, tree, session, dims, target);
         }
         // An unpacked array concatenation of one value for each element
         // (10.10); one with an array among its items, of whatever kind,
@@ -1756,25 +1864,8 @@ pub(super) fn fixed_assignment(
                     // Structure members and expressions such as casts can
                     // carry a fixed array as a flat value. Build the same
                     // rows as for a variable without repeating the source.
-                    let array = target.record_array();
-                    let width = array
-                        .checked_width()
-                        .filter(|width| {
-                            (1..=constant_folding::MAX_CONSTANT_VALUE_BITS).contains(width)
-                        })
-                        .ok_or_else(|| unsupported("fixed record array storage width"))?;
                     let value = expression_binding::array_value(root, native, tree, session, dims)?;
-                    let value = Expr::Resize {
-                        expr: Box::new(value),
-                        width,
-                        signed: false,
-                    };
-                    let elements = array.store(&value.clone().into(), 0).into();
-                    return Ok(call(
-                        ContainerOp::Convert,
-                        target.layout.clone(),
-                        vec![value, elements],
-                    ));
+                    return store_fixed_expression(value, target);
                 }
                 return fixed_array_literal(root, tree, &session.types, dims, target);
             }
@@ -2227,6 +2318,24 @@ pub(super) fn element_value(
     let value = expression_binding::bind_value(id, native, tree, session, dims, Some(&shape))?;
     let value = if target.layout.handle == Some(HandleProperty::String) {
         expression_binding::string_operand(value, dims)
+    } else {
+        value
+    };
+    // A wide integral element is boxed as bits. Apply real-to-integral
+    // assignment rounding (6.12.1) before the box can take the raw bits.
+    let value = if let Some(record) = &target.record
+        && !target.element_is_unpacked_struct(&session.types)
+        && expression_types::type_of(tree, session, id, native, dims).is_ok_and(|ty| {
+            matches!(
+                session.types.data(ty),
+                semantic_types::TyData::Real | semantic_types::TyData::Shortreal
+            )
+        }) {
+        Expr::Resize {
+            expr: Box::new(value),
+            width: record.width(),
+            signed: record.fields[0].signed,
+        }
     } else {
         value
     };

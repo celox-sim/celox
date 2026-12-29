@@ -4898,6 +4898,8 @@ int invoke(const item_t *v, item_t *result) { return plus(v, result); }"#;
         run_dpi(&cast, c, true).unwrap();
         let bits = cast.replace("row_t'(S)", "row_t'({32'd8,32'd40})");
         run_dpi(&bits, c, true).unwrap();
+        let narrow = cast.replace("row_t'(S)", "row_t'({4'd8,6'd40})");
+        run_dpi(&narrow, c, true).unwrap();
         run_dpi(sv, c, true).unwrap();
     }
 
@@ -8042,6 +8044,54 @@ void fill(const svOpenArrayHandle row) {
         for four_state in [false, true] {
             run_dpi(sv, c, four_state).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_concatenates_fixed_array_expressions_in_declaration_order() {
+        let sv = r#"module top;
+    typedef bit signed [80:0] pair_t[5:4];
+    typedef real real_pair_t[7:6];
+    typedef bit [96:0] words_t[];
+    typedef bit [96:0] fixed_words_t[0:3];
+    import "DPI-C" context function int check_words(input bit [96:0] words[]);
+    int calls;
+    pair_t values;
+    byte bytes[0:3];
+    function automatic pair_t read_pair();
+        calls++;
+        return values;
+    endfunction
+    initial begin
+        calls = 0;
+        values[5] = -2;
+        values[4] = 81'sd1 << 70;
+        bytes[1] = -3;
+        bytes[2] = 4;
+        if (!check_words(words_t'({read_pair(), bytes[1:2]})))
+            $fatal(1, "fixed expression items");
+        if (calls != 1) $fatal(1, "calls %d", calls);
+        if (!check_words(words_t'({real_pair_t'({-1.5, 1180591620717411303424.0}), bytes[1:2]})))
+            $fatal(1, "real array cast");
+        if (!check_words(fixed_words_t'({-1.5, 1180591620717411303424.0, bytes[1:2]})))
+            $fatal(1, "fixed destination");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_words(const svOpenArrayHandle words) {
+    if (svSize(words, 1) != 4 || svLeft(words, 1) != 0 || svRight(words, 1) != 3)
+        return 0;
+    svBitVecVal x[4][4] = {{0}};
+    for (int i = 0; i < 4; ++i)
+        svGetBitArrElem1VecVal(x[i], words, i);
+    return x[0][0] == ~1u && x[0][2] == ~0u && x[0][3] == 1 &&
+        x[1][0] == 0 && x[1][2] == 64 && x[1][3] == 0 &&
+        x[2][0] == ~2u && x[2][2] == ~0u && x[2][3] == 1 &&
+        x[3][0] == 4 && x[3][2] == 0 && x[3][3] == 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+        run_dpi(&sv.replace("context function", "function"), c, false).unwrap();
     }
 
     #[cfg(unix)]
