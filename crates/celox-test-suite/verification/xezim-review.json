@@ -1958,6 +1958,10 @@
     "sv_localparam_array_bit_stream_cast": {
       "title": "A local array parameter loses its elements when initialized by a bit-stream cast from a packed vector",
       "standard": "IEEE 1800-2023 6.20.2 and 6.24.3"
+    },
+    "sv_missing_structure_element_initializers": {
+      "title": "An invalid array index returns zeroed structure fields instead of their declared member initializers",
+      "standard": "IEEE 1800-2023 7.4.5, Table 7-1 and 7.2.2"
     }
   },
   "cases": [
@@ -8975,6 +8979,14 @@
       "classification": "xezim_bug",
       "bug": "sv_localparam_array_bit_stream_cast",
       "note": "The cast distributes the 216 bits in declaration order across three 72-bit elements, preserving X and Z. With xezim 0.11.7 in isolation, local_ok is 0 and child_ok is 1 even when all bits are known. Giving row its range directly leaves local_ok at 0 with the cast but makes it 1 with a positional pattern of the three slices. Both forms of the initializer give 0 when a typedef supplies the range of row."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::member_initial_values_in_container_elements",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_missing_structure_element_initializers",
+      "note": "The index 5 is outside the three-element queue. The missing element should read as code 7 and tag -3, so good[3] should be set. In isolation xezim 0.11.7 reads both fields as 0 at an invalid index of a fixed array, a dynamic array, an associative array and a queue, including an empty queue. The existing elements and the standalone structure have the declared values 7 and -3."
     }
   ]
 }

@@ -7,9 +7,11 @@ use celox_heap::containers as heap;
 use ff::containers::{self, Operand};
 use sv::ir::{ContainerKind, ContainerLayout, ContainerOp, HandleProperty, ObjectOp};
 
-// The heap represents a missing row by handle zero. A fixed-size row
-// instead has a full shape, including default values for its inner rows.
-fn default_row(layout: &ContainerLayout, four_state: bool) -> Option<Expr> {
+// Fill null handles with the declared row or record value (Table 7-1).
+fn default_element(cx: &mut Context<'_>, layout: &ContainerLayout) -> Option<Expr> {
+    if let Some(record) = containers::default_record(layout) {
+        return cx.expr(&record, Some(32));
+    }
     let fixed = layout.fixed_elements.as_ref()?;
     let constant = |value: u32| Expr {
         width: 32,
@@ -21,26 +23,27 @@ fn default_row(layout: &ContainerLayout, four_state: bool) -> Option<Expr> {
         signed: false,
         op: Op::Container(
             Method::Call(heap::FILLED),
-            containers::parameter(&fixed.layout, four_state),
+            containers::parameter(&fixed.layout, cx.four_state),
             vec![constant(0), constant(fixed.count)],
         ),
     };
-    Some(fill_rows(row, &fixed.layout, four_state))
+    fill_null_elements(cx, row, &fixed.layout)
 }
 
-fn fill_rows(value: Expr, layout: &ContainerLayout, four_state: bool) -> Expr {
-    let Some(row) = default_row(layout, four_state) else {
-        return value;
-    };
-    Expr {
+fn fill_null_elements(cx: &mut Context<'_>, value: Expr, layout: &ContainerLayout) -> Option<Expr> {
+    if !layout.needs_element_default() {
+        return Some(value);
+    }
+    let default = default_element(cx, layout)?;
+    Some(Expr {
         width: 32,
         signed: false,
         op: Op::Container(
             Method::Call(heap::FILL_NULL),
-            containers::parameter(layout, four_state),
-            vec![value, row],
+            containers::parameter(layout, cx.four_state),
+            vec![value, default],
         ),
-    }
+    })
 }
 
 // A source-only marker, replaced before a subexpression can be
@@ -181,7 +184,8 @@ impl Context<'_> {
                 [Some(fields)] => values.push(self.expr(fields, Some(64))?),
                 _ => return None,
             }
-            return Some(fill_rows(
+            return fill_null_elements(
+                self,
                 Expr {
                     width: 32,
                     signed: false,
@@ -192,8 +196,7 @@ impl Context<'_> {
                     ),
                 },
                 layout,
-                self.four_state,
-            ));
+            );
         }
         let wide = containers::wide_key(layout);
         let wildcard = layout.kind.wildcard_index();
@@ -420,11 +423,9 @@ impl Context<'_> {
             values.push(counter.clone());
         }
         // Element reads and pops evaluate the optional third operand
-        // lazily, only for a missing fixed-size row.
-        if matches!(op, Get | PopFront | PopBack)
-            && let Some(row) = default_row(layout, self.four_state)
-        {
-            values.push(row);
+        // lazily, only for a missing row or record.
+        if matches!(op, Get | PopFront | PopBack) && layout.needs_element_default() {
+            values.push(default_element(self, layout)?);
         }
         let (width, signed) = op.result_type(layout);
         let result = Expr {
@@ -440,7 +441,7 @@ impl Context<'_> {
             if matches!(op, New | Merge)
                 || layout.kind == ContainerKind::Dynamic && matches!(op, IndexedSlice { .. })
             {
-                fill_rows(result, layout, self.four_state)
+                fill_null_elements(self, result, layout)?
             } else {
                 result
             },

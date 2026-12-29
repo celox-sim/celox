@@ -284,7 +284,7 @@ fn container_type(
         .ok_or_else(|| unsupported("dynamic container element type"))?;
     let record = match base.unpacked_struct() {
         Some(aggregate) => {
-            unpacked_structs::record(&tree.functions, aggregate, &context.const_env)?
+            unpacked_structs::container_record(&tree.functions, aggregate, &context.const_env)?
         }
         // An integral element wider than a container word is held in a
         // record of one field, like a structure element.
@@ -324,9 +324,33 @@ fn container_type(
         TypeKind::Object | TypeKind::Process => Some(HandleProperty::Object),
         _ => None,
     };
+    let record_default = if let (Some(record), Some(aggregate)) = (&record, base.unpacked_struct())
+        && aggregate.leaves().iter().any(|leaf| leaf.default.is_some())
+    {
+        let width = aggregate.width();
+        if width > MAX_CONSTANT_VALUE_BITS {
+            return Err(unsupported("structure default width"));
+        }
+        let (value, mask) =
+            packed_structs::record_default(aggregate, width, &tree.functions, &context.const_env)
+                .ok_or_else(|| unsupported("structure element default"))?;
+        let literal = typecheck::format_integral_literal_binary(&typecheck::IntegralLiteral {
+            width,
+            value,
+            mask,
+            signed: false,
+        });
+        Some(Arc::new(system_functions::RecordDefault {
+            record: record.clone(),
+            literal,
+        }))
+    } else {
+        None
+    };
     let layout = ContainerLayout {
         kind,
         real,
+        record_default,
         width: if record.is_some() {
             classes::HANDLE_WIDTH as u32
         } else {
@@ -394,16 +418,6 @@ pub(super) fn fixed_storage(
         let mut inner = (*fixed_storage(&element, table, tree, context, what)?).clone();
         inner.binding = element.binding.clone();
         element = of(inner);
-    }
-    // A container does not give its elements the initial values of their
-    // members (see `unpacked_structs::record`).
-    if element
-        .unpacked_struct_in(table)
-        .is_some_and(|aggregate| aggregate.leaves().iter().any(|leaf| leaf.default.is_some()))
-    {
-        return Err(unsupported(format!(
-            "fixed-size array {what} of an unpacked structure with member initial values"
-        )));
     }
     let storage = container_type(
         element,
@@ -3552,6 +3566,7 @@ mod tests {
                 enum_values: None,
                 key_enum_values: None,
                 fixed_elements: None,
+                record_default: None,
             },
             element,
             record: None,
