@@ -376,6 +376,8 @@ pub(in crate::ast) fn native_string(
         && separator == "."
         && (virtual_interfaces::native_type(tree, session, *expression, native, dimensions)
             .is_some()
+            || virtual_interfaces::native_selected_member(tree, session, id, native, dimensions)
+                .is_ok_and(|selected| selected.is_some())
             || clocking::clockvar_path(id, native, tree, session, dimensions)
                 .is_some_and(|path| path.members.is_empty())
             || clocking::virtual_clockvar(id, native, tree, session, dimensions).is_some())

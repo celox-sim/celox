@@ -273,16 +273,11 @@ fn members_of(
         .iter()
         .filter_map(|port| {
             let (_, name) = port.name().split_once('$')?;
-            let enumeration = properties
-                .enumerations
-                .iter()
-                .find(|(member, _)| member == name)
-                .map(|(_, r#type)| r#type.clone());
             Some(VirtualInterfaceMember {
                 name: name.to_string(),
                 clocking_input: port.clocking_input,
-                r#type: match enumeration {
-                    Some(r#type) => MemberType::Value(r#type),
+                r#type: match properties.member_types.get(name) {
+                    Some(r#type) => MemberType::Value(r#type.clone()),
                     None => resolved_type(port.r#type(), &constants)?,
                 },
                 is_net: port.is_net(),
@@ -1420,7 +1415,8 @@ pub(super) fn native_selected_member(
                 // A class handle, for instance, does not select a field
                 // of the member. Its properties are bound as usual.
                 let found = member(session, &access.1, &access.2)?.0;
-                if !matches!(&found.r#type, MemberType::Value(ty) if ty.has_packed_members()) {
+                if !matches!(&found.r#type, MemberType::Value(ty) if ty.has_packed_members() || ty.structure_identity().is_some())
+                {
                     return Ok(None);
                 }
             }
@@ -1486,10 +1482,17 @@ pub(super) fn replace(expr: Expr, from: &Expr, to: &Expr) -> Expr {
     map_children(expr, &mut |child| replace(child, from, to))
 }
 
-/// `expr` with identifier `from` renamed to `to`.
+/// The corresponding signal of one instance, including a leaf of a
+/// flattened unpacked structure. A prefix alone does not name a member.
+pub(super) fn instance_path(name: &str, from: &str, to: &str) -> Option<String> {
+    let suffix = name.strip_prefix(from)?;
+    (suffix.is_empty() || suffix.starts_with('.')).then(|| format!("{to}{suffix}"))
+}
+
+/// `expr` with identifier `from` and its leaves renamed to `to`.
 pub(super) fn rename(expr: Expr, from: &str, to: &str) -> Expr {
     match expr {
-        Expr::Ident(name) if name == from => Expr::Ident(to.to_owned()),
+        Expr::Ident(name) => Expr::Ident(instance_path(&name, from, to).unwrap_or(name)),
         expr => map_children(expr, &mut |child| rename(child, from, to)),
     }
 }
@@ -1763,7 +1766,7 @@ pub(super) fn read(
         // same enumerator (25.9).
         let value = match found.enumerator() {
             Some(literal) => Expr::Literal(literal.to_owned()),
-            None => Expr::Ident(signal),
+            None => unpacked_structs::whole(&signal, dimensions).unwrap_or(Expr::Ident(signal)),
         };
         arms.push((id, select(value)?));
     }

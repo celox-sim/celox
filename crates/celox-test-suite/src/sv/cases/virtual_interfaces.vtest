@@ -3218,3 +3218,108 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq first 42) (assert_eq second 23)
   (assert_eq negative 0xffffffff) (assert_eq low 7))
+
+(case virtual_record_snapshot
+  ; IEEE 1800-2023 7.2, 25.5, 25.9. A record read through a modport
+  ; is a value. Changing the handle leaves the earlier copy intact.
+  (source "record.sv" #"
+package P;
+    typedef struct { int id; bit valid; } Header;
+    typedef struct { Header h; string label_text; } Packet;
+endpackage
+interface Link(input bit clk);
+    P::Packet packet;
+    bit ready;
+    clocking cb @(posedge clk); input ready; endclocking
+    modport monitor(input packet, clocking cb);
+endinterface
+module Top(output int first, second, saved, size);
+    bit clk;
+    Link a(clk), b(clk);
+    virtual Link.monitor v;
+    P::Packet copy;
+    mailbox q = new;
+    initial begin
+        a.packet.h.id = 31;
+        b.packet.h.id = 42;
+        b.packet.label_text = "second";
+        #1 clk = 1;
+        #1 clk = 0;
+        a.packet.h.id = 87;
+        #1 clk = 1;
+    end
+    initial begin
+        v = a;
+        @(v.cb);
+        copy = v.packet;
+        q.put(v.packet.h.id);
+        v = b;
+        @(v.cb);
+        q.put(v.packet.h.id);
+        saved = copy.h.id;
+        size = v.packet.label_text.len();
+    end
+    initial begin q.get(first); q.get(second); end
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq first 31) (assert_eq second 42) (assert_eq saved 31)
+  (assert_eq size 6))
+
+(case virtual_record_updates
+  ; IEEE 1800-2023 7.2, 10.4.2, 25.9. A nonblocking write updates
+  ; the instance selected when the assignment was scheduled.
+  (source "write.sv" #"
+package P;
+    typedef struct { int id; bit valid; } Header;
+    typedef struct { Header h; int payload; } Packet;
+endpackage
+interface Link;
+    P::Packet packet;
+    modport writer(output packet);
+endinterface
+module Top(output int first, second, a_data, b_data);
+    Link a(), b();
+    virtual Link.writer v;
+    P::Packet copy;
+    initial begin
+        v = a;
+        copy.h.id = 21;
+        copy.payload = 42;
+        v.packet <= copy;
+        v = b;
+        v.packet.h = '{id:3, valid:1};
+        v.packet.h.id++;
+        v.packet.h.id += 1;
+        v.packet.payload[7:0] = 8'h53;
+        #1;
+        first = a.packet.h.id;
+        second = b.packet.h.id;
+        a_data = a.packet.payload;
+        b_data = b.packet.payload;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq first 21) (assert_eq second 5)
+  (assert_eq a_data 42) (assert_eq b_data 83))
+
+(case virtual_record_reject_input_write
+  ; The direction of a modport applies to the whole record (25.5).
+  (source "input.sv" #"
+interface Link;
+    typedef struct { int data; } Packet;
+    Packet packet;
+    modport monitor(input packet);
+endinterface
+module Top;
+    Link a();
+    virtual Link.monitor v;
+    initial begin
+        v = a;
+        v.packet.data = 1;
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))

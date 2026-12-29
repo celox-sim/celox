@@ -1883,6 +1883,10 @@
       "title": "A clock on a packed union member makes $past return the current sample",
       "standard": "IEEE 1800-2023 7.3.1, 16.9.3, 16.14.6 c.2"
     },
+    "sv_virtual_input_field": {
+      "title": "The input direction of a virtual modport is lost on a structure member",
+      "standard": "IEEE 1800-2023 25.5, 25.9"
+    },
     "sv_virtual_enum_sign_extension": {
       "title": "A negative byte enumerator read through a virtual interface is zero-extended on assignment to int",
       "standard": "IEEE 1800-2023 6.11.3, 6.19, 11.8, 25.9"
@@ -8727,6 +8731,14 @@
       "classification": "xezim_bug",
       "bug": "sv_hier-X4",
       "note": "Each loop generate block declares its own enum and function. READY is 42 + i, so lane[1].advance(IDLE) must return 43. xezim returned 42 for both lanes."
+    },
+    {
+      "suite": "sv",
+      "name": "virtual_interfaces::virtual_record_reject_input_write",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_virtual_input_field",
+      "note": "The monitor modport exposes packet as an input. xezim 0.11.7 accepts an assignment to v.packet.data. The field is part of that input. Slang and Celox reject the assignment."
     },
     {
       "suite": "sv",
