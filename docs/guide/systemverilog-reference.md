@@ -25,6 +25,10 @@ It organizes every difference into five categories:
 
 Measured conformance is published on the [verification page](/verification/).
 
+For SystemVerilog, **Not supported** lists forms allowed by IEEE 1800-2023.
+For example, an interface can contain another interface instance, but
+the standard forbids module instances inside interfaces (25.3).
+
 ## Unsupported features {#what-is-not-supported}
 
 Celox does not implement the 16 programmable logic array (PLA) modeling
@@ -45,11 +49,11 @@ Module path pulse limits have [partial support](#partial-support).
 | System timing checks (31) | `$setup`, `$hold`, `$recovery` and `$removal` in `specify` blocks, subject to the [timing restrictions](#ports-and-gates) | Other checks, including `$setuphold` and `$recrem` |
 | `disable` (9.6.2) | Named blocks and module-scope tasks in the same instance | Targets in another instance. See also [call and scope restrictions](#timing-controls) |
 | Parallel blocks (9.3.2) | `fork` with `join`, `join_any` or `join_none` in `initial` and `always` processes | `fork` in `always_ff`. See [process scheduling](#timing-controls) for initialization and `final` |
-| `inside` expressions (11.4.13) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. Integral pairs use `==?`. Comparisons with a `real` or `shortreal` use `==` | Arrays of handles or unpacked aggregates, and fixed-array expressions with side effects |
-| `case … inside` (12.5.4) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. An associative array contributes its values. The first matching arm wins | Arrays of handles or unpacked structures and nested dynamic containers |
+| `inside` expressions (11.4.13) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. Integral pairs use `==?`. Comparisons with a `real` or `shortreal` use `==` | Arrays of handles and fixed-array expressions with side effects |
+| `case … inside` (12.5.4) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. An associative array contributes its values. The first matching arm wins | Arrays of handles and nested dynamic containers |
 | Assertion control (20.11) | `$asserton` and `$assertoff` without arguments in a module's `initial` block | `$assertkill`, `$assertcontrol` and arguments that select a scope or assertion. See [assertion controls](#sampled-values) |
 | Formatted display (21.2.1) | `$display("%0t", $time)` | Printing a packed union with `%p`. See [formatting restrictions](#formatted-output-to-strings) |
-| Value change monitoring (21.2.3) | `$monitor("%0d %b", v + 1, a[1])` reports changes in the argument values. Changing only `a[0]` does not trigger a report. Fixed array elements and packed slices are also supported | Arguments such as `v++` or `$time + v`. See [monitor restrictions](#formatted-output-to-strings) |
+| Value change monitoring (21.2.3) | `$monitor("%0d %b", v + 1, a[1])` reports changes in the argument values. Changing only `a[0]` does not trigger a report. Fixed array elements and packed slices are also supported | Time queries combined with variables, such as `$time + v`. See [monitor restrictions](#formatted-output-to-strings) |
 | Optional system tasks and functions (Annex D) | `$sreadmemb` and `$sreadmemh` load memory from strings (D.14) | `$countdrivers`, `$save` and `$restart`, among others |
 
 Annex D is informative. Its tasks and functions are optional (D.1).
@@ -57,10 +61,14 @@ Celox reports unimplemented calls by name even in unused code.
 
 ### Ports, nets, `defparam`, and gate primitives {#ports-and-gates}
 
+Celox accepts `const ref` on module ports as an extension. IEEE 1800-2023
+allows `const ref` on subroutine arguments (13.5.2). Module port declarations
+use `ref` without `const` (23.2.2.1, 23.2.2.2).
+
 | Feature | Not supported |
 | --- | --- |
 | **Wildcard `.*` port connections** ([#442](https://github.com/celox-sim/celox/issues/442)) | Wildcard `.*` connections to a module defined outside the SystemVerilog sources (such as Veryl) |
-| **`ref` and `const ref` ports (23.3.3.2)** | Top-level `ref` ports; connections to individual elements of unpacked arrays or dynamic containers; instance-array element-by-element slicing; queues with differing bounds; procedural `force`/`release` or `assign`/`deassign` targeting `ref` ports (or variables aliased by them); `ref` ports crossing a Veryl/SystemVerilog boundary |
+| **`ref` ports (23.3.3.2)** | Connections to individual elements of fixed-size unpacked arrays; instance-array element-by-element slicing; queues with differing bounds; procedural `force`/`release` or `assign`/`deassign` targeting `ref` ports (or variables aliased by them); `ref` ports crossing a Veryl/SystemVerilog boundary |
 | **Nets with multiple drivers (6.6.1–6.6.3)** | Shared ports with width conversions, variable outputs, hierarchical writes, forces on ports, or switch networks; drive strengths on `wand`, `triand`, `wor`, and `trior` with multiple drivers (28.12.4); pull or supply ports with several drivers; drivers calling a function with a data-dependent loop; in 2-state simulation, X literals and Z literals outside simple wire or tri drivers |
 | **Undriven nets and `inout` ports** | Top-module `inout` ports; internal nets without a driver ([#460](https://github.com/celox-sim/celox/issues/460)) except undriven bits of a net with an independent delay |
 | **Gate and switch primitives (Clause 28)** | Cross-module switches except passive `tran` links between inout ports on local wires. Independently delayed nets, concatenated three-state gate outputs, wired and user-defined resolution and dynamic selects. Switch elaboration has a topology limit. Multiple drivers on three-state gates or MOS switches with wired logic, concatenated targets or calls in their inputs (28.12.2). |
@@ -76,9 +84,9 @@ Configurations use only the `work` library. Library maps, nested configurations,
 
 | Aspect | Not supported |
 | --- | --- |
-| **Variables, nets, and continuous assignments** | Hierarchical net drives involving force, external top-level inputs, bidirectional connections, mixed local strengths, or competing X/Z drivers in two-state mode; hierarchical continuous assignments to a variable that its own module also drives continuously or from `always_comb`; hierarchical references in port connections; named blocks with local typedefs or imports; structure members of another scope other than packed structs or arrays of packed structs; class-typed signals; names starting inside a generate block relative to it |
+| **Variables, nets, and continuous assignments** | Hierarchical net drives involving force, external top-level inputs, bidirectional connections, mixed local strengths, or competing X/Z drivers in two-state mode; hierarchical references in port connections; named blocks with local typedefs or imports; structure members of another scope other than packed structs or arrays of packed structs; class-typed signals; names starting inside a generate block relative to it |
 | **Subroutine calls (23.8)** | Subroutines whose formals, result, or named variables are `real`, `shortreal`, class, or `event` typed; two modules calling each other's subroutines. Calls whose targets are at different relative paths or depths in different instances of the caller. |
-| **Parameters (23.6)** | Parameters other than integral, `real`, `shortreal`, or `realtime`. Hierarchical parameters in elaboration-time constant expressions (A.8.4). |
+| **Parameters (23.6)** | Parameters other than integral, `real`, `shortreal`, or `realtime`. |
 | **Static subroutine variables (`f.v`, 23.6)** | Access through an instance, package, or named block; static variables of unpacked structure type |
 | **Upward names from interface bodies (23.8)** | Upward lookup when reached through an interface port, or inside an interface instance declared within another interface's body |
 
@@ -92,15 +100,15 @@ type, including unpacked structures.
 
 | Aspect | Not supported |
 | --- | --- |
-| **Declarations** | Implicit nets, module instances, macros, and compiler directives inside an interface; recursive specializations or nesting beyond 64 levels; variable declaration initializers on members of an interface array; default lifetime (`interface automatic`) differing from the using module |
+| **Declarations** | Implicit nets, macros, and compiler directives inside an interface; recursive specializations or nesting beyond 64 levels; variable declaration initializers on members of an interface array; default lifetime (`interface automatic`) differing from the using module |
 | **Modports and connections** | `inout`, `ref`, expression ports, and `export` in modports. Binding an interface declaration’s `ref` port to a fixed array element such as `a[1]`. Writes through a port without a modport from generate constructs or module subroutines outside the call tree of a DPI export. Member connections from a modport-less port to a non-ANSI module |
-| **Dependencies, names, and identifiers** | Member references in parameter, constant, type, or member declarations of an interface used through a port; references to implicit generate names (`genblk1`) and paths through generate blocks (`g.h.x`); declarations reusing an interface instance or port name; package names imported via an interface colliding with another imported package item or module declaration; user identifiers containing `$` or non-simple escaped identifiers in designs with interfaces (`$` is reserved for interface expansion) |
+| **Dependencies, names, and identifiers** | Member references in parameter, constant, type, or member declarations of an interface used through a port; paths through named generate blocks (`g.h.x`); shadowing an interface instance or port in an inner scope; user identifiers containing `$` or non-simple escaped identifiers in designs with interfaces (`$` is reserved for interface expansion) |
 
 ### Virtual interfaces {#virtual-interfaces}
 
 | Aspect | Not supported |
 | --- | --- |
-| **Declarations, parameters, and access** | Virtual interfaces of interfaces with type parameters or non-integral-constant parameter values; nested interface instances reached through a virtual interface; writes to nets through a virtual interface |
+| **Declarations, parameters, and access** | Virtual interfaces of interfaces with type parameters or non-integral-constant parameter values; nested interface instances reached through a virtual interface |
 | **Event controls and `wait`** | `wait` through a virtual interface held by an automatic variable, subroutine argument, or class property of an automatically held object |
 
 ### Programs {#programs}
@@ -133,9 +141,9 @@ A bind directive binds once however many instances of the module holding it the 
 
 | Construct | Not supported |
 | --- | --- |
-| **Procedural `force` / `release` (10.6.2) — placement and targets** | In functions or `final`. Concatenations, selects with non-constant bounds; unpacked array slices; `string`, handle, or unpacked-struct targets; top-module input ports; targets also forced by host `Simulator::force`; interface members written by another instance through an interface port; unpacked arrays written by several edge-triggered processes; variables written by delayed NBAs; targets read and written by the same `always_comb`/`always_latch`/`always @*` block or assigned whole by an `always_comb` running as a process; overlapping forced parts when one force RHS reads a variable |
-| **Procedural `force` / `release` — RHS expressions** | Side effects, functions other than single expressions of input arguments, and system calls other than numeric conversions and constant-argument `$urandom`/`$urandom_range`. Expressions reading procedural block locals or automatic task variables |
-| **Procedural `assign` / `deassign` (10.6.1)** | In functions, automatic tasks, or `final`. `string`, handle, unpacked, or procedural-block-local targets; targets also assigned by `always @*`; RHS with side effects, subroutine/system-function calls, or reads of procedural block locals |
+| **Procedural `force` / `release` (10.6.2) — placement and targets** | In functions or `final`. Concatenations, `string` or handle targets; top-module input ports; targets also forced by host `Simulator::force`; interface members written by another instance through an interface port; individual elements of fixed arrays written by several edge-triggered processes; variables written by delayed NBAs; targets read and written by the same `always_comb`/`always_latch`/`always @*` block or assigned whole by an `always_comb` running as a process; overlapping forced parts when one force RHS reads a variable |
+| **Procedural `force` / `release` — RHS expressions** | Side effects, functions other than single expressions of input arguments, and system calls other than numeric conversions and constant-argument `$urandom`/`$urandom_range`. Expressions reading static variables local to a procedural block or task |
+| **Procedural `assign` / `deassign` (10.6.1)** | In functions, automatic tasks, or `final`. `string`, handle, or block-local static targets; targets also assigned by `always @*`; RHS with side effects, subroutine/system-function calls, or reads of static block locals |
 
 Forcing an instance's input port forces that port rather than the connected net; a write to a forced target through a hierarchical name from a module that does not force it is not overridden; and a run-time-indexed write to a forced unpacked array preserves the forced bits of that element.
 
@@ -160,7 +168,7 @@ its child processes, but they never start.
 | **Named blocks and `disable` (9.3.4, 9.3.5, 9.6.2, 23.8)** | Forks with `join_none`, overlapping activations, process-sensitive operations, or multiple call sites for an enclosing task. Task targets outside module scope. For ordinary tasks without a DPI import or export, indirect, reentrant, detached, or process-sensitive calls. Labels on non-block statements and other hierarchical paths. Module-qualified targets in generate or subroutine scopes, under intervening named scopes, or with conflicting names |
 | **General `@(...)` event expressions** | Impure function calls and named-event `iff` conditions reading class properties or static task arguments |
 | **Class properties in `@(...)`** | Class properties inside a larger expression, through a function, or in a container held by a property; an `iff` on a property item reading anything written outside the waiting process; an expression item, or an `iff` other than a 1-bit variable, in the same event list as a property item |
-| **`wait (condition)`** | Conditions that read a static task argument, `rand_mode()`, or `constraint_mode()`. Conditions that read class properties and call a task or an effectful function, read the time, or use random numbers. Read-only calls to `mailbox.num()` and `process.status()` are supported |
+| **`wait (condition)`** | Conditions that read a static task argument, `rand_mode()`, or `constraint_mode()`. Conditions that read class properties and call an effectful function, read the time, or use random numbers. Read-only calls to `mailbox.num()` and `process.status()` are supported |
 | **Fork-shared automatic locals** | Compound event expressions with mixed global/static dependencies, foreign calls, functions retaining scratch state, or implicit writes to a watched operand from a function, seed/plusargs result, or system task such as `$readmemh` |
 
 ### Clocking blocks {#clocking-blocks}
@@ -173,8 +181,8 @@ declared in `cb`.
 
 | Aspect | Supported | Not supported |
 | --- | --- | --- |
-| Declarations (14.3, 14.4) | Named and default clocking blocks, including blocks exposed through interface modports | `$global_clock` (14.14), edge skews on complex clocking events, property, sequence and `let` declarations in a clocking block, clocking blocks in generate blocks |
-| Clockvars (14.5) | Sampling inputs and driving outputs, including connections to constant slices and concatenations | Unpacked structures and containers, unpacked arrays of real numbers, strings, events, class handles or unpacked unions, nonconstant selects in output and inout connections |
+| Declarations (14.3, 14.4) | Named and default clocking blocks, including blocks exposed through interface modports | `$global_clock` (14.14), property, sequence and `let` declarations in a clocking block, named local clocking blocks in generate blocks |
+| Clockvars (14.5) | Sampling inputs and driving outputs, including connections to constant slices and concatenations | Unpacked structures and containers, unpacked arrays of real numbers, strings, events, class handles or unpacked unions |
 
 ### Named events and mailboxes {#named-events}
 
@@ -200,8 +208,7 @@ processes and events.
 IEEE 1800-2023 requires a singular message expression (6.4, 15.4.3–15.4.8).
 For example, `m.get(q[i])` can write one element of an integer queue.
 An entire unpacked array, structure or union is an aggregate.
-Celox also accepts unpacked structures that it can store as queue elements.
-It does not accept whole unpacked arrays or unions as messages.
+As an extension, Celox accepts unpacked structures that it can store as queue elements.
 
 ### Classes {#classes}
 
@@ -233,8 +240,8 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | **Container and nesting shapes** | Container ports; `const` containers |
 | **Element types** | Named `event` elements |
 | **Associative array keys** | Wildcard `[*]` and key types other than integral types, `string`, class handles, `process` handles or virtual interfaces |
-| **Literals, `new[]`, and assignments** | Dynamic-array slices and assignments to queue slices outside DPI-C calls. Keyed patterns for dynamic arrays and queues, except the default-only constructor form. Associative arrays as sequences in concatenations. Nonblocking element writes. Compound element assignments with side effects in the receiver or index, or with string, handle, or container elements. |
-| **Ordering and comparison (7.12.2)** | `sort`/`rsort` without `with` on unpacked structs or class handles; ordering multidimensional fixed arrays or fixed array variables of unpacked structs; comparison of containers of unpacked structs with dynamic-array, queue, or associative-array members |
+| **Literals, `new[]`, and assignments** | Dynamic-array slices and assignments to queue slices outside DPI-C calls. Keyed patterns for dynamic arrays and queues, except the default-only constructor form. Associative arrays as sequences in concatenations. Compound element assignments with side effects in the receiver or index, or with string, handle, or container elements. |
+| **Ordering and comparison (7.12.2)** | Ordering multidimensional fixed arrays or fixed array variables of unpacked structs; comparison of containers of unpacked structs with dynamic-array, queue, or associative-array members |
 | **Queries and subroutine formals** | Type queries (`$bits`, …) on `string`- or class-valued queue pop results; queries selecting a nested variable-size dimension or using a nonconstant dimension number on mixed arrays. Inner-dimension queries on other dynamic containers. Associative bound queries; function return values of container type; class properties or container elements as `output`/`inout` actuals; actuals whose element type differs from the formal's |
 
 ### Reference arguments {#reference-arguments}
@@ -249,9 +256,9 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 
 | Feature | Not supported |
 | --- | --- |
-| **Deferred immediate assertions (`assert #0`, `assert final`, …)** | User subroutines or more than one statement in the action block |
+| **Deferred immediate assertions (`assert #0`, `assert final`, …)** | A user subroutine call as the pass or fail statement |
 | **Assertion control tasks (20.11)** | `$assertkill`, `$assertcontrol`, action control tasks (`$assertpasson`, …), and level/scope/assertion arguments; calling `$asserton`/`$assertoff` in a package or `$unit` (assertions in package subroutines/classes are not controlled); calling them from `always_comb`/`always_latch` when any procedure other than `initial` or an edge-controlled one also calls them; combining them with multi-path concurrent sequences (`##[m:n]` or `or`) |
-| **Sampled value functions (16.9.3, 16.9.4)** | Explicit clocks outside continuous value-change expressions, complex clock events, missing clocks, nested calls (`$past($past(a))`); operands reading an unpacked array; calls other than `$sampled` and pure DPI functions in the operands of `$past`/`$rose`/`$fell`/`$stable`/`$changed` in concurrent assertions; global-clock functions outside concurrent assertions on the same event; future samples in multi-tick properties |
+| **Sampled value functions (16.9.3, 16.9.4)** | Explicit clocks outside continuous value-change expressions, complex clock events, nested calls (`$past($past(a))`); operands reading an unpacked array; calls other than `$sampled` and pure DPI functions in the operands of `$past`/`$rose`/`$fell`/`$stable`/`$changed` in concurrent assertions; global clocking past sampled value functions in procedural code; future samples in multi-tick properties |
 
 ### Concurrent assertions {#concurrent-assertions}
 
@@ -260,9 +267,9 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | **Directives and placement** | Procedural concurrent assertions outside single-edge `always` blocks or requiring multiple ticks, a different clock or local variable capture, default clocking for assertions inside generate blocks |
 | **Single-clock sequences and properties** | Repetition outside a positive Boolean repeat with optional adjacent `##1` Boolean operands; sequence operator `within`; `intersect` of sequences that never match on one tick; multi-path sequences in an implication antecedent, in `expect`, or with local variables/match items; `disable iff` in `expect` or multiclocked sequences; `iff` with multi-cycle or named operands or chained `a iff b iff c`. |
 | **Until properties (16.12.12)** | Operands other than Boolean expressions (sequences, properties, instances of named sequences); an until property as an operand of another property operator (`(a until b) until c`, `iff`); until properties in `expect`; until properties in a design that calls an assertion control task (20.11) |
-| **Multiclocked sequences (16.13)** | Multiclocked sequences inside implications, with `disable iff`, or with local variables/match items; dynamic event handles as clocks; operators other than `##1`/`##0` across clock changes; nesting beyond 64 groups |
+| **Multiclocked sequences (16.13)** | Multiclocked sequences inside implications, with `disable iff`, or with local variables/match items; dynamic event handles as clocks; nesting beyond 64 groups |
 | **Named properties and sequences** | Sequence formals and typed property formals, property arguments in nested instances, declarations in other scopes or generate blocks; instances of named sequences clocked differently or with local variables inside a multi-cycle sequence |
-| **Function calls in assertions (16.6)** | Impure function calls (functions with `output`/`inout`/`ref`/`const ref` formals, non-local writes, retained static state, side-effecting system calls, or string/class method calls directly or transitively) and DPI imports without `pure`. Only pure DPI functions and `$sampled` can be called in operands of `$past`/`$rose`/`$fell`/`$stable`/`$changed` |
+| **Function calls in assertions (16.6)** | Side-effect-free functions with `const ref` formals or calls to string methods or static class methods. DPI functions without a `pure` declaration even when they have no side effects. Only pure DPI functions and `$sampled` can be called in operands of `$past`/`$rose`/`$fell`/`$stable`/`$changed` |
 | **Action blocks** | Timed or nonblocking action statements and a `fork` in the action itself; suspending, event-triggering, or process-controlling calls, including tasks that fork |
 
 ### Coverage groups {#covergroups}
@@ -288,7 +295,7 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 
 | Feature | Not supported |
 | --- | --- |
-| **`$strobe` / `$fstrobe` (21.2.2, 21.3.2)** | Calls in subroutines; procedural locals, unrolled loop variables, updates, or effectful calls in arguments |
+| **`$strobe` / `$fstrobe` (21.2.2, 21.3.2)** | Calls in subroutines and arguments that read static variables local to procedural blocks |
 | **`$monitor` / `$fmonitor` (21.2.3, 21.3.2)** | Expressions combining a time query with a variable, such as `$time + v`, and the `$strobe` restrictions above |
 | **`$fopen`, `$fdisplay`/`$fwrite`, `$writememh`/`$writememb`** | Non-UTF-8 file names or modes; `$writememh`/`$writememb` on dynamic or associative arrays |
 | **`$fgets` (21.3.4.2)** | Class properties or dynamic containers as destinations |
@@ -296,7 +303,7 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 | **Unformatted binary output (21.2.1.1)** | Unpacked structs and unions |
 | **`%p` formatted output (21.2.1.6)** | Enum values returned by function calls (or calls with effects) or popped from queues; packed unions; packed structs returned by a function call or computed by a side-effecting call; packed arrays of enums; fixed-size unpacked arrays; structs with dynamic-container members; aggregate function results; containers with elements > 64 bits, other aggregates, or packed-enum/class-handle keys *(for run-time format `%p`, see [Deviations affecting standard-conforming code](#deviations-standard-code))* |
 | **`$test$plusargs` / `$value$plusargs`** | Non-`%s` conversions into a `string` destination |
-| **Time queries, `$timeformat`, and `%t`** | `%t` of a `string` value; `$timeunit`/`$timeprecision`/`$printtimescale` on selected instance array elements or generate paths; a scope time unit finer than the design's global precision. `$timeformat` precision and field width are limited to 4096. See [Time and precision](#time-and-precision). |
+| **Time queries, `$timeformat`, and `%t`** | `%t` of a `string` value; `$timeunit`/`$timeprecision`/`$printtimescale` on selected instance array elements or generate paths. `$timeformat` precision and field width are limited to 4096. See [Time and precision](#time-and-precision). |
 
 ## Narrow limitations in otherwise supported features {#narrow-limitations}
 
@@ -305,7 +312,6 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 - **Enumeration ranges (6.19.2)** generate up to 65,536 members per range. Counts must be positive, and both endpoints of a range must be known, nonnegative integral numbers. Suffixes can exceed 64 bits. An explicit value initializes the first generated member. Subsequent values increase by one, even when the suffixes decrease.
 - **Design structure:**
   - Non-ANSI port expressions such as `module m({a, b}, c[3:0], .p(d))` ([#1953](https://github.com/celox-sim/celox/issues/1953)); plain non-ANSI ports (a header of port names with body declarations) are supported.
-  - Non-constant ANSI `input` port defaults (23.2.2.4), defaults on non-`input` ports, and unpacked-structure port defaults; constant singular `input` port defaults are supported (constant unpacked-array `input` port defaults warn via `unpacked_port_default`, rejected in strict mode).
   - Implicit nets declared by port connections of an instance inside a generate block (6.10): an input connection reading one is rejected, and one driven only by outputs becomes a net of the module rather than of the block.
   - Module instance arrays require one dimension. Negative indices are valid in hierarchical names and DPI scope names.
   - Package nets ([#1146](https://github.com/celox-sim/celox/issues/1146)); a package variable cannot be a clock or reset.
