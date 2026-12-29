@@ -1,0 +1,6 @@
+Revision history for #7394:
+
+rev 2 (content) 2026-12-29 01:30 UTC — Check each forwarding path independently when a shared enum reaches #7394 through parents at different depths.  Rebase the #7393 enum defaults and #7394 forwarding fix onto master after #7392 updated the analyzer.
+rev 1 (initial) 2026-12-29 01:30 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7394,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"3a3cc0fbc63fbc1441f0b4e8f48b33dbcc5204c9","timestamp_iso":"2026-12-29T01:30:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"3a3cc0fbc63fbc1441f0b4e8f48b33dbcc5204c9","new_sha":"c1e544fc6bf67e3c4d9d5354261509fc3eaa9c40","timestamp_iso":"2026-12-29T01:30:30Z","reason":"Check each forwarding path independently when a shared enum reaches #7394 through parents at different depths.\n\nRebase the #7393 enum defaults and #7394 forwarding fix onto master after #7392 updated the analyzer.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3a3cc0fbc63fbc1441f0b4e8f48b33dbcc5204c9...c1e544fc6bf67e3c4d9d5354261509fc3eaa9c40"}]} -->
