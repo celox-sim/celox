@@ -1,0 +1,12 @@
+Revision history for #6999:
+
+rev 4 (rebase) 2026-12-29 17:04 UTC
+rev 3 (rebase) 2026-12-29 16:19 UTC
+rev 2 (content) 2026-12-29 15:39 UTC — Sync the randomization guide, separate operations and limits in English and Japanese, and keep invalid argument and constraint forms out of the unsupported list.
+rev 1 (initial) 2026-12-29 15:39 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6999,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"6d2015bab205e523f7b18194bda51ed3cce58d70","timestamp_iso":"2026-12-29T15:39:50Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"6d2015bab205e523f7b18194bda51ed3cce58d70","new_sha":"1f2cbfbdbf4b72f41a23553c7b522cc13f639b80","timestamp_iso":"2026-12-29T15:39:50Z","reason":"Sync the randomization guide, separate operations and limits in English and Japanese, and keep invalid argument and constraint forms out of the unsupported list.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6d2015bab205e523f7b18194bda51ed3cce58d70...1f2cbfbdbf4b72f41a23553c7b522cc13f639b80"},{"number":3,"change_type":"rebase","old_sha":"1f2cbfbdbf4b72f41a23553c7b522cc13f639b80","new_sha":"1c7249fafec238b833996973970ff925676107da","timestamp_iso":"2026-12-29T16:19:57Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/1f2cbfbdbf4b72f41a23553c7b522cc13f639b80...1c7249fafec238b833996973970ff925676107da"},{"number":4,"change_type":"rebase","old_sha":"1c7249fafec238b833996973970ff925676107da","new_sha":"bdb0cb8970ca6bc279079223b252b7bcd858d538","timestamp_iso":"2026-12-29T17:04:32Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/1c7249fafec238b833996973970ff925676107da...bdb0cb8970ca6bc279079223b252b7bcd858d538"}]} -->
+
+Replay the unchanged reference on the corrected packed selections and distribution bounds in #6998.
+
+Reflect dynamic selects of wide sources in both guide tables. Clarify that a 64-bit limit applies to the position expression, and distinguish variable shifts.
