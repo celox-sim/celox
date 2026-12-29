@@ -3188,3 +3188,33 @@ endmodule
   (assert_eq width 8)
   (assert_eq ends 1205)
   (assert_eq calls 0))
+
+(case specialized_enum_members
+  ; Named enum constants have the specialized virtual interface type (6.19, 25.9).
+  (source "virtual_enum.sv" #"
+interface Bus #(parameter int N = 1);
+    typedef enum byte { IDLE = -1, READY = N } code_t;
+    code_t current;
+    function automatic code_t echo(input code_t value);
+        return value;
+    endfunction
+endinterface
+module Top(output int first, second, negative, low);
+    Bus #(42) a();
+    Bus #(23) b();
+    virtual Bus #(42) va;
+    virtual Bus #(23) vb;
+    initial begin
+        va = a;
+        vb = b;
+        va.current = va.READY;
+        first = va.current;
+        second = vb.echo(vb.READY);
+        negative = va.IDLE;
+        low = vb.READY[2:0];
+    end
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 42) (assert_eq second 23)
+  (assert_eq negative 0xffffffff) (assert_eq low 7))

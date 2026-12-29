@@ -475,6 +475,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "virtual_interfaces::specialized_enum_members at 3182:3: assert_eq negative: expected 0xffffffff, got 0xff",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::specialized_enum_members",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "virtual_interfaces::string_members",

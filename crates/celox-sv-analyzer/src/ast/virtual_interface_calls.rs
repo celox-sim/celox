@@ -587,7 +587,7 @@ fn interface_subroutines(
     let mut scratch = scope::ScopeSymbols::default();
     let mut names =
         interface_binding::binding_names_with_prefix(&module, symbols, "", &prefix, &mut scratch);
-    for member in &declaration.members {
+    for member in declaration.stored_members() {
         names.insert(
             member.name.clone(),
             VirtualInterfaceSignal::Placeholder {

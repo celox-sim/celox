@@ -263,6 +263,35 @@ fn handle_expressions_with_calls_are_diagnosed() {
     );
 }
 
+#[test]
+fn enumerators_are_not_writable_through_a_virtual_interface() {
+    for write in ["view.READY = view.IDLE;", "view.READY[0] <= 1'b0;"] {
+        let source = format!(
+            r#"
+            interface Bus;
+                typedef enum int {{ IDLE, READY }} code_t;
+            endinterface
+            module Top;
+                Bus bus();
+                virtual Bus view;
+                initial begin view = bus; {write} end
+            endmodule
+        "#
+        );
+        let Err(error) =
+            celox::Simulation::from_sv_sources(vec![(source.as_str(), Path::new("vif.sv"))], "Top")
+                .build_interpreter()
+        else {
+            panic!("accepted {write}");
+        };
+        let error = crate::unwrap_diagnostic_lines(&error.to_string());
+        assert!(
+            error.contains("cannot assign to enumerator `READY`"),
+            "{write}: {error}"
+        );
+    }
+}
+
 /// A modport declares directions as if inside a module, and a variable
 /// declared as an input port may not be assigned (IEEE 1800-2023 25.5,
 /// 23.3.3.4), whether or not the assignment runs. The case is not shared
