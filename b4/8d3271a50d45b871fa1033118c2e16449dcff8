@@ -1,0 +1,11 @@
+Revision history for #6998:
+
+rev 3 (content) 2026-12-29 16:19 UTC
+rev 2 (content) 2026-12-29 15:39 UTC — Sync with master, resolve the case and native image version conflicts, and fix the five review findings on logical width, boundary selects, wide operands, guarded caller inputs and right-associative arrows. Add regression cases including enum failure.
+rev 1 (initial) 2026-12-29 15:39 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6998,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"efb2e742ee2ccb7972997e197b8c58c6f979090f","timestamp_iso":"2026-12-29T15:39:50Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"efb2e742ee2ccb7972997e197b8c58c6f979090f","new_sha":"45c286c1bd31e5a6729552dc3b92a5e4ead4ea2a","timestamp_iso":"2026-12-29T15:39:50Z","reason":"Sync with master, resolve the case and native image version conflicts, and fix the five review findings on logical width, boundary selects, wide operands, guarded caller inputs and right-associative arrows. Add regression cases including enum failure.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/efb2e742ee2ccb7972997e197b8c58c6f979090f...45c286c1bd31e5a6729552dc3b92a5e4ead4ea2a"},{"number":3,"change_type":"content","old_sha":"45c286c1bd31e5a6729552dc3b92a5e4ead4ea2a","new_sha":"b6fc41dfbcc4dc133731d411a781330f336d8561","timestamp_iso":"2026-12-29T16:19:57Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/45c286c1bd31e5a6729552dc3b92a5e4ead4ea2a...b6fc41dfbcc4dc133731d411a781330f336d8561"}]} -->
+
+Address the shift-count and unknown subscript reviews. Preserve the width of the shifted operand, handle high and unknown count bits, and select the element default on an invalid solver-dependent subscript.
+
+Rebase the reviewed randomization changes on 3b43745d3f after the nested module and DPI fixes. Recheck the solver regressions and resolution of references in the integrated stack.
