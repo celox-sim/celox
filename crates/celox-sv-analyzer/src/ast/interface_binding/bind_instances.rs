@@ -85,11 +85,9 @@ impl ModuleBinding<'_> {
                 for item in items.items.iter() {
                     if let celox_sv_syntax::BodyItemKind::Instance(native) =
                         tree.declarations().body_item(item.id).kind
-                        && self
-                            .definitions
-                            .contains_key(&instances::normalize_identifier(
-                                &tree.declarations().instantiation(native).name.spelling,
-                            ))
+                        && self.definitions.contains_key(
+                            tree.instantiated_key(tree.declarations().instantiation(native)),
+                        )
                     {
                         self.imported.interface_declarations.insert(item.id);
                         pending.push_back((item.id, Some(item.clone())));
@@ -223,7 +221,7 @@ impl ModuleBinding<'_> {
             dimensions = views.dimensions(item).clone();
         }
         let native = instances::declaration_from_item(id, tree)?;
-        let interface_name = instances::normalize_identifier(&native.name.spelling);
+        let interface_name = tree.instantiated_key(native).to_owned();
         let (definition_tree, definition_path) = &self.definitions[&interface_name];
         let interface =
             module_interface_from_scope(&tree.child(definition_tree, &HashMap::default()))?;

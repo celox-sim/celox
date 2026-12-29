@@ -178,7 +178,12 @@ fn signature_definitions(
         let native = files[index].syntax_tree.declarations();
         for item in body_items(unit, native)? {
             if let native::BodyItemKind::Instance(id) = native.body_item(item).kind {
-                pending.push(native_name(&native.instantiation(id).name));
+                pending.push(
+                    files[index]
+                        .syntax_tree
+                        .instantiated_key(native.instantiation(id))
+                        .to_owned(),
+                );
             }
         }
         definitions.insert(name, (index, scope));
@@ -669,7 +674,7 @@ fn callback_instance(
                 .instantiations
                 .iter()
                 .any(|decl| {
-                    native_name(&decl.name) == module.name
+                    file.syntax_tree.instantiated_key(decl) == module.name
                         && decl
                             .instances
                             .iter()
@@ -793,7 +798,7 @@ pub(crate) fn body_component_references(tree: &SyntaxTree) -> HashSet<String> {
     tree.declarations()
         .instantiations
         .iter()
-        .map(|instance| normalize_identifier(&instance.name.spelling))
+        .map(|instance| tree.instantiated_key(instance).to_owned())
         .collect()
 }
 
@@ -1813,9 +1818,7 @@ impl<'a> Design<'a> {
                 let native = file.syntax_tree.declarations();
                 let scopes = Scope::collect(file)?;
                 for (handle, unit) in roots(&file.syntax_tree)? {
-                    if unit.kind == native::UnitKind::Module
-                        && unit.port_style == native::PortStyle::Ansi
-                    {
+                    if unit.kind.is_module_like() && unit.port_style == native::PortStyle::Ansi {
                         let module = ModuleDecl::collect(handle, index, file, &|name| {
                             interfaces.contains_key(name)
                         })?;
@@ -1963,7 +1966,13 @@ impl<'a> Design<'a> {
                         .iter()
                         .any(|instance| native_name(&instance.name) == *component)
                     {
-                        let target = (native_name(&decl.name), at + 1);
+                        let target = (
+                            self.files[parent.file]
+                                .syntax_tree
+                                .instantiated_key(decl)
+                                .to_owned(),
+                            at + 1,
+                        );
                         if found.as_ref().is_some_and(|previous| previous != &target) {
                             return None;
                         }
@@ -2019,9 +2028,11 @@ impl<'a> Design<'a> {
             let native = self.files[module.file].syntax_tree.declarations();
             for id in body_items(self.module_unit(module)?, native)? {
                 if let native::BodyItemKind::Instance(instance) = native.body_item(id).kind
-                    && let Some(child) = self
-                        .modules
-                        .get(&native_name(&native.instantiation(instance).name))
+                    && let Some(child) = self.modules.get(
+                        self.files[module.file]
+                            .syntax_tree
+                            .instantiated_key(native.instantiation(instance)),
+                    )
                     && child.has_interface_ports()
                     && instantiated.insert(child.name.as_str())
                     && child.has_generic_port()
@@ -2394,7 +2405,7 @@ impl<'a> Design<'a> {
                 continue;
             };
             let declaration = native.instantiation(instance);
-            let type_name = native_name(&declaration.name);
+            let type_name = file.syntax_tree.instantiated_key(declaration).to_owned();
             if !self.interfaces.contains_key(&type_name) {
                 continue;
             }
@@ -2498,7 +2509,7 @@ impl<'a> Design<'a> {
                 continue;
             };
             let instantiation = native.instantiation(instance);
-            let child_name = native_name(&instantiation.name);
+            let child_name = file.syntax_tree.instantiated_key(instantiation).to_owned();
             if self.interfaces.contains_key(&child_name) && !self.modules.contains_key(&child_name)
             {
                 continue;
@@ -3263,7 +3274,7 @@ impl Scope {
         let mut scopes = Vec::new();
         let native = file.syntax_tree.declarations();
         for (_, unit) in roots(&file.syntax_tree)? {
-            let name = native_name(&unit.name);
+            let name = file.syntax_tree.module_key(unit).to_owned();
             let scope = match unit.kind {
                 native::UnitKind::Module => Self::Module(name),
                 native::UnitKind::Interface => Self::Interface(name),
@@ -4041,7 +4052,7 @@ impl InterfaceDecl {
             }
             native::BodyItemKind::Instance(id) => {
                 let declaration = native.instantiation(*id);
-                if interfaces.contains(&native_name(&declaration.name)) {
+                if interfaces.contains(file.syntax_tree.instantiated_key(declaration)) {
                     for instance in &declaration.instances {
                         self.declare(native_name(&instance.name))?;
                     }
@@ -4351,7 +4362,7 @@ impl ModuleDecl {
         }
         Ok(Self {
             scope: handle,
-            name: native_name(&unit.name),
+            name: tree.module_key(unit).to_owned(),
             file: file_index,
             span: file.unit_span(unit)?,
             ports,
@@ -4486,7 +4497,7 @@ fn generic_actual_interfaces(
                 continue;
             };
             let instantiation = native.instantiation(instance);
-            let child = native_name(&instantiation.name);
+            let child = file.syntax_tree.instantiated_key(instantiation).to_owned();
             if interface_names.contains(&child) {
                 let span = file.span(instantiation.tokens)?;
                 let scope = blocks
@@ -4606,7 +4617,7 @@ pub(crate) fn plan_interfaces_from_trees(
     for (index, (_, tree)) in sources.iter().enumerate() {
         let native = tree.declarations();
         for (handle, unit) in roots(tree)? {
-            let name = native_name(&unit.name);
+            let name = tree.module_key(unit).to_owned();
             match unit.kind {
                 native::UnitKind::Interface => {
                     reject_class_declared_in_interface(unit, native)?;
@@ -4629,7 +4640,7 @@ pub(crate) fn plan_interfaces_from_trees(
                         return Err(AnalyzerError::DuplicateModule { name });
                     }
                 }
-                native::UnitKind::Module => {
+                native::UnitKind::Module | native::UnitKind::Program => {
                     if interface_names.contains(&name) {
                         return Err(AnalyzerError::DuplicateModule { name });
                     }
@@ -4876,7 +4887,7 @@ pub(crate) fn plan_interfaces_from_trees(
                 continue;
             };
             let instantiation = native.instantiation(instance);
-            let interface = native_name(&instantiation.name);
+            let interface = file.syntax_tree.instantiated_key(instantiation).to_owned();
             if !design.interfaces.contains_key(&interface) {
                 continue;
             }
@@ -4954,7 +4965,7 @@ pub(crate) fn plan_interfaces_from_trees(
                 continue;
             };
             let instantiation = native.instantiation(instance);
-            let child_name = native_name(&instantiation.name);
+            let child_name = file.syntax_tree.instantiated_key(instantiation).to_owned();
             let Some(child) = design.modules.get(&child_name) else {
                 continue;
             };

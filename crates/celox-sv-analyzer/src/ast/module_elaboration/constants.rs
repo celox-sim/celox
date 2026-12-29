@@ -112,7 +112,10 @@ impl ScopeElaboration<'_> {
         values.sort();
         let mut hasher = fxhash::FxHasher::default();
         values.hash(&mut hasher);
-        Ok(format!("{}#{:016x}", self.name, hasher.finish()).into())
+        // The display name of a nested module can refer to a different
+        // declaration in another parent, even with identical parameters.
+        let key = syntax_tree.module_key(syntax_tree.root_unit()?);
+        Ok(format!("{key}#{:016x}", hasher.finish()).into())
     }
 
     /// The parameters, constants, types, enumeration members and array parameters
@@ -176,9 +179,7 @@ impl ScopeElaboration<'_> {
                 name: parameter.name().to_string(),
             });
         }
-        if self.name == self.override_module_name {
-            apply_parameter_overrides(&mut self.parameters, self.parameter_overrides)?;
-        }
+        apply_parameter_overrides(&mut self.parameters, self.applicable_parameter_overrides)?;
         // A parameter may take its value from a constant of a package the
         // scope uses, such as `AllPagesW = rp::W` that sizes a type of the
         // scope (IEEE 1800-2023 26.3): bind the scope's parameters with the
@@ -434,9 +435,7 @@ impl ScopeElaboration<'_> {
                 )
             });
         }
-        if self.name == self.override_module_name {
-            apply_parameter_overrides(&mut self.parameters, self.parameter_overrides)?;
-        }
+        apply_parameter_overrides(&mut self.parameters, self.applicable_parameter_overrides)?;
         parameters::extend_const_env_with_imported_parameters(
             syntax_tree,
             session,
@@ -654,9 +653,10 @@ impl ScopeElaboration<'_> {
                             )
                         });
                     }
-                    if self.name == self.override_module_name {
-                        apply_parameter_overrides(&mut self.parameters, self.parameter_overrides)?;
-                    }
+                    apply_parameter_overrides(
+                        &mut self.parameters,
+                        self.applicable_parameter_overrides,
+                    )?;
                     extend_const_env_with_parameters(
                         syntax_tree,
                         session,

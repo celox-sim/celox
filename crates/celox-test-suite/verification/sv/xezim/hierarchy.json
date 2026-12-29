@@ -486,6 +486,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 5 descriptions, 0 errors, 0 warnings\n[xezim][warning] module 'Child' redefined; the later definition overwrites the earlier one (IEEE 1800-2017 §3.3)\nerror: port 'word' is not a port of module 'Child' (LRM 1800-2017 §23.3.2)\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::nested_modules_with_the_same_name",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::non_ansi_port_expressions_connect_their_objects",

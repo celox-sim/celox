@@ -1044,6 +1044,39 @@ endmodule
         assert_eq!(all_samples(&sim.coverage()), expected(&[("Top.cg", &[2])]));
     }
 
+    fn same_named_nested_modules_have_distinct_covergroup_types(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module East;
+    module Child;
+        covergroup cg; endgroup
+        cg c = new;
+        initial c.sample();
+    endmodule
+    Child a();
+    Child b();
+endmodule
+module West;
+    module Child;
+        covergroup cg; endgroup
+        cg c = new;
+        initial repeat (2) c.sample();
+    endmodule
+    Child a();
+endmodule
+module Top;
+    East e();
+    West w();
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(1).unwrap();
+        let mut types = all_samples(&sim.coverage());
+        types.sort();
+        assert_eq!(types, expected(&[("Child.cg", &[1, 1]), ("Child.cg", &[2])]));
+    }
+
     /// A covergroup of a module is a type of the elaborated module (see the
     /// reference page, "Coverage"): instances with the same parameter values
     /// share the type, an elaboration with other values has a type of its

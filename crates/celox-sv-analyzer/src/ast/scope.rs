@@ -111,7 +111,7 @@ impl EnclosingScope {
     }
 
     pub(super) fn symbols(&self) -> ScopeSymbols {
-        ScopeSymbols {
+        let mut symbols = ScopeSymbols {
             type_aliases: self.aliases.iter().cloned().collect(),
             constant_types: self
                 .types
@@ -125,7 +125,20 @@ impl EnclosingScope {
                 .map(|(n, v)| (n.clone(), Expr::Literal(v.clone())))
                 .collect(),
             ..Default::default()
+        };
+        // Numeric parameters are normally omitted from parameter_values:
+        // lowering can read the module's own parameter declarations. A
+        // nested module has no such declaration for its parent's names.
+        for (name, ty) in parameter_types_from_const_env(&symbols.const_env) {
+            if let Some(&value) = symbols.const_env.get(&name)
+                && ty.width <= MAX_CONSTANT_VALUE_BITS
+            {
+                symbols.parameter_values.entry(name).or_insert_with(|| {
+                    Expr::Literal(format_typed_parameter_literal(value, ty.width, ty.signed))
+                });
+            }
         }
+        symbols
     }
 }
 
