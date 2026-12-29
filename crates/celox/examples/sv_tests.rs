@@ -6695,6 +6695,58 @@ int check_items(const svOpenArrayHandle items) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_conditional_records_keep_declared_defaults_across_a_callback() {
+        let sv = r#"module top;
+    typedef struct {
+        int n = 53;
+        string name_;
+        real score = 4.5;
+        shortreal delta = -2.5;
+        logic [4:0] flags = 7;
+    } item_t;
+    import "DPI-C" context task inspect_choices(input item_t a, b, c, output int ok);
+    export "DPI-C" task advance_choices;
+    item_t left, right;
+    int calls, ok;
+    function automatic logic [1:0] pick();
+        calls++;
+        return 2'b0x;
+    endfunction
+    task automatic advance_choices();
+        #1;
+        left.n = 99;
+        right.name_ = "new";
+    endtask
+    initial begin
+        left = '{21, "red", 2.25, -0.0, 13};
+        right = '{21, "red", 2.25, 0.0, 13};
+        inspect_choices(pick() ? left : right, left, right, ok);
+        if (!ok || $time != 1) $fatal(1);
+        inspect_choices(pick() ? left : right, left, right, ok);
+        if (!ok || $time != 2 || calls != 2) $fatal(1);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+
+int inspect_choices(const item_t *a, const item_t *b, const item_t *c, int *ok) {
+    if (advance_choices()) return 1;
+    if (b->n == 21) {
+        *ok = a->n == 21 && !strcmp(a->name_, "red") && a->score == 2.25
+            && a->delta == 0.0 && !a->flags[0].bval && a->flags[0].aval == 13;
+    } else {
+        *ok = b->n == 99 && !strcmp(c->name_, "new") && a->n == 53
+            && !strcmp(a->name_, "") && a->score == 4.5 && a->delta == -2.5
+            && !a->flags[0].bval && a->flags[0].aval == 7;
+    }
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_conditional_structs_default_as_whole_values_before_a_callback() {
         let sv = r#"module top;
     typedef struct { int tag; byte value; } item_t;

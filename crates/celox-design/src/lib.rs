@@ -3033,19 +3033,19 @@ impl<A: Copy + Eq + std::hash::Hash> ElaboratedDesign<A> {
     }
 }
 
-/// Layout of a chandle or fixed array conditional (IEEE 1800-2023 11.4.11).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Layout of an element-wise conditional (IEEE 1800-2023 11.4.11).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ConditionalLayout {
     /// Width of the entire result in bits.
     pub width: usize,
-    /// Width of an element of the first unpacked dimension, or one handle.
+    /// Width of the outer array element, or the entire non-array value.
     pub element_width: usize,
     pub element: ConditionalElement,
 }
 
 /// Leaf type used to compare and default complete elements of an
 /// unpacked conditional expression (IEEE 1800-2023 11.4.11).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConditionalElement {
     /// Two-state integral values and opaque handles default to zero.
     Bits,
@@ -3053,6 +3053,20 @@ pub enum ConditionalElement {
     Logic,
     /// Compare the floating-point values numerically and default to 0.0.
     Real(FloatPrecision),
+    /// Compare a flat unpacked structure by member and default it as a whole.
+    Record(std::sync::Arc<ConditionalRecord>),
+}
+
+/// Representation of one element, including any fixed subarrays.
+/// The two default planes include explicit member initializers (Table 7-1).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ConditionalRecord {
+    pub default_value: BigUint,
+    pub default_mask: BigUint,
+    /// A selected arm can contain unknown bits even if its default is known.
+    pub four_state: bool,
+    /// Floating-point members in ascending bit order, measured from the LSB.
+    pub floats: Vec<(usize, FloatPrecision)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

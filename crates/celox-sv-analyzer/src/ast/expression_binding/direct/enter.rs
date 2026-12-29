@@ -986,10 +986,22 @@ fn element_conditional(
             let Some(record) = session.types.unpacked_struct(ty) else {
                 return Ok(None);
             };
-            let Some(two_state) = unpacked_structs::flat_array_two_state(&record.leaves()) else {
-                return Ok(None);
+            let leaves = record.leaves();
+            let element = if let Some(two_state) = unpacked_structs::flat_array_two_state(&leaves) {
+                integral(!two_state)
+            } else {
+                let row_width = (record.width() as u128)
+                    .checked_mul(elements / count.unwrap_or(1))
+                    .and_then(|w| usize::try_from(w).ok())
+                    .ok_or_else(|| unsupported("structure conditional width"))?;
+                let Some(element) =
+                    unpacked_structs::conditional_record(record, &leaves, row_width, tree, dims)
+                else {
+                    return Ok(None);
+                };
+                element
             };
-            (record.width() as u128, integral(!two_state))
+            (record.width() as u128, element)
         }
         _ => return Ok(None),
     };

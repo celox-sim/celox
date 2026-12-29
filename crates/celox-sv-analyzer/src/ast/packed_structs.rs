@@ -3,6 +3,7 @@
 use super::*;
 
 mod defaults;
+pub(in crate::ast) use defaults::record_default;
 mod equality;
 mod layout;
 mod selects;
