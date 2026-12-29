@@ -1396,3 +1396,18 @@ module Top(output bit good);
 endmodule
   "#)
   (four_state) (top Top) (run_until 0) (assert_eq good 1))
+
+(case enum_members_on_function_results
+  (source "result_enum.sv" #"
+module Top(output int from_call, from_scope);
+    function automatic enum int { Idle = 17, Ready = 42 } choose();
+        return Ready;
+    endfunction
+    initial begin
+        from_call = choose();
+        from_scope = Ready - Idle;
+    end
+endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq from_call 42) (assert_eq from_scope 25))
