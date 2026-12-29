@@ -39,7 +39,7 @@ pub struct ParsedSource {
 enum ModuleAnalysis<'a> {
     /// The whole module, with the objects its hierarchical names denote,
     /// and its variables and nets that other modules force through theirs.
-    Full(ast::HierarchicalObjects<'a>, &'a [String]),
+    Full(ast::ResolvedHierarchy<'a>),
     DeclarationsOnly,
 }
 
@@ -594,7 +594,7 @@ impl ParsedSource {
             pattern_overrides,
             interfaces,
             packages,
-            ModuleAnalysis::Full(ast::HierarchicalObjects::default(), &[]),
+            ModuleAnalysis::Full(ast::ResolvedHierarchy::default()),
             design,
         )
     }
@@ -642,6 +642,36 @@ impl ParsedSource {
         hierarchical: ast::HierarchicalObjects<'_>,
         forced: &[String],
     ) -> Result<Ir, AnalyzerError> {
+        self.analyze_module_with_resolved_hierarchy(
+            module_name,
+            overrides,
+            type_overrides,
+            pattern_overrides,
+            interfaces,
+            packages,
+            design,
+            ast::ResolvedHierarchy {
+                objects: hierarchical,
+                forced,
+                local_calls: &[],
+            },
+        )
+    }
+
+    /// [`Self::analyze_module_with_hierarchy_and_forces`] including paths
+    /// that call functions or tasks of the calling instance itself.
+    #[allow(clippy::too_many_arguments)]
+    pub fn analyze_module_with_resolved_hierarchy(
+        &self,
+        module_name: &str,
+        overrides: &HashMap<String, ir::ConstExpr>,
+        type_overrides: &[(String, ast::Type)],
+        pattern_overrides: &[(String, ast::BoundPattern)],
+        interfaces: &ModuleInterfaces,
+        packages: &Packages,
+        design: &mut Design,
+        hierarchy: ast::ResolvedHierarchy<'_>,
+    ) -> Result<Ir, AnalyzerError> {
         self.analyze_module_with_packages(
             module_name,
             overrides,
@@ -649,7 +679,7 @@ impl ParsedSource {
             pattern_overrides,
             interfaces,
             packages,
-            ModuleAnalysis::Full(hierarchical, forced),
+            ModuleAnalysis::Full(hierarchy),
             design,
         )
     }
@@ -880,8 +910,7 @@ impl ParsedSource {
                 values: &overrides,
                 types: &[],
                 patterns: &[],
-                hierarchical: ast::HierarchicalObjects::default(),
-                forced: &[],
+                hierarchy: ast::ResolvedHierarchy::default(),
             },
             interfaces,
             packages,
@@ -906,7 +935,7 @@ impl ParsedSource {
             &[],
             interfaces,
             &packages,
-            ModuleAnalysis::Full(ast::HierarchicalObjects::default(), &[]),
+            ModuleAnalysis::Full(ast::ResolvedHierarchy::default()),
             &mut packages.design(),
         )
     }
@@ -991,13 +1020,9 @@ impl ParsedSource {
                     values: &overrides,
                     types: type_overrides,
                     patterns: pattern_overrides,
-                    hierarchical: match analysis {
-                        ModuleAnalysis::Full(hierarchical, _) => hierarchical,
-                        ModuleAnalysis::DeclarationsOnly => ast::HierarchicalObjects::default(),
-                    },
-                    forced: match analysis {
-                        ModuleAnalysis::Full(_, forced) => forced,
-                        ModuleAnalysis::DeclarationsOnly => &[],
+                    hierarchy: match analysis {
+                        ModuleAnalysis::Full(hierarchy) => hierarchy,
+                        ModuleAnalysis::DeclarationsOnly => ast::ResolvedHierarchy::default(),
                     },
                 },
                 interfaces,
