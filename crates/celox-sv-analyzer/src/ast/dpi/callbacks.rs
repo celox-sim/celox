@@ -40,6 +40,8 @@ pub struct CallbackType {
 #[derive(Default)]
 struct Hierarchy {
     parents: HashMap<String, Vec<(usize, ScopeHandle)>>,
+    nested: HashSet<(usize, usize)>,
+    implicit: HashMap<(usize, usize), Vec<String>>,
 }
 
 impl Hierarchy {
@@ -51,7 +53,7 @@ impl Hierarchy {
             for &(file, handle) in self.parents.get(child).into_iter().flatten() {
                 if seen.insert((file, handle)) {
                     let parent = handle.unit(trees[file].declarations()).unwrap();
-                    pending.push(parent.name.value());
+                    pending.push(trees[file].module_key(parent));
                     result.push((file, handle));
                 }
             }
@@ -81,10 +83,11 @@ struct InstanceScope {
 
 impl CallbackScopes {
     pub fn parse(sources: &[(String, std::path::PathBuf)]) -> Converted<Self> {
-        let trees: Vec<_> = sources
+        let mut trees: Vec<_> = sources
             .iter()
             .map(|(text, path)| crate::source_tree::parse_source(text, path))
             .collect::<Result<_, _>>()?;
+        crate::source_tree::qualify_nested(&mut trees);
         let mut needed = HashSet::default();
         let mut units = HashSet::default();
         let mut hierarchy = Hierarchy::default();
@@ -100,12 +103,36 @@ impl CallbackScopes {
                 units.insert(tree.compilation_path().to_owned());
                 needed.extend(imports::ScopeImports::from_scope(&compilation)?.packages);
             }
+            let implicit = timescales::implicit_modules(syntax)?;
             for handle in tree.root_scopes()? {
                 let Some(unit) = handle.unit(syntax) else {
                     continue;
                 };
+                if matches!(handle, ScopeHandle::Unit(_)) {
+                    hierarchy.nested.insert((file, unit.tokens.start));
+                }
+                // Mirror the implicit instances created by instances_from_scope.
+                for &id in &unit.children {
+                    let child = syntax.unit(id);
+                    if !implicit.contains(&child.tokens.start)
+                        || timescales::time_only(child, syntax)
+                    {
+                        continue;
+                    }
+                    let name = tree.module_key(child);
+                    hierarchy
+                        .parents
+                        .entry(name.to_owned())
+                        .or_default()
+                        .push((file, handle));
+                    hierarchy
+                        .implicit
+                        .entry((file, unit.tokens.start))
+                        .or_default()
+                        .push(name.to_owned());
+                }
                 for &id in &unit.instantiations {
-                    let child = syntax.instantiation(id).name.value();
+                    let child = tree.instantiated_key(syntax.instantiation(id));
                     hierarchy
                         .parents
                         .entry(child.to_owned())
@@ -128,8 +155,11 @@ impl CallbackScopes {
                 .filter(|&&id| matches!(syntax.body_item(id).kind, BodyItemKind::Dpi(_)))
                 .count()
                 < unit.dpi_declarations.len();
-            if generated || unit.overridable_parameters().next().is_some() {
-                scopes.extend(hierarchy.ancestors(&trees, unit.name.value()));
+            if generated
+                || matches!(handle, ScopeHandle::Unit(_))
+                || unit.overridable_parameters().next().is_some()
+            {
+                scopes.extend(hierarchy.ancestors(&trees, trees[file].module_key(unit)));
             }
         }
         for (file, handle) in scopes {
@@ -186,7 +216,10 @@ impl CallbackScopes {
             if unit.kind.is_module_like() {
                 owners.push((file, unit));
             } else if unit.kind == UnitKind::Interface
-                && let Some(parents) = self.hierarchy.parents.get(unit.name.value())
+                && let Some(parents) = self
+                    .hierarchy
+                    .parents
+                    .get(self.trees[file].module_key(unit))
             {
                 for &(file, handle) in parents {
                     if seen.insert((file, handle)) {
@@ -201,7 +234,11 @@ impl CallbackScopes {
     /// Bind declarations outside design units in the file's own `$unit`.
     pub fn compilation_scope(&self, file: usize) -> Converted<CallbackScope> {
         Ok(CallbackScope {
-            instances: vec![self.bind_tree(self.trees[file].compilation_scope(), Vec::new())?],
+            instances: vec![self.bind_tree(
+                self.trees[file].compilation_scope(),
+                Vec::new(),
+                None,
+            )?],
         })
     }
 
@@ -213,31 +250,35 @@ impl CallbackScopes {
         unit: &Unit,
         generated: Option<celox_sv_syntax::BodyItemId>,
     ) -> Converted<Option<CallbackScope>> {
-        if generated.is_none() && unit.overridable_parameters().next().is_none() {
+        if generated.is_none()
+            && unit.overridable_parameters().next().is_none()
+            && !self.hierarchy.nested.contains(&(file, unit.tokens.start))
+        {
             return Ok(Some(CallbackScope {
-                instances: vec![self.bind_scope(file, unit, Vec::new())?],
+                instances: vec![self.bind_scope(file, unit, Vec::new(), None)?],
             }));
         }
 
         // Walk down only the paths that can reach the requested unit.
         let mut definitions = HashMap::default();
         let mut pending = Vec::new();
-        definitions.insert(unit.name.value(), (file, unit));
-        for (file, handle) in self.hierarchy.ancestors(&self.trees, unit.name.value()) {
+        let target_name = self.trees[file].module_key(unit);
+        definitions.insert(target_name, (file, unit));
+        for (file, handle) in self.hierarchy.ancestors(&self.trees, target_name) {
             let parent = handle.unit(self.declarations(file)).unwrap();
-            let name = parent.name.value();
+            let name = self.trees[file].module_key(parent);
             definitions.insert(name, (file, parent));
             if !self.hierarchy.parents.contains_key(name) {
-                pending.push((name, Vec::new(), Vec::new()));
+                pending.push((name, Vec::new(), Vec::new(), None));
             }
         }
         if pending.is_empty() {
-            pending.push((unit.name.value(), Vec::new(), Vec::new()));
+            pending.push((target_name, Vec::new(), Vec::new(), None));
         }
         let mut instances = Vec::new();
         let mut seen = HashSet::default();
-        while let Some((name, bindings, mut path)) = pending.pop() {
-            if !seen.insert((name, bindings.clone())) {
+        while let Some((name, bindings, mut path, enclosing)) = pending.pop() {
+            if !seen.insert((name, bindings.clone(), enclosing.clone())) {
                 continue;
             }
             // As in frontend specialization, bound parameter-changing
@@ -247,12 +288,15 @@ impl CallbackScopes {
             }
             path.push(name);
             let (file, current) = definitions[name];
-            let mut caller = self.bind_scope(file, current, bindings)?;
-            let target = name == unit.name.value();
+            let mut caller = self.bind_scope(file, current, bindings, enclosing.as_deref())?;
+            let target = name == target_name;
             if target
                 && generated.is_none()
                 && !current.instantiations.iter().any(|&id| {
-                    definitions.contains_key(self.declarations(file).instantiation(id).name.value())
+                    definitions.contains_key(
+                        self.trees[file]
+                            .instantiated_key(self.declarations(file).instantiation(id)),
+                    )
                 })
             {
                 instances.push(caller);
@@ -268,12 +312,34 @@ impl CallbackScopes {
                 &dims.const_env,
                 &dims.type_aliases,
             )?;
+            let nested = EnclosingScope::children(&tree);
+            let outer = (!nested.is_empty())
+                .then(|| EnclosingScope::capture(dims))
+                .flatten();
+            for name in self
+                .hierarchy
+                .implicit
+                .get(&(file, current.tokens.start))
+                .into_iter()
+                .flatten()
+            {
+                if let Some(&(source, child)) = definitions.get(name.as_str()) {
+                    let enclosing = outer.clone();
+                    pending.push((
+                        self.trees[source].module_key(child),
+                        Vec::new(),
+                        path.clone(),
+                        enclosing,
+                    ));
+                }
+            }
             for item in items.iter() {
                 let BodyItemKind::Instance(id) = tree.declarations().body_item(item.id).kind else {
                     continue;
                 };
                 let instance = tree.declarations().instantiation(id);
-                let Some(&(_, child)) = definitions.get(instance.name.value()) else {
+                let Some(&(source, child)) = definitions.get(tree.instantiated_key(instance))
+                else {
                     continue;
                 };
                 let interface = ModuleInterface {
@@ -305,7 +371,15 @@ impl CallbackScopes {
                 // Equal value arguments can still denote different instances
                 // when a type argument changes the layout.
                 bindings.sort_by(|a, b| a.name.cmp(&b.name));
-                pending.push((child.name.value(), bindings, path.clone()));
+                let enclosing = outer
+                    .clone()
+                    .filter(|_| nested.contains(self.trees[source].module_key(child)));
+                pending.push((
+                    self.trees[source].module_key(child),
+                    bindings,
+                    path.clone(),
+                    enclosing,
+                ));
             }
             // A recursive child can specialize the same declaration again.
             if target {
@@ -328,6 +402,7 @@ impl CallbackScopes {
         file: usize,
         unit: &Unit,
         bindings: Vec<ParameterOverride>,
+        enclosing: Option<&EnclosingScope>,
     ) -> Converted<InstanceScope> {
         let tree = &self.trees[file];
         let handle = tree
@@ -338,20 +413,23 @@ impl CallbackScopes {
                     .is_some_and(|u| u.tokens == unit.tokens)
             })
             .ok_or_else(|| unsupported("nested DPI-C callback scope"))?;
-        self.bind_tree(tree.scoped(handle)?, bindings)
+        self.bind_tree(tree.scoped(handle)?, bindings, enclosing)
     }
 
     fn bind_tree(
         &self,
         tree: SyntaxTree,
         bindings: Vec<ParameterOverride>,
+        enclosing: Option<&EnclosingScope>,
     ) -> Converted<InstanceScope> {
         let unit = tree.scope_handle().unit(tree.declarations());
-        let mut imported = imports::imported_symbols(
+        let mut imported = imports::resolve_nested_imports(
             &tree,
             &self.packages,
             unit.and_then(|_| self.packages.unit(tree.compilation_path())),
-        )?;
+            enclosing,
+        )?
+        .symbols;
         let mut overrides = HashMap::default();
         let mut types = Vec::new();
         let mut patterns = Vec::new();
@@ -625,8 +703,7 @@ mod tests {
         let scopes = CallbackScopes::parse(&[(code.into(), "callback.sv".into())])?;
         let syntax = scopes.declarations(0);
         let unit = syntax
-            .units
-            .iter()
+            .all_units()
             .find(|u| u.name.value() == "Child")
             .unwrap();
         let arg = &syntax.dpi_declaration(unit.dpi_declarations[0]).ports[0];
@@ -694,6 +771,62 @@ mod tests {
             error.contains("incompatible DPI-C callback layouts"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn nested_callback_layout_sees_each_active_parent() {
+        let code = r#"module Owner #(parameter int W = 8);
+            typedef bit [W-1:0] word_t;
+            typedef struct { word_t word; } payload_t;
+            module Child;
+                import "DPI-C" context function void inspect(input payload_t data);
+            endmodule
+        endmodule
+        module top;
+            Owner #(.W(40)) first();
+            if (0) Owner second();
+        endmodule"#;
+        for code in [
+            code.to_owned(),
+            code.replacen("endmodule", "endmodule Child named();", 1),
+        ] {
+            let shape = argument(&code).unwrap();
+            assert_eq!(shape.fields[0].ty.packed, [(39, 0)]);
+            assert_eq!(shape.structure.unwrap().bytes, 8);
+            let error = argument(&code.replace("if (0)", "if (1)"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("incompatible DPI-C callback layouts"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn callback_layout_ignores_a_namesake_in_another_parent() {
+        let code = r#"module A;
+            module Child #(parameter int W = 8);
+                import "DPI-C" context function void inspect(input bit [W-1:0] data);
+            endmodule
+            Child #(.W(40)) wide();
+        endmodule
+        module B;
+            module Child #(parameter int W = 8);
+                bit [W-1:0] unrelated;
+            endmodule
+            // Optional instance
+        endmodule
+        module top;
+            A a();
+            B b();
+        endmodule"#;
+        for code in [
+            code.to_owned(),
+            code.replace("// Optional instance", "Child narrow();"),
+        ] {
+            assert_eq!(argument(&code).unwrap().packed, [(39, 0)]);
+        }
     }
 
     #[test]

@@ -679,7 +679,7 @@ pub fn normalize_identifier(text: &str) -> String {
     identifier_key(text).to_owned()
 }
 
-pub(super) fn identifier_key(text: &str) -> &str {
+pub(crate) fn identifier_key(text: &str) -> &str {
     match text.strip_prefix('\\') {
         Some(name)
             if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')

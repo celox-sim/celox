@@ -262,7 +262,7 @@ fn merge(
 /// An uninstantiated portless nested module or program has one implicit
 /// instance in its parent (IEEE 1800-2023 23.4 and 24.3). An explicit
 /// instantiation must name this lexical declaration.
-fn implicit_modules(
+pub(super) fn implicit_modules(
     native: &celox_sv_syntax::Declarations,
 ) -> Result<HashSet<usize>, AnalyzerError> {
     let mut implicit = HashSet::default();
