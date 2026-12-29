@@ -80,7 +80,7 @@ Veryl と混在する階層では `Simulation::from_sources(veryl).with_sv_sourc
 
 | 区分 | 概要 | 詳細 |
 | --- | --- | --- |
-| **未対応** | `specify` ブロックのパルススタイルと負のパルスの表示方法の宣言 | [未対応の機能](./systemverilog-reference#what-is-not-supported) |
+| **未対応** | `specify` ブロックのパルススタイルと負のパルスの表示方法の宣言、PLA をモデル化するタスク（20.16） | [未対応の機能](./systemverilog-reference#what-is-not-supported) |
 | **部分対応** | checker、タイミングチェック、モジュールパスのパルス幅制限、`disable`、`fork`、`inside`、`case … inside`、インターフェース、クラス、アサーション、カバレッジ、システムタスクなど | [部分対応の機能](./systemverilog-reference#partial-support) |
 | **個別制約** | non-ANSI ポート式、ループ展開上限などの個別の制限 | [個別制約](./systemverilog-reference#narrow-limitations) |
 | **標準準拠コードへの逸脱** | program 継続代入の実行領域、モジュール間 interface の static 記憶域、手続き的 `assign` の上書きタイミング、実行時 `%p`、`$exit` 警告など | [標準準拠コードに影響する逸脱](./systemverilog-reference#deviations-standard-code) |
