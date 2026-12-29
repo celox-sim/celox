@@ -60,6 +60,9 @@ fn clocking_blocks_are_analyzed() {
         &"global clocking g @(posedge clk); endclocking".to_string(),
         &"clocking cb @(posedge clk); input #2 d; input #1ns q; endclocking".to_string(),
         &"clocking cb @(posedge clk); input #0.5 d; output #1.25 q; endclocking".to_string(),
+        &"typedef struct { logic a; } s_t; s_t s; clocking cb @(posedge clk); input s; endclocking \
+          initial @(cb) q[0] = cb.s.a;"
+            .to_string(),
         // A local event of the block's name hides the block (14.10 makes
         // a trigger of the block event an error).
         &format!("{BLOCK} initial begin event cb; -> cb; @(cb); end"),
@@ -94,9 +97,14 @@ fn unsupported_clocking_constructs_name_themselves() {
             "generate block",
         ),
         (
-            &"typedef struct { logic a; } s_t; s_t s; clocking cb @(posedge clk); input s; endclocking"
+            &"typedef struct { logic a; } s_t; s_t s; clocking cb @(posedge clk); inout s; endclocking"
                 .to_string(),
             "unpacked structure",
+        ),
+        (
+            &"typedef struct { int ids[$]; } s_t; s_t s; clocking cb @(posedge clk); input s; endclocking"
+                .to_string(),
+            "without containers",
         ),
     ] {
         assert_unsupported(items, construct);

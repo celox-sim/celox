@@ -158,6 +158,7 @@ pub(in crate::ast::expression_binding) fn interface_path(
             path.read(tree, dimensions)?
         }];
         parts.extend(path.members);
+        unpacked_structs::collapse(&mut parts, &session.types, dimensions);
         return Ok(Some(parts));
     }
     Ok(None)
