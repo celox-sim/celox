@@ -6585,32 +6585,16 @@ fn fixed_size_array_properties_take_ordinary_array_checks() {
         super::hierarchical_references::displayed(source),
         ["17 4 4 14"]
     );
-    // A count a container cannot hold, and elements whose members have
-    // initial values, which a container does not give them, are rejected.
-    for (property, message) in [
-        (
-            "int a[0:16777216];",
-            "fixed-size array class property of more than 16777216 elements",
-        ),
-        (
-            "row_t rows[1];",
-            "fixed-size array class property of an unpacked structure with member initial values",
-        ),
-    ] {
-        let source = format!(
-            "typedef struct {{ bit a = 1; }} row_t;
-            class C; {property} endclass
-            module Top; C c; initial c = new; endmodule"
-        );
-        let error = celox::Simulation::from_sv_sources(
-            vec![(source.as_str(), Path::new("class.sv"))],
-            "Top",
-        )
+    let source = "class C; int a[0:16777216]; endclass
+        module Top; C c; initial c = new; endmodule";
+    let error = celox::Simulation::from_sv_sources(vec![(source, Path::new("class.sv"))], "Top")
         .build()
-        .expect_err(property);
-        let error = crate::unwrap_diagnostic_lines(&error.to_string());
-        assert!(error.contains(message), "{property}: {error}");
-    }
+        .expect_err("oversized property");
+    let error = crate::unwrap_diagnostic_lines(&error.to_string());
+    assert!(
+        error.contains("fixed-size array class property of more than 16777216 elements"),
+        "{error}"
+    );
 }
 
 #[test]

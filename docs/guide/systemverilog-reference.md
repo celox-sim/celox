@@ -134,8 +134,8 @@ A bind directive binds once however many instances of the module holding it the 
 | **Storage and contexts** | Nets, parameters, and `static`, `rand`, or `const` class properties |
 | **Fixed-size array members** | Arrays of tagged unions or class handles. For arrays of unpacked structs, elements with dynamic containers, class handles or member initializers. Initial values on array members. Structs with array members used as ports, reference arguments or subroutine results. |
 | **Dynamic container members (7.2.1)** | Declared initial values on container members; fixed-size arrays of dynamic containers (`int a[2][$]`); `%p` of a struct with a container member; fixed-size arrays of such structs; mutating a container member of a struct stored inside another container (`q[i].m.push_back(x)`, `q[i].m[j] = x`, `q[i].m = x` — read-only there) |
-| **Fixed-size arrays of structs** | Module ports, member initializers and arrays of structs with dynamic containers or class handles |
-| **Member initial values (7.2.2)** | Typedef member initializers that depend on a real parameter. Initializers on enum, array, container or other nonnumeric members. Whole nested-struct member initializers. Defaulted struct types in module ports, subroutine arguments/results or dynamic containers. |
+| **Fixed-size arrays of structs** | Module ports and arrays of structs with dynamic containers or class handles |
+| **Member initial values (7.2.2)** | Typedef member initializers that depend on a real parameter. Initializers on enum, array, container or other nonnumeric members. Whole nested-struct member initializers. Structs with member initializers used as module ports or mailbox elements. |
 
 ### Procedural `force`/`release` and `assign`/`deassign` {#procedural-force-and-assign}
 

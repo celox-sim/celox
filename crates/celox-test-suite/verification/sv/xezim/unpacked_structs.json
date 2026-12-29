@@ -716,6 +716,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::member_initial_values_in_container_elements at 3305:27: assert_eq good: expected 0x3f, got 0x37",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::member_initial_values_in_container_elements",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::member_initial_values_in_subroutine_interfaces at 3205:27: assert_eq good: expected 0x1f, got 0x3",
       "expectation": "Simulation",
       "name": "unpacked_structs::member_initial_values_in_subroutine_interfaces",

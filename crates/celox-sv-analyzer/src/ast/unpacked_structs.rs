@@ -671,8 +671,7 @@ pub(in crate::ast) fn record_array_storage(
         .iter()
         .any(|leaf| leaf.r#type.kind() == TypeKind::String);
     let basic = leaves.iter().all(|leaf| {
-        leaf.default.is_none()
-            && leaf.r#type.container().is_none()
+        leaf.r#type.container().is_none()
             && !matches!(
                 leaf.r#type.kind(),
                 TypeKind::Object | TypeKind::Process | TypeKind::Event
@@ -701,7 +700,7 @@ pub(in crate::ast) fn array_storage(
     let ty = record_array_storage(ty, tree, table, dims)?;
     if ty.container().is_none() {
         return Err(unsupported(
-            "array of unpacked structures with unsupported handles or defaulted members",
+            "array of unpacked structures with unsupported handles",
         ));
     }
     Ok(ty)
@@ -1595,12 +1594,21 @@ pub(in crate::ast) fn record(
     aggregate: &UnpackedStruct,
     env: &ConstEnv,
 ) -> Converted<Option<crate::system_functions::Record>> {
-    let leaves = aggregate.stored_members()?;
-    if leaves.iter().any(|leaf| leaf.default.is_some()) {
+    // A mailbox has no container layout to supply a missing record.
+    if aggregate.leaves().iter().any(|leaf| leaf.default.is_some()) {
         return Err(unsupported(
             "dynamic container of an unpacked structure with member initial values",
         ));
     }
+    container_record(functions, aggregate, env)
+}
+
+pub(super) fn container_record(
+    functions: &const_functions::ConstantFunctions,
+    aggregate: &UnpackedStruct,
+    env: &ConstEnv,
+) -> Converted<Option<crate::system_functions::Record>> {
+    let leaves = aggregate.stored_members()?;
     let two_state = |leaf: &&Member| {
         matches!(
             leaf.r#type.kind,
@@ -1624,7 +1632,12 @@ pub(in crate::ast) fn record(
     let floating = leaves
         .iter()
         .any(|leaf| matches!(leaf.r#type.kind, TypeKind::Real | TypeKind::Shortreal));
-    if aggregate.width() <= 64 && !handles && !floating && uniform {
+    if aggregate.width() <= 64
+        && !handles
+        && !floating
+        && uniform
+        && leaves.iter().all(|leaf| leaf.default.is_none())
+    {
         return Ok(None);
     }
     let mut size = 0;

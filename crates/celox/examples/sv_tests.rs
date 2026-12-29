@@ -7265,6 +7265,98 @@ int check_items(const svOpenArrayHandle items) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_sized_record_property_uses_its_declared_rank() {
+        let sv = r#"module top;
+    typedef struct { int n = 7; real scale = 1.5; } item_t;
+    class Box;
+        item_t data[4:2];
+    endclass
+    Box obj;
+    import "DPI-C" context task check_row(inout item_t row[4:2]);
+    export "DPI-C" task adjust;
+    task automatic adjust(inout item_t row[4:2]);
+        #1;
+        row[2].n++;
+    endtask
+    initial begin
+        obj = new;
+        obj.data[3].n = 11;
+        check_row(obj.data);
+        if ($time != 1 || obj.data[2].n != 8 || obj.data[3].n != 11 ||
+            obj.data[4].n != 7 || obj.data[3].scale != 1.5) $fatal(1);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_row(item_t *row) {
+    if (row[0].n != 7 || row[1].n != 11 || row[2].n != 7 || row[0].scale != 1.5)
+        return 1;
+    return adjust(row);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_defaults_initialize_record_array_elements_across_a_timed_export() {
+        let sv = r#"module top;
+    typedef struct { int n = 7; real weight = 1.25; logic [4:0] flags = 3; } item_t;
+    import "DPI-C" context task check_items(inout item_t a[], input item_t b[],
+                                            inout item_t slice[], output int ok);
+    export "DPI-C" task make_items;
+    task automatic make_items(output item_t c[4:2]);
+        #1;
+        c[2].n += 2;
+        c[3].weight += 1.0;
+        c[4].flags = 'z;
+    endtask
+    item_t fixed_items[4:2], dyn[];
+    int ok;
+    initial begin
+        fixed_items[4].n = 11;
+        dyn = new[2];
+        dyn[0].n = 13;
+        check_items(fixed_items, dyn, dyn[-1 +: 4], ok);
+        if (!ok || $time != 1 || fixed_items[2].n != 9 || fixed_items[3].weight != 2.25
+            || fixed_items[4].flags !== 5'bzzzzz || dyn.size() != 2
+            || dyn[0].n != 14 || dyn[1].n != 8)
+            $fatal(1);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+
+int check_items(const svOpenArrayHandle a, const svOpenArrayHandle b,
+                const svOpenArrayHandle slice, int *ok) {
+    item_t *first = svGetArrElemPtr1(a, 4);
+    item_t *last = svGetArrElemPtr1(a, 2);
+    const item_t *x = svGetArrElemPtr1(b, 0);
+    const item_t *y = svGetArrElemPtr1(b, 1);
+    *ok = first && last && x && y && first->n == 11 && last->n == 7 && last->weight == 1.25
+        && last->flags[0].aval == 3 && !last->flags[0].bval && x->n == 13 && y->n == 7;
+    // Both out-of-range indices read the declared defaults (Table 7-1).
+    item_t *row = svGetArrayPtr(slice);
+    if (!row || svSize(slice, 1) != 4) return 1;
+    for (int i = 0; i < 4; ++i) {
+        if (row[i].n != (i == 1 ? 13 : 7) || row[i].weight != 1.25 ||
+            row[i].flags[0].aval != 3 || row[i].flags[0].bval)
+            *ok = 0;
+        ++row[i].n;
+    }
+    item_t data[3] = {0};
+    if (make_items(data)) return 1;
+    for (int i = 0; i < 3; ++i) {
+        item_t *p = svGetArrElemPtr1(a, i + 2);
+        if (!p) return 1;
+        *p = data[i];
+    }
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_conditional_records_keep_declared_defaults_across_a_callback() {
         let sv = r#"module top;
     typedef struct {

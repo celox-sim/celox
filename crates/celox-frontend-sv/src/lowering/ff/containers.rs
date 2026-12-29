@@ -3,6 +3,17 @@ use super::*;
 use celox_heap::{containers as heap, ops::encode};
 use sv::ir::{ContainerKind, ContainerLayout, ContainerOp, HandleProperty};
 
+/// Box the declared defaults once for all missing records at this level.
+pub(in crate::lowering) fn default_record(layout: &ContainerLayout) -> Option<sv::ir::Expr> {
+    use sv::ir::{Callee, Expr, ObjectOp};
+    let default = layout.record_default.as_deref()?;
+    Some(Expr::Call {
+        callee: Callee::Object(Box::new(ObjectOp::Box(default.record.clone()))),
+        args: vec![Some(Expr::Literal(default.literal.clone()))],
+        arg_order: Vec::new(),
+    })
+}
+
 /// A subroutine taking a reference can read an updated cell without
 /// an event control, e.g. after a delay. Mailbox receive methods also
 /// bind their destinations by reference (IEEE 1800-2023 15.4).
@@ -568,7 +579,7 @@ impl Ff<'_, '_> {
                 let size = self.integer_of_width(&args[0], 64, true)?;
                 let source = self.handle(&args[1])?;
                 let new = self.heap_call(code(heap::NEW), &[size, source]);
-                self.fill_fixed_elements(&layout, new)
+                self.fill_null_elements(&layout, new)?
             }
             Convert if matches!(layout.kind, ContainerKind::Associative { .. }) => {
                 let source = self.handle(&args[0])?;
@@ -585,7 +596,7 @@ impl Ff<'_, '_> {
                 };
                 let result = self.heap_call(code(opcode), &[source, base, count]);
                 if layout.kind == ContainerKind::Dynamic {
-                    self.fill_fixed_elements(&layout, result)
+                    self.fill_null_elements(&layout, result)?
                 } else {
                     result
                 }
@@ -632,7 +643,7 @@ impl Ff<'_, '_> {
                 let first = self.handle(&args[0])?;
                 let second = self.handle(&args[1])?;
                 let merged = self.heap_call(code(heap::MERGE), &[first, second]);
-                self.fill_fixed_elements(&layout, merged)
+                self.fill_null_elements(&layout, merged)?
             }
             BitSize {
                 depth,
@@ -814,7 +825,7 @@ impl Ff<'_, '_> {
                 } else {
                     if element_result {
                         let value = self.heap_call(code(heap::GET), &[handle, index, index_mask]);
-                        let value = self.filled_element(&layout, value);
+                        let value = self.filled_element(&layout, value)?;
                         let mask =
                             self.heap_call(code(heap::GET_MASK), &[handle, index, index_mask]);
                         let result = self.container_join(value, mask, width, four_state);
@@ -973,22 +984,23 @@ impl Ff<'_, '_> {
         self.hoist(&elements)
     }
 
-    /// Element `element` of a container of `layout`: when its elements are
-    /// fixed-size unpacked arrays, a null one, which the heap gives for a
-    /// default element, as an array of default elements (see
-    /// [`sv::ir::ContainerLayout::fixed_elements`]).
-    fn filled_element(&mut self, layout: &ContainerLayout, element: RegisterId) -> RegisterId {
-        let Some(fixed) = &layout.fixed_elements else {
-            return element;
-        };
-        let code = encode(heap::FILLED, self.container_parameter(&fixed.layout));
-        let count = self.constant64(u64::from(fixed.count));
-        if fixed.layout.fixed_elements.is_none() {
-            return self.heap_call(code, &[element, count]);
+    /// A null handle can stand for a missing fixed row or a structure
+    /// with declared member defaults. Only build it on the missing path.
+    fn filled_element(
+        &mut self,
+        layout: &ContainerLayout,
+        element: RegisterId,
+    ) -> Result<RegisterId, sv::AnalyzerError> {
+        if !layout.needs_element_default() {
+            return Ok(element);
         }
-        // A present row already has its full shape. Construct the default
-        // tree only on the missing-row path, sharing the same immutable
-        // inner row among all elements of each level.
+        if let Some(fixed) = &layout.fixed_elements
+            && !fixed.layout.needs_element_default()
+        {
+            let code = encode(heap::FILLED, self.container_parameter(&fixed.layout));
+            let count = self.constant64(u64::from(fixed.count));
+            return Ok(self.heap_call(code, &[element, count]));
+        }
         let zero = self.constant64(0);
         let present = self.b.alloc_bit(1, false);
         self.b
@@ -1002,27 +1014,40 @@ impl Ff<'_, '_> {
             false_block: (missing, Vec::new()),
         });
         self.b.switch_to_block(missing);
-        let row = self.heap_call(code, &[zero, count]);
-        let full = self.fill_fixed_elements(&fixed.layout, row);
+        let full = self.default_element(layout)?;
         self.b.seal_block(SIRTerminator::Jump(join, vec![full]));
         self.b.switch_to_block(join);
-        result
+        Ok(result)
     }
 
-    /// Container `container` of `layout` with its null elements filled as
-    /// [`Self::filled_element`] fills one.
-    fn fill_fixed_elements(
+    /// Rows and boxed records are immutable values. All the missing
+    /// elements at one level can share a single handle.
+    fn default_element(
+        &mut self,
+        layout: &ContainerLayout,
+    ) -> Result<RegisterId, sv::AnalyzerError> {
+        if let Some(record) = default_record(layout) {
+            return self.handle(&record);
+        }
+        let fixed = layout.fixed_elements.as_ref().expect("fixed row default");
+        let code = encode(heap::FILLED, self.container_parameter(&fixed.layout));
+        let count = self.constant64(u64::from(fixed.count));
+        let zero = self.constant64(0);
+        let row = self.heap_call(code, &[zero, count]);
+        self.fill_null_elements(&fixed.layout, row)
+    }
+
+    fn fill_null_elements(
         &mut self,
         layout: &ContainerLayout,
         container: RegisterId,
-    ) -> RegisterId {
-        if layout.fixed_elements.is_none() {
-            return container;
+    ) -> Result<RegisterId, sv::AnalyzerError> {
+        if !layout.needs_element_default() {
+            return Ok(container);
         }
-        let zero = self.constant64(0);
-        let default = self.filled_element(layout, zero);
+        let default = self.default_element(layout)?;
         let code = encode(heap::FILL_NULL, self.container_parameter(layout));
-        self.heap_call(code, &[container, default])
+        Ok(self.heap_call(code, &[container, default]))
     }
 
     /// `receiver` with the indices of the outer containers it reads, and the
@@ -1329,7 +1354,7 @@ impl Ff<'_, '_> {
                     _ => return Err(unsupported("container conditional comparison")),
                 };
                 let merged = this.heap_call(code, &[then_handle, else_handle, records]);
-                let merged = this.fill_fixed_elements(&layout, merged);
+                let merged = this.fill_null_elements(&layout, merged)?;
                 this.store(temp, SIROffset::Static(0), 32, merged);
                 Ok(())
             })?;
