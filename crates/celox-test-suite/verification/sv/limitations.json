@@ -795,9 +795,11 @@
         "interfaces::interface_ref_chain",
         "interfaces::mixes_module_contracts_with_local_interface_connections",
         "interfaces::overrides_body_parameters_and_drives_members_from_imported_functions",
+        "interfaces::queue_through_modport_reference",
         "interfaces::reads_undriven_interface_members_as_unknown",
         "interfaces::rewrites_nested_references_and_keeps_declaration_functions",
         "interfaces::runs_interface_processes_once_per_array_element",
+        "interfaces::shared_modport_references",
         "interfaces::update_interface_variables",
         "string_format::scope_name_of_port_imported_functions"
       ]
@@ -4285,6 +4287,7 @@
     ],
     "cases": {
       "verilator": [
+        "clocking::clocking_with_mailbox_ref",
         "mailboxes::first_hierarchical_mailbox_argument",
         "mailboxes::hierarchical_mailbox_destinations",
         "mailboxes::imported_task_updates_mailbox",
@@ -4370,7 +4373,40 @@
     ],
     "cases": {
       "icarus": [
+        "clocking::clocking_with_mailbox_ref",
         "mailboxes::mailbox_ref_port"
+      ]
+    }
+  },
+  {
+    "id": "sv_icarus_modport_ref_net",
+    "category": "simulator_disagreement",
+    "phase": "execute",
+    "observed_version": "Icarus 13.0",
+    "reason": "Icarus 13.0 accepts a wire as a ref member in a modport. A reference port requires a variable (IEEE 1800-2023 23.2.2.3, 23.3.3.2, 25.5).",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/interfaces.vtest"
+    ],
+    "cases": {
+      "icarus": [
+        "interfaces::reject_modport_ref_net"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_modport_ref_net",
+    "category": "simulator_disagreement",
+    "phase": "execute",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 accepts a wire as a ref member in a modport. A reference port requires a variable (IEEE 1800-2023 23.2.2.3, 23.3.3.2, 25.5).",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/interfaces.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "interfaces::reject_modport_ref_net"
       ]
     }
   },

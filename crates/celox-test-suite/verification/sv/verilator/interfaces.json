@@ -112,6 +112,28 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Verilator 5.054 accepts a wire as a ref member in a modport. A reference port requires a variable (IEEE 1800-2023 23.2.2.3, 23.3.3.2, 25.5).",
+      "expectation": "CompilationError",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "src/sv/cases/interfaces.vtest"
+        ],
+        "id": "sv_verilator_modport_ref_net",
+        "observed_version": "Verilator 5.054",
+        "phase": "execute",
+        "reason": "Verilator 5.054 accepts a wire as a ref member in a modport. A reference port requires a variable (IEEE 1800-2023 23.2.2.3, 23.3.3.2, 25.5).",
+        "upstream": []
+      },
+      "name": "interfaces::reject_modport_ref_net",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "interfaces::rewrites_nested_references_and_keeps_declaration_functions",
