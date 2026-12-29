@@ -1468,6 +1468,12 @@ Passing `bank[i]` from `int bank[2][5:3]` preserves the row's bounds
 `[0:1]`. For a writable selection, Celox evaluates the index once
 and writes the result back to that selection when the call returns.
 
+The same rules apply to fixed arrays of unpacked structs. For
+`item_t data[4:2]`, passing `data[5 -: 3]` to an `inout` open array gives
+C three records at indices 0, 1 and 2. The record at index 0 corresponds to the
+out-of-bounds index 5 and has the default field values. Only indices
+1 and 2 are copied back to `data[4]` and `data[3]`, respectively.
+
 A fixed-size array property can also supply a slice. For example, given
 `int data[2][6:3]` in a class, `obj.data[row][start -: 2]` passes two
 elements to an open array. An imported task captures the object and both

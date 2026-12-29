@@ -263,12 +263,24 @@ fn root_variable(actual: &Expr) -> Option<&str> {
 /// These operations wrap the storage selected by an output actual. A
 /// mailbox uses Box for a structure destination as well as for a message
 /// being sent. The direction of the enclosing call decides if it writes.
-fn selects_storage(op: &crate::system_functions::ObjectOp) -> bool {
+fn selects_storage(callee: &Callee) -> bool {
     use crate::system_functions::{ContainerOp, ObjectField, ObjectOp};
+    let op = match callee {
+        // A reversed unpacked slice permutes its receiver by whole elements.
+        Callee::Stream(stream) => {
+            return !stream.unpack && stream.slice.is_some() && stream.args.len() == 1;
+        }
+        Callee::Object(op) => op,
+        _ => return false,
+    };
+    // Only the receiver is written. Bounds and indices may use const refs.
     matches!(
-        op,
+        **op,
         ObjectOp::Container {
-            op: ContainerOp::Get,
+            op: ContainerOp::Get
+                | ContainerOp::Slice
+                | ContainerOp::IndexedSlice { .. }
+                | ContainerOp::Fixed { .. },
             ..
         } | ObjectOp::Load(ObjectField { nullable: true, .. })
             | ObjectOp::Box(_)
@@ -298,11 +310,7 @@ fn written_target_in<'a>(actual: &'a Expr, matches: &dyn Fn(&str) -> bool) -> Op
             .last()
             .and_then(Option::as_ref)
             .and_then(|value| written_target_in(value, matches)),
-        Expr::Call {
-            callee: Callee::Object(op),
-            args,
-            ..
-        } if selects_storage(op) => args
+        Expr::Call { callee, args, .. } if selects_storage(callee) => args
             .first()
             .and_then(Option::as_ref)
             .and_then(|container| written_target_in(container, matches)),
@@ -342,11 +350,7 @@ fn written_target_in_const<'a>(
         } => args
             .last()
             .and_then(|value| written_target_in_const(value, matches)),
-        ConstExpr::Function {
-            callee: Callee::Object(op),
-            args,
-            ..
-        } if selects_storage(op) => args
+        ConstExpr::Function { callee, args, .. } if selects_storage(callee) => args
             .first()
             .and_then(|container| written_target_in_const(container, matches)),
         _ => None,

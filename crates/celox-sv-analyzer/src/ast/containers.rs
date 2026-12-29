@@ -604,6 +604,16 @@ impl ContainerType {
         Some(ty)
     }
 
+    /// A slice of a stored structure array must keep its record handles,
+    /// including when it selects whole rows of a multidimensional array.
+    fn stores_structs(&self) -> bool {
+        let mut element = &self.element;
+        while let Some((Some(_), inner)) = element.sequence_dimension() {
+            element = inner;
+        }
+        element.unpacked_struct().is_some()
+    }
+
     /// Layout of a fixed array of structures stored as a class member.
     pub(super) fn record_array(&self) -> crate::ir::RecordArray<'_> {
         let mut innermost = self;
@@ -846,7 +856,7 @@ pub(super) fn native_type(
                 | DimensionKind::Indexed { .. }
         ) {
             match outer.layout.kind {
-                ContainerKind::Dynamic if outer.fixed.is_none() => {
+                ContainerKind::Dynamic if outer.fixed.is_none() || outer.stores_structs() => {
                     // These elements still live in a heap sequence, but
                     // the slice itself is a fixed-size array (7.4.5).
                     // Keep its type for assignment and sized DPI formals.
@@ -2077,6 +2087,39 @@ pub(super) fn fixed_position(target: &ContainerType, index: Expr) -> Converted<E
     ))
 }
 
+/// Convert the base of a fixed slice to declaration order. A base up to
+/// width - 1 elements outside the declaration still selects valid elements.
+/// Extend the index check on that side, then undo the shift. A base farther
+/// away, or X/Z, maps to -1 before the shift and cannot select any element.
+fn slice_position(
+    layout: &ContainerLayout,
+    (left, right): (i128, i128),
+    index: Expr,
+    span: i64,
+) -> Converted<Expr> {
+    let distance = i128::from(span.unsigned_abs() - 1);
+    let delta = if left > right { -distance } else { distance };
+    let overflow = || unsupported("fixed array slice base range");
+    let (left, right) = if span > 0 {
+        (left.checked_sub(delta).ok_or_else(overflow)?, right)
+    } else {
+        (left, right.checked_add(delta).ok_or_else(overflow)?)
+    };
+    let position = call(
+        ContainerOp::Position { left, right },
+        layout.clone(),
+        vec![index],
+    );
+    if span < 0 || distance == 0 {
+        return Ok(position);
+    }
+    Ok(Expr::Binary {
+        left: Box::new(position),
+        op: BinaryOp::Sub,
+        right: Box::new(Expr::Literal(format!("64'sd{distance}"))),
+    })
+}
+
 /// Bind the queue's special constant in the current select expression
 /// (6.20.7, 7.10). Let ordinary expression binding handle the surrounding
 /// operators and their types. Nested selects supply their own indices.
@@ -2458,6 +2501,7 @@ pub(super) fn value(
                 return Ok(None);
             };
             if target.fixed.is_some()
+                && !target.stores_structs()
                 && matches!(
                     dimension.kind,
                     DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
@@ -2480,7 +2524,7 @@ pub(super) fn value(
                 };
                 // Only a queue range takes two run-time bounds. A dynamic
                 // array range has constant size and keeps invalid slots.
-                let (op, left, right) = match dimension.kind {
+                let (mut op, left, right) = match dimension.kind {
                     DimensionKind::Range { left, right } if dynamic => {
                         let (Some(l), Some(r)) = (constant(left)?, constant(right)?) else {
                             return Err(unsupported("dynamic array slice bounds must be constant"));
@@ -2565,6 +2609,21 @@ pub(super) fn value(
                             "dynamic array slice bounds require integral expressions"
                         }));
                     }
+                    // A stored record slice retains the handles of its elements.
+                    // Its base is an SV index, while the heap works in positions
+                    // from the declaration's left bound (7.4.5, 7.6).
+                    let bound = if let Some(bounds) = target.fixed
+                        && let ContainerOp::IndexedSlice { span, reverse } = &mut op
+                    {
+                        if bounds.0 > bounds.1 {
+                            *span = -*span;
+                            *reverse =
+                                *span < 0 && matches!(dimension.kind, DimensionKind::Range { .. });
+                        }
+                        slice_position(&target.layout, bounds, bound, *span)?
+                    } else {
+                        bound
+                    };
                     args.push(bound);
                 }
                 let mut layout = target.layout.clone();

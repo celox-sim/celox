@@ -1107,9 +1107,13 @@ impl<'m> Ff<'_, 'm> {
             if fixed || formal.dimensions() != [None] {
                 let mut ty = actual_type.ok_or_else(mismatch)?;
                 descriptor.push(formal.dimensions().len() as u64);
-                for &range in formal.dimensions() {
+                for (dimension, &range) in formal.dimensions().iter().enumerate() {
                     let (fixed, next) = ty.sequence_dimension().ok_or_else(mismatch)?;
-                    if let Some((left, right)) = fixed {
+                    // A slice has a new outer dimension, even when it spans
+                    // the whole array. Use its captured length and preserve
+                    // the bounds of any inner rows (7.4.5, H.12.1).
+                    let slice = dimension == 0 && sequence.is_some_and(|s| s.slice);
+                    if let Some((left, right)) = fixed.filter(|_| !slice) {
                         let left = i32::try_from(left).map_err(|_| mismatch())?;
                         let right = i32::try_from(right).map_err(|_| mismatch())?;
                         let (l, r) = range.unwrap_or((left, right));
