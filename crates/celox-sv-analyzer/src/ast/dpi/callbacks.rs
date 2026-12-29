@@ -479,6 +479,18 @@ impl CallbackScope {
     ) -> Converted<CallbackLayout> {
         self.bind(
             |tree, session, dims| {
+                // Layout discovery runs before ordinary signal binding. A
+                // type reference can refer to a variable declared earlier
+                // in this scope (6.23), including in an export prototype.
+                let context;
+                let dims = if let celox_sv_syntax::DataTypeKind::TypeOf(operand) =
+                    tree.declarations().data_type(id).kind
+                {
+                    context = dimensions::type_reference_context(operand, tree, session, dims)?;
+                    &context
+                } else {
+                    dims
+                };
                 let native = native_dpi_type(
                     id,
                     tree,
