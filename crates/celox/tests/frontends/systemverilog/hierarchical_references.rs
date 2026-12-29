@@ -259,6 +259,31 @@ fn root_names_start_at_the_top_instance() {
     assert_eq!(displayed(source), ["2 2"]);
 }
 
+// The source must be the simulation root. A wrapper would change
+// the absolute paths these two operations bind (23.3.1, 23.6).
+#[test]
+fn root_names_can_first_appear_as_update_targets() {
+    let source = r#"
+        `timescale 1ns/1ns
+        module Worker;
+            task automatic bump(inout int n);
+                n += 9;
+            endtask
+            initial begin
+                bump($root.Top.count);
+                $root.Top.index++;
+            end
+        endmodule
+        module Top;
+            int count = 5;
+            int index = 3;
+            Worker w();
+            initial #1 $display("%0d %0d", count, index);
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["14 4"]);
+}
+
 // A continuous assignment may drive a variable of another instance through a
 // hierarchical name when nothing else writes it (IEEE 1800-2023 6.5, 23.6).
 #[test]
