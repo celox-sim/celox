@@ -487,19 +487,19 @@ fn storage_type(
                 };
                 (ty, width)
             } else {
-                if expression_binding::holds_tagged(&ty)
-                    || !matches!(
-                        ty.kind,
-                        TypeKind::Bit
-                            | TypeKind::Chandle
-                            | TypeKind::Logic
-                            | TypeKind::Reg
-                            | TypeKind::Real
-                            | TypeKind::Shortreal
-                            | TypeKind::String
-                            | TypeKind::Implicit
-                    )
-                    || default.is_some()
+                // A packed tagged union stores the tag with its payload.
+                // Keep that element type for checked member accesses.
+                if !matches!(
+                    ty.kind,
+                    TypeKind::Bit
+                        | TypeKind::Chandle
+                        | TypeKind::Logic
+                        | TypeKind::Reg
+                        | TypeKind::Real
+                        | TypeKind::Shortreal
+                        | TypeKind::String
+                        | TypeKind::Implicit
+                ) || default.is_some()
                 {
                     return None;
                 }
