@@ -589,6 +589,7 @@ impl DelayedDriver<'_> {
             arg_order: Vec::new(),
         };
         let mut paths = module_path::Sampling::default();
+        let mut propagation = None;
         let amount = match self.ticks {
             DriverDelay::Gate(delay) => delay.amount(transition, logic_width, |condition, rhs| {
                 // A dynamic operand can feed several paths through a minimum.
@@ -611,7 +612,16 @@ impl DelayedDriver<'_> {
             DriverDelay::Path(bits) => {
                 let path = bits[bit].as_ref().expect("only delayed bits are scheduled");
                 match path.uniform() {
-                    Some(ticks) => Expr::Literal(format!("64'd{ticks}")),
+                    Some(ticks) => {
+                        if let Paths::Shared(path) = path
+                            && let Some(limit) = path.pulse_limit
+                        {
+                            propagation = Some(ticks - limit);
+                            Expr::Literal(format!("64'd{limit}"))
+                        } else {
+                            Expr::Literal(format!("64'd{ticks}"))
+                        }
+                    }
                     None => {
                         // Use consecutive undelayed output samples (30.7). The
                         // leading edge may still be awaiting delivery or cancellation.
@@ -636,6 +646,11 @@ impl DelayedDriver<'_> {
                 }
             }
         };
+        // The inertial stage admits pulses at least as wide as the
+        // rejection limit. The remaining delay preserves each edge.
+        let output = propagation
+            .filter(|&delay| delay != 0)
+            .map(|delay| (self.signal("propagated", width, signed), delay));
         let process = &self.process;
         // A value the target has before the first delay ends, such as the
         // initial value of a sequential UDP (29.3.3), starts both.
@@ -713,7 +728,19 @@ impl DelayedDriver<'_> {
         }
         let mut cycle = vec![Stmt::Wait(wake)];
         cycle.extend(paths.capture);
-        let deliver = vec![assign(&driven, ident(&sample)), assign(&due, never)];
+        let mut deliver = vec![assign(&driven, ident(&sample)), assign(&due, never)];
+        if let Some((target, delay)) = &output {
+            deliver.push(module_path::propagate(&sample, target, *delay));
+        }
+        if propagation.is_some() {
+            // A pulse ending exactly at the limit qualifies. Commit its
+            // leading edge before observing the simultaneous trailing edge.
+            cycle.push(Stmt::If {
+                condition: binary(ident(&due), BinaryOp::Eq, armed(now.clone())),
+                then_body: std::mem::take(&mut deliver),
+                else_body: Vec::new(),
+            });
+        }
         cycle.push(Stmt::If {
             condition: binary(value.clone(), BinaryOp::NeCase, ident(&sample)),
             then_body: changed_body,
@@ -746,6 +773,6 @@ impl DelayedDriver<'_> {
             assertion_actions: false,
             deadline: Some(due),
         });
-        Expr::Ident(driven)
+        Expr::Ident(output.map_or(driven, |(target, _)| target))
     }
 }

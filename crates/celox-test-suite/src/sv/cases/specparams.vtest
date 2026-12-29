@@ -534,3 +534,27 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 29) (assert_eq ok 1))
+
+; 30.7.1. The module path still takes six ticks. A pulse narrower than
+; two ticks is rejected. At exactly two ticks both edges propagate, even though
+; the next pulse begins before the first edge reaches y.
+(case module_path_pulse_limit
+  (source "pulse_limit.sv" #"
+module Top(input wire a, output wire y);
+  assign y = a;
+  specify
+    specparam PATHPULSE$ = (2);
+    (a => y) = 6;
+  endspecify
+endmodule
+"#)
+  (top Top) (run_until 0) (set a 0) (run_until 8)
+  (set a 1) (run_until 9) (set a 0)
+  (run_until 12) (set a 1) (run_until 14) (assert_eq y 0)
+  (set a 0) (run_until 16) (set a 1)
+  (run_until 17) (assert_eq y 0)
+  (run_until 18) (assert_eq y 1)
+  (run_until 19) (set a 0)
+  (run_until 20) (assert_eq y 0)
+  (run_until 22) (assert_eq y 1)
+  (run_until 25) (assert_eq y 0))

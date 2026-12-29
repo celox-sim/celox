@@ -693,6 +693,7 @@ pub(super) fn const_expr_from_i128(value: i128) -> ConstExpr {
 }
 
 pub(super) struct SpecifyBlockPaths<'a> {
+    pub pulse_limits: Vec<(String, u64)>,
     pub paths: Vec<(
         &'a celox_sv_syntax::ModulePath,
         continuous_delays::PathDelay,
@@ -713,6 +714,7 @@ pub(super) fn specify_block_paths<'a>(
     let declarations = &block.declarations;
     let native = tree.declarations();
     let mut specparam_ends = HashMap::default();
+    let mut pulse_limits = Vec::new();
     for id in declarations {
         for p in &native.parameter_declaration(*id).parameters {
             if specparam_ends
@@ -845,6 +847,15 @@ pub(super) fn specify_block_paths<'a>(
             )?;
             available.const_env = env.constants.clone().into();
             validate_timing_value(default, &scoped, session, &available, &HashSet::default())?;
+            if name.starts_with("PATHPULSE$") {
+                let limit =
+                    timescales::constant_delay(default, &scoped, session, &available, || {
+                        AnalyzerError::Parse(
+                            "PATHPULSE$ requires a nonnegative constant limit".into(),
+                        )
+                    })?;
+                pulse_limits.push((name.to_owned(), limit));
+            }
             parameters_from_native_with_environment(
                 &[parameter],
                 &scoped,
@@ -900,6 +911,7 @@ pub(super) fn specify_block_paths<'a>(
     // Declaration-only blocks have already been validated.
     if block.paths.is_empty() && block.setup_checks.is_empty() {
         return Ok(SpecifyBlockPaths {
+            pulse_limits,
             paths: Vec::new(),
             dimensions: available,
             specparam_ends,
@@ -994,6 +1006,7 @@ pub(super) fn specify_block_paths<'a>(
         specparam_ends.entry(name.to_owned()).or_insert(end);
     }
     Ok(SpecifyBlockPaths {
+        pulse_limits,
         paths,
         dimensions: available,
         specparam_ends,

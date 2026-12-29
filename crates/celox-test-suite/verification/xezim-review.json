@@ -975,6 +975,10 @@
       "title": "%p of an unpacked structure prints bit-vector members in hexadecimal ('hff), null class handle members as 0, and a structure member of an associative array element (m[5].n) as 0",
       "standard": "IEEE 1800-2023 21.2.1.6"
     },
+    "sv_path_pulse_limit": {
+      "title": "An explicit PATHPULSE$ limit still rejects pulses shorter than the module path delay",
+      "standard": "IEEE 1800-2023 30.7, 30.7.1"
+    },
     "sv_path_replaced_leading_edge": {
       "title": "A superseding module path event selects a delay from the still-visible output level",
       "standard": "IEEE 1800-2023 30.6, 30.7"
@@ -6012,6 +6016,14 @@
       "classification": "xezim_bug",
       "bug": "sv_path_source_not_port",
       "note": "tmp is an internal net, and the accepted path uses it as its source even though the module input is a."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::module_path_pulse_limit",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_path_pulse_limit",
+      "note": "With delay 6 and a single limit of 2, the pulse from tick 12 to 14 reaches the output at tick 18. xezim 0.11.7 returns zero. A standalone buffer also suppresses widths 2, 3 and 5 with limits 0 and 2, even when sampled between scheduled transitions. A width of 7 propagates."
     },
     {
       "suite": "sv",

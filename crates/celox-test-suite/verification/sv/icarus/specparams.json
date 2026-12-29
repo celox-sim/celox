@@ -79,6 +79,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "specparams::module_path_pulse_limit at 553:43: assert_eq y: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_pulse_limit",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:5: error: Syntax error in specify block\n",
       "expectation": "Simulation",
       "name": "specparams::module_path_rounding",
