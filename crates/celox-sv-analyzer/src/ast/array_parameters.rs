@@ -16,6 +16,8 @@ pub(super) struct ArrayParameter {
     /// array type, such as another array parameter or a conditional of
     /// array parameters and patterns.
     native_value: Option<celox_sv_syntax::ExprId>,
+    /// Resolve a generated default in the block in which it was declared.
+    generated: Option<Arc<generate::Item>>,
     bound: Option<BoundPattern>,
 }
 
@@ -113,10 +115,12 @@ impl ArrayParameter {
             .filter(|(name, _)| !dims.const_env.contains_key(*name))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
+        // Pattern operands can select individual elements of earlier
+        // arrays, including arrays imported under a block-local name.
         let value = substitute_expr_constants_with_parameter_literals(
             tree,
             session,
-            rhs,
+            substitute_expr_idents(rhs, &dims.array_parameter_values),
             &dims.const_env,
             &literals,
         );
@@ -324,6 +328,31 @@ fn declared_type(
     )
 }
 
+/// A typedef can supply all the unpacked dimensions (6.18). A copy of
+/// a parameter or a conditional has no pattern to identify it as an array.
+fn declares_array(
+    parameter: &celox_sv_syntax::Parameter,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    const_env: &ConstEnv,
+    aliases: &TypeAliases,
+) -> Converted<bool> {
+    let celox_sv_syntax::ParameterKind::Value {
+        data_type,
+        ref dimensions,
+        ..
+    } = parameter.kind
+    else {
+        return Ok(false);
+    };
+    Ok(!dimensions.is_empty()
+        || matches!(
+            tree.declarations().data_type(data_type).kind,
+            celox_sv_syntax::DataTypeKind::Named(_)
+        ) && declared_type(parameter, tree, session, const_env, aliases)?
+            .is_some_and(|ty| !ty.unpacked_ranges.is_empty()))
+}
+
 /// A scalar value override replaces a packed pattern default. Keep unpacked
 /// values and caller-bound patterns on the aggregate binding path.
 pub(super) fn uses_signal_representation(
@@ -334,7 +363,7 @@ pub(super) fn uses_signal_representation(
     aliases: &TypeAliases,
 ) -> Converted<bool> {
     if !is_array_parameter(parameter, tree.declarations()) {
-        return Ok(false);
+        return declares_array(parameter, tree, session, const_env, aliases);
     }
     let name = instances::normalize_identifier(&parameter.name.spelling);
     let scalar_override = !parameter.local
@@ -508,21 +537,13 @@ pub(super) fn generate_array_parameters(
         let scoped = item.scoped(tree);
         let entered = item.enter(&scoped);
         let aliases = item.type_aliases(type_aliases);
-        let authored = tree
-            .declarations()
-            .parameter_declaration(id)
-            .parameters
-            .iter()
-            // A parameter of a packed type given by a pattern, such as a
-            // structure, is a value the block binds, not an array.
-            .filter(|parameter| {
-                matches!(
-                    &parameter.kind,
-                    celox_sv_syntax::ParameterKind::Value { dimensions, .. }
-                        if !dimensions.is_empty()
-                )
-            })
-            .collect::<Vec<_>>();
+        // A packed pattern parameter is a value the block already binds.
+        let mut authored = Vec::new();
+        for parameter in &tree.declarations().parameter_declaration(id).parameters {
+            if declares_array(parameter, &entered, session, &item.env, &aliases)? {
+                authored.push(parameter);
+            }
+        }
         let mut local = array_parameters_from_declaration(
             &authored,
             &entered,
@@ -531,15 +552,11 @@ pub(super) fn generate_array_parameters(
             &aliases,
             &mut |_| {},
         )?;
-        let dims = PackedDimensions::new(HashMap::default(), &item.env, aliases.as_ref());
         for parameter in &mut local {
-            // The value names the constants of the block, such as its
-            // genvar: bind it there, as an override is bound where it is
-            // given.
-            if parameter.bound.is_none()
-                && let Some(root) = parameter.native_pattern
-            {
-                parameter.bound = Some(bound_patterns::from_param(root, &entered, session, &dims)?);
+            // A pattern can read elements of earlier arrays. Resolve it
+            // in its declaration block once their values are available.
+            if parameter.bound.is_none() {
+                parameter.generated = Some(Arc::new(item.clone()));
             }
             parameter.signal.name = item.name(&parameter.signal.name);
         }
@@ -616,6 +633,7 @@ fn array_parameters_from_declaration(
             signal: Signal::new(name, type_with_unpacked_ranges(element, ranges)?),
             native_pattern,
             native_value,
+            generated: None,
             bound,
         };
         // Publish before the next declarator can query this array's shape.
@@ -640,17 +658,33 @@ impl ArrayParameter {
         let value = if let Some(bound) = &self.bound {
             bound.lower(tree, session, &shape, dims)?
         } else {
-            match self.native_pattern {
-                Some(root) => match patterns::native_expression(root, &shape, tree, session, dims)?
-                {
-                    Some(value) => value,
-                    None => return Err(unsupported("array parameter pattern target")),
-                },
-                None => {
+            match (self.native_pattern, &self.generated) {
+                (Some(root), Some(item)) => {
+                    let scoped = item.scoped(tree);
+                    let entered = item.enter(&scoped);
+                    let local = item.dimensions(dims);
+                    bound_patterns::from_param(root, &entered, session, &local)?
+                        .lower(&entered, session, &shape, &local)?
+                }
+                (Some(root), None) => {
+                    match patterns::native_expression(root, &shape, tree, session, dims)? {
+                        Some(value) => value,
+                        None => return Err(unsupported("array parameter pattern target")),
+                    }
+                }
+                (None, _) => {
                     let root = self.native_value.ok_or_else(|| {
                         AnalyzerError::Parse("native array parameter default is missing".into())
                     })?;
-                    array_value(root, &shape, &name, tree, session, dims)?
+                    let local = self.generated.as_ref().map(|item| item.dimensions(dims));
+                    array_value(
+                        root,
+                        &shape,
+                        &name,
+                        tree,
+                        session,
+                        local.as_ref().unwrap_or(dims),
+                    )?
                 }
             }
         };
@@ -663,7 +697,9 @@ impl ArrayParameter {
                 rhs: value,
                 nonblocking: false,
             }],
-            kind: celox_design::ProcessKind::Regular,
+            // This synthetic assignment backs a constant. Static
+            // variable initializers can already read it (6.20.2, 6.8).
+            kind: celox_design::ProcessKind::Initializer,
             validation_body: Vec::new(),
             synthetic: true,
             repeats: false,

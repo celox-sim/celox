@@ -4281,6 +4281,41 @@ void edit(payload_t *data) { data->lanes[0]++; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callback_in_a_generate_selected_by_an_imported_array() {
+        let sv = r#"package sizes;
+    typedef int sizes_t[2:1];
+    localparam sizes_t S = '{8,40};
+endpackage
+module top;
+    import sizes::*;
+    if (1) begin: g
+        localparam sizes_t V = '{S[2], sizes::S[1]};
+        if (V[2] == 8) begin: matched
+            typedef bit [V[1]-1:0] word_t;
+            import "DPI-C" context function int check_word(input word_t value);
+            export "DPI-C" function receive_word;
+            function automatic int receive_word(input word_t value);
+                return value == 40'h123456789a;
+            endfunction
+            initial begin
+                if (!check_word(40'h123456789a)) $fatal(1, "width");
+                $display("PASS");
+            end
+        end else begin: wrong
+            initial $fatal(1, "wrong specialization");
+        end
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_word(const svBitVecVal *value) {
+    return value[0] == 0x3456789a && (value[1] & 255) == 0x12
+        && receive_word(value);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callback_layout_uses_the_shadowing_generated_array() {
         let sv = r#"module top;
     localparam int S[2:1] = '{2,4};
@@ -7012,6 +7047,41 @@ int inspect(const svOpenArrayHandle words, int left) {
     return a && b && a->tag == 11 && a->x == 1.25 && b->tag == 0 && b->x == 0;
 }"#;
         run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_array_parameters_retain_typedef_bounds_during_initialization() {
+        let sv = r#"module top;
+    typedef int row_t[5:3];
+    localparam row_t a = '{11,12,13}, b = '{21,22,23};
+    localparam row_t selected = 1'b0 ? a : b;
+    const row_t saved = a;
+    import "DPI-C" context function int read_row(input int words[]);
+    if (1) begin: g
+        localparam row_t outer = a;
+        if (1) begin: nested
+            localparam row_t copied = outer;
+            localparam int value = copied[4];
+            initial begin
+                if (read_row(copied) != 111213 || value != 12) $fatal(1, "generated");
+            end
+        end
+    end
+    initial begin
+        if (read_row(selected) != 212223) $fatal(1, "parameter");
+        if (read_row(saved) != 111213) $fatal(1, "initializer");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_row(const svOpenArrayHandle a) {
+    if (svLeft(a, 1) != 5 || svRight(a, 1) != 3) return -1;
+    int *p = svGetArrayPtr(a);
+    return p ? p[2] * 10000 + p[1] * 100 + p[0] : -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
     }
 
     #[cfg(unix)]
