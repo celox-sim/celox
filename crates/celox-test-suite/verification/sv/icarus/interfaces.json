@@ -342,7 +342,56 @@
         "reason": "Icarus 13.0 rejects interface port declarations (syntax error in port declarations), modport function imports (\"sorry: modport task/function ports are not yet supported\") and multidimensional interface instance arrays (\"sorry: Multi-dimensional arrays of instances are not yet supported\"). Verilator passes these cases.",
         "upstream": []
       },
+      "name": "interfaces::queue_through_modport_reference",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 rejects interface port declarations (syntax error in port declarations), modport function imports (\"sorry: modport task/function ports are not yet supported\") and multidimensional interface instance arrays (\"sorry: Multi-dimensional arrays of instances are not yet supported\"). Verilator passes these cases.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/interface-array-ports-icarus.json",
+          "verification/sv/limitations/implicit-interface-ports-icarus.json",
+          "verification/repros/sv_mixed_interface_connections_icarus.json",
+          "verification/repros/sv_header_modport_icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_interfaces",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects interface port declarations (syntax error in port declarations), modport function imports (\"sorry: modport task/function ports are not yet supported\") and multidimensional interface instance arrays (\"sorry: Multi-dimensional arrays of instances are not yet supported\"). Verilator passes these cases.",
+        "upstream": []
+      },
       "name": "interfaces::reads_undriven_interface_members_as_unknown",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 accepts a wire as a ref member in a modport. A reference port requires a variable (IEEE 1800-2023 23.2.2.3, 23.3.3.2, 25.5).",
+      "expectation": "CompilationError",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "src/sv/cases/interfaces.vtest"
+        ],
+        "id": "sv_icarus_modport_ref_net",
+        "observed_version": "Icarus 13.0",
+        "phase": "execute",
+        "reason": "Icarus 13.0 accepts a wire as a ref member in a modport. A reference port requires a variable (IEEE 1800-2023 23.2.2.3, 23.3.3.2, 25.5).",
+        "upstream": []
+      },
+      "name": "interfaces::reject_modport_ref_net",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
@@ -743,6 +792,33 @@
         "upstream": []
       },
       "name": "interfaces::calls_writing_imported_functions_from_generate_functions_and_tasks",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 rejects interface port declarations (syntax error in port declarations), modport function imports (\"sorry: modport task/function ports are not yet supported\") and multidimensional interface instance arrays (\"sorry: Multi-dimensional arrays of instances are not yet supported\"). Verilator passes these cases.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/interface-array-ports-icarus.json",
+          "verification/sv/limitations/implicit-interface-ports-icarus.json",
+          "verification/repros/sv_mixed_interface_connections_icarus.json",
+          "verification/repros/sv_header_modport_icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_interfaces",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects interface port declarations (syntax error in port declarations), modport function imports (\"sorry: modport task/function ports are not yet supported\") and multidimensional interface instance arrays (\"sorry: Multi-dimensional arrays of instances are not yet supported\"). Verilator passes these cases.",
+        "upstream": []
+      },
+      "name": "interfaces::shared_modport_references",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,

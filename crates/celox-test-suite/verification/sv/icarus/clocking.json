@@ -24,6 +24,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus 13.0 rejects the generic mailbox declaration in an interface that exposes the handle by reference (IEEE 1800-2023 15.4, 23.3.3.2, 25.5).",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/mailboxes.vtest"
+        ],
+        "id": "sv_icarus_interface_mailbox_ref",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects the generic mailbox declaration in an interface that exposes the handle by reference (IEEE 1800-2023 15.4, 23.3.3.2, 25.5).",
+        "upstream": []
+      },
+      "name": "clocking::clocking_with_mailbox_ref",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Invalid module item.\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Invalid module item.\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:10: error: Invalid module item.\n",
       "expectation": "Simulation",
       "name": "clocking::real_constant_skews",

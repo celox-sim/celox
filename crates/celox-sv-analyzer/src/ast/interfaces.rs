@@ -434,6 +434,7 @@ fn prototypes_from_files(
                                         ModportItem::Member(direction, name) => {
                                             (name.clone(), direction.keyword().to_string())
                                         }
+                                        ModportItem::Ref(name) => (name.clone(), "ref".to_string()),
                                         ModportItem::Clocking(name) => {
                                             (name.clone(), "clocking".to_string())
                                         }
@@ -1226,6 +1227,7 @@ enum HeaderForm {
 /// A variable or net declared in the interface scope.
 struct Member {
     name: String,
+    variable: bool,
     /// The declared data type, unless implicit.
     data_type: Option<Span>,
     /// The unpacked dimensions of the declarator.
@@ -1254,6 +1256,7 @@ enum Item {
 
 enum ModportItem {
     Member(Direction, String),
+    Ref(String),
     Clocking(String),
     Import(String),
 }
@@ -1644,9 +1647,9 @@ struct Expansion {
     /// Direct member access by this module and its descendants, separate
     /// from storage used for clockvars and imported subroutines (25.5.5).
     direct: HashMap<String, Direction>,
-    /// Synchronous drives update the owner's variable. Reach it through
-    /// references across every forwarding port (14.16, 25.5.5).
-    clocking_driven: HashSet<String>,
+    /// Synchronous drives and modport references update the owner's
+    /// variable through every forwarding port (14.16, 25.5, 23.3.3.2).
+    references: HashSet<String>,
     /// The members whose output direction comes from calling an interface
     /// function, directly or through a child, rather than from a direct
     /// write. A call counts wherever it appears, as a call in an
@@ -2133,7 +2136,7 @@ impl<'a> Design<'a> {
                 direct.insert(member.clone(), Direction::Output);
             }
         }
-        let mut clocking_driven: HashSet<_> = uses
+        let mut references: HashSet<_> = uses
             .clocking_drives
             .iter()
             .filter(|(handle, _, _)| handle == port_name)
@@ -2161,6 +2164,10 @@ impl<'a> Design<'a> {
                             });
                         }
                         listed.insert(member.clone(), *direction);
+                    }
+                    ModportItem::Ref(member) => {
+                        listed.insert(member.clone(), Direction::Output);
+                        references.insert(member.clone());
                     }
                     ModportItem::Clocking(block) => {
                         listed.insert(block.clone(), Direction::Input);
@@ -2216,7 +2223,7 @@ impl<'a> Design<'a> {
             let mut functions = interface.function_closure(&called);
             let mut call_driven = HashSet::default();
             let captured = interface.captured_members(&functions, &self.files[interface.file]);
-            clocking_driven.extend(captured.clocking_driven);
+            references.extend(captured.clocking_driven);
             for (member, direction) in captured.members {
                 let listed = listed.entry(member.clone()).or_insert(direction);
                 if direction == Direction::Output {
@@ -2238,7 +2245,7 @@ impl<'a> Design<'a> {
                     &child.bindings,
                 )?;
                 child_expansion.inherit_uses(&mut direct, &mut functions);
-                clocking_driven.extend(child_expansion.clocking_driven);
+                references.extend(child_expansion.references);
                 for (member, direction) in child_expansion.members {
                     if direction == Direction::Output {
                         driven.insert(member.clone());
@@ -2283,7 +2290,7 @@ impl<'a> Design<'a> {
                 callable: Some(imports),
                 accessible: Some(accessible),
                 direct,
-                clocking_driven,
+                references,
                 call_driven,
             });
         }
@@ -2306,7 +2313,7 @@ impl<'a> Design<'a> {
             }
             let closure = interface.function_closure(&HashSet::from_iter([item.clone()]));
             let captured = interface.captured_members(&closure, &self.files[interface.file]);
-            clocking_driven.extend(captured.clocking_driven);
+            references.extend(captured.clocking_driven);
             for (member, direction) in captured.members {
                 if direction == Direction::Output {
                     written.insert(member.clone());
@@ -2334,7 +2341,7 @@ impl<'a> Design<'a> {
                 &child.bindings,
             )?;
             child_expansion.inherit_uses(&mut direct, &mut functions);
-            clocking_driven.extend(child_expansion.clocking_driven);
+            references.extend(child_expansion.references);
             for (member, direction) in child_expansion.members {
                 if direction == Direction::Output {
                     if child.context != Context::Module
@@ -2365,7 +2372,7 @@ impl<'a> Design<'a> {
             callable: None,
             accessible: None,
             direct,
-            clocking_driven,
+            references,
             call_driven,
         })
     }
@@ -3650,6 +3657,8 @@ impl InterfaceDecl {
             clocking_members: Vec::new(),
             clocking_outputs: Vec::new(),
         };
+        let mut direction = PortDirection::Unspecified;
+        let mut variable = false;
         for port in &unit.ports {
             let native::PortKind::Named(name) = &port.kind else {
                 return Err(unsupported(format!(
@@ -3659,8 +3668,14 @@ impl InterfaceDecl {
             if interface_port_type(port, native, &|name| interfaces.contains(name)).is_some() {
                 continue;
             }
+            direction = port
+                .direction
+                .map(type_binding::port_direction)
+                .unwrap_or(direction);
+            variable = declarations::port_variable(native, port, direction, variable);
             interface.add_member(Member {
                 name: native_name(name),
+                variable,
                 data_type: port
                     .data_type
                     .and_then(|id| file.range_span(native.data_type(id).tokens)),
@@ -3704,6 +3719,11 @@ impl InterfaceDecl {
                 let (name, expected) = match item {
                     ModportItem::Member(_, member) if interface.member(member).is_none() => {
                         (member, "a member")
+                    }
+                    ModportItem::Ref(member)
+                        if !interface.member(member).is_some_and(|m| m.variable) =>
+                    {
+                        (member, "a variable")
                     }
                     ModportItem::Clocking(block) if !interface.clockings.contains_key(block) => {
                         (block, "a clocking block")
@@ -3999,6 +4019,7 @@ impl InterfaceDecl {
                 let data_type = file.range_span(native.data_type(declaration.data_type).tokens);
                 for variable in &declaration.variables {
                     self.add_member(Member {
+                        variable: true,
                         name: native_name(&variable.name),
                         data_type,
                         dimensions: variable
@@ -4039,6 +4060,7 @@ impl InterfaceDecl {
                         )));
                     }
                     self.add_member(Member {
+                        variable: false,
                         name: native_name(&variable.name),
                         data_type,
                         dimensions: variable
@@ -4073,6 +4095,7 @@ impl InterfaceDecl {
                 let data_type = Some(file.name_span(&declaration.name));
                 for variable in &declaration.instances {
                     self.add_member(Member {
+                        variable: true,
                         name: native_name(&variable.name),
                         data_type,
                         dimensions: variable
@@ -4171,6 +4194,7 @@ impl InterfaceDecl {
                 for name in &variables {
                     self.clocking_members.push(name.clone());
                     self.add_member(Member {
+                        variable: false,
                         name: name.clone(),
                         data_type: None,
                         dimensions: Vec::new(),
@@ -4221,16 +4245,6 @@ impl InterfaceDecl {
             for group in &modport.ports {
                 match group {
                     native::ModportPorts::Members { direction, ports } => {
-                        let direction = match direction {
-                            native::Direction::Input => Direction::Input,
-                            native::Direction::Output => Direction::Output,
-                            _ => {
-                                return Err(unsupported(format!(
-                                    "inout or ref modport port in interface `{}`",
-                                    self.name
-                                )));
-                            }
-                        };
                         for port in ports {
                             let native::ModportMember::Named(name) = port else {
                                 return Err(unsupported(format!(
@@ -4238,7 +4252,22 @@ impl InterfaceDecl {
                                     self.name
                                 )));
                             };
-                            items.push(ModportItem::Member(direction, native_name(name)));
+                            let name = native_name(name);
+                            items.push(match direction {
+                                native::Direction::Input => {
+                                    ModportItem::Member(Direction::Input, name)
+                                }
+                                native::Direction::Output => {
+                                    ModportItem::Member(Direction::Output, name)
+                                }
+                                native::Direction::Ref => ModportItem::Ref(name),
+                                native::Direction::Inout => {
+                                    return Err(unsupported(format!(
+                                        "inout modport port in interface `{}`",
+                                        self.name
+                                    )));
+                                }
+                            });
                         }
                     }
                     native::ModportPorts::Subroutines { export, ports } => {
@@ -4266,6 +4295,7 @@ impl InterfaceDecl {
             let mut listed = HashSet::default();
             for item in &items {
                 let (ModportItem::Member(_, name)
+                | ModportItem::Ref(name)
                 | ModportItem::Clocking(name)
                 | ModportItem::Import(name)) = item;
                 if !listed.insert(name) {
@@ -4621,19 +4651,26 @@ pub(crate) fn plan_interfaces_from_trees(
             match unit.kind {
                 native::UnitKind::Interface => {
                     reject_class_declared_in_interface(unit, native)?;
-                    // Check clocking modports even when no static port names
-                    // this interface. A virtual handle may be its only user.
-                    let clocking_modport = unit.items.iter().any(|&item| {
+                    // Check clocking and ref modports even if a virtual
+                    // handle is the only user of the interface.
+                    let check_modport = unit.items.iter().any(|&item| {
                         let native::BodyItemKind::Modport(id) = native.body_item(item).kind else {
                             return false;
                         };
                         native.modport_declaration(id).modports.iter().any(|view| {
-                            view.ports
-                                .iter()
-                                .any(|port| matches!(port, native::ModportPorts::Clocking(_)))
+                            view.ports.iter().any(|port| {
+                                matches!(
+                                    port,
+                                    native::ModportPorts::Clocking(_)
+                                        | native::ModportPorts::Members {
+                                            direction: native::Direction::Ref,
+                                            ..
+                                        }
+                                )
+                            })
                         })
                     });
-                    if unit.ports.is_empty() || clocking_modport {
+                    if unit.ports.is_empty() || check_modport {
                         contract_names.insert(name.clone());
                     }
                     if !interface_names.insert(name.clone()) || module_names.contains(&name) {
@@ -4863,11 +4900,11 @@ pub(crate) fn plan_interfaces_from_trees(
                     .map(|(name, direction)| {
                         (
                             name.clone(),
+                            // A ref member is a writable alias even when the
+                            // only mutation is a method call (e.g. push_back).
                             match direction {
+                                _ if expansion.references.contains(name) => PortDirection::Ref,
                                 Direction::Input => PortDirection::Input,
-                                Direction::Output if expansion.clocking_driven.contains(name) => {
-                                    PortDirection::Ref
-                                }
                                 Direction::Output => PortDirection::Output,
                             },
                         )
