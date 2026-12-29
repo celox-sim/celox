@@ -265,6 +265,11 @@ impl Instances {
                 else {
                     return None;
                 };
+                // An unpacked structure root carries the type of the
+                // member. Only its leaves have storage to bind (7.2).
+                if super::is_structure_parent(signal.r#type()) {
+                    return None;
+                }
                 let instance = self
                     .instances
                     .get(usize::try_from(id).ok()?.checked_sub(1)?)?;

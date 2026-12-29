@@ -246,7 +246,7 @@ fn analyze_body(
 /// Properties the ports of the interface signature do not retain.
 pub(super) struct SignatureMembers {
     pub(super) signatures: HashMap<String, virtual_interface_calls::Signature>,
-    pub(super) enumerations: Vec<(String, Type)>,
+    pub(super) member_types: HashMap<String, Type>,
     pub(super) clocking_outputs: clocking::InterfaceOutputs,
 }
 
@@ -487,10 +487,12 @@ fn signature_from(
     let declarations = declarations::signals_from_scope_with_declaration_ranges(
         tree, session, &env, &aliases, true,
     )?;
-    // The members of an enumeration type, header ports included, whose type
-    // the module's ports do not keep. Keep the domain bound in the
-    // declaring scope, including this specialization's own types.
-    let enumerations = module
+    // Keep enumeration and unpacked structure types in their declaring
+    // specialization for virtual views, including header ports. A structure
+    // contributes a non-storage root as well as its member ports.
+    // The flattened ports alone do not mark
+    // the root as an aggregate in another scope (7.2, 25.9).
+    let member_types = module
         .ports
         .iter()
         .map(|port| (port.name.as_str(), &port.r#type))
@@ -499,15 +501,20 @@ fn signature_from(
                 .iter()
                 .map(|signal| (signal.name(), signal.r#type())),
         )
-        .filter(|(name, ty)| {
-            members.iter().any(|member| member == name)
-                && ty.enumeration_in(&session.types).domain.is_some()
+        .filter(|(name, _)| members.iter().any(|member| member == name))
+        .flat_map(|(name, ty)| {
+            if ty.enumeration_in(&session.types).domain.is_some() {
+                vec![(name.to_owned(), ty.clone())]
+            } else if ty.unpacked_ranges().is_empty() {
+                ty.structure_aggregates(name)
+            } else {
+                Vec::new()
+            }
         })
-        .map(|(name, ty)| (name.to_owned(), ty.clone()))
-        .collect::<Vec<_>>();
+        .collect();
     let properties = SignatureMembers {
         signatures,
-        enumerations,
+        member_types,
         clocking_outputs: clocking::interface_outputs(
             tree,
             session,

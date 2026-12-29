@@ -3489,6 +3489,9 @@
         "unpacked_structs::reference_formals_of_virtual_methods",
         "unpacked_structs::results_and_outputs",
         "unpacked_structs::subroutine_arguments_and_results",
+        "virtual_interfaces::virtual_record_reject_input_write",
+        "virtual_interfaces::virtual_record_snapshot",
+        "virtual_interfaces::virtual_record_updates",
         "wide_class_properties::wide_type_parameters_and_records"
       ]
     }
@@ -4245,13 +4248,31 @@
     "reason": "Verilator 5.054 requires a type parameter on a mailbox variable. IEEE 1800-2023 15.4 permits an unparameterized mailbox. Its messages can have different types.",
     "upstream": [],
     "evidence": [
-      "src/sv/cases/mailboxes.vtest"
+      "src/sv/cases/mailboxes.vtest",
+      "src/sv/cases/virtual_interfaces.vtest"
     ],
     "cases": {
       "verilator": [
         "mailboxes::first_hierarchical_mailbox_argument",
         "mailboxes::hierarchical_mailbox_destinations",
-        "mailboxes::imported_task_updates_mailbox"
+        "mailboxes::imported_task_updates_mailbox",
+        "virtual_interfaces::virtual_record_snapshot"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_virtual_input_field",
+    "category": "simulator_disagreement",
+    "phase": "execute",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 accepts a write to a field of a structure through a virtual interface whose modport declares the structure as an input. The selected view restricts writes to its members (IEEE 1800-2023 25.5, 25.9).",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/virtual_interfaces.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "virtual_interfaces::virtual_record_reject_input_write"
       ]
     }
   },
