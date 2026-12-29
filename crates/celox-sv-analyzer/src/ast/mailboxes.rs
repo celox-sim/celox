@@ -475,7 +475,7 @@ struct Destination {
     handle: Expr,
     interface: std::sync::Arc<virtual_interfaces::VirtualInterface>,
     member: String,
-    template: Expr,
+    template: String,
 }
 
 pub(super) struct Call {
@@ -505,11 +505,8 @@ impl Call {
             &destination.member,
             |_, signal| {
                 let mut args = self.args.clone();
-                args[1] = virtual_interfaces::replace(
-                    args[1].clone(),
-                    &destination.template,
-                    &Expr::Ident(signal),
-                );
+                args[1] =
+                    virtual_interfaces::rename(args[1].clone(), &destination.template, &signal);
                 Ok(vec![Stmt::Eval(events::call(self.op, args))])
             },
         )
@@ -526,19 +523,14 @@ impl Call {
         };
         // A try_get or try_peek call is evaluated only in the arm for
         // the selected instance, including when used in an expression.
-        virtual_interfaces::read(
+        virtual_interfaces::selected_read(
             tree,
             session,
             destination.handle,
             &destination.interface,
             &destination.member,
+            events::call(self.op, self.args),
             dimensions,
-            |signal| {
-                let mut args = self.args.clone();
-                args[1] =
-                    virtual_interfaces::replace(args[1].clone(), &destination.template, &signal);
-                Ok(events::call(self.op, args))
-            },
         )
     }
 }
@@ -862,62 +854,12 @@ pub(super) fn call(
     if let Some(tag) = tag {
         args.push(Expr::Literal(format!("\"{tag}\"")));
     }
-    // A ref argument can select an element of an unpacked array
-    // (13.5.2). Bind it in the member template, keeping the indices
-    // on the destination until the selected instance makes the call.
-    let mut base = expression_binding::ungroup(argument, native);
-    let mut indices = 0;
-    while !put
-        && let ExprKind::Select {
-            expression,
-            dimension,
-        } = &native.expression(base).kind
-        && matches!(dimension.kind, celox_sv_syntax::DimensionKind::Index(_))
-    {
-        base = expression_binding::ungroup(*expression, native);
-        indices += 1;
-    }
     let destination = if !put
-        && let Some((receiver, interface, member)) =
-            virtual_interfaces::native_member(tree, session, base, native, dimensions)
-                .transpose()?
+        && let Some((destination, target)) =
+            virtual_destination(&method, argument, native, tree, session, dimensions)?
     {
-        virtual_interfaces::check_write(session, &interface, &member)?;
-        let (found, _) = virtual_interfaces::member(session, &interface, &member)?;
-        if found.is_net {
-            return Err(AnalyzerError::InvalidCallArguments {
-                subroutine: format!("mailbox.{method}"),
-                detail: format!("net `{member}` is not a variable (IEEE 1800-2023 13.5.2)"),
-            });
-        }
-        let template = Expr::Ident(virtual_interfaces::template(&interface.key(), &member));
-        args[1] = if indices == 0 {
-            template.clone()
-        } else {
-            let ty = found.clone().type_in(&mut session.types);
-            if indices != ty.unpacked_ranges().len() {
-                return Err(AnalyzerError::InvalidCallArguments {
-                    subroutine: format!("mailbox.{method}"),
-                    detail: "expected an unpacked array element (IEEE 1800-2023 13.5.2)".into(),
-                });
-            }
-            let target = expression_binding::variable_lvalue(
-                argument,
-                native,
-                tree,
-                session,
-                dimensions,
-                ty.is_chandle(),
-            )?;
-            statements::expr_from_lvalue(tree, &session.types, &target, dimensions)
-        };
-        let handle = expression_binding::value(receiver, native, tree, session, dimensions)?;
-        Some(Box::new(Destination {
-            handle,
-            interface,
-            member,
-            template,
-        }))
+        args[1] = target;
+        Some(Box::new(destination))
     } else {
         None
     };
@@ -926,4 +868,105 @@ pub(super) fn call(
         args,
         destination,
     }))
+}
+
+/// A receive through a virtual interface binds a variable of the
+/// selected instance, including a leaf of an unpacked structure or
+/// an element of an unpacked array (IEEE 1800-2023 13.5.2, 15.4).
+fn virtual_destination(
+    method: &str,
+    argument: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Option<(Destination, Expr)>> {
+    let mut base = expression_binding::ungroup(argument, native);
+    let mut indices = 0;
+    while let ExprKind::Select {
+        expression,
+        dimension,
+    } = &native.expression(base).kind
+        && matches!(dimension.kind, celox_sv_syntax::DimensionKind::Index(_))
+    {
+        base = expression_binding::ungroup(*expression, native);
+        indices += 1;
+    }
+    let (access, field) = if let Some(access) =
+        virtual_interfaces::native_member(tree, session, base, native, dimensions)
+    {
+        (access?, false)
+    } else if matches!(native.expression(base).kind, ExprKind::Member { .. })
+        && let Some(access) =
+            virtual_interfaces::native_selected_member(tree, session, base, native, dimensions)?
+    {
+        (access, true)
+    } else {
+        return Ok(None);
+    };
+    let (receiver, interface, member) = access;
+    virtual_interfaces::check_write(session, &interface, &member)?;
+    let (found, _) = virtual_interfaces::member(session, &interface, &member)?;
+    if found.is_net {
+        return Err(AnalyzerError::InvalidCallArguments {
+            subroutine: format!("mailbox.{method}"),
+            detail: format!("net `{member}` is not a variable (IEEE 1800-2023 13.5.2)"),
+        });
+    }
+    let template = virtual_interfaces::template(&interface.key(), &member);
+    let ty = found.clone().type_in(&mut session.types);
+    // A field must name its own variable, not a bit range of a
+    // packed member (13.5.2). Bind it before applying array indices.
+    let (name, rank, chandle) = if field {
+        let invalid_field = || AnalyzerError::InvalidCallArguments {
+            subroutine: format!("mailbox.{method}"),
+            detail: "expected an unpacked structure member (IEEE 1800-2023 13.5.2)".into(),
+        };
+        let LValue::Ident(name) =
+            expression_binding::variable_lvalue(base, native, tree, session, dimensions, true)?
+        else {
+            return Err(invalid_field());
+        };
+        let shape = dimensions
+            .get(&name)
+            .filter(|shape| {
+                ty.structure_identity().is_some()
+                    && name
+                        .strip_prefix(&template)
+                        .is_some_and(|path| path.starts_with('.'))
+                    && shape.structure_declaration().is_none()
+            })
+            .ok_or_else(invalid_field)?;
+        (name, shape.unpacked.len(), shape.chandle)
+    } else {
+        (
+            template.clone(),
+            ty.unpacked_ranges().len(),
+            ty.is_chandle(),
+        )
+    };
+    if indices != rank {
+        return Err(AnalyzerError::InvalidCallArguments {
+            subroutine: format!("mailbox.{method}"),
+            detail: "expected an unpacked array element (IEEE 1800-2023 13.5.2)".into(),
+        });
+    }
+    let target = if indices == 0 {
+        Expr::Ident(name)
+    } else {
+        let target = expression_binding::variable_lvalue(
+            argument, native, tree, session, dimensions, chandle,
+        )?;
+        statements::expr_from_lvalue(tree, &session.types, &target, dimensions)
+    };
+    let handle = expression_binding::value(receiver, native, tree, session, dimensions)?;
+    Ok(Some((
+        Destination {
+            handle,
+            interface,
+            member,
+            template,
+        },
+        target,
+    )))
 }
