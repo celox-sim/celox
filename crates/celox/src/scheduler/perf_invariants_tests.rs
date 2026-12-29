@@ -892,3 +892,63 @@ endmodule"#;
         verify_differential(source, four_state, &[15, 2000]);
     }
 }
+
+/// One physical clock, including a sensed opposite edge, and a retained
+/// value feeding a deferred datapath. Changing q must rearm the latch
+/// even if the full settle is already pending.
+#[test]
+fn single_clock_reuses_only_unchanged_eager_settles() {
+    let source = r#"
+`timescale 1ns/1ns
+module top;
+  bit clk, rst=1;
+  bit [15:0] q=1, held, x;
+  int unsigned n;
+  always #5 clk = ~clk;
+  always @(negedge clk) if (rst) rst <= 0;
+  always_latch if (q[0]) held = q;
+  always_comb begin
+    x = held ^ q;
+    for (int i = 0; i < 8; ++i)
+        x = {x[12:0], x[15:13]} + (q ^ i[15:0]);
+  end
+  always @(posedge clk) if (!rst) begin
+    q <= x ^ (n[0] ? 16'hac13 : 16'h9d14);
+    n <= n + 1;
+    if (n == 63) begin
+      $display("%h %h %h", q, held, x);
+      $finish;
+    end
+  end
+endmodule
+"#;
+    let clock_data = source.replace("if (q[0])", "if (q[0] && clk)");
+    let two_clocks = source.replace("bit clk,", "bit clk2, clk,").replace(
+        "always @(negedge clk)",
+        "always #7 clk2 = ~clk2; always @(negedge clk2)",
+    );
+    for four_state in [false, true] {
+        for sv in [source, clock_data.as_str(), two_clocks.as_str()] {
+            verify_differential(sv, four_state, &[12, 55, 250, 1500]);
+        }
+    }
+
+    let (profile, _) = run_profiled(source, false, 1500);
+    let full = profile.count(ActivationKind::Settle, "dirty", "").unwrap();
+    let inputs = profile
+        .count(ActivationKind::Settle, "dirty: inputs", "")
+        .unwrap();
+    let eager = profile
+        .count(ActivationKind::EagerSettle, "dirty", "")
+        .unwrap();
+    assert_eq!(full, inputs);
+    assert!((63..=67).contains(&eager), "{eager} eager settles");
+    // Additional clocks and clocks used as data stay conservative.
+    for sv in [&clock_data, &two_clocks] {
+        let (profile, _) = run_profiled(sv, false, 1500);
+        let guarded = profile
+            .count(ActivationKind::EagerSettle, "dirty", "")
+            .unwrap();
+        assert!(guarded > 3 * eager, "{guarded} vs {eager}");
+    }
+}

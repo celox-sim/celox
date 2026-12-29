@@ -106,14 +106,19 @@ impl Generator<'_> {
         eager: &[Unit],
         finish_exit: celox_sir::BlockId,
         internal_exit: celox_sir::BlockId,
+        reuse_eager: bool,
     ) {
         let Some(block) = self.eager else {
             return;
         };
         self.b.switch_to_block(block);
         let dirty = self.load(self.slots.dirty, SCHEDULER_FLAG_WIDTH);
-        let zero = self.constant(0, SCHEDULER_FLAG_WIDTH);
-        let changed = self.binary(1, dirty, BinaryOp::Ne, zero);
+        let changed = if reuse_eager {
+            self.mask_bit(dirty, 0)
+        } else {
+            let zero = self.constant(0, SCHEDULER_FLAG_WIDTH);
+            self.binary(1, dirty, BinaryOp::Ne, zero)
+        };
         self.count_if(ActivationKind::EagerSettle, "dirty", changed, |_| {
             String::new()
         });
@@ -130,6 +135,14 @@ impl Generator<'_> {
             self.inline_with_exit(unit, None);
         }
         self.role = previous;
+        if reuse_eager {
+            // Keep the full settle pending without setting the input bit.
+            // Precise writes OR in bit 0 and coarse writes store 1, so either
+            // rearms the eager slice. A full settle clears the whole byte.
+            const DEFERRED_ONLY: u64 = 1 << 3;
+            let deferred = self.constant(DEFERRED_ONLY, SCHEDULER_FLAG_WIDTH);
+            self.store(self.slots.dirty, SCHEDULER_FLAG_WIDTH, deferred);
+        }
         if eager.iter().any(|unit| self.unit_finishes(unit)) {
             self.check_finish(finish_exit);
         }
@@ -191,6 +204,7 @@ impl Generator<'_> {
         finish_exit: celox_sir::BlockId,
         internal_exit: celox_sir::BlockId,
         updates: Option<(u32, &[WaitCheck<'_>], &[Event])>,
+        reuse_eager: bool,
     ) {
         self.b.switch_to_block(self.comb);
         self.count(ActivationKind::Settle, "entered", |_| String::new());
@@ -218,7 +232,12 @@ impl Generator<'_> {
                     (1, "dirty: clock/time"),
                     (2, "dirty: published"),
                 ] {
-                    let set = self.mask_bit(dirty, bit);
+                    // The deferred work still belongs to the input change.
+                    let set = if reuse_eager && bit == 0 {
+                        changed
+                    } else {
+                        self.mask_bit(dirty, bit)
+                    };
                     self.count_if(ActivationKind::Settle, measure, set, |_| String::new());
                 }
             }
