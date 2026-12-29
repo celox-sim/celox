@@ -629,6 +629,8 @@ struct HierarchicalNames<'a> {
     /// The module's variables and nets that `force` statements of other
     /// modules force through hierarchical names (IEEE 1800-2023 10.6.2).
     forced: &'a [String],
+    /// Access to variables imported from other instances.
+    access: sv::ast::HierarchicalAccess<'a>,
     /// How `always @*` blocks that write a common variable run.
     shared: SharedAlways<'a>,
     /// Variables that multiple `ref` ports of this specialization alias within
@@ -710,6 +712,7 @@ impl<'a> HierarchicalNames<'a> {
             signals: &[],
             foreign_writes: &EMPTY,
             forced: &[],
+            access: sv::ast::HierarchicalAccess::default(),
             shared: SharedAlways::default(),
             same_instance_aliased: &NO_ALIASED,
             same_instance_alias_groups: &[],

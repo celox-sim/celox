@@ -361,6 +361,7 @@ fn prepare_direct_collecting(
             &mut design,
             &key,
             sv::ast::ResolvedHierarchy::default(),
+            sv::ast::HierarchicalAccess::default(),
             warnings,
         )?;
         let source = ir

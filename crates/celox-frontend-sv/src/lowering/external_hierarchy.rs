@@ -533,6 +533,7 @@ fn prepare_external_hierarchy_collecting(
                 &mut design,
                 key,
                 sv::ast::ResolvedHierarchy::default(),
+                sv::ast::HierarchicalAccess::default(),
                 warnings,
             )?,
         );
@@ -614,6 +615,7 @@ fn prepare_external_hierarchy_collecting(
                     LevelLists::Processes,
                     HierarchicalNames {
                         forced: &[],
+                        access: sv::ast::HierarchicalAccess::default(),
                         properties: &properties,
                         time_format,
                         shared: SharedAlways {

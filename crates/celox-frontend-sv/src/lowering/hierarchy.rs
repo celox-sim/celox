@@ -40,6 +40,8 @@ pub(super) struct ElaboratedModule {
     pub(super) home_handles: Vec<sv::ir::InterfaceHandle>,
     /// Ports and signals, by local name, with their net kind.
     signals: Vec<(String, sv::ir::Type, bool)>,
+    /// Variables that an external name may read but not write (6.20.6).
+    read_only: HashSet<String>,
     module_methods: sv::ir::ModuleMethods,
     interface_scopes: HashSet<String>,
     instances: Vec<LoweredSvInstance>,
@@ -87,6 +89,19 @@ impl ElaboratedModule {
                 .collect(),
             home_handles: source.home_handles().to_vec(),
             signals: signals(source),
+            read_only: source
+                .signals()
+                .iter()
+                .filter(|s| s.is_const())
+                .map(|s| s.name().to_string())
+                .chain(
+                    source
+                        .ports()
+                        .iter()
+                        .filter(|p| p.is_const())
+                        .map(|p| p.name().to_string()),
+                )
+                .collect(),
             module_methods: source.module_methods().clone(),
             interface_scopes: source.interface_scope_names().iter().cloned().collect(),
             instances,
@@ -178,6 +193,24 @@ pub(super) struct HierarchicalReference {
     /// The specializations that hold the signal, from the different
     /// instances of the module, and its local name in each.
     pub targets: Vec<(ModuleId, String)>,
+}
+
+/// A shared caller must be allowed to write the target in every
+/// instance. Bind qualifiers before pruning unreachable subroutines.
+pub(super) fn read_only_names<'a>(
+    references: &'a [HierarchicalReference],
+    elaborated: &HashMap<ModuleId, ElaboratedModule>,
+) -> Vec<&'a str> {
+    references
+        .iter()
+        .filter(|reference| {
+            reference
+                .targets
+                .iter()
+                .any(|(id, name)| elaborated[id].read_only.contains(name))
+        })
+        .map(|reference| reference.signal.name.as_str())
+        .collect()
 }
 
 /// A function or task of another instance that a hierarchical name of a

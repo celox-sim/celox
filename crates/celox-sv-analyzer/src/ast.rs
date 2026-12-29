@@ -280,6 +280,21 @@ pub(crate) struct ModuleParameterBindings<'a> {
     pub types: &'a [(String, Type)],
     pub patterns: &'a [(String, BoundPattern)],
     pub hierarchy: ResolvedHierarchy<'a>,
+    pub access: HierarchicalAccess<'a>,
+}
+
+/// Access rights of variable names resolved across instances (6.20.6, 23.6).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HierarchicalAccess<'a> {
+    pub(crate) read_only: &'a [&'a str],
+}
+
+impl<'a> HierarchicalAccess<'a> {
+    /// Local names of imported signals whose declarations forbid writes.
+    pub fn with_read_only(mut self, names: &'a [&'a str]) -> Self {
+        self.read_only = names;
+        self
+    }
 }
 
 /// Names resolved against the elaborated instances before analyzing a
