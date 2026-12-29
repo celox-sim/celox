@@ -115,6 +115,29 @@ impl Plan<'_> {
             .unit
     }
 
+    /// On this simple path only input writes can dirty the settle. Both
+    /// edges may sense the same clock, but the clock cannot be a data input.
+    fn can_reuse_eager(&self, g: &Generator<'_>, cx: &Slot<'_>) -> bool {
+        g.eager.is_some()
+            && self.settle_reads.is_some()
+            && !self.uses_waves()
+            && self.incremental.is_none()
+            && cx.schema.settle_partitions.is_none()
+            && self.observers.is_none()
+            && self.kernels.len() == 1
+            && cx.waits.is_empty()
+            && self.nba_processes.is_empty()
+            && self.service_processes.is_empty()
+            && cx.edged.first().is_some_and(|&first| {
+                let clock = self.events[first].signal;
+                !g.settle_reads(clock)
+                    && cx.edged.iter().all(|&i| {
+                        let event = &self.events[i];
+                        event.clock && event.signal == clock
+                    })
+            })
+    }
+
     /// Generate the scheduler unit and the activation counters it increments
     /// when the plan counts them ([`Plan::activation_profile`]).
     pub(super) fn generate_profiled(
@@ -496,15 +519,17 @@ impl Plan<'_> {
         g.store(slots.next, SCHEDULER_TIME_WIDTH, unknown);
         g.b.seal_block(SIRTerminator::Jump(stopped, Vec::new()));
         tag(&mut g, "slot end");
+        let reuse_eager = self.can_reuse_eager(&g, &cx);
         g.emit_settle(
             &program.sir.updates.observe,
             finish_exit,
             internal_exit,
             updates.map(|service| (service, &checks[..], &self.events[..])),
+            reuse_eager,
         );
         tag(&mut g, "settle");
         if let Some(lazy) = &self.lazy {
-            g.emit_eager(&lazy.eager, finish_exit, internal_exit);
+            g.emit_eager(&lazy.eager, finish_exit, internal_exit, reuse_eager);
         }
         if let Some(guards) = guards {
             guards.emit(&mut g, internal_exit);
