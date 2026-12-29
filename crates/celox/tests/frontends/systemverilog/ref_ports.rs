@@ -2037,6 +2037,31 @@ fn a_struct_field_on_an_input_modport_cannot_receive_a_message() {
 }
 
 #[test]
+fn hierarchical_writes_observe_the_declaration_of_a_constant() {
+    for body in [
+        "initial m.get(Top.limit);",
+        "initial m.peek(store.limit);",
+        "initial ok = m.try_peek($root.Top.limit);",
+        "initial force store.limit = 2;",
+        // Calls can be unreachable. Check before discarding the body.
+        "task automatic receive; m.get(Top.limit); endtask",
+        "function automatic int f(); store.limit++; return 1; endfunction",
+    ] {
+        let source = format!(
+            "module Store; const int limit = 3; endmodule
+             module Worker;
+               Store store();
+               mailbox #(int) m = new;
+               int ok;
+               {body}
+             endmodule
+             module Top; const int limit = 7; Worker w(); endmodule"
+        );
+        assert_sv_rejected(&source, "write to const variable");
+    }
+}
+
+#[test]
 fn ordinary_const_variables_cannot_receive_output_or_inout_connections() {
     for direction in ["output", "inout"] {
         let source = format!(
