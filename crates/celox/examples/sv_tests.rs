@@ -4546,6 +4546,88 @@ int uvm_hdl_read(const char *path, int *data) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callbacks_share_anonymous_enums() {
+        let sv = r#"module top;
+    import "DPI-C" context function enum int { FAIL = 7, PASS = 42 } step(input int n);
+    localparam int IDLE = 7;
+    function automatic int check(input enum int { IDLE = 17, BUSY = 25 } a, b);
+        return a == IDLE && b == BUSY ? a + b : 7;
+    endfunction
+    export "DPI-C" function check;
+    export "DPI-C" function again;
+    function automatic int again(input enum int { IDLE = 41, BUSY } x);
+        return x == BUSY && x.name() == "BUSY" ? x : 0;
+    endfunction
+    export "DPI-C" function ready;
+    function automatic enum int { WAITING, READY = 25 } ready();
+        return READY;
+    endfunction
+    initial if (step(17) != 42 || IDLE != 7) $fatal(1, "enum result");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int step(int n) { return again(check(n, ready())); }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_defaults_use_the_formals_enum_scope() {
+        let sv = r#"module top;
+    localparam bit [7:0] Ready = 7;
+    import "DPI-C" context function int choose(
+        input enum int { Idle = 17, Ready = 42 } current = Ready,
+        input int fallback = Idle + $bits(Ready) - 32,
+        input string label_text = Ready.name()
+    );
+    initial begin
+        if (choose() != 42 || Ready != 7) $fatal(1, "enum defaults");
+        if (choose(,25) != 50) $fatal(1, "explicit argument");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int choose(int current, int fallback, const char *label_text) {
+    return strcmp(label_text, "Ready") ? 0 : current + fallback - 17;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_defaults_see_their_formal_enum_members() {
+        let sv = r#"module top;
+    parameter int P = 40;
+    localparam int VALUE = 6;
+    typedef int base_t;
+    import "DPI-C" context function int sample(input enum base_t { VALUE = P + 2 } x = VALUE);
+    import "DPI-C" function int plain(input enum int { VALUE = 17, EXTRA = 25 } x = VALUE, y = EXTRA);
+    import "DPI-C" context task read_value(input enum int { VALUE = 41, NEXT } x = NEXT, output int r);
+    export "DPI-C" function identity;
+    function automatic int identity(input enum int { VALUE = 42 } x = VALUE);
+        return x == VALUE ? x : 0;
+    endfunction
+    initial begin
+        int r;
+        read_value(.r(r));
+        if (r != 42 || sample() != 42 || plain() != 42 || identity() != 42 || VALUE != 6)
+            $fatal(1, "formal enum scope");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int sample(int x) { return x; }
+int plain(int x, int y) { return x + y; }
+int read_value(int x, int *r) { *r = x; return 0; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callbacks_share_anonymous_record_formals() {
         let sv = r#"module top;
     import "DPI-C" context function int start(input struct { int x; byte tag; } data);
