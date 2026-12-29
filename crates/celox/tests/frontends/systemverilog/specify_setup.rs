@@ -1,5 +1,5 @@
 //! Check both the runtime reports and the observable notifier transitions
-//! for IEEE 1800-2023 31.3.1 and 31.5 through 31.8.
+//! for IEEE 1800-2023 31.3 and 31.5 through 31.8.
 use celox::{RuntimeEvent, Severity, Simulation};
 use std::path::Path;
 
@@ -140,6 +140,144 @@ sv_backends! {
             let messages = warnings(sim.drain_runtime_events());
             assert_eq!(messages.len(), reports, "tick {tick}: {messages:?}");
             assert!(messages.iter().all(|m| m.contains("$setup violation")), "{messages:?}");
+        }
+    }
+
+    fn hold_includes_simultaneous_changes_but_excludes_the_limit(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Check(input wire d, clk, output bit note);
+                    specify
+                        specparam T = 4;
+                        $hold(posedge clk, d, T, note);
+                        $hold(posedge clk, d, 0);
+                    endspecify
+                endmodule
+                module Top(output wire note);
+                    bit d, clk;
+                    Check dut(d, clk, note);
+                    initial begin
+                        #5 d = 1;
+                        #5 {clk,d} = 2'b10;
+                        #1 d = 1;
+                        #3 d = 0;
+                        #1 clk = 0;
+                        #5 clk = 1;
+                        #0 d = 1;
+                        #1 clk = 0;
+                        #1 clk = 1;
+                        #3 d = 0;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("hold.sv"))], "Top").four_state(false);
+        let note = sim.signal("note");
+        // The first data event has no reference. Both transitions at
+        // 10 and 11 violate the same window. At 20 the data arrives one
+        // delta later. At 25 the latest reference (22) is the one to use.
+        for (tick, expected, elapsed) in [
+            (5, 0u8, None), (10, 1, Some(0)), (11, 0, Some(1)), (14, 0, None),
+            (20, 1, Some(0)), (25, 0, Some(3)),
+        ] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(sim.get(note), expected.into(), "tick {tick}");
+            let messages = warnings(sim.drain_runtime_events());
+            if let Some(delta) = elapsed {
+                assert_eq!(messages.len(), 1, "tick {tick}: {messages:?}");
+                assert!(messages[0].contains(&format!("$hold violation: {delta} ticks after reference, required 4")), "{messages:?}");
+            } else {
+                assert!(messages.is_empty(), "tick {tick}: {messages:?}");
+            }
+        }
+    }
+
+    fn setup_and_hold_use_opposite_ends_of_the_same_transition(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Check(input wire [2:0] d, input wire clk, en,
+                             output bit setup_note, hold_note);
+                    specify
+                        $setup(d, posedge clk, 3, setup_note);
+                        $hold(edge[0x,01] clk &&& en, edge[01] d[2:1] &&& en, 3, hold_note);
+                    endspecify
+                endmodule
+                module Top(output wire setup_note, hold_note);
+                    logic [2:0] d;
+                    logic clk, en;
+                    Check dut(d, clk, en, setup_note, hold_note);
+                    initial begin
+                        clk = 0; d = 0; en = 1;
+                        #9 d = 1;
+                        #1 {clk,d} = 4'bx111;
+                        #5 clk = 0; d = 0; en = 0;
+                        #5 clk = 1;
+                        #1 en = 1; d = 6;
+                        #4 clk = 0; d = 0;
+                        #5 clk = 1;
+                        #1 en = 0; d = 6;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("pair.sv"))], "Top").four_state(true);
+        for tick in [10, 21, 31] {
+            sim.run_until(tick).unwrap();
+            for name in ["setup_note", "hold_note"] {
+                assert_eq!(sim.get_four_state(sim.signal(name)), (1u8.into(), 0u8.into()), "{name} at {tick}");
+            }
+            let messages = warnings(sim.drain_runtime_events());
+            if tick == 10 {
+                assert_eq!(messages.len(), 2, "{messages:?}");
+                assert!(messages.iter().any(|m| m.contains("$setup violation: 1 ticks")), "{messages:?}");
+                assert!(messages.iter().any(|m| m.contains("$hold violation: 0 ticks")), "{messages:?}");
+            } else {
+                assert!(messages.is_empty(), "tick {tick}: {messages:?}");
+            }
+        }
+    }
+
+    fn recovery_and_removal_use_the_control_event_as_reference(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Check(input wire reset_n, clk, output bit recover, remove);
+                    specify
+                        $recovery(posedge reset_n, posedge clk, 3, recover);
+                        $removal(posedge reset_n, posedge clk, 3, remove);
+                    endspecify
+                endmodule
+                module Top(output wire recover, remove);
+                    bit reset_n, clk;
+                    Check dut(reset_n, clk, recover, remove);
+                    initial begin
+                        #10 {reset_n, clk} = 3;
+                        #5 {reset_n, clk} = 0;
+                        #5 clk = 1;
+                        #2 reset_n = 1;
+                        #3 {reset_n, clk} = 0;
+                        #5 reset_n = 1;
+                        #3 clk = 1;
+                        #2 {reset_n, clk} = 0;
+                        #5 clk = 1;
+                        #3 reset_n = 1;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("async.sv"))], "Top").four_state(false);
+        for (tick, removed, expected) in [
+            (10, 0u8, Some("$recovery violation: 0 ticks after reference")),
+            (22, 1, Some("$removal violation: 2 ticks before reference")),
+            (33, 1, None), (43, 1, None),
+        ] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(sim.get(sim.signal("recover")), 1u8.into(), "tick {tick}");
+            assert_eq!(sim.get(sim.signal("remove")), removed.into(), "tick {tick}");
+            let messages = warnings(sim.drain_runtime_events());
+            assert_eq!(messages.len(), usize::from(expected.is_some()), "tick {tick}: {messages:?}");
+            if let Some(text) = expected {
+                assert!(messages[0].contains(text), "tick {tick}: {messages:?}");
+            }
         }
     }
 }

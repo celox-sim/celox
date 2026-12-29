@@ -865,6 +865,8 @@ pub struct SpecifyBlock {
     pub unsupported: Option<String>,
     pub declarations: Vec<ParameterDeclarationId>,
     pub paths: Vec<ModulePath>,
+    /// Two-event setup, hold, recovery and removal checks in source order.
+    /// See [`SetupCheck::name`].
     pub setup_checks: Vec<SetupCheck>,
 }
 
@@ -888,6 +890,8 @@ pub struct TimingCheckEvent {
     pub condition: Option<ExprId>,
 }
 
+/// A single-limit timing check. Both events are named by their role,
+/// regardless of argument order (31.3.1, 31.3.2, 31.3.4, 31.3.5).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SetupCheck {
     pub data: TimingCheckEvent,
@@ -895,6 +899,13 @@ pub struct SetupCheck {
     pub limit: ExprId,
     pub notifier: Option<Name>,
     pub tokens: TokenRange,
+}
+
+impl SetupCheck {
+    /// The system timing check name, including its leading `$`.
+    pub fn name<'a>(&self, declarations: &'a crate::Declarations) -> &'a str {
+        declarations.token_slice().at(self.tokens.start).text
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

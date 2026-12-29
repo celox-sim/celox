@@ -1,5 +1,5 @@
-//! IEEE 1800-2023 31.3.1. A setup check observes both terminals in one
-//! process so simultaneous transitions cannot race two timestamp updates.
+//! IEEE 1800-2023 31.3.1, 31.3.2, 31.3.4 and 31.3.5. Observe both terminals in one process
+//! so simultaneous transitions cannot race two timestamp updates.
 use super::*;
 use crate::procedural::{LoopKind, SystemTaskArg};
 use celox_sv_syntax::{
@@ -30,17 +30,18 @@ pub(super) fn lower(
         };
         let scope = parameters::specify_block_paths(block, tree, session, dimensions)?;
         for check in &block.setup_checks {
+            let name = check.name(native);
             let limit =
                 timescales::constant_delay(check.limit, tree, session, &scope.dimensions, || {
-                    AnalyzerError::Parse(
-                        "$setup requires a nonnegative constant limit in simulation ticks".into(),
-                    )
+                    AnalyzerError::Parse(format!(
+                        "{name} requires a nonnegative constant limit in simulation ticks"
+                    ))
                 })?;
             let notifier = check
                 .notifier
                 .as_ref()
-                .map(|name| {
-                    let key = instances::normalize_identifier(&name.spelling);
+                .map(|notifier| {
+                    let key = instances::normalize_identifier(&notifier.spelling);
                     if !signals.iter().any(|s| {
                         s.name() == key
                             && !s.is_net()
@@ -54,7 +55,7 @@ pub(super) fn lower(
                             && p.direction() == PortDirection::Output
                     }) {
                         return Err(AnalyzerError::Parse(format!(
-                            "$setup notifier `{key}` must be a variable declared in this module"
+                            "{name} notifier `{key}` must be a variable declared in this module"
                         )));
                     }
                     let ty =
@@ -64,7 +65,7 @@ pub(super) fn lower(
                             shape.string || shape.real || !shape.unpacked.is_empty()
                         })
                     {
-                        return Err(unsupported("non-scalar $setup notifier"));
+                        return Err(unsupported(format!("non-scalar {name} notifier")));
                     }
                     Ok(key)
                 })
@@ -257,8 +258,12 @@ fn process(
     limit: u64,
     notifier: Option<String>,
 ) -> InitialProcess {
+    let name = check.name(tree.declarations());
+    let after_reference = matches!(name, "$hold" | "$recovery");
+    let relation = if after_reference { "after" } else { "before" };
     let mut signal = |suffix, ty| {
-        let mut name = format!("%setup_{}:{suffix}", check.tokens.start);
+        let prefix = name.trim_start_matches('$');
+        let mut name = format!("%{prefix}_{}:{suffix}", check.tokens.start);
         while signals.iter().any(|signal| signal.name() == name) {
             name.push('_');
         }
@@ -268,10 +273,8 @@ fn process(
     let previous_data = signal("data", data.storage.clone());
     let previous_reference = signal("reference", reference.storage.clone());
     let time_type = classes::unsigned_type(celox_design::PROCESS_DELAY_WIDTH);
-    let pending = signal("pending", Type::new(TypeKind::Bit));
-    let pending_time = signal("pending_time", time_type.clone());
     let valid = signal("valid", Type::new(TypeKind::Bit));
-    let stamp = signal("stamp", time_type);
+    let stamp = signal("stamp", time_type.clone());
     let now = Expr::Call {
         callee: Callee::System(SystemFunction::Time),
         args: vec![Some(literal("64'd1"))],
@@ -287,7 +290,7 @@ fn process(
         task: SystemTask::Severity(system_functions::Severity::Warning),
         args: vec![
             SystemTaskArg::Str(format!(
-                "$setup violation: %0d ticks before reference, required {limit}"
+                "{name} violation: %0d ticks {relation} reference, required {limit}"
             )),
             SystemTaskArg::Expr(elapsed),
         ],
@@ -310,15 +313,37 @@ fn process(
             },
         ));
     }
-    let cycle = vec![
-        Stmt::Wait(binary(
-            data.changed(&previous_data),
-            BinaryOp::LogicOr,
-            reference.changed(&previous_reference),
-        )),
-        // The upper endpoint is open, even across delta cycles. Keep data
-        // from this tick pending until a later tick can use its timestamp.
-        Stmt::If {
+    let mut cycle = vec![Stmt::Wait(binary(
+        data.changed(&previous_data),
+        BinaryOp::LogicOr,
+        reference.changed(&previous_reference),
+    ))];
+    let check_window = |event| Stmt::If {
+        condition: binary(
+            event,
+            BinaryOp::LogicAnd,
+            binary(ident(&valid), BinaryOp::LogicAnd, within),
+        ),
+        then_body: violation,
+        else_body: Vec::new(),
+    };
+    let data_event = data.triggered(&previous_data);
+    let reference_event = reference.triggered(&previous_reference);
+    if after_reference {
+        // Hold and recovery include the reference tick. Commit it before
+        // testing the data event, including a simultaneous transition.
+        cycle.push(Stmt::If {
+            condition: reference_event,
+            then_body: vec![assign(&stamp, now), assign(&valid, literal("1'b1"))],
+            else_body: Vec::new(),
+        });
+        cycle.push(check_window(data_event));
+    } else {
+        // Setup and removal exclude the reference tick, even across deltas.
+        // Only promote the pending timestamp on a later tick.
+        let pending = signal("pending", Type::new(TypeKind::Bit));
+        let pending_time = signal("pending_time", time_type);
+        cycle.push(Stmt::If {
             condition: binary(
                 ident(&pending),
                 BinaryOp::LogicAnd,
@@ -330,27 +355,19 @@ fn process(
                 assign(&pending, literal("1'b0")),
             ],
             else_body: Vec::new(),
-        },
-        Stmt::If {
-            condition: binary(
-                reference.triggered(&previous_reference),
-                BinaryOp::LogicAnd,
-                binary(ident(&valid), BinaryOp::LogicAnd, within),
-            ),
-            then_body: violation,
-            else_body: Vec::new(),
-        },
-        Stmt::If {
-            condition: data.triggered(&previous_data),
+        });
+        cycle.push(check_window(reference_event));
+        cycle.push(Stmt::If {
+            condition: data_event,
             then_body: vec![
                 assign(&pending_time, now),
                 assign(&pending, literal("1'b1")),
             ],
             else_body: Vec::new(),
-        },
-        assign(&previous_data, data.terminal),
-        assign(&previous_reference, reference.terminal),
-    ];
+        });
+    }
+    cycle.push(assign(&previous_data, data.terminal));
+    cycle.push(assign(&previous_reference, reference.terminal));
     InitialProcess {
         creation_order: check.tokens.start,
         site: None,
