@@ -1597,6 +1597,16 @@ pub(in crate::ast) fn shape(
                         )?;
                         values.push(shape);
                     }
+                    // Before a hierarchical target is bound, a type
+                    // query can reach the root scope (23.3.1). It has
+                    // no value of its own. Let binding resolve the full
+                    // name and retry the query with its declared shape.
+                    ExprKind::Name(name)
+                        if name.spelling == "$root"
+                            && matches!(jobs.last(), Some(Job::Member(_))) =>
+                    {
+                        return Ok(None);
+                    }
                     ExprKind::Group(inner) => jobs.push(Job::Enter(*inner)),
                     ExprKind::Type(ty) => {
                         let Some(ty) = type_binding::bind(*ty, tree, session, context)? else {
