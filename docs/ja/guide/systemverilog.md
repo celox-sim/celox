@@ -8,7 +8,7 @@ Vite プラグインは、現時点では Veryl のみを読み込みます。Ty
 
 Celox は IEEE Std 1800™-2023 に従います。
 標準をなぞる代わりに、[対応範囲と逸脱事項のページ](./systemverilog-reference)では
-**未対応の機能**、**部分対応の機能**（対応・未対応の対照表）、**個別制約**、
+**未対応の機能**、**部分対応の機能**、**個別制約**、
 **意図的な逸脱**を分けて整理しています。
 記載のない未対応・制限・逸脱に該当しない有効な IEEE 1800-2023 コードは標準どおりに動作します
 （見つからない差異は不具合として扱ってください）。既定モードでは既定警告付きの互換緩和をいくつか受理しますが、
@@ -75,13 +75,13 @@ Veryl と混在する階層では `Simulation::from_sources(veryl).with_sv_sourc
 
 ## 対応概要と標準からの逸脱
 
-未対応の構文は、構文名と追跡 issue を含む `Unsupported` エラーで拒否します。
-黙って無視することはありません。
+`Unsupported` 診断には構文名と追跡 issue が含まれます。
+部分対応の機能については、使用する形式や型ごとに対応範囲を確認してください。
 
 | 区分 | 概要 | 詳細 |
 | --- | --- | --- |
-| **未対応** | 手続き内の checker インスタンス、`$setup` 以外のタイミングチェック、task や別インスタンス内のブロックを対象とする `disable` | [未対応の機能](./systemverilog-reference#what-is-not-supported) |
-| **部分対応** | ポート/`ref` ポート/ネット/`defparam`/ゲート、階層参照、interface、virtual interface、clocking ブロック、unpacked 構造体と union、手続き的 `force`/`assign`、遅延、イベント制御、クラス、ランダム化、動的コンテナ、並行アサーション、covergroup（カバーポイントは自動ビンと値のビン（配列、`default`、`ignore_bins`、`illegal_bins`、`wildcard`、ガード、`with` フィルタ）に対応。クロスは `binsof` と `intersect` の選択に対応。オプションと、covergroup・カバーポイント・クロスの組み込みメソッドに対応。クロッキングイベント（埋め込み covergroup のものを含む）に対応。遷移ビンに対応。interface の covergroup に対応。クロスの `with` 選択は未対応）、I/O の対応・未対応対照表 | [部分対応の機能](./systemverilog-reference#partial-support) |
+| **未対応** | `specify` ブロックのパルス制御 | [未対応の機能](./systemverilog-reference#what-is-not-supported) |
+| **部分対応** | checker、タイミングチェック、`disable`、`fork`、`inside`、`case … inside`、インターフェース、クラス、アサーション、カバレッジ、システムタスクなど | [部分対応の機能](./systemverilog-reference#partial-support) |
 | **個別制約** | non-ANSI ポート式、ループ展開上限などの個別の制限 | [個別制約](./systemverilog-reference#narrow-limitations) |
 | **標準準拠コードへの逸脱** | program 継続代入の実行領域、モジュール間 interface の static 記憶域、手続き的 `assign` の上書きタイミング、実行時 `%p`、`$exit` 警告など | [標準準拠コードに影響する逸脱](./systemverilog-reference#deviations-standard-code) |
 | **標準外コードの許容** | オプションや既定警告の緩和（`strict = true` / `--strict` でエラー化）および変数選択への `force` や `$psprintf` などの非標準拡張 | [標準外コードの許容](./systemverilog-reference#deviations-nonstandard-code) |
