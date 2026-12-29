@@ -1,3 +1,6 @@
-Rebase #7457 on the lexical callback keys moved to #7456. Keep the general elaboration and time-scope changes in #7457.
+Revision history for #7457:
 
-Address #7457 by applying the selected parameter overrides during all validation and constant collection passes, including for qualified nested modules. Cover unknown, local and valid overrides.
+rev 2 (content) 2026-12-29 15:12 UTC — Rebase #7457 on the lexical callback keys moved to #7456. Keep the general elaboration and time-scope changes in #7457.  Address #7457 by applying the selected parameter overrides during all validation and constant collection passes, including for qualified nested modules. Cover unknown, local and valid overrides.
+rev 1 (initial) 2026-12-29 15:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7457,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"5fa7d1599d802b6bbc118b5e872a57b1d70c9014","timestamp_iso":"2026-12-29T15:12:38Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"5fa7d1599d802b6bbc118b5e872a57b1d70c9014","new_sha":"e1467f5f83e1e14494121bc007b6155e96ccbc72","timestamp_iso":"2026-12-29T15:12:38Z","reason":"Rebase #7457 on the lexical callback keys moved to #7456. Keep the general elaboration and time-scope changes in #7457.\n\nAddress #7457 by applying the selected parameter overrides during all validation and constant collection passes, including for qualified nested modules. Cover unknown, local and valid overrides.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/5fa7d1599d802b6bbc118b5e872a57b1d70c9014...e1467f5f83e1e14494121bc007b6155e96ccbc72"}]} -->
