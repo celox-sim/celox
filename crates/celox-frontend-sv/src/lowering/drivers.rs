@@ -928,6 +928,11 @@ impl ModuleDrivers {
         // not drivers.
         let mut repeating = comb.len() + ff.len();
         for (index, process) in module.initial_processes().iter().enumerate() {
+            // Allocating a variable's default storage before user code
+            // runs is not a procedural driver (6.5, 6.8, 7.2.2).
+            if initial_processes::initializes_storage(process) {
+                continue;
+            }
             let active = condition_is_active(process.condition(), constants, parameter_types);
             let local = process.repeats().then(|| {
                 repeating += 1;

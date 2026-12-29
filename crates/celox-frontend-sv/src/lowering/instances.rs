@@ -534,8 +534,18 @@ pub(super) fn array_assignment_value(
     })
 }
 
-/// Tagged unions cannot acquire an arbitrary tag through an integral port connection.
-pub(super) fn check_union_port_connections(
+/// Keep the fast path for ordinary scalar connections in direct plans.
+/// A heap-backed sequence carries its element type in the container.
+pub(super) fn needs_aggregate_check(ty: &sv::ir::Type) -> bool {
+    ty.tagged_identity().is_some()
+        || ty.unpacked_union_port_type().is_some()
+        || ty.container().is_some()
+        || (ty.structure_identity().is_some() && !ty.unpacked_ranges().is_empty())
+}
+
+/// A connection must preserve the nominal types of tagged unions and
+/// fixed arrays of unpacked structures, including heap-backed records.
+pub(super) fn check_aggregate_port_connections(
     parent: &sv::ir::Module,
     child: &sv::ir::Module,
     connections: &[LoweredSvPortConnection],
@@ -571,6 +581,18 @@ pub(super) fn check_union_port_connections(
         } else {
             None
         };
+        let formal_array = port.r#type().fixed_record_array();
+        let actual_array = actual.and_then(sv::ir::Type::fixed_record_array);
+        if formal_array != actual_array {
+            return Err(ParserError::illegal_context(
+                "systemverilog unpacked structure port connection",
+                format!(
+                    "port `{}` requires a fixed array of the same unpacked structure type and shape",
+                    port.name()
+                ),
+                None,
+            ));
+        }
         let writes_actual = matches!(
             port.direction(),
             sv::ir::PortDirection::Output
@@ -649,16 +671,18 @@ pub(super) fn expand_structure_connections<'a>(
     if !child
         .ports()
         .iter()
-        .any(|port| port.r#type().structure_identity().is_some())
+        .any(|port| is_structure_parent(port.r#type()))
     {
         return Ok(std::borrow::Cow::Borrowed(connections));
     }
     let mut expanded = Vec::new();
     let mut connected_structures = HashSet::default();
     for connection in connections {
-        let Some(port) = child.ports().iter().find(|port| {
-            port.name() == connection.formal && port.r#type().structure_identity().is_some()
-        }) else {
+        let Some(port) = child
+            .ports()
+            .iter()
+            .find(|port| port.name() == connection.formal && is_structure_parent(port.r#type()))
+        else {
             expanded.push(connection.clone());
             continue;
         };

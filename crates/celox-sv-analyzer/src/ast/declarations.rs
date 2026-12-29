@@ -158,7 +158,16 @@ pub(super) fn ports_from_scope(
             {
                 return Err(unsupported("unpacked structure array members on a port"));
             }
-            if ty
+            if !ty.unpacked_ranges.is_empty() {
+                // Use the same storage as the connected variable. A fixed
+                // sequence is a value, with the first item at index zero
+                // of its storage regardless of its declared bounds (7.6).
+                let dims = PackedDimensions::new(HashMap::default(), const_env, type_aliases);
+                ty = unpacked_structs::array_storage(ty, syntax_tree, &session.types, &dims)?;
+                if direction == PortDirection::Ref {
+                    return Err(unsupported("array of unpacked structures on a ref port"));
+                }
+            } else if ty
                 .unpacked_struct_in(&session.types)
                 .is_some_and(|aggregate| {
                     aggregate.leaves().iter().any(|leaf| leaf.default.is_some())
@@ -167,9 +176,6 @@ pub(super) fn ports_from_scope(
                 return Err(unsupported(
                     "unpacked structure member initial values on a port",
                 ));
-            }
-            if !ty.unpacked_ranges.is_empty() {
-                return Err(unsupported("array of unpacked structures on a port"));
             }
             if direction == PortDirection::Inout {
                 return Err(unsupported("unpacked structure inout port"));

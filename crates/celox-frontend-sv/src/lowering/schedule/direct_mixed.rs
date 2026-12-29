@@ -898,12 +898,15 @@ impl DirectExternalHierarchy {
             None,
             |ctx, plan, _| {
                 let mut indices = HashMap::default();
-                let union = |ty: &sv::ir::Type| {
-                    ty.tagged_identity().is_some() || ty.unpacked_union_port_type().is_some()
-                };
-                let has_union = !children.is_empty()
-                    && (module.ports().iter().any(|p| union(p.r#type()))
-                        || module.signals().iter().any(|s| union(s.r#type())));
+                let has_aggregate = !children.is_empty()
+                    && (module
+                        .ports()
+                        .iter()
+                        .any(|p| needs_aggregate_check(p.r#type()))
+                        || module
+                            .signals()
+                            .iter()
+                            .any(|s| needs_aggregate_check(s.r#type())));
                 for instance in children {
                     let offset = indices.entry(&instance.instance_name).or_insert(0usize);
                     if *offset >= instance.array_element.map_or(1, |(_, count)| count) {
@@ -937,11 +940,14 @@ impl DirectExternalHierarchy {
                             bind_port_patterns(connections.to_mut(), source, &mut state.design)
                                 .ok()?;
                         }
-                        if has_union
-                            || source.ports().iter().any(|p| union(p.r#type()))
+                        if has_aggregate
+                            || source
+                                .ports()
+                                .iter()
+                                .any(|p| needs_aggregate_check(p.r#type()))
                             || connections.iter().any(|c| c.union_actual.is_some())
                         {
-                            check_union_port_connections(
+                            check_aggregate_port_connections(
                                 module,
                                 source,
                                 &connections,

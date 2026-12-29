@@ -192,8 +192,11 @@ fn publish(
             published.clocking_input = port.clocking_input;
             ports.push(published);
         }
+        // Each fixed array port is stored as a whole sequence. Only a
+        // scalar structure is connected through per-member ports.
         let member_ports = ports
             .iter()
+            .filter(|port| port.r#type().unpacked_ranges().is_empty())
             .flat_map(|port| {
                 port.r#type().structure_leaves().iter().map(|(member, ty)| {
                     ir::Port::new(
@@ -210,7 +213,11 @@ fn publish(
             .collect::<Vec<_>>();
         // As with local structures, intermediate members name aggregates,
         // not storage. Keep their nominal types for `.i(port.member)` glue.
-        for port in module.ports() {
+        for port in module
+            .ports()
+            .iter()
+            .filter(|p| p.r#type().unpacked_ranges().is_empty())
+        {
             for (name, ty) in port
                 .r#type()
                 .structure_aggregates(port.name())

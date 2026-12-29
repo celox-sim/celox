@@ -7297,6 +7297,47 @@ int check_items(const svOpenArrayHandle items) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_record_array_output_port_keeps_defaults_through_a_timed_callback() {
+        let sv = r#"typedef struct { int n = 7; int m = -3; } item_t;
+module Producer(output item_t values[4:2]);
+    import "DPI-C" context task swap_and_increment(inout item_t items[4:2]);
+    export "DPI-C" task increment;
+    task automatic increment(inout item_t items[4:2]);
+        #2;
+        items[4].n++;
+    endtask
+    initial begin
+        #1;
+        values[3].n = 11;
+        swap_and_increment(values);
+    end
+endmodule
+module top;
+    import "DPI-C" function int current(input item_t items[4:2]);
+    item_t results[0:2];
+    Producer producer(results);
+    initial begin
+        #4;
+        if (results[0].n != 12 || results[1].n != 7 || results[2].n != 7 ||
+            results[2].m != -3) $fatal(1, "output port");
+        if (producer.values[4].n != 12 || current(producer.values) != 12)
+            $fatal(1, "hierarchical array");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int current(const item_t *items) { return items[2].n; }
+int swap_and_increment(item_t *items) {
+    item_t tmp = items[2];
+    items[2] = items[1];
+    items[1] = tmp;
+    return increment(items);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_sized_record_property_uses_its_declared_rank() {
         let sv = r#"module top;
     typedef struct { int n = 7; real scale = 1.5; } item_t;

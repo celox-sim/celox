@@ -707,6 +707,57 @@ fn unsupported_and_illegal_uses_are_rejected() {
 }
 
 #[test]
+fn record_array_output_still_conflicts_with_an_explicit_write() {
+    for declaration in ["row_t a[3] = b;", "row_t a[3]; initial a = b;"] {
+        let source = format!(
+            r#"
+            typedef struct {{ int n = 7; }} row_t;
+            module Child(output row_t rows[3]); endmodule
+            module Top; row_t b[3]; {declaration} Child child(a); endmodule
+            "#,
+        );
+        let error =
+            Simulator::from_sv_sources(vec![(&source, Path::new("multiple_drivers.sv"))], "Top")
+                .build_native()
+                .expect_err("a variable driven by an output cannot also be written procedurally")
+                .to_string();
+        assert!(
+            error.contains("procedural initialization"),
+            "{declaration}: {error}"
+        );
+    }
+}
+
+#[test]
+fn fixed_record_array_ports_check_element_identity_and_dimensions() {
+    for actual in ["other_t a[3]", "row_t a[2]", "row_t a[1][3]", "int a"] {
+        let source = format!(
+            r#"
+            typedef struct {{ int n = 7; }} row_t;
+            typedef struct {{ int n = 7; }} other_t;
+            module Child(input var row_t rows[4:2]); endmodule
+            module Top; {actual}; Child child(.rows(a)); endmodule
+            "#,
+        );
+        let error =
+            Simulator::from_sv_sources(vec![(&source, Path::new("record_ports.sv"))], "Top")
+                .build_native()
+                .expect_err("an incompatible record array must fail")
+                .to_string();
+        assert!(error.contains("unpacked structure"), "{actual}: {error}");
+        let error = celox::Simulation::from_sv_sources(
+            vec![(&source, Path::new("record_ports.sv"))],
+            "Top",
+        )
+        .build_interpreter()
+        .map(|_| ())
+        .expect_err("the direct plan must check both the shape and the element type")
+        .to_string();
+        assert!(error.contains("unpacked structure"), "{actual}: {error}");
+    }
+}
+
+#[test]
 fn unpacked_struct_port_connections_check_nominal_types_and_expressions() {
     for (actual, declarations) in [
         (

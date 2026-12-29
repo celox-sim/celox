@@ -3303,3 +3303,32 @@ endmodule
     endmodule
   "#)
   (top Top) (run_until 0) (assert_eq good 63))
+
+(case fixed_record_array_ports
+  (source "fixed_record_array_ports.sv" #"
+    typedef struct { int n = 7; int m = -3; } item_t;
+    module Consumer(input var item_t src[3:1], output item_t dst[0:2]);
+        initial begin
+            #1;
+            dst[2].n = src[3].n;
+            dst[1].m = src[2].m;
+        end
+    endmodule
+    module Top(output int first, middle, last);
+        item_t a[0:2], b[4:2];
+        Consumer u(a, b);
+        initial begin
+            a[0].n = 11;
+            a[1].m = 23;
+            #2;
+            first = b[4].n;
+            middle = b[3].m;
+            last = b[2].n;
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 3)
+  (assert_eq first 7)
+  (assert_eq middle 23)
+  (assert_eq last 11))

@@ -541,6 +541,33 @@ mod tests {
     }
 
     #[test]
+    fn only_implicit_storage_defaults_can_precede_a_continuous_driver() {
+        use super::super::{Action, Process};
+        use celox_design::ProcessKind;
+
+        let mut p = plan(3);
+        p.comb.push(Stmt::Assign(1, read(0)));
+        p.processes.push(Process {
+            sv_index: Some(0),
+            deadline: None,
+            assertion: false,
+            program: None,
+            frame: None,
+            origin: Default::default(),
+            kind: ProcessKind::Initializer,
+            repeats: false,
+            actions: vec![Action::Assign(1, read(2))],
+            waits: vec![],
+        });
+        p.processes[0].origin.construct = "declaration initializer".into();
+        assert!(p.clone().try_schedule().is_err());
+        p.processes[0].origin.construct = Process::STORAGE_INITIALIZER.into();
+        let scheduled = p.try_schedule().unwrap();
+        assert_eq!(scheduled.processes[0].actions.len(), 1);
+        assert_eq!(scheduled.comb.len(), 1);
+    }
+
+    #[test]
     fn append_child_reuses_subtree_storage_in_declaration_order() {
         use celox_design::{InitialStateData, InitialStateValue};
         let init = |address| InitialStateValue {
