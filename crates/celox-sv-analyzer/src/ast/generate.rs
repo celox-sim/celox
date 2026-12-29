@@ -1750,31 +1750,11 @@ impl<'a> Elaborator<'a, '_> {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        // Enumeration types this block declares, by typedef or inline in a
-        // data declaration: their members are constants of this block
-        // (IEEE 1800-2023 6.19, 27.5) even when it declares no typedef.
+        // Include inline declarations even in a block without typedefs.
         let enum_types = children
             .iter()
-            .filter_map(|id| {
-                use celox_sv_syntax::{BodyItemKind, DataDeclaration, TypeAliasTarget};
-                let native = self.tree.declarations();
-                let ty = match native.body_item(*id).kind {
-                    BodyItemKind::TypeAlias(alias) => match native.type_alias(alias).target {
-                        TypeAliasTarget::DataType(ty) => ty,
-                        _ => return None,
-                    },
-                    BodyItemKind::Data(data) => match native.data_declaration(data) {
-                        DataDeclaration::Variables(declaration)
-                        | DataDeclaration::Constructed(declaration) => declaration.data_type,
-                        DataDeclaration::Unconverted(_) => return None,
-                    },
-                    _ => return None,
-                };
-                matches!(
-                    native.data_type(ty).kind,
-                    celox_sv_syntax::DataTypeKind::Enum { .. }
-                )
-                .then_some(ty)
+            .filter_map(|&id| {
+                parameters::inline_enum(self.tree.declarations(), id).map(|(ty, _)| ty)
             })
             .collect::<Vec<_>>();
         let mut deferred = Vec::new();

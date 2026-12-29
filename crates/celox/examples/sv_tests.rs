@@ -1888,6 +1888,43 @@ int step(int value, const char *state) { return strcmp(state, "DONE") ? 0 : valu
 
     #[cfg(unix)]
     #[test]
+    fn dpi_result_enum_members_are_package_items() {
+        let sv = r#"package states;
+    import "DPI-C" function enum int { Idle = 17, Ready = 42 } current();
+endpackage
+module top;
+    import states::Idle;
+    initial begin
+        if (states::current() != states::Ready || Idle != 17) $fatal(1, "package enum");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int current(void) { return 42; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_generate_import_publishes_inline_result_members() {
+        let sv = r#"module top;
+    localparam int Ready = 3;
+    if (1) begin : g
+        import "DPI-C" function enum int {Idle = 17, Ready = 42} step(input int value);
+        initial begin
+            if (step(Idle) != Ready || Ready.name() != "Ready") $fatal(1, "result enum");
+        end
+    end
+    initial if (Ready != 3) $fatal(1, "scope");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int step(int value) { return value + 25; }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_hierarchical_context_call_copies_a_sized_formal_back_to_a_queue() {
         let sv = r#"module Model;
     import "DPI-C" context function void combine(inout int pair[2]);
