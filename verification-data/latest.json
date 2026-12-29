@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "classification_version": 1,
-  "revision": "f0c58e94b3ff0091b16d5941c4c6c06f295e136b",
+  "revision": "4e52bc48c13ad135e523347d529290001f7a9575",
   "complete": true,
   "collected": 6898,
   "meta_tags_expanded": true,
@@ -139,7 +139,7 @@
   },
   "cases": [],
   "driver_profile": "release",
-  "measured_at": "2026-12-28T13:53:50.668424+00:00",
-  "celox_revision": "1c015f7e717cacc9db571f91b759d1a6e0b6a157",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/52304851903"
+  "measured_at": "2026-12-29T13:18:48.331504+00:00",
+  "celox_revision": "13de327a90777611e9dd3d1e9c15956772b00de7",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/52524486544"
 }
