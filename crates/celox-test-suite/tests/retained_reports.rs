@@ -2398,6 +2398,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq negative: expected 0xffffffff, got 0xff",
                         ),
+                        ("xezim", "virtual_interfaces::virtual_record_class_keys") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0x1f, got 0x0",
+                        ),
                         ("icarus", "virtual_interfaces::unit_import_package_variables") => {
                             ("compile_error", "compile", "source_0.sv:17: syntax error")
                         }

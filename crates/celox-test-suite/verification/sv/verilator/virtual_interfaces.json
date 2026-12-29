@@ -195,6 +195,29 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Verilator 5.054 requires a type parameter on a mailbox variable. IEEE 1800-2023 15.4 permits an unparameterized mailbox. Its messages can have different types.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/mailboxes.vtest",
+          "src/sv/cases/virtual_interfaces.vtest"
+        ],
+        "id": "sv_verilator_generic_mailbox_variable",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 requires a type parameter on a mailbox variable. IEEE 1800-2023 15.4 permits an unparameterized mailbox. Its messages can have different types.",
+        "upstream": []
+      },
+      "name": "virtual_interfaces::virtual_record_handle_members",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Verilator 5.054 accepts a write to a field of a structure through a virtual interface whose modport declares the structure as an input. The selected view restricts writes to its members (IEEE 1800-2023 25.5, 25.9).",
       "expectation": "CompilationError",
       "known_issue": {

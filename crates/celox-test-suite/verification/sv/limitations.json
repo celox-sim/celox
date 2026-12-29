@@ -3522,6 +3522,8 @@
         "unpacked_structs::reference_formals_of_virtual_methods",
         "unpacked_structs::results_and_outputs",
         "unpacked_structs::subroutine_arguments_and_results",
+        "virtual_interfaces::virtual_record_class_keys",
+        "virtual_interfaces::virtual_record_handle_members",
         "virtual_interfaces::virtual_record_reject_input_write",
         "virtual_interfaces::virtual_record_snapshot",
         "virtual_interfaces::virtual_record_updates",
@@ -4293,6 +4295,7 @@
         "mailboxes::imported_task_updates_mailbox",
         "mailboxes::mailbox_ref_port",
         "mailboxes::virtual_record_receive",
+        "virtual_interfaces::virtual_record_handle_members",
         "virtual_interfaces::virtual_record_snapshot"
       ]
     }
