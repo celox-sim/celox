@@ -782,11 +782,21 @@ impl Ff<'_, '_> {
             return Ok(Some((copy.id, copy.name)));
         }
         let sized = param.r#type.is_dpi_sized_formal().then_some(id);
-        let Some(rank) = param
-            .r#type
-            .dpi_open_rank()
-            .or_else(|| sized.map(|_| param.r#type.unpacked_ranges().len()))
-        else {
+        let Some(rank) = param.r#type.dpi_open_rank().or_else(|| {
+            sized.map(|_| {
+                // A fixed array of records may be a heap handle. Its
+                // dimensions still belong to the wrapper's formal. Rank
+                // zero would bypass capture of the property layout.
+                param
+                    .r#type
+                    .container()
+                    .and_then(sv::ast::Type::fixed_sequence_type)
+                    .map_or_else(
+                        || param.r#type.unpacked_ranges().len(),
+                        |ty| ty.unpacked_ranges().len(),
+                    )
+            })
+        }) else {
             return Ok(None);
         };
         let (read, target) = if param.direction.is_written() {
