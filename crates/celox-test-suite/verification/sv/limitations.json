@@ -4242,13 +4242,15 @@
     "category": "simulator_unsupported",
     "phase": "compile",
     "observed_version": "Verilator 5.054",
-    "reason": "Verilator 5.054 requires a type parameter on the mailbox variable named original. A generic mailbox can hold messages of different types (IEEE 1800-2023 15.4). The imported task replaces the handle in the interface instance.",
+    "reason": "Verilator 5.054 requires a type parameter on a mailbox variable. IEEE 1800-2023 15.4 permits an unparameterized mailbox. Its messages can have different types.",
     "upstream": [],
     "evidence": [
       "src/sv/cases/mailboxes.vtest"
     ],
     "cases": {
       "verilator": [
+        "mailboxes::first_hierarchical_mailbox_argument",
+        "mailboxes::hierarchical_mailbox_destinations",
         "mailboxes::imported_task_updates_mailbox"
       ]
     }

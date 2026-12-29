@@ -1379,6 +1379,59 @@ endmodule
   (top Top) (run_until 4)
   (assert_eq a 1) (assert_eq b 2) (assert_eq direct 3))
 
+(case first_hierarchical_mailbox_argument
+  ; The first reference to the function is the untyped message (15.4, 23.8).
+  (source "first.sv" #"
+    module Worker(output int value, preserved);
+      mailbox inbox = new;
+      real other;
+      initial begin
+        inbox.put(Owner.adjust(7));
+        preserved = inbox.try_get(other) < 0 && inbox.num() == 1;
+        inbox.get(value);
+      end
+    endmodule
+    module Owner #(parameter int Step = 2)(output int value, preserved);
+      function automatic int adjust(input int i);
+        return i + Step;
+      endfunction
+      Worker w(value, preserved);
+    endmodule
+    module Top(output int a, b, kept_a, kept_b);
+      Owner first(a, kept_a);
+      Owner #(.Step(3)) second(b, kept_b);
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq a 9) (assert_eq b 10)
+  (assert_eq kept_a 1) (assert_eq kept_b 1))
+
+(case hierarchical_mailbox_destinations
+  ; Both destinations are bound by the first operation that uses them.
+  (source "destinations.sv" #"
+    module Store;
+      string label_text;
+      int value;
+    endmodule
+    module Top(output int answer, copied, left);
+      Store store();
+      mailbox q = new;
+      mailbox #(string) labels = new;
+      initial begin
+        void'(q.try_put(int'(37)));
+        labels.put("packet");
+        if (q.try_peek(store.value)) answer = store.value;
+        labels.get(store.label_text);
+        copied = store.label_text == "packet";
+        left = q.num();
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq answer 37) (assert_eq copied 1) (assert_eq left 1))
+
 (case imported_task_updates_mailbox
   ; The task executes in its interface instance (25.7). Its change
   ; to the mailbox handle is visible through the input view at once.

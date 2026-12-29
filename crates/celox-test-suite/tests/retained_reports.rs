@@ -1010,7 +1010,9 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ),
                         (
                             "icarus",
-                            "mailboxes::get_and_bounded_put_block"
+                            "mailboxes::first_hierarchical_mailbox_argument"
+                            | "mailboxes::get_and_bounded_put_block"
+                            | "mailboxes::hierarchical_mailbox_destinations"
                             | "mailboxes::imported_task_updates_mailbox"
                             | "mailboxes::messages_come_out_in_put_order"
                             | "mailboxes::try_methods_do_not_block",

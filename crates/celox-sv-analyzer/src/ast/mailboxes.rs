@@ -632,14 +632,33 @@ pub(super) fn call(
         // drive, regardless of how it is reached (14.16, 15.4).
         clocking::reject_write(argument, native, tree, session, dimensions)?;
     }
+    // The first use of a name can be the message itself. A type
+    // query alone cannot request a binding from another instance.
+    // Let value binding request elaboration (23.6, 23.8.1), then the
+    // retry can use the declared type for the mailbox tag (15.4).
+    let argument_type = |session: &mut Session| {
+        expression_types::type_of(tree, session, argument, native, dimensions).map_err(|missing| {
+            match expression_binding::value(argument, native, tree, session, dimensions) {
+                Err(error)
+                    if matches!(
+                        error.source_error(),
+                        AnalyzerError::HierarchicalReference { .. }
+                    ) =>
+                {
+                    error
+                }
+                _ => missing,
+            }
+        })
+    };
     let (message, tag) = if class == UNTYPED {
-        let id = expression_types::type_of(tree, session, argument, native, dimensions)?;
+        let id = argument_type(session)?;
         let (message, tag) = Message::dynamic(tree, &session.types, id, dimensions)?;
         (message, Some(tag))
     } else {
         let message = Message::parse(&class).ok_or_else(|| unsupported("mailbox class"))?;
         if let Some(kind) = message.scalar {
-            let id = expression_types::type_of(tree, session, argument, native, dimensions)?;
+            let id = argument_type(session)?;
             let actual = session.types.data(id);
             let expected = match kind {
                 TypeKind::Real if !matches!(actual, TyData::Real) => Some("real"),
@@ -766,12 +785,15 @@ pub(super) fn call(
                     .is_none()
             }
         };
+        // An unresolved destination can also look like a non-string
+        // on the first pass. Bind the actual before reporting a mismatch.
+        let value = expression_binding::value(argument, native, tree, session, dimensions)?;
         if !compatible {
             return Err(unsupported(format!(
                 "mailbox {method} into a variable of another type than its messages"
             )));
         }
-        expression_binding::value(argument, native, tree, session, dimensions)?
+        value
     };
     // A receive into a record field must keep all the other fields and
     // preserve earlier copies. Bind the same place as for an assignment,
