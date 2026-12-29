@@ -45,16 +45,7 @@ impl Terminal<'_> {
     }
 }
 
-pub(super) fn bind<'a>(
-    terminal: &celox_sv_syntax::ModulePathTerminal,
-    input: bool,
-    ports: &'a [Port],
-    tree: &AnalysisContext<'_>,
-    session: &mut Session,
-    dimensions: &PackedDimensions,
-) -> Converted<Terminal<'a>> {
-    let spelling = instances::normalize_identifier(&terminal.name.spelling);
-    let name = spelling.as_str();
+pub(super) fn port<'a>(name: &str, input: bool, ports: &'a [Port]) -> Converted<&'a Port> {
     let invalid = |reason| AnalyzerError::InvalidModulePathTerminal {
         name: name.into(),
         reason,
@@ -74,6 +65,24 @@ pub(super) fn bind<'a>(
     if !input && !matches!(port.direction, PortDirection::Output | PortDirection::Inout) {
         return Err(invalid("destination must be an output or inout"));
     }
+    Ok(port)
+}
+
+pub(super) fn bind<'a>(
+    terminal: &celox_sv_syntax::ModulePathTerminal,
+    input: bool,
+    ports: &'a [Port],
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Terminal<'a>> {
+    let spelling = instances::normalize_identifier(&terminal.name.spelling);
+    let name = spelling.as_str();
+    let invalid = |reason| AnalyzerError::InvalidModulePathTerminal {
+        name: name.into(),
+        reason,
+    };
+    let port = port(name, input, ports)?;
     let shape = dimensions
         .get(name)
         .filter(|s| {

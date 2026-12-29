@@ -26,16 +26,16 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 
 ## 未対応の機能 {#what-is-not-supported}
 
-Celox は `specify` ブロック内のパルス制御（30.7）に対応していません。
-`PATHPULSE$` の指定と、`pulsestyle_onevent`、`pulsestyle_ondetect`、
-`showcancelled`、`noshowcancelled` の各宣言をコンパイル時に拒否します。
-モジュールパスの遅延とタイミングチェックは[部分対応](#partial-support)です。
+Celox は `specify` ブロックでパルススタイルと負のパルスの表示方法を指定する宣言（30.7.4）に対応していません。
+`pulsestyle_onevent`、`pulsestyle_ondetect`、`showcancelled`、`noshowcancelled` をコンパイル時に拒否します。
+モジュールパスのパルス幅制限は[部分対応](#partial-support)です。
 
 ## 部分対応の機能 {#partial-support}
 
 | 機能 | 対応 | 未対応 |
 | --- | --- | --- |
 | checker のインスタンス化（17.3） | コンパイル単位やモジュールで宣言した checker をモジュール内に配置 | 手続き内のインスタンス化 |
+| モジュールパスのパルス幅制限（30.7.1） | `specify` 内の `specparam PATHPULSE$ = (2)` は幅が 2 未満のパルスだけを除去し、パスの遅延を保ちます。`PATHPULSE$a$y` は `a` から `y` への指定をモジュール全体の指定より優先します。複数のパスをまとめて宣言した場合、先頭の入出力の組で全体の値が決まります | 除去とエラーのしきい値を別々に指定する形式。パス遅延を超えるしきい値。出力ごとに遅延としきい値をそれぞれ1つに決められないパス、ベクタ出力、エッジ指定、SDF 注釈付きのパス |
 | システムタイミングチェック（31） | `specify` 内の `$setup`、`$hold`、`$recovery`、`$removal`（[タイミング仕様の制約](#ports-and-gates)を参照） | `$setuphold`、`$recrem` など、この4種類以外のチェック |
 | `disable`（9.6.2） | 同じインスタンス内の名前付きブロックやモジュールスコープのタスクを終了 | 別インスタンスの対象。[呼び出し方とスコープの制約](#timing-controls)もあります |
 | 並列ブロック（9.3.2） | `initial` や `always` での `fork` と `join`、`join_any`、`join_none` | `always_ff` 内の `fork`。初期化時と `final` の挙動は[プロセスの実行条件](#timing-controls)を参照 |

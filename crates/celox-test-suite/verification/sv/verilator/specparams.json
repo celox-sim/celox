@@ -68,6 +68,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "Verilator 5.054 generates references to a nonexistent PATHPULSE__024 member in the C++ model for a single PATHPULSE$ limit. IEEE 1800-2023 30.7.1 gives that limit to both pulse rejection and error filtering.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/specparams.vtest"
+        ],
+        "id": "sv_verilator_pathpulse_specparam",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 generates references to a nonexistent PATHPULSE__024 member in the C++ model for a single PATHPULSE$ limit. IEEE 1800-2023 30.7.1 gives that limit to both pulse rejection and error filtering.",
+        "upstream": []
+      },
+      "name": "specparams::module_path_pulse_limit",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:24:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__DELAY’; did you mean ‘celox_suite_tb__DOT__dut__DOT__a’?\nVdut__Syms__Slow.cpp:32:40: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__DELAY’; did you mean ‘celox_suite_tb__DOT__dut__DOT__a’?",
       "expectation": "Simulation",
       "name": "specparams::module_path_rounding",

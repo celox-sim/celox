@@ -12,6 +12,7 @@ use terminal::Terminal;
 
 struct PathGroup<'a> {
     sources: BTreeSet<Terminal<'a>>,
+    first_pair: (&'a str, &'a str),
     parallel: bool,
     condition: Condition,
     edge: Option<TimingEdge>,
@@ -42,13 +43,25 @@ pub(super) fn collect(
     }
     let native = tree.declarations();
     let mut groups = Vec::new();
+    let mut pulse_limits = HashMap::default();
     let mut outputs: BTreeMap<&str, BTreeSet<(Terminal, usize)>> = BTreeMap::new();
     let mut guard_signals = None;
     let mut sdf_scale = None;
     let mut pending = tree.body_membership()?;
     while let Some(id) = pending.pop() {
         let block = match &native.body_item(id).kind {
-            celox_sv_syntax::BodyItemKind::Specify(block) if !block.paths.is_empty() => block,
+            celox_sv_syntax::BodyItemKind::Specify(block)
+                if !block.paths.is_empty()
+                    || block.declarations.iter().any(|id| {
+                        native
+                            .parameter_declaration(*id)
+                            .parameters
+                            .iter()
+                            .any(|p| p.name.value().starts_with("PATHPULSE$"))
+                    }) =>
+            {
+                block
+            }
             celox_sv_syntax::BodyItemKind::Region(items) => {
                 pending.extend(items);
                 continue;
@@ -56,6 +69,24 @@ pub(super) fn collect(
             _ => continue,
         };
         let block_paths = parameters::specify_block_paths(block, tree, session, dimensions)?;
+        for (name, limit) in block_paths.pulse_limits {
+            let terminals = &name["PATHPULSE$".len()..];
+            if !terminals.is_empty() {
+                let Some((input, output)) = terminals.split_once('$') else {
+                    return Err(AnalyzerError::Parse(format!(
+                        "incomplete PATHPULSE$ terminal pair `{name}`"
+                    )));
+                };
+                if output.contains('$') {
+                    return Err(unsupported("PATHPULSE$ terminal names containing $"));
+                }
+                terminal::port(input, true, ports)?;
+                terminal::port(output, false, ports)?;
+            }
+            if pulse_limits.insert(name, limit).is_some() {
+                return Err(unsupported("duplicate PATHPULSE$ across specify blocks"));
+            }
+        }
         for (path, ticks) in block_paths.paths {
             if session.annotates_paths && sdf_scale.is_none() {
                 let at = path.delays[0];
@@ -115,6 +146,10 @@ pub(super) fn collect(
                 ModulePathCondition::IfNone => Condition::IfNone,
             };
             groups.push(PathGroup {
+                first_pair: (
+                    path.sources[0].name.value(),
+                    path.destinations[0].name.value(),
+                ),
                 parallel: path.parallel,
                 sources,
                 condition,
@@ -126,6 +161,26 @@ pub(super) fn collect(
     }
     let mut by_driver = HashMap::default();
     for (destination, incoming) in outputs {
+        // 30.7.1: the first pair in source order (not the sorted set)
+        // selects one override for the entire multiple path declaration.
+        let pulse_limit = if pulse_limits.is_empty() {
+            None
+        } else {
+            let mut limits = incoming.iter().map(|&(_, index)| {
+                let (input, output) = groups[index].first_pair;
+                pulse_limits
+                    .get(&format!("PATHPULSE${input}${output}"))
+                    .or_else(|| pulse_limits.get("PATHPULSE$"))
+                    .copied()
+            });
+            let first = limits.next().flatten();
+            if limits.any(|limit| limit != first) {
+                return Err(unsupported(
+                    "different PATHPULSE$ limits for the same destination",
+                ));
+            }
+            first
+        };
         let mut sources = HashSet::default();
         let mut edges = Vec::new();
         for &(_, index) in &incoming {
@@ -237,7 +292,13 @@ pub(super) fn collect(
                     instances,
                 )?;
             let paths = range
-                .map(|bit| per_bit(bit, &incoming, &groups, port, sdf_scale, covered))
+                .map(|bit| {
+                    let mut path = per_bit(bit, &incoming, &groups, port, sdf_scale, covered)?;
+                    if let (Some(limit), Some(path)) = (pulse_limit, &mut path) {
+                        path.set_pulse_limit(limit)?;
+                    }
+                    Ok(path)
+                })
                 .collect::<Converted<_>>()?;
             by_driver.insert(index, paths);
         }

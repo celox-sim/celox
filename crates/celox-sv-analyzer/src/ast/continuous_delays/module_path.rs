@@ -53,6 +53,7 @@ impl PathDelay {
 /// if every condition is false, even if it would be the shorter delay.
 #[derive(Default)]
 pub(in crate::ast) struct PathChoices {
+    pub(in crate::ast) pulse_limit: Option<u64>,
     pub(in crate::ast) edge: Option<TimingEdge>,
     pub(in crate::ast) unconditional: Option<PathDelay>,
     pub(in crate::ast) ifnone: Option<PathDelay>,
@@ -163,6 +164,24 @@ pub(in crate::ast) struct IndividualPaths {
 }
 
 impl Paths {
+    pub(in crate::ast) fn set_pulse_limit(&mut self, limit: u64) -> Converted<()> {
+        let Self::Shared(path) = self else {
+            return Err(unsupported(
+                "PATHPULSE$ with individually selected module paths",
+            ));
+        };
+        let Some(delay) = path.uniform() else {
+            return Err(unsupported("PATHPULSE$ with nonuniform module path delays"));
+        };
+        if limit > delay {
+            return Err(unsupported(
+                "PATHPULSE$ limit longer than the module path delay",
+            ));
+        }
+        path.pulse_limit = Some(limit);
+        Ok(())
+    }
+
     pub(in crate::ast) fn new(
         mut inputs: Vec<(PathInput, PathChoices)>,
         destination: &str,
@@ -230,6 +249,35 @@ fn assign(name: &str, rhs: Expr) -> Stmt {
         rhs,
         nonblocking: false,
     }
+}
+
+/// The rejection window has elapsed. Capture the accepted bit now and
+/// deliver it independently after the remaining path delay (30.7.1).
+/// A subsequent edge can qualify while this one is still in flight.
+/// Each branch carries its own literal, so no later input change can
+/// overwrite the value awaiting delivery.
+pub(super) fn propagate(sample: &str, target: &str, delay: u64) -> Stmt {
+    let bit = |value| Expr::Literal(format!("1'b{value}"));
+    let deliver = |value| Stmt::Fork {
+        join: celox_design::ForkJoin::None,
+        unseeded: true,
+        branches: vec![vec![
+            Stmt::Delay {
+                amount: Expr::Literal(format!("64'd{delay}")),
+                ticks_per_unit: 1,
+                ticks_per_precision: 1,
+                precision_steps_per_tick: 1,
+            },
+            assign(target, bit(value)),
+        ]],
+    };
+    ['z', '1', '0']
+        .into_iter()
+        .fold(deliver('x'), |other, value| Stmt::If {
+            condition: binary(Expr::Ident(sample.into()), BinaryOp::EqCase, bit(value)),
+            then_body: vec![deliver(value)],
+            else_body: vec![other],
+        })
 }
 
 impl Sampling {
