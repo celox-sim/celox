@@ -165,6 +165,17 @@ impl CallbackScopes {
         self.trees[file].declarations()
     }
 
+    /// Source units and nested units that can own callback registrations.
+    /// Inserting a registration into an implicit, time-only module would
+    /// turn it into an executable module and expose its name globally.
+    pub fn registration_units(&self, file: usize) -> Converted<impl Iterator<Item = &Unit>> {
+        let syntax = self.declarations(file);
+        let time_only = timescales::time_only_modules(syntax)?;
+        Ok(syntax
+            .all_units()
+            .filter(move |unit| !time_only.contains(&unit.tokens.start)))
+    }
+
     /// An interface's executable members are bound in the module or program
     /// that instantiates it, including through a chain of local interfaces.
     pub fn module_owners<'a>(&'a self, file: usize, unit: &'a Unit) -> Vec<(usize, &'a Unit)> {

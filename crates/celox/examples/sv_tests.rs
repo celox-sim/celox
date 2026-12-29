@@ -2300,6 +2300,147 @@ void edit(msg_t *m, const char *s) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_nested_module_owns_the_timed_callback() {
+        let sv = r#"module top;
+    timeunit 1ns;
+    timeprecision 1ps;
+    module middle;
+        module leaf;
+            typedef bit [39:0] word_t;
+            import "DPI-C" context task relay(input word_t data, output int seen);
+            export "DPI-C" task advance;
+            task automatic advance(input word_t data, output int seen);
+                #2;
+                seen = data == 40'h123456789a;
+            endtask
+            initial begin
+                int got;
+                relay(40'h123456789a, got);
+                if (got != 1 || $time != 2) $fatal(1, "callback");
+                $display("PASS");
+            end
+        endmodule
+        leaf u();
+    endmodule
+    middle m();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int relay(const svBitVecVal *data, int *seen) {
+    svScope s = svGetScope();
+    if (!s || s != svGetScopeFromName("top.m.u")) {
+        *seen = -1;
+        return 0;
+    }
+    return advance(data, seen);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_nested_program_owns_the_callback() {
+        let sv = r#"module top;
+    program automatic agent;
+        import "DPI-C" context function int query(input int n);
+        export "DPI-C" function inc;
+        function automatic int inc(input int n);
+            return n+1;
+        endfunction
+        initial begin
+            if (query(41) != 42) $fatal(1, "program");
+            $display("PASS");
+        end
+    endprogram
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int query(int n) {
+    svScope s = svGetScope();
+    if (!s || s != svGetScopeFromName("top.agent")) return 0;
+    return inc(n);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_explicit_nested_program_has_no_implicit_sibling() {
+        let sv = r#"module top;
+    program service;
+        function automatic int read(); return 7; endfunction
+    endprogram
+    service chosen();
+    import "DPI-C" context function int check();
+    initial begin
+        if (!check()) $fatal(1, "program scope");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check(void) {
+    return svGetScopeFromName("top.chosen") && !svGetScopeFromName("top.service");
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_registration_preserves_nested_time_scopes() {
+        let sv = r#"timeunit 1ns / 1ps;
+module A;
+    module timer;
+        timeunit 1us / 1ns;
+    endmodule
+endmodule
+module B;
+    module timer;
+        timeunit 10ns / 1ns;
+    endmodule
+endmodule
+module top;
+    A a();
+    B b();
+    import "DPI-C" context function int present();
+    initial begin
+        if (!present() || $timeunit(a.timer) != -6 || $timeunit(b.timer) != -8)
+            $fatal(1, "nested time scopes");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int present(void) { return svGetScope() != 0; }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_scope_for_implicit_nested_module() {
+        let sv = r#"module top;
+    module worker;
+        import "DPI-C" context function int visit(input int value);
+        export "DPI-C" function bump;
+        function automatic int bump(input int value);
+            return value + 1;
+        endfunction
+        int count;
+        initial count = visit(41);
+    endmodule
+    initial begin
+        #1;
+        if (worker.count != 42) $fatal(1, "implicit instance");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int visit(int value) {
+    svScope s = svGetScope();
+    if (!s || s != svGetScopeFromName("top.worker")) return 0;
+    return bump(value);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_interface_scope() {
         check_dpi_scope("interface");
     }
