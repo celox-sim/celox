@@ -30,7 +30,10 @@ const TRAILER_MAGIC: &[u8; 8] = b"CELOXNPI";
 // Version 87 allows named-event match queries by term in a mixed wait.
 // Version 88 adds watch and disable operations for named blocks.
 // Version 89 tracks embedded string handles in state and suspended calls.
-const CONTAINER_VERSION: u16 = 89;
+// Version 90 embeds constraint programs with additional expression kinds
+// (uniqueness, packed foreach, dynamic selects, array reductions, wide fields,
+// conditionals, and concatenations).
+const CONTAINER_VERSION: u16 = 90;
 const TRAILER_SIZE: usize = 32;
 // This optional prefix descriptor does not change the Postcard payload. Older
 // readers ignore framing flags and continue to locate the payload at EOF.

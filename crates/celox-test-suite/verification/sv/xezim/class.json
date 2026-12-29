@@ -552,6 +552,17 @@
     },
     {
       "category": "Types",
+      "detail": "class::constraint_soft_arrow_precedence at 9524:3: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "class::constraint_soft_arrow_precedence",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "class::constraint_solve_before_state_positions",

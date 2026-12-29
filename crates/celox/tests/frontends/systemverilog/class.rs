@@ -924,11 +924,6 @@ fn constraints_on_handle_and_string_properties_are_rejected() {
             "a handle, string, container or property wider than 64 bits in a constraint",
         ),
         (
-            "class C; rand bit [3:0] x; bit [127:0] w; constraint k { x < w; } endclass",
-            "c.randomize()",
-            "a handle, string, container or property wider than 64 bits in a constraint",
-        ),
-        (
             "class C; rand bit [3:0] x; rand string q[$]; constraint k { x < 5; } endclass",
             "c.randomize()",
             "rand dynamic arrays and queues currently require integral elements",
@@ -937,12 +932,6 @@ fn constraints_on_handle_and_string_properties_are_rejected() {
             "class C; rand bit [3:0] x; randc bit [3:0] d[]; constraint k { x < 5; } endclass",
             "c.randomize()",
             "a randc dynamic array or queue",
-        ),
-        // The position of an element is a state expression (18.5.13).
-        (
-            "class C; rand int x, j; int a[]; constraint k { x != a[j]; } endclass",
-            "c.randomize()",
-            "an array position that a random variable decides in a constraint",
         ),
         // A member of a loop element is subject to its visibility (8.18).
         (
@@ -1318,7 +1307,7 @@ endmodule
 }
 
 /// A loop over a state array whose elements leave no solution fails the
-/// call and changes nothing (IEEE 1800-2023 18.5.8.1, 18.6.1). Verilator
+/// call and changes nothing (IEEE 1800-2023 18.5.7.1, 18.6.1). Verilator
 /// 5.052 prints the unsatisfied constraints.
 #[test]
 fn constraint_loops_without_a_solution() {
@@ -1355,7 +1344,7 @@ endmodule
 }
 
 /// An element of nested loops over one array is the element of the loop
-/// whose variable subscripts it (IEEE 1800-2023 18.5.8.1), and a class
+/// whose variable subscripts it (IEEE 1800-2023 18.5.7.1), and a class
 /// derived from the class of the elements sees its protected members (8.18);
 /// an inline constraint sees the members its caller's class sees and the
 /// caller's variables inside a loop (18.7). A member of an element that the
@@ -1447,7 +1436,7 @@ endmodule
 /// A call whose random set includes the array of an enabled constraint loop
 /// (IEEE 1800-2023 18.11), as `randomize(a)` directly, through a base
 /// handle to a derived class with the loop, or with an inline loop, solves
-/// the elements of the array with the loop (18.5.8.1).
+/// the elements of the array with the loop (18.5.7.1).
 #[test]
 fn constraint_loops_over_selected_arrays_solve_their_elements() {
     let source = r#"module Top(output int ok);
@@ -1571,7 +1560,7 @@ endmodule"#;
 fn randomize_wide_four_state_array_elements_with_ordered_sizes() {
     // The upper bits are constrained, and the remaining bits are free.
     // The solver must return a model even when a bit-level encoding of
-    // all the words would exhaust its variable budget (18.3, 18.5.8.1).
+    // all the words would exhaust its variable budget (18.3, 18.5.7.1).
     let source = r#"module Top(output int done, output int bad);
     class Payload;
         rand int n;
@@ -1624,8 +1613,8 @@ endmodule
 #[test]
 fn rand_arrays_have_their_elements_constrained() {
     // The elements of a rand array, fixed-size or dynamic, are solver
-    // variables of loops and sums over it (IEEE 1800-2023 18.4, 18.5.8.1,
-    // 18.5.8.2); a state array's sum is its elements' sum.
+    // variables of loops and sums over it (IEEE 1800-2023 18.4, 18.5.7.1,
+    // 18.5.7.2); a state array's sum is its elements' sum.
     let source = r#"module Top(output int ok, output int fixed_sum, output int state_sum);
     class C;
         rand int f[5];
@@ -2181,7 +2170,7 @@ sv_backends! {
                     function void post_randomize(); calls++; endfunction
                 endclass
                 class Derived extends Base;
-                    constraint c { (x == 1) <-> (x < 3); }
+                    extern constraint c;
                 endclass
                 Base b;
                 Derived d;
@@ -3178,9 +3167,9 @@ fn uniqueness_constraints_keep_their_members_apart() {
             "members of types that are not equivalent",
         ),
         (
-            "rand int a; rand int q[];",
+            "rand int a; rand bit [7:0] q[];",
             "unique {a, q};",
-            "an array in a uniqueness constraint",
+            "members of types that are not equivalent",
         ),
     ] {
         let error = uniqueness_error(members, constraint);
@@ -3457,6 +3446,24 @@ fn distribution_weights_and_bounds_are_constant_expressions() {
 }
 
 #[test]
+fn constraint_ranges_need_at_least_one_explicit_bound() {
+    for op in ["dist", "inside"] {
+        let source = format!(
+            "module Top;
+                class Item;
+                    rand bit [130:0] x;
+                    constraint c {{ x {op} {{[$:$]}}; }}
+                endclass
+                Item it;
+                initial begin it = new; void'(it.randomize()); end
+             endmodule"
+        );
+        let error = class_error(&source, "two open range bounds");
+        assert!(error.contains("at least one explicit bound"), "{error}");
+    }
+}
+
+#[test]
 fn distribution_ranges_may_be_open_ended() {
     // `$` bounds a range by the lowest or highest value of the type of the
     // expression (IEEE 1800-2023 11.4.13, 18.5.3): [$:-3] of an `int` is
@@ -3573,7 +3580,7 @@ fn distribution_weights_keep_every_bit() {
 #[test]
 fn distributions_of_array_sums_solve_the_elements() {
     // The sum of a random array as the operand of a distribution makes its
-    // elements solver variables (IEEE 1800-2023 18.5.3, 18.5.8.2), so the
+    // elements solver variables (IEEE 1800-2023 18.5.3, 18.5.7.2), so the
     // sum, of the elements' 4 bits, takes a value of an item.
     let source = "class C;
         rand bit [3:0] a[2];
@@ -3642,7 +3649,7 @@ fn negative_distribution_weights_are_unsigned() {
 fn distributions_under_conditions_and_loops_weigh_their_items() {
     // The weights of a distribution under `if`/`else` or `->`, also in a
     // `foreach`, apply where its condition does (IEEE 1800-2023 18.5.3,
-    // 18.5.6, 18.5.7, 18.5.8.1).
+    // 18.5.6, 18.5.7, 18.5.7.1).
     let source = "class C;
         rand int b;
         rand int e;
@@ -6636,7 +6643,7 @@ fn fixed_size_array_properties_keep_their_size_and_element_type() {
 #[test]
 fn constraints_read_fixed_size_array_properties() {
     // A constraint iterates the elements of a state array (IEEE 1800-2023
-    // 18.5.8.1); only `x = 0` avoids them all.
+    // 18.5.7.1); only `x = 0` avoids them all.
     let source = "class C;
         rand int x;
         int tab[3] = '{1, 2, 3};
@@ -6906,16 +6913,20 @@ fn randc_enumerations_and_rand_handles_are_told_by_their_types() {
 }
 
 /// A stream fills no class handle (6.24.3), and a scope randomize with
-/// constraints takes integral variables only, as their types tell.
+/// constraints rejects non-integral variables and enumerations with X/Z values.
 #[test]
-fn streams_into_handles_and_constrained_scope_randomize_of_enums_are_unsupported() {
+fn streams_into_handles_and_unsupported_constrained_scope_randomize_are_rejected() {
     for (items, expected) in [
         (
             "class C; endclass C c; bit [63:0] b; initial {>>{c}} = b;",
             "class handle",
         ),
         (
-            "typedef enum {A, B} e_t; e_t e; initial void'(std::randomize(e) with { e == A; });",
+            "string s; initial void'(std::randomize(s) with { 1; });",
+            "scope randomize",
+        ),
+        (
+            "typedef enum logic [1:0] {A = 2'b0x, B = 2'b01} e_t; e_t e; initial void'(std::randomize(e) with { e == B; });",
             "scope randomize",
         ),
     ] {
@@ -7409,5 +7420,610 @@ sv_backends! {
         sim.run_until(0).unwrap();
         assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
         assert_eq!(sim.get(sim.signal("checks")), 15u32.into());
+    }
+}
+
+sv_backends! {
+    // IEEE 1800-2023 18.5.4: `unique` mixing unpacked arrays with scalars
+    // and unpacked array slices.
+    fn constrained_randomize_unique_slices_and_mixed_members(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class Routing;
+                    rand bit [2:0] dst[6];
+                    rand bit [2:0] extra;
+                    constraint c {
+                        unique {dst, extra};
+                        foreach (dst[i]) int'(dst[i]) != i;
+                    }
+                endclass
+                class Sliced;
+                    rand bit [3:0] arr[6];
+                    constraint c {
+                        unique {arr[1:4]};
+                    }
+                endclass
+                Routing r;
+                Sliced s;
+                initial begin
+                    ok = 1'b1;
+                    r = new;
+                    repeat (8) begin
+                        ok &= r.randomize() == 1;
+                        for (int i = 0; i < 6; i++) begin
+                            ok &= int'(r.dst[i]) != i;
+                            ok &= r.dst[i] != r.extra;
+                            for (int j = i + 1; j < 6; j++)
+                                ok &= r.dst[i] != r.dst[j];
+                        end
+                    end
+                    ok &= r.randomize() with { dst[0] == extra; } == 0;
+                    s = new;
+                    repeat (8) begin
+                        ok &= s.randomize() == 1;
+                        for (int i = 1; i <= 4; i++)
+                            for (int j = i + 1; j <= 4; j++)
+                                ok &= s.arr[i] != s.arr[j];
+                    end
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("unique-slices.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+}
+
+sv_backends! {
+    // IEEE 1800-2023 18.5.7.1 & 11.5.1: `foreach` over packed dimensions and
+    // dynamic indexed part-selects in constraints.
+    fn constrained_randomize_packed_foreach_and_dynamic_select(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class ByteSwap;
+                    rand bit [3:0][7:0] x, y;
+                    constraint route {
+                        foreach (x[i]) y[3 - i] == x[i];
+                    }
+                endclass
+                class MaskedReverse;
+                    rand bit [15:0] data, mask, result;
+                    constraint flip {
+                        foreach (result[i]) result[i] == (data[15 - i] & mask[i]);
+                    }
+                endclass
+                class DynSelect;
+                    rand bit [15:0] word;
+                    rand bit [3:0] nibble;
+                    rand bit [1:0] lane;
+                    constraint pick {
+                        nibble == word[lane * 4 +: 4];
+                    }
+                endclass
+                ByteSwap swap;
+                MaskedReverse rev;
+                DynSelect ds;
+                initial begin
+                    ok = 1'b1;
+                    swap = new;
+                    repeat (8) begin
+                        bit [3:0][7:0] sx, sy;
+                        ok &= swap.randomize() == 1;
+                        sx = swap.x;
+                        sy = swap.y;
+                        for (int i = 0; i < 4; i++)
+                            ok &= sy[3 - i] == sx[i];
+                    end
+                    ok &= swap.randomize() with { (^x) != (^y); } == 0;
+                    rev = new;
+                    repeat (8) begin
+                        ok &= rev.randomize() == 1;
+                        for (int i = 0; i < 16; i++)
+                            ok &= rev.result[i] == (rev.data[15 - i] & rev.mask[i]);
+                    end
+                    ds = new;
+                    repeat (8) begin
+                        ok &= ds.randomize() == 1
+                           && ds.nibble == ds.word[ds.lane * 4 +: 4];
+                    end
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("packed-foreach.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+}
+
+sv_backends! {
+    // IEEE 1800-2023 11.4.13 & 18.5: `$` range bounds in `inside` and random
+    // indices into non-random state arrays.
+    fn constrained_randomize_inside_dollar_bounds_and_state_array_index(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class BoundsAndLut;
+                    rand bit [3:0] a;
+                    rand bit signed [7:0] neg_v;
+                    rand bit [1:0] idx;
+                    int fixed_lut[4];
+                    rand int fixed_pick;
+                    function new();
+                        fixed_lut = '{10, 20, 30, 40};
+                    endfunction
+                    constraint c {
+                        a inside {[4'd4:$]};
+                        neg_v inside {[$:-8'sd100]};
+                        fixed_pick == fixed_lut[idx];
+                    }
+                endclass
+                BoundsAndLut b;
+                initial begin
+                    ok = 1'b1;
+                    b = new;
+                    repeat (16) begin
+                        ok &= b.randomize() == 1
+                           && b.a >= 4'd4
+                           && b.neg_v <= -8'sd100
+                           && b.fixed_pick == b.fixed_lut[b.idx];
+                    end
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("inside-dollar.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+}
+
+sv_backends! {
+    // 512-bit constrained properties and arrays (verald_wide_tied / verald_wide_mask).
+    fn constrained_randomize_512bit_properties_and_arrays(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class WideTied;
+                    rand bit [511:0] a, b, c;
+                    constraint tie {
+                        a < b;
+                        c == (a ^ b);
+                    }
+                endclass
+                class WideMask;
+                    rand bit [511:0] mask;
+                    rand bit [511:0] data[4];
+                    constraint c {
+                        mask != 0;
+                        foreach (data[i]) (data[i] & mask) == data[i];
+                    }
+                endclass
+                WideTied wt;
+                WideMask wm;
+                initial begin
+                    ok = 1'b1;
+                    wt = new;
+                    repeat (4) begin
+                        ok &= wt.randomize() == 1 && wt.a < wt.b && wt.c == (wt.a ^ wt.b);
+                    end
+                    wm = new;
+                    repeat (4) begin
+                        ok &= wm.randomize() == 1 && wm.mask != 512'd0;
+                        for (int i = 0; i < 4; i++)
+                            ok &= (wm.data[i] & wm.mask) == wm.data[i];
+                    end
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("wide-512.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+}
+
+sv_backends! {
+    // IEEE 1800-2023 11.5.1. The overlap survives conversion of missing
+    // bits to zero in two-state mode, for both declaration directions.
+    fn constrained_randomize_partial_indexed_selects_two_state(sim) {
+        @setup {
+            let source = r#"module Top(output int ok);
+                class Item;
+                    rand bit [7:0] down;
+                    rand bit [0:7] up;
+                    rand int i;
+                    constraint c {
+                        down == 8'hc3;
+                        up == 8'hc3;
+                        i == 6;
+                        down[i +: 4] == 4'h3;
+                        down[(7-i) -: 4] == 4'hc;
+                        up[i +: 4] == 4'hc;
+                        up[(7-i) -: 4] == 4'h3;
+                    }
+                endclass
+                Item it;
+                initial begin
+                    it = new;
+                    ok = it.randomize();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("select.sv"))], "Top")
+            .four_state(false);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+
+    // In four-state mode exactly the missing bits are X. Cover a solved
+    // index and one that becomes constant while unrolling the constraint.
+    fn constrained_randomize_partial_indexed_selects_four_state(sim) {
+        @setup {
+            let source = r#"module Top(output int ok);
+                class Item;
+                    rand logic [7:0] word;
+                    rand int i;
+                    int j = 1;
+                    constraint c {
+                        word == 8'hc3;
+                        i == 6;
+                        (word[i +: 4] & 4'h3) == 4'h3;
+                        $countbits(word[i +: 4], 1'bx, 1'bz) == 2;
+                        (word[j -: 4] & 4'hc) == 4'hc;
+                        $countbits(word[j -: 4], 1'bx, 1'bz) == 2;
+                    }
+                endclass
+                Item it;
+                initial begin
+                    it = new;
+                    ok = it.randomize();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("select.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+
+    // 7.4.5, Table 7-1. Out-of-range or unknown high bits must not
+    // alias the low bits of a valid index. A negative index can be valid.
+    fn constrained_randomize_wide_array_positions(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class Item;
+                    rand bit [127:0] idx;
+                    bit signed [95:0] neg = -2;
+                    logic [95:0] unknown = 96'hx00000000000000000000000;
+                    bit [7:0] a[1], b[-2:-3];
+                    logic [7:0] c[1];
+                    constraint positions {
+                        idx == 128'h1_0000000000000000;
+                        a[idx] == 0;
+                        a[unknown] == 0;
+                        b[neg] == 2;
+                        $isunknown(c[idx]);
+                    }
+                endclass
+                Item it;
+                initial begin
+                    it = new;
+                    it.a[0] = 1;
+                    it.b[-2] = 2;
+                    it.c[0] = 3;
+                    ok = it.randomize();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("wide_index.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+
+    // 11.4.10, 11.6.1. A self-determined count can have more
+    // limbs than the result. Neither a high one nor X can be ignored.
+    fn constrained_randomize_wide_shift_counts(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class Item;
+                    rand bit [7:0] x;
+                    rand bit [95:0] count;
+                    logic [127:0] bad = 128'hx0000000000000000000000000000001;
+                    constraint shifts {
+                        x == (8'd1 << 128'd1);
+                        count == 96'd3;
+                        (x << count) == 8'd16;
+                        (x << (count + 96'h1_0000000000000000)) == 8'd0;
+                        (8'sh80 >>> 128'h1_0000000000000000) == -8'sd1;
+                        (128'd1 << 128'd65) == 128'h2_0000000000000000;
+                        $countbits(x << bad, 1'bx, 1'bz) == 8;
+                    }
+                endclass
+                Item it;
+                initial begin
+                    it = new;
+                    ok = it.randomize() && it.x == 2;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("shift_count.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+
+    // 11.5.1. The solver chooses the position. Select across a limb
+    // boundary both into a scalar and into a multi-limb result.
+    fn constrained_randomize_wide_dynamic_selections(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class Item;
+                    rand bit [127:0] w;
+                    rand bit [6:0] i;
+                    constraint c {
+                        w == 128'h2_0000000000000000;
+                        i == 65;
+                        w[i] == 1;
+                        w[i-2 +: 8] == 4;
+                        w[i -: 66] == 66'h2_0000000000000000;
+                        w[i -: 70] == 70'h20_0000000000000000;
+                    }
+                endclass
+                Item it;
+                initial begin
+                    it = new;
+                    ok = it.randomize() && it.i == 65 && it.w[65];
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("wide_select.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+
+    // X/Z bits must follow the same window as data, including partial
+    // overlaps at either end and unknown positions (11.5.1).
+    fn constrained_randomize_wide_dynamic_selection_masks(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class Item;
+                    logic [130:0] w = 131'h7xz55_1234ffff1234_0000000000000000;
+                    rand int i;
+                    logic [31:0] bad = 32'hx0000000;
+                    constraint c {
+                        i == 65;
+                        $countbits(w[i-3 +: 67], 1'b0, 1'b1) == 59;
+                        $countbits(w[i +: 70], 1'b0, 1'b1) == 58;
+                        $countbits(w[i -: 70], 1'b0, 1'b1) == 66;
+                        $countbits(w[i ^ bad], 1'b0, 1'b1) == 0;
+                    }
+                endclass
+                Item it;
+                initial begin
+                    it = new;
+                    ok = it.randomize() && it.i == 65;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("wide_select_mask.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+
+    // An invalid bit-select of a two-state value is zero even in four-state
+    // simulation. A four-state bit or any missing part-select bit is X
+    // (11.5.1). Exercise solved, state, and constant positions.
+    fn constrained_randomize_invalid_packed_positions(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class Item;
+                    rand bit [128:0] data;
+                    rand logic [0:7] flags;
+                    rand bit [7:0] word;
+                    rand int i, j;
+                    int below = -1;
+                    logic [31:0] bad = 32'hx0000000;
+                    constraint c {
+                        i == 129;
+                        j == 6;
+                        word == 8'hc0;
+                        word[j+2] == 0;
+                        $countbits(word[j +: 4], 1'b1) == 2;
+                        $countbits(word[j +: 4], 1'bx, 1'bz) == 2;
+                        data == '1;
+                        flags == '1;
+                        data[i] == 0;
+                        data[below] == 0;
+                        data[i ^ bad] == 0;
+                        data[129] == 0;
+                        data[i-1] == 1;
+                        $isunknown(flags[i]);
+                        $isunknown(flags[below]);
+                        $isunknown(flags[i ^ bad]);
+                        $isunknown(flags[8]);
+                        $isunknown(data[i +: 1]);
+                        $countbits(data[130:126], 1'b1) == 3;
+                        $countbits(data[130:126], 1'bx, 1'bz) == 2;
+                        $countbits(flags[6 +: 4], 1'bx, 1'bz) == 2;
+                    }
+                endclass
+                Item it;
+                initial begin
+                    it = new;
+                    ok = it.randomize();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("packed_index.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+
+    // A zero multiplier contributes no bits, but its operand is still
+    // evaluated once (11.4.12.1). A null member read must reach Celox's
+    // usual diagnostic (8.4) even inside the discarded replication.
+    fn constrained_randomize_zero_replication_reads_caller(sim) {
+        @setup {
+            let source = r#"module Top;
+                class Config;
+                    int value;
+                endclass
+                class Item;
+                    rand int x;
+                endclass
+                Config cfg;
+                Item it;
+                int rc;
+                initial begin
+                    it = new;
+                    rc = it.randomize() with { x == {{0{cfg.value}}, 32'd7}; };
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("zero_repeat.sv"))], "Top");
+        let error = sim.run_until(0).unwrap_err().to_string();
+        assert!(error.contains("null object handle"), "{error}");
+    }
+
+    // 18.5.3. Include both ends of signed and unsigned distributions
+    // without overflowing at 127 bits or truncating still wider bounds.
+    fn constrained_randomize_wide_distribution_bounds(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class Item;
+                    rand bit x;
+                    rand bit signed [7:0] y;
+                    rand bit [127:0] z;
+                    rand bit signed [130:0] s;
+                    constraint c {
+                        x dist {[127'd0:127'd1] := 1};
+                        y dist {[-127'sd5:-127'sd3] := 1};
+                        z dist {[128'd0:128'hffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff] := 1};
+                        s dist {[$:-131'sd2] := 1};
+                        x == 1;
+                        y == -4;
+                        z == (128'd1 << 127);
+                        s == -3;
+                    }
+                endclass
+                Item it;
+                initial begin
+                    it = new;
+                    ok = it.randomize() && it.x == 1 && it.y == -4
+                        && it.z[127] && it.s == -3;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("dist_bounds.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+
+    // 7.4.5. Invalid solver-dependent positions return the element
+    // type's default. Preserve indices whose unknown bits are masked.
+    fn constrained_randomize_unknown_array_positions(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class Item;
+                    rand bit r;
+                    logic bad = 1'bx;
+                    logic high = 1'bz;
+                    bit a[1];
+                    logic [7:0] b[1];
+                    constraint positions {
+                        a[r ^ bad] == 0;
+                        a[{high, r}] == 0;
+                        a[(r ^ bad) & 0] == 1;
+                        $countbits(b[r ^ bad], 1'bx, 1'bz) == 8;
+                    }
+                endclass
+                Item it;
+                initial begin
+                    it = new;
+                    it.a[0] = 1;
+                    it.b[0] = 8'ha5;
+                    ok = it.randomize();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("unknown_index.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+
+    // 11.4.7, 11.4.11. A known one in the upper limb decides the
+    // predicate. An ambiguous predicate merges the two alternatives.
+    fn constrained_randomize_wide_logical_masks(sim) {
+        @setup {
+            let source = r#"module Top(output int ok);
+                class Config;
+                    bit flag;
+                endclass
+                class Item;
+                    Config missing;
+                    logic [95:0] yes = 96'h80000000000000000000000x;
+                    logic [95:0] maybe = 96'h00000000000000000000000x;
+                    rand bit flag;
+                    constraint c {
+                        yes <-> flag;
+                        maybe || flag;
+                        (maybe && !flag) == 0;
+                        (yes ? 1'b1 : missing.flag) == flag;
+                        $isunknown(maybe ? 96'd1 : 96'd0);
+                    }
+                endclass
+                Item it;
+                initial begin
+                    it = new;
+                    ok = it.randomize() && it.flag;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("wide_logic.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+}
+
+#[test]
+fn constraint_reductions_follow_empty_reduction_mode() {
+    let source = r#"module Top(output bit [7:0] product, intersection, output bit ok);
+        class Item;
+            bit [7:0] a[];
+            rand bit [7:0] p, q, r, s;
+            constraint c {
+                p == a.product();
+                q == a.and();
+                r == a.product() with (item);
+                s == a.and() with (item);
+            }
+        endclass
+        Item it;
+        initial begin
+            it = new;
+            ok = it.randomize() && it.p == it.r && it.q == it.s;
+            product = it.p;
+            intersection = it.q;
+            it.a = new[2];
+            it.a[0] = 6;
+            it.a[1] = 3;
+            ok &= it.randomize() && it.p == 18 && it.r == 18 && it.q == 2 && it.s == 2;
+        end
+    endmodule"#;
+
+    for legacy in [false, true] {
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, Path::new("constraint_reductions.sv"))],
+            "Top",
+        )
+        .legacy_empty_reductions(legacy)
+        .build_interpreter()
+        .unwrap();
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+        assert_eq!(sim.get(sim.signal("product")), u32::from(!legacy).into());
+        let expected = if legacy { 0u32 } else { 255 };
+        assert_eq!(sim.get(sim.signal("intersection")), expected.into());
     }
 }
