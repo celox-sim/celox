@@ -1,1 +1,6 @@
-Address #7456 by distinguishing lexical declarations in the callback traversal before taking implicit edges. Test an explicit 40-bit Child next to an unrelated implicit namesake.
+Revision history for #7456:
+
+rev 2 (content) 2026-12-29 15:12 UTC — Address #7456 by distinguishing lexical declarations in the callback traversal before taking implicit edges. Test an explicit 40-bit Child next to an unrelated implicit namesake.
+rev 1 (initial) 2026-12-29 15:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7456,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"9335abb76f9740c4ba6cf2cef78d5a2351b4c45a","timestamp_iso":"2026-12-29T15:12:38Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"9335abb76f9740c4ba6cf2cef78d5a2351b4c45a","new_sha":"16fc6afbaeb0436ee9f24d276ade2c21ac4c0243","timestamp_iso":"2026-12-29T15:12:38Z","reason":"Address #7456 by distinguishing lexical declarations in the callback traversal before taking implicit edges. Test an explicit 40-bit Child next to an unrelated implicit namesake.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/9335abb76f9740c4ba6cf2cef78d5a2351b4c45a...16fc6afbaeb0436ee9f24d276ade2c21ac4c0243"}]} -->
