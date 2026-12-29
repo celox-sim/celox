@@ -1781,6 +1781,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::member_initial_values_in_subroutine_interfaces",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::constant_structure_results",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

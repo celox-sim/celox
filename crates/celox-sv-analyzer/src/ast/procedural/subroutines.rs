@@ -962,6 +962,7 @@ pub(in crate::ast) fn lower_subroutine(
         .as_ref()
         .into_iter()
         .chain(params.iter().map(|(_, _, ty, _)| ty))
+        .filter(|ty| !ty.unpacked_ranges.is_empty())
         .filter_map(|ty| ty.unpacked_struct_in(&session.types))
         .any(|aggregate| aggregate.leaves().iter().any(|leaf| leaf.default.is_some()))
     {
@@ -1285,7 +1286,7 @@ pub(in crate::ast) fn lower_subroutine(
     }
     // Output formals and results start with an allocated fixed array, once
     // per activation for automatic subroutines and once per scope for statics.
-    let mut static_array_defaults = Vec::new();
+    let mut static_defaults = Vec::new();
     for name in lowered_params
         .iter()
         .filter(|p| p.direction == ParamDirection::Output)
@@ -1301,10 +1302,38 @@ pub(in crate::ast) fn lower_subroutine(
             if builder.automatic {
                 aggregate_prologue.push(init);
             } else {
-                static_array_defaults.push((name.clone(), init));
+                static_defaults.push((name.clone(), init));
             }
         }
     }
+    // A structure output or function result starts with its member
+    // defaults (IEEE 1800-2023 7.2.2). An automatic call gets fresh
+    // members. Static members keep their values across calls (6.21).
+    // Each constant function call has its own initial values, including
+    // calls of static functions (13.4.3). Its body runs at elaboration,
+    // before the simulation-time static initializers.
+    let initialize_on_entry = builder.automatic || builder.state.constant_evaluation;
+    let mut initialize_members =
+        |record: &unpacked_structs::UnpackedStruct, names: &[String], prologue: &mut Vec<Stmt>| {
+            for (name, leaf) in names.iter().zip(record.leaves()) {
+                if initialize_on_entry {
+                    prologue.push(Stmt::Local {
+                        name: name.clone(),
+                        init: leaf.default,
+                    });
+                } else if let Some(rhs) = leaf.default {
+                    formal_types.insert(name.clone(), scoped_type(leaf.r#type, declaration_env));
+                    static_defaults.push((
+                        name.clone(),
+                        Stmt::Assign {
+                            lhs: LValue::Ident(name.clone()),
+                            rhs,
+                            nonblocking: false,
+                        },
+                    ));
+                }
+            }
+        };
     let mut aggregate_epilogue = Vec::new();
     // A result of unpacked structure type assigned through the function's
     // name is assembled from its members when the body ends without
@@ -1320,13 +1349,10 @@ pub(in crate::ast) fn lower_subroutine(
             .into_iter()
             .map(|(leaf, _)| leaf)
             .collect::<Vec<_>>();
-        // An automatic result starts each call at its default.
-        if builder.automatic {
-            aggregate_prologue.extend(leaves.iter().map(|leaf| Stmt::Local {
-                name: leaf.clone(),
-                init: None,
-            }));
-        }
+        let record = r#type
+            .unpacked_struct_in(&builder.session.types)
+            .expect("unpacked structure result");
+        initialize_members(record, &leaves, &mut aggregate_prologue);
         result_leaves = Some((result.clone(), leaves));
     }
     for (index, r#type) in &aggregate_formals {
@@ -1356,12 +1382,11 @@ pub(in crate::ast) fn lower_subroutine(
                 rhs: Expr::Ident(name.clone()),
                 nonblocking: false,
             });
-        } else if builder.automatic {
-            // An automatic output starts each call at its default.
-            aggregate_prologue.extend(leaves.iter().map(|leaf| Stmt::Local {
-                name: leaf.clone(),
-                init: None,
-            }));
+        } else {
+            let record = r#type
+                .unpacked_struct_in(&builder.session.types)
+                .expect("unpacked structure formal");
+            initialize_members(record, &leaves, &mut aggregate_prologue);
         }
         if direction.is_written() {
             aggregate_epilogue.push(Stmt::Assign {
@@ -1693,7 +1718,7 @@ pub(in crate::ast) fn lower_subroutine(
                 .and_then(Type::container)
                 .filter(|s| s.fixed.is_some())
             {
-                static_array_defaults.push((
+                static_defaults.push((
                     name.clone(),
                     Stmt::Assign {
                         lhs: LValue::Ident(name.clone()),
@@ -1703,7 +1728,7 @@ pub(in crate::ast) fn lower_subroutine(
                 ));
             }
         }
-        for (name, mut init) in static_array_defaults {
+        for (name, mut init) in static_defaults {
             if !kept.contains(&name) {
                 kept.push(name);
             }

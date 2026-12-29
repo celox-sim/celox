@@ -761,10 +761,6 @@ fn member_initial_value_boundaries_are_explicit() {
             "dynamic container of an unpacked structure with member initial values",
         ),
         (
-            "module Top; typedef struct { int value = 3; } row_t; function automatic row_t make(); return '{default:0}; endfunction endmodule",
-            "unpacked structure member initial values in subroutine interfaces",
-        ),
-        (
             "typedef struct { int value = 3; } row_t; module Top(input row_t row); endmodule",
             "unpacked structure member initial values on a port",
         ),
