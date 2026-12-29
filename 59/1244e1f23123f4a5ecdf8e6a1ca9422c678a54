@@ -1,1 +1,6 @@
-Document the declaration context precisely. The same type of input port is accepted in an initial block and rejected at module scope. A generate-local variable is a separate example.
+Revision history for #7476:
+
+rev 2 (content) 2026-12-29 19:27 UTC — Document the declaration context precisely. The same type of input port is accepted in an initial block and rejected at module scope. A generate-local variable is a separate example.
+rev 1 (initial) 2026-12-29 19:27 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7476,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c8359a6be90779afdcdae02cd34b3cf8e87e001c","timestamp_iso":"2026-12-29T19:27:24Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"c8359a6be90779afdcdae02cd34b3cf8e87e001c","new_sha":"591244e1f23123f4a5ecdf8e6a1ca9422c678a54","timestamp_iso":"2026-12-29T19:27:24Z","reason":"Document the declaration context precisely. The same type of input port is accepted in an initial block and rejected at module scope. A generate-local variable is a separate example.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c8359a6be90779afdcdae02cd34b3cf8e87e001c...591244e1f23123f4a5ecdf8e6a1ca9422c678a54"}]} -->
