@@ -29,6 +29,7 @@ impl ScopeElaboration<'_> {
             subroutine_directions: &self.subroutine_directions,
             automatic: lifetimes::automatic_by_default(syntax_tree),
             statics: Vec::new(),
+            const_locals: Vec::new(),
             explicit_statics: HashSet::default(),
             subroutine_statics: HashMap::default(),
             static_initializers: Vec::new(),
@@ -384,6 +385,18 @@ impl ScopeElaboration<'_> {
         {
             self.signals.push(assertion_control::signal());
         }
+        // Check before force/release and procedural assignments are
+        // lowered into writes to synthetic control signals.
+        procedural::references::validate_constants(
+            &self.name,
+            &self.signals,
+            &body_state.const_locals,
+            self.subroutines.iter(),
+            &self.comb_processes,
+            &self.ff_processes,
+            &self.initial_processes,
+            &self.subroutine_directions,
+        )?;
         let forced = procedural_forces::lower(
             syntax_tree,
             &self.packed_dimensions,
