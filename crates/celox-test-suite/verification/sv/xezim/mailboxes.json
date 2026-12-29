@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "mailboxes::first_hierarchical_mailbox_argument at 1407:3: assert_eq a: expected 0x9, got 0x0",
+      "expectation": "Simulation",
+      "name": "mailboxes::first_hierarchical_mailbox_argument",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "mailboxes::get_and_bounded_put_block",

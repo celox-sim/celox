@@ -2,9 +2,31 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:3: syntax error\n<case>/source_0.sv:3: error: Invalid module instantiation\n",
+      "expectation": "Simulation",
+      "name": "mailboxes::first_hierarchical_mailbox_argument",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:2: syntax error\n<case>/source_0.sv:2: error: Invalid module instantiation\n",
       "expectation": "Simulation",
       "name": "mailboxes::get_and_bounded_put_block",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Invalid module instantiation\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Invalid module instantiation\n",
+      "expectation": "Simulation",
+      "name": "mailboxes::hierarchical_mailbox_destinations",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
