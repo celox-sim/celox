@@ -1,0 +1,1 @@
+Keep escaped signal names consistent between hierarchical lookup and the binding of an indexed member (#7422).
