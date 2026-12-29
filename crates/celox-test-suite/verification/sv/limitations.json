@@ -3494,6 +3494,7 @@
         "virtual_interfaces::virtual_record_reject_input_write",
         "virtual_interfaces::virtual_record_snapshot",
         "virtual_interfaces::virtual_record_updates",
+        "virtual_interfaces::virtual_string_updates",
         "wide_class_properties::wide_type_parameters_and_records"
       ]
     }
@@ -4276,6 +4277,22 @@
     "cases": {
       "verilator": [
         "virtual_interfaces::virtual_record_reject_input_write"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_virtual_string_character",
+    "category": "simulator_internal_error",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 reports an internal error for STRUCTSEL at a character assignment to a string in an unpacked structure through a virtual interface (IEEE 1800-2023 6.16, 25.9).",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/virtual_interfaces.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "virtual_interfaces::virtual_string_updates"
       ]
     }
   },
