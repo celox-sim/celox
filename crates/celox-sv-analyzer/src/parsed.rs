@@ -411,17 +411,18 @@ impl ParsedSource {
     /// Module and interface names referenced by instantiations and ports.
     pub fn component_references(&self) -> fxhash::FxHashSet<String> {
         let mut references = ast::interfaces::body_component_references(&self.tree);
-        // Portless nested programs have implicit instances (24.3), so they
-        // are not additional top-level programs.
+        // A portless nested module or program can be instantiated
+        // implicitly (23.4, 24.3). It is not another simulation root.
+        let native = self.tree.declarations();
         references.extend(
-            self.tree
-                .declarations()
+            native
                 .nested_units
                 .iter()
                 .filter(|child| {
-                    child.kind == celox_sv_syntax::UnitKind::Program
+                    child.kind.is_module_like()
                         && !child.external
                         && child.ports.is_empty()
+                        && !ast::timescales::time_only(child, native)
                 })
                 .map(|child| child.name.spelling.clone()),
         );
@@ -1615,6 +1616,39 @@ module Z; endmodule
             ir.modules()[0].ports()[0].r#type().resolved_width(),
             Some(1)
         );
+    }
+
+    #[test]
+    fn nested_module_instances_exclude_explicit_and_ported_siblings() {
+        let source = ParsedSource::parse(
+            r#"timeunit 1ns / 1ps;
+            module Top;
+                module Implicit; int x; endmodule
+                module Ported(input int n); endmodule
+                module Explicit; int x; endmodule
+                module Timing; timeunit 1ns / 1ps; endmodule
+                Explicit chosen();
+            endmodule"#,
+            Path::new("nested.sv"),
+        )
+        .unwrap();
+        let references = source.component_references();
+        assert!(references.contains("Implicit"));
+        assert!(references.contains("Explicit"));
+        assert!(!references.contains("Timing"));
+        let ir = source
+            .analyze_module_with_parameter_expr_overrides(
+                "Top",
+                &HashMap::default(),
+                &ModuleInterfaces::default(),
+            )
+            .unwrap();
+        let names = ir.modules()[0]
+            .instances()
+            .iter()
+            .map(|i| (i.module_name(), i.name()))
+            .collect::<Vec<_>>();
+        assert_eq!(names, [("Implicit", "Implicit"), ("Explicit", "chosen")]);
     }
 
     #[test]
