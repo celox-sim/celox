@@ -152,6 +152,77 @@ pub struct CallbackScope {
     instances: Vec<InstanceScope>,
 }
 
+// Two parents with identical parameters can pass different defparams
+// on to their children. Keep the unresolved suffix in the specialization
+// key until that instance is reached (23.10.1).
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+struct Specialization {
+    parameters: Vec<ParameterOverride>,
+    forwarded: Vec<(DefparamTarget, ParameterOverride)>,
+}
+
+impl Specialization {
+    fn of_child(
+        child: &Instance,
+        inherited: Vec<(DefparamTarget, ParameterOverride)>,
+    ) -> Converted<Vec<Self>> {
+        let mut groups = std::collections::BTreeMap::new();
+        for (target, value) in inherited {
+            groups
+                .entry(target.element)
+                .or_insert_with(Vec::new)
+                .push((target, value));
+        }
+        if let Some(local) = &child.defparams {
+            for (target, value) in local.forwarded() {
+                let parameter = ParameterOverride {
+                    name: value.name().to_owned(),
+                    value: value.value().cloned(),
+                    bound_type: value.bound_type().cloned(),
+                    bound_pattern: value.bound_pattern().cloned(),
+                };
+                groups
+                    .entry(target.element)
+                    .or_default()
+                    .push((target.clone(), parameter));
+            }
+        }
+        // All array elements with no assignments share one layout. Avoid
+        // expanding a large instance array just to discover its prototype.
+        let count = match child.array_range() {
+            Some((left, right)) => instances::instance_count(left, right)?,
+            None => 1,
+        };
+        if groups.len() < count {
+            groups.entry(None).or_default();
+        }
+        let mut variants = Vec::new();
+        for mut assignments in groups.into_values() {
+            assignments.sort_by_key(|(target, _)| target.position);
+            let mut parameters = child.parameter_overrides.clone();
+            let mut forwarded = Vec::new();
+            for (target, value) in assignments {
+                if !target.reached() {
+                    forwarded.push((target, value));
+                } else if child
+                    .defparams
+                    .as_ref()
+                    .is_none_or(|local| local.accepts(&value.name, target.position))
+                {
+                    parameters.retain(|p| p.name != value.name);
+                    parameters.push(value);
+                }
+            }
+            parameters.sort_by(|a, b| a.name.cmp(&b.name));
+            variants.push(Self {
+                parameters,
+                forwarded,
+            });
+        }
+        Ok(variants)
+    }
+}
+
 struct InstanceScope {
     tree: SyntaxTree,
     session: Session,
@@ -467,11 +538,11 @@ impl CallbackScopes {
             let name = self.trees[file].module_key(parent);
             definitions.insert(name, (file, parent));
             if self.hierarchy.roots.contains(name) || !self.hierarchy.parents.contains_key(name) {
-                pending.push((name, Vec::new(), Vec::new(), None));
+                pending.push((name, Specialization::default(), Vec::new(), None));
             }
         }
         if pending.is_empty() || self.hierarchy.roots.contains(target_name) {
-            pending.push((target_name, Vec::new(), Vec::new(), None));
+            pending.push((target_name, Specialization::default(), Vec::new(), None));
         }
         let mut prototypes = ModuleInterfaces::default();
         for (&name, &(_, unit)) in &definitions {
@@ -508,7 +579,7 @@ impl CallbackScopes {
             if path.is_empty()
                 && let Some(values) = self.top_parameters.get(name)
             {
-                bindings.clone_from(values);
+                bindings.parameters.clone_from(values);
             }
             if !seen.insert((key, bindings.clone(), enclosing.clone())) {
                 continue;
@@ -520,7 +591,8 @@ impl CallbackScopes {
             }
             path.push(name);
             let (file, current) = definitions[name];
-            let mut caller = self.bind_scope(file, current, bindings, enclosing.as_deref())?;
+            let mut caller =
+                self.bind_scope(file, current, bindings.parameters, enclosing.as_deref())?;
             let target = name == target_name;
             if target
                 && generated.is_none()
@@ -552,14 +624,24 @@ impl CallbackScopes {
             };
             // Use ordinary instance binding, including the precedence of
             // configuration assignments over the arguments in the source.
-            for child in instances::instances_from_items(
+            let children = instances::instances_from_items(
                 &tree,
                 &mut caller.session,
                 dims,
                 &lookup,
                 &items,
                 instances::InstanceBinding::DpiLayout,
-            )? {
+            )?;
+            let mut inherited = HashMap::default();
+            for (target, value) in bindings.forwarded {
+                if let Some((index, suffix)) = target.descend_in_scope(&children)? {
+                    inherited
+                        .entry(index)
+                        .or_insert_with(Vec::new)
+                        .push((suffix, value));
+                }
+            }
+            for (index, child) in children.iter().enumerate() {
                 let name = child.module_name();
                 let key = if let Some((alias, _)) = self.bindings.modules.get_key_value(name) {
                     alias.as_str()
@@ -568,11 +650,10 @@ impl CallbackScopes {
                 } else {
                     continue;
                 };
-                let mut bindings = child.parameter_overrides;
-                // Equal value arguments can still denote different instances
-                // when a type argument changes the layout.
-                bindings.sort_by(|a, b| a.name.cmp(&b.name));
-                pending.push((key, bindings, path.clone(), child.enclosing));
+                let overrides = inherited.remove(&index).unwrap_or_default();
+                for specialization in Specialization::of_child(child, overrides)? {
+                    pending.push((key, specialization, path.clone(), child.enclosing.clone()));
+                }
             }
             // A recursive child can specialize the same declaration again.
             if target {
