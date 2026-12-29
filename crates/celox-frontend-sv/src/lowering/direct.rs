@@ -2473,7 +2473,12 @@ impl<'module> Context<'module> {
                     if let Some(value) = &string {
                         self.string_inside(value.clone(), &labels)
                     } else {
-                        self.expr(&inside_as_comparisons(selector, &labels, false), None)
+                        self.expr(
+                            &inside_as_comparisons(selector, &labels, false, |e| {
+                                self.precision(e).is_some()
+                            }),
+                            None,
+                        )
                     }
                 })
                 .collect();
@@ -3139,7 +3144,11 @@ impl<'module> Context<'module> {
                 return Some(resize(self.string_inside(input, items)?, width, false));
             }
             SourceExpr::Inside { expr, items } => {
-                return self.sized(&inside_as_comparisons(expr, items, false), width, signed);
+                return self.sized(
+                    &inside_as_comparisons(expr, items, false, |e| self.precision(e).is_some()),
+                    width,
+                    signed,
+                );
             }
             SourceExpr::Call {
                 callee: sv::ir::Callee::System(function),

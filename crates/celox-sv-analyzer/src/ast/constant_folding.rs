@@ -16,6 +16,25 @@ pub(super) const MAX_CONSTANT_CONCAT_BITS: usize = 65_536;
 /// before it is materialized.
 pub(crate) const MAX_CONSTANT_VALUE_BITS: usize = 1 << 20;
 
+/// IEEE 1800-2023 11.4.13: wildcard equality is only for integral pairs.
+pub(super) fn inside_value(
+    selector: &ConstExpr,
+    item: ConstExpr,
+    functions: Option<&const_functions::ConstantFunctions>,
+) -> ConstExpr {
+    let real = |operand| typecheck::const_expr_has_real_type_with(operand, functions);
+    let op = if real(selector) || real(&item) {
+        BinaryOp::Eq
+    } else {
+        BinaryOp::EqWildcard
+    };
+    ConstExpr::Binary {
+        left: Box::new(selector.clone()),
+        op,
+        right: Box::new(item),
+    }
+}
+
 /// Membership in a constant range (11.4.13). Missing endpoints are open.
 pub(super) fn inside_range(
     selector: &ConstExpr,

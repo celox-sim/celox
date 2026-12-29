@@ -6677,8 +6677,25 @@ fn native_control_values_preserve_case_ranges_loops_waits_and_packed_alias_types
         for statement in process.body() {
             statement.walk(&mut |statement| match statement {
                 ir::Stmt::Case {
-                    selector, items, ..
+                    kind,
+                    selector,
+                    items,
+                    ..
                 } => {
+                    let selector = if *kind == ir::CaseKind::Inside {
+                        // The comparison includes the 32-bit upper bound c+1.
+                        let ir::Expr::Resize {
+                            expr,
+                            width: 32,
+                            signed: false,
+                        } = selector
+                        else {
+                            panic!("{selector:?}")
+                        };
+                        expr.as_ref()
+                    } else {
+                        selector
+                    };
                     assert!(matches!(
                         selector,
                         ir::Expr::Binary {
