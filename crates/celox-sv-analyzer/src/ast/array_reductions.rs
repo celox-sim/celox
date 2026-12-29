@@ -605,27 +605,63 @@ pub(super) struct SetArray {
     pub to_string: bool,
 }
 
-/// An unpacked array in an `inside` set contributes its elements (11.4.13).
-/// OR the four-state comparisons, so an empty array gives 0, an indeterminate
-/// comparison gives X, and a definite match dominates all other results.
-pub(super) fn membership(
+/// The left operand after comparison sizing. A case statement saves
+/// this value once, even when several arms test different containers.
+#[derive(Clone)]
+pub(super) struct SetOperand {
+    pub value: Expr,
+    pub ty: Type,
+    mixed_numeric: bool,
+}
+
+impl SetOperand {
+    fn real(&self) -> bool {
+        matches!(self.ty.kind(), TypeKind::Real | TypeKind::Shortreal)
+    }
+
+    // A comparison involving a real uses ordinary equality. Integral
+    // pairs use the wildcard semantics of inside (11.4.13).
+    fn compare_value(&self, value: Expr, floating: bool) -> Expr {
+        if self.real() || floating {
+            Expr::Binary {
+                left: Box::new(self.value.clone()),
+                op: BinaryOp::Eq,
+                right: Box::new(value),
+            }
+        } else {
+            Expr::Inside {
+                expr: Box::new(self.value.clone()),
+                items: vec![InsideItem::Value(value)],
+            }
+        }
+    }
+
+    pub(super) fn compare_item(&self, item: InsideItem, dims: &PackedDimensions) -> Expr {
+        match item {
+            InsideItem::Value(value) => {
+                let floating = self.mixed_numeric
+                    && !self.real()
+                    && expression_binding::real_value(&value, dims);
+                self.compare_value(value, floating)
+            }
+            range @ InsideItem::Range { .. } => Expr::Inside {
+                expr: Box::new(self.value.clone()),
+                items: vec![range],
+            },
+        }
+    }
+}
+
+pub(super) fn set_operand(
     left: ExprId,
     mut operand: Expr,
     strings: bool,
     context: Option<ExprType>,
-    items: Vec<InsideItem>,
-    arrays: Vec<SetArray>,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dims: &PackedDimensions,
-) -> Converted<Expr> {
+) -> Converted<SetOperand> {
     let native = tree.declarations();
-    let sink = dims
-        .locator_locals
-        .as_ref()
-        .ok_or_else(|| unsupported("array membership in this expression context"))?;
-    let tokens = native.expression(left).tokens;
-    let site = format!("{}.{}.inside", tokens.start, tokens.end);
     let ty = if strings {
         type_binding::builtin_type("string", None).unwrap()
     } else if let Some(ExprType { width, signed }) = context {
@@ -646,8 +682,41 @@ pub(super) fn membership(
         let ty = expression_types::type_of(tree, session, left, native, dims)?;
         numeric_type(session.types.data(ty))?
     };
-    let real = matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal);
-    let saved = Expr::Ident(sink.declare(&site, "$celox_operand", ty, tree, session, dims));
+    Ok(SetOperand {
+        value: operand,
+        ty,
+        mixed_numeric: context.is_none() && !strings,
+    })
+}
+
+/// An unpacked array in an `inside` set contributes its elements (11.4.13).
+/// OR the four-state comparisons, so an empty array gives 0, an indeterminate
+/// comparison gives X, and a definite match dominates all other results.
+pub(super) fn membership(
+    site: ExprId,
+    mut subject: SetOperand,
+    items: Vec<InsideItem>,
+    arrays: Vec<SetArray>,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Expr> {
+    let native = tree.declarations();
+    let sink = dims
+        .locator_locals
+        .as_ref()
+        .ok_or_else(|| unsupported("array membership in this expression context"))?;
+    let tokens = native.expression(site).tokens;
+    let site = format!("{}.{}.inside", tokens.start, tokens.end);
+    let saved = Expr::Ident(sink.declare(
+        &site,
+        "$celox_operand",
+        subject.ty.clone(),
+        tree,
+        session,
+        dims,
+    ));
+    let operand = std::mem::replace(&mut subject.value, saved.clone());
     let reduce = |source, array, projection, item, index: String, acc, captures: Vec<Expr>| {
         let mut args = vec![
             array,
@@ -672,37 +741,13 @@ pub(super) fn membership(
     // including when the array is empty. In a mixed set the capture must
     // enclose every comparison, so project over the single operand itself.
     let single = items.is_empty() && arrays.len() == 1;
-    let compare = |value, floating: bool| {
-        if real || floating {
-            Expr::Binary {
-                left: Box::new(saved.clone()),
-                op: BinaryOp::Eq,
-                right: Box::new(value),
-            }
-        } else {
-            Expr::Inside {
-                expr: Box::new(saved.clone()),
-                items: vec![InsideItem::Value(value)],
-            }
-        }
-    };
     let mut terms = Vec::new();
-    if context.is_none() && !strings {
-        // A comparison involving a real uses ordinary equality (11.4.13).
-        // Keep wildcard equality for integral pairs and the usual inclusive
-        // bounds checks for ranges, including open endpoints.
-        for item in items {
-            terms.push(match item {
-                InsideItem::Value(value) => {
-                    let floating = !real && expression_binding::real_value(&value, dims);
-                    compare(value, floating)
-                }
-                range @ InsideItem::Range { .. } => Expr::Inside {
-                    expr: Box::new(saved.clone()),
-                    items: vec![range],
-                },
-            });
-        }
+    if subject.mixed_numeric {
+        terms.extend(
+            items
+                .into_iter()
+                .map(|item| subject.compare_item(item, dims)),
+        );
     } else if !items.is_empty() {
         terms.push(Expr::Inside {
             expr: Box::new(saved.clone()),
@@ -751,7 +796,7 @@ pub(super) fn membership(
         if to_string {
             element = expression_binding::string_call(StringOp::FromBits, vec![element]);
         }
-        let comparison = compare(element, c.layout.real);
+        let comparison = subject.compare_value(element, c.layout.real);
         if single {
             captures.extend([saved, operand]);
             return Ok(reduce(

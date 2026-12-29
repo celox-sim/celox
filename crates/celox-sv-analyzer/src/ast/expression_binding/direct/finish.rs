@@ -349,16 +349,17 @@ pub(super) fn finish_value(
                     items,
                 }
             } else {
-                array_reductions::membership(
+                let operand = array_reductions::set_operand(
                     left,
                     operand,
                     integral.is_some(),
                     context,
-                    items,
-                    arrays,
                     tree,
                     session,
                     dimensions,
+                )?;
+                array_reductions::membership(
+                    left, operand, items, arrays, tree, session, dimensions,
                 )?
             }
         }
