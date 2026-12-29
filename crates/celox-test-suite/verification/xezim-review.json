@@ -963,6 +963,10 @@
       "title": "randomize(e) of a non-rand enumeration property assigns a value outside its type: with the constraint e == 5 on an enum of 1, 4 and 9 it succeeds and stores 5",
       "standard": "IEEE 1800-2023 18.3, 18.11"
     },
+    "sv_scope_constrained_enum_domain": {
+      "title": "Scope randomization assigns an unnamed value to an enumeration under an inline constraint",
+      "standard": "IEEE 1800-2023 18.3, 18.6.3, 18.12"
+    },
     "sv_foreach_string_property": {
       "title": "A foreach over a string class property (foreach (p.m_name[i])) runs its body once instead of once per character",
       "standard": "IEEE 1800-2023 12.7.3"
@@ -1514,6 +1518,10 @@
     "sv_inherited_soft_constraint_priority": {
       "title": "Inherited soft constraints and inline constraints resolve with the wrong priority",
       "standard": "IEEE 1800-2023 18.5.14"
+    },
+    "sv_soft_logical_equivalence": {
+      "title": "An equivalence in a later soft constraint does not override the earlier preference",
+      "standard": "IEEE 1800-2023 11.4.7, 18.5.13.1"
     },
     "sv_inline_enum_member_references": {
       "title": "In an enumeration declared without a typedef, a member initializer that names an earlier member reads it as 0: below the top module for every base (enum int unsigned {IDLE = 3, RUN, DONE = RUN + 2} gives DONE = 2), and in the top module for a base wider than 64 bits (enum logic [255:0] {A3 = 5, B3 = A3 + 1} gives B3 = 1, B = A / 0 is x only in its low 32 bits)",
@@ -4329,6 +4337,14 @@
     },
     {
       "suite": "sv",
+      "name": "system_functions::scope_randomize_enum_unsatisfiable",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scope_constrained_enum_domain",
+      "note": "Only 0, 3, 7 and 12 are named. Starting at DONE (12), std::randomize(op) with { op == 4'd5; } must fail and retain 12. xezim 0.11.7 reports success and a standalone run observes 5. Verilator reports failure but modifies op. Celox returns 0 and preserves 12."
+    },
+    {
+      "suite": "sv",
       "name": "hierarchy::large_array_parameter_elements_are_constants",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -5897,6 +5913,14 @@
       "classification": "xezim_bug",
       "bug": "sv_selected_enum_domain",
       "note": "sel.randomize(e), where e has type enum bit [3:0] {A = 1, B = 4, C = 9} and the constraint is e == 5, must fail and leave e at 0; xezim returns 1 and stores 5. The earlier assertions (enumeration values, the implication, the randc cycle) pass."
+    },
+    {
+      "suite": "sv",
+      "name": "class::constraint_soft_arrow_precedence",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_soft_logical_equivalence",
+      "note": "Both x <-> 0 -> 1 and the explicit x <-> (0 -> 1) require x to be true. After soft x == 0, xezim 0.11.7 returns success with x still 0 in both forms. A standalone control using x == (0 -> 1) as the later preference selects 1. Celox and Verilator select 1 for the original expression."
     },
     {
       "suite": "sv",

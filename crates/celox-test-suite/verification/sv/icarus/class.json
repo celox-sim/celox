@@ -238,7 +238,91 @@
         "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
         "upstream": []
       },
+      "name": "class::constrained_randomize_array_reductions_with",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/repros/sv_scalar_constraints.json",
+          "LIMITATIONS.md#systemverilog-suite",
+          "verification/repros/sv_inside_constraints.json",
+          "verification/repros/sv_conditional_constraints.json",
+          "verification/repros/sv_inline_constraints.json",
+          "verification/repros/sv_inline_input_icarus.json",
+          "verification/repros/sv_inline_input_hooks.json"
+        ],
+        "id": "sv_icarus_scalar_constraints",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
+      },
+      "name": "class::constrained_randomize_chapter18_expressions",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/repros/sv_scalar_constraints.json",
+          "LIMITATIONS.md#systemverilog-suite",
+          "verification/repros/sv_inside_constraints.json",
+          "verification/repros/sv_conditional_constraints.json",
+          "verification/repros/sv_inline_constraints.json",
+          "verification/repros/sv_inline_input_icarus.json",
+          "verification/repros/sv_inline_input_hooks.json"
+        ],
+        "id": "sv_icarus_scalar_constraints",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
+      },
       "name": "class::constrained_randomize_conditionals",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/repros/sv_scalar_constraints.json",
+          "LIMITATIONS.md#systemverilog-suite",
+          "verification/repros/sv_inside_constraints.json",
+          "verification/repros/sv_conditional_constraints.json",
+          "verification/repros/sv_inline_constraints.json",
+          "verification/repros/sv_inline_input_icarus.json",
+          "verification/repros/sv_inline_input_hooks.json"
+        ],
+        "id": "sv_icarus_scalar_constraints",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
+      },
+      "name": "class::constrained_randomize_div_mod_and_reductions",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
@@ -668,7 +752,91 @@
         "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
         "upstream": []
       },
+      "name": "class::constrained_randomize_unique_arrays",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/repros/sv_scalar_constraints.json",
+          "LIMITATIONS.md#systemverilog-suite",
+          "verification/repros/sv_inside_constraints.json",
+          "verification/repros/sv_conditional_constraints.json",
+          "verification/repros/sv_inline_constraints.json",
+          "verification/repros/sv_inline_input_icarus.json",
+          "verification/repros/sv_inline_input_hooks.json"
+        ],
+        "id": "sv_icarus_scalar_constraints",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
+      },
       "name": "class::constrained_randomize_width_and_inheritance",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/repros/sv_scalar_constraints.json",
+          "LIMITATIONS.md#systemverilog-suite",
+          "verification/repros/sv_inside_constraints.json",
+          "verification/repros/sv_conditional_constraints.json",
+          "verification/repros/sv_inline_constraints.json",
+          "verification/repros/sv_inline_input_icarus.json",
+          "verification/repros/sv_inline_input_hooks.json"
+        ],
+        "id": "sv_icarus_scalar_constraints",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
+      },
+      "name": "class::constraint_inline_conditional_input",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/repros/sv_scalar_constraints.json",
+          "LIMITATIONS.md#systemverilog-suite",
+          "verification/repros/sv_inside_constraints.json",
+          "verification/repros/sv_conditional_constraints.json",
+          "verification/repros/sv_inline_constraints.json",
+          "verification/repros/sv_inline_input_icarus.json",
+          "verification/repros/sv_inline_input_hooks.json"
+        ],
+        "id": "sv_icarus_scalar_constraints",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
+      },
+      "name": "class::constraint_logical_result_width",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
@@ -757,6 +925,62 @@
         ]
       },
       "name": "class::constraint_mode_inheritance",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/repros/sv_scalar_constraints.json",
+          "LIMITATIONS.md#systemverilog-suite",
+          "verification/repros/sv_inside_constraints.json",
+          "verification/repros/sv_conditional_constraints.json",
+          "verification/repros/sv_inline_constraints.json",
+          "verification/repros/sv_inline_input_icarus.json",
+          "verification/repros/sv_inline_input_hooks.json"
+        ],
+        "id": "sv_icarus_scalar_constraints",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
+      },
+      "name": "class::constraint_soft_arrow_precedence",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/repros/sv_scalar_constraints.json",
+          "LIMITATIONS.md#systemverilog-suite",
+          "verification/repros/sv_inside_constraints.json",
+          "verification/repros/sv_conditional_constraints.json",
+          "verification/repros/sv_inline_constraints.json",
+          "verification/repros/sv_inline_input_icarus.json",
+          "verification/repros/sv_inline_input_hooks.json"
+        ],
+        "id": "sv_icarus_scalar_constraints",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
+      },
+      "name": "class::constraint_wide_logical_operands",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
