@@ -85,6 +85,28 @@
     },
     {
       "category": "Operators",
+      "detail": "Verilator 5.054 reports “Operator CASE expects a numeric Case Item operand” for a queue in a case inside statement. An array item contributes its elements to the set (IEEE 1800-2023 11.4.13, 12.5.4). xezim 0.11.7 selects the expected arm for all four calls.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/operators.vtest"
+        ],
+        "id": "sv_verilator_case_inside_collections",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 reports “Operator CASE expects a numeric Case Item operand” for a queue in a case inside statement. An array item contributes its elements to the set (IEEE 1800-2023 11.4.13, 12.5.4). xezim 0.11.7 selects the expected arm for all four calls.",
+        "upstream": []
+      },
+      "name": "operators::case_inside_collections",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
       "name": "operators::converts_function_arguments_using_actual_signedness",

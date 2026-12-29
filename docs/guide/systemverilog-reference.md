@@ -41,7 +41,7 @@ Module path delays and timing checks have [partial support](#partial-support).
 | `disable` (9.6.2) | Named blocks and module-scope tasks in the same instance | Targets in another instance. See also [call and scope restrictions](#timing-controls) |
 | Parallel blocks (9.3.2) | `fork` with `join`, `join_any` or `join_none` in `initial` and `always` processes | `fork` in `always_ff`. See [process scheduling](#timing-controls) for initialization and `final` |
 | `inside` expressions (11.4.13) | Individual values, ranges and array elements, including dynamic arrays, queues and associative arrays of integers | Arrays of handles or unpacked aggregates, and fixed-array expressions with side effects |
-| `case … inside` (12.5.4) | Individual values, ranges, and fixed arrays or subarrays of packed values or strings | Dynamic arrays, queues, associative arrays and array properties as items. A case can compile and miss a matching element |
+| `case … inside` (12.5.4) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. An associative array contributes its values. The first matching arm wins | Arrays of handles or unpacked structures and nested dynamic containers |
 | System tasks and functions (20, 21, Annex D) | Examples include `$time`, `$display` and `$sreadmemh`. See [I/O and formatting restrictions](#formatted-output-to-strings) | Examples include `$countdrivers`, `$save` and `$restart`. Celox diagnoses unimplemented calls by name even in unused code |
 
 ### Ports, nets, `defparam`, and gate primitives {#ports-and-gates}
