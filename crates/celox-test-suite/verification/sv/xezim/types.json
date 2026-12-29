@@ -46,6 +46,17 @@
     },
     {
       "category": "Types",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 3 descriptions, 0 errors, 0 warnings\nSimulation error: Undeclared identifier 'Ready' at <case>/source_0.sv:8:22\n",
+      "expectation": "Simulation",
+      "name": "types::enum_members_on_function_results",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "types::enum_methods_in_combinational_and_sequential_logic",

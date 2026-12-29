@@ -2709,8 +2709,8 @@ fn enum_literal_fits_base_type(literal: &typecheck::IntegralLiteral, base: ExprT
     (&literal.value >> base.width) == expected
 }
 
-/// Collect enum member constants declared by module-level typedefs and
-/// variable declarations. Native initializer nodes may reference preceding members;
+/// Collect enum member constants declared in the module. Native
+/// initializer nodes may reference preceding members;
 /// implicit successors and type coercion retain the existing semantic kernel.
 pub(super) fn enum_member_constants_from_scope(
     syntax_tree: &AnalysisContext<'_>,
@@ -2731,6 +2731,40 @@ pub(super) fn enum_member_constants_from_scope(
     )
 }
 
+/// An inline enum introduces its member names in the declaring scope.
+/// A function result belongs to that scope, while the formals are local
+/// to the subroutine (6.19, 13.4).
+pub(super) fn inline_enum(
+    native: &celox_sv_syntax::Declarations,
+    id: celox_sv_syntax::BodyItemId,
+) -> Option<(
+    celox_sv_syntax::TypeId,
+    Option<celox_sv_syntax::TypeAliasId>,
+)> {
+    use celox_sv_syntax::{BodyItemKind, DataDeclaration, DataTypeKind, TypeAliasTarget};
+    let (data_type, alias) = match native.body_item(id).kind {
+        BodyItemKind::TypeAlias(alias) => {
+            let TypeAliasTarget::DataType(id) = native.type_alias(alias).target else {
+                return None;
+            };
+            (id, Some(alias))
+        }
+        BodyItemKind::Data(id) => match native.data_declaration(id) {
+            DataDeclaration::Variables(declaration) | DataDeclaration::Constructed(declaration) => {
+                (declaration.data_type, None)
+            }
+            DataDeclaration::Unconverted(_) => return None,
+        },
+        BodyItemKind::Subroutine(id) if native.subroutine(id).scope.is_empty() => {
+            (native.subroutine(id).return_type?, None)
+        }
+        BodyItemKind::Dpi(id) => (native.dpi_declaration(id).return_type?, None),
+        _ => return None,
+    };
+    matches!(native.data_type(data_type).kind, DataTypeKind::Enum { .. })
+        .then_some((data_type, alias))
+}
+
 pub(super) fn enum_member_constants_from_items(
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -2740,26 +2774,9 @@ pub(super) fn enum_member_constants_from_items(
     parameter_overrides: &HashMap<String, ConstExpr>,
     generate_scope: Option<&str>,
 ) -> Result<EnumMemberConstants, AnalyzerError> {
-    use celox_sv_syntax::{BodyItemKind, DataDeclaration, DataTypeKind, TypeAliasTarget};
+    use celox_sv_syntax::{BodyItemKind, DataTypeKind};
     let native = syntax_tree.declarations();
-    let enum_type = |id| {
-        let (data_type, alias) = match native.body_item(id).kind {
-            BodyItemKind::TypeAlias(alias) => {
-                let TypeAliasTarget::DataType(id) = native.type_alias(alias).target else {
-                    return None;
-                };
-                (id, Some(alias))
-            }
-            BodyItemKind::Data(id) => match native.data_declaration(id) {
-                DataDeclaration::Variables(declaration)
-                | DataDeclaration::Constructed(declaration) => (declaration.data_type, None),
-                DataDeclaration::Unconverted(_) => return None,
-            },
-            _ => return None,
-        };
-        matches!(native.data_type(data_type).kind, DataTypeKind::Enum { .. })
-            .then_some((data_type, alias))
-    };
+    let enum_type = |id| inline_enum(native, id);
     // The module or generate scope binds the complete parameter list.
     // Only the prefix preceding an enum can contribute to its members.
     let Some(last_enum) = declarations.iter().rposition(|id| enum_type(*id).is_some()) else {
