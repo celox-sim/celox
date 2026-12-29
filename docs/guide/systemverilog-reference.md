@@ -165,6 +165,11 @@ Celox reports a run-time error only if the call reaches the fork (13.4.4).
 A `fork … join_none` in a [`final` procedure](#final-procedures) initializes
 its child processes, but they never start.
 
+Use `process::self()` to get a handle to the current process. SystemVerilog
+forbids constructing or extending the built-in `process` class (9.7).
+A function cannot suspend its own process or call the `await()` task
+directly (9.7, 13.4).
+
 | Construct | Not supported |
 | --- | --- |
 | **Named blocks and `disable` (9.3.4, 9.3.5, 9.6.2, 23.8)** | Forks with `join_none`, overlapping activations, process-sensitive operations, or multiple call sites for an enclosing task. Task targets outside module scope. For ordinary tasks without a DPI import or export, indirect, reentrant, detached, or process-sensitive calls. Labels on non-block statements and other hierarchical paths. Module-qualified targets in generate or subroutine scopes, under intervening named scopes, or with conflicting names |
@@ -327,14 +332,12 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
   - Constant out-of-range part-selects of structure members, and continuous assignments to out-of-range part-selects of array elements or inner packed dimensions ([#88](https://github.com/celox-sim/celox/issues/88)).
   - Run-time part-selects and element selects of a member of an element of a packed array of structures that is itself a member of a packed structure, such as `s.regs[i].q[j +: 4]`.
   - Reduction operators in parameter expressions ([#456](https://github.com/celox-sim/celox/issues/456)).
-  - Type operator (6.23): comparing a type reference with a value, range items in a `case` on a type, and applying `type(...)` to an expression that reads a port or to any expression in a generate block.
+  - With an input port `data_in`, Celox accepts `var type(data_in) copy;` in an `initial` block but rejects it at module scope (6.23). In a generate block, Celox rejects `var type(word) copy;` when `word` is a variable declared earlier in that block.
   - `$typename` <a id="type-names"></a> (20.6.1): rejects types without one exact spelling instead of inventing system-generated names — anonymous enumerations, structs, and unions, soft and tagged unions, unpacked structures with unpacked array members, packed arrays of enumerations or of signed typedefs, classes with non-integral value parameters, and operands other than names, data types and calls with a declared result type (such as `$typename(a + b)`). Virtual interface types (unspecified in 20.6.1) are written as declared (`virtual bus_if`, `virtual bus_if.mp`, `virtual bus_if#(8, 4)`).
   - Unpacked array parameters hold their value from simulation start. In constant expressions, element selects support 1D arrays of packed integral values, including X/Z bits. Their packed dimensions can be selected unless the element is a packed array of a signed named type. Whole unpacked arrays cannot be used as constants.
 - **Processes and subroutines:**
   - Package and `$unit` timed tasks with `static` arguments.
-  - Constructing or extending the built-in `process` class; suspending a process's own thread or calling `await()` from a function.
   - Loops: procedural loops unroll at most 10,000 iterations; combinational loops with a run-time trip count must be counted `for` loops; loop-generate constructs within one module are rejected past 1,000,000 iterations in all; recursive constant-function expansion in generate constructs is rejected.
-  - `final` procedures <a id="final-procedures"></a>: timing controls, calls to user tasks (including through functions), and functions that schedule events after returning (13.4.4) are rejected; detached `fork … join_none` children declared in a `final` procedure are initialized but never start (see [Execution model](#celox-execution-model)).
   - Named subroutine arguments: calls whose selection indices have procedural effects, and method defaults using the receiver in an `always_comb` or `assign` call when the receiver or an earlier argument reading the object has effects.
   - `%m` (21.2.1.5) in a subroutine that runs in another instance's code (a hierarchical call, a call through a virtual interface or an interface port, an override of a class of a module) names the subroutine's own instance, except in two shapes where it names the calling instance: a subroutine imported through a port of an interface without data members, and an override of a class of a module that reads no item of the module ([#4642](https://github.com/celox-sim/celox/issues/4642)).
 
@@ -1143,7 +1146,12 @@ which designs need the timed `Simulation` API and what the host can observe.
   rejects a clock. A clock on a waited input that another event is computed
   from (a gated clock, an inverted reset) is not compiled into the
   scheduler's time slots, so each of its edges is a step of the host.
-- **Termination.** `final` procedures run once on `$finish`, `$fatal`, or an
+- **Termination.** <a id="final-procedures"></a> A `final` procedure follows
+  the statement rules for functions (9.2.3). Its own thread cannot use
+  timing controls or call user tasks. It cannot call a function that
+  schedules an event that can only become active after the function
+  returns (13.4.4).
+  `final` procedures run once on `$finish`, `$fatal`, or an
   explicit `Simulation::finish()`; an idle `step()` or the end of
   `run_until()` does not terminate the reusable Rust simulation. No
   scheduled events run afterwards, so a nonblocking assignment made
