@@ -1,1 +1,6 @@
-Keep escaped signal names consistent between hierarchical lookup and the binding of an indexed member (#7422).
+Revision history for #7422:
+
+rev 2 (content) 2026-12-29 06:53 UTC — Keep escaped signal names consistent between hierarchical lookup and the binding of an indexed member (#7422).
+rev 1 (initial) 2026-12-29 06:53 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7422,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"aac4b0a2bc09c0068ad57c67c5914f67e27e804a","timestamp_iso":"2026-12-29T06:53:36Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"aac4b0a2bc09c0068ad57c67c5914f67e27e804a","new_sha":"543fcfc4113ef003ca97d76e7dce2709fdd5e141","timestamp_iso":"2026-12-29T06:53:36Z","reason":"Keep escaped signal names consistent between hierarchical lookup and the binding of an indexed member (#7422).","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/aac4b0a2bc09c0068ad57c67c5914f67e27e804a...543fcfc4113ef003ca97d76e7dce2709fdd5e141"}]} -->
