@@ -759,6 +759,7 @@ impl Bindings {
                                 && matches!(
                                     data.kind,
                                     DataTypeKind::Enum { .. }
+                                        | DataTypeKind::TypeOf(_)
                                         | DataTypeKind::Struct {
                                             packed: false,
                                             union: false,

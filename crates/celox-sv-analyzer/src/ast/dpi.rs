@@ -467,7 +467,7 @@ pub(super) fn imports(
     items: &[generate::Item],
     tree: &AnalysisContext<'_>,
     session: &mut Session,
-    type_aliases: &TypeAliases,
+    dimensions: &PackedDimensions,
 ) -> Result<Vec<DpiImport>, AnalyzerError> {
     let syntax = tree.declarations();
     let mut imports = Vec::new();
@@ -484,9 +484,10 @@ pub(super) fn imports(
                 if session.declarations_only && declaration.kind == celox_sv_syntax::DpiKind::Task {
                     continue;
                 }
-                // Types are bound in the scope of the declaration.
-                let aliases = item.type_aliases(type_aliases);
-                let context = PackedDimensions::new(HashMap::default(), &item.env, &*aliases);
+                // A type reference such as type(READY) needs the declarations
+                // of constants and variables as well as their values (6.23).
+                // Generate items also bind their local types here.
+                let context = item.dimensions(dimensions);
                 let import = import(id, tree, session, &context)?;
                 if !names.insert((item.scope_name(), import.name().to_owned())) {
                     return Err(unsupported(format!(
@@ -507,7 +508,7 @@ pub(super) fn imports(
                     items,
                     tree,
                     session,
-                    type_aliases,
+                    dimensions,
                     &mut exports,
                 )?;
             }
@@ -525,7 +526,7 @@ fn export(
     items: &[generate::Item],
     tree: &AnalysisContext<'_>,
     session: &mut Session,
-    type_aliases: &TypeAliases,
+    dimensions: &PackedDimensions,
     exports: &mut HashMap<(String, String), String>,
 ) -> Result<(), AnalyzerError> {
     let syntax = tree.declarations();
@@ -562,8 +563,7 @@ fn export(
     }
     // Exports have the type restrictions of imports, and no open arrays
     // (35.7, 35.5.6). Bind types in the subroutine's scope.
-    let aliases = item.type_aliases(type_aliases);
-    let context = PackedDimensions::new(HashMap::default(), &item.env, &*aliases);
+    let context = item.dimensions(dimensions);
     let ports = subroutine.ports.iter().flatten().chain(
         subroutine
             .port_declarations
