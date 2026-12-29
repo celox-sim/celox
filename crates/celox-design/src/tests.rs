@@ -1,5 +1,59 @@
 use super::*;
 
+#[test]
+fn ambiguous_choices_merge_one_element_at_a_time() {
+    let mut layout = ConditionalLayout {
+        width: 12,
+        element_width: 4,
+        element: ConditionalElement::Logic,
+    };
+    // The high nibbles differ and the low nibbles share an unknown
+    // bit. Only the middle element compares equal.
+    let a = (BigUint::from(0xf74au16), BigUint::from(2u8));
+    let b = (BigUint::from(0x934au16), BigUint::from(2u8));
+    assert_eq!(
+        layout.merge_elements(a.clone(), b.clone()),
+        Some((0xf4fu16.into(), 0xf0fu16.into())),
+    );
+    layout.element = ConditionalElement::Bits;
+    assert_eq!(
+        layout.merge_elements(a.clone(), b.clone()),
+        Some((0x40u8.into(), BigUint::default())),
+    );
+    layout.element = ConditionalElement::Real(FloatPrecision::F32);
+    assert!(layout.merge_elements(a.clone(), b.clone()).is_none());
+    layout.element_width = 0;
+    assert!(layout.merge_elements(a, b).is_none());
+}
+
+#[test]
+fn ambiguous_choices_compare_floats_at_unaligned_offsets() {
+    let layout = ConditionalLayout {
+        width: 69,
+        element_width: 69,
+        element: ConditionalElement::Record(
+            ConditionalRecord {
+                default_value: 7u8.into(),
+                default_mask: 4u8.into(),
+                four_state: true,
+                floats: vec![(5, FloatPrecision::F64)],
+            }
+            .into(),
+        ),
+    };
+    let row = |n: f64| {
+        (
+            (BigUint::from(n.to_bits()) << 5usize) | BigUint::from(9u8),
+            BigUint::default(),
+        )
+    };
+    assert_eq!(layout.merge_elements(row(-0.0), row(0.0)), Some(row(-0.0)));
+    assert_eq!(
+        layout.merge_elements(row(f64::NAN), row(f64::NAN)),
+        Some((7u8.into(), 4u8.into())),
+    );
+}
+
 /// Applying the runs to a target equals the packed merge: written bits
 /// take the value, unwritten bits keep the target's.
 #[test]

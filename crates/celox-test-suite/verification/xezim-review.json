@@ -1930,6 +1930,10 @@
     "sv_implicit_nested_module": {
       "title": "An uninstantiated portless nested module does not expose the value of its implicit instance",
       "standard": "IEEE 1800-2023 23.4"
+    },
+    "sv_ambiguous_array_parameter_elements": {
+      "title": "An ambiguous conditional on unpacked array parameters merges each bit independently instead of defaulting unequal elements",
+      "standard": "IEEE 1800-2023 11.4.11 and Table 7-1"
     }
   },
   "cases": [
@@ -8883,6 +8887,14 @@
       "classification": "xezim_bug",
       "bug": "sv_implicit_nested_module",
       "note": "The portless nested counter has no explicit instantiation, so its implicit instance is named counter. In an isolated top, xezim 0.11.7 prints X for counter.n and 6 for chosen.n after initialization. Instantiating counter explicitly and reading that instance gives 23 for observed, as does using two explicit top-level definitions. With only counter present, its implicit instance reads X and an explicit one reads 17."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::ambiguous_array_parameter_conditionals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ambiguous_array_parameter_elements",
+      "note": "The equal element 11 survives. The unequal int elements default to zero, so the sum is 11. With the two explicit arrays '{11,12,13} and '{11,14,9} in an isolated top, xezim 0.11.7 prints 11,12,9 for both a localparam and a parameter override with 2'b0z or 1'bx as selector. Changing the element type to logic [7:0] gives 00001011,000011x0,00001x01. Selectors 1'b1 and 1'b0 return the corresponding complete arrays."
     }
   ]
 }

@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::ambiguous_array_parameter_conditionals at 2533:3: assert_eq sum: expected 0xb, got 0x20",
+      "expectation": "Simulation",
+      "name": "hierarchy::ambiguous_array_parameter_conditionals",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::array_parameter_elements_forward_generated_values",

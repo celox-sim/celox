@@ -2481,6 +2481,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unable to evaluate parameter a value",
                         ),
+                        ("xezim", "hierarchy::ambiguous_array_parameter_conditionals") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq sum: expected 0xb, got 0x20",
+                        ),
                         ("xezim", "hierarchy::array_parameter_typedef_copies_and_initializers") => {
                             (
                                 "mismatch",
@@ -2513,7 +2518,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         }
                         (
                             "icarus",
-                            "hierarchy::generated_array_parameters_in_instance_overrides"
+                            "hierarchy::ambiguous_array_parameter_conditionals"
+                            | "hierarchy::generated_array_parameters_in_instance_overrides"
                             | "hierarchy::imported_array_constants_in_generate_conditions"
                             | "hierarchy::wide_array_parameter_elements",
                         ) => (

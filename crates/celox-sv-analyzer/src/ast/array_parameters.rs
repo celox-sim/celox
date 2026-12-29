@@ -194,11 +194,20 @@ fn array_value(
             then_expression,
             else_expression,
         } => {
-            let condition = constant_binding::bind(condition, tree, session, dims)?
+            let Some(condition) = constant_binding::bind(condition, tree, session, dims)?
                 .and_then(|value| eval_ast_const_expr(&tree.functions, &value, &dims.const_env))
-                .ok_or_else(|| {
-                    unsupported("nonconstant or ambiguous condition in array parameter argument")
-                })?;
+            else {
+                // Let the typed conditional retain every X and Z until
+                // the array operands have been frozen in this scope.
+                let actual =
+                    instances::array_argument_shape(id, tree, session, dims).ok_or_else(|| {
+                        unsupported(
+                            "nonconstant condition or incompatible array parameter operands",
+                        )
+                    })?;
+                return bound_patterns::from_array_parameter(id, tree, session, dims, &actual)?
+                    .lower(tree, session, shape, dims);
+            };
             let then_value = array_value(then_expression, shape, name, tree, session, dims)?;
             let else_value = array_value(else_expression, shape, name, tree, session, dims)?;
             Ok(if condition != 0 {
@@ -238,11 +247,12 @@ pub(super) fn selected_branch(
         else_expression,
     } = native.expression(selected).kind
     {
-        let condition = constant_binding::bind(condition, tree, session, dims)?
+        let Some(condition) = constant_binding::bind(condition, tree, session, dims)?
             .and_then(|value| eval_ast_const_expr(&tree.functions, &value, &dims.const_env))
-            .ok_or_else(|| {
-                unsupported("nonconstant or ambiguous condition in array parameter argument")
-            })?;
+        else {
+            // Freeze a four-state condition together with both operands.
+            break;
+        };
         selected = expression_binding::ungroup(
             if condition != 0 {
                 then_expression

@@ -583,6 +583,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "generate::let_scopes_in_generate_blocks",
                 "hierarchical_references::nested_module_keeps_its_own_ports",
                 "hierarchical_references::unqualified_calls_search_enclosing_instances",
+                "hierarchy::ambiguous_array_parameter_conditionals",
                 "hierarchy::array_parameter_typedef_copies_and_initializers",
                 "hierarchy::generated_array_parameters_in_instance_overrides",
                 "hierarchy::hierarchical_parameter_packed_dimensions",
