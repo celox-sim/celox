@@ -4281,6 +4281,73 @@ void edit(payload_t *data) { data->lanes[0]++; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callback_layout_uses_the_shadowing_generated_array() {
+        let sv = r#"module top;
+    localparam int S[2:1] = '{2,4};
+    if (1) begin: g
+        localparam int S[2:1] = '{8,40};
+        Child #(.S(S)) u();
+    end
+endmodule
+module Child #(parameter int S[2:1]='{1,2});
+    typedef struct { int items[S[2]]; bit [S[1]-1:0] word; } item_t;
+    import "DPI-C" context task invoke(input item_t v, output item_t result);
+    export "DPI-C" task plus;
+    task automatic plus(input item_t v, output item_t result);
+        #1;
+        result = v;
+        result.items[7]++;
+        result.word++;
+    endtask
+    item_t a,b;
+    initial begin
+        a.word = 40'h123456789a;
+        a.items[7] = 7;
+        invoke(a,b);
+        if ($time != 1 || b.items[7] != 8 || b.word != 40'h123456789b) $fatal(1);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int invoke(const item_t *v, item_t *result) { return plus(v, result); }"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_widths_follow_array_parameters_through_generated_instances() {
+        let sv = r#"module Child #(parameter int W[1:0] = '{2,4});
+    import "DPI-C" context function void change(inout bit [W[0]-1:0] data, input int widths[]);
+    bit [39:0] data;
+    initial begin
+        data = 3;
+        change(data,W);
+        if (data != 40'h56_00000003) $fatal(1,"callback width");
+        $display("PASS");
+    end
+endmodule
+module Bridge #(parameter int WIDTHS[5:4] = '{1,2});
+    if (WIDTHS[5] == 8) begin: g
+        Child #(.W(WIDTHS)) u();
+    end
+endmodule
+package p;
+    localparam int values[5:4] = '{8,40};
+endpackage
+module top;
+    Bridge #(.WIDTHS(p::values)) b();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void change(svBitVecVal *data, const svOpenArrayHandle widths) {
+    int *p = svGetArrayPtr(widths);
+    if (p && p[0] == 40 && p[1] == 8 && svLeft(widths,1) == 1 && svRight(widths,1) == 0)
+        data[1] = 0x56;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callback_vector_uses_array_parameter_element_width() {
         let sv = r#"module top;
     localparam int WIDTHS[2] = '{8, 40};

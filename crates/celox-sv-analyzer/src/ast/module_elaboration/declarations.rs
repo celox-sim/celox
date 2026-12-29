@@ -3,6 +3,19 @@
 use super::*;
 
 impl ScopeElaboration<'_> {
+    /// Array parameters have a signal shape even when we only need
+    /// declarations, as for DPI-C callback specialization.
+    pub(super) fn parameter_signals(&mut self) {
+        self.signals.extend(
+            self.array_parameters
+                .iter()
+                .map(|parameter| parameter.signal.clone()),
+        );
+        // The array parameters of the packages the module uses are constant
+        // signals of the module, like its own.
+        self.signals.extend(self.imported.signals.iter().cloned());
+    }
+
     /// The ports and signals of the scope, with those of the packages it uses,
     /// and the static properties of its class specializations.
     pub(super) fn ports_and_signals(
@@ -48,14 +61,7 @@ impl ScopeElaboration<'_> {
         }
         self.signals =
             signals_from_scope(syntax_tree, session, &self.const_env, &self.type_aliases)?;
-        self.signals.extend(
-            self.array_parameters
-                .iter()
-                .map(|parameter| parameter.signal.clone()),
-        );
-        // The array parameters of the packages the module uses are constant
-        // signals of the module, like its own.
-        self.signals.extend(self.imported.signals.iter().cloned());
+        self.parameter_signals();
         // A package declares its own variables: the references to them that
         // its imports carry, which the specializations of another package
         // share (see `Packages::analyze_packages`), are not taken.
