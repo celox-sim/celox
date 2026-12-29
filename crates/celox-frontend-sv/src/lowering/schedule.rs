@@ -1051,6 +1051,7 @@ fn schedule_sources_collecting(
                                 .find(|module| module.name() == keys[id].name)
                         })
                 };
+                let mut interface_calls = Vec::new();
                 let analyzed_ir = loop {
                     // The callees whose analyses are done. The scan of the
                     // module's names also finds calls in inactive generate
@@ -1058,7 +1059,7 @@ fn schedule_sources_collecting(
                     // once the analysis needs it.
                     let mut callees = Vec::new();
                     let mut waiting = Vec::new();
-                    let mut aliases = Vec::new();
+                    let mut aliases = interface_calls.clone();
                     for call in &calls {
                         let (id, name) = call.callee()?;
                         // A call back to this instance needs no imported body.
@@ -1161,7 +1162,32 @@ fn schedule_sources_collecting(
                                 )? => {}
                             // Calls left unbound by an interface instance and
                             // its host follow the host's upward path (23.8).
-                            Some((components, _)) => {
+                            Some((components, scope)) => {
+                                let mut binding = None;
+                                let mut qualified = None;
+                                let mut local = None;
+                                if let Some(scope) = scope
+                                    && !scope.blocks.is_empty()
+                                    && components.len() > 1
+                                    && components[0] != "$root"
+                                {
+                                    binding = Some(sv::InterfaceBodyScope::call_key(
+                                        &scope.handle,
+                                        &components.join("."),
+                                    ));
+                                    match hierarchy::interface_call(
+                                        &hierarchy, module_id, scope, components,
+                                    )? {
+                                        Some(hierarchy::InterfaceCall::Local(name)) => {
+                                            local = Some(name)
+                                        }
+                                        Some(hierarchy::InterfaceCall::Sibling(path)) => {
+                                            qualified = Some(path)
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                let components = qualified.as_deref().unwrap_or(components);
                                 let path = components.join(".");
                                 if waiting.iter().any(|(written, _)| *written == path) {
                                     if waiting
@@ -1176,6 +1202,19 @@ fn schedule_sources_collecting(
                                     }
                                     // The callee's own analysis is still to come.
                                     break None;
+                                }
+                                if let Some(key) = binding {
+                                    let declared = local.is_some();
+                                    let alias = (key, local.unwrap_or_else(|| path.clone()));
+                                    if !interface_calls.contains(&alias) {
+                                        interface_calls.push(alias);
+                                        // A generated declaration or a previously imported
+                                        // body is already available in the host.
+                                        if declared || calls.iter().any(|call| call.written == path)
+                                        {
+                                            continue;
+                                        }
+                                    }
                                 }
                                 match hierarchy::bind(
                                     &hierarchy,

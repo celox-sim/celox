@@ -309,6 +309,22 @@ impl GenerateScopes {
         if self.subroutines.is_empty() {
             return None;
         }
+        self.find_enclosing_call(instance, components, |_, name| name)
+    }
+
+    /// Visit the path of a call relative to each enclosing generate
+    /// block, starting in the block where the child was instantiated.
+    /// A path can name a subroutine of the block itself or lead into a
+    /// sibling instance, whose contents the elaborated hierarchy knows.
+    pub fn find_enclosing_call<'a, T>(
+        &'a self,
+        instance: &str,
+        components: &[String],
+        mut visit: impl FnMut(&[String], Option<&'a str>) -> Option<T>,
+    ) -> Option<T> {
+        if self.subroutines.is_empty() && components.len() == 1 {
+            return None;
+        }
         // An escaped component can contain dots. It keeps its whitespace
         // terminator before a generate index or the next component (5.6.1).
         let mut path = Vec::new();
@@ -330,10 +346,12 @@ impl GenerateScopes {
         while !path.is_empty() {
             let count = path.len();
             path.extend_from_slice(components);
-            if let Some((name, private)) = self.subroutines.get(&path)
-                && *private < prefix
-            {
-                return Some(name);
+            let local = self
+                .subroutines
+                .get(&path)
+                .and_then(|(name, private)| (*private < prefix).then_some(name.as_str()));
+            if let Some(found) = visit(&path, local) {
+                return Some(found);
             }
             prefix -= path[count - 1].len() + 1;
             path.truncate(count - 1);

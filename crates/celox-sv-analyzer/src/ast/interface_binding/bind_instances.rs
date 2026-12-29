@@ -72,6 +72,7 @@ impl ModuleBinding<'_> {
                 self.caller_symbols = caller.symbols.unwrap();
                 let mut current = self.caller_symbols.clone();
                 current.extend(&self.imported);
+                current.local_calls.clone_from(&self.imported.local_calls);
                 let tree = &tree.importing(Arc::new(current.clone()));
                 let tree = &tree.with_functions(current.constant_functions.clone());
                 let items = generate::items_and_parameters(
@@ -369,7 +370,13 @@ impl ModuleBinding<'_> {
                 let parent = Arc::new(CallScope {
                     module: self.name.clone(),
                     root: timescales::is_design_root(tree, &self.name),
-                    handle: handle.clone(),
+                    instance: crate::InterfaceBodyScope {
+                        handle: handle.clone(),
+                        blocks: generated_item
+                            .as_ref()
+                            .map_or_else(Vec::new, |item| item.blocks().to_vec()),
+                        interface: interface_name.clone(),
+                    },
                     declarations: declarations.clone(),
                     signatures: calls.signatures.clone(),
                     generated: calls.generated.clone(),
@@ -414,12 +421,7 @@ impl ModuleBinding<'_> {
                         self.imported.declarations_only,
                         &outward,
                     )
-                    .map_err(|error| {
-                        let blocks = generated_item
-                            .as_ref()
-                            .map_or(&[][..], |item| item.blocks());
-                        instance_body_reference(error, &handle, blocks, &interface_name)
-                    })
+                    .map_err(|error| instance_body_reference(error, &parent))
                 }?;
                 // The signals the body's outward names denote are this
                 // scope's, which declares them: the body holds them as their
@@ -754,44 +756,34 @@ fn home_sites(symbols: &mut crate::ast::scope::ScopeSymbols, handle: &str) {
     }
 }
 
-/// A hierarchical name that the body of interface instance `handle` does
-/// not declare is searched for from the scope that instantiates it, and
-/// upward from there (IEEE 1800-2023 23.8): the error says which instance,
-/// so that its parent resolves the name. A name of the body of an instance
-/// nested in another interface's body is not resolved.
-fn instance_body_reference(
-    error: AnalyzerError,
-    handle: &str,
-    blocks: &[String],
-    interface: &str,
-) -> AnalyzerError {
+/// A deferred call already names the interface in the module where
+/// lookup continues. A signal needs an outward binding on the immediate
+/// instance, which is not supported across nested interfaces.
+fn instance_body_reference(error: AnalyzerError, scope: &CallScope) -> AnalyzerError {
     match error {
         AnalyzerError::HierarchicalReference {
             path,
             components,
             interface: None,
-        } => AnalyzerError::HierarchicalReference {
-            path,
-            components,
-            interface: Some(Box::new(crate::InterfaceBodyScope {
-                handle: handle.to_string(),
-                blocks: blocks.to_vec(),
-                interface: interface.to_string(),
-            })),
-        },
-        AnalyzerError::HierarchicalReference {
-            path,
-            interface: Some(_),
-            ..
-        } => unsupported(format!(
-            "hierarchical name `{path}` in the body of an interface instance nested in interface instance `{handle}`"
-        )),
+        } => {
+            if let Some(parent) = &scope.parent {
+                return unsupported(format!(
+                    "hierarchical name `{path}` in the body of an interface instance nested in interface instance `{}`",
+                    parent.instance.handle
+                ));
+            }
+            AnalyzerError::HierarchicalReference {
+                path,
+                components,
+                interface: Some(Box::new(scope.instance.clone())),
+            }
+        }
         AnalyzerError::WithWarnings { error, warnings } => AnalyzerError::WithWarnings {
-            error: Box::new(instance_body_reference(*error, handle, blocks, interface)),
+            error: Box::new(instance_body_reference(*error, scope)),
             warnings,
         },
         AnalyzerError::WithLocation { error, location } => AnalyzerError::WithLocation {
-            error: Box::new(instance_body_reference(*error, handle, blocks, interface)),
+            error: Box::new(instance_body_reference(*error, scope)),
             location,
         },
         error => error,

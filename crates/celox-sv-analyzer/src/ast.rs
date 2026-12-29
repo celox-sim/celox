@@ -305,8 +305,9 @@ pub struct ResolvedHierarchy<'a> {
     pub objects: HierarchicalObjects<'a>,
     /// Variables and nets that other modules force through hierarchical names.
     pub forced: &'a [String],
-    /// Paths back to the calling instance and the local subroutine names
-    /// they denote. Such a call uses the original body, defaults and scope.
+    /// Aliases for subroutines available in this instance. These include
+    /// paths back to its own declarations and the names interface bodies
+    /// use for subroutines the host imports.
     pub local_calls: &'a [(String, String)],
 }
 

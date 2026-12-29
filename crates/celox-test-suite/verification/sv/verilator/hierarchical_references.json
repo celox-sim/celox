@@ -13,6 +13,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:9:20: Can't find definition of 'adjust' in dotted task/function: 'src.adjust'\n                               : ... note: In instance 'celox_suite_tb.dut.c'\n    9 |         return src.adjust(40);\n      |                    ^~~~~~\n        ... Known scopes under 'adjust': <no instances found>\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Internal Error: <case>/source_0.sv:9:20: ../V3Task.cpp:248: Unlinked task\n                                               : ... note: In instance 'celox_suite_tb.dut.c'\n    9 |         return src.adjust(40);\n      |                    ^~~~~~\n                        ... This fatal error may be caused by the earlier error(s); resolve those first.\n",
+      "expectation": "Simulation",
+      "name": "hierarchical_references::interface_calls_choose_the_sibling_of_each_instance",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:4:18: Can't find definition of task/function: 'adjust'\n    4 |         result = adjust(40);\n      |                  ^~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:5:9: Can't find definition of task/function: 'finish_value'\n    5 |         finish_value(result);\n      |         ^~~~~~~~~~~~\n%Error: Exiting due to 2 error(s)\n",
       "expectation": "Simulation",
       "name": "hierarchical_references::interface_calls_in_enclosing_instances",

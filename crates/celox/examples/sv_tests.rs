@@ -1691,6 +1691,190 @@ int request(int value, int *answer) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_calls_use_the_sibling_in_each_generate_iteration() {
+        let sv = r#"module Source #(parameter int BIAS = 0);
+    import "DPI-C" context function int request(input int value);
+    export "DPI-C" function respond;
+    function automatic int respond(input int value);
+        return value + BIAS;
+    endfunction
+endmodule
+module Client(output int value);
+    initial value = src.request(40);
+endmodule
+module top;
+    Source #(.BIAS(3)) src();
+    int selected[2], outer;
+    for (genvar i = 0; i < 2; i++) begin : row
+        Source #(.BIAS(i + 1)) src();
+        Client c(selected[i]);
+    end
+    Client c(outer);
+    initial begin
+        #1;
+        if (selected[0] != 41 || selected[1] != 42 || outer != 43)
+            $fatal(1, "wrong instance");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int request(int value) {
+    int result = respond(value);
+    const char *name = result == 41 ? "top.row[0].src" :
+                       result == 42 ? "top.row[1].src" : "top.src";
+    svScope target = svGetScopeFromName(name);
+    return target && target == svGetScope() ? result : -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_generated_calls_keep_each_interface_registration() {
+        let sv = r#"interface Leaf;
+    initial if (g.f(.v(40)) != 42) $fatal(1, "generated call");
+endinterface
+interface Host;
+    import "DPI-C" context function int outer(input int v);
+    initial if (outer(1) != 11) $fatal(1, "interface call");
+    if (1) begin : g
+        import "DPI-C" context function int f(input int v);
+        Leaf child();
+    end
+endinterface
+module top;
+    Host h();
+    initial begin #1; $display("PASS"); end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int f(int v) {
+    const char *p = svGetNameFromScope(svGetScope());
+    return p && !strcmp(p, "top.h.g") ? v + 2 : -1;
+}
+int outer(int v) {
+    const char *p = svGetNameFromScope(svGetScope());
+    return p && !strcmp(p, "top.h") ? v + 10 : -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_nested_generated_interfaces_reach_an_enclosing_module() {
+        let sv = r#"interface Leaf;
+    initial begin
+        int value;
+        d.read_value(value);
+        if (top.request(.value(40)) != 42 || top.f() != 7 || g.f() != 21 ||
+                d.f() != 23 || value != 25)
+            $fatal(1, "enclosing call");
+    end
+endinterface
+interface Host;
+    if (1) begin : g
+        function automatic int f();
+            return 21;
+        endfunction
+        Leaf child();
+    end
+endinterface
+module top;
+    import "DPI-C" context function int request(input int value);
+    function automatic int f();
+        return 7;
+    endfunction
+    if (1) begin : d
+        function automatic int f();
+            return 23;
+        endfunction
+        task automatic read_value(output int value);
+            value = 25;
+        endtask
+        Host same_block();
+    end
+    Host flat();
+    if (1) begin : wrap
+        Host h();
+    end
+    initial begin #1; $display("PASS"); end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int request(int value) {
+    const char *name = svGetNameFromScope(svGetScope());
+    return name && !strcmp(name, "top") ? value + 2 : -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_interface_calls_use_the_sibling_of_each_instance() {
+        let sv = r#"module Source #(parameter int BIAS = 0);
+    import "DPI-C" context function int request(input int value);
+    export "DPI-C" function respond;
+    function automatic int respond(input int value);
+        return value + BIAS;
+    endfunction
+endmodule
+interface Client;
+    function automatic int read_value();
+        return src.request(40);
+    endfunction
+endinterface
+module Empty;
+endmodule
+module top;
+    if (1) begin : src
+        import "DPI-C" context function int request(input int value);
+        export "DPI-C" function respond;
+        function automatic int respond(input int value);
+            return value + 3;
+        endfunction
+    end
+    int selected[2], nested[2], outer;
+    for (genvar i = 0; i < 2; i++) begin : row
+        Source #(.BIAS(i + 1)) src();
+        Client c();
+        initial selected[i] = c.read_value();
+        if (1) begin : inner
+            Empty src();
+            Client c();
+            initial nested[i] = c.read_value();
+        end
+    end
+    Client c();
+    initial outer = c.read_value();
+    initial begin
+        #1;
+        if (selected[0] != 41 || selected[1] != 42 || outer != 43 ||
+            nested[0] != 41 || nested[1] != 42)
+            $fatal(1, "wrong instance");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int request(int value) {
+    int result = respond(value);
+    const char *name = result == 41 ? "top.row[0].src" :
+                       result == 42 ? "top.row[1].src" : "top.src";
+    svScope target = svGetScopeFromName(name);
+    return target && target == svGetScope() ? result : -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_calls_start_in_the_enclosing_generate_block() {
         let sv = r#"module Client(output int result);
     initial result = request(40);

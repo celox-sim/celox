@@ -2262,6 +2262,30 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "duplicate instance name 'row.id[1]' in the same scope",
                         ),
+                        (
+                            "xezim",
+                            "hierarchical_references::calls_choose_a_sibling_in_the_enclosing_generate_block",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0x29, got 0x2b",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchical_references::interface_calls_choose_the_sibling_of_each_instance",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Can't find definition of 'adjust' in dotted task/function: 'src.adjust'",
+                        ),
+                        (
+                            "xezim",
+                            "hierarchical_references::interface_calls_choose_the_sibling_of_each_instance",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0x29, got 0x2b",
+                        ),
                         ("icarus", "virtual_interfaces::memberless_array_port_order")
                         | ("icarus", "virtual_interfaces::memberless_interface_port_identity") => (
                             "compile_error",

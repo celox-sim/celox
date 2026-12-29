@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "hierarchical_references::calls_choose_a_sibling_in_the_enclosing_generate_block at 1253:3: assert_eq first: expected 0x29, got 0x2b",
+      "expectation": "Simulation",
+      "name": "hierarchical_references::calls_choose_a_sibling_in_the_enclosing_generate_block",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 4 descriptions, 0 errors, 0 warnings\nSimulation error: duplicate instance name 'row.id[1]' in the same scope (IEEE 1800-2017 §23.3.2); a second #() override would silently apply to both instances\n",
       "expectation": "Simulation",
       "name": "hierarchical_references::escaped_instance_indices_are_separate_from_literal_brackets",
@@ -84,6 +95,17 @@
       "name": "hierarchical_references::interface_bodies_name_objects_from_the_scope_that_instantiates_them",
       "phase": "compile",
       "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "hierarchical_references::interface_calls_choose_the_sibling_of_each_instance at 1282:3: assert_eq first: expected 0x29, got 0x2b",
+      "expectation": "Simulation",
+      "name": "hierarchical_references::interface_calls_choose_the_sibling_of_each_instance",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

@@ -1898,6 +1898,10 @@
     "sv_escaped_instance_brackets": {
       "title": "An escaped instance name ending in brackets collides with an instance array element",
       "standard": "IEEE 1800-2023 5.6.1, 23.3.2"
+    },
+    "sv_generate_sibling_call": {
+      "title": "A hierarchical call skips the sibling in its enclosing generate block",
+      "standard": "IEEE 1800-2023 23.8, 23.8.1"
     }
   },
   "cases": [
@@ -8755,6 +8759,22 @@
       "classification": "xezim_bug",
       "bug": "sv_escaped_instance_brackets",
       "note": "The scalar named \\row.id[1] and element 1 of the array named \\row.id have distinct identifiers. Icarus and Verilator preserve their separate values, 42 and 7. xezim 0.11.7 rejects the two declarations as a duplicate instance named row.id[1]."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchical_references::calls_choose_a_sibling_in_the_enclosing_generate_block",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_generate_sibling_call",
+      "note": "Inside row[0], the call src.adjust(40) must use the Source with BIAS 1 in the same block. Icarus 13 and Verilator 5.052 return 41. xezim 0.11.7 returns 43, the result of calling the outer instance with BIAS 3."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchical_references::interface_calls_choose_the_sibling_of_each_instance",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_generate_sibling_call",
+      "note": "The interface instance row[0].c calls src.adjust(40) through its read_value function. Its sibling has BIAS 1, so the result is 41 as in Icarus 13. xezim 0.11.7 returns 43 from the outer instance. Verilator 5.052 and 5.054 reject the dotted call."
     }
   ]
 }

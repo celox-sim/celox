@@ -270,7 +270,7 @@ pub(super) struct ScopeSymbols {
     /// The functions and tasks of other instances that the scope's
     /// hierarchical names call (IEEE 1800-2023 23.8), by their signatures.
     pub hierarchical_subroutines: Vec<HierarchicalSubroutine>,
-    /// Hierarchical spellings of the calling instance's own subroutines.
+    /// Aliases for local subroutines and calls imported for interface bodies.
     pub local_calls: HashMap<String, String>,
     pub hierarchical_dpi: Vec<crate::ir::DpiImport>,
 }

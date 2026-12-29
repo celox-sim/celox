@@ -13,11 +13,31 @@ pub(super) type InstanceKey = (celox_sv_syntax::BodyItemId, usize);
 pub(super) struct CallScope {
     module: String,
     root: bool,
-    handle: String,
+    instance: crate::InterfaceBodyScope,
     declarations: Arc<HashSet<String>>,
     signatures: Arc<scope::ScopeSymbols>,
     generated: Option<crate::ir::GeneratedParameterLiterals>,
     parent: Option<Arc<CallScope>>,
+}
+
+/// A call that none of the enclosing interfaces binds is resolved by
+/// the module that instantiates the outermost one (23.8). Its generate
+/// path is the one the scheduler uses to look up a sibling or a local
+/// declaration and to bind the call on retry.
+pub(super) fn unresolved_call(
+    tree: &AnalysisContext<'_>,
+    components: Vec<String>,
+) -> AnalyzerError {
+    let interface = std::iter::successors(tree.interface_parent.as_deref(), |scope| {
+        scope.parent.as_deref()
+    })
+    .last()
+    .map(|scope| Box::new(scope.instance.clone()));
+    AnalyzerError::HierarchicalReference {
+        path: components.join("."),
+        components,
+        interface,
+    }
 }
 
 impl CallScope {
@@ -62,15 +82,32 @@ impl CallScope {
     }
 
     pub(super) fn resolve(&self, components: &[String]) -> Option<String> {
+        // Only the module host defers to the scheduler. An enclosing
+        // interface must search its own generated declarations first.
+        if self.parent.is_none()
+            && !self.instance.blocks.is_empty()
+            && components.len() > 1
+            && components[0] != "$root"
+            && components[0] != self.module
+        {
+            // The host may already have a declaration or an imported
+            // sibling with this spelling. Resolve the two together in
+            // block order, then use this interface's own binding.
+            let key =
+                crate::InterfaceBodyScope::call_key(&self.instance.handle, &components.join("."));
+            return self
+                .signatures
+                .local_calls
+                .get(&key)
+                .map(|name| self.key(name));
+        }
         let member = match components {
             [root, name, rest @ ..] if root == "$root" && self.root && name == &self.module => rest,
             [name, rest @ ..] if name == &self.module && !rest.is_empty() => rest,
             _ => {
-                if let Some(target) = self
-                    .generated
-                    .as_ref()
-                    .and_then(|scopes| scopes.enclosing_subroutine(&self.handle, components))
-                {
+                if let Some(target) = self.generated.as_ref().and_then(|scopes| {
+                    scopes.enclosing_subroutine(&self.instance.handle, components)
+                }) {
                     return Some(self.key(target));
                 }
                 components
