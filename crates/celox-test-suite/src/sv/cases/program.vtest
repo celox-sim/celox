@@ -212,6 +212,26 @@
   (run_to_finish)
   (assert_eq same 1))
 
+; A nested program with ports runs only when instantiated (24.3).
+(case nested_program_ports_bind_only_declared_instances
+  (source "nested_program_ports.sv" #"
+    module Top(output wire [7:0] result);
+      program automatic Check(input wire [7:0] value, output logic [7:0] observed);
+        initial begin
+          observed = value + 1;
+          #1 $finish;
+        end
+      endprogram
+      program Unused(input wire active);
+        initial $fatal(1, "unused program ran");
+      endprogram
+      Check chosen(.value(8'd41), .observed(result));
+    endmodule
+  "#)
+  (top Top)
+  (run_to_finish)
+  (assert_eq result 42))
+
 ; A program shall not contain `always` procedures or instances (24.3).
 (case programs_reject_always_procedures
   (source "program_always.sv" #"

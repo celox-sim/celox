@@ -3821,6 +3821,18 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq first: expected 0x17, got 0x0",
                         ),
+                        (
+                            "icarus",
+                            "program::nested_program_ports_bind_only_declared_instances",
+                        ) => ("compile_error", "compile", "Unknown module type: Check"),
+                        (
+                            "verilator",
+                            "program::nested_program_ports_bind_only_declared_instances",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: program decls within module decls",
+                        ),
                         ("icarus", "system_functions::coverage_selectors_and_database_names") => {
                             ("compile_error", "compile", "macro SV_COV_TOGGLE undefined")
                         }

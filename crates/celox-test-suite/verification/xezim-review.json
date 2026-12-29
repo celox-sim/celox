@@ -2066,6 +2066,10 @@
     "sv_record_array_results": {
       "title": "A fixed array of integral records loses its values on return and reading a member repeats the call",
       "standard": "IEEE 1800-2023 7.4.5 and 13.4.1"
+    },
+    "sv_nested_program_ports": {
+      "title": "A nested program with ports is missing when its enclosing module instantiates it",
+      "standard": "IEEE 1800-2023 24.3"
     }
   },
   "cases": [
@@ -9379,6 +9383,14 @@
       "classification": "xezim_bug",
       "bug": "sv_record_array_results",
       "note": "The direct method result selects record 3 with id 7 + 9 = 16. The stored copy selects record 4 with id 5. Each call runs once (IEEE 1800-2023 7.4.5 and 13.4.1). Celox and Verilator 5.052 and 5.054 agree. xezim 0.11.7 returns zeros and counts four calls both standalone and under a wrapper. The direct read alone makes three calls, even a literal subscript fails, and the stored result alone loses the value with one call."
+    },
+    {
+      "suite": "sv",
+      "name": "program::nested_program_ports_bind_only_declared_instances",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_nested_program_ports",
+      "note": "Check is local to Top. Its named input receives 41 and the output must settle to 42 before $finish. Unused has a port and no instance. Celox passes and slang 12.0.0 accepts the source. With the harness wrapper xezim 0.11.7 cannot find Check. Without the wrapper it rejects the declared output observed, even after removing Unused. Moving Check to file scope succeeds. Verilator 5.052 and 5.054 report unsupported nested programs and Icarus 13.0 cannot find Check."
     }
   ]
 }
