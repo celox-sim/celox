@@ -126,14 +126,13 @@ pub(super) fn analyze_specialization(
     module: &AnalyzedSvModule,
     design: &mut sv::Design,
     key: &LoweredSvModuleKey,
-    hierarchical: sv::ast::HierarchicalObjects<'_>,
-    forced: &[String],
+    hierarchy: sv::ast::ResolvedHierarchy<'_>,
     warnings: &mut Vec<crate::warning::PendingWarning>,
 ) -> Result<sv::Ir, sv::AnalyzerError> {
     #[cfg(test)]
     tests::record_analysis(key);
     let (overrides, type_overrides, pattern_overrides) = specialization_overrides(module, key)?;
-    let analyzed = module.parsed().analyze_module_with_hierarchy_and_forces(
+    let analyzed = module.parsed().analyze_module_with_resolved_hierarchy(
         &module.name,
         &overrides,
         &type_overrides,
@@ -141,8 +140,7 @@ pub(super) fn analyze_specialization(
         &module.interfaces,
         &module.packages,
         design,
-        hierarchical,
-        forced,
+        hierarchy,
     );
     if let Err(error) = &analyzed {
         warnings.extend(crate::warning::analyzer_warnings(error.warnings()));
@@ -274,12 +272,14 @@ pub(super) fn prepare_specialization<'a>(
                         module,
                         design,
                         key,
-                        sv::ast::HierarchicalObjects {
-                            signals: hierarchical.signals,
-                            subroutines: &[],
-                            dpi_imports: &[],
+                        sv::ast::ResolvedHierarchy {
+                            objects: sv::ast::HierarchicalObjects {
+                                signals: hierarchical.signals,
+                                ..Default::default()
+                            },
+                            forced: hierarchical.forced,
+                            local_calls: &[],
                         },
-                        hierarchical.forced,
                         warnings,
                     )?;
                     match hierarchical.instances {

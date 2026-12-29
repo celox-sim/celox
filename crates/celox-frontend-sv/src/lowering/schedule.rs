@@ -852,8 +852,7 @@ fn schedule_sources_collecting(
                             base,
                             context,
                             key,
-                            sv::ast::HierarchicalObjects::default(),
-                            &[],
+                            sv::ast::ResolvedHierarchy::default(),
                             &mut found,
                         )
                         .ok()
@@ -890,8 +889,7 @@ fn schedule_sources_collecting(
                 base,
                 &mut design,
                 &key,
-                sv::ast::HierarchicalObjects::default(),
-                &[],
+                sv::ast::ResolvedHierarchy::default(),
                 warnings,
             )
         }
@@ -956,7 +954,7 @@ fn schedule_sources_collecting(
     // a different subroutine or constant through different parents.
     // Refining that branch changes the ids in the references and calls.
     let discovered = module_ids.len();
-    let (keys, mut outward, mut references, mut analyses, mut foreign_references) = 'bind: loop {
+    let (keys, mut outward, mut references, mut analyses, mut foreign_references, local_calls) = 'bind: loop {
         let keys: HashMap<ModuleId, &LoweredSvModuleKey> =
             module_ids.iter().map(|(key, &id)| (id, key)).collect();
         let hierarchy = hierarchy::Hierarchy::new(
@@ -1034,6 +1032,7 @@ fn schedule_sources_collecting(
         // A module that calls a subroutine of another instance through a
         // hierarchical name is analyzed after the callee, whose analyzed body it
         // imports (see `hierarchy::calls`).
+        let mut local_calls = HashMap::default();
         let mut pending = hierarchical_modules.clone();
         while !pending.is_empty() {
             let mut deferred = Vec::new();
@@ -1057,8 +1056,16 @@ fn schedule_sources_collecting(
                     // once the analysis needs it.
                     let mut callees = Vec::new();
                     let mut waiting = Vec::new();
+                    let mut aliases = Vec::new();
                     for call in &calls {
-                        let (id, _) = call.callee()?;
+                        let (id, name) = call.callee()?;
+                        // A call back to this instance needs no imported body.
+                        // Resolve the alias against the local declarations in
+                        // this analysis, including their DPI defaults (23.8).
+                        if call.local {
+                            aliases.push((call.written.clone(), name.to_owned()));
+                            continue;
+                        }
                         match analysis(&id) {
                             Some(module) => callees.push(hierarchy::calls::CallTarget {
                                 call,
@@ -1094,12 +1101,15 @@ fn schedule_sources_collecting(
                         &analyzed[&key.name],
                         &mut design,
                         key,
-                        sv::ast::HierarchicalObjects {
-                            signals: &signals,
-                            subroutines: &subroutines,
-                            dpi_imports: &dpi_imports,
+                        sv::ast::ResolvedHierarchy {
+                            objects: sv::ast::HierarchicalObjects {
+                                signals: &signals,
+                                subroutines: &subroutines,
+                                dpi_imports: &dpi_imports,
+                            },
+                            local_calls: &aliases,
+                            forced: &[],
                         },
-                        &[],
                         &mut Vec::new(),
                     ) {
                         Ok(mut ir) => {
@@ -1126,6 +1136,9 @@ fn schedule_sources_collecting(
                                 );
                             }
                             resolved.extend(imported.references);
+                            if !aliases.is_empty() {
+                                local_calls.insert(module_id, aliases);
+                            }
                             break Some(ir);
                         }
                         // A name with an instance index that is a constant
@@ -1276,7 +1289,14 @@ fn schedule_sources_collecting(
                 }
             }
         }
-        break (keys, outward, references, analyses, foreign_references);
+        break (
+            keys,
+            outward,
+            references,
+            analyses,
+            foreign_references,
+            local_calls,
+        );
     };
     let mut foreign_writes: HashMap<ModuleId, HashMap<String, hierarchy::ForeignWrites>> =
         HashMap::default();
@@ -1336,12 +1356,14 @@ fn schedule_sources_collecting(
             &analyzed[&key.name],
             &mut design,
             key,
-            sv::ast::HierarchicalObjects {
-                signals: &signals,
-                subroutines: &[],
-                dpi_imports: &[],
+            sv::ast::ResolvedHierarchy {
+                objects: sv::ast::HierarchicalObjects {
+                    signals: &signals,
+                    ..Default::default()
+                },
+                local_calls: local_calls.get(&module_id).map_or(&[], Vec::as_slice),
+                forced: names,
             },
-            names,
             &mut Vec::new(),
         )?;
         analyses.insert(module_id, ir);
