@@ -6,3 +6,5 @@ rev 1 (initial) 2026-12-29 06:53 UTC
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":7423,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"51702cfc81bc53b0d97910e17ecdcdc139acef04","timestamp_iso":"2026-12-29T06:53:36Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"51702cfc81bc53b0d97910e17ecdcdc139acef04","new_sha":"a283cee9a1e900caea21272a662d53df0ffa8b46","timestamp_iso":"2026-12-29T06:53:36Z","reason":"Fall back to enclosing interface scopes for generated calls and replay the escaped signal binding fix (#7423).","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/51702cfc81bc53b0d97910e17ecdcdc139acef04...a283cee9a1e900caea21272a662d53df0ffa8b46"}]} -->
 
 Keep generated calls in an enclosing interface on its own lookup path and replay the interface array fix (#7423).
+
+Disambiguate DPI registration variables for enclosing interfaces and their generated scopes so both calls can bind (#7423).
