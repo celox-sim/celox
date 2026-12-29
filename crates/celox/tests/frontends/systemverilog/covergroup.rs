@@ -8814,9 +8814,7 @@ MEMBER
     function automatic int count_s(ref s_t v); return v.h == null; endfunction
 endinterface
 "#;
-    // A port view of an interface with a member of unpacked structure type
-    // is not supported (it is rejected as a generate block of the member's
-    // name): the member is in a variant of the interface of its own.
+    // Only the MEMBER cases store a structure in the interface.
     let member = "    s_t s;\n    initial s.h = c;";
     for (modules, rejection) in [
         (
@@ -8854,11 +8852,15 @@ endinterface
             "module Top; I2 virtual ifc va = a; initial #2 va.take_q({}); endmodule",
             called,
         ),
-        // A member of unpacked structure type through a virtual interface
-        // is rejected before the covergroup is.
+        // A virtual interface preserves the structure type, including
+        // the origin of its embedded covergroup handle.
         (
             "MEMBER module Top; I2 virtual ifc va = a, vb = b; initial #2 va.s = vb.s; endmodule",
-            "has the name of another declaration",
+            outside,
+        ),
+        (
+            "MEMBER module Top; I2 virtual ifc va = a, vb = b; initial #2 va.s.h = vb.s.h; endmodule",
+            outside,
         ),
         // A hierarchical call of a subroutine of an interface is not
         // resolved, whatever its formals.

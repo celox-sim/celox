@@ -141,6 +141,7 @@ pub(in crate::ast::expression_binding) fn interface_path(
                 virtual_interfaces::member(session, &ty, &member)?;
                 fields.push(virtual_interfaces::template(&ty.key(), &member));
                 fields.reverse();
+                unpacked_structs::collapse(&mut fields, &session.types, dimensions);
                 return Ok(Some(fields));
             }
             fields.push(instances::normalize_identifier(&name.spelling));

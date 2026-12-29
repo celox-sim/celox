@@ -1149,7 +1149,7 @@ impl BodyBuilder<'_, '_, '_> {
         // and a write through a tagged union must check the active tag.
         let (mut guards, context) = if selected.is_none() {
             (Vec::new(), Some(dimensions_from_type(&target)))
-        } else if target.has_packed_members()
+        } else if (target.has_packed_members() || target.structure_identity().is_some())
             && let Some((guards, ty)) = expression_binding::member_context(
                 left,
                 native,
@@ -1203,20 +1203,43 @@ impl BodyBuilder<'_, '_, '_> {
                     .map(|guard| virtual_interfaces::rename(guard, &template, &signal))
                     .collect();
                 let lhs = match &selected {
-                    Some((_, lhs @ LValue::Select { name, .. })) if *name == template => {
+                    Some((_, lhs)) => {
                         let mut lhs = lhs.clone();
-                        if let LValue::Select { name, .. } = &mut lhs {
-                            *name = signal;
-                        }
+                        let unsupported_select = || {
+                            unsupported(format!(
+                                "assignment to a select of `{member}` through a virtual interface"
+                            ))
+                        };
+                        let name = match &mut lhs {
+                            LValue::Ident(name) if target.structure_identity().is_some() => name,
+                            LValue::Select { name, .. } => name,
+                            _ => return Err(unsupported_select()),
+                        };
+                        *name = virtual_interfaces::instance_path(name, &template, &signal)
+                            .ok_or_else(unsupported_select)?;
                         lhs
-                    }
-                    Some(_) => {
-                        return Err(unsupported(format!(
-                            "assignment to a select of `{member}` through a virtual interface"
-                        )));
                     }
                     None => LValue::Ident(signal),
                 };
+                // A write of an entire record updates all the leaves of
+                // the selected instance, using a single evaluation of rhs.
+                if let LValue::Ident(name) = &lhs
+                    && let Some(parts) = unpacked_structs::targets(name, &self.dims)
+                {
+                    if op != "=" {
+                        return Err(unsupported(format!(
+                            "operator `{op}` on an unpacked structure"
+                        )));
+                    }
+                    unpacked_structs::check_assignment(
+                        name, right, &self.tree, session, &self.dims,
+                    )?;
+                    return Ok(vec![Stmt::AssignConcat {
+                        parts,
+                        rhs: value.clone(),
+                        nonblocking,
+                    }]);
+                }
                 let rhs = if op == "=" {
                     value.clone()
                 } else {

@@ -1628,16 +1628,13 @@ impl BodyBuilder<'_, '_, '_> {
             expression_binding::value(operand, native, &self.tree, self.session, &self.dims)?;
         // The operand is read and then written: a select of it must not
         // change in between. A member read through a virtual interface checks
-        // for `null`, which changes nothing; its handle is pure.
+        // for `null`, which changes nothing. Its handle is pure, but an
+        // index in the member selection can still have side effects.
         if packed_structs::effectful_address(&current)
-            && virtual_interfaces::native_member(
-                &self.tree,
-                self.session,
-                operand,
-                native,
-                &self.dims,
-            )
-            .is_none()
+            && !virtual_interfaces::read_chain(&current).is_some_and(|(_, arms)| {
+                arms.iter()
+                    .all(|(_, selected)| !packed_structs::effectful_address(selected))
+            })
         {
             return Err(unsupported(
                 "increment or decrement of an operand selected with a side effect",
