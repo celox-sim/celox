@@ -37,7 +37,7 @@ Module path delays and timing checks have [partial support](#partial-support).
 | Feature | Supported | Not supported |
 | --- | --- | --- |
 | Checker instantiation (17.3) | Module items that instantiate a checker declared at compilation-unit or module scope | Instantiations in procedural code |
-| System timing checks (31) | `$setup` in `specify` blocks, subject to the [timing restrictions](#ports-and-gates) | Other checks, including `$hold` and `$setuphold` |
+| System timing checks (31) | `$setup`, `$hold`, `$recovery` and `$removal` in `specify` blocks, subject to the [timing restrictions](#ports-and-gates) | Other checks, including `$setuphold` and `$recrem` |
 | `disable` (9.6.2) | Named blocks and module-scope tasks in the same instance | Targets in another instance. See also [call and scope restrictions](#timing-controls) |
 | Parallel blocks (9.3.2) | `fork` with `join`, `join_any` or `join_none` in `initial` and `always` processes | `fork` in `always_ff`. See [process scheduling](#timing-controls) for initialization and `final` |
 | `inside` expressions (11.4.13) | Individual values, ranges and array elements, including dynamic arrays, queues and associative arrays of integers | Arrays of handles or unpacked aggregates, and fixed-array expressions with side effects |
@@ -53,7 +53,7 @@ Module path delays and timing checks have [partial support](#partial-support).
 | **Nets with multiple drivers (6.6.1–6.6.3)** | Shared ports with width conversions, variable outputs, hierarchical writes, forces on ports, or switch networks; drive strengths on `wand`, `triand`, `wor`, and `trior` with multiple drivers (28.12.4); pull or supply ports with several drivers; drivers calling a function with a data-dependent loop; in 2-state simulation, X literals and Z literals outside simple wire or tri drivers |
 | **Undriven nets and `inout` ports** | Top-module `inout` ports; internal nets without a driver ([#460](https://github.com/celox-sim/celox/issues/460)) except undriven bits of a net with an independent delay |
 | **Gate and switch primitives (Clause 28)** | Cross-module switches except passive `tran` links between inout ports on local wires. Independently delayed nets, concatenated three-state gate outputs, wired and user-defined resolution and dynamic selects. Switch elaboration has a topology limit. Multiple drivers on three-state gates or MOS switches with wired logic, concatenated targets or calls in their inputs (28.12.2). |
-| **Timing specifications (6.20.5, 30–32)** | Real specparams in guards, distributed delays, overlapping drivers, nonscalar `$setup` notifiers, sequential feedback, and unlisted trigger edges. SDF excludes entries other than IOPATH delays. |
+| **Timing specifications (6.20.5, 30–32)** | Real specparams in guards, distributed delays, overlapping drivers, nonscalar timing check notifiers, sequential feedback, and unlisted trigger edges. SDF excludes entries other than IOPATH delays. |
 | **`defparam` assignments** | Paths starting at `$root` or outside the enclosing module, interface instances, and parameters of the statement's own scope |
 | **`let` declarations (11.12)** | `let` at compilation-unit scope or in packages, checkers, or clocking blocks; shadowed free names other than signals or scalar value parameters of the declaring module |
 
