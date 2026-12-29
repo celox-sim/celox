@@ -146,17 +146,40 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 ### clocking ブロック {#clocking-blocks}
 
-| 項目 | 未対応 |
-| --- | --- |
-| **宣言（14.3、14.4）** | `$global_clock`（14.14）。単一信号以外のクロックイベントに対するスキューのエッジ指定。clocking ブロック内の property、sequence、`let` 宣言。generate ブロック内の clocking ブロック |
-| **clockvar（14.5）** | unpacked 構造体とコンテナ。実数、文字列、イベント、クラスハンドル、unpacked 共用体を要素とする unpacked 配列。実行時に位置が決まる選択への output、inout の接続 |
+modport で clocking ブロックを公開できます（25.5）。
+例えば `modport driver(clocking cb)` を宣言すると、`Bus.driver bus` ポートを通じて
+`@(bus.cb)` でイベントを待ち、`bus.cb.ready` でサンプルした入力を読み、
+`bus.cb.data <= value` で出力を駆動できます。入出力の方向は `cb` の宣言に従います。
+
+| 項目 | 対応 | 未対応 |
+| --- | --- | --- |
+| 宣言（14.3、14.4） | 名前付きおよびデフォルトの clocking ブロック。interface の modport を通じて公開したブロックも使用可能 | `$global_clock`（14.14）。単一信号以外のクロックイベントに対するスキューのエッジ指定。clocking ブロック内の property、sequence、`let` 宣言。generate ブロック内の clocking ブロック |
+| clockvar（14.5） | 入力のサンプリングと出力の駆動。定数範囲の部分選択や連結への接続も可能 | 非パック構造体とコンテナ。実数、文字列、イベント、クラスハンドル、非パック共用体を要素とする非パック配列。実行時に位置が決まる選択への output、inout の接続 |
 
 ### named event と mailbox {#named-events}
 
-| 機能 | 未対応 |
+名前付きイベント（15.5）の発火、イベント制御、`wait (e.triggered)` に対応しています。
+イベントの配列、イベントポート、非パック構造体の event メンバ、`event` を返す関数、
+パターンの事前評価が必要な `wait` での `triggered` には未対応です。
+
+#### mailbox {#mailboxes}
+
+型なし・型付きのどちらも `put`、`get`、`peek`、それぞれのノンブロッキング版の
+`try_` メソッド、`num` に対応しています。メッセージの型を確認する時点が異なります（15.4）。
+
+| 宣言 | 型の確認 |
 | --- | --- |
-| **named `event`（15.5）** | event の配列。event ポート。unpacked 構造体の event メンバ。event を返す関数。パターンの事前評価が必要な `wait` での `triggered` |
-| **mailbox（15.4）** | 型付き・型なし mailbox の要素には整数、`real`、`shortreal`、`chandle`、`string`、virtual interface、キューの要素にできる unpacked 構造体、クラス、`mailbox`、`semaphore`、`process`、`event` のハンドルを使えます。unpacked 配列と unpacked 共用体には未対応です。 |
+| `mailbox m` | メッセージごとに型を保持します。先頭メッセージと受信先の型が一致しない場合、`get` と `peek` は実行時エラーになります。`try_get` と `try_peek` は負の値を返し、メッセージを残します。空の場合、この2つのメソッドは 0 を返します。 |
+| `mailbox #(T) m` | 宣言したメッセージ型 `T` に対して、コンパイル時に各メソッドの引数を確認します。 |
+
+メッセージには整数型、`real`、`shortreal`、`chandle`、文字列、virtual interface、
+クラス、mailbox、semaphore、process、event のハンドルを使えます。
+
+IEEE 1800-2023 がメッセージに認めるのは単一の値を表す式（singular expression）です（6.4、15.4.3〜15.4.8）。
+例えば `m.get(q[i])` でキューの整数要素1個に受信できます。
+非パック配列、非パック構造体、非パック共用体は全体では集約型です。
+Celox はキューの要素にできる非パック構造体も受け付けます。
+非パック配列や非パック共用体を丸ごとメッセージにすることはできません。
 
 ### クラス {#classes}
 
