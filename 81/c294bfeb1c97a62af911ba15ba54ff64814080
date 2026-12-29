@@ -1,0 +1,6 @@
+Revision history for #7431:
+
+rev 2 (content) 2026-12-29 09:33 UTC — Declare structure result members with their initializers for each constant function evaluation while preserving runtime static storage (#7431).
+rev 1 (initial) 2026-12-29 09:33 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7431,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"ec51416c439f19e6cd342893d3b79aeeaa36e278","timestamp_iso":"2026-12-29T09:33:04Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"ec51416c439f19e6cd342893d3b79aeeaa36e278","new_sha":"817841d7bfb4900d87ad357e84b89ef67f9a504f","timestamp_iso":"2026-12-29T09:33:04Z","reason":"Declare structure result members with their initializers for each constant function evaluation while preserving runtime static storage (#7431).","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/ec51416c439f19e6cd342893d3b79aeeaa36e278...817841d7bfb4900d87ad357e84b89ef67f9a504f"}]} -->
