@@ -428,9 +428,8 @@ pub enum AnalyzerError {
         argument: String,
         detail: String,
     },
-    /// A `const ref` port written inside its module or program (IEEE
-    /// 1800-2023 13.5.2, 23.3.3.2).
-    #[error("const ref port `{port}` of `{module}` cannot be written (IEEE 1800-2023 13.5.2)")]
+    /// A write through Celox's read-only `const ref` port extension.
+    #[error("const ref port `{port}` of `{module}` cannot be written")]
     ConstRefPortAssignment { module: String, port: String },
     /// Actuals that cannot be bound to the formals of a task or function:
     /// a name it has no formal for, a formal bound twice, too many actuals,

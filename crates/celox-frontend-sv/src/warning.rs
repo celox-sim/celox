@@ -67,6 +67,8 @@ pub enum FrontendWarningKind {
     /// A design declares a module more than once and uses the first.
     #[error("module `{name}` is declared more than once; the first declaration is used")]
     DuplicateModule { name: String },
+    #[error("`const ref` on a module or program port is a Celox extension")]
+    ConstRefPort,
     #[error("`$size` on an interface array is a language extension")]
     InterfaceArrayQuery,
     #[error(
@@ -242,6 +244,9 @@ pub(crate) fn analyzer_warnings(
     found: &[celox_sv_analyzer::ir::AnalyzerWarning],
 ) -> impl Iterator<Item = PendingWarning> + '_ {
     found.iter().map(|warning| match warning {
+        celox_sv_analyzer::ir::AnalyzerWarning::ConstRefPort { site } => {
+            (FrontendWarningKind::ConstRefPort, site.clone())
+        }
         celox_sv_analyzer::ir::AnalyzerWarning::InterfaceArrayQuery { site } => {
             (FrontendWarningKind::InterfaceArrayQuery, site.clone())
         }
@@ -391,6 +396,7 @@ impl miette::Diagnostic for FrontendWarning {
         Some(Box::new(match self.kind {
             FrontendWarningKind::MixedTimescale { .. } => "mixed_timescale",
             FrontendWarningKind::DuplicateModule { .. } => "duplicate_module",
+            FrontendWarningKind::ConstRefPort => "const_ref_port",
             FrontendWarningKind::InterfaceArrayQuery => "interface_array_query",
             FrontendWarningKind::InterfaceArrayParameter { .. } => "interface_array_parameter",
             FrontendWarningKind::MultipleAlwaysFfDrivers { .. } => "multiple_always_ff_drivers",
@@ -429,6 +435,9 @@ impl miette::Diagnostic for FrontendWarning {
             }
             FrontendWarningKind::InferredLatch => {
                 "assign every output on every path, or configure diagnostics.inferred_latch as warn or allow"
+            }
+            FrontendWarningKind::ConstRefPort => {
+                "IEEE 1800-2023 23.2.2 permits `ref` ports. Use `input` for one-way data flow or `ref` for a writable alias. Subroutine arguments may use `const ref` (13.5.2)."
             }
             FrontendWarningKind::InterfaceArrayQuery => {
                 "interface arrays are not data arrays in IEEE 1800-2023 20.7; set interface_array_query=warn or allow for compatibility"
@@ -521,6 +530,7 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::MixedTimescale { .. } => "missing timescale here",
             FrontendWarningKind::UnusedLocatorResult => "result ignored here",
             FrontendWarningKind::DuplicateModule { .. } => "duplicate module declaration",
+            FrontendWarningKind::ConstRefPort => "`const ref` port declared here",
             FrontendWarningKind::InterfaceArrayQuery => "$size on interface array",
             FrontendWarningKind::InterfaceArrayParameter { .. } => {
                 "unindexed interface array access"

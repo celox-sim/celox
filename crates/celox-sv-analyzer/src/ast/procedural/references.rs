@@ -1173,11 +1173,20 @@ mod tests {
             "module Sub(const ref int x); logic [3:0] a; logic b; function automatic int f(ref int y); y = 1; return 0; endfunction initial {a[f(x)], b} = 2'b10; endmodule",
             "module Sub(const ref int x); logic [3:0] a; logic y; function automatic int f(ref int z); z = 1; return 0; endfunction initial y = a[f(x)]; endmodule",
         ] {
-            let result = analyze_source(bad, Path::new("const_ref_port_write.sv"));
+            let error = analyze_source(bad, Path::new("const_ref_port_write.sv")).unwrap_err();
             assert!(
-                matches!(result, Err(AnalyzerError::ConstRefPortAssignment { .. })),
-                "{bad}: got {result:?}"
+                matches!(
+                    error.source_error(),
+                    AnalyzerError::ConstRefPortAssignment { .. }
+                ),
+                "{bad}: got {error:?}"
             );
+            assert!(error.warnings().iter().any(|w| {
+                matches!(
+                    w,
+                    crate::ir::AnalyzerWarning::ConstRefPort { site: Some(_) }
+                )
+            }));
         }
 
         for allowed in [

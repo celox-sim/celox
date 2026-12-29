@@ -16,6 +16,8 @@ pub enum AnalyzerWarning {
     },
     /// A later declaration of module `name` was ignored for the first one.
     DuplicateModule { name: String },
+    /// `const ref` on a module or program port extends the port grammar (23.2.2).
+    ConstRefPort { site: Option<SourceSpan> },
     /// `$size` on an interface array is a compatibility extension to 20.7.
     InterfaceArrayQuery { site: Option<SourceSpan> },
     /// Omitted interface array selections are an extension to 23.6.
@@ -248,6 +250,38 @@ fn token_warnings(
         })
 }
 
+/// Diagnose only explicit design port qualifiers. ANSI ports can inherit
+/// the previous port's direction, and multiple non-ANSI names can share
+/// one declaration. Anchor the warning to the keywords in either style.
+fn const_ref_ports<'a>(
+    tree: &'a SyntaxTree,
+    unit: &'a celox_sv_syntax::Unit,
+) -> impl Iterator<Item = AnalyzerWarning> + 'a {
+    use celox_sv_syntax::{Direction, TokenRange};
+    unit.ports.iter().filter_map(move |port| {
+        if !unit.kind.is_module_like() || !port.constant || port.direction != Some(Direction::Ref) {
+            return None;
+        }
+        let mut words = tree
+            .declarations()
+            .token_slice()
+            .range(port.tokens.range())
+            .enumerate()
+            .filter(|(_, token)| !token.is_trivia());
+        let (start, _) = words.find(|(_, token)| token.text == "const")?;
+        let (end, token) = words.next()?;
+        (token.text == "ref").then(|| AnalyzerWarning::ConstRefPort {
+            site: procedural::source_span(
+                TokenRange {
+                    start: port.tokens.start + start,
+                    end: port.tokens.start + end + 1,
+                },
+                tree,
+            ),
+        })
+    })
+}
+
 pub(crate) fn components(tree: &SyntaxTree) -> HashMap<String, Vec<AnalyzerWarning>> {
     let mut warnings = HashMap::default();
     for unit in tree.declarations().all_units() {
@@ -258,8 +292,9 @@ pub(crate) fn components(tree: &SyntaxTree) -> HashMap<String, Vec<AnalyzerWarni
                 | celox_sv_syntax::UnitKind::Interface
         ) {
             let warnings = warnings
-                .entry(super::instances::normalize_identifier(&unit.name.spelling))
+                .entry(tree.module_key(unit).to_owned())
                 .or_default();
+            append(warnings, const_ref_ports(tree, unit));
             append(warnings, functions(tree, unit.tokens));
             append(warnings, coverage_databases(tree, unit.tokens));
             append(warnings, token_warnings(tree, unit.tokens));
@@ -303,7 +338,47 @@ pub(crate) fn source(tree: &SyntaxTree) -> Vec<AnalyzerWarning> {
         end: tree.declarations().token_slice().len(),
     };
     let mut warnings = functions(tree, range);
+    for unit in tree.declarations().all_units() {
+        append(&mut warnings, const_ref_ports(tree, unit));
+    }
     append(&mut warnings, coverage_databases(tree, range));
     append(&mut warnings, token_warnings(tree, range));
     warnings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn const_ref_port_sites_are_per_declaration() {
+        let code = "module M((* keep *) const /* read */ ref int a, b, const ref int c);
+            function automatic int read(const ref int x);
+                return x;
+            endfunction
+        endmodule
+        module N(x,y); const ref int x, y; endmodule
+        interface I(const ref int x); endinterface
+        program P(const ref int x); endprogram";
+        let tree = crate::source_tree::parse_source(code, Path::new("ports.sv")).unwrap();
+        let sites = |found: &[AnalyzerWarning]| {
+            found
+                .iter()
+                .filter_map(|warning| match warning {
+                    AnalyzerWarning::ConstRefPort { site: Some(site) } => {
+                        Some(&code[site.start..site.end])
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let by_name = components(&tree);
+        assert_eq!(sites(&by_name["M"]), ["const /* read */ ref", "const ref"]);
+        assert!(sites(&by_name["I"]).is_empty());
+        for name in ["N", "P"] {
+            assert_eq!(sites(&by_name[name]), ["const ref"], "{name}");
+        }
+        assert_eq!(sites(&source(&tree)).len(), 4);
+    }
 }
