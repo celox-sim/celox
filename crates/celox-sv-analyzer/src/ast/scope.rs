@@ -10,6 +10,125 @@
 
 use super::*;
 
+/// Constants and type aliases of the enclosing module specialization
+/// visible to an instance of a nested declaration (IEEE 1800-2023 23.4).
+/// The sorted entries distinguish specializations without depending on
+/// declaration traversal or hash table order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EnclosingScope {
+    aliases: Vec<(String, Type)>,
+    constants: Vec<(String, i128)>,
+    literals: Vec<(String, String)>,
+    types: Vec<(String, EnclosingConstant)>,
+}
+
+// Interned type IDs belong to one analysis. Specializations can be visited
+// again in another analysis, so compare their frozen declaration types.
+#[derive(Debug, Clone)]
+struct EnclosingConstant(semantic_types::ConstantType);
+
+impl PartialEq for EnclosingConstant {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.declared_type() == other.0.declared_type()
+    }
+}
+
+impl Eq for EnclosingConstant {}
+
+impl std::hash::Hash for EnclosingConstant {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.declared_type().hash(state);
+    }
+}
+
+impl EnclosingScope {
+    pub(super) fn children<'a>(tree: &'a AnalysisContext<'_>) -> HashSet<&'a str> {
+        let native = tree.declarations();
+        let Ok(parent) = tree.root_unit() else {
+            return HashSet::default();
+        };
+        parent
+            .children
+            .iter()
+            .filter_map(|id| {
+                let child = native.unit(*id);
+                (child.kind.is_module_like() && !child.external).then(|| child.name.value())
+            })
+            .collect()
+    }
+
+    pub(super) fn capture(dims: &PackedDimensions) -> Option<Arc<Self>> {
+        // Bind dimensions here, before a child can shadow a name used
+        // in a typedef's declaration.
+        let mut aliases = dims
+            .type_aliases
+            .iter()
+            .filter(|(n, _)| !n.contains("::"))
+            .map(|(n, ty)| {
+                (
+                    n.clone(),
+                    procedural::scoped_type(ty.clone(), &dims.const_env),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut constants = dims
+            .const_env
+            .iter()
+            .filter(|(k, _)| {
+                !split_marker(k)
+                    .map_or(k.as_str(), |(_, n)| n)
+                    .contains("::")
+            })
+            .map(|(k, v)| (k.clone(), *v))
+            .collect::<Vec<_>>();
+        let mut literals = dims
+            .parameter_values
+            .iter()
+            .filter_map(|(n, v)| match v {
+                Expr::Literal(s) if !n.contains("::") => Some((n.clone(), s.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut types = dims
+            .constant_types
+            .iter()
+            .filter(|(name, _)| !name.contains("::"))
+            .map(|(name, ty)| (name.clone(), EnclosingConstant(ty.clone())))
+            .collect::<Vec<_>>();
+        if aliases.is_empty() && constants.is_empty() && literals.is_empty() && types.is_empty() {
+            return None;
+        }
+        aliases.sort_by(|a, b| a.0.cmp(&b.0));
+        types.sort_by(|a, b| a.0.cmp(&b.0));
+        constants.sort_unstable();
+        literals.sort_unstable();
+        Some(Arc::new(Self {
+            aliases,
+            constants,
+            literals,
+            types,
+        }))
+    }
+
+    pub(super) fn symbols(&self) -> ScopeSymbols {
+        ScopeSymbols {
+            type_aliases: self.aliases.iter().cloned().collect(),
+            constant_types: self
+                .types
+                .iter()
+                .map(|(name, ty)| (name.clone(), ty.0.clone()))
+                .collect(),
+            const_env: self.constants.iter().cloned().collect(),
+            parameter_values: self
+                .literals
+                .iter()
+                .map(|(n, v)| (n.clone(), Expr::Literal(v.clone())))
+                .collect(),
+            ..Default::default()
+        }
+    }
+}
+
 /// A downward scope has priority over the enclosing module name (23.8).
 /// Only fold a module-qualified reference to a local one when no
 /// downward scope visible at the reference shadows that qualifier.

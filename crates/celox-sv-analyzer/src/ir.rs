@@ -1679,6 +1679,7 @@ impl Port {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
+    enclosing: Option<Arc<ast::EnclosingScope>>,
     defparams: Option<Box<ast::Defparams>>,
     module_name: String,
     name: String,
@@ -1713,6 +1714,7 @@ impl Instance {
             port_connections,
             array_range,
             defparams: None,
+            enclosing: None,
             interface_actuals: crate::ir::InterfaceActuals::default(),
         }
     }
@@ -1725,6 +1727,16 @@ impl Instance {
     /// Downward parameter overrides and their precedence (23.10.1, 33.4.3).
     pub fn defparams(&self) -> Option<&ast::Defparams> {
         self.defparams.as_deref()
+    }
+
+    pub(crate) fn with_enclosing(mut self, enclosing: Option<Arc<ast::EnclosingScope>>) -> Self {
+        self.enclosing = enclosing;
+        self
+    }
+
+    /// Constants and types of the module enclosing this nested declaration.
+    pub fn enclosing(&self) -> Option<&Arc<ast::EnclosingScope>> {
+        self.enclosing.as_ref()
     }
 
     pub(crate) fn with_interface_actuals(mut self, actuals: crate::ir::InterfaceActuals) -> Self {

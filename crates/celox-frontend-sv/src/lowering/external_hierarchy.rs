@@ -697,7 +697,11 @@ fn prepare_external_hierarchy_collecting(
     }
     let mut roots: HashMap<_, _> = module_ids
         .iter()
-        .filter(|(key, _)| key.parameter_overrides.is_empty() && key.defparams.is_empty())
+        .filter(|(key, _)| {
+            key.enclosing.is_none()
+                && key.parameter_overrides.is_empty()
+                && key.defparams.is_empty()
+        })
         .map(|(key, &module_id)| (key.name.clone(), module_id))
         .collect();
     roots.extend(

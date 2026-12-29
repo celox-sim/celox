@@ -73,6 +73,7 @@ pub(super) fn analyze(
         values,
         bindings.types,
         &[],
+        None,
         &mut session.types,
     );
     let parent_scope = session.scope.replace(scope);
@@ -422,6 +423,7 @@ fn signature_from(
         overrides,
         &[],
         &[],
+        None,
         &mut session.types,
     ));
     let empty = ModuleInterfaces::default();

@@ -2503,7 +2503,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "hierarchy::implicit_nested_module_instance") => {
                             ("compile_error", "compile", "Unknown module type: addend")
                         }
-                        ("verilator", "hierarchy::implicit_nested_module_instance") => (
+                        ("icarus", "hierarchy::nested_module_enclosing_typedef") => {
+                            ("compile_error", "compile", "Unknown module type: Leaf")
+                        }
+                        (
+                            "verilator",
+                            "hierarchy::implicit_nested_module_instance"
+                            | "hierarchy::nested_module_enclosing_typedef",
+                        ) => (
                             "compile_error",
                             "compile",
                             "Unsupported: module decls within module decls",

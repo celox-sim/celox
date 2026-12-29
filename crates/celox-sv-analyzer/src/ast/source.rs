@@ -142,6 +142,7 @@ impl Source {
             &index,
             module_name,
             ModuleParameterBindings {
+                enclosing: None,
                 declarations_only: false,
                 values: parameter_overrides,
                 types: &[],
@@ -183,6 +184,7 @@ impl Source {
                 bindings.values,
                 bindings.types,
                 bindings.patterns,
+                bindings.enclosing,
                 &mut session.types,
             ));
             let source = Self::from_indexed_syntax_module_in(
@@ -252,8 +254,13 @@ impl Source {
             let syntax_tree = &scope_context;
             match syntax_tree.root_unit()?.port_style {
                 celox_sv_syntax::PortStyle::Ansi => {
-                    let mut imported =
-                        imports::imported_symbols(syntax_tree, packages, packages.unit(path))?;
+                    let mut imported = imports::resolve_nested_imports(
+                        syntax_tree,
+                        packages,
+                        packages.unit(path),
+                        bindings.enclosing,
+                    )?
+                    .symbols;
                     imported.declarations_only = bindings.declarations_only;
                     imported.type_parameter_bindings =
                         type_parameters::bind(syntax_tree, bindings.types, interface_plan)?;
@@ -508,6 +515,7 @@ pub(super) fn analysis_scope(
     values: &HashMap<String, ConstExpr>,
     type_arguments: &[(String, Type)],
     patterns: &[(String, BoundPattern)],
+    enclosing: Option<&EnclosingScope>,
     table: &mut semantic_types::TyTable,
 ) -> Arc<str> {
     use std::hash::{Hash, Hasher};
@@ -533,6 +541,13 @@ pub(super) fn analysis_scope(
     let mut patterns = patterns.iter().collect::<Vec<_>>();
     patterns.sort_by(|left, right| left.0.cmp(&right.0));
     patterns.hash(&mut hasher);
+    let enclosing = enclosing.map(|scope| {
+        let mut outer = fxhash::FxHasher::default();
+        scope.hash(&mut outer);
+        let key = outer.finish();
+        key.hash(&mut hasher);
+        key
+    });
     let scope: Arc<str> = format!("{module_name}#{:016x}", hasher.finish()).into();
     // Specialization names write the scope by the values it hashes, which
     // are the same in every run (see `TyTable::declaration_key`).
@@ -559,6 +574,7 @@ pub(super) fn analysis_scope(
         let arguments = values
             .chain(types.into_values())
             .chain(patterns)
+            .chain(enclosing.map(|key| format!("enclosing={key:016x}")))
             .collect::<Vec<_>>();
         let text = format!("{module_name}#({})", arguments.join(","));
         table.record_analysis_scope(scope.clone(), text);
@@ -580,7 +596,7 @@ mod scope_tests {
             .iter()
             .map(|(name, value)| (name.to_string(), ConstExpr::Literal(value.to_string())))
             .collect::<HashMap<_, _>>();
-        analysis_scope("Leaf", &values, types, &[], table)
+        analysis_scope("Leaf", &values, types, &[], None, table)
     }
 
     /// `logic [1:0]` as an enumeration declared by typedef `name`.

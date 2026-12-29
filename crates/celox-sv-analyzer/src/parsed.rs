@@ -595,6 +595,7 @@ impl ParsedSource {
             pattern_overrides,
             interfaces,
             packages,
+            None,
             ModuleAnalysis::Full(
                 ast::ResolvedHierarchy::default(),
                 ast::HierarchicalAccess::default(),
@@ -704,15 +705,16 @@ impl ParsedSource {
         hierarchy: ast::ResolvedHierarchy<'_>,
         access: ast::HierarchicalAccess<'_>,
     ) -> Result<Ir, AnalyzerError> {
-        self.analyze_module_with_packages(
+        self.analyze_module_in_scope(
             module_name,
             overrides,
             type_overrides,
             pattern_overrides,
             interfaces,
             packages,
-            ModuleAnalysis::Full(hierarchy, access),
             design,
+            None,
+            Some((hierarchy, access)),
         )
     }
 
@@ -729,6 +731,39 @@ impl ParsedSource {
         packages: &Packages,
         design: &mut Design,
     ) -> Result<Ir, AnalyzerError> {
+        self.analyze_module_in_scope(
+            module_name,
+            overrides,
+            type_overrides,
+            pattern_overrides,
+            interfaces,
+            packages,
+            design,
+            None,
+            None,
+        )
+    }
+
+    /// Analyze a specialization in the scope that contains its declaration.
+    /// Pass resolved objects, force targets and access rights for a full
+    /// module, or None to elaborate just its declarations and hierarchy.
+    #[allow(clippy::too_many_arguments)]
+    pub fn analyze_module_in_scope(
+        &self,
+        module_name: &str,
+        overrides: &HashMap<String, ir::ConstExpr>,
+        type_overrides: &[(String, ast::Type)],
+        pattern_overrides: &[(String, ast::BoundPattern)],
+        interfaces: &ModuleInterfaces,
+        packages: &Packages,
+        design: &mut Design,
+        enclosing: Option<&ast::EnclosingScope>,
+        body: Option<(ast::ResolvedHierarchy<'_>, ast::HierarchicalAccess<'_>)>,
+    ) -> Result<Ir, AnalyzerError> {
+        let analysis = match body {
+            Some((hierarchy, access)) => ModuleAnalysis::Full(hierarchy, access),
+            None => ModuleAnalysis::DeclarationsOnly,
+        };
         self.analyze_module_with_packages(
             module_name,
             overrides,
@@ -736,7 +771,8 @@ impl ParsedSource {
             pattern_overrides,
             interfaces,
             packages,
-            ModuleAnalysis::DeclarationsOnly,
+            enclosing,
+            analysis,
             design,
         )
     }
@@ -941,6 +977,7 @@ impl ParsedSource {
             &self.index,
             module_name,
             ast::ModuleParameterBindings {
+                enclosing: None,
                 declarations_only: true,
                 values: &overrides,
                 types: &[],
@@ -971,6 +1008,7 @@ impl ParsedSource {
             &[],
             interfaces,
             &packages,
+            None,
             ModuleAnalysis::Full(
                 ast::ResolvedHierarchy::default(),
                 ast::HierarchicalAccess::default(),
@@ -1008,6 +1046,7 @@ impl ParsedSource {
         pattern_overrides: &[(String, ast::BoundPattern)],
         interfaces: &ModuleInterfaces,
         packages: &Packages,
+        enclosing: Option<&ast::EnclosingScope>,
         analysis: ModuleAnalysis<'_>,
         design: &mut Design,
     ) -> Result<Ir, AnalyzerError> {
@@ -1059,6 +1098,7 @@ impl ParsedSource {
                 &self.index,
                 module_name,
                 ast::ModuleParameterBindings {
+                    enclosing,
                     declarations_only: matches!(analysis, ModuleAnalysis::DeclarationsOnly),
                     values: &overrides,
                     types: type_overrides,
@@ -1616,6 +1656,65 @@ module Z; endmodule
             ir.modules()[0].ports()[0].r#type().resolved_width(),
             Some(1)
         );
+    }
+
+    #[test]
+    fn nested_scope_orders_child_imports_parent_aliases_and_unit_types() {
+        let source = ParsedSource::parse(
+            r#"typedef bit [3:0] outer_t;
+            package P; typedef bit [8:0] word_t; endpackage
+            module Owner;
+                typedef bit [39:0] outer_t;
+                typedef bit [31:0] word_t;
+                module Leaf;
+                    import P::word_t;
+                    outer_t from_parent;
+                    word_t from_import;
+                endmodule
+                Leaf u();
+            endmodule"#,
+            Path::new("nested_scope.sv"),
+        )
+        .unwrap();
+        let packages = ParsedSource::analyze_packages(&[&source]).unwrap();
+        let mut design = packages.design();
+        let interfaces = source.module_interfaces();
+        let owner = source
+            .analyze_module_hierarchy(
+                "Owner",
+                &HashMap::default(),
+                &[],
+                &[],
+                interfaces,
+                &packages,
+                &mut design,
+            )
+            .unwrap();
+        let scope = owner.modules()[0].instances()[0].enclosing().unwrap();
+        let child = source
+            .analyze_module_in_scope(
+                "Leaf",
+                &HashMap::default(),
+                &[],
+                &[],
+                interfaces,
+                &packages,
+                &mut design,
+                Some(scope),
+                Some(Default::default()),
+            )
+            .unwrap();
+        let signals = child.modules()[0].signals();
+        let width = |name: &str| {
+            signals
+                .iter()
+                .find(|s| s.name() == name)
+                .unwrap()
+                .r#type()
+                .resolved_width()
+        };
+        assert_eq!(width("from_parent"), Some(40));
+        assert_eq!(width("from_import"), Some(9));
     }
 
     #[test]

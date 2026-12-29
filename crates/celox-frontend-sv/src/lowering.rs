@@ -441,6 +441,7 @@ pub(crate) struct LoweredSvInstance {
     pub force_signals: Vec<String>,
     pub defparams: Vec<LoweredDefparam>,
     pub parameter_overrides: Vec<LoweredSvParameterOverride>,
+    pub enclosing: Option<std::sync::Arc<sv::ast::EnclosingScope>>,
     /// The merged types of the child's interconnect ports as this
     /// instance connects them (IEEE 1800-2023 23.3.3.7.1), filled in
     /// by [`interconnect::resolve_interconnects`] when instances of one
@@ -491,6 +492,7 @@ pub(crate) struct LoweredSvModuleKey {
     pub force_signals: Vec<String>,
     pub defparams: Vec<LoweredDefparam>,
     pub parameter_overrides: Vec<LoweredSvParameterOverride>,
+    pub enclosing: Option<std::sync::Arc<sv::ast::EnclosingScope>>,
     /// See [`LoweredSvInstance::interconnect_descriptor`].
     pub interconnect_descriptor: Vec<(String, String)>,
     /// Separate callers that see different upward bindings (23.6, 23.8).
@@ -504,6 +506,7 @@ impl LoweredSvModuleKey {
             force_signals: Vec::new(),
             defparams: Vec::new(),
             parameter_overrides: Vec::new(),
+            enclosing: None,
             interconnect_descriptor: Vec::new(),
             upward_variant: None,
         }
@@ -517,6 +520,7 @@ impl LoweredSvModuleKey {
             force_signals: instance.force_signals.clone(),
             defparams: instance.defparams.clone(),
             parameter_overrides,
+            enclosing: instance.enclosing.clone(),
             interconnect_descriptor: instance.interconnect_descriptor.clone(),
             upward_variant: instance.upward_variant,
         }

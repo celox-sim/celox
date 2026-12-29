@@ -682,6 +682,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:10: error: Unknown module type: Leaf\n<case>/source_0.sv:10: error: Unknown module type: Leaf\n3 error(s) during elaboration.\n*** These modules were missing:\n        Leaf referenced 2 times.\n***\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::nested_module_enclosing_typedef",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
