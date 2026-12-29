@@ -1,0 +1,13 @@
+Revision history for #6999:
+
+rev 5 (content) 2026-12-29 17:39 UTC
+rev 4 (rebase) 2026-12-29 17:04 UTC
+rev 3 (rebase) 2026-12-29 16:19 UTC
+rev 2 (content) 2026-12-29 15:39 UTC — Sync the randomization guide, separate operations and limits in English and Japanese, and keep invalid argument and constraint forms out of the unsupported list.
+rev 1 (initial) 2026-12-29 15:39 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6999,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"6d2015bab205e523f7b18194bda51ed3cce58d70","timestamp_iso":"2026-12-29T15:39:50Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"6d2015bab205e523f7b18194bda51ed3cce58d70","new_sha":"1f2cbfbdbf4b72f41a23553c7b522cc13f639b80","timestamp_iso":"2026-12-29T15:39:50Z","reason":"Sync the randomization guide, separate operations and limits in English and Japanese, and keep invalid argument and constraint forms out of the unsupported list.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6d2015bab205e523f7b18194bda51ed3cce58d70...1f2cbfbdbf4b72f41a23553c7b522cc13f639b80"},{"number":3,"change_type":"rebase","old_sha":"1f2cbfbdbf4b72f41a23553c7b522cc13f639b80","new_sha":"1c7249fafec238b833996973970ff925676107da","timestamp_iso":"2026-12-29T16:19:57Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/1f2cbfbdbf4b72f41a23553c7b522cc13f639b80...1c7249fafec238b833996973970ff925676107da"},{"number":4,"change_type":"rebase","old_sha":"1c7249fafec238b833996973970ff925676107da","new_sha":"bdb0cb8970ca6bc279079223b252b7bcd858d538","timestamp_iso":"2026-12-29T17:04:32Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/1c7249fafec238b833996973970ff925676107da...bdb0cb8970ca6bc279079223b252b7bcd858d538"},{"number":5,"change_type":"content","old_sha":"bdb0cb8970ca6bc279079223b252b7bcd858d538","new_sha":"6e739e6d0ca6b37b9e6c5d3a07f7e2a168e89b51","timestamp_iso":"2026-12-29T17:39:29Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/bdb0cb8970ca6bc279079223b252b7bcd858d538...6e739e6d0ca6b37b9e6c5d3a07f7e2a168e89b51"}]} -->
+
+Replay the reference on the corrected invalid bit-select behavior of #6998.
+
+Rebase the reviewed randomization changes on f88b8d7506 and recheck the selection defaults in constraints, nested modules and class property arrays.
