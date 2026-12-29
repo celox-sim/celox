@@ -611,50 +611,20 @@ pub(super) struct SetArray {
 pub(super) struct SetOperand {
     pub value: Expr,
     pub ty: Type,
-    mixed_numeric: bool,
 }
 
 impl SetOperand {
-    fn real(&self) -> bool {
-        matches!(self.ty.kind(), TypeKind::Real | TypeKind::Shortreal)
-    }
-
-    // A comparison involving a real uses ordinary equality. Integral
-    // pairs use the wildcard semantics of inside (11.4.13).
-    fn compare_value(&self, value: Expr, floating: bool) -> Expr {
-        if self.real() || floating {
-            Expr::Binary {
-                left: Box::new(self.value.clone()),
-                op: BinaryOp::Eq,
-                right: Box::new(value),
-            }
-        } else {
-            Expr::Inside {
-                expr: Box::new(self.value.clone()),
-                items: vec![InsideItem::Value(value)],
-            }
-        }
-    }
-
-    pub(super) fn compare_item(&self, item: InsideItem, dims: &PackedDimensions) -> Expr {
-        match item {
-            InsideItem::Value(value) => {
-                let floating = self.mixed_numeric
-                    && !self.real()
-                    && expression_binding::real_value(&value, dims);
-                self.compare_value(value, floating)
-            }
-            range @ InsideItem::Range { .. } => Expr::Inside {
-                expr: Box::new(self.value.clone()),
-                items: vec![range],
-            },
+    pub(super) fn compare_item(&self, item: InsideItem) -> Expr {
+        Expr::Inside {
+            expr: Box::new(self.value.clone()),
+            items: vec![item],
         }
     }
 }
 
 pub(super) fn set_operand(
     left: ExprId,
-    mut operand: Expr,
+    operand: Expr,
     strings: bool,
     context: Option<ExprType>,
     tree: &AnalysisContext<'_>,
@@ -665,13 +635,6 @@ pub(super) fn set_operand(
     let ty = if strings {
         type_binding::builtin_type("string", None).unwrap()
     } else if let Some(ExprType { width, signed }) = context {
-        // Apply the comparison context before evaluating arithmetic (11.8.2).
-        // The single capture then feeds both the scalar and array comparisons.
-        operand = Expr::Resize {
-            expr: Box::new(operand),
-            width,
-            signed,
-        };
         procedural::vector_type(width, signed)
     } else if let Expr::Literal(value) = &operand
         && let Some(literal) = typecheck::parse_integral_literal(value)
@@ -682,11 +645,7 @@ pub(super) fn set_operand(
         let ty = expression_types::type_of(tree, session, left, native, dims)?;
         numeric_type(session.types.data(ty))?
     };
-    Ok(SetOperand {
-        value: operand,
-        ty,
-        mixed_numeric: context.is_none() && !strings,
-    })
+    Ok(SetOperand { value: operand, ty })
 }
 
 /// An unpacked array in an `inside` set contributes its elements (11.4.13).
@@ -742,13 +701,7 @@ pub(super) fn membership(
     // enclose every comparison, so project over the single operand itself.
     let single = items.is_empty() && arrays.len() == 1;
     let mut terms = Vec::new();
-    if subject.mixed_numeric {
-        terms.extend(
-            items
-                .into_iter()
-                .map(|item| subject.compare_item(item, dims)),
-        );
-    } else if !items.is_empty() {
+    if !items.is_empty() {
         terms.push(Expr::Inside {
             expr: Box::new(saved.clone()),
             items,
@@ -796,7 +749,7 @@ pub(super) fn membership(
         if to_string {
             element = expression_binding::string_call(StringOp::FromBits, vec![element]);
         }
-        let comparison = subject.compare_value(element, c.layout.real);
+        let comparison = subject.compare_item(InsideItem::Value(element));
         if single {
             captures.extend([saved, operand]);
             return Ok(reduce(

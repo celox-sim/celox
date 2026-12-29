@@ -306,7 +306,7 @@ pub(super) fn finish_value(
                 }
             };
             let (idx, operand) = operands.next().ok_or_else(disagreement)?;
-            let operand = convert(operand, idx);
+            let operand = inside_selector(convert(operand, idx), context);
             let mut items = Vec::new();
             let mut arrays = Vec::new();
             for member in members {

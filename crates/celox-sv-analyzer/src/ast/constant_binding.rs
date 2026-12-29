@@ -916,8 +916,7 @@ fn bind_in_context(
                     op,
                     right: Box::new(right),
                 };
-                // An item matches by wildcard equality, a range by its
-                // bounds; the test is their logical or (11.4.13).
+                // Combine value and range comparisons with logical or (11.4.13).
                 let mut tests = Vec::new();
                 for range in ranges {
                     let first = operands.next().ok_or_else(disagreement)?;
@@ -929,7 +928,7 @@ fn bind_in_context(
                         };
                         constant_folding::inside_range(&left, bound(first), bound(last))
                     } else {
-                        binary(left.clone(), BinaryOp::EqWildcard, first)
+                        constant_folding::inside_value(&left, first, Some(&tree.functions))
                     });
                 }
                 // Parameter arrays can publish thousands of elements; keep

@@ -5484,6 +5484,38 @@
     }
   },
   {
+    "id": "sv_verilator_inside_real_constants",
+    "category": "simulator_disagreement",
+    "phase": "execute",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator reports hits = 0xb instead of 0xf. Both 5.052 and 5.054 match 1 inside {1.25} and 1 inside {0.75} in isolation. IEEE 1800-2023 11.4.13 requires equality for nonintegral expressions. Slang and Celox evaluate both constants as false.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/operators.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "operators::inside_real_constants"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_inside_real_fixed_arrays",
+    "category": "simulator_compile_limitation",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.052 and 5.054 generate C++ that passes a double where a VlUnpacked<double, 2> reference is required. Membership descends through a multidimensional unpacked array to its singular elements (IEEE 1800-2023 11.4.13).",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/operators.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "operators::inside_real_fixed_arrays"
+      ]
+    }
+  },
+  {
     "id": "sv_verilator_pathpulse_specparam",
     "category": "simulator_unsupported",
     "phase": "compile",

@@ -335,13 +335,15 @@ pub(super) fn any_match(mut terms: impl ExactSizeIterator<Item = sv::ir::Expr>) 
     build(&mut terms, count)
 }
 
-/// `expr inside { items }` as the comparisons the language defines: a value
-/// matches by wildcard equality, a range by an inclusive bounds check.
+/// IEEE 1800-2023 11.4.13: choose equality per value, so that a real
+/// elsewhere in the set does not disable integral wildcard matching.
 pub(super) fn inside_as_comparisons(
     expr: &sv::ir::Expr,
     items: &[sv::ir::InsideItem],
     strings: bool,
+    is_real: impl Fn(&sv::ir::Expr) -> bool,
 ) -> sv::ir::Expr {
+    let nonintegral = strings || is_real(expr);
     let compare =
         |left: sv::ir::Expr, op: sv::ir::BinaryOp, right: sv::ir::Expr| sv::ir::Expr::Binary {
             left: Box::new(left),
@@ -362,7 +364,12 @@ pub(super) fn inside_as_comparisons(
     };
     any_match(items.iter().map(|item| match item {
         sv::ir::InsideItem::Value(value) => {
-            compare(expr.clone(), sv::ir::BinaryOp::EqWildcard, value.clone())
+            let op = if nonintegral || is_real(value) {
+                sv::ir::BinaryOp::Eq
+            } else {
+                sv::ir::BinaryOp::EqWildcard
+            };
+            compare(expr.clone(), op, value.clone())
         }
         sv::ir::InsideItem::Range { low, high } => {
             match (low.is_unbounded_endpoint(), high.is_unbounded_endpoint()) {
