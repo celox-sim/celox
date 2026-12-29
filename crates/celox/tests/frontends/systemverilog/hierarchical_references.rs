@@ -557,6 +557,23 @@ fn rejects_unsupported_hierarchical_drivers_by_name() {
 }
 
 #[test]
+fn escaped_literal_brackets_do_not_select_an_instance_element() {
+    for (declaration, reference) in [
+        (r"\row.id [1:0]", r"\row.id[1] .value"),
+        (r"\row.id[1] ", r"\row.id [1].value"),
+    ] {
+        let error = build_error(&format!(
+            "module Child; int value; endmodule
+             module Top; int y; Child {declaration}(); initial y = {reference}; endmodule"
+        ));
+        assert!(
+            error.contains("unresolved hierarchical reference"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn rejects_names_that_denote_no_signal() {
     let error = build_error(
         "module Child; logic v; endmodule \

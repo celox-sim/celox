@@ -837,10 +837,10 @@ impl ParsedSource {
                         && text(at + 3) == Some(".")
                         && let Ok(index) = text(at + 1).unwrap().replace('_', "").parse::<u64>()
                     {
-                        components
-                            .last_mut()
-                            .unwrap()
-                            .push_str(&format!("[{index}]"));
+                        ast::instances::push_hierarchical_index(
+                            components.last_mut().unwrap(),
+                            index,
+                        );
                         at += 3;
                     } else if patterns && text(at) == Some("[") {
                         // Any other index, up to its closing bracket.
@@ -863,7 +863,10 @@ impl ParsedSource {
                         if let Some(close) = close
                             && text(close + 1) == Some(".")
                         {
-                            components.last_mut().unwrap().push_str("[*]");
+                            ast::instances::push_hierarchical_index(
+                                components.last_mut().unwrap(),
+                                "*",
+                            );
                             at = close + 1;
                         }
                     }

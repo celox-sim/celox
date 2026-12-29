@@ -1206,3 +1206,23 @@ endmodule
 "#)
   (top Top) (run_until 1)
   (assert_eq direct 3) (assert_eq reversed 5) (assert_eq selected 53))
+
+(case escaped_instance_indices_are_separate_from_literal_brackets
+  (source "escaped_indices.sv" #"
+module Row;
+    int value;
+endmodule
+module Top(output int element, literal);
+    Row \row.id [1:0]();
+    Row \row.id[1] ();
+    initial begin
+        \row.id [1].value = 7;
+        \row.id[1] .value = 42;
+        #1;
+        element = \row.id [1].value;
+        literal = \row.id[1] .value;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq element 7) (assert_eq literal 42))

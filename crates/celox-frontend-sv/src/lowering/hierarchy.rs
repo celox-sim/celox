@@ -588,7 +588,7 @@ impl<'a> Hierarchy<'a> {
         'instances: while at < components.len() {
             let elaborated = &self.elaborated[&module];
             for end in (at + 1..components.len()).rev() {
-                let name = components[at..end].join(".");
+                let name = instance_spelling(&components[at..end]);
                 if let Some((segment, child)) = find_instance(elaborated, &name) {
                     module = *self
                         .module_ids
@@ -1317,7 +1317,7 @@ fn element_indices(hierarchy: &Hierarchy<'_>, base: &str) -> std::collections::B
                 && (if index < 0 {
                     instance.instance_name == LoweredSvInstance::negative_name(base, index)
                 } else {
-                    instance.instance_name == base
+                    instance.instance_name == base.trim_end()
                 })
             {
                 indices.insert(index);
@@ -2076,9 +2076,26 @@ pub(super) fn collect_virtual_writes(
     }
 }
 
+/// Generated paths include the whitespace that terminates each escaped
+/// identifier. A literal \a[1] ends after the bracket, unlike \a [1].
+fn instance_spelling(components: &[String]) -> String {
+    let mut name = String::new();
+    for component in components {
+        if !name.is_empty() {
+            name.push('.');
+        }
+        name.push_str(component);
+        if component.starts_with('\\') && !component.contains(' ') {
+            name.push(' ');
+        }
+    }
+    name
+}
+
 /// Whether leading components of a name name an instance of the module.
 fn starts_at_instance(module: &ElaboratedModule, components: &[String]) -> bool {
-    (1..components.len()).any(|end| find_instance(module, &components[..end].join(".")).is_some())
+    (1..components.len())
+        .any(|end| find_instance(module, &instance_spelling(&components[..end])).is_some())
 }
 
 /// Whether `name` is declared in the module, other than as an instance, so
@@ -2212,9 +2229,11 @@ fn typed_literal(
 
 /// `name` without the constant index `[n]` that ends it, as the name scan
 /// spells an element of an array that a member select follows.
+/// Drop the whitespace before the index of an escaped name in both
+/// signal lookup and the path bound for member selection.
 fn without_index(name: &str) -> Option<&str> {
     let (name, index) = name.strip_suffix(']')?.rsplit_once('[')?;
-    (!index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())).then_some(name)
+    (!index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())).then(|| name.trim_end())
 }
 
 /// The local name, type and net kind of signal `name` of a module.
