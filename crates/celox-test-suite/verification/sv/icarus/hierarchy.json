@@ -638,6 +638,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:4: error: Unable to evaluate parameter a value: '{32'sd13, 32'sd12, 32'sd11}\n<case>/source_0.sv:4: error: Unable to evaluate parameter b value: '{32'sd23, 32'sd22, 32'sd21}\n2 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::array_parameter_typedef_copies_and_initializers",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:14: sorry: unpacked array parameters are not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::imported_array_constants_in_generate_conditions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

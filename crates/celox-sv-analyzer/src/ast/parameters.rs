@@ -1639,18 +1639,7 @@ pub(super) fn parameters_from_native_with_environment(
                 hide_constant_types(&mut constant_types, parameters);
                 context.constant_types = constant_types;
                 if environment.arrays.is_empty() {
-                    for process in &imported.initial_processes {
-                        for statement in &process.body {
-                            if let Stmt::Assign {
-                                lhs: LValue::Ident(array),
-                                rhs,
-                                ..
-                            } = statement
-                            {
-                                environment.arrays.insert(array.clone(), rhs.clone());
-                            }
-                        }
-                    }
+                    environment.arrays.extend(imported.array_parameter_values());
                 }
                 context.array_parameter_values = environment.arrays.clone().into();
                 for (array, shape) in &environment.array_shapes {
