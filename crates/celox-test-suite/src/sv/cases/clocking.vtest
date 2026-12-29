@@ -3380,3 +3380,32 @@ endmodule
 "#)
   (top Top) (run_until 9)
   (assert_eq mismatch 1) (assert_eq first 0xa5) (assert_eq second 0x6c))
+
+(case clocking_ref_ports
+  ; The clock and data are aliases of the variables in Top (23.3.3.2).
+  (source "reference.sv" #"
+interface Bus(ref bit clk, ref int data);
+    clocking cb @(posedge clk);
+        input data;
+    endclocking
+    modport reader(clocking cb);
+endinterface
+module Reader(Bus.reader p, output int seen);
+    always @(p.cb) seen = seen * 10 + p.cb.data;
+endmodule
+module Top(output int seen, written);
+    bit clk;
+    int value = 3;
+    Bus bus(clk, value);
+    Reader reader(bus, seen);
+    initial begin
+        #1 bus.clk = 1;
+        #1 clk = 0;
+        bus.data = 7;
+        written = value;
+        #1 clk = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq seen 37) (assert_eq written 7))

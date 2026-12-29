@@ -1531,3 +1531,29 @@ endmodule
 "#)
   (top Top) (run_until 3)
   (assert_eq saved 19) (assert_eq other 0) (assert_eq current 0))
+
+(case mailbox_ref_port
+  ; A replacement through the interface immediately changes the caller's handle.
+  (source "mailref.sv" #"
+interface Channel(ref mailbox messages);
+    task automatic replace();
+        messages = new;
+        messages.put(int'(42));
+    endtask
+endinterface
+module Top(output int first, current, saved);
+    mailbox m = new;
+    mailbox old;
+    Channel channel(m);
+    initial begin
+        channel.messages.put(int'(17));
+        first = m.num();
+        old = m;
+        channel.replace();
+        if (m != old) m.get(current);
+        old.get(saved);
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq first 1) (assert_eq current 42) (assert_eq saved 17))

@@ -325,8 +325,15 @@ impl ModuleBinding<'_> {
                     let read_only = symbols.clocking_outputs.contains_key(member)
                         || clocking::is_sample_or_marker(member)
                         || (variable && *direction == PortDirection::Input && !counter);
+                    // A task imported through a modport can write a ref
+                    // declared by the interface. Keep its caller's identity.
+                    let header_ref = interface
+                        .ports
+                        .iter()
+                        .any(|p| p.direction == PortDirection::Ref && p.name == *member);
                     let direction = if read_only
                         || counter
+                        || header_ref
                         || (variable
                             && *direction == PortDirection::Output
                             && initialized.contains(&signal.name))

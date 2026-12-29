@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "Icarus 13.0 rejects a clocking block in an interface whose clock and data are reference ports (IEEE 1800-2023 14.9, 23.3.3.2). Verilator passes this case.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/clocking.vtest"
+        ],
+        "id": "sv_icarus_interface_clocking_ref",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects a clocking block in an interface whose clock and data are reference ports (IEEE 1800-2023 14.9, 23.3.3.2). Verilator passes this case.",
+        "upstream": []
+      },
+      "name": "clocking::clocking_ref_ports",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Invalid module item.\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Invalid module item.\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:10: error: Invalid module item.\n",
       "expectation": "Simulation",
       "name": "clocking::real_constant_skews",
