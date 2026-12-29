@@ -2552,3 +2552,25 @@ endmodule
 "#)
   (top Top) (run_until 1)
   (assert_eq narrow 11) (assert_eq wide 43))
+
+(case nested_modules_with_the_same_name
+  (source "nested_names.sv" #"
+module East(output int value);
+    module Child #(parameter int N = 1) (output int word);
+        assign word = N + 1;
+    endmodule
+    Child #(.N(10)) first(.word(value));
+endmodule
+module West(output int value);
+    module Child(output int data);
+        assign data = 23;
+    endmodule
+    Child second(.data(value));
+endmodule
+module Top(output int east, west);
+    East e(east);
+    West w(west);
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq east 11) (assert_eq west 23))

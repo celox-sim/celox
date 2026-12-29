@@ -47,7 +47,7 @@ pub(super) fn instances_from_scope(
             {
                 let name = normalize_identifier(&child.name.spelling);
                 instances.push(Instance::new(
-                    name.clone(),
+                    syntax_tree.module_key(child).to_owned(),
                     name,
                     Vec::new(),
                     Vec::new(),
@@ -389,7 +389,7 @@ fn instances_from_native_declaration(
     instances: &mut Vec<Instance>,
 ) -> Result<(), AnalyzerError> {
     validate_native_instances(native)?;
-    let authored_module = normalize_identifier(&native.name.spelling);
+    let authored_module = syntax_tree.instantiated_key(native).to_owned();
     let condition =
         condition.map(|condition| substitute_const_expr_constants(condition, const_env));
     let mut last_parameters = None;

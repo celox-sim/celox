@@ -1040,6 +1040,29 @@ endmodule"#;
     assert_eq!(implicit_net_lines(source, true), ["0111 z"]);
 }
 
+#[test]
+fn nested_generate_instances_respect_their_own_default_nettype() {
+    let source = "module Source(output wire q); assign q = 1'b1; endmodule
+        module East;
+            module Child; Source s(.q(allowed)); endmodule
+            Child u();
+        endmodule
+        `default_nettype none
+        module West;
+            module Child; if (1) begin : g Source s(.q(forbidden)); end endmodule
+            Child u();
+        endmodule
+        module Top; East e(); West w(); endmodule";
+    let error = Simulator::from_sv_sources(vec![(source, Path::new("nested_nets.sv"))], "Top")
+        .build_cranelift()
+        .expect_err("West.Child must not allow implicit nets")
+        .to_string();
+    assert!(
+        error.contains("forbidden") && error.contains("`default_nettype none"),
+        "{error}"
+    );
+}
+
 /// Under `default_nettype none` a port connection declares no implicit net
 /// (IEEE 1800-2023 22.8): its undeclared identifier is an error.
 #[test]

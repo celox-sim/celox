@@ -111,12 +111,10 @@ impl CallbackScopes {
                 if matches!(handle, ScopeHandle::Unit(_)) {
                     hierarchy.nested.insert((file, unit.tokens.start));
                 }
-                // Mirror the implicit instances created by instances_from_scope.
+                // Registration gives even a time-only child a variable.
                 for &id in &unit.children {
                     let child = syntax.unit(id);
-                    if !implicit.contains(&child.tokens.start)
-                        || timescales::time_only(child, syntax)
-                    {
+                    if !implicit.contains(&child.tokens.start) {
                         continue;
                     }
                     let name = tree.module_key(child);
@@ -196,14 +194,10 @@ impl CallbackScopes {
     }
 
     /// Source units and nested units that can own callback registrations.
-    /// Inserting a registration into an implicit, time-only module would
-    /// turn it into an executable module and expose its name globally.
+    /// Lexical instance names distinguish implicit children even when
+    /// the only object they gain is a scope registration (H.9.3).
     pub fn registration_units(&self, file: usize) -> Converted<impl Iterator<Item = &Unit>> {
-        let syntax = self.declarations(file);
-        let time_only = timescales::time_only_modules(syntax)?;
-        Ok(syntax
-            .all_units()
-            .filter(move |unit| !time_only.contains(&unit.tokens.start)))
+        Ok(self.declarations(file).all_units())
     }
 
     /// An interface's executable members are bound in the module or program

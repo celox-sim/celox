@@ -267,7 +267,9 @@ fn one_unit(
     } else {
         declarations
     };
-    source_tree(declarations, path)
+    let mut tree = source_tree(declarations, path)?;
+    qualify_nested(std::slice::from_mut(&mut tree));
+    Ok(tree)
 }
 
 pub(crate) fn syntax_error_span(error: &celox_sv_syntax::Error) -> crate::procedural::SourceSpan {
@@ -362,12 +364,13 @@ pub(crate) fn parse_preprocessed_units(
         .collect::<Result<Vec<_>, AnalyzerError>>()?
         .into_iter()
         .unzip();
-    binds::apply(parsed_units)?
+    let mut trees = binds::apply(parsed_units)?
         .into_iter()
-        .zip(duplicates)
         .zip(units)
-        .map(|((unit, names), source)| Ok((source_tree(unit, &source.path)?, names)))
-        .collect()
+        .map(|(unit, source)| source_tree(unit, &source.path))
+        .collect::<Result<Vec<_>, _>>()?;
+    qualify_nested(&mut trees);
+    Ok(trees.into_iter().zip(duplicates).collect())
 }
 
 pub(crate) fn parse_units(
@@ -390,12 +393,13 @@ pub(crate) fn parse_units(
         .collect::<Result<Vec<_>, AnalyzerError>>()?
         .into_iter()
         .unzip();
-    binds::apply(units)?
+    let mut trees = binds::apply(units)?
         .into_iter()
-        .zip(duplicates)
         .zip(sources)
-        .map(|((unit, names), (_, path))| Ok((source_tree(unit, path)?, names)))
-        .collect()
+        .map(|(unit, (_, path))| source_tree(unit, path))
+        .collect::<Result<Vec<_>, _>>()?;
+    qualify_nested(&mut trees);
+    Ok(trees.into_iter().zip(duplicates).collect())
 }
 
 fn first_module_declarations(

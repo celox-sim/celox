@@ -656,6 +656,9 @@ pub(super) fn apply_parameter_overrides(
     parameters: &mut [Parameter],
     overrides: &HashMap<String, ConstExpr>,
 ) -> Result<(), AnalyzerError> {
+    if overrides.is_empty() {
+        return Ok(());
+    }
     if let Some(name) = overrides
         .keys()
         .find(|name| !parameters.iter().any(|parameter| parameter.name() == *name))

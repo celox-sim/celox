@@ -281,7 +281,7 @@ pub(super) fn analyze_module(
     if definitions.is_empty() {
         return Ok(None);
     }
-    let name = tree.root_name()?;
+    let name = tree.module_key(tree.root_unit()?).to_owned();
     let plan = bindings.plan;
     let overrides = bindings.values;
     let interface_ports = plan.map(|plan| plan.ports.as_slice()).unwrap_or_default();
@@ -304,9 +304,8 @@ pub(super) fn analyze_module(
     for id in tree.body_membership()? {
         if let celox_sv_syntax::BodyItemKind::Instance(native) =
             tree.declarations().body_item(id).kind
-            && definitions.contains_key(&instances::normalize_identifier(
-                &tree.declarations().instantiation(native).name.spelling,
-            ))
+            && definitions
+                .contains_key(tree.instantiated_key(tree.declarations().instantiation(native)))
         {
             instantiations.push(id);
         }
@@ -322,11 +321,8 @@ pub(super) fn analyze_module(
         native_body_items(tree)?
             .iter()
             .any(|id| match tree.declarations().body_item(*id).kind {
-                celox_sv_syntax::BodyItemKind::Instance(id) => {
-                    definitions.contains_key(&instances::normalize_identifier(
-                        &tree.declarations().instantiation(id).name.spelling,
-                    ))
-                }
+                celox_sv_syntax::BodyItemKind::Instance(id) => definitions
+                    .contains_key(tree.instantiated_key(tree.declarations().instantiation(id))),
                 _ => false,
             });
     if instantiations.is_empty() && interface_ports.is_empty() && !has_generated_interfaces {
