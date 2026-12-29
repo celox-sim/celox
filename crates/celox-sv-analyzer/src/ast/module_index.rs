@@ -37,7 +37,7 @@ impl ModuleIndex {
             {
                 continue;
             }
-            let name = scoped.root_name()?;
+            let name = scoped.module_key(unit).to_owned();
             index.names.push(name.clone());
             ansi.push(unit.port_style == celox_sv_syntax::PortStyle::Ansi);
             index
@@ -68,7 +68,7 @@ impl ModuleIndex {
                     .iter()
                     .zip(index.names.iter().zip(&ansi))
                     .any(|(unit, (name, ansi))| {
-                        normalize_identifier(&unit.name.spelling) != *name
+                        tree.module_key(unit) != name
                             || (unit.port_style == PortStyle::Ansi) != *ansi
                     })
             {
@@ -78,7 +78,7 @@ impl ModuleIndex {
             }
             index.names = units
                 .iter()
-                .map(|unit| normalize_identifier(&unit.name.spelling))
+                .map(|unit| tree.module_key(unit).to_owned())
                 .collect();
             for unit in units {
                 if unit.port_style != PortStyle::Ansi {
@@ -108,7 +108,7 @@ impl ModuleIndex {
                     .map(|parameter| normalize_identifier(&parameter.name.spelling))
                     .collect();
                 index.interfaces.insert(
-                    normalize_identifier(&unit.name.spelling),
+                    tree.module_key(unit).to_owned(),
                     ModuleInterface { ports, parameters },
                 );
             }

@@ -25,8 +25,8 @@ impl ModuleBinding<'_> {
                     continue;
                 };
                 let native = tree.declarations().instantiation(native);
-                let original = instances::normalize_identifier(&native.name.spelling);
-                if self.definitions.contains_key(&original) {
+                let original = tree.instantiated_key(native);
+                if self.definitions.contains_key(original) {
                     continue;
                 }
                 for (index, authored) in native.instances.iter().enumerate() {
@@ -36,7 +36,7 @@ impl ModuleBinding<'_> {
                     let binding = self.child_binding(
                         alias,
                         authored,
-                        self.interfaces.get(&original),
+                        self.interfaces.get(original),
                         tree,
                         session,
                         &item.env,

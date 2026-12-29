@@ -103,7 +103,15 @@ impl ParsedSource {
         }) {
             return Ok(Vec::new());
         }
-        crate::syntax::net_permissions(tree.token_slice(), None)
+        // Token positions distinguish homonyms even in expanded macros.
+        let nested: HashMap<_, _> = tree
+            .nested_units
+            .iter()
+            .map(|unit| (unit.header.start, self.tree.module_key(unit)))
+            .collect();
+        crate::syntax::net_permissions(tree.token_slice(), None, |at, name| {
+            nested.get(&at).copied().unwrap_or(name).to_owned()
+        })
     }
 
     /// Bind a standalone scope with fixed integral declarations directly.
@@ -226,7 +234,7 @@ impl ParsedSource {
         let native = self.tree.declarations();
         native
             .all_units()
-            .filter(|unit| ast::normalize_identifier(&unit.name.spelling) == name)
+            .filter(|unit| self.tree.module_key(unit) == name)
             .last()
             .and_then(|unit| ast::source_span_in(unit.header, native))
     }
@@ -356,7 +364,8 @@ impl ParsedSource {
         found
     }
 
-    /// Module and interface declarations share the SV design-element namespace.
+    /// Module, program and interface declarations in the design-element
+    /// namespace. Use the same lexical keys as `component_references` (23.4).
     pub fn component_names(&self) -> fxhash::FxHashSet<String> {
         self.tree
             .declarations()
@@ -370,7 +379,7 @@ impl ParsedSource {
                 ) && !unit.external
                     && unit.port_style != celox_sv_syntax::PortStyle::Wildcard
             })
-            .map(|unit| ast::normalize_identifier(&unit.name.spelling))
+            .map(|unit| self.tree.module_key(unit).to_owned())
             .collect()
     }
 
@@ -424,7 +433,7 @@ impl ParsedSource {
                         && child.ports.is_empty()
                         && !ast::timescales::time_only(child, native)
                 })
-                .map(|child| child.name.spelling.clone()),
+                .map(|child| self.tree.module_key(child).to_owned()),
         );
         for unit in self.tree.declarations().all_units() {
             references.extend(
@@ -504,7 +513,7 @@ impl ParsedSource {
                     ) {
                         continue;
                     }
-                    let name = ast::normalize_identifier(&unit.name.spelling);
+                    let name = source.tree.module_key(unit).to_owned();
                     if let Some(previous) = design_units.insert(name.clone(), unit.kind)
                         && previous != unit.kind
                     {
@@ -1069,9 +1078,10 @@ impl ParsedSource {
                 })
             {
                 let native = self.tree.declarations();
-                let span = native
+                let declaration = native
                     .all_units()
-                    .find(|unit| ast::normalize_identifier(&unit.name.spelling) == original)
+                    .find(|unit| self.tree.module_key(unit) == original);
+                let span = declaration
                     .and_then(|unit| {
                         unit.parameters
                             .iter()
@@ -1083,7 +1093,10 @@ impl ParsedSource {
                     })
                     .and_then(|tokens| ast::source_span_in(tokens, native));
                 return Err(AnalyzerError::MissingModuleParameter {
-                    module: original.to_owned(),
+                    module: declaration.map_or_else(
+                        || original.to_owned(),
+                        |unit| ast::normalize_identifier(&unit.name.spelling),
+                    ),
                     name: name.to_owned(),
                 }
                 .with_location(span));
@@ -1715,6 +1728,95 @@ module Z; endmodule
         };
         assert_eq!(width("from_parent"), Some(40));
         assert_eq!(width("from_import"), Some(9));
+    }
+
+    #[test]
+    fn nested_module_name_does_not_resolve_outside_its_parent() {
+        let files = ParsedSource::parse_units(
+            &[
+                (
+                    "module A; module Leaf; int x; endmodule endmodule",
+                    Path::new("a.sv"),
+                ),
+                ("module B; Leaf outside(); endmodule", Path::new("b.sv")),
+            ],
+            false,
+        )
+        .unwrap();
+        assert!(files[1].component_references().contains("Leaf"));
+        assert!(!files[0].module_names().iter().any(|n| n == "Leaf"));
+    }
+
+    #[test]
+    fn nested_module_identifiers_are_lexical_across_files() {
+        let files = ParsedSource::parse_units(
+            &[
+                (
+                    "module A; module Leaf; int x; endmodule endmodule",
+                    Path::new("a.sv"),
+                ),
+                (
+                    "module B; module Leaf; int y; endmodule Leaf u(); endmodule",
+                    Path::new("b.sv"),
+                ),
+                ("module Leaf; int z; endmodule", Path::new("global.sv")),
+            ],
+            false,
+        )
+        .unwrap();
+        let mut keys = std::collections::BTreeSet::new();
+        for (source, parent, instance) in [(&files[0], "A", "Leaf"), (&files[1], "B", "u")] {
+            let ir = source
+                .analyze_module_with_parameter_expr_overrides(
+                    parent,
+                    &HashMap::default(),
+                    &ModuleInterfaces::default(),
+                )
+                .unwrap();
+            let child = &ir.modules()[0].instances()[0];
+            assert_eq!(child.name(), instance);
+            let key = child.module_name();
+            assert!(source.component_references().contains(key));
+            assert!(source.module_names().iter().any(|n| n == key));
+            assert!(keys.insert(key.to_owned()));
+        }
+        assert!(keys.insert(files[2].module_names()[0].clone()));
+    }
+
+    #[test]
+    fn qualified_nested_module_validates_parameter_overrides() {
+        let source = ParsedSource::parse(
+            r#"module Owner;
+                module Leaf #(parameter int W = 8, localparam int L = W + 1);
+                    bit [W-1:0] data;
+                endmodule
+                Leaf child();
+            endmodule
+            module Leaf; endmodule"#,
+            Path::new("nested-overrides.sv"),
+        )
+        .unwrap();
+        let interfaces = ModuleInterfaces::default();
+        let owner = source
+            .analyze_module_with_parameter_expr_overrides("Owner", &HashMap::default(), &interfaces)
+            .unwrap();
+        let key = owner.modules()[0].instances()[0].module_name();
+        assert_ne!(key, "Leaf");
+        let specialize = |name: &str| {
+            let overrides =
+                HashMap::from_iter([(name.to_owned(), ir::ConstExpr::Literal("40".into()))]);
+            source.analyze_module_with_parameter_expr_overrides(key, &overrides, &interfaces)
+        };
+        assert!(matches!(
+            specialize("WIDTH"),
+            Err(AnalyzerError::UnknownParameterOverride { name }) if name == "WIDTH"
+        ));
+        assert!(matches!(
+            specialize("L"),
+            Err(AnalyzerError::LocalParameterOverride { name }) if name == "L"
+        ));
+        let leaf = specialize("W").unwrap();
+        assert_eq!(leaf.modules()[0].parameters()[0].resolved_value(), Some(40));
     }
 
     #[test]
@@ -2451,6 +2553,65 @@ mod declaration_tests {
 #[cfg(test)]
 mod shared_namespace_tests {
     use super::*;
+
+    #[test]
+    fn a_nested_program_and_module_can_share_a_spelling_in_different_parents() {
+        let sources = ParsedSource::parse_units(
+            &[
+                (
+                    "module A; module Worker; int x; endmodule Worker m(); endmodule",
+                    Path::new("module.sv"),
+                ),
+                (
+                    "module B; program Worker; int y; endprogram Worker p(); endmodule",
+                    Path::new("program.sv"),
+                ),
+            ],
+            false,
+        )
+        .unwrap();
+        ParsedSource::analyze_packages(&[&sources[0], &sources[1]]).unwrap();
+        for (source, parent) in sources.iter().zip(["A", "B"]) {
+            let names = source.component_names();
+            let references = source.component_references();
+            let key = references.iter().next().unwrap();
+            assert_eq!(references.len(), 1);
+            assert_ne!(key, "Worker");
+            assert_eq!(
+                names,
+                fxhash::FxHashSet::from_iter([parent.into(), key.clone()])
+            );
+            assert!(source.module_header_span(key).is_some());
+        }
+    }
+
+    #[test]
+    fn a_missing_nested_parameter_reports_the_authored_name_and_span() {
+        let source = ParsedSource::parse(
+            "module Leaf; endmodule
+             module Parent;
+                module Leaf #(parameter int W); endmodule
+                Leaf u();
+             endmodule",
+            Path::new("missing.sv"),
+        )
+        .unwrap();
+        let references = source.component_references();
+        let key = references.iter().next().unwrap();
+        assert_eq!(source.module_header_span(key).unwrap().line, 3);
+        let error = source
+            .analyze_module_with_parameter_expr_overrides(
+                key,
+                &HashMap::default(),
+                &ModuleInterfaces::default(),
+            )
+            .expect_err("missing override");
+        assert!(matches!(
+            error.source_error(),
+            AnalyzerError::MissingModuleParameter { module, name } if module == "Leaf" && name == "W"
+        ));
+        assert_eq!(error.location().unwrap().line, 3);
+    }
 
     #[test]
     fn rejects_module_interface_name_collisions_without_interface_ports() {

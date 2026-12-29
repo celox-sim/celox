@@ -1934,6 +1934,10 @@
     "sv_ambiguous_array_parameter_elements": {
       "title": "An ambiguous conditional on unpacked array parameters merges each bit independently instead of defaulting unequal elements",
       "standard": "IEEE 1800-2023 11.4.11 and Table 7-1"
+    },
+    "sv_nested_module_declaration_scope": {
+      "title": "Nested modules with the same name in different parents overwrite each other",
+      "standard": "IEEE 1800-2023 23.4"
     }
   },
   "cases": [
@@ -8895,6 +8899,14 @@
       "classification": "xezim_bug",
       "bug": "sv_ambiguous_array_parameter_elements",
       "note": "The equal element 11 survives. The unequal int elements default to zero, so the sum is 11. With the two explicit arrays '{11,12,13} and '{11,14,9} in an isolated top, xezim 0.11.7 prints 11,12,9 for both a localparam and a parameter override with 2'b0z or 1'bx as selector. Changing the element type to logic [7:0] gives 00001011,000011x0,00001x01. Selectors 1'b1 and 1'b0 return the corresponding complete arrays."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::nested_modules_with_the_same_name",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_nested_module_declaration_scope",
+      "note": "East.Child declares word and West.Child declares data. Both declarations are local to their parent. In an isolated top, xezim 0.11.7 warns that Child was redefined and rejects the word port. Reversing the two parent declarations instead rejects data. Renaming only West's nested module and its instantiation to OtherChild produces the expected 11 and 23."
     }
   ]
 }

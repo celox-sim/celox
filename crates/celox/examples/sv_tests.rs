@@ -2384,6 +2384,72 @@ int check(void) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_scope_for_a_nested_module_with_only_time_declarations() {
+        let sv = r#"module top;
+    timeunit 1ns / 1ps;
+    module child; timeunit 10ns / 1ns; endmodule
+    module empty; endmodule
+    import "DPI-C" context function int check();
+    initial begin
+        if (!check()) $fatal(1, "implicit scope");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int check(void) {
+    svScope child = svGetScopeFromName("top.child");
+    svScope empty = svGetScopeFromName("top.empty");
+    return child && empty && child != empty && !strcmp(svGetNameFromScope(child), "top.child");
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_explicit_nested_instances_agree_with_sv_time_queries() {
+        let sv = r#"timeunit 1ns / 1ps;
+module East;
+    module Child;
+        timeunit 1us / 1ns;
+    endmodule
+    Child u();
+endmodule
+module West;
+    module Child;
+        timeunit 10ns / 10ps;
+    endmodule
+    Child u();
+endmodule
+module top;
+    East e();
+    West w();
+    import "DPI-C" context function int check();
+    initial begin
+        int ok;
+        ok = check();
+        if ($timeunit(e.u) != -6 || $timeprecision(e.u) != -9 ||
+            $timeunit(w.u) != -8 || $timeprecision(w.u) != -11)
+            $fatal(1, "nested time scales");
+        if (!ok) $fatal(1, "DPI time scales");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int matches(const char *path, int unit, int precision) {
+    svScope s = svGetScopeFromName(path);
+    int32_t u, p;
+    return s && !svGetTimeUnit(s, &u) && !svGetTimePrecision(s, &p)
+        && u == unit && p == precision;
+}
+int check(void) {
+    return matches("top.e.u", -6, -9) && matches("top.w.u", -8, -11);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_registration_preserves_nested_time_scopes() {
         let sv = r#"timeunit 1ns / 1ps;
 module A;
@@ -2520,6 +2586,123 @@ int relay(const svBitVecVal *data, int *seen) {
         return 0;
     }
     return advance(data, seen);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_nested_modules_bind_their_own_interface_ports() {
+        let sv = r#"interface Left; int x; endinterface
+interface Right; int y; endinterface
+module East;
+    module Child(Left bus);
+        import "DPI-C" context function int read_value();
+        initial bus.x = read_value();
+    endmodule
+    Left link();
+    Child u(link);
+    initial #1 if (link.x != 11) $fatal(1, "east");
+endmodule
+module West;
+    module Child(Right bus);
+        import "DPI-C" context function int read_value();
+        initial bus.y = read_value();
+    endmodule
+    Right link();
+    Child u(link);
+    initial #1 if (link.y != 22) $fatal(1, "west");
+endmodule
+module top;
+    East e();
+    West w();
+    initial #2 $display("PASS");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_value(void) {
+    svScope s = svGetScope();
+    if (s && s == svGetScopeFromName("top.e.u")) return 11;
+    if (s && s == svGetScopeFromName("top.w.u")) return 22;
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_nested_program_and_module_share_a_declaration_name() {
+        let sv = r#"module West;
+    module Worker;
+        int value;
+    endmodule
+    Worker v();
+endmodule
+module East;
+    program Worker;
+        import "DPI-C" context function int check();
+        initial begin
+            if (!check()) $fatal(1, "wrong program instance");
+            $display("PASS");
+        end
+    endprogram
+    Worker u();
+endmodule
+module top;
+    East e();
+    West w();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check(void) {
+    svScope east = svGetScopeFromName("top.e.u");
+    svScope west = svGetScopeFromName("top.w.v");
+    return east && west && east != west && east == svGetScope();
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callbacks_distinguish_same_named_nested_modules() {
+        let sv = r#"module East;
+    localparam int VALUE = 11;
+    module worker;
+        import "DPI-C" context function int visit();
+        export "DPI-C" function first;
+        function automatic int first();
+            return VALUE;
+        endfunction
+        int value;
+        initial value = visit();
+    endmodule
+    worker u();
+endmodule
+module West;
+    localparam int VALUE = 23;
+    module worker;
+        import "DPI-C" context function int visit();
+        export "DPI-C" function second;
+        function automatic int second();
+            return VALUE;
+        endfunction
+        int value;
+        initial value = visit();
+    endmodule
+endmodule
+module top;
+    East e();
+    West w();
+    initial begin
+        #1;
+        if (e.u.value != 11 || w.worker.value != 23) $fatal(1, "worker");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int visit(void) {
+    svScope s = svGetScope();
+    if (s && s == svGetScopeFromName("top.e.u")) return first();
+    if (s && s == svGetScopeFromName("top.w.worker")) return second();
+    return 0;
 }"#;
         run_dpi(sv, c, true).unwrap();
     }

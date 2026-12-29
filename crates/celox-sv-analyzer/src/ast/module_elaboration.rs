@@ -34,10 +34,9 @@ struct ScopeElaboration<'a> {
     /// Whether the scope is a package or a compilation unit.
     is_package: bool,
     exports: Exports,
-    /// The module the parameter overrides are for.
-    override_module_name: &'a str,
-    parameter_overrides: &'a HashMap<String, ConstExpr>,
-    /// The parameter overrides, if they are for this scope.
+    /// Already selected for this specialization. Use the same map for
+    /// validation and substitution even if a nested module's key differs
+    /// from its declared name (23.4).
     applicable_parameter_overrides: &'a HashMap<String, ConstExpr>,
     interfaces: &'a InterfaceLookup<'a>,
     /// The symbols of the packages the scope uses.
@@ -97,8 +96,6 @@ impl<'a> ScopeElaboration<'a> {
     fn new(
         tree: &'a AnalysisContext<'_>,
         name: String,
-        override_module_name: &'a str,
-        parameter_overrides: &'a HashMap<String, ConstExpr>,
         interfaces: &'a InterfaceLookup<'a>,
         exports: Exports,
         header_ports: Option<&'a port_owners::Selection<'a>>,
@@ -109,8 +106,6 @@ impl<'a> ScopeElaboration<'a> {
             program: unit.is_some_and(|u| u.kind == celox_sv_syntax::UnitKind::Program),
             is_package: unit.is_none_or(|u| u.kind == celox_sv_syntax::UnitKind::Package),
             exports,
-            override_module_name,
-            parameter_overrides,
             applicable_parameter_overrides: &tree.parameter_overrides,
             interfaces,
             imported: &tree.imported,
@@ -167,15 +162,7 @@ pub(super) fn callback_declarations(
         .unit(tree.declarations())
         .map_or(packages::UNIT, |unit| unit.name.value());
     let tree = tree.child(tree.syntax_tree, overrides);
-    let mut scope = ScopeElaboration::new(
-        &tree,
-        name.into(),
-        name,
-        overrides,
-        &interfaces,
-        Exports::None,
-        None,
-    );
+    let mut scope = ScopeElaboration::new(&tree, name.into(), &interfaces, Exports::None, None);
     let parameterized = scope.constants(&tree, session)?;
     // A child can receive a whole array parameter by name. Bind its
     // shape and value before walking instance overrides, as in the
@@ -380,7 +367,9 @@ impl Module {
             |unit| instances::normalize_identifier(&unit.name.spelling),
         );
         let empty_parameter_overrides = HashMap::default();
-        let applicable_parameter_overrides = if name == override_module_name {
+        let applicable_parameter_overrides = if name == override_module_name
+            || unit.is_some_and(|unit| syntax_tree.module_key(unit) == override_module_name)
+        {
             parameter_overrides
         } else {
             &empty_parameter_overrides
@@ -394,15 +383,8 @@ impl Module {
         let previous = generate::memoize(syntax_tree, session);
         let covergroup_scope = session.covergroup_scope.clone();
         let module = (|session: &mut Session| -> Result<Self, AnalyzerError> {
-            let mut scope = ScopeElaboration::new(
-                syntax_tree,
-                name,
-                override_module_name,
-                parameter_overrides,
-                interfaces,
-                exports,
-                header_ports,
-            );
+            let mut scope =
+                ScopeElaboration::new(syntax_tree, name, interfaces, exports, header_ports);
             let parameterized = scope.constants(syntax_tree, session)?;
             let syntax_tree = &parameterized;
             scope.reject_ignored_constructs(syntax_tree, session)?;
@@ -660,8 +642,6 @@ impl ScopeSnapshot {
             program: false,
             is_package: true,
             exports: Exports::All,
-            override_module_name: "",
-            parameter_overrides: no_overrides,
             applicable_parameter_overrides: no_overrides,
             interfaces,
             imported,

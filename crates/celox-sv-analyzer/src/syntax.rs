@@ -429,16 +429,25 @@ fn implicit_net_permissions(
         let span = crate::source_tree::syntax_error_span(&error);
         AnalyzerError::Parse(error.to_string()).with_location(Some(span))
     })?;
-    net_permissions(celox_sv_syntax::TokenSlice::new(&source), declared)
+    net_permissions(
+        celox_sv_syntax::TokenSlice::new(&source),
+        declared,
+        |_, name| name.to_owned(),
+    )
 }
 
 pub(crate) fn net_permissions(
     source: celox_sv_syntax::TokenSlice<'_>,
     mut declared: Option<&mut fxhash::FxHashSet<String>>,
+    module_key: impl Fn(usize, &str) -> String,
 ) -> Result<Vec<(String, bool)>, AnalyzerError> {
     // Look ahead only at module headers. The iterator borrows the original
     // tokens, so scanning directives needs no second token table.
-    let mut tokens = source.iter().filter(|t| !t.is_trivia()).map(|t| t.text);
+    let mut tokens = source
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.is_trivia())
+        .map(|(at, t)| (at, t.text));
     let mut modules = Vec::new();
     // The syntax tree supplies the actual kind to implicit declarations
     // (6.10, 22.8). Track the spelling to detect changes even between
@@ -446,11 +455,11 @@ pub(crate) fn net_permissions(
     let mut net_type = "wire";
     let mut current_module = None;
     let mut previous = None;
-    while let Some(token) = tokens.next() {
+    while let Some((at, token)) = tokens.next() {
         let last = previous.replace(token);
         match token {
             "default_nettype" if last == Some("`") => {
-                if let Some(value) = tokens.next() {
+                if let Some((_, value)) = tokens.next() {
                     if !matches!(
                         value,
                         "wire"
@@ -491,11 +500,11 @@ pub(crate) fn net_permissions(
             }
             "module" | "macromodule" => {
                 let mut header = tokens.clone();
-                let Some(first) = header.next() else {
+                let Some((_, first)) = header.next() else {
                     continue;
                 };
                 let name = if matches!(first, "automatic" | "static") {
-                    let Some(name) = header.next() else {
+                    let Some((_, name)) = header.next() else {
                         continue;
                     };
                     name
@@ -509,7 +518,7 @@ pub(crate) fn net_permissions(
                     // A later declaration: skip to its `endmodule`, past
                     // nested module declarations.
                     let mut depth = 1usize;
-                    for nested in tokens.by_ref() {
+                    for (_, nested) in tokens.by_ref() {
                         match nested {
                             "module" | "macromodule" => depth += 1,
                             "endmodule" => {
@@ -522,7 +531,7 @@ pub(crate) fn net_permissions(
                         }
                     }
                 } else {
-                    modules.push((name.to_owned(), net_type != "none"));
+                    modules.push((module_key(at, name), net_type != "none"));
                     current_module = Some(name);
                 }
             }
@@ -997,6 +1006,23 @@ module D; endmodule";
             ]
         );
         assert!(units[1].implicit_net_permissions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn nested_net_permissions_follow_the_declaration_key() {
+        let code = "module A; module Child; int x; endmodule Child a(); endmodule
+            `default_nettype none
+            module B; module automatic Child; int y; endmodule Child b(); endmodule";
+        let parsed = crate::ParsedSource::parse(code, Path::new("children.sv")).unwrap();
+        let permissions = parsed.implicit_net_permissions().unwrap();
+        let children = parsed.component_references();
+        assert_eq!(children.len(), 2);
+        assert_eq!(permissions.len(), 4);
+        for (index, allowed) in [(1, true), (3, false)] {
+            assert!(children.contains(&permissions[index].0));
+            assert_eq!(permissions[index].1, allowed);
+        }
+        assert_ne!(permissions[1].0, permissions[3].0);
     }
 
     #[test]

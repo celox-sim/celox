@@ -2503,13 +2503,22 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "hierarchy::implicit_nested_module_instance") => {
                             ("compile_error", "compile", "Unknown module type: addend")
                         }
+                        ("icarus", "hierarchy::nested_modules_with_the_same_name") => {
+                            ("compile_error", "compile", "Unknown module type: Child")
+                        }
+                        ("xezim", "hierarchy::nested_modules_with_the_same_name") => (
+                            "compile_error",
+                            "compile",
+                            "port 'word' is not a port of module 'Child'",
+                        ),
                         ("icarus", "hierarchy::nested_module_enclosing_typedef") => {
                             ("compile_error", "compile", "Unknown module type: Leaf")
                         }
                         (
                             "verilator",
                             "hierarchy::implicit_nested_module_instance"
-                            | "hierarchy::nested_module_enclosing_typedef",
+                            | "hierarchy::nested_module_enclosing_typedef"
+                            | "hierarchy::nested_modules_with_the_same_name",
                         ) => (
                             "compile_error",
                             "compile",

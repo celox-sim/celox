@@ -78,7 +78,9 @@ enum ScopeKind {
 
 #[derive(Debug, Clone)]
 struct Scope {
+    // Keep the authored name for queries inside the scope and for diagnostics.
     name: String,
+    qualified: Option<Box<str>>,
     kind: ScopeKind,
     start: usize,
     end: usize,
@@ -93,6 +95,12 @@ struct Scope {
     /// Celox generated the source that declares the scope (see
     /// [`generated_source`]).
     generated: bool,
+}
+
+impl Scope {
+    fn definition_key(&self) -> &str {
+        self.qualified.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// Whether Celox generated the source at `path`, such as the wrapper of an
@@ -348,9 +356,13 @@ pub(super) fn implicit_module(
     Ok(implicit_modules(native)?.contains(&child.tokens.start))
 }
 
-fn scope_node(unit: &celox_sv_syntax::Unit, native: &celox_sv_syntax::Declarations) -> Scope {
+fn scope_node(unit: &celox_sv_syntax::Unit, tree: &SyntaxTree) -> Scope {
+    let native = tree.declarations();
+    let name = normalize_identifier(&unit.name.spelling);
+    let key = tree.module_key(unit);
     Scope {
-        name: normalize_identifier(&unit.name.spelling),
+        qualified: (key != name).then(|| key.into()),
+        name,
         kind: if unit.kind == celox_sv_syntax::UnitKind::Package {
             ScopeKind::Package
         } else {
@@ -718,7 +730,7 @@ impl Timescales {
         let unit = self
             .definitions
             .values()
-            .filter(|scope| self.is_root(&scope.name))
+            .filter(|scope| self.is_root(scope.definition_key()))
             .map(|scope| scope.scale.unit)
             .min()
             .unwrap_or(DEFAULT.unit);
@@ -776,7 +788,7 @@ impl Timescales {
                 .all_units()
                 .map(|unit| Scope {
                     generated,
-                    ..scope_node(unit, native)
+                    ..scope_node(unit, tree)
                 })
                 .collect();
             scopes.sort_by_key(|s| s.start);
@@ -838,7 +850,7 @@ impl Timescales {
             for instance in &native.instantiations {
                 design
                     .instantiated
-                    .insert(normalize_identifier(&instance.name.spelling));
+                    .insert(tree.instantiated_key(instance).to_owned());
             }
             let implicit = implicit_modules(native)?;
             for unit in native.all_units() {
@@ -866,14 +878,12 @@ impl Timescales {
                         celox_sv_syntax::BodyItemKind::Region(children) => items.extend(children),
                         celox_sv_syntax::BodyItemKind::Instance(call) => {
                             let instance = native.instantiation(*call);
+                            let target = tree.instantiated_key(instance);
                             for (index, declarator) in instance.instances.iter().enumerate() {
                                 if declarator.dimensions.is_empty() {
                                     scopes[i].instances.insert(
                                         normalize_identifier(&declarator.name.spelling),
-                                        (
-                                            (id, index),
-                                            normalize_identifier(&instance.name.spelling),
-                                        ),
+                                        ((id, index), target.to_owned()),
                                     );
                                 }
                             }
@@ -928,8 +938,9 @@ impl Timescales {
                     ScopeKind::Definition => &mut design.definitions,
                     ScopeKind::Package => &mut design.packages,
                 };
-                if !scopes[i].nested || !table.contains_key(&scopes[i].name) {
-                    table.insert(scopes[i].name.clone(), scopes[i].clone());
+                let key = scopes[i].definition_key();
+                if !scopes[i].nested || !table.contains_key(key) {
+                    table.insert(key.to_owned(), scopes[i].clone());
                 }
             }
             design.units.insert(
@@ -1028,7 +1039,8 @@ impl Timescales {
             configured_parent
                 .and_then(|name| self.definitions.get(name))
                 .filter(|configured| {
-                    scope.kind == ScopeKind::Definition && configured.name == scope.name
+                    scope.kind == ScopeKind::Definition
+                        && configured.definition_key() == scope.definition_key()
                 })
                 .unwrap_or(scope)
         });
@@ -1814,6 +1826,24 @@ mod tests {
         assert!(design.definitions["Deep"].instances.is_empty());
         let after = &design.packages["After"];
         assert_eq!((after.scale.unit, after.scale.precision), (-9, -12));
+    }
+
+    #[test]
+    fn a_nested_instantiation_does_not_hide_a_global_root_of_the_same_name() {
+        let path = Path::new("root.sv");
+        let source = "timeunit 1ns / 1ps;
+            module Parent;
+                module Child; timeunit 1us / 1ns; endmodule
+                Child u();
+            endmodule
+            module Child; timeunit 10ns / 10ps; endmodule";
+        let tree = crate::source_tree::parse_source(source, path).unwrap();
+        let design = Timescales::collect(&[(&tree, path)]).unwrap();
+        assert!(design.is_root("Child"));
+        assert_eq!(design.scope_scale("Child"), Some((-8, -11)));
+        let (_, child) = &design.definitions["Parent"].instances["u"];
+        assert!(!design.is_root(child));
+        assert_eq!(design.scope_scale(child), Some((-6, -9)));
     }
 
     #[test]
