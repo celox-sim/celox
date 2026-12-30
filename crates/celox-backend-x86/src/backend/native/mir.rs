@@ -2451,6 +2451,11 @@ impl MFunction {
         self.target_features.allocatable_register_count() - usize::from(self.frame_window.is_some())
     }
 
+    #[cfg(any(target_arch = "x86_64", feature = "cross-codegen"))]
+    pub fn set_region_entry(&mut self, region_entry: bool) {
+        self.region_entry = region_entry;
+    }
+
     pub fn alloc_x86_vec(&mut self) -> X86VecReg {
         let value = X86VecReg(self.x86_vec_count);
         self.x86_vec_count = self
