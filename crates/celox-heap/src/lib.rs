@@ -138,6 +138,10 @@ pub struct Heap {
     /// store that leaves its element as it was gives back that container.
     #[serde(skip)]
     last_set: Option<containers::LastSet>,
+    /// Container handles returned by `SET` or `INSERT` that have not yet been
+    /// finalized into `container_lookup` by `SET_MASK`.
+    #[serde(skip)]
+    unfinished_containers: containers::UnfinishedSet,
     /// Structure records by their contents, see [`ops::OBJECT_FINISH_RECORD`].
     #[serde(default)]
     record_lookup: HashMap<objects::RecordContents, Handle>,
@@ -264,6 +268,7 @@ impl Heap {
             store_results: HashMap::default(),
             container_digests: HashMap::default(),
             last_set: None,
+            unfinished_containers: containers::UnfinishedSet::default(),
             record_lookup: HashMap::default(),
             fault: None,
             pinned: 1,
@@ -499,6 +504,8 @@ impl Heap {
         self.container_digests
             .retain(|handle, _| objects.contains(handle));
         self.last_set = None;
+        self.unfinished_containers
+            .retain(|handle| objects.contains(&handle));
         self.store_results.retain(|(source, _, _, _), result| {
             objects.contains(source) && objects.contains(result)
         });

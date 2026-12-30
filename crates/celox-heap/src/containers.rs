@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 mod assoc;
-pub(crate) use assoc::{AssocMap, LastSet, LookupSlot};
+pub(crate) use assoc::{AssocMap, LastSet, LookupSlot, UnfinishedSet};
 
 use crate::{Fault, Handle, Heap, Root};
 
@@ -311,21 +311,26 @@ pub fn associative(parameter: u64) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) struct Layout(pub(crate) u64);
 impl Layout {
+    #[inline]
     pub(crate) fn width(self) -> u32 {
         (self.0 & 127) as u32
     }
+    #[inline]
     pub(crate) fn two_state(self) -> bool {
         self.0 & TWO_STATE != 0
     }
     /// Whether the elements are string handles.
+    #[inline]
     pub(crate) fn string_elements(self) -> bool {
         (self.0 >> 8) & 3 == 1
     }
     /// Whether the elements are object handles, also of containers.
+    #[inline]
     fn object_elements(self) -> bool {
         (self.0 >> 8) & 3 == 2
     }
     /// Whether the elements are handles of strings or objects.
+    #[inline]
     fn handle_elements(self) -> bool {
         (self.0 >> 8) & 3 != 0
     }
@@ -336,6 +341,7 @@ impl Layout {
             f64::from_bits(bits)
         }
     }
+    #[inline]
     fn bits(self) -> u64 {
         u64::MAX >> (64 - (self.0 & 127))
     }
@@ -347,19 +353,23 @@ impl Layout {
         }
         element
     }
+    #[inline]
     pub(crate) fn default(self) -> Element {
         Element {
             value: if self.0 & 128 == 0 { self.bits() } else { 0 },
             mask: if self.0 & 128 == 0 { self.bits() } else { 0 },
         }
     }
+    #[inline]
     fn kind(self) -> u64 {
         (self.0 >> 10) & 3
     }
+    #[inline]
     pub(crate) fn capacity(self) -> usize {
         let n = ((self.0 >> 12) & 0xffff_ffff) as usize;
         if n == 0 { usize::MAX } else { n }
     }
+    #[inline]
     fn key(self, heap: &Heap, value: u64) -> Key {
         if self.0 & (1 << 45) != 0 {
             Key::String(Arc::from(heap.string(value as Handle)))
@@ -583,20 +593,30 @@ impl Undo {
 }
 
 /// SplitMix64's finalizer, which spreads the bits of `word`.
+#[inline]
 const fn mix(word: u64) -> u64 {
     let word = (word ^ (word >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     let word = (word ^ (word >> 27)).wrapping_mul(0x94d049bb133111eb);
     word ^ (word >> 31)
 }
+#[inline]
 fn element_hash(element: Element) -> u64 {
     mix(element.value ^ mix(element.mask ^ 0x243f6a8885a308d3))
 }
-fn entry_hash(key: &Key, element: Element) -> u64 {
-    let key = match key {
-        Key::Integer(key) => mix(*key ^ 0x13198a2e03707344),
-        Key::String(key) => mix(fxhash::hash64(&**key) ^ 0xa4093822299f31d0),
-    };
+#[inline]
+fn int_entry_hash(key: u64, element: Element) -> u64 {
+    let key = mix(key ^ 0x13198a2e03707344);
     mix(key.wrapping_add(element_hash(element).rotate_left(29)))
+}
+#[inline]
+fn entry_hash(key: &Key, element: Element) -> u64 {
+    match key {
+        Key::Integer(key) => int_entry_hash(*key, element),
+        Key::String(key) => {
+            let key = mix(fxhash::hash64(&**key) ^ 0xa4093822299f31d0);
+            mix(key.wrapping_add(element_hash(element).rotate_left(29)))
+        }
+    }
 }
 /// The base of the polynomial digest of a sequence, odd so that it has an
 /// inverse modulo 2^64, [`BASE_INVERSE`].
@@ -688,6 +708,7 @@ impl Container {
     }
     /// The hash of the lookup key of the container with contents digest
     /// `digest`.
+    #[inline]
     fn key_digest(&self, digest: u64) -> u64 {
         let default = self.default.map_or(0x452821e638d01377, |default| {
             mix(element_hash(default) ^ 0xbe5466cf34e90c6c)
@@ -883,6 +904,7 @@ impl Heap {
         if complete {
             self.finish_container(handle)
         } else {
+            self.unfinished_containers.mark(handle);
             handle
         }
     }
@@ -907,9 +929,32 @@ impl Heap {
     /// [`Self::finish_container`] of `handle`, which a store in place made
     /// from container `source` when there is one.
     fn finish_container_from(&mut self, handle: Handle, source: Option<Handle>) -> Handle {
+        self.finish_container_from_with_key(handle, source, None)
+    }
+    fn finish_container_from_with_key(
+        &mut self,
+        handle: Handle,
+        source: Option<Handle>,
+        known_key: Option<u64>,
+    ) -> Handle {
+        self.unfinished_containers.finish(handle);
         self.build_container_lookup();
-        let Some(key) = self.lookup_key(handle) else {
-            return handle;
+        let key = match known_key {
+            Some(key) => {
+                #[cfg(test)]
+                assert_eq!(
+                    Some(key),
+                    self.lookup_key(handle),
+                    "cached lookup key must match container contents"
+                );
+                key
+            }
+            None => {
+                let Some(key) = self.lookup_key(handle) else {
+                    return handle;
+                };
+                key
+            }
         };
         #[cfg(test)]
         if let Some(container) = self.containers.get(&handle) {
@@ -919,13 +964,34 @@ impl Heap {
                 "the digest a store kept is that of the contents"
             );
         }
-        let canonical = self.container_lookup.get(&key).and_then(|handles| {
-            handles
-                .as_slice()
-                .iter()
-                .copied()
-                .find(|&other| other != handle && self.same_container(other, handle))
-        });
+        enum LookupMatch {
+            Inserted,
+            One(Handle),
+            Many,
+        }
+        let lookup = match self.container_lookup.entry(key) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(LookupSlot::One(handle));
+                LookupMatch::Inserted
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => match slot.get() {
+                LookupSlot::One(other) => LookupMatch::One(*other),
+                LookupSlot::Many(_) => LookupMatch::Many,
+            },
+        };
+        let canonical = match lookup {
+            LookupMatch::Inserted => return handle,
+            LookupMatch::One(other) => {
+                (other != handle && self.same_container(other, handle)).then_some(other)
+            }
+            LookupMatch::Many => self.container_lookup.get(&key).and_then(|handles| {
+                handles
+                    .as_slice()
+                    .iter()
+                    .copied()
+                    .find(|&other| other != handle && self.same_container(other, handle))
+            }),
+        };
         match canonical {
             Some(canonical) => {
                 self.replace_container(handle, canonical, source);
@@ -949,10 +1015,137 @@ impl Heap {
     /// Whether containers `a` and `b` have the same layout, default and
     /// contents.
     fn same_container(&self, a: Handle, b: Handle) -> bool {
+        if a == b {
+            return true;
+        }
+        if let Some(equal) = self.same_container_superseded(a, b) {
+            return equal;
+        }
+        if let Some(equal) = self.same_container_superseded(b, a) {
+            return equal;
+        }
         match (self.container(a), self.container(b)) {
             (Some(a), Some(b)) => *a == *b,
             _ => false,
         }
+    }
+    /// Compare a superseded handle `ancestor` against a materialized `target`
+    /// without cloning `target` when `ancestor`'s undo chain reaches `target`.
+    ///
+    /// Rebuilding `ancestor` from `target` applies the undo chain in reverse,
+    /// leaving `layout`, `default`, `references`, and every untouched key/index
+    /// identical to `target`. For every key/index touched along the chain, the
+    /// final reconstructed value is the earliest (closest to `ancestor`) undo
+    /// record for that key/index; `ancestor == target` iff every such earliest
+    /// record matches `target`.
+    fn same_container_superseded(&self, ancestor: Handle, target: Handle) -> Option<bool> {
+        let target_container = self.containers.get(&target)?;
+        let first = self.superseded.get(&ancestor)?;
+        let undo_matches = |undo: &Undo| match (undo, &target_container.contents) {
+            (Undo::Entry(key, expected), Contents::Associative(map)) => {
+                map.get(key).copied() == *expected
+            }
+            (Undo::Element(index, expected), Contents::Sequence(seq)) => {
+                seq.get(*index).copied() == Some(*expected)
+            }
+            _ => false,
+        };
+        if first.newer == target {
+            return Some(undo_matches(&first.undo));
+        }
+        const INLINE_CHAIN: usize = 16;
+        let mut inline: [Option<&Undo>; INLINE_CHAIN] = [None; INLINE_CHAIN];
+        let mut inline_len = 1usize;
+        inline[0] = Some(&first.undo);
+        let mut overflow: Vec<&Undo> = Vec::new();
+        let mut at = first.newer;
+        while at != target {
+            let superseded = self.superseded.get(&at)?;
+            if overflow.is_empty() && inline_len < INLINE_CHAIN {
+                inline[inline_len] = Some(&superseded.undo);
+                inline_len += 1;
+            } else {
+                if overflow.is_empty() {
+                    overflow.reserve(INLINE_CHAIN * 2);
+                    overflow.extend(inline[..inline_len].iter().map(|u| u.unwrap()));
+                }
+                overflow.push(&superseded.undo);
+            }
+            at = superseded.newer;
+        }
+        let same_target = |left: &Undo, right: &Undo| match (left, right) {
+            (Undo::Entry(k1, _), Undo::Entry(k2, _)) => k1 == k2,
+            (Undo::Element(i1, _), Undo::Element(i2, _)) => i1 == i2,
+            _ => false,
+        };
+        if overflow.is_empty() {
+            for i in 0..inline_len {
+                let undo = inline[i].unwrap();
+                if (0..i).any(|j| same_target(inline[j].unwrap(), undo)) {
+                    continue;
+                }
+                if !undo_matches(undo) {
+                    return Some(false);
+                }
+            }
+            return Some(true);
+        }
+        #[derive(PartialEq, Eq, Hash)]
+        enum UndoKey<'a> {
+            Entry(&'a Key),
+            Element(usize),
+        }
+        let mut seen = crate::HashSet::default();
+        seen.reserve(overflow.len());
+        for undo in overflow {
+            let key = match undo {
+                Undo::Entry(k, _) => UndoKey::Entry(k),
+                Undo::Element(i, _) => UndoKey::Element(*i),
+            };
+            if !seen.insert(key) {
+                continue;
+            }
+            if !undo_matches(undo) {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+    /// Look up `key` in a short-superseded integer-keyed associative array
+    /// without materializing (cloning) the container.
+    #[cold]
+    fn read_superseded_int(
+        &self,
+        handle: Handle,
+        key: u64,
+    ) -> Option<(Option<Element>, Option<Element>)> {
+        const MAX_SUPERSEDED_READ_HOPS: usize = 32;
+        let mut at = handle;
+        let mut found: Option<Option<Element>> = None;
+        for _ in 0..MAX_SUPERSEDED_READ_HOPS {
+            let Some(superseded) = self.superseded.get(&at) else {
+                break;
+            };
+            if found.is_none() {
+                match &superseded.undo {
+                    Undo::Entry(Key::Integer(k), before) if *k == key => {
+                        found = Some(*before);
+                    }
+                    Undo::Entry(Key::Integer(_), _) => {}
+                    _ => return None,
+                }
+            }
+            at = superseded.newer;
+        }
+        let root = self.containers.get(&at)?;
+        let Contents::Associative(AssocMap::Int(map)) = &root.contents else {
+            return None;
+        };
+        let element = match found {
+            Some(elem) => elem,
+            None => map.get_int(key).copied(),
+        };
+        Some((element, root.default))
     }
     /// Fill the container lookup, which a deserialized heap does not have,
     /// from the containers.
@@ -1054,8 +1247,56 @@ impl Heap {
         key: &Key,
         value: Element,
     ) -> Option<Handle> {
+        self.store_in_place_inner(
+            a,
+            index,
+            key,
+            value,
+            !self.unfinished_containers.contains(a),
+        )
+    }
+    /// Mutate container `a` in place without taking the no-op shortcut (caller
+    /// requires a fresh unpublished handle, e.g. for a four-state mask write).
+    fn store_in_place_unchecked(
+        &mut self,
+        a: Handle,
+        index: u64,
+        key: &Key,
+        value: Element,
+    ) -> Option<Handle> {
+        self.store_in_place_inner(a, index, key, value, false)
+    }
+    fn store_in_place_inner(
+        &mut self,
+        a: Handle,
+        index: u64,
+        key: &Key,
+        value: Element,
+        allow_noop: bool,
+    ) -> Option<Handle> {
         let mut entry = self.containers.remove(&a)?;
         let Some(container) = Arc::get_mut(&mut entry) else {
+            if allow_noop {
+                let unchanged = match &entry.contents {
+                    Contents::Associative(v) => v.get(key) == Some(&value),
+                    Contents::Sequence(v) => {
+                        usize::try_from(index).ok().and_then(|i| v.get(i)) == Some(&value)
+                    }
+                };
+                if unchanged {
+                    let len = entry.len();
+                    self.containers.insert(a, entry);
+                    self.last_set = Some(LastSet {
+                        handle: a,
+                        source: a,
+                        index,
+                        written: value,
+                        len,
+                        key_digest: None,
+                    });
+                    return Some(a);
+                }
+            }
             self.containers.insert(a, entry);
             return None;
         };
@@ -1066,7 +1307,49 @@ impl Heap {
         });
         let layout = container.layout;
         let (undo, digest) = match &mut container.contents {
+            Contents::Associative(AssocMap::Int(map)) if matches!(key, Key::Integer(_)) => {
+                let Key::Integer(int_key) = *key else {
+                    unreachable!()
+                };
+                let before = if allow_noop {
+                    match map.insert_int_if_changed(int_key, value) {
+                        Ok(before) => before,
+                        Err(()) => {
+                            let len = container.len();
+                            self.containers.insert(a, entry);
+                            self.last_set = Some(LastSet {
+                                handle: a,
+                                source: a,
+                                index,
+                                written: value,
+                                len,
+                                key_digest: None,
+                            });
+                            return Some(a);
+                        }
+                    }
+                } else {
+                    map.insert_int(int_key, value)
+                };
+                let digest = digest
+                    .wrapping_add(int_entry_hash(int_key, value))
+                    .wrapping_sub(before.map_or(0, |before| int_entry_hash(int_key, before)));
+                (Undo::Entry(Key::Integer(int_key), before), digest)
+            }
             Contents::Associative(v) => {
+                if allow_noop && v.get(key) == Some(&value) {
+                    let len = container.len();
+                    self.containers.insert(a, entry);
+                    self.last_set = Some(LastSet {
+                        handle: a,
+                        source: a,
+                        index,
+                        written: value,
+                        len,
+                        key_digest: None,
+                    });
+                    return Some(a);
+                }
                 let before = v.insert(key.clone(), value);
                 let digest = digest
                     .wrapping_add(entry_hash(key, value))
@@ -1079,6 +1362,19 @@ impl Heap {
                     self.containers.insert(a, entry);
                     return None;
                 };
+                if allow_noop && v[idx] == value {
+                    let len = container.len();
+                    self.containers.insert(a, entry);
+                    self.last_set = Some(LastSet {
+                        handle: a,
+                        source: a,
+                        index,
+                        written: value,
+                        len,
+                        key_digest: None,
+                    });
+                    return Some(a);
+                }
                 let before = v.set(idx, value);
                 (
                     Undo::Element(idx, before),
@@ -1087,6 +1383,7 @@ impl Heap {
             }
         };
         let len = container.len();
+        let key_digest = Some(container.key_digest(digest));
         let handle = self.next_object;
         self.next_object = handle
             .checked_add(1)
@@ -1101,6 +1398,7 @@ impl Heap {
                 undo,
             },
         );
+        self.unfinished_containers.mark(handle);
         self.record_creation();
         self.last_set = Some(LastSet {
             handle,
@@ -1108,6 +1406,7 @@ impl Heap {
             index,
             written: value,
             len,
+            key_digest,
         });
         Some(handle)
     }
@@ -1690,28 +1989,89 @@ impl Heap {
         b: u64,
         c: u64,
     ) -> u64 {
-        // Fast path for the overwhelmingly common point GET on an already-
-        // materialized integer-keyed associative array.
-        if op == GET
-            && c == 0
+        // Fast path for the overwhelmingly common point GET on an integer-keyed
+        // associative array, with a cold fallback for short superseded chains.
+        if op == GET && c == 0 && (parameter & (1 << 45)) == 0 {
+            let key = b ^ if (parameter & (1 << 44)) != 0 {
+                1 << 63
+            } else {
+                0
+            };
+            if let Some(entry) = self.containers.get(&(a as Handle))
+                && let Contents::Associative(AssocMap::Int(map)) = &entry.contents
+            {
+                return match map.get_int(key) {
+                    Some(element) => element.value,
+                    None => {
+                        entry
+                            .default
+                            .unwrap_or_else(|| Layout(parameter).default())
+                            .value
+                    }
+                };
+            }
+            if let Some((element, default)) = self.read_superseded_int(a as Handle, key) {
+                return element
+                    .unwrap_or_else(|| default.unwrap_or_else(|| Layout(parameter).default()))
+                    .value;
+            }
+        }
+        if matches!(op, GET_MASK | EXISTS)
             && (parameter & (1 << 45)) == 0
-            && let Some(entry) = self.containers.get(&(a as Handle))
-            && let Contents::Associative(AssocMap::Int(map)) = &entry.contents
+            && (op == EXISTS || c == 0)
+            && !self.containers.contains_key(&(a as Handle))
         {
             let key = b ^ if (parameter & (1 << 44)) != 0 {
                 1 << 63
             } else {
                 0
             };
-            return match map.get_int(key) {
-                Some(element) => element.value,
-                None => {
-                    entry
-                        .default
-                        .unwrap_or_else(|| Layout(parameter).default())
-                        .value
+            if let Some((element, default)) = self.read_superseded_int(a as Handle, key) {
+                return if op == EXISTS {
+                    u64::from(element.is_some())
+                } else {
+                    element
+                        .unwrap_or_else(|| default.unwrap_or_else(|| Layout(parameter).default()))
+                        .mask
+                };
+            }
+        }
+        if op == SET_MASK {
+            let handle = a as Handle;
+            let layout = Layout(parameter);
+            let mask = c & layout.bits();
+            if mask == 0
+                && self
+                    .last_set
+                    .as_ref()
+                    .is_some_and(|last| last.handle == handle && last.index == b)
+            {
+                let last = self.last_set.take().unwrap();
+                if last.source == handle {
+                    return handle as u64;
                 }
-            };
+                if !self.unfinished_containers.contains(last.source) {
+                    let key = layout.key(self, b);
+                    let store = (last.source, layout.0, key, last.written);
+                    if let Some(&earlier) = self.store_results.get(&store)
+                        && earlier != handle
+                        && (self.containers.contains_key(&earlier)
+                            || self.superseded.contains_key(&earlier))
+                    {
+                        self.unfinished_containers.finish(handle);
+                        self.replace_container(handle, earlier, Some(last.source));
+                        return earlier as u64;
+                    }
+                    let result = self.finish_container_from_with_key(
+                        handle,
+                        Some(last.source),
+                        last.key_digest,
+                    );
+                    self.store_results.insert(store, result);
+                    return result as u64;
+                }
+                self.last_set = Some(last);
+            }
         }
         // Projection uses the stored layouts at every level. An object handle
         // can also name a class instance, whose identity is its value.
@@ -2004,6 +2364,74 @@ impl Heap {
                     .last_set
                     .take()
                     .filter(|last| last.handle == handle && last.index == b);
+                // A finished handle (including one returned directly by a no-op
+                // SET, even if another SET subsequently overwrote `last_set`)
+                // is already published and must never be mutated in place.
+                if !self.unfinished_containers.contains(handle) {
+                    let current =
+                        self.containers
+                            .get(&handle)
+                            .and_then(|entry| match &entry.contents {
+                                Contents::Sequence(v) => v.get(b as usize).copied(),
+                                Contents::Associative(v) => v.get(&key).copied(),
+                            });
+                    let Some(before) = current else {
+                        return handle as u64;
+                    };
+                    if before.mask == mask {
+                        return handle as u64;
+                    }
+                    let after = Element {
+                        value: before.value,
+                        mask,
+                    };
+                    let fresh = match self.store_in_place_unchecked(handle, b, &key, after) {
+                        Some(fresh) => {
+                            self.last_set = None;
+                            fresh
+                        }
+                        None => {
+                            let mut result = self
+                                .containers
+                                .get(&handle)
+                                .map(|entry| (**entry).clone())
+                                .unwrap_or_else(|| Container::empty(layout));
+                            let mut digest = self.container_digest(handle);
+                            match &mut result.contents {
+                                Contents::Sequence(v) => {
+                                    if let Some(slot) = v.get_mut(b as usize) {
+                                        let before = *slot;
+                                        *slot = after;
+                                        digest = digest.wrapping_add(sequence_change(
+                                            b as usize, before, after,
+                                        ));
+                                    }
+                                }
+                                Contents::Associative(v) => {
+                                    let before = v.insert(key.clone(), after);
+                                    digest =
+                                        digest.wrapping_add(entry_hash(&key, after)).wrapping_sub(
+                                            before.map_or(0, |before| entry_hash(&key, before)),
+                                        );
+                                }
+                            }
+                            self.publish_container_with_digest(result, false, Some(digest))
+                        }
+                    };
+                    let store = (handle, layout.0, key, after);
+                    if let Some(&earlier) = self.store_results.get(&store)
+                        && earlier != fresh
+                        && (self.containers.contains_key(&earlier)
+                            || self.superseded.contains_key(&earlier))
+                    {
+                        self.unfinished_containers.finish(fresh);
+                        self.replace_container(fresh, earlier, Some(handle));
+                        return earlier as u64;
+                    }
+                    let result = self.finish_container_from(fresh, Some(handle));
+                    self.store_results.insert(store, result);
+                    return result as u64;
+                }
                 let source = last.map(|last| last.source);
                 // When SET just wrote `mask = 0` and SET_MASK also supplies
                 // `mask = 0` (always true in two-state mode and for known
@@ -2051,6 +2479,7 @@ impl Heap {
                         Undo::Element(_, before) => *before == after,
                     }
                 {
+                    self.unfinished_containers.finish(handle);
                     self.superseded.remove(&source);
                     self.container_digests.remove(&handle);
                     if let Some(container) = self.containers.remove(&handle) {
@@ -2066,6 +2495,7 @@ impl Heap {
                         Contents::Associative(v) => v.get(&key),
                     } == Some(&after)
                 {
+                    self.unfinished_containers.finish(handle);
                     self.containers.remove(&handle);
                     self.container_digests.remove(&handle);
                     return self.finish_container(source) as u64;
@@ -2081,6 +2511,7 @@ impl Heap {
                         && (self.containers.contains_key(&earlier)
                             || self.superseded.contains_key(&earlier))
                     {
+                        self.unfinished_containers.finish(handle);
                         self.replace_container(handle, earlier, Some(source));
                         return earlier as u64;
                     }
@@ -2445,6 +2876,9 @@ impl Heap {
         }
         let complete = !matches!(op, SET | INSERT);
         let len = result.len();
+        let key_digest = (op == SET)
+            .then(|| digest.map(|d| result.key_digest(d)))
+            .flatten();
         let handle = self.publish_container_with_digest(result, complete, digest);
         if op == SET && handle != 0 {
             self.last_set = Some(LastSet {
@@ -2453,6 +2887,7 @@ impl Heap {
                 index: b,
                 written: value,
                 len,
+                key_digest,
             });
         }
         handle as u64
@@ -2773,9 +3208,10 @@ mod tests {
         assert_eq!(call(&mut heap, DELETE, p, changed, 7, 0), original);
         assert_eq!(call(&mut heap, CLEAR, p, changed, 0, 0), original);
         assert_eq!(call(&mut heap, GET, p, original, 7, 0), 0b1001);
-        let data = serde_json::to_string(heap.containers[&(original as Handle)].as_ref()).unwrap();
+        let container = heap.container(original as Handle).unwrap();
+        let data = serde_json::to_string(container.as_ref()).unwrap();
         let restored: Container = serde_json::from_str(&data).unwrap();
-        assert_eq!(restored, *heap.containers[&(original as Handle)]);
+        assert_eq!(restored, *container);
         // Existing serialized containers have no explicit default field.
         let mut data: serde_json::Value = serde_json::from_str(&data).unwrap();
         data.as_object_mut().unwrap().remove("default");
@@ -3713,5 +4149,138 @@ mod tests {
         assert!(!heap.containers.contains_key(&(a as Handle)));
         heap.collect([]);
         assert!(!heap.contains(string));
+    }
+
+    #[test]
+    fn noop_set_skips_allocation_and_preserves_four_state_mask_writes() {
+        // Two-state integer associative array: overwriting with the same value
+        // allocates no handle, creates no superseded entry, and does not count
+        // toward GC creation threshold.
+        let mut heap = Heap::new();
+        let p = parameter(8, true, 0, 2, 0, false, false, false);
+        let a = counting(&mut heap, p, 32);
+        let next_before = heap.next_object;
+        let created_before = heap.created;
+        let superseded_before = heap.superseded.len();
+        assert_eq!(store(&mut heap, p, a, 5, 5), a);
+        assert_eq!(heap.next_object, next_before);
+        assert_eq!(heap.created, created_before);
+        assert_eq!(heap.superseded.len(), superseded_before);
+
+        // Shared snapshot heaps take the exact same no-op path, keeping
+        // `same_contents` (including `next_object`) identical.
+        let mut copied = heap.clone();
+        assert_eq!(store(&mut heap, p, a, 5, 5), a);
+        assert_eq!(store(&mut copied, p, a, 5, 5), a);
+        assert!(heap.same_contents(&copied));
+
+        // Four-state associative array: a no-op SET followed by a non-zero
+        // SET_MASK must NOT mutate the original published container in place.
+        let p4 = parameter(8, false, 0, 2, 0, false, false, false);
+        let known = store(&mut heap, p4, 0, 7, 0x5a);
+        let set_same = call(&mut heap, SET, p4, known, 7, 0x5a);
+        assert_eq!(set_same, known);
+        let unknown = call(&mut heap, SET_MASK, p4, set_same, 7, 0x0f);
+        assert_ne!(unknown, known);
+        assert_eq!(call(&mut heap, GET, p4, known, 7, 0), 0x5a);
+        assert_eq!(call(&mut heap, GET_MASK, p4, known, 7, 0), 0);
+        assert_eq!(call(&mut heap, GET, p4, unknown, 7, 0), 0x5a);
+        assert_eq!(call(&mut heap, GET_MASK, p4, unknown, 7, 0), 0x0f);
+
+        // Interleaved SET on another container overwrites `last_set`; a
+        // subsequent non-zero SET_MASK on the no-op result must still allocate
+        // a fresh handle instead of mutating the published container in place.
+        let other = store(&mut heap, p4, 0, 1, 0x11);
+        let set_same_interleaved = call(&mut heap, SET, p4, known, 7, 0x5a);
+        assert_eq!(set_same_interleaved, known);
+        let other_pending = call(&mut heap, SET, p4, other, 1, 0x22);
+        let unknown_interleaved = call(&mut heap, SET_MASK, p4, set_same_interleaved, 7, 0x3c);
+        let _other_done = call(&mut heap, SET_MASK, p4, other_pending, 1, 0);
+        assert_ne!(unknown_interleaved, known);
+        assert_eq!(call(&mut heap, GET, p4, known, 7, 0), 0x5a);
+        assert_eq!(call(&mut heap, GET_MASK, p4, known, 7, 0), 0);
+        assert_eq!(call(&mut heap, GET, p4, unknown_interleaved, 7, 0), 0x5a);
+        assert_eq!(
+            call(&mut heap, GET_MASK, p4, unknown_interleaved, 7, 0),
+            0x3c
+        );
+        // Lookup entry for `known` remains valid after the interleaved update.
+        assert_eq!(store(&mut heap, p4, 0, 7, 0x5a), known);
+
+        // Same four-state mask write when the source container is shared
+        // across a heap clone.
+        let snapshot = heap.clone();
+        let known2 = store(&mut heap, p4, 0, 9, 0x33);
+        let snap2 = heap.clone();
+        let set_same2 = call(&mut heap, SET, p4, known2, 9, 0x33);
+        assert_eq!(set_same2, known2);
+        let unknown2 = call(&mut heap, SET_MASK, p4, set_same2, 9, 0xf0);
+        assert_ne!(unknown2, known2);
+        assert_eq!(call(&mut heap, GET_MASK, p4, known2, 9, 0), 0);
+        assert_eq!(call(&mut heap, GET_MASK, p4, unknown2, 9, 0), 0xf0);
+        assert_eq!(call(&mut snap2.clone(), GET_MASK, p4, known2, 9, 0), 0);
+        let _ = snapshot;
+
+        // Four-state sequence: same non-zero mask update after no-op SET.
+        let q4 = parameter(8, false, 0, 0, 0, false, false, false);
+        let seq = call(&mut heap, NEW, q4, 2, 0, 0);
+        let seq = store(&mut heap, q4, seq, 0, 0x12);
+        let s_same = call(&mut heap, SET, q4, seq, 0, 0x12);
+        assert_eq!(s_same, seq);
+        let s_mask = call(&mut heap, SET_MASK, q4, s_same, 0, 0x03);
+        assert_ne!(s_mask, seq);
+        assert_eq!(call(&mut heap, GET_MASK, q4, seq, 0, 0), 0);
+        assert_eq!(call(&mut heap, GET_MASK, q4, s_mask, 0, 0), 0x03);
+    }
+
+    #[test]
+    fn superseded_reads_and_equality_avoid_materializing_short_chains() {
+        let mut heap = Heap::new();
+        let p = parameter(8, false, 0, 2, 0, false, false, false);
+        let base = call(&mut heap, WITH_DEFAULT, p, 0, 0xaa, 0x55);
+        let mut h = base;
+        for k in 0..20u64 {
+            h = store(&mut heap, p, h, k, k);
+        }
+        let snap = h;
+        // Overwrite key 3 twice, insert new key 100, and leave key 7 untouched.
+        let h1 = store(&mut heap, p, snap, 3, 0xee);
+        let h2 = store(&mut heap, p, h1, 3, 0xdd);
+        let h3 = store(&mut heap, p, h2, 100, 0x99);
+        assert!(heap.superseded.contains_key(&(snap as Handle)));
+        // Short-chain queries resolve without materializing `snap`.
+        assert_eq!(call(&mut heap, GET, p, snap, 3, 0), 3);
+        assert_eq!(call(&mut heap, GET_MASK, p, snap, 3, 0), 0);
+        assert_eq!(call(&mut heap, EXISTS, p, snap, 100, 0), 0);
+        assert_eq!(call(&mut heap, GET, p, snap, 100, 0), 0xaa);
+        assert_eq!(call(&mut heap, GET_MASK, p, snap, 100, 0), 0x55);
+        assert_eq!(call(&mut heap, GET, p, snap, 7, 0), 7);
+        assert_eq!(call(&mut heap, EXISTS, p, snap, 7, 0), 1);
+        assert!(heap.superseded.contains_key(&(snap as Handle)));
+
+        // Returning to earlier contents over > 16 hops exercises both the
+        // inline and overflow superseded-chain equality paths without cloning.
+        let mut cur = h3;
+        for step in 0..20u64 {
+            cur = store(&mut heap, p, cur, 3, 0x10 + step);
+        }
+        cur = store(&mut heap, p, cur, 3, 0xdd);
+        assert_eq!(cur, h3);
+        assert!(heap.same_container(h3 as Handle, cur as Handle));
+        assert!(!heap.same_container(snap as Handle, cur as Handle));
+        assert!(!heap.same_container(h1 as Handle, cur as Handle));
+
+        // Reading a chain longer than MAX_SUPERSEDED_READ_HOPS falls back to
+        // materialization cleanly and returns exact results.
+        let mut deep = snap;
+        let mut cur = h3;
+        for step in 0..40u64 {
+            cur = store(&mut heap, p, cur, 200 + step, step);
+        }
+        assert_eq!(call(&mut heap, GET, p, deep, 3, 0), 3);
+        assert_eq!(call(&mut heap, EXISTS, p, deep, 239, 0), 0);
+        assert_eq!(call(&mut heap, GET, p, cur, 239, 0), 39);
+        deep = cur;
+        let _ = deep;
     }
 }
