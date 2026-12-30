@@ -1649,3 +1649,262 @@ fn decision_preserves_to_two_state_on_unknown_residual_and_handles_shared_or_dag
         dag_arena.len()
     );
 }
+
+#[test]
+fn reduce_two_state_decodes_coalesces_contiguous_slice_equalities() {
+    // 1. Reduction-AND over 8 contiguous 4-bit nibble equalities on shifted
+    //    slices (`a[45:14] == b[31:0]`) coalesces into a single 32-bit `Eq`.
+    let mut arena = SLTNodeArena::new();
+    let a_wide = input(&mut arena, 0, 64);
+    let b_wide = input(&mut arena, 1, 32);
+    let mut parts = Vec::new();
+    for part in (0..8).rev() {
+        let sa = arena
+            .alloc(SLTNode::Slice {
+                expr: a_wide,
+                access: BitAccess::new(14 + part * 4, 14 + part * 4 + 3),
+            })
+            .unwrap();
+        let sb = arena
+            .alloc(SLTNode::Slice {
+                expr: b_wide,
+                access: BitAccess::new(part * 4, part * 4 + 3),
+            })
+            .unwrap();
+        let eq = arena.alloc(SLTNode::Binary(sa, BinaryOp::Eq, sb)).unwrap();
+        parts.push((eq, 1));
+    }
+    let cat = arena.alloc(SLTNode::Concat(parts)).unwrap();
+    let mut root = arena.alloc(SLTNode::Unary(UnaryOp::And, cat)).unwrap();
+    reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+    let SLTNode::Binary(lhs, BinaryOp::Eq, rhs) = *arena.get(root) else {
+        panic!("expected single wide Eq, got {:?}", arena.get(root));
+    };
+    assert_eq!(arena.node_width(lhs), Some(32));
+    assert_eq!(arena.node_width(rhs), Some(32));
+
+    // 2. Bitwise/logical AND tree with residual predicate and commuted operands
+    //    coalesces the adjacent equalities while preserving the residual.
+    let mut arena2 = SLTNodeArena::new();
+    let valid = input(&mut arena2, 10, 1);
+    let a0 = arena2
+        .alloc(SLTNode::Input {
+            variable: 11,
+            signed: false,
+            index: vec![],
+            access: BitAccess::new(0, 3),
+        })
+        .unwrap();
+    let b0 = arena2
+        .alloc(SLTNode::Input {
+            variable: 12,
+            signed: false,
+            index: vec![],
+            access: BitAccess::new(0, 3),
+        })
+        .unwrap();
+    let a1 = arena2
+        .alloc(SLTNode::Input {
+            variable: 11,
+            signed: false,
+            index: vec![],
+            access: BitAccess::new(4, 7),
+        })
+        .unwrap();
+    let b1 = arena2
+        .alloc(SLTNode::Input {
+            variable: 12,
+            signed: false,
+            index: vec![],
+            access: BitAccess::new(4, 7),
+        })
+        .unwrap();
+    let eq0 = arena2.alloc(SLTNode::Binary(a0, BinaryOp::Eq, b0)).unwrap();
+    let eq1 = arena2.alloc(SLTNode::Binary(b1, BinaryOp::Eq, a1)).unwrap();
+    let pair = arena2
+        .alloc(SLTNode::Binary(valid, BinaryOp::LogicAnd, eq0))
+        .unwrap();
+    let mut root2 = arena2
+        .alloc(SLTNode::Binary(pair, BinaryOp::And, eq1))
+        .unwrap();
+    reduce_two_state_decodes(&mut arena2, [&mut root2]).unwrap();
+    let SLTNode::Binary(l2, BinaryOp::And, r2) = *arena2.get(root2) else {
+        panic!("expected residual AND wide Eq, got {:?}", arena2.get(root2));
+    };
+    assert_eq!(l2, valid);
+    let SLTNode::Binary(eq_l, BinaryOp::Eq, eq_r) = *arena2.get(r2) else {
+        panic!("expected coalesced 8-bit Eq, got {:?}", arena2.get(r2));
+    };
+    assert_eq!(arena2.node_width(eq_l), Some(8));
+    assert_eq!(arena2.node_width(eq_r), Some(8));
+
+    // 3. Adjacent constant slice comparisons merge into one wide constant
+    //    comparison, and contradictory overlapping comparisons fold to 0.
+    let mut arena3 = SLTNodeArena::new();
+    let op = input(&mut arena3, 20, 8);
+    let lo = arena3
+        .alloc(SLTNode::Slice {
+            expr: op,
+            access: BitAccess::new(0, 1),
+        })
+        .unwrap();
+    let hi = arena3
+        .alloc(SLTNode::Slice {
+            expr: op,
+            access: BitAccess::new(2, 6),
+        })
+        .unwrap();
+    let c_lo = constant(&mut arena3, 0b11, 2);
+    let c_hi = constant(&mut arena3, 0b01100, 5);
+    let e_lo = arena3
+        .alloc(SLTNode::Binary(lo, BinaryOp::Eq, c_lo))
+        .unwrap();
+    let e_hi = arena3
+        .alloc(SLTNode::Binary(hi, BinaryOp::Eq, c_hi))
+        .unwrap();
+    let mut root3 = arena3
+        .alloc(SLTNode::Binary(e_lo, BinaryOp::And, e_hi))
+        .unwrap();
+    reduce_two_state_decodes(&mut arena3, [&mut root3]).unwrap();
+    let SLTNode::Binary(cl, BinaryOp::Eq, cr) = *arena3.get(root3) else {
+        panic!("expected merged constant Eq, got {:?}", arena3.get(root3));
+    };
+    assert_eq!(arena3.node_width(cl), Some(7));
+    assert_eq!(
+        arena3.get(cr),
+        &SLTNode::Constant(0b0110011u8.into(), 0u8.into(), 7, false)
+    );
+
+    let bad_c = constant(&mut arena3, 0b00, 2);
+    let bad_eq = arena3
+        .alloc(SLTNode::Binary(lo, BinaryOp::Eq, bad_c))
+        .unwrap();
+    let mut contra = arena3
+        .alloc(SLTNode::Binary(e_lo, BinaryOp::And, bad_eq))
+        .unwrap();
+    reduce_two_state_decodes(&mut arena3, [&mut contra]).unwrap();
+    assert_eq!(
+        arena3.get(contra),
+        &SLTNode::Constant(0u8.into(), 0u8.into(), 1, false)
+    );
+
+    // 4. Four-state unknown operand must not be coalesced (preserves `0 & X = 0`).
+    let mut arena4 = SLTNodeArena::new();
+    let x_hi = arena4
+        .alloc(SLTNode::Constant(0u8.into(), 0xfu8.into(), 4, false))
+        .unwrap();
+    let z4 = constant(&mut arena4, 0, 4);
+    let o4 = constant(&mut arena4, 1, 4);
+    let v = input(&mut arena4, 30, 8);
+    let v_lo = arena4
+        .alloc(SLTNode::Slice {
+            expr: v,
+            access: BitAccess::new(0, 3),
+        })
+        .unwrap();
+    let v_hi = arena4
+        .alloc(SLTNode::Slice {
+            expr: v,
+            access: BitAccess::new(4, 7),
+        })
+        .unwrap();
+    let eq_lo = arena4
+        .alloc(SLTNode::Binary(v_lo, BinaryOp::Eq, o4))
+        .unwrap();
+    let eq_hi = arena4
+        .alloc(SLTNode::Binary(v_hi, BinaryOp::Eq, x_hi))
+        .unwrap();
+    let cat4 = arena4
+        .alloc(SLTNode::Concat(vec![(eq_hi, 1), (eq_lo, 1)]))
+        .unwrap();
+    let mut root4 = arena4.alloc(SLTNode::Unary(UnaryOp::And, cat4)).unwrap();
+    let orig_root4 = root4;
+    let _ = z4;
+    reduce_two_state_decodes(&mut arena4, [&mut root4]).unwrap();
+    assert_eq!(root4, orig_root4);
+
+    // 5. Shared equality leaf (used by another root) must not be duplicated.
+    let mut arena5 = SLTNodeArena::new();
+    let x = input(&mut arena5, 40, 8);
+    let x_lo = arena5
+        .alloc(SLTNode::Slice {
+            expr: x,
+            access: BitAccess::new(0, 3),
+        })
+        .unwrap();
+    let x_hi = arena5
+        .alloc(SLTNode::Slice {
+            expr: x,
+            access: BitAccess::new(4, 7),
+        })
+        .unwrap();
+    let c5 = constant(&mut arena5, 5, 4);
+    let c6 = constant(&mut arena5, 6, 4);
+    let shared_lo = arena5
+        .alloc(SLTNode::Binary(x_lo, BinaryOp::Eq, c5))
+        .unwrap();
+    let priv_hi = arena5
+        .alloc(SLTNode::Binary(x_hi, BinaryOp::Eq, c6))
+        .unwrap();
+    let mut shared_and = arena5
+        .alloc(SLTNode::Binary(shared_lo, BinaryOp::And, priv_hi))
+        .unwrap();
+    let mut other_root = shared_lo;
+    let orig_shared_and = shared_and;
+    reduce_two_state_decodes(&mut arena5, [&mut shared_and, &mut other_root]).unwrap();
+    assert_eq!(shared_and, orig_shared_and);
+
+    // 6. Concat part whose declared width truncates a wider nested concat must
+    //    NOT be flattened/coalesced.
+    let mut arena6 = SLTNodeArena::new();
+    let w = input(&mut arena6, 50, 12);
+    let s0 = arena6
+        .alloc(SLTNode::Slice {
+            expr: w,
+            access: BitAccess::new(0, 3),
+        })
+        .unwrap();
+    let s1 = arena6
+        .alloc(SLTNode::Slice {
+            expr: w,
+            access: BitAccess::new(4, 7),
+        })
+        .unwrap();
+    let s2 = arena6
+        .alloc(SLTNode::Slice {
+            expr: w,
+            access: BitAccess::new(8, 11),
+        })
+        .unwrap();
+    let c0 = constant(&mut arena6, 0x1, 4);
+    let c1 = constant(&mut arena6, 0x2, 4);
+    let c2 = constant(&mut arena6, 0x3, 4);
+    let q0 = arena6.alloc(SLTNode::Binary(s0, BinaryOp::Eq, c0)).unwrap();
+    let q1 = arena6.alloc(SLTNode::Binary(s1, BinaryOp::Eq, c1)).unwrap();
+    let q2 = arena6.alloc(SLTNode::Binary(s2, BinaryOp::Eq, c2)).unwrap();
+    let inner3 = arena6
+        .alloc(SLTNode::Concat(vec![(q2, 1), (q1, 1), (q0, 1)]))
+        .unwrap();
+    // Truncates inner3 (width 3) to width 2, discarding q2.
+    let outer = arena6
+        .alloc(SLTNode::Concat(vec![(inner3, 2), (q0, 1)]))
+        .unwrap();
+    let mut root6 = arena6.alloc(SLTNode::Unary(UnaryOp::And, outer)).unwrap();
+    let orig_root6 = root6;
+    reduce_two_state_decodes(&mut arena6, [&mut root6]).unwrap();
+    assert_eq!(root6, orig_root6);
+
+    // 7. Deep left-associated 1-bit AND chain must stay iterative and bounded.
+    let mut arena7 = SLTNodeArena::new();
+    let bit = input(&mut arena7, 60, 1);
+    let mut deep = bit;
+    for i in 1u32..=5000 {
+        let leaf = input(&mut arena7, 60 + i, 1);
+        deep = arena7
+            .alloc(SLTNode::Binary(deep, BinaryOp::And, leaf))
+            .unwrap();
+    }
+    let orig_deep = deep;
+    reduce_two_state_decodes(&mut arena7, [&mut deep]).unwrap();
+    assert_eq!(deep, orig_deep);
+}

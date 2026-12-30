@@ -532,6 +532,8 @@ struct SimplifyCtx {
     signed: Vec<u8>,
     /// 0 = unknown, 1 = false, 2 = true (contains Capture / ForFold / ForFoldGroup)
     effect: Vec<u8>,
+    /// 0 = unknown, 1 = known-two-state, 2 = may produce X/Z even under two-state storage
+    unknown: Vec<u8>,
 }
 
 impl SimplifyCtx {
@@ -540,6 +542,7 @@ impl SimplifyCtx {
             four_state,
             signed: Vec::new(),
             effect: Vec::new(),
+            unknown: Vec::new(),
         }
     }
 
@@ -695,6 +698,76 @@ impl SimplifyCtx {
             }
         }
         self.effect[root.0] == 2
+    }
+
+    fn maybe_unknown<A: Clone + Eq + Hash>(
+        &mut self,
+        root: NodeId,
+        arena: &SLTNodeArena<A>,
+    ) -> bool {
+        if self.four_state {
+            return true;
+        }
+        if self.unknown.len() < arena.len() {
+            self.unknown.resize(arena.len(), 0);
+        }
+        if self.unknown[root.0] != 0 {
+            return self.unknown[root.0] == 2;
+        }
+        let mut stack = vec![(root, false)];
+        while let Some((node, expanded)) = stack.pop() {
+            if self.unknown[node.0] != 0 {
+                continue;
+            }
+            if !expanded {
+                match arena.get(node) {
+                    SLTNode::Unary(UnaryOp::ToTwoState, _) => {
+                        self.unknown[node.0] = 1;
+                    }
+                    SLTNode::Constant(_, mask, ..) => {
+                        self.unknown[node.0] = if mask.is_zero() { 1 } else { 2 };
+                    }
+                    SLTNode::Input { index, .. } => {
+                        self.unknown[node.0] = if index.is_empty() { 1 } else { 2 };
+                    }
+                    SLTNode::Unary(UnaryOp::FromPlanes, _)
+                    | SLTNode::Binary(
+                        _,
+                        BinaryOp::EqWildcard
+                        | BinaryOp::NeWildcard
+                        | BinaryOp::DivU
+                        | BinaryOp::DivS
+                        | BinaryOp::RemU
+                        | BinaryOp::RemS,
+                        _,
+                    )
+                    | SLTNode::Capture { .. }
+                    | SLTNode::ForFold { .. }
+                    | SLTNode::ForFoldGroup { .. } => {
+                        self.unknown[node.0] = 2;
+                    }
+                    SLTNode::Slice { expr, access }
+                        if arena.node_width(*expr).is_none_or(|w| access.msb >= w) =>
+                    {
+                        self.unknown[node.0] = 2;
+                    }
+                    other => {
+                        stack.push((node, true));
+                        for child in crate::canon::operands(other) {
+                            if self.unknown[child.0] == 0 {
+                                stack.push((child, false));
+                            }
+                        }
+                    }
+                }
+            } else {
+                let unk = crate::canon::operands(arena.get(node))
+                    .into_iter()
+                    .any(|c| self.unknown[c.0] == 2);
+                self.unknown[node.0] = if unk { 2 } else { 1 };
+            }
+        }
+        self.unknown[root.0] == 2
     }
 }
 
@@ -1038,6 +1111,131 @@ fn is_known_all_ones<A: Clone + Eq + Hash>(
     )
 }
 
+fn known_const_u<A: Clone + Eq + Hash>(
+    node: NodeId,
+    expected_width: usize,
+    arena: &SLTNodeArena<A>,
+) -> Option<BigUint> {
+    let SLTNode::Constant(v, m, w, _) = arena.get(node) else {
+        return None;
+    };
+    if *w != expected_width || !m.is_zero() {
+        return None;
+    }
+    Some(v & all_ones_biguint(expected_width))
+}
+
+/// Conservative inclusive upper bound on the unsigned value of `node` when its
+/// width is at most 128 bits. Used to fold tautological bounds checks and
+/// redundant bit masks in two-state expressions.
+fn unsigned_upper_bound<A: Clone + Eq + Hash>(
+    node: NodeId,
+    arena: &SLTNodeArena<A>,
+    depth: usize,
+) -> Option<BigUint> {
+    let w = arena.node_width(node)?;
+    if w == 0 || w > 128 {
+        return None;
+    }
+    if depth == 0 {
+        return Some(all_ones_biguint(w));
+    }
+    match arena.get(node) {
+        SLTNode::Constant(v, m, cw, _) if *cw == w && m.is_zero() => Some(v & all_ones_biguint(w)),
+        SLTNode::Unary(UnaryOp::Ident | UnaryOp::ToTwoState, inner)
+            if arena.node_width(*inner) == Some(w) =>
+        {
+            unsigned_upper_bound(*inner, arena, depth - 1)
+        }
+        SLTNode::Concat(parts) => {
+            let mut idx = 0usize;
+            while idx < parts.len() {
+                let (part, pw) = parts[idx];
+                if pw == 0 || is_known_zero(part, arena) {
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
+            let rem = &parts[idx..];
+            let rem_w: usize = rem.iter().map(|&(_, pw)| pw).sum();
+            if rem_w == 0 {
+                return Some(BigUint::zero());
+            }
+            if rem.len() == 1
+                && arena.node_width(rem[0].0) == Some(rem[0].1)
+                && let Some(ub) = unsigned_upper_bound(rem[0].0, arena, depth - 1)
+            {
+                return Some(ub);
+            }
+            Some(all_ones_biguint(rem_w))
+        }
+        SLTNode::Slice { expr, access } if access.lsb == 0 => {
+            if let Some(ub) = unsigned_upper_bound(*expr, arena, depth - 1)
+                && ub.bits() <= w as u64
+            {
+                return Some(ub);
+            }
+            Some(all_ones_biguint(w))
+        }
+        SLTNode::Binary(l, BinaryOp::And, r)
+            if arena.node_width(*l) == Some(w) && arena.node_width(*r) == Some(w) =>
+        {
+            match (
+                unsigned_upper_bound(*l, arena, depth - 1),
+                unsigned_upper_bound(*r, arena, depth - 1),
+            ) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => Some(all_ones_biguint(w)),
+            }
+        }
+        SLTNode::Binary(l, BinaryOp::Add, r)
+            if arena.node_width(*l) == Some(w) && arena.node_width(*r) == Some(w) =>
+        {
+            if let (Some(a), Some(b)) = (
+                unsigned_upper_bound(*l, arena, depth - 1),
+                unsigned_upper_bound(*r, arena, depth - 1),
+            ) {
+                let sum = a + b;
+                if sum.bits() <= w as u64 {
+                    return Some(sum);
+                }
+            }
+            Some(all_ones_biguint(w))
+        }
+        SLTNode::Binary(l, BinaryOp::Mul, r)
+            if arena.node_width(*l) == Some(w) && arena.node_width(*r) == Some(w) =>
+        {
+            if let (Some(a), Some(b)) = (
+                unsigned_upper_bound(*l, arena, depth - 1),
+                unsigned_upper_bound(*r, arena, depth - 1),
+            ) {
+                let prod = a * b;
+                if prod.bits() <= w as u64 {
+                    return Some(prod);
+                }
+            }
+            Some(all_ones_biguint(w))
+        }
+        SLTNode::Mux {
+            then_expr,
+            else_expr,
+            ..
+        } if arena.node_width(*then_expr) == Some(w) && arena.node_width(*else_expr) == Some(w) => {
+            if let (Some(a), Some(b)) = (
+                unsigned_upper_bound(*then_expr, arena, depth - 1),
+                unsigned_upper_bound(*else_expr, arena, depth - 1),
+            ) {
+                return Some(a.max(b));
+            }
+            Some(all_ones_biguint(w))
+        }
+        _ => Some(all_ones_biguint(w)),
+    }
+}
+
 fn check_replace<A: Clone + Eq + Hash>(
     orig: NodeId,
     candidate: NodeId,
@@ -1131,6 +1329,26 @@ fn simplify_node<A: Clone + Eq + Hash + Debug + Display>(
                             && check_replace(orig, l, orig_w, orig_signed, arena, ctx)
                         {
                             return Ok(l);
+                        }
+                        if let Some(rv) = known_const_u(r, orig_w, arena)
+                            && !ctx.maybe_unknown(l, arena)
+                            && let Some(ub_l) = unsigned_upper_bound(l, arena, 4)
+                            && check_replace(orig, l, orig_w, orig_signed, arena, ctx)
+                        {
+                            let cover = all_ones_biguint(ub_l.bits() as usize);
+                            if (&rv & &cover) == cover {
+                                return Ok(l);
+                            }
+                        }
+                        if let Some(lv) = known_const_u(l, orig_w, arena)
+                            && !ctx.maybe_unknown(r, arena)
+                            && let Some(ub_r) = unsigned_upper_bound(r, arena, 4)
+                            && check_replace(orig, r, orig_w, orig_signed, arena, ctx)
+                        {
+                            let cover = all_ones_biguint(ub_r.bits() as usize);
+                            if (&lv & &cover) == cover {
+                                return Ok(r);
+                            }
                         }
                     }
                 }
@@ -1286,6 +1504,130 @@ fn simplify_node<A: Clone + Eq + Hash + Debug + Display>(
                         ));
                     }
                 }
+                BinaryOp::GeU | BinaryOp::LtU | BinaryOp::LeU | BinaryOp::GtU
+                    if !ctx.four_state
+                        && orig_w == 1
+                        && lw == rw
+                        && !ctx.has_effect(l, arena)
+                        && !ctx.has_effect(r, arena)
+                        && !ctx.maybe_unknown(l, arena)
+                        && !ctx.maybe_unknown(r, arena) =>
+                {
+                    let folded = match op {
+                        BinaryOp::GeU if is_known_zero(r, arena) => Some(true),
+                        BinaryOp::LtU if is_known_zero(r, arena) => Some(false),
+                        BinaryOp::LeU if is_known_zero(l, arena) => Some(true),
+                        BinaryOp::GtU if is_known_zero(l, arena) => Some(false),
+                        _ => {
+                            if let Some(rv) = known_const_u(r, rw, arena)
+                                && let Some(ub_l) = unsigned_upper_bound(l, arena, 4)
+                            {
+                                match op {
+                                    BinaryOp::LeU if ub_l <= rv => Some(true),
+                                    BinaryOp::LtU if ub_l < rv => Some(true),
+                                    BinaryOp::GtU if ub_l <= rv => Some(false),
+                                    BinaryOp::GeU if ub_l < rv => Some(false),
+                                    _ => None,
+                                }
+                            } else if let Some(lv) = known_const_u(l, lw, arena)
+                                && let Some(ub_r) = unsigned_upper_bound(r, arena, 4)
+                            {
+                                match op {
+                                    BinaryOp::GeU if lv >= ub_r => Some(true),
+                                    BinaryOp::GtU if lv > ub_r => Some(true),
+                                    BinaryOp::LtU if lv >= ub_r => Some(false),
+                                    BinaryOp::LeU if lv > ub_r => Some(false),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some(val) = folded {
+                        return arena.alloc(SLTNode::Constant(
+                            BigUint::from(u8::from(val)),
+                            BigUint::zero(),
+                            1,
+                            orig_signed,
+                        ));
+                    }
+                }
+                BinaryOp::LtS | BinaryOp::GeS | BinaryOp::LeS | BinaryOp::GtS
+                    if !ctx.four_state
+                        && orig_w == 1
+                        && lw == rw
+                        && lw >= 1
+                        && !ctx.has_effect(l, arena)
+                        && !ctx.has_effect(r, arena)
+                        && !ctx.maybe_unknown(l, arena)
+                        && !ctx.maybe_unknown(r, arena) =>
+                {
+                    let sign_bit = BigUint::from(1u8) << (lw - 1);
+                    let folded = if let Some(rv) = known_const_u(r, rw, arena)
+                        && rv < sign_bit
+                        && let Some(ub_l) = unsigned_upper_bound(l, arena, 4)
+                        && ub_l < sign_bit
+                    {
+                        match op {
+                            BinaryOp::LtS if rv.is_zero() => Some(false),
+                            BinaryOp::GeS if rv.is_zero() => Some(true),
+                            BinaryOp::LeS if ub_l <= rv => Some(true),
+                            BinaryOp::LtS if ub_l < rv => Some(true),
+                            BinaryOp::GtS if ub_l <= rv => Some(false),
+                            BinaryOp::GeS if ub_l < rv => Some(false),
+                            _ => None,
+                        }
+                    } else if let Some(lv) = known_const_u(l, lw, arena)
+                        && lv < sign_bit
+                        && let Some(ub_r) = unsigned_upper_bound(r, arena, 4)
+                        && ub_r < sign_bit
+                    {
+                        match op {
+                            BinaryOp::LeS if lv.is_zero() => Some(true),
+                            BinaryOp::GtS if lv.is_zero() => Some(false),
+                            BinaryOp::GeS if lv >= ub_r => Some(true),
+                            BinaryOp::GtS if lv > ub_r => Some(true),
+                            BinaryOp::LtS if lv >= ub_r => Some(false),
+                            BinaryOp::LeS if lv > ub_r => Some(false),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(val) = folded {
+                        return arena.alloc(SLTNode::Constant(
+                            BigUint::from(u8::from(val)),
+                            BigUint::zero(),
+                            1,
+                            orig_signed,
+                        ));
+                    }
+                }
+                BinaryOp::Eq | BinaryOp::Ne
+                    if !ctx.four_state
+                        && orig_w == 1
+                        && lw == rw
+                        && !ctx.has_effect(l, arena)
+                        && !ctx.has_effect(r, arena)
+                        && !ctx.maybe_unknown(l, arena)
+                        && !ctx.maybe_unknown(r, arena) =>
+                {
+                    let impossible = (known_const_u(r, rw, arena)
+                        .zip(unsigned_upper_bound(l, arena, 4))
+                        .is_some_and(|(rv, ub_l)| ub_l < rv))
+                        || (known_const_u(l, lw, arena)
+                            .zip(unsigned_upper_bound(r, arena, 4))
+                            .is_some_and(|(lv, ub_r)| ub_r < lv));
+                    if impossible {
+                        return arena.alloc(SLTNode::Constant(
+                            BigUint::from(u8::from(matches!(op, BinaryOp::Ne))),
+                            BigUint::zero(),
+                            1,
+                            orig_signed,
+                        ));
+                    }
+                }
                 _ => {}
             }
         }
@@ -1417,6 +1759,13 @@ fn simplify_node<A: Clone + Eq + Hash + Debug + Display>(
             }
         }
         SLTNode::Concat(parts) => {
+            if !ctx.four_state
+                && parts.len() == 1
+                && parts[0].1 == orig_w
+                && check_replace(orig, parts[0].0, orig_w, orig_signed, arena, ctx)
+            {
+                return Ok(parts[0].0);
+            }
             if parts
                 .iter()
                 .all(|&(p, _)| matches!(arena.get(p), SLTNode::Constant(_, pm, ..) if pm.is_zero()))
@@ -2427,5 +2776,178 @@ mod tests {
             eval_const_expr(node, &arena),
             Some((1u8.into(), 0u8.into(), 8))
         );
+    }
+
+    #[test]
+    fn folds_tautological_unsigned_and_nonneg_signed_bounds_in_two_state() {
+        use super::{LogicPath, LogicPathTarget};
+        use celox_design::{BitAccess, VarAtomBase};
+        let mut arena: SLTNodeArena<u32> = SLTNodeArena::new();
+        let idx2 = arena
+            .alloc(SLTNode::Input {
+                variable: 1,
+                signed: false,
+                index: vec![],
+                access: BitAccess::new(0, 1),
+            })
+            .unwrap();
+        let z30 = arena
+            .alloc(SLTNode::Constant(0u8.into(), 0u8.into(), 30, false))
+            .unwrap();
+        let idx32 = arena
+            .alloc(SLTNode::Concat(vec![(z30, 30), (idx2, 2)]))
+            .unwrap();
+        let c0 = arena
+            .alloc(SLTNode::Constant(0u8.into(), 0u8.into(), 32, false))
+            .unwrap();
+        let c3 = arena
+            .alloc(SLTNode::Constant(3u8.into(), 0u8.into(), 32, false))
+            .unwrap();
+        let c12 = arena
+            .alloc(SLTNode::Constant(12u8.into(), 0u8.into(), 32, false))
+            .unwrap();
+        let ge0 = arena
+            .alloc(SLTNode::Binary(idx32, celox_design::BinaryOp::GeU, c0))
+            .unwrap();
+        let le3 = arena
+            .alloc(SLTNode::Binary(idx32, celox_design::BinaryOp::LeU, c3))
+            .unwrap();
+        let in_bounds = arena
+            .alloc(SLTNode::Binary(ge0, celox_design::BinaryOp::LogicAnd, le3))
+            .unwrap();
+        let scaled = arena
+            .alloc(SLTNode::Binary(idx32, celox_design::BinaryOp::Mul, c3))
+            .unwrap();
+        let guarded = arena
+            .alloc(SLTNode::Mux {
+                cond: in_bounds,
+                then_expr: scaled,
+                else_expr: c12,
+            })
+            .unwrap();
+        let is_neg = arena
+            .alloc(SLTNode::Binary(guarded, celox_design::BinaryOp::LtS, c0))
+            .unwrap();
+        let clamped_neg = arena
+            .alloc(SLTNode::Mux {
+                cond: is_neg,
+                then_expr: c0,
+                else_expr: guarded,
+            })
+            .unwrap();
+        let over_hi = arena
+            .alloc(SLTNode::Binary(
+                clamped_neg,
+                celox_design::BinaryOp::GtU,
+                c12,
+            ))
+            .unwrap();
+        let final_offset = arena
+            .alloc(SLTNode::Mux {
+                cond: over_hi,
+                then_expr: c12,
+                else_expr: clamped_neg,
+            })
+            .unwrap();
+
+        let mut paths = vec![LogicPath {
+            target: LogicPathTarget::Var(VarAtomBase {
+                id: 2,
+                access: BitAccess::new(0, 31),
+            }),
+            sources: [VarAtomBase {
+                id: 1,
+                access: BitAccess::new(0, 1),
+            }]
+            .into_iter()
+            .collect(),
+            previous_sources: Default::default(),
+            address_sources: Default::default(),
+            local_inputs: vec![],
+            order_before: Default::default(),
+            comb_capture_enable_sites: vec![],
+            comb_capture_enable_always: false,
+            pre_lower_nodes: vec![],
+            transparent_copy: false,
+            expr: final_offset,
+        }];
+        super::inline_constant_variables_with_options(
+            &mut paths,
+            &mut arena,
+            false,
+            true,
+            &Default::default(),
+        )
+        .unwrap();
+        // Entire `(idx2 >= 0 && idx2 <= 3) ? idx2 * 3 : 12` plus `< 0` and `> 12`
+        // clamps collapses directly to `Concat([30'd0, idx2]) * 3`.
+        assert_eq!(paths[0].expr, scaled);
+
+        // Redundant mask `(Concat([30'd0, idx2]) & 3)` folds to `idx32`.
+        let masked = arena
+            .alloc(SLTNode::Binary(idx32, celox_design::BinaryOp::And, c3))
+            .unwrap();
+        paths[0].expr = masked;
+        super::inline_constant_variables_with_options(
+            &mut paths,
+            &mut arena,
+            false,
+            true,
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(paths[0].expr, idx32);
+
+        // OR with a covering constant (`x | 32'd3`) must NOT simplify to `x`!
+        let ored = arena
+            .alloc(SLTNode::Binary(idx32, celox_design::BinaryOp::Or, c3))
+            .unwrap();
+        paths[0].expr = ored;
+        super::inline_constant_variables_with_options(
+            &mut paths,
+            &mut arena,
+            false,
+            true,
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(paths[0].expr, ored);
+
+        // Relational comparisons over expressions containing X/Z must NOT fold
+        // away even under two-state storage (case equality can observe X).
+        let bit_in = arena
+            .alloc(SLTNode::Input {
+                variable: 1,
+                signed: false,
+                index: vec![],
+                access: BitAccess::new(0, 0),
+            })
+            .unwrap();
+        let x1 = arena
+            .alloc(SLTNode::Constant(0u8.into(), 1u8.into(), 1, false))
+            .unwrap();
+        let with_x = arena
+            .alloc(SLTNode::Concat(vec![(bit_in, 1), (x1, 1)]))
+            .unwrap();
+        let zero2 = arena
+            .alloc(SLTNode::Constant(0u8.into(), 0u8.into(), 2, false))
+            .unwrap();
+        let ge_with_x = arena
+            .alloc(SLTNode::Binary(with_x, celox_design::BinaryOp::GeU, zero2))
+            .unwrap();
+        paths[0].target = LogicPathTarget::Var(VarAtomBase {
+            id: 2,
+            access: BitAccess::new(0, 0),
+        });
+        paths[0].expr = ge_with_x;
+        super::inline_constant_variables_with_options(
+            &mut paths,
+            &mut arena,
+            false,
+            true,
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(paths[0].expr, ge_with_x);
     }
 }
