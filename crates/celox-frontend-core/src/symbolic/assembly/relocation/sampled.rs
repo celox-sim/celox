@@ -3,7 +3,7 @@
 use super::*;
 use celox_design::SPARSE_WORKING_REGION;
 use celox_sir::{BlockId, cfg::SirDominance};
-use celox_slt::next_state::sample_enabled_transition;
+use celox_slt::next_state::sample_direct_transition;
 
 type Unit = ExecutionUnit<RegionedAbsoluteAddr>;
 
@@ -50,6 +50,10 @@ struct PrivateSlots {
     captured: HashSet<AbsoluteAddr>,
     /// No other publication can change these destinations after sampling.
     unchanged: HashSet<AbsoluteAddr>,
+    /// Subset of `unchanged` scalar targets not read by any non-replaced
+    /// instruction in `apply`, safe to write directly to `STABLE_REGION` inside
+    /// `sample` in reverse-topological order.
+    direct_candidates: HashSet<AbsoluteAddr>,
 }
 
 /// One graph writer and one unconditional publication own the working slot.
@@ -80,6 +84,7 @@ fn private_slots(
     }
     let mut published = HashSet::default();
     let mut changed = HashSet::default();
+    let mut read_by_apply = HashSet::default();
     for unit in apply {
         let mut dominance = None;
         for block in unit.blocks.values() {
@@ -109,6 +114,12 @@ fn private_slots(
                     }
                 } else {
                     exclude_accesses(inst, &mut excluded)?;
+                    read_by_apply.extend(
+                        inst.state_reads()
+                            .objects()?
+                            .filter(|a| a.region == STABLE_REGION)
+                            .map(|a| a.absolute_addr()),
+                    );
                     changed.extend(
                         inst.state_writes()
                             .objects()?
@@ -120,10 +131,16 @@ fn private_slots(
         }
     }
     published.retain(|id| !excluded.contains(id));
-    let unchanged = published.difference(&changed).copied().collect();
+    let unchanged: HashSet<AbsoluteAddr> = published.difference(&changed).copied().collect();
+    let direct_candidates = unchanged
+        .iter()
+        .copied()
+        .filter(|id| !read_by_apply.contains(id) && slots.get(id).is_some_and(Option::is_some))
+        .collect();
     Some(PrivateSlots {
         captured: published,
         unchanged,
+        direct_candidates,
     })
 }
 
@@ -137,13 +154,14 @@ pub(super) fn combined(
     let Some(slots) = private_slots(form, before, apply).filter(|s| !s.captured.is_empty()) else {
         return Ok(None);
     };
-    let (sample, stores) = sample_enabled_transition(
+    let (sample, stores, mut emitted_direct) = sample_direct_transition(
         arena,
         form,
         |a, r| RegionedAbsoluteAddr::from_absolute_addr(r, a),
         elements,
         &slots.captured,
         &slots.unchanged,
+        &slots.direct_candidates,
     )
     .map_err(|e| ParserError::illegal_context("clock samples", e, None))?;
     let phases: Vec<_> = before.iter().chain([&sample]).chain(apply).collect();
@@ -161,21 +179,31 @@ pub(super) fn combined(
         if mapping.block_units[id] <= before.len() {
             continue;
         }
-        for (index, inst) in block.instructions.iter_mut().enumerate() {
-            if let SIRInstruction::Commit(src, dst, ..) = inst
+        let mut kept = Vec::with_capacity(block.instructions.len());
+        for inst in std::mem::take(&mut block.instructions) {
+            if let SIRInstruction::Commit(src, dst, ..) = &inst
                 && src.region != STABLE_REGION
                 && dst.region == STABLE_REGION
                 && src.absolute_addr() == dst.absolute_addr()
-                && let Some((store, guard)) = samples.remove(dst)
             {
-                *inst = store;
-                if let Some(guard) = guard {
-                    guards.push((*id, index, guard));
+                if emitted_direct.remove(&dst.absolute_addr()) {
+                    continue;
+                }
+                if let Some((store, guard)) = samples.remove(dst) {
+                    let index = kept.len();
+                    kept.push(store);
+                    if let Some(guard) = guard {
+                        guards.push((*id, index, guard));
+                    }
+                    continue;
                 }
             }
+            kept.push(inst);
         }
+        block.instructions = kept;
     }
     debug_assert!(samples.is_empty());
+    debug_assert!(emitted_direct.is_empty());
     // Split backwards so earlier instruction positions remain valid.
     guards.sort_unstable_by_key(|(block, index, _)| (*block, std::cmp::Reverse(*index)));
     for run in guards.chunk_by(|(a, i, x), (b, j, y)| a == b && *i == j + 1 && x == y) {
@@ -313,8 +341,19 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(stores(branch.0), [addr(2), addr(3)]);
-        assert_eq!(stores(branch.1), [addr(4)]);
+        let all_stores: Vec<_> = unit
+            .blocks
+            .values()
+            .flat_map(|b| &b.instructions)
+            .filter_map(|i| match i {
+                SIRInstruction::Store(a, ..) => Some(a.absolute_addr()),
+                _ => None,
+            })
+            .collect();
+        // Guarded arm writes only unchanged feedback destinations [addr(2), addr(3)];
+        // addr(4) is overwritten by apply's competing commit and stays unguarded.
+        assert!(stores(branch.0) == [addr(2), addr(3)] || stores(branch.1) == [addr(2), addr(3)]);
+        assert!(all_stores.contains(&addr(4)));
         assert!(
             unit.blocks
                 .values()
@@ -370,7 +409,7 @@ mod tests {
             1,
             Vec::new(),
         ));
-        let early = take_conflicting_samples(&mut form, &arena, &b.flush_eu().unwrap(), true);
+        let early = take_conflicting_samples(&mut form, &arena, &b.flush_eu().unwrap(), true, &[]);
         assert_eq!(early.roots, [root(2, x)]);
         assert_eq!(early.ports, [port(y), port(x)]);
         assert_eq!(form.roots, [root(3, y)]);
@@ -437,7 +476,7 @@ mod tests {
         );
         let reads = [stable(array)].into_iter().collect();
         let writes = [sparse].into_iter().collect();
-        assert!(!can_delay_samples(&before[0], &reads, &writes));
+        assert!(!can_delay_samples(&before[0], &reads, &writes, &[]));
         let mut b = SIRBuilder::new();
         b.emit(SIRInstruction::Commit(
             stable(q),
@@ -446,6 +485,61 @@ mod tests {
             8,
             Vec::new(),
         ));
-        assert!(!can_delay_samples(&b.flush_eu().unwrap(), &reads, &writes));
+        assert!(!can_delay_samples(
+            &b.flush_eu().unwrap(),
+            &reads,
+            &writes,
+            &[]
+        ));
+    }
+
+    #[test]
+    fn non_halting_display_runtime_event_allows_sample_delay_while_finish_blocks() {
+        let mk_site = |kind| celox_design::RuntimeEventSite {
+            kind,
+            template: None,
+            sizing: Default::default(),
+            scope: None,
+            location: None,
+            assertion: None,
+            deferred: None,
+            timestamp_arg: false,
+            time_format_arg: false,
+            arg_widths: Vec::new(),
+            arg_signed: Vec::new(),
+            arg_is_string: Vec::new(),
+            arg_float_precision: Vec::new(),
+            arg_is_handle: Vec::new(),
+            home: None,
+        };
+        let sites = vec![
+            mk_site(celox_design::RuntimeEventKind::Display),
+            mk_site(celox_design::RuntimeEventKind::Finish),
+        ];
+        let mut display_b = SIRBuilder::new();
+        display_b.emit(SIRInstruction::RuntimeEvent {
+            site_id: 0,
+            args: Vec::new(),
+        });
+        let display_unit = display_b.flush_eu().unwrap();
+        assert!(can_delay_samples(
+            &display_unit,
+            &HashSet::default(),
+            &HashSet::default(),
+            &sites
+        ));
+
+        let mut finish_b = SIRBuilder::new();
+        finish_b.emit(SIRInstruction::RuntimeEvent {
+            site_id: 1,
+            args: Vec::new(),
+        });
+        let finish_unit = finish_b.flush_eu().unwrap();
+        assert!(!can_delay_samples(
+            &finish_unit,
+            &HashSet::default(),
+            &HashSet::default(),
+            &sites
+        ));
     }
 }

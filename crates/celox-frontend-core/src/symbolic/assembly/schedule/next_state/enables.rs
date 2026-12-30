@@ -39,7 +39,7 @@ const MAX_NESTING_DEPTH: usize = 2;
 /// Maximum depth when resolving 1-bit `And`/`LogicAnd` enable wires through
 /// `comb_blocks` to expose shared clock-enable conjuncts (`rvdffs_fpga`,
 /// `rvdffsc_fpga`) without re-expanding already-materialized parent wires.
-const MAX_COND_EXPAND_DEPTH: usize = 1;
+const MAX_COND_EXPAND_DEPTH: usize = 2;
 
 struct BankCandidate {
     batch_idx: usize,
@@ -218,7 +218,7 @@ impl StateGraph {
         struct PlannedEvent {
             event: AbsoluteAddr,
             publish_commits: HashMap<AbsoluteAddr, (usize, usize)>,
-            banks: Vec<(NodeId, Vec<BankCandidate>)>,
+            banks: Vec<(usize, NodeId, Vec<BankCandidate>)>,
         }
         let mut planned: Vec<PlannedEvent> = Vec::new();
 
@@ -252,8 +252,10 @@ impl StateGraph {
             }
 
             // Collect per-event exclusions: active blocking writes, duplicate
-            // roots, RAM ports, already-enabled roots, and targets touched by
-            // procedures.
+            // roots, RAM ports, already-enabled roots, and targets written (or
+            // read from non-stable working storage) by procedures. Reading a
+            // pre-publish `STABLE_REGION` value in a procedure never conflicts
+            // with deferred banking into `WORKING_REGION`.
             let mut excluded = globally_excluded.clone();
             if let Some(active) = active_writes.get(&event) {
                 excluded.extend(active.iter().copied());
@@ -274,12 +276,19 @@ impl StateGraph {
                     }
                     EdgeEvaluation::Procedure(unit) => {
                         for inst in unit.blocks.values().flat_map(|b| &b.instructions) {
-                            for effect in [inst.state_reads(), inst.state_writes()] {
-                                if let Some(addrs) = effect.objects() {
-                                    excluded.extend(addrs.map(|a| a.absolute_addr()));
-                                } else {
-                                    opaque_procedure = true;
-                                }
+                            if let Some(addrs) = inst.state_reads().objects() {
+                                excluded.extend(
+                                    addrs
+                                        .filter(|a| a.region != STABLE_REGION)
+                                        .map(|a| a.absolute_addr()),
+                                );
+                            } else {
+                                opaque_procedure = true;
+                            }
+                            if let Some(addrs) = inst.state_writes().objects() {
+                                excluded.extend(addrs.map(|a| a.absolute_addr()));
+                            } else {
+                                opaque_procedure = true;
                             }
                         }
                     }
@@ -300,9 +309,9 @@ impl StateGraph {
             // Extract `(condition, data, expanded_value)` for every eligible
             // root across all graph batches of this event, grouping by
             // `(proc_epoch, canonical condition)`. Incrementing `proc_epoch`
-            // across every `EdgeEvaluation::Procedure` guarantees two graph
-            // batches separated by an intervening procedure never share an
-            // enable slot even if the procedure modifies the condition wire.
+            // only across procedures that may write `STABLE_REGION` preserves
+            // condition invariance without shattering banks across pure-NBA
+            // procedures (such as SRAM write blocks).
             let mut by_condition: BTreeMap<(usize, usize), (NodeId, Vec<BankCandidate>)> =
                 BTreeMap::new();
             let mut cond_errors = None;
@@ -317,11 +326,49 @@ impl StateGraph {
             };
 
             let mut proc_epoch = 0usize;
+            let mut has_non_movable = false;
             for (batch_idx, batch) in batches.iter().enumerate() {
                 let EdgeEvaluation::Graph(form) = batch else {
-                    proc_epoch += 1;
+                    if let EdgeEvaluation::Procedure(unit) = batch {
+                        let splits_graph = has_non_movable
+                            || unit
+                                .blocks
+                                .values()
+                                .any(|b| matches!(b.terminator, SIRTerminator::Error(_)))
+                            || unit
+                                .blocks
+                                .values()
+                                .flat_map(|b| &b.instructions)
+                                .any(|inst| {
+                                    relocation::blocks_sample_delay(
+                                        inst,
+                                        &units.runtime_event_sites,
+                                    ) || inst.state_writes().objects().is_none_or(|mut objs| {
+                                        objs.any(|a| a.region == STABLE_REGION)
+                                    })
+                                });
+                        if splits_graph {
+                            proc_epoch += 1;
+                            has_non_movable = false;
+                        }
+                    } else {
+                        proc_epoch += 1;
+                        has_non_movable = false;
+                    }
                     continue;
                 };
+                if !has_non_movable {
+                    has_non_movable = celox_slt::canon::reachable(ctx.arena, form.nodes())
+                        .into_iter()
+                        .any(|n| {
+                            matches!(
+                                ctx.arena.get(n),
+                                SLTNode::ForFold { .. }
+                                    | SLTNode::ForFoldGroup { .. }
+                                    | SLTNode::Capture { .. }
+                            )
+                        });
+                }
                 for (root_idx, root) in form.roots.iter().enumerate() {
                     if excluded.contains(&root.target)
                         || !publish_commits.contains_key(&root.target)
@@ -384,12 +431,13 @@ impl StateGraph {
                     ParserError::illegal_context("connected write-enable banking", err, None)
                 })?;
 
-            let banks: Vec<(NodeId, Vec<BankCandidate>)> = by_condition
-                .into_values()
-                .filter(|(_, bank)| {
+            let banks: Vec<(usize, NodeId, Vec<BankCandidate>)> = by_condition
+                .into_iter()
+                .filter(|(_, (_, bank))| {
                     let bank_bytes: usize = bank.iter().map(|c| c.width.div_ceil(8)).sum();
                     bank.len() >= MIN_BANK_ROOTS || bank_bytes >= MIN_BANK_BYTES
                 })
+                .map(|((epoch, _), (cond, bank))| (epoch, cond, bank))
                 .collect();
             if !banks.is_empty() {
                 planned.push(PlannedEvent {
@@ -406,7 +454,7 @@ impl StateGraph {
         loop {
             let mut banked_events_by_target: HashMap<AbsoluteAddr, usize> = HashMap::default();
             for pe in &planned {
-                for (_, bank) in &pe.banks {
+                for (_, _, bank) in &pe.banks {
                     for cand in bank {
                         *banked_events_by_target.entry(cand.target).or_default() += 1;
                     }
@@ -423,10 +471,10 @@ impl StateGraph {
                 break;
             }
             for pe in &mut planned {
-                for (_, bank) in &mut pe.banks {
+                for (_, _, bank) in &mut pe.banks {
                     bank.retain(|cand| !rejected.contains(&cand.target));
                 }
-                pe.banks.retain(|(_, bank)| {
+                pe.banks.retain(|(_, _, bank)| {
                     let bank_bytes: usize = bank.iter().map(|c| c.width.div_ceil(8)).sum();
                     bank.len() >= MIN_BANK_ROOTS || bank_bytes >= MIN_BANK_BYTES
                 });
@@ -435,12 +483,13 @@ impl StateGraph {
         }
 
         // Build connected components of planned events that share at least one
-        // banked target and allocate one shared 1-bit pending slot for each
-        // multi-event component so cross-event `#0` re-evaluations stage their
-        // sampled hold values over an earlier event's staged write.
+        // banked target. Give each event in a multi-event component its own
+        // 1-bit `event_pending_write` flag and check ONLY the other events'
+        // flags in `cross_event_checks`, so multiple graph epochs within the
+        // same event never falsely trigger cross-event hold staging.
         let mut target_to_pe: HashMap<AbsoluteAddr, Vec<usize>> = HashMap::default();
         for (pe_idx, pe) in planned.iter().enumerate() {
-            for (_, bank) in &pe.banks {
+            for (_, _, bank) in &pe.banks {
                 for cand in bank {
                     target_to_pe.entry(cand.target).or_default().push(pe_idx);
                 }
@@ -456,7 +505,8 @@ impl StateGraph {
                 }
             }
         }
-        let mut cross_event_pending_for: Vec<Option<AbsoluteAddr>> = vec![None; planned.len()];
+        let mut event_flag_for: Vec<Option<AbsoluteAddr>> = vec![None; planned.len()];
+        let mut cross_checks_for: Vec<Vec<AbsoluteAddr>> = vec![Vec::new(); planned.len()];
         let mut visited = vec![false; planned.len()];
         for start in 0..planned.len() {
             if visited[start] || adj[start].is_empty() {
@@ -475,16 +525,26 @@ impl StateGraph {
                 }
             }
             if component.len() >= 2 {
-                let shared_id = SourceVarId(next_var_id);
-                next_var_id += 1;
-                declare_enable_slot(design, shared_id);
-                let shared_slot = AbsoluteAddr {
-                    instance_id: root_instance,
-                    var_id: shared_id,
-                };
-                shapes.insert(shared_slot, (1, false));
-                for idx in component {
-                    cross_event_pending_for[idx] = Some(shared_slot);
+                component.sort_unstable();
+                let mut flags = Vec::with_capacity(component.len());
+                for &idx in &component {
+                    let ev_id = SourceVarId(next_var_id);
+                    next_var_id += 1;
+                    declare_enable_slot(design, ev_id);
+                    let ev_slot = AbsoluteAddr {
+                        instance_id: root_instance,
+                        var_id: ev_id,
+                    };
+                    shapes.insert(ev_slot, (1, false));
+                    event_flag_for[idx] = Some(ev_slot);
+                    flags.push((idx, ev_slot));
+                }
+                for &(idx, _) in &flags {
+                    cross_checks_for[idx] = flags
+                        .iter()
+                        .filter(|&&(other, _)| other != idx)
+                        .map(|&(_, slot)| slot)
+                        .collect();
                 }
             }
         }
@@ -497,29 +557,54 @@ impl StateGraph {
         for (pe_idx, pe) in planned.into_iter().enumerate() {
             let event = pe.event;
             let publish_commits = pe.publish_commits;
-            let cross_event_pending = cross_event_pending_for[pe_idx];
+            let cross_event_checks = std::mem::take(&mut cross_checks_for[pe_idx]);
 
             let mut assigned: HashMap<(usize, usize), (WriteEnable<AbsoluteAddr>, NodeId)> =
                 HashMap::default();
             let mut removed_commits: HashMap<usize, HashSet<usize>> = HashMap::default();
             let mut guarded_banks: Vec<(AbsoluteAddr, Vec<SIRInstruction<RegionedAbsoluteAddr>>)> =
                 Vec::new();
+            let mut epoch_bank_counts: HashMap<usize, usize> = HashMap::default();
+            for &(epoch, _, _) in &pe.banks {
+                *epoch_bank_counts.entry(epoch).or_default() += 1;
+            }
+            let multi_epoch = epoch_bank_counts.len() > 1;
             let multi_bank = pe.banks.len() > 1;
-            let mut pending_slot = if multi_bank {
-                let p_id = SourceVarId(next_var_id);
-                next_var_id += 1;
-                declare_enable_slot(design, p_id);
-                let p_slot = AbsoluteAddr {
-                    instance_id: root_instance,
-                    var_id: p_id,
-                };
-                shapes.insert(p_slot, (1, false));
-                Some(p_slot)
-            } else {
-                None
-            };
+            let mut event_pending_slot = event_flag_for[pe_idx].or_else(|| {
+                multi_bank.then(|| {
+                    let p_id = SourceVarId(next_var_id);
+                    next_var_id += 1;
+                    declare_enable_slot(design, p_id);
+                    let p_slot = AbsoluteAddr {
+                        instance_id: root_instance,
+                        var_id: p_id,
+                    };
+                    shapes.insert(p_slot, (1, false));
+                    p_slot
+                })
+            });
+            let mut epoch_pending_slots: HashMap<usize, AbsoluteAddr> = HashMap::default();
+            let mut extra_clear_slots: Vec<AbsoluteAddr> = Vec::new();
+            if multi_epoch {
+                let mut epochs: Vec<usize> = epoch_bank_counts.keys().copied().collect();
+                epochs.sort_unstable();
+                for epoch in epochs {
+                    if epoch_bank_counts[&epoch] > 1 {
+                        let ep_id = SourceVarId(next_var_id);
+                        next_var_id += 1;
+                        declare_enable_slot(design, ep_id);
+                        let ep_slot = AbsoluteAddr {
+                            instance_id: root_instance,
+                            var_id: ep_id,
+                        };
+                        shapes.insert(ep_slot, (1, false));
+                        epoch_pending_slots.insert(epoch, ep_slot);
+                        extra_clear_slots.push(ep_slot);
+                    }
+                }
+            }
 
-            for (condition, bank) in pe.banks {
+            for (epoch, condition, bank) in pe.banks {
                 let bank_bytes: usize = bank.iter().map(|c| c.width.div_ceil(8)).sum();
                 let var_id = SourceVarId(next_var_id);
                 next_var_id += 1;
@@ -529,7 +614,12 @@ impl StateGraph {
                     var_id,
                 };
                 shapes.insert(slot, (1, false));
-                let event_pending = *pending_slot.get_or_insert(slot);
+                let event_pending = *event_pending_slot.get_or_insert(slot);
+                let reeval_pending = if multi_epoch {
+                    epoch_pending_slots.get(&epoch).copied().unwrap_or(slot)
+                } else {
+                    event_pending
+                };
 
                 let mut commits = Vec::with_capacity(bank.len());
                 for cand in bank {
@@ -540,8 +630,9 @@ impl StateGraph {
                                 slot,
                                 condition,
                                 data: cand.data,
-                                reeval_pending: Some(event_pending),
-                                cross_event_pending,
+                                reeval_pending: Some(reeval_pending),
+                                event_pending_write: Some(event_pending),
+                                cross_event_checks: cross_event_checks.clone(),
                             },
                             cand.expanded_value,
                         ),
@@ -594,9 +685,9 @@ impl StateGraph {
                     _ => None,
                 })
                 .collect();
-            let event_pending = pending_slot.expect("planned event has at least one bank");
+            let event_pending = event_pending_slot.expect("planned event has at least one bank");
             let guarded_unit =
-                build_guarded_publish_unit(event_pending, cross_event_pending, guarded_banks);
+                build_guarded_publish_unit(event_pending, &extra_clear_slots, guarded_banks);
             let has_splits = split_commits.contains_key(&event);
 
             let publish_mut = units
@@ -1014,7 +1105,7 @@ fn declare_enable_slot(design: &mut Design, var_id: SourceVarId) {
 
 fn build_guarded_publish_unit(
     pending_slot: AbsoluteAddr,
-    cross_event_pending: Option<AbsoluteAddr>,
+    extra_clear_slots: &[AbsoluteAddr],
     banks: Vec<(AbsoluteAddr, Vec<SIRInstruction<RegionedAbsoluteAddr>>)>,
 ) -> ExecutionUnit<RegionedAbsoluteAddr> {
     let mut b = SIRBuilder::new();
@@ -1065,19 +1156,6 @@ fn build_guarded_publish_unit(
             Vec::new(),
             Vec::new(),
         ));
-        if outer_done.is_none()
-            && let Some(shared) = cross_event_pending
-            && shared != slot
-        {
-            b.emit(SIRInstruction::Store(
-                RegionedAbsoluteAddr::from_absolute_addr(WORKING_REGION, shared),
-                SIROffset::Static(0),
-                1,
-                zero,
-                Vec::new(),
-                Vec::new(),
-            ));
-        }
         b.seal_block(SIRTerminator::Jump(next, Vec::new()));
         b.switch_to_block(next);
     }
@@ -1092,17 +1170,17 @@ fn build_guarded_publish_unit(
             Vec::new(),
             Vec::new(),
         ));
-        if let Some(shared) = cross_event_pending
-            && shared != pending_slot
-        {
-            b.emit(SIRInstruction::Store(
-                RegionedAbsoluteAddr::from_absolute_addr(WORKING_REGION, shared),
-                SIROffset::Static(0),
-                1,
-                p_zero,
-                Vec::new(),
-                Vec::new(),
-            ));
+        for &extra in extra_clear_slots {
+            if extra != pending_slot {
+                b.emit(SIRInstruction::Store(
+                    RegionedAbsoluteAddr::from_absolute_addr(WORKING_REGION, extra),
+                    SIROffset::Static(0),
+                    1,
+                    p_zero,
+                    Vec::new(),
+                    Vec::new(),
+                ));
+            }
         }
         b.seal_block(SIRTerminator::Jump(done, Vec::new()));
         b.switch_to_block(done);
@@ -1620,6 +1698,74 @@ impl ExtractCtx<'_> {
             };
             visited_wires.pop();
             return Ok(res);
+        }
+
+        // Recognize synchronous-clear masked feedback (`rvdffsc`):
+        // `{W{~clear}} & (en ? din : dout)` -> `enabled = clear | en`,
+        // `data = clear ? 0 : din`.
+        if depth < MAX_NESTING_DEPTH
+            && let SLTNode::Binary(lhs, BinaryOp::And, rhs) = *self.arena.get(node)
+        {
+            let width = access.msb - access.lsb + 1;
+            let find_replicated_bit =
+                |arena: &SLTNodeArena<AbsoluteAddr>, id: NodeId| -> Option<NodeId> {
+                    let s = strip_ident(arena, id);
+                    if width == 1 && arena.node_width(s) == Some(1) {
+                        return Some(s);
+                    }
+                    if let SLTNode::Concat(parts) = arena.get(s)
+                        && parts.len() == width
+                        && let Some(&(bit, 1)) = parts.first()
+                        && arena.node_width(bit) == Some(1)
+                        && parts.iter().all(|&p| p == (bit, 1))
+                    {
+                        return Some(bit);
+                    }
+                    None
+                };
+            for (mask_side, value_side) in [(lhs, rhs), (rhs, lhs)] {
+                let keep_bit = find_replicated_bit(self.arena, mask_side);
+                if let Some(keep_bit) = keep_bit
+                    && let Some((inner_en, inner_data, _)) = self.extract_write_enable(
+                        value_side,
+                        target,
+                        access,
+                        depth + 1,
+                        visited_wires,
+                    )?
+                {
+                    let clear = self.make_bool(keep_bit, false)?;
+                    let (a, b) = if clear.0 <= inner_en.0 {
+                        (clear, inner_en)
+                    } else {
+                        (inner_en, clear)
+                    };
+                    let enabled = self.intern(SLTNode::Binary(a, BinaryOp::LogicOr, b))?;
+                    let zero = self.intern(SLTNode::Constant(
+                        Default::default(),
+                        Default::default(),
+                        width,
+                        false,
+                    ))?;
+                    let combined_data = self.intern(SLTNode::Mux {
+                        cond: clear,
+                        then_expr: zero,
+                        else_expr: inner_data,
+                    })?;
+                    let self_input = self.intern(SLTNode::Input {
+                        variable: target,
+                        access,
+                        index: Vec::new(),
+                        signed: false,
+                    })?;
+                    let expanded = self.intern(SLTNode::Mux {
+                        cond: enabled,
+                        then_expr: combined_data,
+                        else_expr: self_input,
+                    })?;
+                    return Ok(Some((enabled, combined_data, expanded)));
+                }
+            }
         }
 
         let SLTNode::Mux {
@@ -2242,5 +2388,112 @@ mod tests {
         let mut conjuncts = Vec::new();
         collect_1bit_conjuncts(&arena, canon, &mut visited, &mut conjuncts);
         assert_eq!(conjuncts, vec![leaf]);
+    }
+
+    #[test]
+    fn extract_write_enable_recognizes_synchronous_clear_masked_feedback() {
+        let mut arena = SLTNodeArena::new();
+        let mut intern = HashMap::default();
+        let access = BitAccess::new(0, 7);
+        let clear = intern_global(
+            &mut arena,
+            &mut intern,
+            SLTNode::Input {
+                variable: var(1),
+                access: BitAccess::new(0, 0),
+                index: Vec::new(),
+                signed: false,
+            },
+        )
+        .unwrap();
+        let en = intern_global(
+            &mut arena,
+            &mut intern,
+            SLTNode::Input {
+                variable: var(2),
+                access: BitAccess::new(0, 0),
+                index: Vec::new(),
+                signed: false,
+            },
+        )
+        .unwrap();
+        let din = intern_global(
+            &mut arena,
+            &mut intern,
+            SLTNode::Input {
+                variable: var(3),
+                access,
+                index: Vec::new(),
+                signed: false,
+            },
+        )
+        .unwrap();
+        let dout = intern_global(
+            &mut arena,
+            &mut intern,
+            SLTNode::Input {
+                variable: var(4),
+                access,
+                index: Vec::new(),
+                signed: false,
+            },
+        )
+        .unwrap();
+        let not_clear = intern_global(
+            &mut arena,
+            &mut intern,
+            SLTNode::Unary(UnaryOp::BitNot, clear),
+        )
+        .unwrap();
+        let mask = intern_global(
+            &mut arena,
+            &mut intern,
+            SLTNode::Concat(vec![(not_clear, 1); 8]),
+        )
+        .unwrap();
+        let inner = intern_global(
+            &mut arena,
+            &mut intern,
+            SLTNode::Mux {
+                cond: en,
+                then_expr: din,
+                else_expr: dout,
+            },
+        )
+        .unwrap();
+        let expr = intern_global(
+            &mut arena,
+            &mut intern,
+            SLTNode::Binary(mask, BinaryOp::And, inner),
+        )
+        .unwrap();
+        let comb_drivers = HashMap::default();
+        let copy_aliases = HashMap::default();
+        let blocked = HashSet::default();
+        let init_zero = vec![true; arena.len()];
+        let mut ctx = ExtractCtx {
+            arena: &mut arena,
+            intern: &mut intern,
+            comb_drivers: &comb_drivers,
+            copy_aliases: &copy_aliases,
+            blocked: &blocked,
+            init_zero: &init_zero,
+            cond_cache: HashMap::default(),
+        };
+        let mut visited_wires = Vec::new();
+        let (cond, data, _) = ctx
+            .extract_write_enable(expr, var(4), access, 0, &mut visited_wires)
+            .unwrap()
+            .expect("rvdffsc pattern must extract write enable");
+        // Condition must be `clear || en`.
+        assert!(matches!(
+            *arena.get(cond),
+            SLTNode::Binary(a, BinaryOp::LogicOr, b) if (a == clear && b == en) || (a == en && b == clear)
+        ));
+        // Data must select 0 on clear, else din.
+        assert!(matches!(
+            *arena.get(data),
+            SLTNode::Mux { cond: c, else_expr, .. } if c == clear && else_expr == din
+        ));
     }
 }
