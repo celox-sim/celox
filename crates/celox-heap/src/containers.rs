@@ -10,9 +10,12 @@
 //! replaced, which reading it rebuilds. A store of an element of a large
 //! array then copies no path of its tree.
 
-use imbl::{OrdMap, Vector};
+use imbl::Vector;
 use std::borrow::Cow;
 use std::sync::Arc;
+
+mod assoc;
+pub(crate) use assoc::{AssocMap, LastSet, LookupSlot};
 
 use crate::{Fault, Handle, Heap, Root};
 
@@ -524,7 +527,7 @@ pub(crate) enum Key {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Contents {
     Sequence(Vector<Element>),
-    Associative(OrdMap<Key, Element>),
+    Associative(AssocMap),
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Container {
@@ -632,7 +635,7 @@ pub(crate) fn contents_digest(contents: &Contents) -> u64 {
                 .wrapping_add(element_hash(element))
         }),
         Contents::Associative(v) => v.iter().fold(0u64, |digest, (key, &element)| {
-            digest.wrapping_add(entry_hash(key, element))
+            digest.wrapping_add(entry_hash(&key, element))
         }),
     }
 }
@@ -698,7 +701,7 @@ impl Container {
             references: None,
             default: None,
             contents: if layout.kind() == 2 {
-                Contents::Associative(OrdMap::new())
+                Contents::Associative(AssocMap::new(layout.0 & (1 << 45) != 0))
             } else {
                 Contents::Sequence(Vector::new())
             },
@@ -797,12 +800,18 @@ impl Heap {
                 } else {
                     0
                 };
-                let keys =
-                    layout.key(self, *range.start() as u64)..=layout.key(self, *range.end() as u64);
-                Box::new(elements.range(keys).filter_map(move |(key, word)| {
-                    let Key::Integer(key) = key else { return None };
-                    Some((key ^ sign_bit, word.value, word.mask))
-                }))
+                let (Key::Integer(lo), Key::Integer(hi)) = (
+                    layout.key(self, *range.start() as u64),
+                    layout.key(self, *range.end() as u64),
+                ) else {
+                    return Box::new(std::iter::empty());
+                };
+                Box::new(
+                    elements
+                        .range_integers(lo, hi)
+                        .into_iter()
+                        .map(move |(key, word)| (key ^ sign_bit, word.value, word.mask)),
+                )
             }
         }
     }
@@ -912,6 +921,7 @@ impl Heap {
         }
         let canonical = self.container_lookup.get(&key).and_then(|handles| {
             handles
+                .as_slice()
                 .iter()
                 .copied()
                 .find(|&other| other != handle && self.same_container(other, handle))
@@ -922,10 +932,10 @@ impl Heap {
                 canonical
             }
             None => {
-                let handles = self.container_lookup.entry(key).or_default();
-                if !handles.contains(&handle) {
-                    handles.push(handle);
-                }
+                self.container_lookup
+                    .entry(key)
+                    .and_modify(|slot| slot.push(handle))
+                    .or_insert(LookupSlot::One(handle));
                 handle
             }
         }
@@ -960,7 +970,10 @@ impl Heap {
         handles.sort_unstable();
         for handle in handles {
             if let Some(key) = self.lookup_key(handle) {
-                self.container_lookup.entry(key).or_default().push(handle);
+                self.container_lookup
+                    .entry(key)
+                    .and_modify(|slot| slot.push(handle))
+                    .or_insert(LookupSlot::One(handle));
             }
         }
     }
@@ -1041,15 +1054,16 @@ impl Heap {
         key: &Key,
         value: Element,
     ) -> Option<Handle> {
-        if !self
-            .containers
-            .get_mut(&a)
-            .is_some_and(|entry| Arc::get_mut(entry).is_some())
-        {
+        let mut entry = self.containers.remove(&a)?;
+        let Some(container) = Arc::get_mut(&mut entry) else {
+            self.containers.insert(a, entry);
             return None;
-        }
-        let digest = self.container_digest(a);
-        let container = Arc::get_mut(self.containers.get_mut(&a)?)?;
+        };
+        let digest = self.container_digests.get(&a).copied().unwrap_or_else(|| {
+            let digest = contents_digest(&container.contents);
+            self.container_digests.insert(a, digest);
+            digest
+        });
         let layout = container.layout;
         let (undo, digest) = match &mut container.contents {
             Contents::Associative(v) => {
@@ -1060,22 +1074,24 @@ impl Heap {
                 (Undo::Entry(key.clone(), before), digest)
             }
             Contents::Sequence(v) => {
-                let index = usize::try_from(index)
-                    .ok()
-                    .filter(|&index| index < v.len())?;
-                let before = v.set(index, value);
+                let Some(idx) = usize::try_from(index).ok().filter(|&idx| idx < v.len()) else {
+                    self.container_digests.insert(a, digest);
+                    self.containers.insert(a, entry);
+                    return None;
+                };
+                let before = v.set(idx, value);
                 (
-                    Undo::Element(index, before),
-                    digest.wrapping_add(sequence_change(index, before, value)),
+                    Undo::Element(idx, before),
+                    digest.wrapping_add(sequence_change(idx, before, value)),
                 )
             }
         };
-        let container = self.containers.remove(&a)?;
+        let len = container.len();
         let handle = self.next_object;
         self.next_object = handle
             .checked_add(1)
             .expect("heap container handle space exhausted");
-        self.containers.insert(handle, container);
+        self.containers.insert(handle, entry);
         self.container_digests.insert(handle, digest);
         self.superseded.insert(
             a,
@@ -1086,7 +1102,13 @@ impl Heap {
             },
         );
         self.record_creation();
-        self.last_set = Some((handle, a, index));
+        self.last_set = Some(LastSet {
+            handle,
+            source: a,
+            index,
+            written: value,
+            len,
+        });
         Some(handle)
     }
     pub(crate) fn container_roots(&self, handle: Handle) -> Vec<Root> {
@@ -1147,7 +1169,7 @@ impl Heap {
             roots.extend(v.keys().filter_map(|key| match key {
                 Key::Integer(handle) => Some(Root {
                     kind: crate::HandleKind::Object,
-                    handle: *handle as Handle,
+                    handle: handle as Handle,
                 }),
                 Key::String(_) => None,
             }));
@@ -1202,7 +1224,7 @@ impl Heap {
                     if index > 0 {
                         out.extend_from_slice(b", ");
                     }
-                    match key {
+                    match &key {
                         Key::String(key) if parameter & WIDE_KEY != 0 => out.extend_from_slice(
                             wide_decimal(&key_bytes(key), parameter & (1 << 44) != 0).as_bytes(),
                         ),
@@ -1373,7 +1395,7 @@ impl Heap {
             (Contents::Associative(x), Contents::Associative(y)) => {
                 x.len() == y.len()
                     && x.iter()
-                        .zip(y)
+                        .zip(y.iter())
                         .all(|((xk, &x), (yk, &y))| xk == yk && compare(x, y))
             }
             _ => false,
@@ -1489,9 +1511,10 @@ impl Heap {
                 }
             }
             Contents::Associative(values) => {
-                for (key, &element) in &values.clone() {
+                let entries: Vec<(Key, Element)> = values.iter().map(|(k, &e)| (k, e)).collect();
+                for (key, element) in entries {
                     if let Some(value) = project(element) {
-                        values.insert(key.clone(), value);
+                        values.insert(key, value);
                     }
                 }
             }
@@ -1534,11 +1557,7 @@ impl Heap {
                     *v = elements.into_iter().map(|e| rebound(self, e)).collect();
                 }
                 Contents::Associative(v) => {
-                    let entries = v.iter().map(|(k, e)| (k.clone(), *e)).collect::<Vec<_>>();
-                    *v = entries
-                        .into_iter()
-                        .map(|(k, e)| (k, rebound(self, e)))
-                        .collect();
+                    *v = v.map_elements(|_, e| rebound(self, e));
                 }
             }
         }
@@ -1671,6 +1690,29 @@ impl Heap {
         b: u64,
         c: u64,
     ) -> u64 {
+        // Fast path for the overwhelmingly common point GET on an already-
+        // materialized integer-keyed associative array.
+        if op == GET
+            && c == 0
+            && (parameter & (1 << 45)) == 0
+            && let Some(entry) = self.containers.get(&(a as Handle))
+            && let Contents::Associative(AssocMap::Int(map)) = &entry.contents
+        {
+            let key = b ^ if (parameter & (1 << 44)) != 0 {
+                1 << 63
+            } else {
+                0
+            };
+            return match map.get_int(key) {
+                Some(element) => element.value,
+                None => {
+                    entry
+                        .default
+                        .unwrap_or_else(|| Layout(parameter).default())
+                        .value
+                }
+            };
+        }
         // Projection uses the stored layouts at every level. An object handle
         // can also name a class instance, whose identity is its value.
         if op == REF_VALUE {
@@ -1734,12 +1776,7 @@ impl Heap {
                     Contents::Sequence(elements.iter().map(filled).collect())
                 }
                 Contents::Associative(elements) if elements.values().any(|e| *e == null) => {
-                    Contents::Associative(
-                        elements
-                            .iter()
-                            .map(|(key, element)| (key.clone(), filled(element)))
-                            .collect(),
-                    )
+                    Contents::Associative(elements.map_elements(|_, element| filled(&element)))
                 }
                 _ => return a,
             };
@@ -1933,22 +1970,11 @@ impl Heap {
                         return None;
                     };
                     match traversal {
-                        FIRST => v.iter().next(),
-                        LAST => v.iter().next_back(),
-                        NEXT => v
-                            .range((
-                                std::ops::Bound::Excluded(key.clone()),
-                                std::ops::Bound::Unbounded,
-                            ))
-                            .next(),
-                        _ => v
-                            .range((
-                                std::ops::Bound::Unbounded,
-                                std::ops::Bound::Excluded(key.clone()),
-                            ))
-                            .next_back(),
+                        FIRST => v.first_key(),
+                        LAST => v.last_key(),
+                        NEXT => v.next_key(&key),
+                        _ => v.prev_key(&key),
                     }
-                    .map(|(k, _)| k.clone())
                 });
                 if op == ITER_VALID {
                     if let Some(Key::String(key)) = &found
@@ -1973,32 +1999,46 @@ impl Heap {
             }
             SET_MASK => {
                 let handle = a as Handle;
-                let source = self.last_set.take().and_then(|(result, source, index)| {
-                    (result == handle && index == b).then_some(source)
-                });
-                let digest = self.container_digest(handle);
-                let mut stored = None;
-                if let Some(entry) = self.containers.get_mut(&handle) {
-                    let entry = Arc::make_mut(entry);
-                    let element = match &mut entry.contents {
-                        Contents::Sequence(v) => v.get_mut(b as usize),
-                        Contents::Associative(v) => v.get_mut(&key),
-                    };
-                    if let Some(element) = element {
-                        let before = *element;
-                        element.mask = c & layout.bits();
-                        let after = *element;
-                        let change = match &entry.contents {
-                            Contents::Sequence(_) => sequence_change(b as usize, before, after),
-                            Contents::Associative(_) => {
-                                entry_hash(&key, after).wrapping_sub(entry_hash(&key, before))
-                            }
+                let mask = c & layout.bits();
+                let last = self
+                    .last_set
+                    .take()
+                    .filter(|last| last.handle == handle && last.index == b);
+                let source = last.map(|last| last.source);
+                // When SET just wrote `mask = 0` and SET_MASK also supplies
+                // `mask = 0` (always true in two-state mode and for known
+                // four-state values), skip re-traversing the container and
+                // recomputing its digest.
+                let stored = if mask == 0
+                    && let Some(last) = last
+                {
+                    Some((last.written, last.len))
+                } else {
+                    let digest = self.container_digest(handle);
+                    let mut stored = None;
+                    if let Some(entry) = self.containers.get_mut(&handle) {
+                        let entry = Arc::make_mut(entry);
+                        let element = match &mut entry.contents {
+                            Contents::Sequence(v) => v.get_mut(b as usize),
+                            Contents::Associative(v) => v.get_mut(&key),
                         };
-                        self.container_digests
-                            .insert(handle, digest.wrapping_add(change));
-                        stored = Some((after, entry.len()));
+                        if let Some(element) = element {
+                            let before = *element;
+                            element.mask = mask;
+                            let after = *element;
+                            let change = match &entry.contents {
+                                Contents::Sequence(_) => sequence_change(b as usize, before, after),
+                                Contents::Associative(_) => {
+                                    entry_hash(&key, after).wrapping_sub(entry_hash(&key, before))
+                                }
+                            };
+                            self.container_digests
+                                .insert(handle, digest.wrapping_add(change));
+                            stored = Some((after, entry.len()));
+                        }
                     }
-                }
+                    stored
+                };
                 // A store that leaves its element as it was leaves the
                 // container it was made from: the rest of its contents,
                 // layout and default are that container's. One made in
@@ -2404,9 +2444,16 @@ impl Heap {
             },
         }
         let complete = !matches!(op, SET | INSERT);
+        let len = result.len();
         let handle = self.publish_container_with_digest(result, complete, digest);
         if op == SET && handle != 0 {
-            self.last_set = Some((handle, a as Handle, b));
+            self.last_set = Some(LastSet {
+                handle,
+                source: a as Handle,
+                index: b,
+                written: value,
+                len,
+            });
         }
         handle as u64
     }
@@ -3282,7 +3329,13 @@ mod tests {
         assert_eq!(call(&mut heap, SET_MASK, p, same, 0, 0), b);
         assert_eq!(call(&mut heap, NEW, p, 2, b, 0), b);
         heap.collect([Root::object(b as Handle)]);
-        assert_eq!(heap.container_lookup.values().flatten().count(), 1);
+        assert_eq!(
+            heap.container_lookup
+                .values()
+                .map(|slot| slot.as_slice().len())
+                .sum::<usize>(),
+            1
+        );
         let old = b;
         heap.collect([]);
         assert!(heap.container_lookup.is_empty());
