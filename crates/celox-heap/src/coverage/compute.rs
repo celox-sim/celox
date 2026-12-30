@@ -671,9 +671,14 @@ fn merged_cross_with_loaded(
         *slot = slot.saturating_add(bin.hits);
     }
     let live_auto = unions.get(cross).copied().unwrap_or(0);
-    let automatic = live_auto
-        .max(u128::from(loaded_item.auto_bin_total))
-        .max(auto_hits.len() as u128);
+    let automatic = super::database::united_cross_auto_with_loaded(
+        registry,
+        entry,
+        cross,
+        live_auto,
+        loaded_item,
+    )
+    .max(auto_hits.len() as u128);
     let mut parts = CrossParts {
         covered: if at_least <= 0 {
             automatic

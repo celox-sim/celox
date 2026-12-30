@@ -680,7 +680,7 @@ pub(super) fn body(
         native,
         site.declaration(),
         &model.hidden_points,
-        model.base_crosses,
+        &model.cross_bindings,
     );
     let mut typed_points = Vec::new();
     for (index, coverpoint) in layout.declared.iter().enumerate() {

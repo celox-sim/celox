@@ -361,8 +361,10 @@ pub(in crate::ast) struct Layout<'x> {
     pub crosses: Vec<(&'x Cross, Vec<u32>)>,
     /// Overridden base coverpoints kept only for surviving base crosses (19.4.1).
     pub hidden_points: Vec<usize>,
-    /// How many leading crosses came from a base covergroup (19.4.1).
-    pub base_crosses: usize,
+    /// Per-cross coverpoint bindings inherited from earlier declarations in a
+    /// `covergroup extends` chain (19.4.1): maps each referenced coverpoint
+    /// name to the exact declared coverpoint index it bound to when declared.
+    pub cross_bindings: Vec<std::collections::BTreeMap<String, usize>>,
 }
 
 impl<'x> Layout<'x> {
@@ -370,14 +372,14 @@ impl<'x> Layout<'x> {
         native: &Declarations,
         declaration: &'x CovergroupDeclaration,
     ) -> Self {
-        Self::of_with_hidden(native, declaration, &[], 0)
+        Self::of_with_hidden(native, declaration, &[], &[])
     }
 
     pub(in crate::ast) fn of_with_hidden(
         native: &Declarations,
         declaration: &'x CovergroupDeclaration,
         hidden_points: &[usize],
-        base_crosses: usize,
+        cross_bindings: &[std::collections::BTreeMap<String, usize>],
     ) -> Self {
         let declared: Vec<&Coverpoint> = coverpoints(declaration).collect();
         let mut names: Vec<Option<String>> = declared
@@ -392,19 +394,17 @@ impl<'x> Layout<'x> {
         let mut crossed = Vec::new();
         for (cross_idx, cross) in crosses(declaration).enumerate() {
             let mut points = Vec::new();
-            let from_base = cross_idx < base_crosses;
+            let bound = cross_bindings.get(cross_idx);
             for &item in &cross.items {
                 let name = cross_item_name(native, item);
-                let found = if from_base {
-                    names
-                        .iter()
-                        .position(|known| known.as_deref() == Some(name.as_str()))
-                } else {
-                    names.iter().enumerate().rev().find_map(|(i, known)| {
-                        (!hidden_points.contains(&i) && known.as_deref() == Some(name.as_str()))
-                            .then_some(i)
-                    })
-                };
+                let found = bound
+                    .and_then(|map| map.get(name.as_str()).copied())
+                    .or_else(|| {
+                        names.iter().enumerate().rev().find_map(|(i, known)| {
+                            (!hidden_points.contains(&i) && known.as_deref() == Some(name.as_str()))
+                                .then_some(i)
+                        })
+                    });
                 let index = match found {
                     Some(index) => index,
                     None => {
@@ -423,21 +423,21 @@ impl<'x> Layout<'x> {
             names,
             crosses: crossed,
             hidden_points: hidden_points.to_vec(),
-            base_crosses,
+            cross_bindings: cross_bindings.to_vec(),
         }
     }
 
     /// The index of the coverpoint named `name` as seen by cross `cross_idx`.
     pub(in crate::ast) fn point_for_cross(&self, name: &str, cross_idx: usize) -> Option<usize> {
-        if cross_idx < self.base_crosses {
-            self.names
-                .iter()
-                .position(|known| known.as_deref() == Some(name))
-        } else {
-            self.names.iter().enumerate().rev().find_map(|(i, known)| {
-                (!self.hidden_points.contains(&i) && known.as_deref() == Some(name)).then_some(i)
+        self.cross_bindings
+            .get(cross_idx)
+            .and_then(|map| map.get(name).copied())
+            .or_else(|| {
+                self.names.iter().enumerate().rev().find_map(|(i, known)| {
+                    (!self.hidden_points.contains(&i) && known.as_deref() == Some(name))
+                        .then_some(i)
+                })
             })
-        }
     }
 }
 
@@ -800,21 +800,27 @@ pub(in crate::ast) fn variable_names(native: &Declarations, root: ExprId) -> Vec
 /// Merge an extended embedded covergroup declaration `ext` onto its base
 /// declaration `base` (IEEE 1800-2023 19.4.1).
 ///
-/// Returns `(merged_declaration, hidden_point_indices, surviving_base_crosses)`:
+/// Returns `(merged_declaration, hidden_point_indices, cross_bindings)`:
 /// - Derived covergroup options override base covergroup options of the same member.
 /// - Derived crosses with the same label replace base crosses.
 /// - Derived coverpoints with the same name replace base coverpoints; if a
-///   surviving base cross references an overridden base coverpoint, that base
-///   coverpoint is retained in `hidden_point_indices` (weight 0, hidden from
-///   derived lookup) so the surviving base cross keeps its base coverpoint per
-///   19.4.1.
+///   surviving base cross references an overridden base coverpoint, that exact
+///   base coverpoint is retained in `hidden_point_indices` (weight 0, hidden from
+///   derived lookup) and recorded in that cross's entry in `cross_bindings` so
+///   each inherited cross preserves its original coverpoint bindings across
+///   arbitrary inheritance depths (19.4.1).
 pub(super) fn merge_extended(
     native: &Declarations,
     base: &CovergroupDeclaration,
     base_hidden: &[usize],
+    base_cross_bindings: &[std::collections::BTreeMap<String, usize>],
     ext: &CovergroupDeclaration,
     display: &str,
-) -> Converted<(CovergroupDeclaration, Vec<usize>, usize)> {
+) -> Converted<(
+    CovergroupDeclaration,
+    Vec<usize>,
+    Vec<std::collections::BTreeMap<String, usize>>,
+)> {
     // Validate `ext` doesn't duplicate options or item names within itself.
     let mut ext_options: HashSet<(bool, String)> = HashSet::default();
     let mut ext_point_names: HashSet<String> = HashSet::default();
@@ -862,22 +868,28 @@ pub(super) fn merge_extended(
         }
     }
 
-    // Collect coverpoint names referenced by surviving base crosses.
-    let mut surviving_base_crosses = 0usize;
-    let mut surviving_cross_refs: HashSet<String> = HashSet::default();
+    // Resolve each surviving base cross against the base layout so multi-level
+    // inheritance preserves the exact coverpoint each cross bound to when declared.
+    let base_layout = Layout::of_with_hidden(native, base, base_hidden, base_cross_bindings);
+    let mut needed_base_points: HashSet<usize> = HashSet::default();
+    let mut surviving_cross_bindings: HashMap<usize, std::collections::BTreeMap<String, usize>> =
+        HashMap::default();
+    let mut base_cross_idx = 0usize;
     for item in &base.items {
         let CoverageItem::Cross(cx) = item else {
             continue;
         };
+        let idx = base_cross_idx;
+        base_cross_idx += 1;
         let overridden = cx.label.as_ref().is_some_and(|label| {
             ext_cross_names.contains(&instances::normalize_identifier(&label.spelling))
         });
         if overridden {
             continue;
         }
-        surviving_base_crosses += 1;
+        let mut refs: Vec<String> = Vec::new();
         for &cross_item in &cx.items {
-            surviving_cross_refs.insert(cross_item_name(native, cross_item));
+            refs.push(cross_item_name(native, cross_item));
         }
         for body_item in &cx.body_items {
             let CrossItem::Bins(bins) = body_item else {
@@ -887,8 +899,7 @@ pub(super) fn merge_extended(
             while let Some(sel) = pending.pop() {
                 match &native.coverage_select(sel).kind {
                     SelectKind::Binsof { target, .. } => {
-                        surviving_cross_refs
-                            .insert(instances::normalize_identifier(&target.spelling));
+                        refs.push(instances::normalize_identifier(&target.spelling));
                     }
                     SelectKind::And { left, right } | SelectKind::Or { left, right } => {
                         pending.extend([*left, *right]);
@@ -899,12 +910,25 @@ pub(super) fn merge_extended(
                 }
             }
         }
+        let mut binding = std::collections::BTreeMap::new();
+        for name in refs {
+            if let Some(pt_idx) = base_layout.point_for_cross(&name, idx)
+                && pt_idx < base_layout.declared.len()
+            {
+                binding.insert(name, pt_idx);
+                needed_base_points.insert(pt_idx);
+            }
+        }
+        surviving_cross_bindings.insert(idx, binding);
     }
 
     let mut merged_items = Vec::new();
     let mut hidden_points = Vec::new();
+    let mut pt_remap: HashMap<usize, usize> = HashMap::default();
+    let mut kept_cross_old_bindings = Vec::new();
     let mut base_point_idx = 0usize;
     let mut merged_point_idx = 0usize;
+    let mut base_cross_idx = 0usize;
     for item in &base.items {
         match item {
             CoverageItem::Option(option) => {
@@ -921,27 +945,44 @@ pub(super) fn merge_extended(
                 let (pname, generated) = point_name(native, cp, base_point_idx + 1);
                 let overridden = !was_hidden && !generated && ext_point_names.contains(&pname);
                 if was_hidden || overridden {
-                    if !generated && surviving_cross_refs.contains(&pname) {
+                    if needed_base_points.contains(&base_point_idx) {
                         hidden_points.push(merged_point_idx);
+                        pt_remap.insert(base_point_idx, merged_point_idx);
                         merged_items.push(item.clone());
                         merged_point_idx += 1;
                     }
                 } else {
+                    pt_remap.insert(base_point_idx, merged_point_idx);
                     merged_items.push(item.clone());
                     merged_point_idx += 1;
                 }
                 base_point_idx += 1;
             }
             CoverageItem::Cross(cx) => {
+                let idx = base_cross_idx;
+                base_cross_idx += 1;
                 let overridden = cx.label.as_ref().is_some_and(|label| {
                     ext_cross_names.contains(&instances::normalize_identifier(&label.spelling))
                 });
                 if !overridden {
                     merged_items.push(item.clone());
+                    kept_cross_old_bindings
+                        .push(surviving_cross_bindings.remove(&idx).unwrap_or_default());
                 }
             }
         }
     }
+    let merged_cross_bindings: Vec<std::collections::BTreeMap<String, usize>> =
+        kept_cross_old_bindings
+            .into_iter()
+            .map(|old| {
+                old.into_iter()
+                    .filter_map(|(name, old_pt)| {
+                        pt_remap.get(&old_pt).map(|&new_pt| (name, new_pt))
+                    })
+                    .collect()
+            })
+            .collect();
     merged_items.extend(ext.items.iter().cloned());
 
     let merged = CovergroupDeclaration {
@@ -952,7 +993,7 @@ pub(super) fn merge_extended(
         header: ext.header,
         tokens: ext.tokens,
     };
-    Ok((merged, hidden_points, surviving_base_crosses))
+    Ok((merged, hidden_points, merged_cross_bindings))
 }
 
 /// What the items of covergroup `declaration`, shown as `display`, are to
@@ -970,7 +1011,7 @@ pub(super) fn check(
     display: &str,
     sample_formals: &[String],
 ) -> Converted<Option<AnalyzerError>> {
-    check_with_hidden(native, declaration, display, sample_formals, &[], 0)
+    check_with_hidden(native, declaration, display, sample_formals, &[], &[])
 }
 
 pub(super) fn check_with_hidden(
@@ -979,7 +1020,7 @@ pub(super) fn check_with_hidden(
     display: &str,
     sample_formals: &[String],
     hidden_points: &[usize],
-    base_crosses: usize,
+    cross_bindings: &[std::collections::BTreeMap<String, usize>],
 ) -> Converted<Option<AnalyzerError>> {
     if matches!(declaration.kind, CovergroupKind::Extends) {
         return Ok(None);
@@ -1033,7 +1074,7 @@ pub(super) fn check_with_hidden(
     let mut group_options = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut points = 0;
-    let layout = Layout::of_with_hidden(native, declaration, hidden_points, base_crosses);
+    let layout = Layout::of_with_hidden(native, declaration, hidden_points, cross_bindings);
     let cross_labels: Vec<String> = crosses(declaration)
         .filter_map(|cross| cross.label.as_ref())
         .map(|label| instances::normalize_identifier(&label.spelling))

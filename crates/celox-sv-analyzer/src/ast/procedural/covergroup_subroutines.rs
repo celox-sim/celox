@@ -1038,7 +1038,7 @@ fn prepare_crosses(
         native,
         site.declaration(),
         &site.model.hidden_points,
-        site.model.base_crosses,
+        &site.model.cross_bindings,
     );
     let mut envs = Vec::new();
     let mut lowered = Vec::new();

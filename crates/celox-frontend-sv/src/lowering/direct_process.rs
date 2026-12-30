@@ -544,7 +544,7 @@ fn block(
                     16,
                     Vec::new(),
                     Vec::new(),
-                    vec![resume.to_string()],
+                    vec![resume.to_string(), "coalesce".to_string()],
                 )?;
             }
             Stmt::Return(value) => {

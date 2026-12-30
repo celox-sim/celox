@@ -71,6 +71,8 @@ export type {
 	ClockEdge,
 	CoverageDatabase,
 	CoverageDbBin,
+	CoverageDbCrossDim,
+	CoverageDbCrossShape,
 	CoverageDbDiff,
 	CoverageDbGroup,
 	CoverageDbGroupDiff,

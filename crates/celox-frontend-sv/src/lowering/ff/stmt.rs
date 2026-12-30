@@ -251,7 +251,12 @@ impl Ff<'_, '_> {
                     .map_err(kernel_error)?;
                 self.exec_block(body)?;
                 self.with_kernel(|kernel| kernel.end_event_probe(continuation));
-                self.file_io_request(16, Vec::new(), Vec::new(), vec![resume.to_string()])?;
+                self.file_io_request(
+                    16,
+                    Vec::new(),
+                    Vec::new(),
+                    vec![resume.to_string(), "coalesce".to_string()],
+                )?;
                 Ok(true)
             }
             sv::ir::Stmt::WaitFork | sv::ir::Stmt::DisableFork

@@ -114,9 +114,9 @@ pub use celox_frontend_veryl::{FrontendDiagnostic, LoweringPhase, ParserError};
 /// portable [`CoverageDatabase`] format for saving, loading and merging runs.
 pub use celox_heap::coverage::{
     BinReport, BinReportKind, COVERAGE_DB_FORMAT_VERSION, CoverItemKind, CoverItemReport,
-    CoverageDatabase, CoverageDbBin, CoverageDbDiff, CoverageDbError, CoverageDbGroup,
-    CoverageDbGroupDiff, CoverageDbInstance, CoverageDbItem, CoverageDbItemDiff, CoverageDbRun,
-    CoverageReport, CovergroupInstanceReport, CovergroupReport,
+    CoverageDatabase, CoverageDbBin, CoverageDbCrossDim, CoverageDbCrossShape, CoverageDbDiff,
+    CoverageDbError, CoverageDbGroup, CoverageDbGroupDiff, CoverageDbInstance, CoverageDbItem,
+    CoverageDbItemDiff, CoverageDbRun, CoverageReport, CovergroupInstanceReport, CovergroupReport,
 };
 pub use celox_runtime::{
     BaselineRecord, DesignReflection, NbaRecord, ProcessRecord, ReflectionScope, ReflectionScopeId,

@@ -79,8 +79,9 @@ pub(in crate::ast) struct Covergroup {
     /// Indices of overridden base coverpoints retained solely because a
     /// surviving base cross references them (IEEE 1800-2023 19.4.1).
     pub hidden_points: Vec<usize>,
-    /// Number of leading crosses in [`Self::merged`] inherited from base classes.
-    pub base_crosses: usize,
+    /// Per-cross coverpoint bindings inherited from earlier declarations in a
+    /// `covergroup extends` chain (IEEE 1800-2023 19.4.1).
+    pub cross_bindings: Vec<std::collections::BTreeMap<String, usize>>,
     /// Pointer identity of the `Declarations` arena that `declaration`/`merged`
     /// index, used to guard cross-file `covergroup extends`.
     pub arena_id: usize,
@@ -459,7 +460,7 @@ pub(in crate::ast) fn build(
             .is_some_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Interface),
         merged: None,
         hidden_points: Vec::new(),
-        base_crosses: 0,
+        cross_bindings: Vec::new(),
         arena_id,
         rejection: None,
     };
@@ -668,7 +669,7 @@ pub(in crate::ast) fn build_extended(
         interface,
         merged: None,
         hidden_points: Vec::new(),
-        base_crosses: 0,
+        cross_bindings: Vec::new(),
         arena_id,
         rejection: base.rejection.clone(),
     };
@@ -684,15 +685,21 @@ pub(in crate::ast) fn build_extended(
         return Ok(model);
     }
     let base_decl = base.declaration(native);
-    let (merged, hidden_points, base_crosses) =
-        compile::merge_extended(native, base_decl, &base.hidden_points, ext, &model.display)?;
+    let (merged, hidden_points, cross_bindings) = compile::merge_extended(
+        native,
+        base_decl,
+        &base.hidden_points,
+        &base.cross_bindings,
+        ext,
+        &model.display,
+    )?;
     model.strobe = strobes(tree, session, &merged, context);
     if model.event.is_some() && model.strobe {
         model.rejection.get_or_insert(unsupported(
             "covergroup strobe sampling (IEEE 1800-2023 19.7.1)",
         ));
     }
-    let layout = compile::Layout::of_with_hidden(native, &merged, &hidden_points, base_crosses);
+    let layout = compile::Layout::of_with_hidden(native, &merged, &hidden_points, &cross_bindings);
     model.items = layout
         .names
         .iter()
@@ -726,13 +733,13 @@ pub(in crate::ast) fn build_extended(
         &model.display,
         &sample_formals,
         &hidden_points,
-        base_crosses,
+        &cross_bindings,
     )? {
         model.rejection.get_or_insert(deferred(error));
     }
     model.merged = Some(Arc::new(merged));
     model.hidden_points = hidden_points;
-    model.base_crosses = base_crosses;
+    model.cross_bindings = cross_bindings;
     Ok(model)
 }
 

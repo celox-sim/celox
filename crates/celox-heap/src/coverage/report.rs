@@ -376,8 +376,13 @@ fn cross_of_type(
         }
     }
     let live_auto = unions.get(cross).copied().unwrap_or(0);
-    let loaded_auto = loaded_item.map_or(0, |l| u128::from(l.auto_bin_total));
-    let automatic = live_auto.max(loaded_auto).max(listed as u128);
+    let automatic = match loaded_item {
+        Some(loaded) => super::database::united_cross_auto_with_loaded(
+            registry, entry, cross, live_auto, loaded,
+        ),
+        None => live_auto,
+    }
+    .max(listed as u128);
     CoverItemReport {
         name: declared.name.clone(),
         kind: CoverItemKind::Cross,

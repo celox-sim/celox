@@ -3361,7 +3361,7 @@ pub(super) fn body(
         native,
         site.declaration(),
         &model.hidden_points,
-        model.base_crosses,
+        &model.cross_bindings,
     );
     let mut crosses = Vec::new();
     let mut point = 0;

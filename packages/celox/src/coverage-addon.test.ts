@@ -239,19 +239,31 @@ endmodule`,
 			sim1.runUntil(1);
 			sim1.saveCoverageDb(db1Path);
 			const db1 = sim1.coverageDatabase();
+			expect(typeof db1.covergroups[0]!.key).toBe("string");
 			expect(coverageDatabaseToReport(db1).coverage).toBe(50);
 
 			const sim2 = simulation(makeMod(2));
 			sim2.runUntil(1);
 			const db2 = sim2.coverageDatabase();
+			expect(db2.covergroups[0]!.key).toBe(db1.covergroups[0]!.key);
 			expect(sim2.coverage().coverage).toBe(50);
+
+			// Load DB1 from JS object into sim2 -> exact 64-bit key matches live type
+			const sim3 = simulation(makeMod(2));
+			sim3.runUntil(1);
+			sim3.loadCoverageDatabase(db1);
+			expect(sim3.coverage().covergroups).toHaveLength(1);
+			expect(sim3.coverage().coverage).toBe(100);
+			sim3.dispose();
 
 			// Load DB1 from disk into sim2 -> merged type coverage becomes 100%
 			sim2.loadCoverageDb(db1Path);
+			expect(sim2.coverage().covergroups).toHaveLength(1);
 			expect(sim2.coverage().coverage).toBe(100);
 
 			// Standalone merge and diff
 			const merged = mergeCoverageDatabases([db1, db2]);
+			expect(merged.covergroups).toHaveLength(1);
 			expect(coverageDatabaseToReport(merged).coverage).toBe(100);
 			const diff = diffCoverageDatabases(db1, merged);
 			expect(diff.baseCoverage).toBe(50);
@@ -259,6 +271,8 @@ endmodule`,
 			expect(diff.delta).toBe(50);
 			expect(diff.covergroups[0]!.items[0]!.newlyCovered).toEqual(["hi"]);
 			expect(diff.covergroups[0]!.items[0]!.newlyUncovered).toEqual([]);
+			sim1.dispose();
+			sim2.dispose();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

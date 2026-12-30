@@ -70,9 +70,9 @@ mod transitions;
 mod value;
 
 pub use database::{
-    COVERAGE_DB_FORMAT_VERSION, CoverageDatabase, CoverageDbBin, CoverageDbDiff, CoverageDbError,
-    CoverageDbGroup, CoverageDbGroupDiff, CoverageDbInstance, CoverageDbItem, CoverageDbItemDiff,
-    CoverageDbRun,
+    COVERAGE_DB_FORMAT_VERSION, CoverageDatabase, CoverageDbBin, CoverageDbCrossDim,
+    CoverageDbCrossShape, CoverageDbDiff, CoverageDbError, CoverageDbGroup, CoverageDbGroupDiff,
+    CoverageDbInstance, CoverageDbItem, CoverageDbItemDiff, CoverageDbRun,
 };
 pub use descriptor::{
     BinArray, BinDescriptor, BinFilter, BinKind, BinValues, Bound, Constant, CrossBinDescriptor,

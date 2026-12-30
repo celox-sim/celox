@@ -1489,6 +1489,187 @@ impl<'a> Crossed<'a> {
             .collect();
         format!("<{}>", names.join(","))
     }
+
+    /// Build a portable, name-based cross shape for coverage database storage
+    /// and cross-run automatic bin union computation. Returns `None` when this
+    /// cross contributes no automatic bins.
+    pub(super) fn to_db_shape(
+        self,
+        descriptor: &TypeDescriptor,
+    ) -> Option<super::database::CoverageDbCrossShape> {
+        if !self.cross.automatic || self.cross.auto_bins == 0 {
+            return None;
+        }
+        let dims: Vec<super::database::CoverageDbCrossDim> = self
+            .cross
+            .dims
+            .iter()
+            .enumerate()
+            .map(|(dim_idx, dim)| {
+                let point_desc = &descriptor.points[dim.point as usize];
+                let bins = (0..dim.bins.len() as u32)
+                    .map(|pos| bin_name(point_desc, self.id(dim_idx, pos)))
+                    .collect();
+                let (classes, class_count) = if dim.classes <= 1 {
+                    (Vec::new(), 0)
+                } else {
+                    (
+                        (0..dim.bins.len() as u32)
+                            .map(|pos| dim.class_of(pos))
+                            .collect(),
+                        dim.classes,
+                    )
+                };
+                super::database::CoverageDbCrossDim {
+                    bins,
+                    classes,
+                    class_count,
+                }
+            })
+            .collect();
+        let total_tuples = self.cross.table.len();
+        let all_auto = (0..total_tuples).all(|t| self.cross.automatic_tuple(t));
+        let automatic_runs = if all_auto {
+            None
+        } else {
+            let mut runs = Vec::new();
+            let mut start: Option<u32> = None;
+            for t in 0..total_tuples {
+                if self.cross.automatic_tuple(t) {
+                    if start.is_none() {
+                        start = Some(t as u32);
+                    }
+                } else if let Some(s) = start.take() {
+                    runs.push((s, t as u32));
+                }
+            }
+            if let Some(s) = start {
+                runs.push((s, total_tuples as u32));
+            }
+            Some(runs)
+        };
+        Some(super::database::CoverageDbCrossShape {
+            dims,
+            automatic_runs,
+        })
+    }
+}
+
+/// Compute the exact number of distinct automatic cross bins across the union
+/// of portable database cross shapes (19.11.3, 19.9), using the same
+/// per-dimension equivalence-class partitioning as [`United`].
+pub(super) fn union_db_shapes(
+    shapes: &[super::database::CoverageDbCrossShape],
+    bound: u64,
+) -> Option<u128> {
+    let active: Vec<&super::database::CoverageDbCrossShape> = shapes
+        .iter()
+        .filter(|shape| !shape.dims.is_empty() && shape.dims.iter().all(|d| !d.bins.is_empty()))
+        .collect();
+    let Some(first) = active.first() else {
+        return Some(0);
+    };
+    let dims = first.dims.len();
+    if active.iter().any(|s| s.dims.len() != dims) {
+        return None;
+    }
+    let strides: Vec<Vec<u32>> = active
+        .iter()
+        .map(|shape| {
+            let mut s = vec![1u32; dims];
+            let mut stride = 1u32;
+            for (slot, dim) in s.iter_mut().zip(&shape.dims).rev() {
+                *slot = stride;
+                stride = stride.saturating_mul(dim.effective_class_count().max(1));
+            }
+            s
+        })
+        .collect();
+    let classes: Vec<Vec<(Vec<(u32, u32)>, u128)>> = (0..dims)
+        .map(|dim| {
+            let mut bins: FxHashMap<&str, Vec<(u32, u32)>> = FxHashMap::default();
+            for (index, shape) in active.iter().enumerate() {
+                let shape_dim = &shape.dims[dim];
+                for (pos, name) in shape_dim.bins.iter().enumerate() {
+                    let entry = bins.entry(name.as_str()).or_default();
+                    let pair = (index as u32, shape_dim.class_of(pos));
+                    if entry.last().map(|&(s, _)| s) != Some(pair.0) {
+                        entry.push(pair);
+                    }
+                }
+            }
+            let mut counts: FxHashMap<Vec<(u32, u32)>, u128> = FxHashMap::default();
+            for class in bins.into_values() {
+                *counts.entry(class).or_default() += 1;
+            }
+            counts.into_iter().collect()
+        })
+        .collect();
+    if classes.iter().any(Vec::is_empty) {
+        return Some(0);
+    }
+    let mut steps: u64 = 0;
+    let mut total: u128 = 0;
+    let mut at = vec![0usize; dims];
+    let mut lists: Vec<&[(u32, u32)]> = Vec::with_capacity(dims);
+    loop {
+        steps = steps.saturating_add(dims as u64);
+        lists.clear();
+        lists.extend(
+            classes
+                .iter()
+                .zip(&at)
+                .map(|(dim_classes, &idx)| &dim_classes[idx].0[..]),
+        );
+        let (fewest, candidates) = lists
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, list)| list.len())
+            .map(|(dim, list)| (dim, *list))
+            .unwrap_or((0, &[]));
+        let automatic = candidates.iter().any(|&(shape_idx, class)| {
+            steps = steps.saturating_add(lists.len() as u64);
+            let shape = active[shape_idx as usize];
+            let shape_strides = &strides[shape_idx as usize];
+            let mut tuple: u32 = 0;
+            for (dim, list) in lists.iter().enumerate() {
+                let c = if dim == fewest {
+                    class
+                } else {
+                    match list.binary_search_by_key(&shape_idx, |&(s, _)| s) {
+                        Ok(found) => list[found].1,
+                        Err(_) => return false,
+                    }
+                };
+                tuple = tuple.saturating_add(c.saturating_mul(shape_strides[dim]));
+            }
+            shape.is_automatic(tuple)
+        });
+        if steps > bound {
+            return None;
+        }
+        if automatic {
+            let bins = saturating_product(
+                classes
+                    .iter()
+                    .zip(&at)
+                    .map(|(dim_classes, &idx)| dim_classes[idx].1),
+            );
+            total = total.saturating_add(bins);
+        }
+        let mut index = dims;
+        loop {
+            let Some(dim) = index.checked_sub(1) else {
+                return Some(total);
+            };
+            at[dim] += 1;
+            if at[dim] < classes[dim].len() {
+                break;
+            }
+            at[dim] = 0;
+            index = dim;
+        }
+    }
 }
 
 /// The automatic bins of a cross of a type whose instances have it as

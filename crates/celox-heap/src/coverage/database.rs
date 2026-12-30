@@ -36,6 +36,66 @@ fn default_at_least() -> i32 {
     1
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Lossless JSON encoding for 64-bit covergroup type keys.
+///
+/// Serializes as a decimal string so JavaScript `JSON.parse` / `JSON.stringify`
+/// never rounds keys above `Number.MAX_SAFE_INTEGER` (2^53 - 1). Accepts both
+/// string and integer JSON values on deserialization for backwards compatibility.
+mod key_serde {
+    use std::fmt;
+
+    use serde::de::{self, Visitor};
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        struct KeyVisitor;
+
+        impl Visitor<'_> for KeyVisitor {
+            type Value = u64;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a 64-bit unsigned integer or decimal string")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<u64, E> {
+                Ok(value)
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<u64, E> {
+                u64::try_from(value).map_err(|_| E::custom(format!("negative key {value}")))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<u64, E> {
+                if let Some(hex) = value
+                    .strip_prefix("0x")
+                    .or_else(|| value.strip_prefix("0X"))
+                {
+                    u64::from_str_radix(hex, 16)
+                        .map_err(|_| E::custom(format!("invalid hex key `{value}`")))
+                } else {
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| E::custom(format!("invalid key `{value}`")))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(KeyVisitor)
+    }
+}
+
 /// Failure reading, writing, or decoding a [`CoverageDatabase`].
 #[derive(Debug)]
 pub enum CoverageDbError {
@@ -117,7 +177,9 @@ pub struct CoverageDbGroup {
     pub name: String,
     /// Stable type key distinguishing parameterized specializations with the
     /// same display name (`celox_heap::coverage::type_key`). `0` matches by name.
-    #[serde(default)]
+    /// Encoded as a decimal string in JSON so 64-bit keys round-trip losslessly
+    /// across JavaScript / JSON consumers.
+    #[serde(default, with = "key_serde")]
     pub key: u64,
     /// `type_option.comment`.
     #[serde(default)]
@@ -131,6 +193,11 @@ pub struct CoverageDbGroup {
     /// `type_option.merge_instances`.
     #[serde(default)]
     pub merge_instances: bool,
+    /// Whether type-level coverage scoring uses merged `items` directly even
+    /// when `merge_instances` is false (for example, when type-level coverage
+    /// was loaded via `$load_coverage_db`, IEEE 1800-2023 19.9).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub merged_type_scoring: bool,
     /// Total samples accumulated across all instances and merged runs.
     #[serde(default)]
     pub samples: u64,
@@ -163,6 +230,62 @@ pub struct CoverageDbInstance {
     pub items: Vec<CoverageDbItem>,
 }
 
+/// One crossed coverpoint axis in a [`CoverageDbCrossShape`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverageDbCrossDim {
+    /// Participating coverpoint bin names in this dimension.
+    pub bins: Vec<String>,
+    /// Equivalence class index per bin; empty when all bins share class 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<u32>,
+    /// Number of equivalence classes in this dimension when greater than 1.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub class_count: u32,
+}
+
+impl CoverageDbCrossDim {
+    pub(super) fn class_of(&self, position: usize) -> u32 {
+        self.classes.get(position).copied().unwrap_or(0)
+    }
+
+    pub(super) fn effective_class_count(&self) -> u32 {
+        if self.class_count > 0 {
+            self.class_count
+        } else if self.classes.is_empty() {
+            1
+        } else {
+            self.classes.iter().copied().max().unwrap_or(0) + 1
+        }
+    }
+}
+
+/// Portable, name-based cross shape used to compute exact automatic cross bin
+/// unions when merging runs or loading databases across varying constructor
+/// arguments (IEEE 1800-2023 19.9, 19.11.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverageDbCrossShape {
+    /// Crossed coverpoint axes in cross order.
+    pub dims: Vec<CoverageDbCrossDim>,
+    /// Half-open `[start, end)` runs of class-tuple indices that produce
+    /// automatic cross bins. `None` means every class tuple is automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_runs: Option<Vec<(u32, u32)>>,
+}
+
+impl CoverageDbCrossShape {
+    pub(super) fn is_automatic(&self, tuple: u32) -> bool {
+        match &self.automatic_runs {
+            None => true,
+            Some(runs) => {
+                let idx = runs.partition_point(|&(start, _)| start <= tuple);
+                idx > 0 && tuple < runs[idx - 1].1
+            }
+        }
+    }
+}
+
 /// A coverpoint or cross stored in a [`CoverageDatabase`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,6 +312,10 @@ pub struct CoverageDbItem {
     /// For crosses: total number of automatic bins in the cross, including unsampled ones.
     #[serde(default)]
     pub auto_bin_total: u64,
+    /// For crosses: portable cross shapes contributing automatic bins, used to
+    /// compute exact cross-bin unions across runs with varying constructor arguments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_shapes: Vec<CoverageDbCrossShape>,
 }
 
 /// One bin and its cumulative hit count.
@@ -503,6 +630,7 @@ impl CoverageDbGroup {
             self.comment = other.comment.clone();
         }
         self.merge_instances |= other.merge_instances;
+        self.merged_type_scoring |= other.merged_type_scoring;
         self.samples = self.samples.saturating_add(other.samples);
         merge_items(&mut self.items, &other.items);
         for inst in &other.instances {
@@ -533,6 +661,46 @@ impl CoverageDbInstance {
     }
 }
 
+fn push_unique_shape(dst: &mut Vec<CoverageDbCrossShape>, shape: CoverageDbCrossShape) {
+    if !dst.contains(&shape) {
+        dst.push(shape);
+    }
+}
+
+fn merge_auto_shapes(dst: &mut Vec<CoverageDbCrossShape>, src: &[CoverageDbCrossShape]) {
+    for shape in src {
+        if !dst.contains(shape) {
+            dst.push(shape.clone());
+        }
+    }
+}
+
+/// Compute the total number of distinct automatic cross bins across all live
+/// instances of `entry` united with a loaded database cross item `loaded_item`.
+pub(super) fn united_cross_auto_with_loaded(
+    registry: &Registry,
+    entry: &TypeEntry,
+    cross: usize,
+    live_auto: u128,
+    loaded_item: &CoverageDbItem,
+) -> u128 {
+    let fallback = live_auto.max(u128::from(loaded_item.auto_bin_total));
+    if entry.instances.is_empty() || loaded_item.auto_shapes.is_empty() {
+        return fallback;
+    }
+    let descriptor = &entry.descriptor;
+    let mut shapes = loaded_item.auto_shapes.clone();
+    for shape_idx in compute::shapes(registry, entry) {
+        let crossed = compute::crossed(entry, shape_idx, cross);
+        if let Some(db_shape) = crossed.to_db_shape(descriptor) {
+            push_unique_shape(&mut shapes, db_shape);
+        }
+    }
+    super::cross::union_db_shapes(&shapes, super::MAX_CROSS_WORK)
+        .unwrap_or(fallback)
+        .max(fallback)
+}
+
 impl CoverageDbItem {
     pub fn merge_from(&mut self, other: &Self) {
         if self.comment.is_empty() && !other.comment.is_empty() {
@@ -545,8 +713,16 @@ impl CoverageDbItem {
         merge_bins(&mut self.bins, &other.bins);
         if self.kind == CoverItemKind::Cross {
             merge_bins(&mut self.auto_bins, &other.auto_bins);
-            self.auto_bin_total = self
-                .auto_bin_total
+            merge_auto_shapes(&mut self.auto_shapes, &other.auto_shapes);
+            let shape_union = if self.auto_shapes.is_empty() {
+                0
+            } else {
+                super::cross::union_db_shapes(&self.auto_shapes, super::MAX_CROSS_WORK)
+                    .map(|n| u64::try_from(n).unwrap_or(u64::MAX))
+                    .unwrap_or(0)
+            };
+            self.auto_bin_total = shape_union
+                .max(self.auto_bin_total)
                 .max(other.auto_bin_total)
                 .max(self.auto_bins.len() as u64);
         }
@@ -680,9 +856,9 @@ fn instance_score(instance: &CoverageDbInstance) -> (Score, Parts) {
 }
 
 /// Compute the covergroup score for reporting a [`CoverageDbGroup`], respecting
-/// `merge_instances` when per-instance records exist.
+/// `merge_instances` and `merged_type_scoring` when per-instance records exist.
 fn group_report_score(group: &CoverageDbGroup) -> Score {
-    if group.merge_instances || group.instances.is_empty() {
+    if group.merge_instances || group.merged_type_scoring || group.instances.is_empty() {
         return group_merged_score(group);
     }
     let mut parts = Parts::default();
@@ -745,38 +921,39 @@ fn item_to_report(item: &CoverageDbItem, score: Score) -> CoverItemReport {
 /// Convert a standalone [`CoverageDbGroup`] to a [`CovergroupReport`].
 pub(super) fn group_to_report(group: &CoverageDbGroup) -> CovergroupReport {
     let group_score = group_report_score(group);
-    let item_scores: Vec<Score> = if group.merge_instances || group.instances.is_empty() {
-        group
-            .items
-            .iter()
-            .map(|item| item_score(item, None))
-            .collect()
-    } else {
-        group
-            .items
-            .iter()
-            .map(|item| {
-                let mut parts = Parts::default();
-                let mut avg = compute::average_scores(
-                    group.instances.iter().filter_map(|inst| {
-                        let inst_item = inst
-                            .items
-                            .iter()
-                            .find(|i| i.name == item.name && i.kind == item.kind)?;
-                        let s = item_score(inst_item, None);
-                        parts.covered = parts.covered.saturating_add(s.parts.covered);
-                        parts.total = parts.total.saturating_add(s.parts.total);
-                        Some((s, inst_item.weight))
-                    }),
-                    item.weight,
-                );
-                if avg.contributes {
-                    avg.parts = parts;
-                }
-                avg
-            })
-            .collect()
-    };
+    let item_scores: Vec<Score> =
+        if group.merge_instances || group.merged_type_scoring || group.instances.is_empty() {
+            group
+                .items
+                .iter()
+                .map(|item| item_score(item, None))
+                .collect()
+        } else {
+            group
+                .items
+                .iter()
+                .map(|item| {
+                    let mut parts = Parts::default();
+                    let mut avg = compute::average_scores(
+                        group.instances.iter().filter_map(|inst| {
+                            let inst_item = inst
+                                .items
+                                .iter()
+                                .find(|i| i.name == item.name && i.kind == item.kind)?;
+                            let s = item_score(inst_item, None);
+                            parts.covered = parts.covered.saturating_add(s.parts.covered);
+                            parts.total = parts.total.saturating_add(s.parts.total);
+                            Some((s, inst_item.weight))
+                        }),
+                        item.weight,
+                    );
+                    if avg.contributes {
+                        avg.parts = parts;
+                    }
+                    avg
+                })
+                .collect()
+        };
     let items: Vec<CoverItemReport> = group
         .items
         .iter()
@@ -880,6 +1057,7 @@ fn extract_instance_item_point(
         bins,
         auto_bins: Vec::new(),
         auto_bin_total: 0,
+        auto_shapes: Vec::new(),
     }
 }
 
@@ -896,6 +1074,7 @@ fn extract_instance_item_cross(
     let mut bins = Vec::new();
     let mut auto_bins = Vec::new();
     let mut auto_bin_total = 0u64;
+    let mut auto_shapes = Vec::new();
     if let Some(shape) = compute::shape(registry, instance) {
         let crossed = super::cross::Crossed {
             cross: &shape.crosses[cross_index],
@@ -923,6 +1102,9 @@ fn extract_instance_item_cross(
             });
         }
         auto_bin_total = u64::try_from(crossed.cross.auto_bins).unwrap_or(u64::MAX);
+        if let Some(db_shape) = crossed.to_db_shape(descriptor) {
+            auto_shapes.push(db_shape);
+        }
     }
     CoverageDbItem {
         name: declared.name.clone(),
@@ -939,6 +1121,7 @@ fn extract_instance_item_cross(
         bins,
         auto_bins,
         auto_bin_total,
+        auto_shapes,
     }
 }
 
@@ -983,8 +1166,10 @@ fn extract_type(registry: &Registry, entry: &TypeEntry, unions: &[u128]) -> Cove
             bins,
             auto_bins: Vec::new(),
             auto_bin_total: 0,
+            auto_shapes: Vec::new(),
         });
     }
+    let live_shapes = compute::shapes(registry, entry);
     for (cross_index, declared) in descriptor.crosses.iter().enumerate() {
         let item_index = descriptor.points.len() + cross_index;
         let options = &entry.options.items[item_index];
@@ -1013,6 +1198,13 @@ fn extract_type(registry: &Registry, entry: &TypeEntry, unions: &[u128]) -> Cove
             .collect();
         let auto_bin_total =
             u64::try_from(unions.get(cross_index).copied().unwrap_or(0)).unwrap_or(u64::MAX);
+        let mut auto_shapes = Vec::new();
+        for &shape_idx in &live_shapes {
+            let crossed = compute::crossed(entry, shape_idx, cross_index);
+            if let Some(db_shape) = crossed.to_db_shape(descriptor) {
+                push_unique_shape(&mut auto_shapes, db_shape);
+            }
+        }
         items.push(CoverageDbItem {
             name: declared.name.clone(),
             kind: CoverItemKind::Cross,
@@ -1028,6 +1220,7 @@ fn extract_type(registry: &Registry, entry: &TypeEntry, unions: &[u128]) -> Cove
             bins,
             auto_bins,
             auto_bin_total,
+            auto_shapes,
         });
     }
     let mut instances: Vec<CoverageDbInstance> = Vec::new();
@@ -1065,22 +1258,38 @@ fn extract_type(registry: &Registry, entry: &TypeEntry, unions: &[u128]) -> Cove
         weight: entry.options.weight,
         goal: entry.options.goal,
         merge_instances: entry.options.merge_instances,
+        merged_type_scoring: false,
         samples: total_samples,
         items,
         instances,
     };
     if let Some(loaded) = registry.loaded_for(entry) {
         let mut merged = loaded.clone();
-        // Live type options take precedence over loaded metadata.
+        // Live type options take precedence over loaded metadata, while loaded
+        // databases always contribute merged type-level coverage (19.9).
         merged.key = entry.key;
         merged.weight = entry.options.weight;
         merged.goal = entry.options.goal;
         if !group.comment.is_empty() {
             merged.comment = group.comment.clone();
         }
-        merged.merge_instances |= group.merge_instances;
+        merged.merge_instances = entry.options.merge_instances;
+        merged.merged_type_scoring = true;
         if !entry.instances.is_empty() {
             merged.merge_from(&group);
+        }
+        for live_item in &group.items {
+            if let Some(item) = merged
+                .items
+                .iter_mut()
+                .find(|i| i.name == live_item.name && i.kind == live_item.kind)
+            {
+                item.weight = live_item.weight;
+                item.goal = live_item.goal;
+                if !live_item.comment.is_empty() {
+                    item.comment = live_item.comment.clone();
+                }
+            }
         }
         group = merged;
     }
@@ -1107,7 +1316,9 @@ pub(super) fn extract(registry: &Registry) -> CoverageDatabase {
         db.covergroups.push(extract_type(registry, entry, &unions));
     }
     for loaded in registry.unmatched_loaded() {
-        db.covergroups.push(loaded.clone());
+        let mut group = loaded.clone();
+        group.merged_type_scoring = true;
+        db.covergroups.push(group);
     }
     db.sort();
     db
@@ -1292,5 +1503,189 @@ mod tests {
             h.coverage_report().covergroups[0].items[0].bins[0].kind,
             BinReportKind::Bins
         );
+    }
+
+    #[test]
+    fn key_serializes_losslessly_as_decimal_string_and_accepts_integers() {
+        let key = type_key("$covergroup::Top::cg");
+        assert!(key > (1u64 << 53), "expected key above 2^53: {key}");
+        let mut desc = TypeDescriptor::new("Top.cg");
+        let mut p = PointDescriptor::new("cp", pt(2));
+        p.bins
+            .push(BinDescriptor::new("lo", BinValues::ranges(vec![val(0)])));
+        desc.points.push(p);
+
+        let mut h = Heap::default();
+        h.register_cover_type(key, Arc::new(desc));
+        let inst = h.new_cover_instance(key, 0, 100);
+        assert_eq!(h.cover_build(inst), 0);
+        let json = h.coverage_database().to_json().unwrap();
+        // Serialized as JSON string so JS JSON.parse preserves all 64 bits.
+        assert!(
+            json.contains(&format!("\"key\":\"{key}\"")),
+            "expected string-encoded key in JSON: {json}"
+        );
+        let decoded = CoverageDatabase::from_json(&json).unwrap();
+        assert_eq!(decoded.covergroups[0].key, key);
+
+        // Legacy/hand-authored integer keys also still deserialize.
+        let int_json =
+            r#"{"formatVersion":1,"covergroups":[{"name":"Top.cg","key":12345,"items":[]}]}"#;
+        let int_decoded = CoverageDatabase::from_json(int_json).unwrap();
+        assert_eq!(int_decoded.covergroups[0].key, 12345);
+    }
+
+    #[test]
+    fn exported_db_preserves_loaded_type_level_scoring_with_distinct_instances() {
+        use crate::coverage::OptionId;
+
+        let mut desc = TypeDescriptor::new("Top.cg");
+        let mut p = PointDescriptor::new("cp", pt(2));
+        p.bins.push(BinDescriptor::new(
+            "lo",
+            BinValues::ranges(vec![val(0), val(1)]),
+        ));
+        p.bins.push(BinDescriptor::new(
+            "hi",
+            BinValues::ranges(vec![val(2), val(3)]),
+        ));
+        desc.points.push(p);
+        let key = type_key("$covergroup::Top::cg_loaded_score");
+        let desc = Arc::new(desc);
+
+        // Run 1: merge_instances = false, instance `inst_a` hits only `lo` (50%).
+        let mut h1 = Heap::default();
+        h1.register_cover_type(key, Arc::clone(&desc));
+        let c1 = h1.new_cover_instance(key, 0, 100);
+        assert_eq!(h1.cover_build(c1), 0);
+        let name_a = h1.intern(b"inst_a");
+        h1.set_cover_option(c1, 0, OptionId::Name, u64::from(name_a));
+        h1.cover_point(1, 0, 0, 0);
+        assert_eq!(h1.cover_sample_end(c1), 0);
+        let db1 = h1.coverage_database();
+        assert!(!db1.covergroups[0].merge_instances);
+        assert!(!db1.covergroups[0].merged_type_scoring);
+        assert!((db1.overall_coverage() - 50.0).abs() < 1e-9);
+
+        // Run 2: loads db1, creates differently named `inst_b` hitting only `hi` (50%).
+        let mut h2 = Heap::default();
+        h2.load_coverage_database(db1);
+        h2.register_cover_type(key, Arc::clone(&desc));
+        let c2 = h2.new_cover_instance(key, 0, 100);
+        assert_eq!(h2.cover_build(c2), 0);
+        let name_b = h2.intern(b"inst_b");
+        h2.set_cover_option(c2, 0, OptionId::Name, u64::from(name_b));
+        h2.cover_point(1, 0, 2, 0);
+        assert_eq!(h2.cover_sample_end(c2), 0);
+
+        // Live simulator reports 100% type coverage, 50% live instance coverage.
+        assert!((h2.overall_coverage() - 100.0).abs() < 1e-9);
+        assert!((h2.inst_coverage(c2, 0).0 - 50.0).abs() < 1e-9);
+
+        // Exported DB preserves the 100% type-level score AND keeps per-instance 50% scores.
+        let db2 = h2.coverage_database();
+        let db2 = CoverageDatabase::from_json(&db2.to_json().unwrap()).unwrap();
+        let rep2 = db2.to_report();
+        assert!((db2.overall_coverage() - 100.0).abs() < 1e-9);
+        assert!((rep2.coverage - 100.0).abs() < 1e-9);
+        assert!(!rep2.covergroups[0].merge_instances);
+        assert!((rep2.covergroups[0].coverage - 100.0).abs() < 1e-9);
+        assert_eq!(rep2.covergroups[0].instances.len(), 2);
+        assert!((rep2.covergroups[0].instances[0].coverage - 50.0).abs() < 1e-9);
+        assert!((rep2.covergroups[0].instances[1].coverage - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn merging_cross_runs_with_different_constructor_ranges_computes_exact_union() {
+        use crate::coverage::{BinArray, Bound, InputDescriptor};
+
+        // 3 coverpoints with open bin arrays over `[lo:hi]`, crossed together with
+        // `merge_instances = true`: Run 1 has [0:1]^3 = 8 auto bins, Run 2 has
+        // [1:2]^3 = 8 auto bins; their union has 8 + 8 - 1 = 15 distinct auto bins.
+        let make_desc = || {
+            let mut desc = TypeDescriptor::new("Top.cg_var_cross");
+            desc.type_options.merge_instances = true;
+            desc.inputs.push(InputDescriptor::Integral(ValueType {
+                width: 32,
+                signed: false,
+            }));
+            desc.inputs.push(InputDescriptor::Integral(ValueType {
+                width: 32,
+                signed: false,
+            }));
+            for name in ["a", "b", "c"] {
+                let mut p = PointDescriptor::new(name, pt(4));
+                let mut b = BinDescriptor::new(
+                    name,
+                    BinValues::ranges(vec![RangeDescriptor::Range {
+                        low: Bound::Operand(Operand::Input(0)),
+                        high: Bound::Operand(Operand::Input(1)),
+                    }]),
+                );
+                b.array = BinArray::Open;
+                p.bins.push(b);
+                desc.points.push(p);
+            }
+            desc.crosses.push(CrossDescriptor::new("x", vec![0, 1, 2]));
+            Arc::new(desc)
+        };
+
+        let key = type_key("$covergroup::Top::cg_var_cross");
+        let desc = make_desc();
+
+        let run_one = |lo: u64, hi: u64| {
+            let mut h = Heap::default();
+            h.register_cover_type(key, Arc::clone(&desc));
+            let c = h.new_cover_instance(key, 0, 100);
+            h.cover_input(c, 0, 0, lo, 0);
+            h.cover_input(c, 1, 0, hi, 0);
+            assert_eq!(h.cover_build(c), 0);
+            // Sample only the shared tuple (1, 1, 1).
+            h.cover_point(1, 0, 1, 0);
+            h.cover_point(2, 0, 1, 0);
+            h.cover_point(3, 0, 1, 0);
+            assert_eq!(h.cover_sample_end(c), 0);
+            (h, c)
+        };
+
+        let (h1, _) = run_one(0, 1);
+        let (h2_standalone, _) = run_one(1, 2);
+        let db1 = CoverageDatabase::from_json(&h1.coverage_database().to_json().unwrap()).unwrap();
+        let db2 =
+            CoverageDatabase::from_json(&h2_standalone.coverage_database().to_json().unwrap())
+                .unwrap();
+
+        // Offline merge: union of [0:1]^3 and [1:2]^3 has 15 automatic cross bins, 1 hit.
+        let merged = CoverageDatabase::merge_all([&db1, &db2]);
+        let merged_rep = merged.to_report();
+        let cross_rep = &merged_rep.covergroups[0].items[3];
+        assert_eq!(cross_rep.kind, CoverItemKind::Cross);
+        assert_eq!(cross_rep.covered, 1);
+        assert_eq!(cross_rep.total, 15);
+        assert_eq!(cross_rep.omitted_bins, 14);
+        assert!((cross_rep.coverage - 100.0 / 15.0).abs() < 1e-9);
+
+        // Live DB load into Run 2 computes the exact same 1/15 cross union.
+        let mut h2_live = Heap::default();
+        h2_live.load_coverage_database(db1);
+        h2_live.register_cover_type(key, Arc::clone(&desc));
+        let c2 = h2_live.new_cover_instance(key, 0, 100);
+        h2_live.cover_input(c2, 0, 0, 1, 0);
+        h2_live.cover_input(c2, 1, 0, 2, 0);
+        assert_eq!(h2_live.cover_build(c2), 0);
+        h2_live.cover_point(1, 0, 1, 0);
+        h2_live.cover_point(2, 0, 1, 0);
+        h2_live.cover_point(3, 0, 1, 0);
+        assert_eq!(h2_live.cover_sample_end(c2), 0);
+
+        let (live_cross_cov, live_covered, live_total) = h2_live.type_coverage(key, 4);
+        assert_eq!((live_covered, live_total), (1, 15));
+        assert!((live_cross_cov - 100.0 / 15.0).abs() < 1e-9);
+        let live_rep = h2_live.coverage_report();
+        assert_eq!(live_rep.covergroups[0].items[3].total, 15);
+        assert_eq!(live_rep.covergroups[0].items[3].omitted_bins, 14);
+        let exported_rep = h2_live.coverage_database().to_report();
+        assert_eq!(exported_rep.covergroups[0].items[3].total, 15);
+        assert!((exported_rep.covergroups[0].items[3].coverage - 100.0 / 15.0).abs() < 1e-9);
     }
 }

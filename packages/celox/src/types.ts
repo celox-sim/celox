@@ -425,11 +425,14 @@ export interface CoverageDatabase {
 /** One covergroup type stored in a {@link CoverageDatabase}. */
 export interface CoverageDbGroup {
 	name: string;
-	key?: number;
+	/** Lossless 64-bit type key encoded as a decimal string (`"0"` matches by name). */
+	key?: string | number;
 	comment?: string;
 	weight?: number;
 	goal?: number;
 	mergeInstances?: boolean;
+	/** Whether type-level scoring uses merged `items` (e.g. after `$load_coverage_db`). */
+	mergedTypeScoring?: boolean;
 	samples?: number;
 	items: CoverageDbItem[];
 	instances?: CoverageDbInstance[];
@@ -447,6 +450,19 @@ export interface CoverageDbInstance {
 	items: CoverageDbItem[];
 }
 
+/** One crossed coverpoint axis in a {@link CoverageDbCrossShape}. */
+export interface CoverageDbCrossDim {
+	bins: string[];
+	classes?: number[];
+	classCount?: number;
+}
+
+/** Portable cross shape used to compute exact unions of automatic cross bins across runs. */
+export interface CoverageDbCrossShape {
+	dims: CoverageDbCrossDim[];
+	automaticRuns?: [number, number][];
+}
+
 /** One coverpoint or cross stored in a {@link CoverageDatabase}. */
 export interface CoverageDbItem {
 	name: string;
@@ -459,6 +475,7 @@ export interface CoverageDbItem {
 	bins: CoverageDbBin[];
 	autoBins?: CoverageDbBin[];
 	autoBinTotal?: number;
+	autoShapes?: CoverageDbCrossShape[];
 }
 
 /** One bin and its cumulative hit count in a {@link CoverageDatabase}. */

@@ -74,7 +74,20 @@ impl<B: SimBackend> Simulator<B> {
 
     pub(crate) fn queue_strobe(&mut self, site: &HostRequestSite<SignalSlot>) -> Result<(), Halt> {
         let call = self.postponed_call(site)?;
-        self.pending_host_events.lock().unwrap().strobes.push(call);
+        let mut pending = self.pending_host_events.lock().unwrap();
+        // Covergroup `type_option.strobe = 1` samples at most once per time slot
+        // in the Postponed region (IEEE 1800-2023 19.3, Table 19-3), whereas
+        // ordinary `$strobe` / `$fstrobe` calls execute once per invocation.
+        let coalesce = site.strings.get(1).map(String::as_str) == Some("coalesce");
+        if coalesce
+            && pending
+                .strobes
+                .iter()
+                .any(|queued| queued.site == call.site && queued.descriptor == call.descriptor)
+        {
+            return Ok(());
+        }
+        pending.strobes.push(call);
         Ok(())
     }
 

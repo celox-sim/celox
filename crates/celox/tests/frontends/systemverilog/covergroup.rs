@@ -10359,4 +10359,173 @@ endmodule
             "picked_a"
         );
     }
+
+    /// 19.3 / Table 19-3: `type_option.strobe = 1` coalesces multiple clocking
+    /// events within the same time slot to a single Postponed sample, without
+    /// altering ordinary `$strobe` semantics.
+    fn covergroup_strobe_coalesces_within_time_slot(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int cov_after_slot1, output int cov_after_slot2, output int done);
+    bit clk;
+    bit [3:0] d;
+    covergroup cg @(posedge clk);
+        type_option.strobe = 1;
+        option.at_least = 2;
+        cp: coverpoint d { bins target = {5}; }
+    endgroup
+    cg c = new;
+    initial begin
+        clk = 0; d = 1;
+        #5;
+        // Two rising edges in the SAME time slot separated by #0.
+        // Ordinary $strobe still emits twice; strobed covergroup samples ONCE.
+        $strobe("s1 d=%0d", d);
+        $strobe("s2 d=%0d", d);
+        clk = 1;
+        #0 clk = 0;
+        #0 clk = 1;
+        d <= 5;
+        #1;
+        // Only 1 sample taken at t=5, so at_least=2 is NOT yet satisfied.
+        cov_after_slot1 = int'(c.get_inst_coverage());
+        clk = 0;
+        #4;
+        clk = 1;
+        #1;
+        // Second time slot takes the 2nd sample -> at_least=2 now satisfied.
+        cov_after_slot2 = int'(c.get_inst_coverage());
+        done = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(20).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("cov_after_slot1")), BigUint::from(0u32));
+        assert_eq!(sim.get(sim.signal("cov_after_slot2")), BigUint::from(100u32));
+        let report = sim.coverage();
+        let cg = report.covergroups.iter().find(|g| g.name == "Top.cg").unwrap();
+        assert_eq!(cg.instances[0].samples, 2);
+        assert_eq!(cg.items[0].bins[0].hits, 2);
+        // Verify ordinary $strobe still emitted both lines in the same time slot.
+        let mut lines = Vec::new();
+        for ev in sim.drain_runtime_events() {
+            if let celox::RuntimeEvent::Display { message, .. } = ev {
+                lines.push(String::from_utf8_lossy(&message).into_owned());
+            }
+        }
+        assert!(lines.iter().any(|l| l.contains("s1 d=5")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("s2 d=5")), "{lines:?}");
+    }
+
+    /// 19.4.1: across 3 levels of inheritance (`B -> D -> E`), each inherited
+    /// cross preserves the exact coverpoint declaration it bound to when it
+    /// was declared (`bx -> B.cp`, `dx -> D.cp`, `ex -> E.cp`).
+    fn covergroup_three_level_extends_preserves_cross_bindings(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(
+    output int e1_bx,
+    output int e1_dx,
+    output int e2_bx,
+    output int e2_dx,
+    output int e2_ex,
+    output int done
+);
+    class B;
+        bit [3:0] v;
+        bit w;
+        covergroup cg;
+            cp: coverpoint v {
+                bins b0 = {0};
+                bins b1 = {1};
+            }
+            cw: coverpoint w {
+                bins w0 = {0};
+                bins w1 = {1};
+            }
+            bx: cross cp, cw;
+        endgroup
+        function new();
+            cg = new;
+        endfunction
+    endclass
+
+    class D extends B;
+        covergroup extends cg;
+            cp: coverpoint v {
+                bins d0 = {2};
+                bins d1 = {3};
+            }
+            dx: cross cp, cw;
+        endgroup
+        function new();
+            super.new();
+        endfunction
+    endclass
+
+    // E1 retains both bx (bound to B.cp) and dx (bound to D.cp) without re-overriding cp.
+    class E1 extends D;
+        bit [1:0] extra;
+        covergroup extends cg;
+            cextra: coverpoint extra { bins e = {0}; }
+        endgroup
+        function new();
+            super.new();
+        endfunction
+    endclass
+
+    // E2 overrides cp a third time and adds ex (bound to E2.cp), while retaining bx and dx.
+    class E2 extends D;
+        covergroup extends cg;
+            cp: coverpoint v {
+                bins e0 = {4};
+                bins e1 = {5};
+            }
+            ex: cross cp, cw;
+        endgroup
+        function new();
+            super.new();
+        endfunction
+    endclass
+
+    E1 e1;
+    E2 e2;
+    initial begin
+        e1 = new;
+        // Hit (v=2, w=0) -> hits D.cp::d0 x cw::w0 (dx = 1/4 = 25%), NOT B.cp (bx = 0%).
+        e1.v = 2; e1.w = 0; e1.extra = 0; e1.cg.sample();
+        // Hit (v=0, w=0) and (v=1, w=1) -> hits 2/4 of B.cp x cw (bx = 50%), leaves dx at 25%.
+        e1.v = 0; e1.w = 0; e1.cg.sample();
+        e1.v = 1; e1.w = 1; e1.cg.sample();
+        e1_bx = int'(e1.cg.bx.get_inst_coverage());
+        e1_dx = int'(e1.cg.dx.get_inst_coverage());
+
+        e2 = new;
+        // Hit 1 of B.cp x cw (25%), 2 of D.cp x cw (50%), 3 of E2.cp x cw (75%).
+        e2.v = 0; e2.w = 0; e2.cg.sample();
+        e2.v = 2; e2.w = 0; e2.cg.sample();
+        e2.v = 3; e2.w = 1; e2.cg.sample();
+        e2.v = 4; e2.w = 0; e2.cg.sample();
+        e2.v = 4; e2.w = 1; e2.cg.sample();
+        e2.v = 5; e2.w = 0; e2.cg.sample();
+        e2_bx = int'(e2.cg.bx.get_inst_coverage());
+        e2_dx = int'(e2.cg.dx.get_inst_coverage());
+        e2_ex = int'(e2.cg.ex.get_inst_coverage());
+        done = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("e1_bx")), BigUint::from(50u32));
+        assert_eq!(sim.get(sim.signal("e1_dx")), BigUint::from(25u32));
+        assert_eq!(sim.get(sim.signal("e2_bx")), BigUint::from(25u32));
+        assert_eq!(sim.get(sim.signal("e2_dx")), BigUint::from(50u32));
+        assert_eq!(sim.get(sim.signal("e2_ex")), BigUint::from(75u32));
+    }
 }
