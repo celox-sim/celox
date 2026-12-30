@@ -1357,6 +1357,29 @@ impl BodyBuilder<'_, '_, '_> {
                 "assignment expression to this selected target type",
             ));
         }
+        if covergroups::writable_option(&self.tree, self.session, left, native, &self.dims)?
+            .is_some()
+        {
+            let mut assigned = self.assignment_value(operator, false, (left, right))?;
+            let (source, unique) = self.hidden_of(left)?;
+            if let Some(Stmt::Eval(Expr::Call { args, .. })) = assigned.last_mut()
+                && let Some(Some(value)) = args.get_mut(1)
+            {
+                let stored = std::mem::replace(value, Expr::Ident(unique.clone()));
+                let pos = assigned.len() - 1;
+                assigned.insert(
+                    pos,
+                    Stmt::Assign {
+                        lhs: LValue::Ident(unique),
+                        rhs: stored,
+                        nonblocking: false,
+                    },
+                );
+            }
+            stmts.extend(assigned);
+            self.bind_effect(id, Expr::Ident(source));
+            return Ok(());
+        }
         let [mut assignment] =
             <[Stmt; 1]>::try_from(self.assignment_value(operator, false, (left, right))?).map_err(
                 |_| unsupported("assignment expression to a class property or container element"),
@@ -1610,8 +1633,13 @@ impl BodyBuilder<'_, '_, '_> {
         {
             return Err(unsupported("increment or decrement of a string"));
         }
-        // A member of the options of a covergroup is assigned with `=` only.
-        covergroups::check_place(&self.tree, self.session, operand, native, &self.dims)?;
+        // Writable integral members of `option` / `type_option` support `++` and `--`
+        // (19.7, 19.7.1); definition-only members are rejected by `writable_option`.
+        if covergroups::writable_option(&self.tree, self.session, operand, native, &self.dims)?
+            .is_none()
+        {
+            covergroups::check_place(&self.tree, self.session, operand, native, &self.dims)?;
+        }
         // The operator evaluates the address of a place once, before it reads
         // it, as an assignment operator does (11.4.2, 11.4.1).
         if let Ok(LValue::Object { .. }) = expression_binding::variable_lvalue(

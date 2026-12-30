@@ -459,7 +459,10 @@ fn sampler_of<'a>(
     let program = tree
         .root_unit()
         .is_ok_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Program);
-    if !program && let Some(mut procedure) = edge_procedure(&body, bit, &sample) {
+    if !program
+        && !model.strobe
+        && let Some(mut procedure) = edge_procedure(&body, bit, &sample)
+    {
         procedure.creation_order = creation_order;
         procedure.site = process_site(covergroups::SAMPLING, tokens, tree);
         return Ok(Sampler::Edge {
@@ -467,7 +470,11 @@ fn sampler_of<'a>(
             procedure,
         });
     }
-    body.append(&mut sample);
+    if model.strobe {
+        body.push(Stmt::Postponed(sample));
+    } else {
+        body.append(&mut sample);
+    }
     Ok(Sampler::Process(InitialProcess {
         creation_order,
         site: process_site(covergroups::SAMPLING, tokens, tree),
@@ -943,14 +950,21 @@ pub(super) fn constructed<'a>(
                 let overflow = overflow.expect("the walk was made");
                 let slots = list.walk_slots(&sample);
                 let mut queued = process.clone();
+                let retain_in = |body: &mut Vec<Stmt>, pred: &dyn Fn(&Stmt) -> bool| {
+                    if let Some(Stmt::Postponed(inner)) = body.last_mut() {
+                        inner.retain(pred);
+                    } else {
+                        body.retain(pred);
+                    }
+                };
                 let Some(Stmt::Loop { body, .. }) = process.body.first_mut() else {
                     unreachable!("a sampler process is a loop");
                 };
-                body.retain(|stmt| *stmt != overflow);
+                retain_in(body, &|stmt| *stmt != overflow);
                 let Some(Stmt::Loop { body, .. }) = queued.body.first_mut() else {
                     unreachable!("a sampler process is a loop");
                 };
-                body.retain(|stmt| !slots.contains(stmt));
+                retain_in(body, &|stmt| !slots.contains(stmt));
                 queued
                     .body
                     .insert(0, Stmt::Wait(list.more(list.slots.len())));

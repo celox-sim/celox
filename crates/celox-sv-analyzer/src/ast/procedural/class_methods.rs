@@ -653,22 +653,33 @@ pub(super) fn lower_class(
         .iter()
         .filter(|model| model.owner.as_deref() == Some(name))
     {
-        subroutines.extend(
-            covergroup_subroutines::lower(
-                model,
-                tree,
-                session,
-                declaration_env,
-                item_dimensions,
-                literals,
-                state,
-                item,
-                Some(&class),
-                true,
-                true,
-            )
-            .map_err(crate::ast::covergroups::rejected)?,
-        );
+        let locals = state.locals.len();
+        match covergroup_subroutines::lower(
+            model,
+            tree,
+            session,
+            declaration_env,
+            item_dimensions,
+            literals,
+            state,
+            item,
+            Some(&class),
+            true,
+            true,
+        ) {
+            Ok(lowered) => subroutines.extend(lowered),
+            Err(error)
+                if error.is_unsupported() && !session.covergroup_requests.contains(&model.name) =>
+            {
+                state.locals.truncate(locals);
+                let mut rejected = (**model).clone();
+                rejected.rejection = Some(crate::ast::covergroups::rejected(error));
+                session
+                    .covergroups
+                    .insert(rejected.name.clone(), Arc::new(rejected));
+            }
+            Err(error) => return Err(crate::ast::covergroups::rejected(error)),
+        }
     }
     Ok(subroutines)
 }

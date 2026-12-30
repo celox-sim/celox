@@ -2833,11 +2833,6 @@ fn descriptors_with_bins_they_may_not_have_are_not_registered() {
         "bin `b` of coverpoint `p` is an ignored `default` bin",
     );
     rejected(
-        vec![fixed(default_bins("b"), Operand::Constant(int(2)))],
-        &unchanged,
-        "bin `b` of coverpoint `p` is a `default` bin array with a size",
-    );
-    rejected(
         vec![wildcard(default_bins("b"))],
         &unchanged,
         "bin `b` of coverpoint `p` is a wildcard `default` bin",

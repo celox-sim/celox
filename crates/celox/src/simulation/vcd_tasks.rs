@@ -49,7 +49,7 @@ impl<B: SimBackend> Simulator<B> {
             .find(|i| i.state_addresses().contains(&slots.resume))
     }
 
-    pub(super) fn request_filename(
+    pub(crate) fn request_filename(
         &self,
         arg: &celox_design::HostRequestValue<SignalSlot>,
         value: &num_bigint::BigUint,

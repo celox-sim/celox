@@ -136,6 +136,29 @@ design's output. Veryl runs reject the option.
 celox run tb.sv --top tb --coverage-report coverage.json
 ```
 
+`--coverage-db FILE` writes a portable JSON coverage database (IEEE 1800-2023
+19.9) once a SystemVerilog run ends, with the same collision checks and
+start/failure guarantees as `--coverage-report`. `--load-coverage-db FILE`
+(repeatable) loads one or more saved coverage databases into the simulation
+before it starts, merging their type-level coverage into `$get_coverage()`,
+`cg::get_coverage()`, and any database written at the end of the run. Both
+options are rejected for Veryl runs.
+
+Saved coverage databases can be merged, inspected, gated, and compared offline
+with `celox coverage`:
+
+- `celox coverage merge FILE... -o OUT` merges one or more databases into `OUT`.
+- `celox coverage report FILE... [--json] [--details] [--filter PATTERN] [--min-coverage PERCENT] [-o OUT]` prints a text or JSON summary (merging multiple inputs) and exits nonzero if overall coverage is below `--min-coverage`.
+- `celox coverage diff BASE HEAD [--json] [-o OUT]` reports overall, per-covergroup, and per-bin coverage deltas between two databases.
+
+```sh
+celox run tb.sv --top tb --coverage-db run1.ccdb
+celox run tb.sv --top tb --load-coverage-db run1.ccdb --coverage-db run2.ccdb
+celox coverage merge run1.ccdb run2.ccdb -o merged.ccdb
+celox coverage report merged.ccdb --details --min-coverage 80
+celox coverage diff run1.ccdb merged.ccdb
+```
+
 ## Select execution and collect measurements
 
 For both languages, `--threads N` sets the number of simulation lanes

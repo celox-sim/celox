@@ -1,4 +1,5 @@
 mod backends;
+mod coverage_db;
 mod declaration;
 mod deferred;
 #[cfg(test)]
@@ -90,6 +91,7 @@ pub struct Simulator<B: SimBackend = crate::DefaultBackend> {
     pub(crate) schedule: celox_design::schedule::ScheduleModel<crate::AbsoluteAddr>,
     pub(crate) vcd_writer: Option<crate::WaveformWriter>,
     pub(crate) sv_vcd: SvVcdControl,
+    pub(crate) coverage_db: coverage_db::CoverageDbControl,
     pub(crate) dirty: bool,
     /// Static declaration kernels may stop before wildcard baselines are
     /// armed. Host reads and event drains must not settle comb meanwhile.
@@ -269,6 +271,7 @@ impl<B: SimBackend> Simulator<B> {
             schedule,
             vcd_writer: None,
             sv_vcd: SvVcdControl::default(),
+            coverage_db: coverage_db::CoverageDbControl::default(),
             dirty: false,
             declaration_phase: false,
             warnings,

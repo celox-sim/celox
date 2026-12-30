@@ -72,6 +72,18 @@ pub(in crate::ast) struct Covergroup {
     /// members (see [`instance_subroutine`]); only the interface's own body
     /// uses the type.
     pub interface: bool,
+    /// For `covergroup extends` (IEEE 1800-2023 19.4.1), the effective merged
+    /// declaration combining inherited and derived items. `None` for non-extended
+    /// covergroups, which read `declaration` directly.
+    pub merged: Option<Arc<celox_sv_syntax::CovergroupDeclaration>>,
+    /// Indices of overridden base coverpoints retained solely because a
+    /// surviving base cross references them (IEEE 1800-2023 19.4.1).
+    pub hidden_points: Vec<usize>,
+    /// Number of leading crosses in [`Self::merged`] inherited from base classes.
+    pub base_crosses: usize,
+    /// Pointer identity of the `Declarations` arena that `declaration`/`merged`
+    /// index, used to guard cross-file `covergroup extends`.
+    pub arena_id: usize,
     /// Why the type cannot be constructed or sampled: something it declares
     /// is not supported, or its header does not bind. The declaration
     /// itself is accepted, so that a covergroup nothing uses keeps a design
@@ -81,6 +93,17 @@ pub(in crate::ast) struct Covergroup {
 }
 
 impl Covergroup {
+    /// The effective declaration of this covergroup: the merged declaration for
+    /// an extended covergroup (19.4.1), or the parsed declaration directly.
+    pub fn declaration<'a>(
+        &'a self,
+        native: &'a Declarations,
+    ) -> &'a celox_sv_syntax::CovergroupDeclaration {
+        self.merged
+            .as_deref()
+            .unwrap_or_else(|| native.covergroup(self.declaration))
+    }
+
     /// The key of the type in the heap.
     pub fn key(&self) -> u64 {
         celox_heap::coverage::type_key(&self.name)
@@ -420,6 +443,7 @@ pub(in crate::ast) fn build(
     context: &PackedDimensions,
 ) -> Converted<Covergroup> {
     let declaration = tree.declarations().covergroup(id);
+    let arena_id = std::ptr::from_ref(tree.declarations()) as usize;
     let mut model = Covergroup {
         name: names.class,
         display: names.display,
@@ -433,6 +457,10 @@ pub(in crate::ast) fn build(
         strobe: strobes(tree, session, declaration, context),
         interface: classes::enclosing_unit(tree.declarations(), declaration.tokens)
             .is_some_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Interface),
+        merged: None,
+        hidden_points: Vec::new(),
+        base_crosses: 0,
+        arena_id,
         rejection: None,
     };
     fn reject(model: &mut Covergroup, error: AnalyzerError) {
@@ -474,16 +502,6 @@ pub(in crate::ast) fn build(
             }
         }))
         .collect();
-    // Before the formals are bound: an unexpanded `let` in one would bind
-    // as a call of a function nothing declares.
-    let port_tokens = formal_ports(declaration)
-        .map(|port| port.tokens)
-        .collect::<Vec<_>>();
-    if let Some(named) = let_name(tree, declaration, &port_tokens, &[], None) {
-        model.rejection = Some(unsupported(format!(
-            "covergroup argument that names `let` `{named}` (IEEE 1800-2023 11.12, 19.3)"
-        )));
-    }
     match formals(tree, session, ports.as_deref().unwrap_or_default(), context) {
         Ok(formals) => model.new_formals = formals,
         Err(error) => reject(&mut model, error),
@@ -539,16 +557,29 @@ pub(in crate::ast) fn build(
     if let Some(rejection) = rejection {
         model.rejection.get_or_insert(rejection);
     }
+    let in_design_unit = classes::enclosing_unit(tree.declarations(), declaration.tokens)
+        .is_some_and(|unit| {
+            matches!(
+                unit.kind,
+                celox_sv_syntax::UnitKind::Module
+                    | celox_sv_syntax::UnitKind::Program
+                    | celox_sv_syntax::UnitKind::Interface
+            )
+        });
     match event {
         None => {}
         // `type_option.strobe` "only applies to the scheduling of samples
-        // triggered by a clocking event" (19.3): a type without one may set
-        // it to no effect, and a type with one that sets it is rejected for
-        // it, as a sample in the Postponed region is not supported.
-        Some(CoverageEvent::Clocking(_)) if model.strobe => reject(
-            &mut model,
-            unsupported("covergroup strobe sampling (IEEE 1800-2023 19.7.1)"),
-        ),
+        // triggered by a clocking event" (19.3): module/program/interface
+        // samplers schedule `Stmt::Postponed`; spawned samplers (embedded or
+        // package/$unit) do not yet schedule into Postponed.
+        Some(CoverageEvent::Clocking(_))
+            if model.strobe && (model.owner.is_some() || !in_design_unit) =>
+        {
+            reject(
+                &mut model,
+                unsupported("covergroup strobe sampling (IEEE 1800-2023 19.7.1)"),
+            )
+        }
         Some(CoverageEvent::Clocking(id)) => match clocking_rejection(tree, &model, *id) {
             Some(rejection) => reject(&mut model, rejection),
             None => model.event = Some(*id),
@@ -603,24 +634,105 @@ pub(in crate::ast) fn build(
     )? {
         reject(&mut model, error);
     }
-    // The expressions of the items are bound with the subroutines of the
-    // type, where a `let` is not expanded either, unless an argument of the
-    // covergroup or of its sample method hides it.
-    if model.rejection.is_none() {
-        let hidden = model
-            .new_formals
-            .iter()
-            .map(|formal| formal.name.clone())
-            .chain(sample_formals)
-            .collect::<Vec<_>>();
-        let items = compile::Bound::of(tree.declarations(), declaration);
-        let bound = items.ranges(tree.declarations());
-        if let Some(named) = let_name(tree, declaration, &bound, &hidden, Some(&items)) {
-            model.rejection = Some(unsupported(format!(
-                "covergroup expression that names `let` `{named}` (IEEE 1800-2023 11.12, 19.5)"
-            )));
-        }
+    Ok(model)
+}
+
+/// Build an extended embedded covergroup (`covergroup extends cg;`, IEEE
+/// 1800-2023 19.4.1) in derived class `owner`, inheriting formals and event
+/// from `base` and merging items per 19.4.1.
+pub(in crate::ast) fn build_extended(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: CovergroupId,
+    base: &Covergroup,
+    names: Names,
+    owner: String,
+    context: &PackedDimensions,
+) -> Converted<Covergroup> {
+    let native = tree.declarations();
+    let ext = native.covergroup(id);
+    let arena_id = std::ptr::from_ref(native) as usize;
+    let interface = classes::enclosing_unit(native, ext.tokens)
+        .is_some_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Interface);
+    let mut model = Covergroup {
+        name: names.class,
+        display: names.display,
+        identifier: identifier(native, id),
+        declaration: base.declaration,
+        owner: Some(owner),
+        new_formals: base.new_formals.clone(),
+        sample_formals: base.sample_formals.clone(),
+        items: Vec::new(),
+        event: base.event,
+        strobe: base.strobe,
+        interface,
+        merged: None,
+        hidden_points: Vec::new(),
+        base_crosses: 0,
+        arena_id,
+        rejection: base.rejection.clone(),
+    };
+    if model.interface {
+        model.rejection.get_or_insert(unsupported(
+            "covergroup embedded in a class declared in an interface (IEEE 1800-2023 19.4, 25.3)",
+        ));
     }
+    if base.arena_id != arena_id {
+        model.rejection.get_or_insert(unsupported(
+            "covergroup extends of a base covergroup from another compilation unit (IEEE 1800-2023 19.4.1)",
+        ));
+        return Ok(model);
+    }
+    let base_decl = base.declaration(native);
+    let (merged, hidden_points, base_crosses) =
+        compile::merge_extended(native, base_decl, &base.hidden_points, ext, &model.display)?;
+    model.strobe = strobes(tree, session, &merged, context);
+    if model.event.is_some() && model.strobe {
+        model.rejection.get_or_insert(unsupported(
+            "covergroup strobe sampling (IEEE 1800-2023 19.7.1)",
+        ));
+    }
+    let layout = compile::Layout::of_with_hidden(native, &merged, &hidden_points, base_crosses);
+    model.items = layout
+        .names
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| Item {
+            name: if hidden_points.contains(&idx) {
+                None
+            } else {
+                name.clone()
+            },
+            cross: false,
+        })
+        .chain(layout.crosses.iter().map(|(cross, _)| {
+            Item {
+                name: cross
+                    .label
+                    .as_ref()
+                    .map(|label| instances::normalize_identifier(&label.spelling)),
+                cross: true,
+            }
+        }))
+        .collect();
+    let sample_formals: Vec<String> = model
+        .sample_formals
+        .iter()
+        .map(|formal| formal.name.clone())
+        .collect();
+    if let Some(error) = compile::check_with_hidden(
+        native,
+        &merged,
+        &model.display,
+        &sample_formals,
+        &hidden_points,
+        base_crosses,
+    )? {
+        model.rejection.get_or_insert(deferred(error));
+    }
+    model.merged = Some(Arc::new(merged));
+    model.hidden_points = hidden_points;
+    model.base_crosses = base_crosses;
     Ok(model)
 }
 
@@ -691,67 +803,6 @@ fn strobes(
         .flatten()
         .and_then(|v| crate::typecheck::eval_const_real_expr(&v, &*context.const_env))
         .is_some_and(|v| v.round().rem_euclid(2.0) == 1.0)
-}
-
-/// The `let` declaration of the design element of covergroup `declaration`
-/// that an expression or a type in token ranges `ports` of it names, if one
-/// does and none of `hidden` has its name. The calls of a `let` are
-/// expanded before the element is analyzed (see `lets`), but for what
-/// follows the name of a covergroup, where a name may be a coverpoint or
-/// `item`: a `let` named there is not expanded, and the covergroup is
-/// rejected where it is used rather than bound with a call of a function
-/// that nothing declares. A formal does not hide the `let` in the types and
-/// defaults of the formals, which are those of the scope that declares the
-/// covergroup (13.5.3); it does in the items of the covergroup (19.8.1),
-/// `items`, where `item` in a `with` expression is the value the filter is
-/// asked about (19.5.1.1).
-fn let_name(
-    tree: &AnalysisContext<'_>,
-    declaration: &celox_sv_syntax::CovergroupDeclaration,
-    ports: &[celox_sv_syntax::TokenRange],
-    hidden: &[String],
-    items: Option<&compile::Bound>,
-) -> Option<String> {
-    use celox_sv_syntax::ExprKind;
-    let native = tree.declarations();
-    if native.lets.is_empty() || ports.is_empty() {
-        return None;
-    }
-    let element = |tokens| classes::enclosing_unit(native, tokens).map(|unit| unit.tokens);
-    let here = element(declaration.tokens);
-    let within = |tokens: celox_sv_syntax::TokenRange| {
-        ports
-            .iter()
-            .any(|port| port.start <= tokens.start && tokens.start < port.end)
-    };
-    tree.spans()
-        .covergroup_bound
-        .0
-        .within(ports)
-        .into_iter()
-        .find_map(|id| {
-            let expression = native.expression(id);
-            let ExprKind::Name(name) = &expression.kind else {
-                return None;
-            };
-            if !within(expression.tokens) {
-                return None;
-            }
-            let name = instances::normalize_identifier(&name.spelling);
-            if hidden.contains(&name)
-                || items.is_some_and(|items| items.names_item(native, &name, expression.tokens))
-            {
-                return None;
-            }
-            native
-                .lets
-                .iter()
-                .any(|declared| {
-                    instances::normalize_identifier(&declared.name.spelling) == name
-                        && element(declared.tokens) == here
-                })
-                .then_some(name)
-        })
 }
 
 /// Declares scope-level covergroup `id` of the scope being analyzed, in

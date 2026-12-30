@@ -135,16 +135,20 @@ impl TypeDescriptor {
             return Err("is a transition bin array with a size".into());
         }
         for steps in sequences {
-            let Some(first) = steps.first() else {
+            if steps.is_empty() {
                 return Err("has a transition of no steps".into());
-            };
+            }
             // "Transition bin specifications of length 0 shall be illegal"
-            // (19.5.2): one value range without a repetition, or with one
-            // that is 1, also as the low count of a range, which stands for
-            // its counts ("3 [* 3:5]" is "the same as" its three
-            // sequences). Repetition counts that a construction hands over
-            // are checked when it builds the bins.
-            if steps.len() == 1 && first.repeat.low() == Some(1) {
+            // (19.5.2): a sequence whose minimum number of samples is at most
+            // 1 (including repetition count 0 reducing the sequence to 0 or 1
+            // samples). Repetition counts that a construction hands over are
+            // checked when it builds the bins.
+            let min_samples: Option<u64> = steps.iter().try_fold(0u64, |acc, step| {
+                step.repeat
+                    .low()
+                    .map(|low| acc.saturating_add(u64::from(low)))
+            });
+            if min_samples.is_some_and(|sum| sum <= 1) {
                 return Err("has a transition of length 0".into());
             }
             for step in steps {
@@ -180,7 +184,7 @@ impl TypeDescriptor {
 
     /// What is wrong with cross `cross`, as [`TypeDescriptor::validate`]
     /// tells it.
-    fn validate_cross(&self, cross: &CrossDescriptor) -> Result<(), String> {
+    fn validate_cross(&self, cross: &CrossDescriptor, asked: &mut [bool]) -> Result<(), String> {
         if cross.points.len() < 2 {
             return Err(format!(
                 "cross `{}` of fewer than two coverpoints",
@@ -210,6 +214,17 @@ impl TypeDescriptor {
         if let Some(bit) = cross.iff {
             predicate(bit)?;
         }
+        let expected_components: Vec<ValueType> = cross
+            .points
+            .iter()
+            .map(|&point| {
+                let point = &self.points[point as usize];
+                ValueType {
+                    width: point.ty.width,
+                    signed: point.ty.signed,
+                }
+            })
+            .collect();
         for bin in &cross.bins {
             let wrong = |what: &str| {
                 Err(format!(
@@ -258,6 +273,62 @@ impl TypeDescriptor {
                             ));
                         }
                         terms.extend(parts.iter().map(|part| (part, depth + 1)));
+                    }
+                    Select::Not(inner) => {
+                        if depth == MAX_SELECT_DEPTH {
+                            return wrong(&format!(
+                                "has a selection nested deeper than {MAX_SELECT_DEPTH}"
+                            ));
+                        }
+                        terms.push((inner, depth + 1));
+                    }
+                    Select::Const(_) => {}
+                    Select::With {
+                        select: inner,
+                        filter,
+                        matches,
+                    } => {
+                        if let CrossMatches::AtLeast(op) = matches {
+                            self.validate_operand(op)?;
+                        }
+                        if let Some(index) = filter {
+                            let Some(filter_desc) = self.filters.get(*index as usize) else {
+                                return wrong(&format!("has filter {index}, which is none"));
+                            };
+                            if filter_desc.components != expected_components {
+                                return wrong(&format!(
+                                    "has filter {index}, which is not of its crossed coverpoint values"
+                                ));
+                            }
+                            if std::mem::replace(&mut asked[*index as usize], true) {
+                                return wrong(&format!(
+                                    "has filter {index}, which another bin has"
+                                ));
+                            }
+                        }
+                        if depth == MAX_SELECT_DEPTH {
+                            return wrong(&format!(
+                                "has a selection nested deeper than {MAX_SELECT_DEPTH}"
+                            ));
+                        }
+                        terms.push((inner, depth + 1));
+                    }
+                    Select::CrossSet { sets, matches } => {
+                        if let CrossMatches::AtLeast(op) = matches {
+                            self.validate_operand(op)?;
+                        }
+                        if sets.len() != cross.points.len() {
+                            return wrong(&format!(
+                                "has a cross set of {} components for a cross of {} coverpoints",
+                                sets.len(),
+                                cross.points.len()
+                            ));
+                        }
+                        for &set in sets {
+                            if set as usize >= self.sets.len() {
+                                return wrong(&format!("has set {set}, which is none"));
+                            }
+                        }
                     }
                 }
             }
@@ -350,14 +421,9 @@ impl TypeDescriptor {
                         }
                     }
                     BinValues::Default => {
-                        // "A default bin cannot be explicitly ignored" (19.5),
-                        // and the values of one with a size have no
-                        // distribution.
+                        // "A default bin cannot be explicitly ignored" (19.5).
                         if bin.kind == BinKind::Ignore {
                             return wrong("is an ignored `default` bin");
-                        }
-                        if matches!(bin.array, BinArray::Fixed(_)) {
-                            return wrong("is a `default` bin array with a size");
                         }
                         if bin.wildcard {
                             return wrong("is a wildcard `default` bin");
@@ -384,11 +450,11 @@ impl TypeDescriptor {
                 }
             }
         }
+        for cross in &self.crosses {
+            self.validate_cross(cross, &mut asked)?;
+        }
         if let Some(index) = asked.iter().position(|asked| !asked) {
             return Err(format!("filter {index} is of no bin"));
-        }
-        for cross in &self.crosses {
-            self.validate_cross(cross)?;
         }
         for init in &self.options {
             let Some(level) = self.level(init.item) else {
@@ -774,6 +840,16 @@ impl CrossBinDescriptor {
     }
 }
 
+/// The `matches` clause of a cross `with` or cross set selection
+/// (IEEE 1800-2023 19.6.1.2, 19.6.1.4).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CrossMatches {
+    /// `matches N`: at least `N` cross-bin value tuples must match (default 1).
+    AtLeast(Operand),
+    /// `matches $`: every cross-bin value tuple must match.
+    All,
+}
+
 /// A select expression of a cross bin (19.6.1): the cross products it
 /// selects.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -799,6 +875,23 @@ pub enum Select {
     And(Vec<Select>),
     /// `||`: the cross products that a term selects.
     Or(Vec<Select>),
+    /// `!( select )`: the cross products that `select` does not select.
+    Not(Box<Select>),
+    /// A constant selection of either all cross products (`true`) or none (`false`).
+    Const(bool),
+    /// `select [with (expr)] [matches count]` (19.6.1.2).
+    With {
+        select: Box<Select>,
+        /// The `with` filter index, or `None` for `cross_identifier matches count`.
+        filter: Option<u32>,
+        matches: CrossMatches,
+    },
+    /// A cross set expression (19.6.1.3, 19.6.1.4): one set per crossed coverpoint,
+    /// pushed in lockstep so tuple `t` is `(sets[0][t], ..., sets[k-1][t])`.
+    CrossSet {
+        sets: Vec<u32>,
+        matches: CrossMatches,
+    },
 }
 
 /// How many bins a declaration makes.

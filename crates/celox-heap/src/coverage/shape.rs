@@ -414,6 +414,21 @@ pub(crate) struct Warning {
     pub text: String,
 }
 
+/// A `default` bin entry of a coverpoint (19.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum DefaultEntry {
+    /// A scalar `default` bin or an open `default` bin array `name[]`.
+    Single(u32),
+    /// A sized `default` bin array `name[count]`: `count` consecutive bins
+    /// starting at `first`, partitioning values into equal chunks of `per`
+    /// keys (last takes the rest and any x/z values).
+    Fixed {
+        first: u32,
+        count: u32,
+        per: KeyValue,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PointShape {
     /// The automatic bins, then the bins of the declarations in their
@@ -422,8 +437,9 @@ pub(crate) struct PointShape {
     pub bins: Vec<BinShape>,
     pub matcher: Matcher,
     /// The `default` bins among `bins` (19.5).
-    pub defaults: Vec<u32>,
-    /// Whether one of them is a `default` bin array.
+    pub defaults: Vec<DefaultEntry>,
+    /// Whether sampling needs the value key for a `default` bin array
+    /// (`name[]` or `name[N]`).
     pub default_array: bool,
     /// The sequences of the transition bins and the `default sequence`
     /// bins (19.5.2), if the coverpoint has any.
@@ -638,7 +654,7 @@ pub(crate) struct SetInput<'a> {
 }
 
 impl SetInput<'_> {
-    fn elements(&self) -> impl Iterator<Item = Constant> + '_ {
+    pub(crate) fn elements(&self) -> impl Iterator<Item = Constant> + '_ {
         let size = self.ty.width.div_ceil(64) as usize * 2;
         self.words.chunks_exact(size.max(2)).map(|words| Constant {
             ty: self.ty,
@@ -656,6 +672,8 @@ pub(crate) struct Construction<'a> {
     /// By filter index, which of the values the filter was asked about it
     /// keeps: a bit for each, in their order.
     pub keeps: &'a [Vec<u64>],
+    /// By filter index, kept cross-product keys for cross `with` filters.
+    pub cross_filters: &'a [Vec<u128>],
     /// The options of each coverpoint.
     pub options: &'a [PointOptions],
     /// `type_option.distribute_first`: a filter is applied to the values
@@ -1128,20 +1146,25 @@ impl Seen {
     }
 }
 
-/// Build the shape of an instance of `descriptor` from what its
-/// construction hands over. An error is a limit that the construction
-/// exceeds or a value it may not have.
-pub(crate) fn build(
+/// The coverpoints of a shape built before its crosses, cached across cross
+/// `with` filters and reused in [`build_from_points`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BuiltPoints {
+    pub points: Vec<PointShape>,
+    pub counters: u32,
+    pub arrays: u32,
+    pub warnings: Vec<Warning>,
+}
+
+/// Build the coverpoints of a shape of `descriptor` from `construction`.
+pub(crate) fn build_points(
     descriptor: &TypeDescriptor,
     construction: &Construction<'_>,
-) -> Result<Shape, String> {
-    let mut shape = Shape {
-        points: Vec::with_capacity(descriptor.points.len()),
-        crosses: Vec::with_capacity(descriptor.crosses.len()),
-        counters: 0,
-        arrays: 0,
-        warnings: Vec::new(),
-    };
+) -> Result<BuiltPoints, String> {
+    let mut points = Vec::with_capacity(descriptor.points.len());
+    let mut counters = 0u32;
+    let mut arrays = 0u32;
+    let mut warnings = Vec::new();
     for (point, options) in descriptor.points.iter().zip(construction.options) {
         let mut builder = PointBuilder {
             point,
@@ -1150,16 +1173,16 @@ pub(crate) fn build(
             defaults: Vec::new(),
             default_array: false,
             transitions: TransitionBuilder::default(),
-            arrays: &mut shape.arrays,
-            counters: &mut shape.counters,
-            warnings: &mut shape.warnings,
+            arrays: &mut arrays,
+            counters: &mut counters,
+            warnings: &mut warnings,
         };
         if point.automatic() {
             builder.automatic(options.auto_bin_max)?;
         }
         for (decl, bin) in point.bins.iter().enumerate() {
             match &bin.values {
-                BinValues::Default => builder.default(decl as u32, bin)?,
+                BinValues::Default => builder.default(decl as u32, bin, construction)?,
                 BinValues::Ranges { .. } | BinValues::Set(_) => {
                     builder.declared(decl as u32, bin, construction, options)?
                 }
@@ -1177,12 +1200,13 @@ pub(crate) fn build(
             transitions,
             ..
         } = builder;
-        let transitions = transitions.finish(point, &mut bins)?;
+        let (transitions, transition_overlaps, wild_transition_overlap) =
+            transitions.finish(point, &mut bins, options.detect_overlap)?;
         let removes: Vec<bool> = bins.iter().map(|bin| bin.kind != BinKind::Bins).collect();
         let Matched {
             matcher,
             holds,
-            overlaps,
+            mut overlaps,
         } = Matcher::build(
             point.ty.width,
             point.ty.signed,
@@ -1191,15 +1215,25 @@ pub(crate) fn build(
             &|bin| removes[bin as usize],
             options.detect_overlap,
         );
+        overlaps.merge(transition_overlaps);
         for (bin, holds) in bins.iter_mut().zip(holds) {
             if bin.class == BinClass::Value {
                 bin.empty = !holds;
             }
         }
         let subject = || format!("coverpoint `{}`", point.name);
+        if wild_transition_overlap {
+            warnings.push(Warning {
+                subject: subject(),
+                text: format!(
+                    "a wildcard transition value of more than {MAX_WILDCARD_EXPANSION} ranges of \
+                     values is matched as a pattern: option.detect_overlap does not see its values"
+                ),
+            });
+        }
         for (first, second) in overlaps.pairs {
             let name = |bin: u32| bin_name(point, &bins[bin as usize].id);
-            shape.warnings.push(Warning {
+            warnings.push(Warning {
                 subject: subject(),
                 text: format!(
                     "bins `{}` and `{}` overlap (option.detect_overlap)",
@@ -1209,12 +1243,12 @@ pub(crate) fn build(
             });
         }
         if overlaps.more {
-            shape.warnings.push(Warning {
+            warnings.push(Warning {
                 subject: subject(),
                 text: "more bins overlap (option.detect_overlap)".into(),
             });
         }
-        shape.points.push(PointShape {
+        points.push(PointShape {
             bins,
             matcher,
             defaults,
@@ -1222,10 +1256,36 @@ pub(crate) fn build(
             transitions,
         });
     }
+    Ok(BuiltPoints {
+        points,
+        counters,
+        arrays,
+        warnings,
+    })
+}
+
+/// Complete building a shape from pre-built coverpoints `built`, adding crosses
+/// and any `extra_warnings` produced while evaluating cross `with` filters.
+pub(crate) fn build_from_points(
+    descriptor: &TypeDescriptor,
+    construction: &Construction<'_>,
+    built: BuiltPoints,
+    extra_warnings: Vec<Warning>,
+) -> Result<Shape, String> {
+    let mut shape = Shape {
+        points: built.points,
+        crosses: Vec::with_capacity(descriptor.crosses.len()),
+        counters: built.counters,
+        arrays: built.arrays,
+        warnings: built.warnings,
+    };
+    shape.warnings.extend(extra_warnings);
     let inputs = CrossInputs {
         descriptor,
         points: &shape.points,
         inputs: construction.inputs,
+        sets: construction.sets,
+        cross_filters: construction.cross_filters,
     };
     for (cross, &retain) in descriptor.crosses.iter().zip(construction.retain) {
         let cross = inputs.build(cross, retain, &mut shape.counters, &mut shape.warnings)?;
@@ -1234,11 +1294,24 @@ pub(crate) fn build(
     Ok(shape)
 }
 
+/// Build the shape of an instance of `descriptor` from what its
+/// construction hands over. An error is a limit that the construction
+/// exceeds or a value it may not have.
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn build(
+    descriptor: &TypeDescriptor,
+    construction: &Construction<'_>,
+) -> Result<Shape, String> {
+    let built = build_points(descriptor, construction)?;
+    build_from_points(descriptor, construction, built, Vec::new())
+}
+
 struct PointBuilder<'a> {
     point: &'a PointDescriptor,
     bins: Vec<BinShape>,
     values: Values,
-    defaults: Vec<u32>,
+    defaults: Vec<DefaultEntry>,
     default_array: bool,
     transitions: TransitionBuilder,
     arrays: &'a mut u32,
@@ -1377,20 +1450,62 @@ impl PointBuilder<'_> {
     }
 
     /// The bin of the `default` declaration `decl` (19.5).
-    fn default(&mut self, decl: u32, bin: &BinDescriptor) -> Result<(), String> {
-        let class = if bin.array == BinArray::Scalar {
-            BinClass::Default
-        } else {
-            self.default_array = true;
-            *self.arrays += 1;
-            BinClass::DefaultArray(*self.arrays - 1)
-        };
-        let id = BinId {
-            decl,
-            tag: NameTag::Scalar,
-        };
-        let index = self.bin(id, class, Some(bin))?;
-        self.defaults.push(index);
+    fn default(
+        &mut self,
+        decl: u32,
+        bin: &BinDescriptor,
+        construction: &Construction<'_>,
+    ) -> Result<(), String> {
+        match &bin.array {
+            BinArray::Scalar => {
+                let id = BinId {
+                    decl,
+                    tag: NameTag::Scalar,
+                };
+                let index = self.bin(id, BinClass::Default, Some(bin))?;
+                self.defaults.push(DefaultEntry::Single(index));
+            }
+            BinArray::Open => {
+                self.default_array = true;
+                *self.arrays += 1;
+                let class = BinClass::DefaultArray(*self.arrays - 1);
+                let id = BinId {
+                    decl,
+                    tag: NameTag::Scalar,
+                };
+                let index = self.bin(id, class, Some(bin))?;
+                self.defaults.push(DefaultEntry::Single(index));
+            }
+            BinArray::Fixed(count) => {
+                let subject = format!(
+                    "{} `{}` of coverpoint `{}`",
+                    bin.kind.keyword(),
+                    bin.name,
+                    self.point.name
+                );
+                let count = operand_value(count, construction.inputs)?;
+                let size = array_size(count).map_err(|reason| format!("{subject} {reason}"))?;
+                let values = BigUint::from(1u8) << self.point.ty.width;
+                let per = (values / size).max(BigUint::from(1u8));
+                let mut first = 0;
+                for index in 0..size {
+                    let id = BinId {
+                        decl,
+                        tag: NameTag::Index(index),
+                    };
+                    let bin_index = self.bin(id, BinClass::Default, Some(bin))?;
+                    if index == 0 {
+                        first = bin_index;
+                    }
+                }
+                self.default_array = true;
+                self.defaults.push(DefaultEntry::Fixed {
+                    first,
+                    count: size,
+                    per: KeyValue::new(&per),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -1439,16 +1554,7 @@ impl PointBuilder<'_> {
                     .map_err(|reason| format!("{subject} {reason}"))?;
                 list.push(step);
             }
-            // "Transition bin specifications of length 0 shall be illegal",
-            // and a repetition range stands for each of its counts.
-            if let [only] = &list[..]
-                && only.low == 1
-            {
-                return Err(format!(
-                    "{subject} has a transition of length 0 (IEEE 1800-2023 19.5.2)"
-                ));
-            }
-            compiled.push(list);
+            compiled.extend(transitions::expand_zero_repeats(list, &subject)?);
         }
         match &bin.array {
             BinArray::Scalar => {

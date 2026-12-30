@@ -46,6 +46,43 @@ impl Ff<'_, '_> {
         self.request_host(HostRequestKind::Sdf, site)
     }
 
+    fn coverage_db_task(
+        &mut self,
+        task: sv::ir::SystemTask,
+        args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
+    ) -> Result<(), sv::AnalyzerError> {
+        use celox_design::{HostRequestKind, HostRequestSite, SiteProcess};
+        if !self.can_request() {
+            return Err(unsupported(format!("`{task}` outside a scheduled process")));
+        }
+        let first = args
+            .first()
+            .ok_or_else(|| unsupported(format!("`{task}` requires a filename argument")))?;
+        let file = self.file_io_arg(first)?;
+        let operation = if task == sv::ir::SystemTask::SetCoverageDbName {
+            0
+        } else {
+            1
+        };
+        let site = self
+            .sites
+            .host_request
+            .iter()
+            .filter(|site| site.kind == HostRequestKind::CoverageDb)
+            .count() as u32;
+        self.sites.host_request.push(HostRequestSite {
+            process: SiteProcess::own(self.sites.process),
+            kind: HostRequestKind::CoverageDb,
+            operation,
+            args: vec![file],
+            results: Vec::new(),
+            strings: Vec::new(),
+            scope: None,
+            home: self.m.site_home.clone(),
+        });
+        self.request_host(HostRequestKind::CoverageDb, site)
+    }
+
     pub(super) fn vcd_task(
         &mut self,
         operation: sv::ir::VcdTask,
@@ -399,6 +436,13 @@ impl Ff<'_, '_> {
             sv::ir::SystemTask::SdfAnnotate | sv::ir::SystemTask::SdfPath
         ) {
             self.sdf_task(task, args)?;
+            return Ok(true);
+        }
+        if matches!(
+            task,
+            sv::ir::SystemTask::SetCoverageDbName | sv::ir::SystemTask::LoadCoverageDb
+        ) {
+            self.coverage_db_task(task, args)?;
             return Ok(true);
         }
         if matches!(

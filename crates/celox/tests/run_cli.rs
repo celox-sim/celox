@@ -2665,3 +2665,163 @@ fn run_mixed_veryl_and_sv_manifest_with_veryl_metadata() {
         "expected direct JIT mode:\n{stdout}"
     );
 }
+
+#[test]
+fn sv_coverage_db_cli_run_merge_report_and_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let src1 = dir.path().join("run1.sv");
+    let src2 = dir.path().join("run2.sv");
+    let db1 = dir.path().join("run1.ccdb");
+    let db2 = dir.path().join("run2.ccdb");
+    let merged = dir.path().join("merged.ccdb");
+    let loaded_out = dir.path().join("loaded.ccdb");
+
+    let mk_src = |sample_val: u8| {
+        format!(
+            r#"`timescale 1ns/1ns
+module Top;
+    bit [1:0] v;
+    covergroup cg;
+        cp: coverpoint v {{
+            bins lo = {{0, 1}};
+            bins hi = {{2, 3}};
+        }}
+    endgroup
+    cg c = new;
+    initial begin
+        v = {sample_val};
+        c.sample();
+        $display("COV=%0.1f", cg::get_coverage());
+        $finish;
+    end
+endmodule
+"#
+        )
+    };
+    std::fs::write(&src1, mk_src(0)).unwrap();
+    std::fs::write(&src2, mk_src(3)).unwrap();
+
+    // Run 1 saves db1 (50%).
+    let out1 = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "run",
+            src1.to_str().unwrap(),
+            "--top",
+            "Top",
+            "--coverage-db",
+        ])
+        .arg(&db1)
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "run1 failed:\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out1.stdout).contains("COV=50.0"));
+
+    // Run 2 saves db2 (50%).
+    let out2 = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "run",
+            src2.to_str().unwrap(),
+            "--top",
+            "Top",
+            "--coverage-db",
+        ])
+        .arg(&db2)
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "run2 failed:\n{}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out2.stdout).contains("COV=50.0"));
+
+    // Run 2 with --load-coverage-db db1 sees 100% live coverage and writes combined DB.
+    let out_loaded = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "run",
+            src2.to_str().unwrap(),
+            "--top",
+            "Top",
+            "--load-coverage-db",
+            db1.to_str().unwrap(),
+            "--coverage-db",
+            loaded_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_loaded.status.success(),
+        "loaded run failed:\n{}",
+        String::from_utf8_lossy(&out_loaded.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out_loaded.stdout).contains("COV=100.0"));
+
+    // `celox coverage merge` combines db1 + db2 -> merged (100%).
+    let out_merge = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args(["coverage", "merge"])
+        .arg(&db1)
+        .arg(&db2)
+        .args(["-o", merged.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out_merge.status.success(),
+        "merge failed:\n{}",
+        String::from_utf8_lossy(&out_merge.stderr)
+    );
+
+    // `celox coverage report --details --min-coverage 100` succeeds on merged.
+    let out_report = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "coverage",
+            "report",
+            merged.to_str().unwrap(),
+            "--details",
+            "--min-coverage",
+            "100",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_report.status.success(),
+        "report failed:\n{}",
+        String::from_utf8_lossy(&out_report.stderr)
+    );
+    let rep_text = String::from_utf8_lossy(&out_report.stdout);
+    assert!(rep_text.contains("Overall coverage: 100.00%"), "{rep_text}");
+    assert!(rep_text.contains("[HIT] lo: 1"), "{rep_text}");
+    assert!(rep_text.contains("[HIT] hi: 1"), "{rep_text}");
+
+    // `--min-coverage 80` fails with exit code 1 on db1 (50%).
+    let out_gate = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "coverage",
+            "report",
+            db1.to_str().unwrap(),
+            "--min-coverage",
+            "80",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_gate.status.success());
+
+    // `celox coverage diff db1 merged` shows +50.00% and `+ covered: hi`.
+    let out_diff = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args(["coverage", "diff"])
+        .arg(&db1)
+        .arg(&merged)
+        .output()
+        .unwrap();
+    assert!(
+        out_diff.status.success(),
+        "diff failed:\n{}",
+        String::from_utf8_lossy(&out_diff.stderr)
+    );
+    let diff_text = String::from_utf8_lossy(&out_diff.stdout);
+    assert!(diff_text.contains("+50.00%"), "{diff_text}");
+    assert!(diff_text.contains("+ covered: hi"), "{diff_text}");
+}

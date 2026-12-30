@@ -94,6 +94,21 @@ fn ratio(parts: Parts) -> f64 {
 }
 
 /// The score of an item of weight `weight` with the bins `parts`.
+pub(super) fn score_parts(parts: Parts, weight: i32) -> Score {
+    score(parts, weight)
+}
+
+/// Weighted average of `(score, weight)` pairs for an enclosing item of `weight`.
+pub(super) fn average_scores(items: impl Iterator<Item = (Score, i32)>, weight: i32) -> Score {
+    let mut average = Average::default();
+    for (item_score, item_weight) in items {
+        average.parts.add(item_score.parts);
+        average.add(item_score, item_weight);
+    }
+    average.finish(weight)
+}
+
+/// The score of an item of weight `weight` with the bins `parts`.
 fn score(parts: Parts, weight: i32) -> Score {
     if parts.total == 0 {
         zero(weight)
@@ -577,9 +592,154 @@ fn merged_item(registry: &Registry, entry: &TypeEntry, item: usize, unions: &[u1
     }
 }
 
+/// Merge live coverpoint bins of `entry` with loaded DB bins `loaded_item`
+/// (by bin name, summing hits, taking `max(at_least)`).
+fn merged_point_with_loaded(
+    registry: &Registry,
+    entry: &TypeEntry,
+    point: usize,
+    loaded_item: &super::CoverageDbItem,
+) -> Parts {
+    let at_least = if entry.instances.is_empty() {
+        loaded_item.at_least
+    } else {
+        merged_at_least(registry, entry, point).max(loaded_item.at_least)
+    };
+    let descriptor_point = &entry.descriptor.points[point];
+    let mut bins: Vec<(String, u64)> = Vec::new();
+    let mut index: FxHashMap<String, usize> = FxHashMap::default();
+    for (bin_id, hits) in merged(registry, entry, point).bins {
+        let name = super::shape::bin_name(descriptor_point, bin_id);
+        match index.get(&name) {
+            Some(&at) => bins[at].1 = bins[at].1.saturating_add(hits),
+            None => {
+                index.insert(name.clone(), bins.len());
+                bins.push((name, hits));
+            }
+        }
+    }
+    for bin in loaded_item
+        .bins
+        .iter()
+        .filter(|b| b.kind == super::BinReportKind::Bins)
+    {
+        match index.get(&bin.name) {
+            Some(&at) => bins[at].1 = bins[at].1.saturating_add(bin.hits),
+            None => {
+                index.insert(bin.name.clone(), bins.len());
+                bins.push((bin.name.clone(), bin.hits));
+            }
+        }
+    }
+    Parts {
+        covered: bins
+            .iter()
+            .filter(|(_, hits)| covered(*hits, at_least))
+            .count() as u64,
+        total: bins.len() as u64,
+    }
+}
+
+/// Merge live cross bins of `entry` with loaded DB cross bins `loaded_item`.
+fn merged_cross_with_loaded(
+    registry: &Registry,
+    entry: &TypeEntry,
+    cross: usize,
+    item: usize,
+    unions: &[u128],
+    loaded_item: &super::CoverageDbItem,
+) -> CrossParts {
+    let at_least = if entry.instances.is_empty() {
+        loaded_item.at_least
+    } else {
+        merged_at_least(registry, entry, item).max(loaded_item.at_least)
+    };
+    let descriptor = &entry.descriptor;
+    let mut auto_hits: FxHashMap<String, u64> = FxHashMap::default();
+    for hit in united_hits(registry, entry, cross, false) {
+        let crossed = crossed(entry, hit.shape, cross);
+        let name = crossed.name(descriptor, crossed.cross.product(hit.key));
+        let slot = auto_hits.entry(name).or_insert(0);
+        *slot = slot.saturating_add(hit.hits);
+    }
+    for bin in loaded_item
+        .auto_bins
+        .iter()
+        .filter(|b| b.kind == super::BinReportKind::Bins)
+    {
+        let slot = auto_hits.entry(bin.name.clone()).or_insert(0);
+        *slot = slot.saturating_add(bin.hits);
+    }
+    let live_auto = unions.get(cross).copied().unwrap_or(0);
+    let automatic = live_auto
+        .max(u128::from(loaded_item.auto_bin_total))
+        .max(auto_hits.len() as u128);
+    let mut parts = CrossParts {
+        covered: if at_least <= 0 {
+            automatic
+        } else {
+            auto_hits
+                .values()
+                .filter(|&&hits| covered(hits, at_least))
+                .count() as u128
+        },
+        total: automatic,
+    };
+    let mut declared_hits: FxHashMap<String, u64> = FxHashMap::default();
+    for (bin_idx, declared) in descriptor.crosses[cross].bins.iter().enumerate() {
+        if declared.kind == BinKind::Bins
+            && let Some(hits) = united_bin(registry, entry, cross, bin_idx)
+        {
+            let slot = declared_hits.entry(declared.name.clone()).or_insert(0);
+            *slot = slot.saturating_add(hits);
+        }
+    }
+    for bin in loaded_item
+        .bins
+        .iter()
+        .filter(|b| b.kind == super::BinReportKind::Bins)
+    {
+        let slot = declared_hits.entry(bin.name.clone()).or_insert(0);
+        *slot = slot.saturating_add(bin.hits);
+    }
+    for hits in declared_hits.values() {
+        parts.total = parts.total.saturating_add(1);
+        parts.covered = parts
+            .covered
+            .saturating_add(u128::from(covered(*hits, at_least)));
+    }
+    parts
+}
+
 /// The score of item `item` of the type `entry`, where `unions` are the
-/// automatic bins of its crosses united if it merges its instances.
+/// automatic bins of its crosses united if it merges its instances or has a
+/// loaded coverage database.
 fn item_of_type(registry: &Registry, entry: &TypeEntry, item: usize, unions: &[u128]) -> Score {
+    if let Some(loaded) = registry.loaded_for(entry) {
+        let weight = entry.options.items[item].weight;
+        return match item.checked_sub(entry.descriptor.points.len()) {
+            None => {
+                let name = &entry.descriptor.points[item].name;
+                match loaded.find_item(name, super::CoverItemKind::Coverpoint) {
+                    Some(loaded_item) => score(
+                        merged_point_with_loaded(registry, entry, item, loaded_item),
+                        weight,
+                    ),
+                    None => merged_item(registry, entry, item, unions),
+                }
+            }
+            Some(cross) => {
+                let name = &entry.descriptor.crosses[cross].name;
+                match loaded.find_item(name, super::CoverItemKind::Cross) {
+                    Some(loaded_item) => {
+                        merged_cross_with_loaded(registry, entry, cross, item, unions, loaded_item)
+                            .score(weight)
+                    }
+                    None => merged_item(registry, entry, item, unions),
+                }
+            }
+        };
+    }
     if entry.options.merge_instances {
         return merged_item(registry, entry, item, unions);
     }
@@ -606,10 +766,10 @@ fn merged_group(entry: &TypeEntry, items: impl Iterator<Item = Score>) -> Score 
 }
 
 fn group_of_type(registry: &Registry, entry: &TypeEntry, unions: &[u128]) -> Score {
-    if entry.options.merge_instances {
+    if entry.options.merge_instances || registry.loaded_for(entry).is_some() {
         return merged_group(
             entry,
-            (0..entry.options.items.len()).map(|item| merged_item(registry, entry, item, unions)),
+            (0..entry.options.items.len()).map(|item| item_of_type(registry, entry, item, unions)),
         );
     }
     // The type coverage "depends on the instances only, not its
@@ -627,7 +787,7 @@ fn group_of_type(registry: &Registry, entry: &TypeEntry, unions: &[u128]) -> Sco
 /// The automatic bins of the crosses of `entry` united, where its
 /// coverage is of the union (see [`unions`]).
 fn merged_unions<'a>(registry: &Registry, entry: &'a TypeEntry) -> Cow<'a, [u128]> {
-    if entry.options.merge_instances {
+    if entry.options.merge_instances || registry.loaded_for(entry).is_some() {
         unions(registry, entry, &mut 0)
     } else {
         Cow::Borrowed(&[])
@@ -659,7 +819,7 @@ pub(super) fn type_scores(registry: &Registry, ty: usize, unions: &[u128]) -> Ty
     let items: Vec<Score> = (0..entry.options.items.len())
         .map(|item| item_of_type(registry, entry, item, unions))
         .collect();
-    let group = if entry.options.merge_instances {
+    let group = if entry.options.merge_instances || registry.loaded_for(entry).is_some() {
         merged_group(entry, items.iter().copied())
     } else {
         group_of_type(registry, entry, unions)
@@ -686,11 +846,15 @@ pub(super) fn average_types(groups: impl Iterator<Item = (Score, i32)>) -> f64 {
 /// `type_option.weight`, or 100 where none takes part, as without any
 /// instance or with every weight 0 (19.11).
 pub(super) fn overall(registry: &Registry) -> f64 {
-    average_types(registry.types.iter().map(|entry| {
+    let registered = registry.types.iter().map(|entry| {
         let unions = merged_unions(registry, entry);
         (
             group_of_type(registry, entry, &unions),
             entry.options.weight,
         )
-    }))
+    });
+    let unmatched = registry
+        .unmatched_loaded()
+        .map(|loaded| (super::database::group_merged_score(loaded), loaded.weight));
+    average_types(registered.chain(unmatched))
 }

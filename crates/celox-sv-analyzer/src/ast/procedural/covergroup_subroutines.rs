@@ -109,7 +109,7 @@ struct Site<'x> {
 
 impl Site<'_> {
     fn declaration(&self) -> &CovergroupDeclaration {
-        self.tree.declarations().covergroup(self.model.declaration)
+        self.model.declaration(self.tree.declarations())
     }
 
     /// Subroutine `parts` of the type: `body` makes its statements from its
@@ -824,6 +824,669 @@ fn counts(
     Ok(subroutine)
 }
 
+/// Cross-local types (`CrossValType`, `CrossQueueType`) and cross-body function
+/// metadata (IEEE 1800-2023 19.6.1.3, 19.6.1.4).
+pub(super) struct CrossEnv {
+    pub val_type: Type,
+    pub queue_type: Type,
+    pub functions: HashMap<String, CrossFunction>,
+}
+
+/// Metadata for a function declared inside a cross body.
+pub(super) struct CrossFunction {
+    pub mangled: String,
+    pub return_meta: FunctionReturnMetadata,
+    pub param_shapes: Arc<Vec<VariableDimensions>>,
+    pub directions: Vec<ParamDirection>,
+    pub param_names: Vec<String>,
+}
+
+/// Rewrite calls to cross-body functions inside `expr` to their mangled
+/// subroutine names and prepend `hidden_args` (`this` if embedded, plus
+/// non-ref covergroup formals).
+pub(super) fn rewrite_cross_calls_expr(
+    expr: &mut Expr,
+    functions: &HashMap<String, CrossFunction>,
+    hidden_args: &[Expr],
+) {
+    if functions.is_empty() {
+        return;
+    }
+    match expr {
+        Expr::Ident(_) | Expr::Literal(_) => {}
+        Expr::Select { expr: inner, .. }
+        | Expr::Resize { expr: inner, .. }
+        | Expr::Unary { expr: inner, .. } => {
+            rewrite_cross_calls_expr(inner, functions, hidden_args);
+        }
+        Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => {
+            for part in parts {
+                rewrite_cross_calls_expr(part, functions, hidden_args);
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            rewrite_cross_calls_expr(left, functions, hidden_args);
+            rewrite_cross_calls_expr(right, functions, hidden_args);
+        }
+        Expr::Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            rewrite_cross_calls_expr(condition, functions, hidden_args);
+            rewrite_cross_calls_expr(then_expr, functions, hidden_args);
+            rewrite_cross_calls_expr(else_expr, functions, hidden_args);
+        }
+        Expr::Inside { expr: inner, items } => {
+            rewrite_cross_calls_expr(inner, functions, hidden_args);
+            for item in items {
+                match item {
+                    InsideItem::Value(e) => rewrite_cross_calls_expr(e, functions, hidden_args),
+                    InsideItem::Range { low, high } => {
+                        rewrite_cross_calls_expr(low, functions, hidden_args);
+                        rewrite_cross_calls_expr(high, functions, hidden_args);
+                    }
+                }
+            }
+        }
+        Expr::Call {
+            callee,
+            args,
+            arg_order,
+        } => {
+            for arg in args.iter_mut().flatten() {
+                rewrite_cross_calls_expr(arg, functions, hidden_args);
+            }
+            if let Callee::Subroutine(name) = callee
+                && let Some(info) = functions.get(name.as_str())
+            {
+                *name = info.mangled.clone();
+                if !hidden_args.is_empty() {
+                    let shift = hidden_args.len();
+                    let mut prefixed: Vec<Option<Expr>> =
+                        hidden_args.iter().cloned().map(Some).collect();
+                    prefixed.append(args);
+                    *args = prefixed;
+                    if !arg_order.is_empty() {
+                        let mut new_order: Vec<usize> = (0..shift).collect();
+                        new_order.extend(arg_order.iter().map(|&idx| idx + shift));
+                        *arg_order = new_order;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Rewrite calls to cross-body functions inside `stmt`.
+pub(super) fn rewrite_cross_calls_stmt(
+    stmt: &mut Stmt,
+    functions: &HashMap<String, CrossFunction>,
+    hidden_args: &[Expr],
+) {
+    if functions.is_empty() {
+        return;
+    }
+    stmt.visit_mut(
+        &mut |expr| rewrite_cross_calls_expr(expr, functions, hidden_args),
+        &mut |_| {},
+        &mut |_| {},
+    );
+    rewrite_stmt_calls(stmt, functions, hidden_args);
+}
+
+fn rewrite_stmt_calls(
+    stmt: &mut Stmt,
+    functions: &HashMap<String, CrossFunction>,
+    hidden_args: &[Expr],
+) {
+    match stmt {
+        Stmt::Call {
+            name,
+            args,
+            arg_order,
+            ..
+        } => {
+            if let Some(info) = functions.get(name.as_str()) {
+                *name = info.mangled.clone();
+                if !hidden_args.is_empty() {
+                    let shift = hidden_args.len();
+                    let mut prefixed: Vec<Option<Expr>> =
+                        hidden_args.iter().cloned().map(Some).collect();
+                    prefixed.append(args);
+                    *args = prefixed;
+                    if !arg_order.is_empty() {
+                        let mut new_order: Vec<usize> = (0..shift).collect();
+                        new_order.extend(arg_order.iter().map(|&idx| idx + shift));
+                        *arg_order = new_order;
+                    }
+                }
+            }
+        }
+        Stmt::DelayedNonblocking {
+            control,
+            assignment,
+            ..
+        } => {
+            rewrite_stmt_calls(control, functions, hidden_args);
+            rewrite_stmt_calls(assignment, functions, hidden_args);
+        }
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            for s in then_body.iter_mut().chain(else_body.iter_mut()) {
+                rewrite_stmt_calls(s, functions, hidden_args);
+            }
+        }
+        Stmt::Case { items, default, .. } => {
+            for item in items {
+                for s in &mut item.body {
+                    rewrite_stmt_calls(s, functions, hidden_args);
+                }
+            }
+            if let Some(default_body) = default {
+                for s in default_body {
+                    rewrite_stmt_calls(s, functions, hidden_args);
+                }
+            }
+        }
+        Stmt::Loop {
+            init, step, body, ..
+        } => {
+            for s in init
+                .iter_mut()
+                .chain(step.iter_mut())
+                .chain(body.iter_mut())
+            {
+                rewrite_stmt_calls(s, functions, hidden_args);
+            }
+        }
+        Stmt::Block { body, .. } | Stmt::Postponed(body) => {
+            for s in body {
+                rewrite_stmt_calls(s, functions, hidden_args);
+            }
+        }
+        Stmt::WaitImplicit { reads, .. } => {
+            for s in reads {
+                rewrite_stmt_calls(s, functions, hidden_args);
+            }
+        }
+        Stmt::Fork { branches, .. } => {
+            for branch in branches {
+                for s in branch {
+                    rewrite_stmt_calls(s, functions, hidden_args);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Synthesize `CrossValType`/`CrossQueueType` and lower every `CrossItem::Function`
+/// of every cross in `site` (IEEE 1800-2023 19.6.1.3, 19.6.1.4).
+fn prepare_crosses(
+    site: &Site<'_>,
+    session: &mut Session,
+    state: &mut BodyState<'_>,
+    sampled: &Sampled,
+    object: &Option<Type>,
+) -> Converted<(Vec<CrossEnv>, Vec<Subroutine>)> {
+    let native = site.tree.declarations();
+    let layout = covergroups::Layout::of_with_hidden(
+        native,
+        site.declaration(),
+        &site.model.hidden_points,
+        site.model.base_crosses,
+    );
+    let mut envs = Vec::new();
+    let mut lowered = Vec::new();
+    let mut cross_index = 0usize;
+    for item in &site.declaration().items {
+        let celox_sv_syntax::CoverageItem::Cross(cross) = item else {
+            continue;
+        };
+        let cross_points = &layout.crosses[cross_index].1;
+        let mut used_names = HashSet::default();
+        let fields: Vec<(String, Type, Option<Expr>)> = cross_points
+            .iter()
+            .enumerate()
+            .map(|(pos, &pt)| {
+                let base = sampled.points[pt as usize].name.clone();
+                let field_name = if used_names.insert(base.clone()) {
+                    base
+                } else {
+                    format!("${pos}")
+                };
+                (field_name, sampled.items[pt as usize].clone(), None)
+            })
+            .collect();
+        let owner: Arc<str> =
+            format!("{}::$cross{cross_index}::CrossValType", site.model.name).into();
+        let mut val_type = unpacked_structs::native_type(
+            &site.tree.functions,
+            owner,
+            None,
+            fields,
+            site.declaration_env,
+        )
+        .ok_or_else(|| {
+            unsupported(
+                "covergroup CrossValType for these coverpoint types (IEEE 1800-2023 19.6.1.3)",
+            )
+        })?;
+        semantic_types::bind_declared(
+            &mut session.types,
+            &site.tree.functions,
+            &mut val_type,
+            site.declaration_env,
+        );
+        let queue_type =
+            containers::queue_of(val_type.clone(), site.tree, session, site.item_dimensions)?;
+
+        let mut cross_aliases = site.item_dimensions.type_aliases.clone();
+        cross_aliases.insert("CrossValType".to_owned(), val_type.clone());
+        cross_aliases.insert("CrossQueueType".to_owned(), queue_type.clone());
+
+        let mut functions: HashMap<String, CrossFunction> = HashMap::default();
+        let mut parsed: Vec<(
+            &celox_sv_syntax::Subroutine,
+            String,
+            String,
+            Vec<(String, ParamDirection, Type, Option<ExprId>)>,
+            Option<Type>,
+        )> = Vec::new();
+        for body_item in &cross.body_items {
+            let CrossItem::Function(func) = body_item else {
+                continue;
+            };
+            let fn_name = instances::normalize_identifier(&func.name.spelling);
+            let mangled = format!("{}::$cross{cross_index}::{fn_name}", site.model.name);
+            let params = subroutines::subroutine_param_declarations(
+                func,
+                site.tree,
+                session,
+                &site.item_dimensions.const_env,
+                &cross_aliases,
+            )?;
+            let mut formal_names = HashSet::default();
+            if let Some((dup, ..)) = params
+                .iter()
+                .find(|(n, ..)| !formal_names.insert(n.as_str()))
+            {
+                return Err(unsupported(format!("duplicate function argument `{dup}`")));
+            }
+            let return_type = match func.return_type {
+                Some(id)
+                    if matches!(
+                        native.data_type(id).kind,
+                        celox_sv_syntax::DataTypeKind::Implicit
+                    ) =>
+                {
+                    Some(type_binding::implicit_subroutine_type(
+                        id,
+                        site.tree,
+                        session,
+                        &site.item_dimensions.const_env,
+                        &cross_aliases,
+                    )?)
+                }
+                Some(id) => type_binding::procedural_type(
+                    id,
+                    native,
+                    site.tree,
+                    session,
+                    &site.item_dimensions.const_env,
+                    &cross_aliases,
+                )?,
+                None => None,
+            };
+            let cross_ctx = PackedDimensions::new(
+                HashMap::default(),
+                &site.item_dimensions.const_env,
+                &cross_aliases,
+            );
+            let return_type = return_type
+                .map(|ty| {
+                    unpacked_structs::record_array_storage(
+                        ty,
+                        site.tree,
+                        &session.types,
+                        &cross_ctx,
+                    )
+                })
+                .transpose()?;
+            let arguments = params
+                .iter()
+                .map(|(n, direction, _, default)| FunctionArgumentMetadata {
+                    name: n.clone(),
+                    direction: *direction,
+                    has_default: default.is_some(),
+                })
+                .collect();
+            let return_meta = FunctionReturnMetadata::from_type(
+                site.tree,
+                session,
+                return_type.as_ref(),
+                arguments,
+                &cross_ctx,
+            );
+            let param_shapes = Arc::new(
+                params
+                    .iter()
+                    .map(|(_, _, ty, _)| dimensions_from_type(ty))
+                    .collect::<Vec<_>>(),
+            );
+            let directions = params.iter().map(|(_, dir, _, _)| *dir).collect::<Vec<_>>();
+            let param_names = params
+                .iter()
+                .map(|(n, _, _, _)| n.clone())
+                .collect::<Vec<_>>();
+            functions.insert(
+                fn_name.clone(),
+                CrossFunction {
+                    mangled: mangled.clone(),
+                    return_meta,
+                    param_shapes,
+                    directions,
+                    param_names,
+                },
+            );
+            parsed.push((func, fn_name, mangled, params, return_type));
+        }
+
+        if !parsed.is_empty() {
+            let mut cross_dims = site.item_dimensions.clone();
+            cross_dims.type_aliases = cross_aliases.clone();
+            for (fn_name, info) in &functions {
+                cross_dims
+                    .function_return_types
+                    .insert(fn_name.clone(), info.return_meta.clone());
+                Arc::make_mut(&mut cross_dims.subroutine_param_shapes)
+                    .insert(fn_name.clone(), Arc::clone(&info.param_shapes));
+                Arc::make_mut(&mut cross_dims.subroutine_directions)
+                    .insert(fn_name.clone(), info.directions.clone());
+                Arc::make_mut(&mut cross_dims.subroutine_param_names)
+                    .insert(fn_name.clone(), info.param_names.clone());
+            }
+            for (func, fn_name, mangled, params, return_type) in parsed {
+                let sub = lower_cross_function(
+                    site,
+                    session,
+                    state,
+                    &cross_dims,
+                    &functions,
+                    object,
+                    func,
+                    &fn_name,
+                    &mangled,
+                    params,
+                    return_type,
+                )?;
+                lowered.push(sub);
+            }
+        }
+
+        envs.push(CrossEnv {
+            val_type,
+            queue_type,
+            functions,
+        });
+        cross_index += 1;
+    }
+    Ok((envs, lowered))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_cross_function(
+    site: &Site<'_>,
+    session: &mut Session,
+    state: &mut BodyState<'_>,
+    cross_dims: &PackedDimensions,
+    functions: &HashMap<String, CrossFunction>,
+    object: &Option<Type>,
+    func: &celox_sv_syntax::Subroutine,
+    fn_name: &str,
+    mangled: &str,
+    params: Vec<(String, ParamDirection, Type, Option<ExprId>)>,
+    return_type: Option<Type>,
+) -> Converted<Subroutine> {
+    let Site {
+        model,
+        tree,
+        declaration_env,
+        item,
+        literals,
+        class,
+        ..
+    } = *site;
+    let mut builder = BodyBuilder::new(
+        tree,
+        session,
+        cross_dims,
+        state,
+        system_functions::Body::Subroutine,
+    );
+    builder.automatic = true;
+    builder.set_owner(mangled.to_owned());
+    let first_local = builder.state.locals.len();
+    builder.push_scope();
+    if let Some(class) = class {
+        builder.enter_class_scope(class);
+    }
+    let mut lowered_params = Vec::new();
+    let mut hidden_args = Vec::new();
+    if let Some(obj_ty) = object {
+        let this_local = builder.declare(classes::THIS, obj_ty.clone());
+        hidden_args.push(Expr::Ident(this_local.clone()));
+        lowered_params.push(SubroutineParam {
+            name: this_local,
+            source_name: classes::THIS.to_owned(),
+            direction: ParamDirection::Input,
+            r#type: ir(builder.session, tree, obj_ty.clone(), declaration_env, item),
+            default: None,
+            leaves: Vec::new(),
+        });
+    }
+    for formal in &model.new_formals {
+        if formal.direction.is_reference() {
+            continue;
+        }
+        let local = builder.declare(&formal.name, formal.r#type.clone());
+        hidden_args.push(Expr::Ident(local.clone()));
+        lowered_params.push(SubroutineParam {
+            name: local,
+            source_name: formal.name.clone(),
+            direction: ParamDirection::Input,
+            r#type: ir(
+                builder.session,
+                tree,
+                formal.r#type.clone(),
+                declaration_env,
+                item,
+            ),
+            default: None,
+            leaves: Vec::new(),
+        });
+    }
+    // Bind defaults before declaring the function's own formals.
+    let defaults = params
+        .iter()
+        .map(|(_, _, ty, default)| {
+            default
+                .map(|root| {
+                    let shape = (!ty.unpacked_ranges.is_empty()
+                        || ty.is_unpacked_struct_in(&builder.session.types)
+                        || ty.container().is_some())
+                    .then(|| dimensions_from_type(ty));
+                    let mut value = expression_binding::bind_value(
+                        root,
+                        tree.declarations(),
+                        tree,
+                        builder.session,
+                        &builder.dims,
+                        shape.as_ref(),
+                    )?;
+                    builder.names.rename_expr(&mut value);
+                    rewrite_cross_calls_expr(&mut value, functions, &hidden_args);
+                    Ok(value)
+                })
+                .transpose()
+        })
+        .collect::<Converted<Vec<_>>>()?;
+
+    builder.push_scope();
+    let mut aggregate_formals = Vec::new();
+    let mut formal_types: HashMap<String, Type> = HashMap::default();
+    for ((source, direction, r#type, _), default) in params.into_iter().zip(defaults) {
+        let local = builder.declare(&source, r#type.clone());
+        if direction.is_reference() {
+            builder.reference_formals.insert(local.clone());
+        }
+        if r#type.unpacked_ranges.is_empty() && r#type.is_unpacked_struct_in(&builder.session.types)
+        {
+            aggregate_formals.push((lowered_params.len(), r#type.clone()));
+        }
+        formal_types.insert(local.clone(), scoped_type(r#type.clone(), declaration_env));
+        lowered_params.push(SubroutineParam {
+            name: local,
+            source_name: source,
+            direction,
+            r#type: ir(builder.session, tree, r#type, declaration_env, item),
+            default,
+            leaves: Vec::new(),
+        });
+    }
+    let return_var = return_type
+        .as_ref()
+        .map(|ty| builder.declare(fn_name, ty.clone()));
+    if let (Some(name), Some(ty)) = (&return_var, &return_type) {
+        formal_types.insert(name.clone(), scoped_type(ty.clone(), declaration_env));
+    }
+    builder.return_shape = return_type.as_ref().map(dimensions_from_type);
+    let mut body = Vec::new();
+    // Initialize fixed-size container outputs/results.
+    for name in lowered_params
+        .iter()
+        .filter(|p| p.direction == ParamDirection::Output)
+        .map(|p| &p.name)
+        .chain(return_var.iter())
+    {
+        if let Some(storage) = formal_types
+            .get(name)
+            .and_then(|ty| ty.container())
+            .filter(|s| s.fixed.is_some())
+        {
+            body.push(assign(name, containers::fixed_default(storage)));
+        }
+    }
+    let mut result_leaves = None;
+    if let (Some(result), Some(ty)) = (&return_var, &return_type)
+        && ty.is_unpacked_struct_in(&builder.session.types)
+    {
+        let leaves = builder
+            .declare_aggregate(fn_name, ty, None)?
+            .into_iter()
+            .map(|(leaf, _)| leaf)
+            .collect::<Vec<_>>();
+        let record = ty
+            .unpacked_struct_in(&builder.session.types)
+            .expect("unpacked struct result");
+        for (leaf_name, leaf) in leaves.iter().zip(record.leaves()) {
+            body.push(Stmt::Local {
+                name: leaf_name.clone(),
+                init: leaf.default,
+            });
+        }
+        result_leaves = Some((result.clone(), leaves));
+    }
+    let mut aggregate_epilogue = Vec::new();
+    for (idx, ty) in &aggregate_formals {
+        let param = &lowered_params[*idx];
+        let (local, source, direction) = (
+            param.name.clone(),
+            param.source_name.clone(),
+            param.direction,
+        );
+        let leaves = builder
+            .declare_aggregate(&source, ty, None)?
+            .into_iter()
+            .map(|(leaf, _)| leaf)
+            .collect::<Vec<_>>();
+        lowered_params[*idx].leaves = leaves.clone();
+        if direction.is_reference() {
+            continue;
+        }
+        if direction.is_read() {
+            body.push(Stmt::AssignConcat {
+                parts: leaves.iter().cloned().map(LValue::Ident).collect(),
+                rhs: Expr::Ident(local.clone()),
+                nonblocking: false,
+            });
+        }
+        if direction.is_written() {
+            aggregate_epilogue.push(assign(
+                &local,
+                Expr::Concat(leaves.into_iter().map(Expr::Ident).collect()),
+            ));
+        }
+    }
+    let statements = builder.native_body(&func.items, &func.authored_statements)?;
+    body.extend(statements);
+    if !aggregate_epilogue.is_empty() {
+        subroutines::before_returns(&mut body, &aggregate_epilogue, return_var.as_deref());
+    }
+    let mut result_members = Vec::new();
+    if let Some((result, leaves)) = result_leaves {
+        body.push(assign(
+            &result,
+            Expr::Concat(leaves.iter().cloned().map(Expr::Ident).collect()),
+        ));
+        result_members = leaves;
+    }
+    body.extend(aggregate_epilogue);
+    builder.pop_scope();
+    builder.pop_scope();
+    builder.flush_locator_locals();
+    let mut subroutine = Subroutine {
+        name: mangled.to_owned(),
+        is_task: false,
+        automatic: true,
+        automatic_locals: builder.state.locals[first_local..]
+            .iter()
+            .map(|local| local.name.clone())
+            .collect(),
+        result_leaves: result_members,
+        persistent_locals: Vec::new(),
+        return_type: return_type.map(|ty| ir(builder.session, tree, ty, declaration_env, item)),
+        params: lowered_params,
+        return_var,
+        body,
+        sensitivity_body: Vec::new(),
+        class_member: false,
+    };
+    for stmt in &mut subroutine.body {
+        rewrite_cross_calls_stmt(stmt, functions, &hidden_args);
+        qualify_stmt(item, stmt);
+        substitute_stmt_constants(tree, builder.session, stmt, declaration_env, literals);
+    }
+    for param in &mut subroutine.params {
+        if let Some(default) = &mut param.default {
+            item.expr(default);
+            *default = substitute_expr_constants_with_parameter_literals(
+                tree,
+                builder.session,
+                default.clone(),
+                &item.env,
+                literals,
+            );
+        }
+    }
+    drop(builder);
+    Ok(subroutine)
+}
+
 /// The subroutines of covergroup type `model`, which `item` declares, in
 /// class `class` when it is embedded, with `N::$counts` and
 /// `N::$type_counts` if `counts`, and `N::$spawn` if `spawn` and the type
@@ -861,7 +1524,7 @@ pub(super) fn lower(
     let key = Expr::Literal(format!("64'd{}", model.key()));
     // `N::$sample` first: it finds the types of the coverpoints and the
     // arguments an instance keeps, which `N::$new` and the descriptor need.
-    let (sample, sampled) = site.subroutine(
+    let (mut sample, sampled) = site.subroutine(
         session,
         state,
         Parts {
@@ -886,7 +1549,9 @@ pub(super) fn lower(
             Ok((None, body, sampled))
         },
     )?;
-    let (new, descriptor) = site.subroutine(
+    let (cross_envs, cross_subroutines) =
+        prepare_crosses(&site, session, state, &sampled, &object)?;
+    let (mut new, descriptor) = site.subroutine(
         session,
         state,
         Parts {
@@ -896,7 +1561,8 @@ pub(super) fn lower(
             result: Some(handle.clone()),
         },
         |builder, _| {
-            let (instance, body, descriptor) = construct::body(&site, builder, &handle, sampled)?;
+            let (instance, body, descriptor) =
+                construct::body(&site, builder, &handle, sampled, &cross_envs)?;
             Ok((Some(instance), body, descriptor))
         },
     )?;
@@ -927,7 +1593,89 @@ pub(super) fn lower(
             ))
         },
     )?;
+    // Virtual dispatch for `covergroup extends` (IEEE 1800-2023 19.4.1):
+    // when a concrete derived class extends this embedded covergroup, calls to
+    // base `$new`, `$sample`, and `$spawn` dispatch on the runtime class ID of
+    // `this` so `super.new()` and polymorphic `b.cg.sample()` hit the derived
+    // covergroup.
+    let derived_extenders: Vec<(u32, Arc<Covergroup>)> = if let Some(class) = class {
+        classes::concrete_derived(
+            tree,
+            session,
+            &class.name,
+            declaration_env,
+            &item_dimensions.type_aliases,
+        )
+        .into_iter()
+        .filter_map(|(_, derived)| {
+            let ext = derived.covergroups.iter().rev().find(|cg| {
+                cg.identifier == model.identifier
+                    && cg.name != model.name
+                    && cg.rejection.is_none()
+                    && !session
+                        .covergroups
+                        .get(&cg.name)
+                        .is_some_and(|m| m.rejection.is_some())
+            })?;
+            Some((derived.id, ext.clone()))
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
+    let prepend_dispatch = |subroutine: &mut Subroutine,
+                            returns_value: bool,
+                            target_fn: &dyn Fn(&Covergroup) -> String| {
+        if derived_extenders.is_empty() || subroutine.params.is_empty() {
+            return;
+        }
+        let this_name = subroutine.params[0].name.clone();
+        let forward_args: Vec<Option<Expr>> = subroutine
+            .params
+            .iter()
+            .map(|p| Some(Expr::Ident(p.name.clone())))
+            .collect();
+        let items = derived_extenders
+            .iter()
+            .map(|(class_id, ext)| {
+                let target = target_fn(ext);
+                let arm_body = if returns_value {
+                    vec![Stmt::Return(Some(Expr::Call {
+                        callee: Callee::Subroutine(target),
+                        args: forward_args.clone(),
+                        arg_order: Vec::new(),
+                    }))]
+                } else {
+                    vec![
+                        Stmt::Call {
+                            name: target,
+                            args: forward_args.clone(),
+                            arg_order: Vec::new(),
+                        },
+                        Stmt::Return(None),
+                    ]
+                };
+                CaseItemBase {
+                    labels: vec![CaseLabel::Value(Expr::Literal(format!("32'd{class_id}")))],
+                    body: arm_body,
+                }
+            })
+            .collect();
+        subroutine.body.insert(
+            0,
+            Stmt::Case {
+                kind: CaseKind::Exact,
+                selector: classes::object_call(ObjectOp::ClassOf, vec![Expr::Ident(this_name)]),
+                items,
+                default: None,
+            },
+        );
+    };
+    prepend_dispatch(&mut new, true, &Covergroup::new_subroutine);
+    prepend_dispatch(&mut sample, false, &Covergroup::sample_subroutine);
+
     let mut subroutines = vec![register, new, sample];
+    subroutines.extend(cross_subroutines);
     if counts {
         for instance in [true, false] {
             subroutines.push(self::counts(&site, session, state, &handle, instance)?);
@@ -944,7 +1692,7 @@ pub(super) fn lower(
             .is_none()
             .then(|| session.covergroup_instance_lists.get(&model.name).cloned())
             .flatten();
-        let (spawned, ()) = site.subroutine(
+        let (mut spawned, ()) = site.subroutine(
             session,
             state,
             Parts {
@@ -966,6 +1714,7 @@ pub(super) fn lower(
                 Ok((Some(result), body, ()))
             },
         )?;
+        prepend_dispatch(&mut spawned, true, &Covergroup::spawn_subroutine);
         subroutines.push(spawned);
     }
     Ok(subroutines)

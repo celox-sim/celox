@@ -38,7 +38,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // Version 25 records the blocks watched by each waiting activation.
 // Version 26 updates registered constraint program schemas (two_state flag and
 // expanded constraint expression variants).
-const VERSION: u32 = 26;
+// Version 27 keeps loaded coverage database entries in the heap's coverage registry.
+const VERSION: u32 = 27;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

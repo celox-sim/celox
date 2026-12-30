@@ -434,6 +434,7 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
             celox_design::HostRequestKind::StochasticQueue => {
                 self.run_stochastic_request(request, timestamp)
             }
+            celox_design::HostRequestKind::CoverageDb => self.run_coverage_db_request(request),
         }
     }
 }
@@ -463,6 +464,11 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
                     signals: Vec::new(),
                 })?;
         }
+        self.flush_coverage_db()
+            .map_err(|error| RuntimeErrorCode::Runtime {
+                message: format!("coverage database save at finish failed: {error}"),
+                signals: Vec::new(),
+            })?;
         Ok(())
     }
 
@@ -950,6 +956,10 @@ impl<B: SimBackend> Simulation<B> {
     /// after this repeats none of it.
     pub fn finish_outputs(&mut self) -> std::io::Result<()> {
         self.simulator.close_evcd(Some(self.time()))?;
+        let coverage_db = self
+            .simulator
+            .flush_coverage_db()
+            .map_err(|err| std::io::Error::other(err.to_string()));
         let waveform = self
             .simulator
             .vcd_writer
@@ -962,6 +972,7 @@ impl<B: SimBackend> Simulation<B> {
         if let Some(shadow) = &mut self.shadow {
             shadow.finish_outputs()?;
         }
+        coverage_db?;
         waveform.map(|_| ())
     }
 
@@ -1208,6 +1219,57 @@ impl<B: SimBackend> Simulation<B> {
     /// [`Simulator::coverage`]).
     pub fn coverage(&self) -> crate::CoverageReport {
         self.simulator.coverage()
+    }
+
+    /// Export the simulation's covergroup coverage (live instances merged with
+    /// any loaded databases) as a portable, mergeable [`crate::CoverageDatabase`].
+    pub fn coverage_database(&self) -> crate::CoverageDatabase {
+        self.simulator.coverage_database()
+    }
+
+    /// Save the simulation's coverage database to `path` as pretty-printed JSON.
+    pub fn save_coverage_db(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<(), crate::CoverageDbError> {
+        self.simulator.save_coverage_db(path)
+    }
+
+    /// Load a [`crate::CoverageDatabase`] from `path` and merge its type-level
+    /// coverage into this simulation (IEEE 1800-2023 19.9).
+    ///
+    /// Live covergroup instances' own coverage (`get_inst_coverage`) is not
+    /// modified.
+    pub fn load_coverage_db(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<(), crate::CoverageDbError> {
+        let db = crate::CoverageDatabase::read_file(path)?;
+        self.load_coverage_database(db);
+        Ok(())
+    }
+
+    /// Merge an in-memory [`crate::CoverageDatabase`] into this simulation's
+    /// type-level coverage (IEEE 1800-2023 19.9).
+    pub fn load_coverage_database(&mut self, db: crate::CoverageDatabase) {
+        if let Some(shadow) = &mut self.shadow {
+            shadow.load_coverage_database(db.clone());
+        }
+        self.simulator.load_coverage_database(db);
+    }
+
+    /// Configure the coverage database output path, as `$set_coverage_db_name`
+    /// does (IEEE 1800-2023 19.9). The database is written automatically when
+    /// the simulation finishes (`$finish`, [`Self::finish`], or
+    /// [`Self::finish_outputs`]).
+    pub fn set_coverage_db_name(&mut self, path: impl Into<std::path::PathBuf>) {
+        self.simulator.set_coverage_db_name(path);
+    }
+
+    /// The coverage database path currently configured by
+    /// `$set_coverage_db_name` or [`Self::set_coverage_db_name`].
+    pub fn coverage_db_name(&self) -> Option<&std::path::Path> {
+        self.simulator.coverage_db_name()
     }
 
     /// Modifies internal state via a callback and re-stabilizes combinational logic.

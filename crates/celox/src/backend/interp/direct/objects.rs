@@ -500,6 +500,7 @@ fn coverage(
         Read {
             filter,
             slot,
+            component,
             width,
             four_state,
         } => {
@@ -507,7 +508,10 @@ fn coverage(
                 let mut data = BigUint::default();
                 for n in 0..width.div_ceil(64) {
                     let (sub, selector) = if *filter {
-                        (op::FILTER_ITEM, (n as u64) << 8 | plane << 23)
+                        (
+                            op::FILTER_ITEM,
+                            (u64::from(*component) & 0xff) | (n as u64) << 8 | plane << 23,
+                        )
                     } else {
                         (op::FORMAL, 2 * n as u64 + plane)
                     };

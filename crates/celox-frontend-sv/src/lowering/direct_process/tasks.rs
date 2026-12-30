@@ -103,7 +103,9 @@ pub(super) fn analyze(
                     features.observe_writes |= *join == celox_design::ForkJoin::Arm;
                 }
                 Stmt::Eval(SourceExpr::Literal(_)) => {}
-                Stmt::WaitFork | Stmt::DisableFork | Stmt::Eval(_) => features.framed = true,
+                Stmt::WaitFork | Stmt::DisableFork | Stmt::Eval(_) | Stmt::Postponed(_) => {
+                    features.framed = true
+                }
                 Stmt::WaitEvent(items) => {
                     for i in items {
                         features.framed |=
@@ -141,7 +143,9 @@ fn local_index(frame: &mut celox_frontend_core::direct::Frame, id: usize, name: 
 }
 
 pub(super) fn open_local(context: &Context<'_>, process: &mut Process, name: &str) -> Option<()> {
-    if let Some(frame) = &mut process.frame {
+    if !context.in_postponed
+        && let Some(frame) = &mut process.frame
+    {
         let slot = local_index(frame, context.lookup(name)?, name);
         process.actions.push(Action::Local(slot));
     }
@@ -358,10 +362,14 @@ pub(super) fn call(
         (ff::scalar_selection(actual).1.is_some() || ff::row_place(actual).is_some())
             && procedural::expr_calls(actual, &mut positions::needed)
     })?;
-    let key = process
-        .frame
-        .as_ref()
-        .and_then(|_| CallKey::bind(context, declaration, &args));
+    let key = (!context.in_postponed)
+        .then(|| {
+            process
+                .frame
+                .as_ref()
+                .and_then(|_| CallKey::bind(context, declaration, &args))
+        })
+        .flatten();
     let shared = key.is_some();
     let defaulted = if shared && context.timed_calls.contains(&declaration) {
         procedural::unit_defaulted_params(task, |name| {

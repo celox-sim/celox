@@ -28,6 +28,7 @@ impl<B: SimBackend> Simulation<B> {
             Ok(mut shadow) => {
                 self.simulator.heap.compare_process_roots = true;
                 shadow.simulator.heap.compare_process_roots = true;
+                shadow.simulator.coverage_db.suppress_save = true;
                 self.shadow = Some(shadow);
             }
             Err(reason) => self.unchecked = Some(reason),

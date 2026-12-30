@@ -1363,29 +1363,7 @@ impl BodyBuilder<'_, '_, '_> {
                         StatementKind::Return(value) => {
                             if let Some(id) = value {
                                 output.extend(self.effects(&[*id])?);
-                                // A pattern predicate in the value runs
-                                // before the return reads it (12.6.3).
-                                self.prepare_pattern_values(*id)?;
-                                output.append(&mut self.pattern_prelude);
-                                // A result of an unpacked array type is assigned
-                                // like any array (IEEE 1800-2023 7.6, 13.4.1).
-                                if let Some(target) = self
-                                    .return_shape
-                                    .as_ref()
-                                    .filter(|shape| !shape.unpacked.is_empty())
-                                {
-                                    array_compatibility::check_native_unpacked_assignment(
-                                        &self.tree,
-                                        self.session,
-                                        *id,
-                                        target,
-                                        || "return value".into(),
-                                        &self.dims,
-                                    )?;
-                                }
-                                // A class handle result takes a handle its class
-                                // takes (8.16, 13.4.1).
-                                if let Some(class) = self
+                                let constructed = self
                                     .return_shape
                                     .as_ref()
                                     .filter(|shape| shape.unpacked.is_empty())
@@ -1397,24 +1375,71 @@ impl BodyBuilder<'_, '_, '_> {
                                             &self.dims,
                                         )
                                     })
-                                {
-                                    expression_binding::check_handle_assignment(
-                                        &self.tree,
-                                        self.session,
-                                        *id,
-                                        native,
-                                        &self.dims,
-                                        &class,
-                                        || "return value".into(),
-                                    )?;
-                                }
-                            }
-                            let value = value
-                                .map(|id| {
+                                    .map(|class| {
+                                        expression_binding::objects::constructor(
+                                            &self.tree,
+                                            self.session,
+                                            *id,
+                                            native,
+                                            &self.dims,
+                                            &class,
+                                        )
+                                    })
+                                    .transpose()?
+                                    .flatten();
+                                if let Some(mut value) = constructed {
+                                    self.rename_expr(&mut value);
+                                    output.push(Stmt::Return(Some(value)));
+                                } else {
+                                    // A pattern predicate in the value runs
+                                    // before the return reads it (12.6.3).
+                                    self.prepare_pattern_values(*id)?;
+                                    output.append(&mut self.pattern_prelude);
+                                    // A result of an unpacked array type is assigned
+                                    // like any array (IEEE 1800-2023 7.6, 13.4.1).
+                                    if let Some(target) = self
+                                        .return_shape
+                                        .as_ref()
+                                        .filter(|shape| !shape.unpacked.is_empty())
+                                    {
+                                        array_compatibility::check_native_unpacked_assignment(
+                                            &self.tree,
+                                            self.session,
+                                            *id,
+                                            target,
+                                            || "return value".into(),
+                                            &self.dims,
+                                        )?;
+                                    }
+                                    // A class handle result takes a handle its class
+                                    // takes (8.16, 13.4.1).
+                                    if let Some(class) = self
+                                        .return_shape
+                                        .as_ref()
+                                        .filter(|shape| shape.unpacked.is_empty())
+                                        .and_then(|shape| {
+                                            expression_binding::objects::shape_class(
+                                                shape,
+                                                &self.tree,
+                                                self.session,
+                                                &self.dims,
+                                            )
+                                        })
+                                    {
+                                        expression_binding::check_handle_assignment(
+                                            &self.tree,
+                                            self.session,
+                                            *id,
+                                            native,
+                                            &self.dims,
+                                            &class,
+                                            || "return value".into(),
+                                        )?;
+                                    }
                                     if let Some(chandle) = self.return_chandle {
                                         expression_binding::check_chandle_assignment(
                                             chandle,
-                                            id,
+                                            *id,
                                             &self.tree,
                                             native,
                                             &self.dims,
@@ -1427,7 +1452,7 @@ impl BodyBuilder<'_, '_, '_> {
                                         expression_binding::bind_value
                                     };
                                     let mut value = bind(
-                                        id,
+                                        *id,
                                         native,
                                         &self.tree,
                                         self.session,
@@ -1435,10 +1460,11 @@ impl BodyBuilder<'_, '_, '_> {
                                         self.return_shape.as_ref(),
                                     )?;
                                     self.rename_expr(&mut value);
-                                    Ok(value)
-                                })
-                                .transpose()?;
-                            output.push(Stmt::Return(value));
+                                    output.push(Stmt::Return(Some(value)));
+                                }
+                            } else {
+                                output.push(Stmt::Return(None));
+                            }
                         }
                         StatementKind::Unconverted { category, .. }
                             if category == "randsequence" =>

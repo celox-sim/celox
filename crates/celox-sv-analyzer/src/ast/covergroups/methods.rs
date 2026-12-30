@@ -37,7 +37,7 @@ fn listed(arguments: &[Argument]) -> &[Argument] {
 /// those of a covergroup a module or program declares are made only then,
 /// so that a type nothing uses has none.
 fn request(session: &mut Session, model: &Covergroup) {
-    if session.covergroups.contains_key(&model.name)
+    if (session.covergroups.contains_key(&model.name) || model.owner.is_some())
         && !session.covergroup_requests.contains(&model.name)
     {
         session.covergroup_requests.push(model.name.clone());
@@ -385,12 +385,69 @@ fn predefined<'n>(
     let class_of =
         |session: &mut Session, id: ExprId| -> Converted<Option<(String, Option<String>)>> {
             if separator == "::" {
-                return Ok(
+                if let Some(class) =
                     expression_binding::named_class(tree, session, id, native, dimensions)
                         .ok()
                         .flatten()
-                        .map(|class| (class, None)),
-                );
+                {
+                    return Ok(Some((class, None)));
+                }
+                // Static access on an embedded covergroup: `C::cg::...` or, inside
+                // a method of `C`, `cg::...` (IEEE 1800-2023 19.4, 19.7.1, 19.8).
+                let inner = expression_binding::ungroup(id, native);
+                match &native.expression(inner).kind {
+                    ExprKind::Member {
+                        expression: owner_expr,
+                        separator: inner_sep,
+                        name: cg_name,
+                    } if inner_sep == "::" => {
+                        if let Some(owner_class) = expression_binding::named_class(
+                            tree,
+                            session,
+                            *owner_expr,
+                            native,
+                            dimensions,
+                        )
+                        .ok()
+                        .flatten()
+                        {
+                            let wanted = spelled(cg_name);
+                            if let Ok(class) = expression_binding::object_class(
+                                tree,
+                                session,
+                                dimensions,
+                                &owner_class,
+                            ) && let Some(model) = class
+                                .covergroups
+                                .iter()
+                                .rev()
+                                .find(|m| m.identifier == wanted)
+                            {
+                                return Ok(Some((model.name.clone(), Some(owner_class))));
+                            }
+                        }
+                    }
+                    ExprKind::Name(cg_name) => {
+                        if let Some(owner_class) = dimensions.class_scope.clone() {
+                            let wanted = spelled(cg_name);
+                            if let Ok(class) = expression_binding::object_class(
+                                tree,
+                                session,
+                                dimensions,
+                                &owner_class,
+                            ) && let Some(model) = class
+                                .covergroups
+                                .iter()
+                                .rev()
+                                .find(|m| m.identifier == wanted)
+                            {
+                                return Ok(Some((model.name.clone(), Some(owner_class))));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                return Ok(None);
             }
             let Some(class) =
                 expression_binding::object_native_class(tree, session, id, native, dimensions)
@@ -414,7 +471,8 @@ fn predefined<'n>(
                     native,
                     dimensions,
                 ),
-                _ => dimensions.class_scope.clone(),
+                ExprKind::Name(_) => dimensions.class_scope.clone(),
+                _ => None,
             };
             Ok(Some((class, owner)))
         };
@@ -479,27 +537,30 @@ fn predefined<'n>(
 }
 
 /// The object that holds the embedded covergroup that handle expression
-/// `handle` names: `this` for `cg` in a method of its class, `e` for `e.cg`.
-fn owner_object(
+/// `handle` names: `Some(this)` for `cg` in a method of its class, `Some(e)`
+/// for `e.cg`, or `None` for an arbitrary expression whose handle stores its
+/// owner at [`owner_field`].
+fn direct_owner_object(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     handle: ExprId,
     native: &Declarations,
     dimensions: &PackedDimensions,
-) -> Converted<Expr> {
+) -> Converted<Option<Expr>> {
     match &native
         .expression(expression_binding::ungroup(handle, native))
         .kind
     {
-        ExprKind::Name(_) => Ok(expression_binding::object_this()),
+        ExprKind::Name(_) => Ok(Some(expression_binding::object_this())),
         ExprKind::Member {
             expression,
             separator,
             ..
         } if separator == "." => {
             expression_binding::bind_value(*expression, native, tree, session, dimensions, None)
+                .map(Some)
         }
-        _ => Err(through_expression()),
+        _ => Ok(None),
     }
 }
 
@@ -579,6 +640,18 @@ fn check(found: &Use<'_>) -> Converted<()> {
     Ok(())
 }
 
+/// A lowered `sample(...)` call statement on a covergroup (IEEE 1800-2023 19.8).
+pub(in crate::ast) struct SampleCall {
+    pub name: String,
+    pub args: Vec<Option<Expr>>,
+    pub arg_order: Vec<usize>,
+    /// When sampling an embedded covergroup through an arbitrary expression
+    /// (such as `(cond ? a.cg : b.cg).sample()`), the evaluated covergroup
+    /// handle expression; if non-null, its owning object is loaded from
+    /// [`owner_field`] into `args[0]`.
+    pub guarded_handle: Option<Expr>,
+}
+
 /// A call of `sample` on a covergroup as a statement (19.8, 19.8.1): the
 /// subroutine that samples its type with its actuals and their evaluation
 /// order. Its first actual is the handle, or for an embedded covergroup the
@@ -589,7 +662,7 @@ pub(in crate::ast) fn sample_statement(
     id: ExprId,
     native: &Declarations,
     dimensions: &PackedDimensions,
-) -> Converted<Option<(String, Vec<Option<Expr>>, Vec<usize>)>> {
+) -> Converted<Option<SampleCall>> {
     let Some(found) = predefined(tree, session, id, native, dimensions)? else {
         return Ok(None);
     };
@@ -620,9 +693,22 @@ pub(in crate::ast) fn sample_statement(
     request(session, model);
     name_subroutines(session, model);
     let name = model.sample_subroutine();
-    let first = match model.owner {
-        Some(_) => owner_object(tree, session, handle, native, dimensions)?,
-        None => expression_binding::bind_value(handle, native, tree, session, dimensions, None)?,
+    let (first, guarded_handle) = match model.owner {
+        Some(_) => match direct_owner_object(tree, session, handle, native, dimensions)? {
+            Some(owner) => (Some(owner), None),
+            None => (
+                None,
+                Some(expression_binding::bind_value(
+                    handle, native, tree, session, dimensions, None,
+                )?),
+            ),
+        },
+        None => (
+            Some(expression_binding::bind_value(
+                handle, native, tree, session, dimensions, None,
+            )?),
+            None,
+        ),
     };
     let (mut args, arg_order) = actuals(
         tree,
@@ -643,9 +729,14 @@ pub(in crate::ast) fn sample_statement(
     })?;
     args.splice(
         0..0,
-        std::iter::once(Some(first)).chain((0..references).map(|_| None)),
+        std::iter::once(first).chain((0..references).map(|_| None)),
     );
-    Ok(Some((name, args, arg_order)))
+    Ok(Some(SampleCall {
+        name,
+        args,
+        arg_order,
+        guarded_handle,
+    }))
 }
 
 /// The rejection of `sample()` of a covergroup with a `ref` formal through
@@ -919,6 +1010,24 @@ pub(in crate::ast) fn value(
 /// assigned to a variable of that type, and the caller converts it as such
 /// an assignment does, by assigning it to one. None when `left` is no such
 /// member.
+/// A lowered plain or compound assignment to a member of `option` or
+/// `type_option` of a covergroup or one of its items (IEEE 1800-2023 19.7).
+pub(in crate::ast) struct OptionAssignment {
+    /// Bound handle expression and type when writing an instance `option`,
+    /// so compound assignments evaluate the receiver once.
+    pub handle: Option<(Expr, Type)>,
+    /// The `SetOption` or `SetTypeOption` call (arg 1 holds the RHS value).
+    pub set: Expr,
+    /// For compound assignments (`op != "="`), the `GetOption` or
+    /// `GetTypeOption` call reading the member's current value.
+    pub get: Option<Expr>,
+    /// The member's `int` or `bit` type (`None` for `string` members).
+    pub member_type: Option<Type>,
+}
+
+/// The assignment of `right` to native expression `left` with operator `op`
+/// when `left` is a member of `option` or `type_option` of a covergroup or
+/// of one of its items (19.7, 19.7.1). None when `left` is no such member.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ast) fn option_assignment(
     tree: &AnalysisContext<'_>,
@@ -929,7 +1038,7 @@ pub(in crate::ast) fn option_assignment(
     nonblocking: bool,
     native: &Declarations,
     dimensions: &PackedDimensions,
-) -> Converted<Option<(Expr, Option<Type>)>> {
+) -> Converted<Option<OptionAssignment>> {
     let Some(found) = predefined(tree, session, left, native, dimensions)? else {
         return Ok(None);
     };
@@ -948,42 +1057,93 @@ pub(in crate::ast) fn option_assignment(
         found.member,
         model.display
     );
-    if op != "=" || nonblocking {
+    if nonblocking {
         return Err(unsupported(format!(
-            "covergroup option member assigned with `{}` ({place}; IEEE 1800-2023 19.7)",
-            if nonblocking { "<=" } else { op }
+            "covergroup option member assigned with `<=` ({place}; IEEE 1800-2023 19.7)",
         )));
     }
-    let value = assigned(tree, session, native, dimensions, right, kind, || {
-        place.clone()
-    })?;
+    if op != "=" && kind == OptionType::Text {
+        return Err(unsupported(format!("operator `{op}` on a string")));
+    }
+    let value = if op == "=" {
+        assigned(tree, session, native, dimensions, right, kind, || {
+            place.clone()
+        })?
+    } else {
+        expression_binding::value(right, native, tree, session, dimensions)?
+    };
     request(session, model);
     let converted = (kind != OptionType::Text).then(|| option_type(kind));
-    Ok(Some((
-        match member {
-            Member::Option(option) => {
-                let Receiver::Handle(handle) = found.receiver else {
-                    unreachable!("`check` rejects `option` named with `::`");
-                };
+    let (handle, get, set) = match member {
+        Member::Option(option) => {
+            let Receiver::Handle(handle) = found.receiver else {
+                unreachable!("`check` rejects `option` named with `::`");
+            };
+            let bound_handle =
+                expression_binding::bind_value(handle, native, tree, session, dimensions, None)?;
+            let handle_ty = classes::handle(&mut session.types, &model.name);
+            let get = (op != "=").then(|| {
                 classes::object_call(
-                    ObjectOp::Coverage(CoverageOp::SetOption { item, option }),
-                    vec![
-                        expression_binding::bind_value(
-                            handle, native, tree, session, dimensions, None,
-                        )?,
-                        value,
-                    ],
+                    ObjectOp::Coverage(CoverageOp::GetOption { item, option }),
+                    vec![bound_handle.clone()],
                 )
-            }
-            // A static member: a handle only names the type.
-            Member::Type(option) => classes::object_call(
+            });
+            let set = classes::object_call(
+                ObjectOp::Coverage(CoverageOp::SetOption { item, option }),
+                vec![bound_handle.clone(), value],
+            );
+            (Some((bound_handle, handle_ty)), get, set)
+        }
+        // A static member: a handle only names the type.
+        Member::Type(option) => {
+            let get = (op != "=").then(|| {
+                classes::object_call(
+                    ObjectOp::Coverage(CoverageOp::GetTypeOption { item, option }),
+                    vec![type_key(model)],
+                )
+            });
+            let set = classes::object_call(
                 ObjectOp::Coverage(CoverageOp::SetTypeOption { item, option }),
                 vec![type_key(model), value],
-            ),
-            Member::Strobe => unreachable!("`procedural_member` rejects a write of strobe"),
-        },
-        converted,
-    )))
+            );
+            (None, get, set)
+        }
+        Member::Strobe => unreachable!("`procedural_member` rejects a write of strobe"),
+    };
+    Ok(Some(OptionAssignment {
+        handle,
+        set,
+        get,
+        member_type: converted,
+    }))
+}
+
+/// Whether `id` is a procedurally writable member of `option` or `type_option`
+/// of a covergroup (`Some(kind)`), or `None` if `id` is not a covergroup option
+/// member. Definition-only members still produce an `InvalidCovergroup` error.
+pub(in crate::ast) fn writable_option(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: ExprId,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+) -> Converted<Option<OptionType>> {
+    let Some(found) = predefined(tree, session, id, native, dimensions)? else {
+        return Ok(None);
+    };
+    let Some(type_option) = found.structure else {
+        return Ok(None);
+    };
+    check(&found)?;
+    let (_, level) = found.item()?;
+    let (_, kind) = procedural_member(
+        type_option,
+        &found.member,
+        level,
+        &found.model.display,
+        true,
+    )??;
+    Ok(Some(kind))
 }
 
 /// The rejection of native expression `id` as a place that something other

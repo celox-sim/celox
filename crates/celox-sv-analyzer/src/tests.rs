@@ -8166,15 +8166,14 @@ fn undeclared_class_members_are_errors() {
 fn covergroups_of_classes_are_declared_members() {
     // A covergroup a class declares is a member of it (IEEE 1800-2023
     // 19.4): a property that holds the handle of its instance, so a select
-    // of it reads that property. The class constructs none, and a cross
-    // that lists a coverpoint twice is not supported, which a `sample()`
-    // reports and a read of the property does not. (The read is a
-    // comparison: a `void` cast takes a function call alone, A.6.9.)
-    let class = "class C; int x; covergroup cg; coverpoint x; cross x, x; endgroup \
+    // of it reads that property. The class constructs none, and a block
+    // event is not supported, which a `sample()` reports and a read of the
+    // property does not. (The read is a comparison: a `void` cast takes a
+    // function call alone, A.6.9.)
+    let class = "class C; int x; task t; endtask covergroup cg @@(begin t); coverpoint x; endgroup \
         function new(); endfunction endclass";
-    let unsupported_coverpoint = AnalyzerError::Unsupported(
-        "covergroup cross that lists an item twice (IEEE 1800-2023 19.6)".to_string(),
-    );
+    let unsupported_coverpoint =
+        AnalyzerError::Unsupported("covergroup block event (IEEE 1800-2023 19.3)".to_string());
     let read = "if (c.cg == null) c.x = 1;";
     let source = format!("module Top; {class} C c; initial begin c = new; {read} end endmodule");
     analyze_source(&source, Path::new("covergroups.sv"))
@@ -8219,11 +8218,9 @@ fn covergroups_of_classes_are_declared_members() {
 }
 
 #[test]
-fn covergroups_that_extend_a_base_covergroup_are_rejected_where_used() {
-    // `covergroup extends` (IEEE 1800-2023 19.4.1) is a covergroup of its
-    // class like any other: its declaration alone makes no instance and is
-    // accepted, and what constructs or samples it is rejected as the
-    // construct the analysis does not support.
+fn covergroups_that_extend_a_base_covergroup_analyze_and_merge_items() {
+    // `covergroup extends` (IEEE 1800-2023 19.4.1) inherits formals and items
+    // from the base embedded covergroup and merges derived options/items.
     let classes = |method: &str| {
         format!(
             "class B; int v; covergroup cg; coverpoint v; endgroup endclass \
@@ -8232,14 +8229,8 @@ fn covergroups_that_extend_a_base_covergroup_are_rejected_where_used() {
         )
     };
     let top = "D d; initial begin d = new; d.w = 1; end";
-    for source in [
-        format!("module Top; {} {top} endmodule", classes("")),
-        format!("{} module Top; {top} endmodule", classes("")),
-    ] {
-        analyze_source(&source, Path::new("extends.sv"))
-            .unwrap_or_else(|error| panic!("{source}: {error}"));
-    }
     for method in [
+        "",
         "function new(); cg = new(); endfunction",
         "function void s(); cg.sample(); endfunction",
         "function real c(); return this.cg.get_coverage(); endfunction",
@@ -8248,15 +8239,21 @@ fn covergroups_that_extend_a_base_covergroup_are_rejected_where_used() {
             format!("module Top; {} {top} endmodule", classes(method)),
             format!("{} module Top; {top} endmodule", classes(method)),
         ] {
-            let error = analyze_source(&source, Path::new("extends.sv"))
-                .expect_err(method)
-                .to_string();
-            assert!(
-                error.contains("covergroup extends (IEEE 1800-2023 19.4.1)"),
-                "{source}: {error}"
-            );
+            analyze_source(&source, Path::new("extends.sv"))
+                .unwrap_or_else(|error| panic!("{source}: {error}"));
         }
     }
+    // Extending an embedded covergroup that no base class declares is invalid (19.4.1).
+    let missing = "module Top; class B; endclass \
+                   class D extends B; covergroup extends nope; endgroup endclass \
+                   D d; initial d = new; endmodule";
+    let error = analyze_source(missing, Path::new("extends.sv"))
+        .expect_err("missing base covergroup")
+        .into_error();
+    assert!(
+        matches!(error, AnalyzerError::InvalidCovergroup(_)),
+        "expected InvalidCovergroup, got {error:?}"
+    );
 }
 
 #[test]
@@ -8288,7 +8285,7 @@ fn unconstructed_covergroups_keep_their_bodies_to_themselves() {
                 for (int i = 0; i < limit; i++) pairs.push_back('{i, i}); \
             endfunction \
             bins made = pairs(4); \
-            bins some = binsof(cv) intersect {[0:3]} && binsof(cs.low) || cx with (cv + cs < 8); \
+            bins some = binsof(cv) intersect {[0:3]} && binsof(cv.few) || cx with (cv + cs < 8); \
             ignore_bins more = binsof(cv) with (cv > cs) matches $; \
         } \
         endgroup : cg";

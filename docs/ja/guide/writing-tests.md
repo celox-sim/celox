@@ -187,19 +187,30 @@ for (const event of sim.drainRuntimeEvents()) {
 
 ### カバレッジ {#coverage}
 
-`coverage()` は、最後に完了したステップの時点でのシミュレーションの covergroup の
-カバレッジ（IEEE 1800-2023 19 節）を返します。インスタンスを持つ covergroup 型ごとに、
-カバーポイントとクロス、そのビンとヒット数を、型全体とインスタンスごとに含みます。
-レポートは `CoverageReport` のオブジェクトで、Rust の `Simulation::coverage()` の JSON を
-パースしたものです。呼び出すたびに作り直し、読んでも何も変わらず、時刻も進みません。
-covergroup のない設計（Veryl の設計はすべて該当）は `{ coverage: 100, covergroups: [] }` を返します。
+`Simulation` と `Simulator` のどちらも、`coverage()` で covergroup のカバレッジ
+（IEEE 1800-2023 19 節）を取得でき、`coverageDatabase()`、`saveCoverageDb(path)`、
+`loadCoverageDb(path)`、`loadCoverageDatabase(db)` で永続カバレッジデータベース
+（19.9 節）を扱えます（`Simulation` には `setCoverageDbName(path)` もあります）。
+`coverage()` は最後に完了したステップ時点のレポートを返し、インスタンスを持つ
+covergroup 型ごとにカバーポイントとクロス、そのビンとヒット数を、型全体と
+インスタンスごとに含みます。レポートは `CoverageReport` のオブジェクトで、Rust の
+`Simulation::coverage()` / `Simulator::coverage()` の JSON をパースしたものです。
+呼び出すたびに作り直し、読んでも何も変わらず、時刻も進みません。covergroup のない
+設計（Veryl の設計はすべて該当）は `{ coverage: 100, covergroups: [] }` を返します。
 ヒット数とサンプル数は JavaScript の数値で、`Number.MAX_SAFE_INTEGER` まで正確です。
 
 covergroup は SystemVerilog の機能です。モジュール定義に `.sv` のソースを指定します。
-`illegal_bins` のビンへのヒットは `drainRuntimeEvents()` が返す `"error"` の報告になり、
-そのヒットはレポートにも含まれます。
+`illegal_bins` のビンへのヒットは `Simulation.drainRuntimeEvents()` が返す `"error"`
+の報告になり、そのヒットはレポートにも含まれます。
 
 ```typescript
+import {
+  Simulation,
+  coverageDatabaseToReport,
+  diffCoverageDatabases,
+  mergeCoverageDatabases,
+} from "@celox-sim/celox";
+
 const Top: ModuleDefinition<Record<string, never>> = {
   __celox_module: true,
   name: "Top",
@@ -218,15 +229,20 @@ for (const group of report.covergroups) {
     }
   }
 }
+
+// 移植可能なカバレッジデータベースのエクスポート・保存・マージ・差分比較（19.9）:
+const db = sim.coverageDatabase();
+sim.saveCoverageDb("./run1.ccdb");
+const merged = mergeCoverageDatabases([db, otherDb]);
+const mergedReport = coverageDatabaseToReport(merged);
+const diff = diffCoverageDatabases(db, merged);
 ```
 
-カバレッジを返すのは `Simulation` だけで、イベントベースの `Simulator` には `coverage()` が
-ありません。`Simulator` はプロセスを実行しないため、宣言の初期化子（`cg c = new;`）や
-`initial` ブロックで covergroup を構築する設計は `Simulator` として構築できません。
-`Simulator` が実行できる唯一の構築であるクロック同期の手続き内での構築
-（`always @(posedge clk) if (c == null) c = new;`）では、illegal ビンへのヒットを実行時イベントで
-報告しますが、`Simulator` のハンドルはそれを取り出しません。ブラウザ（WASI）ビルドでは
-covergroup を使えません。
+`Simulator` はプロセスを実行しないため、宣言の初期化子（`cg c = new;`）や `initial`
+ブロックで covergroup を構築する設計には引き続き `Simulation` が必要です。`Simulator`
+ではクロック同期の手続き内で構築してください（`always @(posedge clk) if (c == null) c = new;`）。
+なお、`Simulator` のハンドルは `illegal_bins` の実行時イベントを取り出しません。
+ブラウザ（WASI）ビルドでは covergroup を使えません。
 
 ## シミュレータオプション
 

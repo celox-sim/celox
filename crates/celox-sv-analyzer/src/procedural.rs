@@ -221,6 +221,9 @@ pub enum StmtBase<E, L> {
     /// `wait (condition)`: suspend the process until the condition is true
     /// (9.4.3).
     Wait(E),
+    /// Statements scheduled to execute in the Postponed region of the current
+    /// time slot (IEEE 1800-2023 4.4, 19.7.1 `type_option.strobe`).
+    Postponed(Vec<StmtBase<E, L>>),
 }
 
 /// One item of an event control, `[edge] expr [iff condition]`.
@@ -536,6 +539,7 @@ impl<E, L> StmtBase<E, L> {
                 reads: body(reads, fe, fl),
                 always_comb,
             },
+            StmtBase::Postponed(stmts) => StmtBase::Postponed(body(stmts, fe, fl)),
         }
     }
 
@@ -674,7 +678,9 @@ impl<E, L> StmtBase<E, L> {
             | StmtBase::DisableBlock(_)
             | StmtBase::AssertionRegion { .. } => {}
             StmtBase::Wait(condition) => fe(condition),
-            StmtBase::WaitImplicit { reads, .. } => body(reads, fe, fl, fcall),
+            StmtBase::WaitImplicit { reads, .. } | StmtBase::Postponed(reads) => {
+                body(reads, fe, fl, fcall)
+            }
         }
     }
 
@@ -813,7 +819,9 @@ impl<E, L> StmtBase<E, L> {
             | StmtBase::DisableBlock(_)
             | StmtBase::AssertionRegion { .. } => {}
             StmtBase::Wait(condition) => fe(condition),
-            StmtBase::WaitImplicit { reads, .. } => body(reads, fe, fl, fname),
+            StmtBase::WaitImplicit { reads, .. } | StmtBase::Postponed(reads) => {
+                body(reads, fe, fl, fname)
+            }
         }
     }
 
@@ -862,7 +870,7 @@ impl<E, L> StmtBase<E, L> {
                     visit(branch);
                 }
             }
-            StmtBase::Block { body, .. } => visit(body),
+            StmtBase::Block { body, .. } | StmtBase::Postponed(body) => visit(body),
             _ => {}
         }
     }
@@ -934,7 +942,7 @@ impl<E, L> StmtBase<E, L> {
                     visit(branch);
                 }
             }
-            StmtBase::Block { body, .. } => visit(body),
+            StmtBase::Block { body, .. } | StmtBase::Postponed(body) => visit(body),
             _ => {}
         }
     }

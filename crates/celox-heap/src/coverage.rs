@@ -60,6 +60,7 @@ use crate::{Fault, Handle, Heap, NULL};
 
 mod compute;
 mod cross;
+mod database;
 mod descriptor;
 mod report;
 mod shape;
@@ -68,12 +69,17 @@ mod tests;
 mod transitions;
 mod value;
 
+pub use database::{
+    COVERAGE_DB_FORMAT_VERSION, CoverageDatabase, CoverageDbBin, CoverageDbDiff, CoverageDbError,
+    CoverageDbGroup, CoverageDbGroupDiff, CoverageDbInstance, CoverageDbItem, CoverageDbItemDiff,
+    CoverageDbRun,
+};
 pub use descriptor::{
     BinArray, BinDescriptor, BinFilter, BinKind, BinValues, Bound, Constant, CrossBinDescriptor,
-    CrossDescriptor, FilterDescriptor, GroupTypeOptions, InputDescriptor, ItemTypeOptions,
-    MAX_SELECT_DEPTH, Operand, OptionId, OptionInit, OptionKind, OptionValue, PointDescriptor,
-    PointType, RangeDescriptor, Repeat, Select, TransitionStep, TypeDescriptor, TypeOptionId,
-    ValueType,
+    CrossDescriptor, CrossMatches, FilterDescriptor, GroupTypeOptions, InputDescriptor,
+    ItemTypeOptions, MAX_SELECT_DEPTH, Operand, OptionId, OptionInit, OptionKind, OptionValue,
+    PointDescriptor, PointType, RangeDescriptor, Repeat, Select, TransitionStep, TypeDescriptor,
+    TypeOptionId, ValueType,
 };
 pub use report::{
     BinReport, BinReportKind, CoverItemKind, CoverItemReport, CoverageReport,
@@ -81,11 +87,11 @@ pub use report::{
 };
 pub use shape::{RangeValue, Resolved, ResolvedItem, resolve, resolve_warnings, value_count};
 
-use cross::{CrossScratch, Crossed};
+use cross::{CrossInputs, CrossScratch, Crossed};
 use descriptor::Level;
 use shape::{BinClass, Item, PointOptions, PointShape, SetInput, Shape, ValueKey, bin_name};
 use transitions::{Counting, Progress, TransitionScratch};
-use value::{KeyValue, Matcher, bias, low_ones, numeric, ones};
+use value::{BinKeyValues, KeyValue, Matcher, bias, low_ones, numeric, ones};
 
 /// The heap operation of every coverage operation: the low byte of the
 /// parameter selects one of [`op`], and the two 24-bit fields above it are
@@ -327,6 +333,10 @@ pub(crate) struct Registry {
     /// In creation order.
     instances: Vec<Instance>,
     by_handle: FxHashMap<Handle, u32>,
+    /// Merged type-level coverage loaded via `$load_coverage_db` or host API
+    /// (IEEE 1800-2023 19.9). Live covergroup instances are unaffected.
+    #[serde(default)]
+    loaded: Vec<CoverageDbGroup>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,12 +356,18 @@ struct TypeEntry {
     input_words: Vec<u32>,
     /// The same for the formals an instance keeps.
     formal_words: Vec<u32>,
-    /// The coverpoint and the bin declaration that each filter is of.
-    filter_bins: Vec<(u32, u32)>,
+    /// The coverpoint bin or cross bin declaration that each filter belongs to.
+    filter_bins: Vec<FilterOwner>,
     /// The automatic bins of each cross united over the instances, which
     /// the checkpoint does not keep: they follow from the shapes.
     #[serde(skip)]
     unions: UnionCache,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum FilterOwner {
+    Point { point: u32, decl: u32 },
+    Cross { cross: u32, decl: u32 },
 }
 
 /// The number of automatic bins of each cross of a type as the union of
@@ -513,13 +529,32 @@ struct Prepared {
     /// The shape of an earlier construction of the same key.
     shape: Option<u32>,
     filters: Vec<Filter>,
+    /// Lazily built coverpoints used by cross `with` filters and reused in `build()`.
+    built_points: Option<shape::BuiltPoints>,
 }
 
-/// A `with` filter of a construction (19.5.1.1).
+/// A `with` filter of a construction (19.5.1.1, 19.6.1.2).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Filter {
-    /// Whether the filter was called.
-    started: bool,
+enum Filter {
+    #[default]
+    Pending,
+    Point(PointFilter),
+    Cross(Box<CrossFilter>),
+}
+
+impl Filter {
+    fn is_done(&self) -> bool {
+        match self {
+            Self::Pending => false,
+            Self::Point(filter) => filter.position == filter.count,
+            Self::Cross(filter) => filter.done,
+        }
+    }
+}
+
+/// A coverpoint `with` filter of a construction (19.5.1.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct PointFilter {
     /// The values the filter is asked about, in their order.
     items: Vec<Item>,
     /// The number of values.
@@ -534,6 +569,176 @@ struct Filter {
     current: Option<(BigUint, BigUint)>,
     /// A bit for each value: whether the filter keeps it.
     keeps: Vec<u64>,
+}
+
+/// A cross `with` filter of a construction (19.6.1.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct CrossFilter {
+    /// Width and signedness of each crossed coverpoint.
+    types: Vec<(u32, bool)>,
+    /// Stride and coverable bin count of each dimension.
+    strides: Vec<(u128, usize)>,
+    /// Concrete values of each coverable bin, indexed by `[dim][pos]`.
+    dim_values: Vec<Vec<BinKeyValues>>,
+    /// Candidate cross-product keys selected by the inner `select`.
+    candidates: Vec<u128>,
+    /// `None` for `matches $`, `Some(n)` for `matches n`.
+    threshold: Option<BigUint>,
+    /// Index of current candidate in `candidates`.
+    cand_idx: usize,
+    /// Current value index in each dimension of the current candidate.
+    tuple_pos: Vec<BigUint>,
+    /// Number of values in each dimension of the current candidate.
+    tuple_totals: Vec<BigUint>,
+    /// Total value tuples in the current candidate.
+    product_total: BigUint,
+    /// Value tuples tested so far in the current candidate.
+    tested: BigUint,
+    /// Value tuples matched so far in the current candidate.
+    matched: BigUint,
+    /// Total value tuples asked across this filter (bounded by `MAX_FILTER_CANDIDATES`).
+    total_asked: u64,
+    /// Cross-product keys kept by this filter.
+    kept: Vec<u128>,
+    /// Current tuple's `(value, mask)` planes per dimension.
+    current: Option<Vec<(BigUint, BigUint)>>,
+    /// Warnings collected while evaluating the inner `select`.
+    warnings: Vec<shape::Warning>,
+    /// Whether all candidates have been decided.
+    done: bool,
+}
+
+impl CrossFilter {
+    fn enter_candidate(&mut self, subject: &str) -> Result<bool, String> {
+        while self.cand_idx < self.candidates.len() {
+            let prod_key = self.candidates[self.cand_idx];
+            let mut totals = Vec::with_capacity(self.strides.len());
+            let mut product_total = BigUint::from(1u8);
+            for (d, &(stride, len)) in self.strides.iter().enumerate() {
+                let pos = ((prod_key / stride) % (len as u128)) as usize;
+                let count = self.dim_values[d][pos].count();
+                product_total *= &count;
+                totals.push(count);
+            }
+            if product_total == BigUint::ZERO {
+                self.cand_idx += 1;
+                continue;
+            }
+            if let Some(ref threshold) = self.threshold
+                && &product_total < threshold
+            {
+                self.cand_idx += 1;
+                continue;
+            }
+            self.tuple_pos = vec![BigUint::ZERO; self.strides.len()];
+            self.tuple_totals = totals;
+            self.product_total = product_total;
+            self.tested = BigUint::ZERO;
+            self.matched = BigUint::ZERO;
+            self.set_current(subject)?;
+            return Ok(true);
+        }
+        self.current = None;
+        self.done = true;
+        Ok(false)
+    }
+
+    fn set_current(&mut self, subject: &str) -> Result<(), String> {
+        self.total_asked += 1;
+        if self.total_asked > MAX_FILTER_CANDIDATES as u64 {
+            return Err(format!(
+                "{subject} has more than {MAX_FILTER_CANDIDATES} values to ask about"
+            ));
+        }
+        let prod_key = self.candidates[self.cand_idx];
+        let mut tuple = Vec::with_capacity(self.strides.len());
+        for (d, (&(stride, len), &(width, signed))) in
+            self.strides.iter().zip(&self.types).enumerate()
+        {
+            let pos = ((prod_key / stride) % (len as u128)) as usize;
+            tuple.push(self.dim_values[d][pos].planes(self.tuple_pos[d].clone(), width, signed));
+        }
+        self.current = Some(tuple);
+        Ok(())
+    }
+
+    fn advance(&mut self, keep: bool, subject: &str) -> Result<bool, String> {
+        if self.done {
+            return Ok(false);
+        }
+        self.tested += 1u8;
+        if keep {
+            self.matched += 1u8;
+        }
+        let decided = match &self.threshold {
+            None => {
+                if !keep {
+                    Some(false)
+                } else if self.tested == self.product_total {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Some(n) => {
+                if &self.matched >= n {
+                    Some(true)
+                } else {
+                    let remaining = &self.product_total - &self.tested;
+                    if &self.matched + remaining < *n {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(keep_product) = decided {
+            if keep_product {
+                self.kept.push(self.candidates[self.cand_idx]);
+            }
+            self.cand_idx += 1;
+            return self.enter_candidate(subject);
+        }
+        let mut idx = self.tuple_pos.len();
+        loop {
+            let Some(d) = idx.checked_sub(1) else {
+                self.cand_idx += 1;
+                return self.enter_candidate(subject);
+            };
+            self.tuple_pos[d] += 1u8;
+            if self.tuple_pos[d] < self.tuple_totals[d] {
+                break;
+            }
+            self.tuple_pos[d] = BigUint::ZERO;
+            idx = d;
+        }
+        self.set_current(subject)?;
+        Ok(true)
+    }
+}
+
+/// Find the unique `Select::With` node owning `target` filter inside `select`.
+fn find_with_select(select: &Select, target: u32) -> Option<(&Select, &CrossMatches)> {
+    let mut stack = vec![select];
+    while let Some(node) = stack.pop() {
+        match node {
+            Select::With {
+                select: inner,
+                filter,
+                matches,
+            } => {
+                if *filter == Some(target) {
+                    return Some((inner, matches));
+                }
+                stack.push(inner);
+            }
+            Select::And(parts) | Select::Or(parts) => stack.extend(parts.iter()),
+            Select::Not(inner) => stack.push(inner),
+            Select::BinsOf { .. } | Select::Const(_) | Select::CrossSet { .. } => {}
+        }
+    }
+    None
 }
 
 /// The instance options (19.7, Table 19-1).
@@ -893,9 +1098,43 @@ enum Sampled {
 }
 
 impl Registry {
-    /// Whether any instance was created.
+    /// Whether any instance was created or a coverage database was loaded.
     pub(crate) fn has_instances(&self) -> bool {
-        !self.instances.is_empty()
+        !self.instances.is_empty() || !self.loaded.is_empty()
+    }
+
+    /// Loaded coverage database entry matching registered type `entry`, if any.
+    fn loaded_for(&self, entry: &TypeEntry) -> Option<&CoverageDbGroup> {
+        if self.loaded.is_empty() {
+            return None;
+        }
+        database::match_group_index(&self.loaded, &entry.descriptor.name, entry.key)
+            .map(|idx| &self.loaded[idx])
+    }
+
+    /// Loaded coverage database entries that do not match any currently
+    /// registered covergroup type in this simulation.
+    fn unmatched_loaded(&self) -> impl Iterator<Item = &CoverageDbGroup> {
+        self.loaded.iter().filter(|group| {
+            !self
+                .types
+                .iter()
+                .any(|entry| database::group_matches_type(group, &entry.descriptor.name, entry.key))
+        })
+    }
+
+    /// Merge a coverage database into the simulation's loaded type-level
+    /// coverage (IEEE 1800-2023 19.9). Live covergroup instances are untouched.
+    fn load_database(&mut self, db: CoverageDatabase) {
+        for group in db.covergroups {
+            if let Some(index) = database::match_group_index(&self.loaded, &group.name, group.key) {
+                self.loaded[index].merge_from(&group);
+            } else {
+                self.loaded.push(group);
+            }
+        }
+        self.loaded
+            .sort_by(|a, b| (&a.name, a.key).cmp(&(&b.name, b.key)));
     }
 
     /// Whether `handle` names an instance of an embedded covergroup (19.4).
@@ -964,7 +1203,8 @@ impl Registry {
 
     fn register(&mut self, key: u64, descriptor: Arc<TypeDescriptor>) {
         let index = self.types.len() as u32;
-        let mut filter_bins = vec![(0, 0); descriptor.filters.len()];
+        let mut filter_bins =
+            vec![FilterOwner::Point { point: 0, decl: 0 }; descriptor.filters.len()];
         for (point, bins) in descriptor.points.iter().enumerate() {
             for (decl, bin) in bins.bins.iter().enumerate() {
                 if let BinValues::Ranges {
@@ -972,7 +1212,35 @@ impl Registry {
                     ..
                 } = &bin.values
                 {
-                    filter_bins[*filter as usize] = (point as u32, decl as u32);
+                    filter_bins[*filter as usize] = FilterOwner::Point {
+                        point: point as u32,
+                        decl: decl as u32,
+                    };
+                }
+            }
+        }
+        for (cross, cross_desc) in descriptor.crosses.iter().enumerate() {
+            for (decl, bin) in cross_desc.bins.iter().enumerate() {
+                let mut stack = vec![&bin.select];
+                while let Some(node) = stack.pop() {
+                    match node {
+                        Select::With {
+                            select: inner,
+                            filter,
+                            ..
+                        } => {
+                            if let Some(filter) = filter {
+                                filter_bins[*filter as usize] = FilterOwner::Cross {
+                                    cross: cross as u32,
+                                    decl: decl as u32,
+                                };
+                            }
+                            stack.push(inner);
+                        }
+                        Select::And(parts) | Select::Or(parts) => stack.extend(parts.iter()),
+                        Select::Not(inner) => stack.push(inner),
+                        Select::BinsOf { .. } | Select::Const(_) | Select::CrossSet { .. } => {}
+                    }
                 }
             }
         }
@@ -1243,6 +1511,7 @@ impl Registry {
             shape: entry.shared_shape(&key),
             key,
             filters: vec![Filter::default(); descriptor.filters.len()],
+            built_points: None,
         });
         Ok(())
     }
@@ -1274,6 +1543,7 @@ impl Registry {
             key,
             shape,
             filters,
+            built_points,
         }) = instance
             .building
             .as_deref_mut()
@@ -1281,66 +1551,194 @@ impl Registry {
         else {
             return Err(BUILT.into());
         };
-        let state = filters
-            .get_mut(filter as usize)
-            .ok_or_else(|| format!("no filter {filter}"))?;
+        if (filter as usize) >= filters.len() {
+            return Err(format!("no filter {filter}"));
+        }
         if shape.is_some() {
             return Ok(false);
         }
-        let (point, decl) = entry.filter_bins[filter as usize];
-        let point = &descriptor.points[point as usize];
-        if !state.started {
-            let bin = &point.bins[decl as usize];
-            let inputs = Self::input_constants(entry, &key.words);
-            let sets = Self::set_inputs(descriptor, key);
-            let (items, _) = shape::value_items(point, bin, &inputs, &sets)?;
-            let subject = || {
-                format!(
-                    "the `with` filter of {} `{}` of coverpoint `{}`",
+        match entry.filter_bins[filter as usize] {
+            FilterOwner::Point { point, decl } => {
+                let point = &descriptor.points[point as usize];
+                let state = &mut filters[filter as usize];
+                if matches!(state, Filter::Pending) {
+                    let bin = &point.bins[decl as usize];
+                    let inputs = Self::input_constants(entry, &key.words);
+                    let sets = Self::set_inputs(descriptor, key);
+                    let (items, _) = shape::value_items(point, bin, &inputs, &sets)?;
+                    let subject = || {
+                        format!(
+                            "the `with` filter of {} `{}` of coverpoint `{}`",
+                            bin.kind.keyword(),
+                            bin.name,
+                            point.name
+                        )
+                    };
+                    if items.iter().any(|item| matches!(item, Item::Wild { .. })) {
+                        return Err(format!(
+                            "{} has a wildcard value of more than {MAX_WILDCARD_EXPANSION} ranges \
+                             of values",
+                            subject()
+                        ));
+                    }
+                    let count: BigUint = items.iter().map(Item::count).sum();
+                    let count = u64::try_from(&count)
+                        .ok()
+                        .filter(|&count| count <= MAX_FILTER_CANDIDATES as u64)
+                        .ok_or_else(|| {
+                            format!(
+                                "{} has more than {MAX_FILTER_CANDIDATES} values to ask about",
+                                subject()
+                            )
+                        })?;
+                    *state = Filter::Point(PointFilter {
+                        items,
+                        count,
+                        keeps: vec![0; count.div_ceil(64) as usize],
+                        ..PointFilter::default()
+                    });
+                } else if let Filter::Point(pf) = state
+                    && pf.position < pf.count
+                {
+                    if keep {
+                        pf.keeps[(pf.position / 64) as usize] |= 1 << (pf.position % 64);
+                    }
+                    pf.position += 1;
+                    pf.offset += 1;
+                    if BigUint::from(pf.offset) == pf.items[pf.item as usize].count() {
+                        pf.item += 1;
+                        pf.offset = 0;
+                    }
+                }
+                let Filter::Point(pf) = state else {
+                    unreachable!("point filter state");
+                };
+                pf.current = (pf.position < pf.count).then(|| {
+                    pf.items[pf.item as usize].planes(pf.offset, point.ty.width, point.ty.signed)
+                });
+                Ok(pf.current.is_some())
+            }
+            FilterOwner::Cross { cross, decl } => {
+                let cross_desc = &descriptor.crosses[cross as usize];
+                let bin = &cross_desc.bins[decl as usize];
+                let subject = format!(
+                    "{} `{}` of cross `{}`",
                     bin.kind.keyword(),
                     bin.name,
-                    point.name
-                )
-            };
-            if items.iter().any(|item| matches!(item, Item::Wild { .. })) {
-                return Err(format!(
-                    "{} has a wildcard value of more than {MAX_WILDCARD_EXPANSION} ranges of \
-                     values",
-                    subject()
-                ));
-            }
-            let count: BigUint = items.iter().map(Item::count).sum();
-            let count = u64::try_from(&count)
-                .ok()
-                .filter(|&count| count <= MAX_FILTER_CANDIDATES as u64)
-                .ok_or_else(|| {
-                    format!(
-                        "{} has more than {MAX_FILTER_CANDIDATES} values to ask about",
-                        subject()
-                    )
-                })?;
-            *state = Filter {
-                started: true,
-                items,
-                count,
-                keeps: vec![0; count.div_ceil(64) as usize],
-                ..Filter::default()
-            };
-        } else if state.position < state.count {
-            if keep {
-                state.keeps[(state.position / 64) as usize] |= 1 << (state.position % 64);
-            }
-            state.position += 1;
-            state.offset += 1;
-            if BigUint::from(state.offset) == state.items[state.item as usize].count() {
-                state.item += 1;
-                state.offset = 0;
+                    cross_desc.name
+                );
+                if matches!(filters[filter as usize], Filter::Pending) {
+                    let inputs = Self::input_constants(entry, &key.words);
+                    let sets = Self::set_inputs(descriptor, key);
+                    if built_points.is_none() {
+                        // Ensure every coverpoint filter completed before building coverpoints.
+                        for (idx, owner) in entry.filter_bins.iter().enumerate() {
+                            if matches!(owner, FilterOwner::Point { .. }) && !filters[idx].is_done()
+                            {
+                                return Err(format!(
+                                    "coverpoint filter {idx} was not completed before cross filter \
+                                     {filter}"
+                                ));
+                            }
+                        }
+                        let keeps: Vec<Vec<u64>> = filters
+                            .iter()
+                            .map(|f| match f {
+                                Filter::Point(pf) => pf.keeps.clone(),
+                                _ => Vec::new(),
+                            })
+                            .collect();
+                        let built = shape::build_points(
+                            descriptor,
+                            &shape::Construction {
+                                inputs: &inputs,
+                                sets: &sets,
+                                keeps: &keeps,
+                                cross_filters: &[],
+                                options: &key.points,
+                                distribute_first: key.distribute_first,
+                                retain: &key.retain,
+                            },
+                        )?;
+                        *built_points = Some(built);
+                    }
+                    let points = &built_points.as_ref().unwrap().points;
+                    let completed_cross: Vec<Vec<u128>> = filters
+                        .iter()
+                        .map(|f| match f {
+                            Filter::Cross(cf) => cf.kept.clone(),
+                            _ => Vec::new(),
+                        })
+                        .collect();
+                    let cross_inputs = CrossInputs {
+                        descriptor,
+                        points,
+                        inputs: &inputs,
+                        sets: &sets,
+                        cross_filters: &completed_cross,
+                    };
+                    let (dims, _) = cross_inputs.build_dims(cross_desc)?;
+                    let (inner, matches) = find_with_select(&bin.select, filter)
+                        .ok_or_else(|| format!("cross filter {filter} not found in selection"))?;
+                    let threshold = cross_inputs.resolve_matches(matches, &subject)?;
+                    let mut found_warnings = Vec::new();
+                    let candidates = cross_inputs.select_products(
+                        &dims,
+                        inner,
+                        &subject,
+                        &cross_desc.name,
+                        &mut found_warnings,
+                        MAX_FILTER_CANDIDATES,
+                    )?;
+                    let dim_values = if candidates.is_empty() {
+                        Vec::new()
+                    } else {
+                        cross_inputs.dim_bin_values(&dims, &subject)?
+                    };
+                    let types = cross_desc
+                        .points
+                        .iter()
+                        .map(|&p| {
+                            let pt = &descriptor.points[p as usize];
+                            (pt.ty.width, pt.ty.signed)
+                        })
+                        .collect();
+                    let strides = dims.iter().map(|d| (d.stride, d.bins.len())).collect();
+                    let warnings = found_warnings
+                        .into_iter()
+                        .map(|text| shape::Warning {
+                            subject: subject.clone(),
+                            text,
+                        })
+                        .collect();
+                    let mut cf = CrossFilter {
+                        types,
+                        strides,
+                        dim_values,
+                        candidates,
+                        threshold,
+                        cand_idx: 0,
+                        tuple_pos: Vec::new(),
+                        tuple_totals: Vec::new(),
+                        product_total: BigUint::ZERO,
+                        tested: BigUint::ZERO,
+                        matched: BigUint::ZERO,
+                        total_asked: 0,
+                        kept: Vec::new(),
+                        current: None,
+                        warnings,
+                        done: false,
+                    };
+                    let has_more = cf.enter_candidate(&subject)?;
+                    filters[filter as usize] = Filter::Cross(Box::new(cf));
+                    Ok(has_more)
+                } else if let Filter::Cross(cf) = &mut filters[filter as usize] {
+                    cf.advance(keep, &subject)
+                } else {
+                    unreachable!("cross filter state");
+                }
             }
         }
-        state.current = (state.position < state.count).then(|| {
-            state.items[state.item as usize].planes(state.offset, point.ty.width, point.ty.signed)
-        });
-        Ok(state.current.is_some())
     }
 
     /// Word `word` of plane `plane` of the value that filter `filter` of
@@ -1353,19 +1751,37 @@ impl Registry {
         word: u32,
         mask: bool,
     ) -> Result<u64, String> {
-        let current = self.instances[instance]
+        let filter_state = self.instances[instance]
             .building
             .as_deref()
             .and_then(|building| building.prepared.as_ref())
             .and_then(|prepared| prepared.filters.get(filter as usize))
-            .and_then(|filter| filter.current.as_ref())
             .ok_or_else(|| format!("filter {filter} is at no value"))?;
-        if component != 0 {
-            return Err(format!(
-                "a value of filter {filter} has no component {component}"
-            ));
-        }
-        let plane = if mask { &current.1 } else { &current.0 };
+        let pair = match filter_state {
+            Filter::Pending => return Err(format!("filter {filter} is at no value")),
+            Filter::Point(pf) => {
+                let current = pf
+                    .current
+                    .as_ref()
+                    .ok_or_else(|| format!("filter {filter} is at no value"))?;
+                if component != 0 {
+                    return Err(format!(
+                        "a value of filter {filter} has no component {component}"
+                    ));
+                }
+                current
+            }
+            Filter::Cross(cf) => {
+                let tuple = cf
+                    .current
+                    .as_ref()
+                    .ok_or_else(|| format!("filter {filter} is at no value"))?;
+                tuple.get(component as usize).ok_or_else(|| {
+                    format!("a value of filter {filter} has no component {component}")
+                })?
+            }
+        };
+        let plane = if mask { &pair.1 } else { &pair.0 };
         Ok(plane.iter_u64_digits().nth(word as usize).unwrap_or(0))
     }
 
@@ -1380,7 +1796,8 @@ impl Registry {
     /// [`MAX_CROSS_WORK`] steps, which the type keeps as well.
     fn refresh_unions(&mut self, ty: usize) -> Result<(), String> {
         let entry = &self.types[ty];
-        if !entry.options.merge_instances || entry.descriptor.crosses.is_empty() {
+        let merged = entry.options.merge_instances || self.loaded_for(entry).is_some();
+        if !merged || entry.descriptor.crosses.is_empty() {
             return Ok(());
         }
         let shapes = entry.shapes.len();
@@ -1411,7 +1828,12 @@ impl Registry {
         let instance = &mut instances[instance];
         let entry = &mut types[instance.ty as usize];
         let descriptor = Arc::clone(&entry.descriptor);
-        let Some(Prepared { key, filters, .. }) = instance
+        let Some(Prepared {
+            key,
+            filters,
+            built_points,
+            ..
+        }) = instance
             .building
             .take()
             .and_then(|building| building.prepared)
@@ -1423,28 +1845,48 @@ impl Registry {
         let shape = match entry.shared_shape(&key) {
             Some(shape) => shape,
             None => {
-                if let Some(filter) = filters
-                    .iter()
-                    .position(|filter| !filter.started || filter.position != filter.count)
-                {
+                if let Some(filter) = filters.iter().position(|filter| !filter.is_done()) {
                     return Err(format!(
                         "filter {filter} was not asked about all its values"
                     ));
                 }
                 let inputs = Self::input_constants(entry, &key.words);
                 let sets = Self::set_inputs(&descriptor, &key);
-                let keeps: Vec<Vec<u64>> = filters.into_iter().map(|filter| filter.keeps).collect();
-                let built = shape::build(
-                    &descriptor,
-                    &shape::Construction {
-                        inputs: &inputs,
-                        sets: &sets,
-                        keeps: &keeps,
-                        options: &key.points,
-                        distribute_first: key.distribute_first,
-                        retain: &key.retain,
-                    },
-                )?;
+                let mut keeps = Vec::with_capacity(filters.len());
+                let mut cross_filters = Vec::with_capacity(filters.len());
+                let mut extra_warnings = Vec::new();
+                for filter in filters {
+                    match filter {
+                        Filter::Point(pf) => {
+                            keeps.push(pf.keeps);
+                            cross_filters.push(Vec::new());
+                        }
+                        Filter::Cross(cf) => {
+                            keeps.push(Vec::new());
+                            cross_filters.push(cf.kept);
+                            extra_warnings.extend(cf.warnings);
+                        }
+                        Filter::Pending => {
+                            keeps.push(Vec::new());
+                            cross_filters.push(Vec::new());
+                        }
+                    }
+                }
+                let construction = shape::Construction {
+                    inputs: &inputs,
+                    sets: &sets,
+                    keeps: &keeps,
+                    cross_filters: &cross_filters,
+                    options: &key.points,
+                    distribute_first: key.distribute_first,
+                    retain: &key.retain,
+                };
+                let points = match built_points {
+                    Some(points) => points,
+                    None => shape::build_points(&descriptor, &construction)?,
+                };
+                let built =
+                    shape::build_from_points(&descriptor, &construction, points, extra_warnings)?;
                 let shape = entry.shapes.len() as u32;
                 entry.shapes.push(Arc::new(built));
                 if entry.shares_shapes() {
@@ -1837,7 +2279,23 @@ fn count_value(
     if defined {
         return;
     }
-    for &index in &point.defaults {
+    for entry in &point.defaults {
+        let index = match entry {
+            shape::DefaultEntry::Single(index) => *index,
+            shape::DefaultEntry::Fixed { first, count, per } => {
+                let bucket = match &sampled {
+                    Some(ValueKey::Known(key)) => {
+                        let quotient = match (key, per) {
+                            (KeyValue::Narrow(k), KeyValue::Narrow(p)) => k / p,
+                            _ => u64::try_from(key.key() / per.key()).unwrap_or(u64::MAX),
+                        };
+                        quotient.min(u64::from(*count - 1)) as u32
+                    }
+                    _ => *count - 1,
+                };
+                first + bucket
+            }
+        };
         let bin = &point.bins[index as usize];
         if bin.iff.is_some_and(|bit| !holds(bit)) {
             continue;
@@ -2349,17 +2807,29 @@ impl Heap {
         }
     }
 
-    /// The coverage of every covergroup type that has an instance, with
-    /// the bins of the types and of the instances and their hits. Of a
-    /// cross it lists the bins that were sampled and as many of the others
-    /// as `option.cross_num_print_missing` requests. It computes the coverage
-    /// of each type once.
+    /// The coverage of every covergroup type that has an instance or loaded
+    /// database entry, with the bins of the types and of the instances and
+    /// their hits. Of a cross it lists the bins that were sampled and as many
+    /// of the others as `option.cross_num_print_missing` requests. It computes
+    /// the coverage of each type once.
     pub fn coverage_report(&self) -> CoverageReport {
         report::report(&self.coverage, &mut 0)
     }
 
-    /// Whether a covergroup was constructed: the heap keeps coverage, which
-    /// only a copy of the heap itself records.
+    /// Export the simulation's coverage (live instances merged with any loaded
+    /// coverage databases) as a portable, mergeable [`CoverageDatabase`].
+    pub fn coverage_database(&self) -> CoverageDatabase {
+        database::extract(&self.coverage)
+    }
+
+    /// Load merged type-level coverage from `db` into this heap
+    /// (IEEE 1800-2023 19.9). Live covergroup instances are unaffected.
+    pub fn load_coverage_database(&mut self, db: CoverageDatabase) {
+        self.coverage.load_database(db);
+    }
+
+    /// Whether a covergroup was constructed or a coverage database was loaded:
+    /// the heap keeps coverage, which only a copy of the heap itself records.
     pub fn has_coverage(&self) -> bool {
         self.coverage.has_instances()
     }

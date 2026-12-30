@@ -32,14 +32,15 @@ pub(super) use compile::{
     option_member, point_name, select_tree, variable_names,
 };
 pub(super) use methods::{
-    check_place, construct, construct_at_site, option_assignment, overall, result_shape,
-    result_type, sample_statement, sampled_elsewhere, value,
+    OptionAssignment, SampleCall, check_place, construct, construct_at_site, option_assignment,
+    overall, result_shape, result_type, sample_statement, sampled_elsewhere, value,
+    writable_option,
 };
 pub(crate) use model::is_constructor;
 pub(super) use model::{
-    Covergroup, Formal, ITEM_FORMAL, Named, build, count_formals, declare, in_covergroup_terms,
-    instance_subroutine, is_instance_subroutine, is_sampler, is_spawner, name_subroutines,
-    outside_a_site, rejected,
+    Covergroup, Formal, ITEM_FORMAL, Named, build, build_extended, count_formals, declare,
+    in_covergroup_terms, instance_subroutine, is_instance_subroutine, is_sampler, is_spawner,
+    name_subroutines, outside_a_site, rejected,
 };
 
 /// The start of the reserved class name of every covergroup type.
@@ -419,8 +420,28 @@ pub(super) fn model(
     {
         return Ok(model.clone());
     }
-    // The class of an embedded covergroup is known from the variable that
-    // names it alone.
+    // An embedded covergroup used through an arbitrary expression (e.g.
+    // `(cond ? a.cg : b.cg)`) carries its owning class in its layout already
+    // recorded in `session.classes` (or imported classes).
+    if name
+        .strip_prefix(PREFIX)
+        .is_some_and(|rest| rest.starts_with(EMBEDDED))
+    {
+        if let Some(model) = session
+            .classes
+            .values()
+            .flat_map(|(class, _)| class.covergroups.iter())
+            .chain(
+                scope::imported(tree)
+                    .classes
+                    .iter()
+                    .flat_map(|class| class.covergroups.iter()),
+            )
+            .find(|model| model.name == name)
+        {
+            return Ok(model.clone());
+        }
+    }
     Err(
         if name
             .strip_prefix(PREFIX)
@@ -435,6 +456,21 @@ pub(super) fn model(
             )
         },
     )
+}
+
+/// Hidden object field at offset 0 of every embedded covergroup instance that
+/// stores the handle of its owning class object (IEEE 1800-2023 19.4).
+pub(super) fn owner_field() -> crate::system_functions::ObjectField {
+    crate::system_functions::ObjectField {
+        offset: 0,
+        width: classes::HANDLE_WIDTH as u32,
+        signed: false,
+        handle: Some(crate::system_functions::HandleProperty::Object),
+        four_state: false,
+        nullable: false,
+        real: false,
+        key: crate::system_functions::ChangeKey::None,
+    }
 }
 
 /// The rejection of a `new` or a method call of a covergroup type that an

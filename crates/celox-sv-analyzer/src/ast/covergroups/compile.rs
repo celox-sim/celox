@@ -13,8 +13,8 @@ use celox_heap::coverage::{OptionId, TypeOptionId};
 use celox_sv_syntax::{
     Bins, BinsArray, BinsKind, BinsValue, CoverageItem, CoverageOption, CoverageRange,
     CoverageRangeKind, CovergroupDeclaration, CovergroupKind, Coverpoint, CoverpointItem, Cross,
-    CrossBins, CrossItem, ExprId, ExprKind, SelectId, SelectKind, TokenRange, TransitionRepeatKind,
-    TransitionSet, TypeId,
+    CrossBins, CrossItem, ExprId, ExprKind, MatchCount, SelectId, SelectKind, TokenRange,
+    TransitionRepeatKind, TransitionSet, TypeId,
 };
 
 fn invalid(text: impl Into<String>) -> AnalyzerError {
@@ -359,12 +359,25 @@ pub(in crate::ast) struct Layout<'x> {
     pub names: Vec<Option<String>>,
     /// The crosses with the coverpoints of their items, by index.
     pub crosses: Vec<(&'x Cross, Vec<u32>)>,
+    /// Overridden base coverpoints kept only for surviving base crosses (19.4.1).
+    pub hidden_points: Vec<usize>,
+    /// How many leading crosses came from a base covergroup (19.4.1).
+    pub base_crosses: usize,
 }
 
 impl<'x> Layout<'x> {
     pub(in crate::ast) fn of(
         native: &Declarations,
         declaration: &'x CovergroupDeclaration,
+    ) -> Self {
+        Self::of_with_hidden(native, declaration, &[], 0)
+    }
+
+    pub(in crate::ast) fn of_with_hidden(
+        native: &Declarations,
+        declaration: &'x CovergroupDeclaration,
+        hidden_points: &[usize],
+        base_crosses: usize,
     ) -> Self {
         let declared: Vec<&Coverpoint> = coverpoints(declaration).collect();
         let mut names: Vec<Option<String>> = declared
@@ -377,14 +390,22 @@ impl<'x> Layout<'x> {
             .collect();
         let mut implicit = Vec::new();
         let mut crossed = Vec::new();
-        for cross in crosses(declaration) {
+        for (cross_idx, cross) in crosses(declaration).enumerate() {
             let mut points = Vec::new();
+            let from_base = cross_idx < base_crosses;
             for &item in &cross.items {
                 let name = cross_item_name(native, item);
-                let index = match names
-                    .iter()
-                    .position(|known| known.as_deref() == Some(name.as_str()))
-                {
+                let found = if from_base {
+                    names
+                        .iter()
+                        .position(|known| known.as_deref() == Some(name.as_str()))
+                } else {
+                    names.iter().enumerate().rev().find_map(|(i, known)| {
+                        (!hidden_points.contains(&i) && known.as_deref() == Some(name.as_str()))
+                            .then_some(i)
+                    })
+                };
+                let index = match found {
                     Some(index) => index,
                     None => {
                         names.push(Some(name.clone()));
@@ -401,14 +422,22 @@ impl<'x> Layout<'x> {
             implicit,
             names,
             crosses: crossed,
+            hidden_points: hidden_points.to_vec(),
+            base_crosses,
         }
     }
 
-    /// The index of the coverpoint named `name`, if one is.
-    pub(in crate::ast) fn point(&self, name: &str) -> Option<usize> {
-        self.names
-            .iter()
-            .position(|known| known.as_deref() == Some(name))
+    /// The index of the coverpoint named `name` as seen by cross `cross_idx`.
+    pub(in crate::ast) fn point_for_cross(&self, name: &str, cross_idx: usize) -> Option<usize> {
+        if cross_idx < self.base_crosses {
+            self.names
+                .iter()
+                .position(|known| known.as_deref() == Some(name))
+        } else {
+            self.names.iter().enumerate().rev().find_map(|(i, known)| {
+                (!self.hidden_points.contains(&i) && known.as_deref() == Some(name)).then_some(i)
+            })
+        }
     }
 }
 
@@ -418,24 +447,25 @@ impl<'x> Layout<'x> {
 pub(in crate::ast) enum SelectTree<'x> {
     /// A `binsof` condition, or a cross identifier or cross set expression.
     Leaf(&'x SelectKind),
+    Not(Box<SelectTree<'x>>),
     And(Vec<SelectTree<'x>>),
     Or(Vec<SelectTree<'x>>),
+    With {
+        select: Box<SelectTree<'x>>,
+        with: ExprId,
+        matches: Option<&'x MatchCount>,
+    },
 }
 
 /// The select expression `id` as a [`SelectTree`]. An error is what the
-/// analysis does not support: a `with` selection and a `matches` count
-/// (19.6.1.2), and `&&` and `||` that alternate more than
-/// `celox_heap::coverage::MAX_SELECT_DEPTH` times.
+/// analysis does not support: nesting deeper than
+/// `celox_heap::coverage::MAX_SELECT_DEPTH`.
 pub(in crate::ast) fn select_tree(
     native: &Declarations,
     id: SelectId,
 ) -> Result<SelectTree<'_>, AnalyzerError> {
     select_node(native, id, 0)
 }
-
-/// The text of the rejection of a `with` selection or a `matches` count.
-const WITH_OR_MATCHES: &str =
-    "covergroup cross with or matches selection (IEEE 1800-2023 19.6.1.2)";
 
 fn select_node(
     native: &Declarations,
@@ -447,20 +477,43 @@ fn select_node(
         id = *inner;
     }
     let kind = &native.coverage_select(id).kind;
+    let too_deep = || {
+        unsupported(format!(
+            "covergroup cross selection nested deeper than {} (IEEE 1800-2023 19.6.1)",
+            celox_heap::coverage::MAX_SELECT_DEPTH
+        ))
+    };
     let and = match kind {
         SelectKind::And { .. } => true,
         SelectKind::Or { .. } => false,
-        SelectKind::With { .. }
-        | SelectKind::Expression {
-            matches: Some(_), ..
-        } => return Err(unsupported(WITH_OR_MATCHES)),
+        SelectKind::Not(inner) => {
+            if depth >= celox_heap::coverage::MAX_SELECT_DEPTH {
+                return Err(too_deep());
+            }
+            return Ok(SelectTree::Not(Box::new(select_node(
+                native,
+                *inner,
+                depth + 1,
+            )?)));
+        }
+        SelectKind::With {
+            select,
+            with,
+            matches,
+        } => {
+            if depth >= celox_heap::coverage::MAX_SELECT_DEPTH {
+                return Err(too_deep());
+            }
+            return Ok(SelectTree::With {
+                select: Box::new(select_node(native, *select, depth + 1)?),
+                with: *with,
+                matches: matches.as_ref(),
+            });
+        }
         _ => return Ok(SelectTree::Leaf(kind)),
     };
     if depth >= celox_heap::coverage::MAX_SELECT_DEPTH {
-        return Err(unsupported(format!(
-            "covergroup cross selection nested deeper than {} (IEEE 1800-2023 19.6.1)",
-            celox_heap::coverage::MAX_SELECT_DEPTH
-        )));
+        return Err(too_deep());
     }
     // The operands of the chain, the leftmost first.
     let mut operands = Vec::new();
@@ -543,10 +596,17 @@ pub(in crate::ast) fn range_operands(ranges: &[CoverageRange]) -> Vec<ExprId> {
     operands
 }
 
-/// The operands of the `intersect` lists of select expression `select`
-/// (19.6.1), which a construction evaluates.
-fn intersect_operands(native: &Declarations, select: SelectId) -> Vec<ExprId> {
+/// The operands of select expression `select` (19.6.1, 19.6.1.2, 19.6.1.4)
+/// that a construction evaluates: `(operands, with_filters)`, where
+/// `with_filters` are the `with (...)` expressions in which crossed coverpoint
+/// names shadow outer names.
+fn select_operands(
+    native: &Declarations,
+    select: SelectId,
+    own_label: Option<&str>,
+) -> (Vec<ExprId>, Vec<ExprId>) {
     let mut operands = Vec::new();
+    let mut withs = Vec::new();
     let mut pending = vec![select];
     while let Some(id) = pending.pop() {
         match &native.coverage_select(id).kind {
@@ -554,15 +614,38 @@ fn intersect_operands(native: &Declarations, select: SelectId) -> Vec<ExprId> {
                 intersect: Some(ranges),
                 ..
             } => operands.extend(range_operands(ranges)),
-            SelectKind::Binsof { .. } | SelectKind::Expression { .. } => {}
+            SelectKind::Binsof { .. } => {}
+            SelectKind::Expression { value, matches } => {
+                if let Some(MatchCount::Value(v)) = matches {
+                    operands.push(*v);
+                }
+                let is_own_cross = matches!(
+                    &native.expression(*value).kind,
+                    ExprKind::Name(name)
+                        if own_label == Some(instances::normalize_identifier(&name.spelling).as_str())
+                );
+                if !is_own_cross {
+                    operands.push(*value);
+                }
+            }
             SelectKind::And { left, right } | SelectKind::Or { left, right } => {
                 pending.extend([*left, *right]);
             }
-            SelectKind::Group(inner) => pending.push(*inner),
-            SelectKind::With { select, .. } => pending.push(*select),
+            SelectKind::Group(inner) | SelectKind::Not(inner) => pending.push(*inner),
+            SelectKind::With {
+                select,
+                with,
+                matches,
+            } => {
+                pending.push(*select);
+                withs.push(*with);
+                if let Some(MatchCount::Value(v)) = matches {
+                    operands.push(*v);
+                }
+            }
         }
     }
-    operands
+    (operands, withs)
 }
 
 /// The expressions and the types after the header of `declaration` that the
@@ -576,10 +659,13 @@ pub(crate) struct Bound {
     pub sampled: Vec<ExprId>,
     /// Evaluated at `new`: these read the arguments of the covergroup.
     pub constructed: Vec<ExprId>,
-    /// Those of `constructed` that are the `with` expressions of bins
-    /// (19.5.1.1), in which `item` names the value the filter is asked
+    /// Those of `constructed` that are the `with` expressions of coverpoint
+    /// bins (19.5.1.1), in which `item` names the value the filter is asked
     /// about and nothing of the scope.
     pub filters: Vec<ExprId>,
+    /// Cross `with` expressions with the crossed coverpoint names that shadow
+    /// outer names inside them (19.6.1.2).
+    pub cross_filters: Vec<(ExprId, Vec<String>)>,
     pub types: Vec<TypeId>,
 }
 
@@ -591,6 +677,7 @@ impl Bound {
         bound
             .sampled
             .extend(layout.implicit.iter().map(|(_, item)| *item));
+        let mut crossed = 0usize;
         for item in &declaration.items {
             match item {
                 CoverageItem::Option(option) => bound.constructed.push(option.value),
@@ -610,15 +697,29 @@ impl Bound {
                     }
                 }
                 CoverageItem::Cross(cross) => {
+                    let point_names: Vec<String> = layout.crosses[crossed]
+                        .1
+                        .iter()
+                        .filter_map(|&pt| layout.names[pt as usize].clone())
+                        .collect();
+                    crossed += 1;
+                    let own = cross
+                        .label
+                        .as_ref()
+                        .map(|label| instances::normalize_identifier(&label.spelling));
                     bound.sampled.extend(cross.iff);
                     for item in &cross.body_items {
                         match item {
                             CrossItem::Option(option) => bound.constructed.push(option.value),
                             CrossItem::Bins(bins) => {
                                 bound.sampled.extend(bins.iff);
-                                bound
-                                    .constructed
-                                    .extend(intersect_operands(native, bins.select));
+                                let (operands, withs) =
+                                    select_operands(native, bins.select, own.as_deref());
+                                bound.constructed.extend(operands);
+                                for with in withs {
+                                    bound.constructed.push(with);
+                                    bound.cross_filters.push((with, point_names.clone()));
+                                }
                             }
                             CrossItem::Function(_) => {}
                         }
@@ -629,13 +730,20 @@ impl Bound {
         bound
     }
 
-    /// Whether the expression at `tokens` is `name` as the value a `with`
-    /// expression is asked about: `item` in one of them (19.5.1.1).
+    /// Whether the expression at `tokens` is `name` as a local value in a
+    /// `with` expression: `item` in a coverpoint `with` (19.5.1.1) or a
+    /// crossed coverpoint name in a cross `with` (19.6.1.2).
     pub(crate) fn names_item(&self, native: &Declarations, name: &str, tokens: TokenRange) -> bool {
-        name == ITEM
+        (name == ITEM
             && self.filters.iter().any(|filter| {
                 let filter = native.expression(*filter).tokens;
                 filter.start <= tokens.start && tokens.start < filter.end
+            }))
+            || self.cross_filters.iter().any(|(filter, names)| {
+                let filter = native.expression(*filter).tokens;
+                filter.start <= tokens.start
+                    && tokens.start < filter.end
+                    && names.iter().any(|known| known == name)
             })
     }
 
@@ -689,6 +797,164 @@ pub(in crate::ast) fn variable_names(native: &Declarations, root: ExprId) -> Vec
     names
 }
 
+/// Merge an extended embedded covergroup declaration `ext` onto its base
+/// declaration `base` (IEEE 1800-2023 19.4.1).
+///
+/// Returns `(merged_declaration, hidden_point_indices, surviving_base_crosses)`:
+/// - Derived covergroup options override base covergroup options of the same member.
+/// - Derived crosses with the same label replace base crosses.
+/// - Derived coverpoints with the same name replace base coverpoints; if a
+///   surviving base cross references an overridden base coverpoint, that base
+///   coverpoint is retained in `hidden_point_indices` (weight 0, hidden from
+///   derived lookup) so the surviving base cross keeps its base coverpoint per
+///   19.4.1.
+pub(super) fn merge_extended(
+    native: &Declarations,
+    base: &CovergroupDeclaration,
+    base_hidden: &[usize],
+    ext: &CovergroupDeclaration,
+    display: &str,
+) -> Converted<(CovergroupDeclaration, Vec<usize>, usize)> {
+    // Validate `ext` doesn't duplicate options or item names within itself.
+    let mut ext_options: HashSet<(bool, String)> = HashSet::default();
+    let mut ext_point_names: HashSet<String> = HashSet::default();
+    let mut ext_cross_names: HashSet<String> = HashSet::default();
+    let mut ext_item_names: HashSet<String> = HashSet::default();
+    let mut ext_points = 0usize;
+    for item in &ext.items {
+        match item {
+            CoverageItem::Option(option) => {
+                let member = instances::normalize_identifier(&option.member.spelling);
+                if !ext_options.insert((option.type_option, member.clone())) {
+                    return Err(invalid(format!(
+                        "`{}.{member}` is assigned twice in covergroup `{display}` (IEEE 1800-2023 19.7)",
+                        if option.type_option {
+                            "type_option"
+                        } else {
+                            "option"
+                        },
+                    )));
+                }
+            }
+            CoverageItem::Coverpoint(cp) => {
+                ext_points += 1;
+                let (name, generated) = point_name(native, cp, ext_points);
+                if !generated {
+                    if !ext_item_names.insert(name.clone()) {
+                        return Err(invalid(format!(
+                            "covergroup `{display}` has two items named `{name}` (IEEE 1800-2023 19.5)"
+                        )));
+                    }
+                    ext_point_names.insert(name);
+                }
+            }
+            CoverageItem::Cross(cx) => {
+                if let Some(label) = &cx.label {
+                    let name = instances::normalize_identifier(&label.spelling);
+                    if !ext_item_names.insert(name.clone()) {
+                        return Err(invalid(format!(
+                            "covergroup `{display}` has two items named `{name}` (IEEE 1800-2023 19.5)"
+                        )));
+                    }
+                    ext_cross_names.insert(name);
+                }
+            }
+        }
+    }
+
+    // Collect coverpoint names referenced by surviving base crosses.
+    let mut surviving_base_crosses = 0usize;
+    let mut surviving_cross_refs: HashSet<String> = HashSet::default();
+    for item in &base.items {
+        let CoverageItem::Cross(cx) = item else {
+            continue;
+        };
+        let overridden = cx.label.as_ref().is_some_and(|label| {
+            ext_cross_names.contains(&instances::normalize_identifier(&label.spelling))
+        });
+        if overridden {
+            continue;
+        }
+        surviving_base_crosses += 1;
+        for &cross_item in &cx.items {
+            surviving_cross_refs.insert(cross_item_name(native, cross_item));
+        }
+        for body_item in &cx.body_items {
+            let CrossItem::Bins(bins) = body_item else {
+                continue;
+            };
+            let mut pending = vec![bins.select];
+            while let Some(sel) = pending.pop() {
+                match &native.coverage_select(sel).kind {
+                    SelectKind::Binsof { target, .. } => {
+                        surviving_cross_refs
+                            .insert(instances::normalize_identifier(&target.spelling));
+                    }
+                    SelectKind::And { left, right } | SelectKind::Or { left, right } => {
+                        pending.extend([*left, *right]);
+                    }
+                    SelectKind::Group(inner) | SelectKind::Not(inner) => pending.push(*inner),
+                    SelectKind::With { select, .. } => pending.push(*select),
+                    SelectKind::Expression { .. } => {}
+                }
+            }
+        }
+    }
+
+    let mut merged_items = Vec::new();
+    let mut hidden_points = Vec::new();
+    let mut base_point_idx = 0usize;
+    let mut merged_point_idx = 0usize;
+    for item in &base.items {
+        match item {
+            CoverageItem::Option(option) => {
+                let key = (
+                    option.type_option,
+                    instances::normalize_identifier(&option.member.spelling),
+                );
+                if !ext_options.contains(&key) {
+                    merged_items.push(item.clone());
+                }
+            }
+            CoverageItem::Coverpoint(cp) => {
+                let was_hidden = base_hidden.contains(&base_point_idx);
+                let (pname, generated) = point_name(native, cp, base_point_idx + 1);
+                let overridden = !was_hidden && !generated && ext_point_names.contains(&pname);
+                if was_hidden || overridden {
+                    if !generated && surviving_cross_refs.contains(&pname) {
+                        hidden_points.push(merged_point_idx);
+                        merged_items.push(item.clone());
+                        merged_point_idx += 1;
+                    }
+                } else {
+                    merged_items.push(item.clone());
+                    merged_point_idx += 1;
+                }
+                base_point_idx += 1;
+            }
+            CoverageItem::Cross(cx) => {
+                let overridden = cx.label.as_ref().is_some_and(|label| {
+                    ext_cross_names.contains(&instances::normalize_identifier(&label.spelling))
+                });
+                if !overridden {
+                    merged_items.push(item.clone());
+                }
+            }
+        }
+    }
+    merged_items.extend(ext.items.iter().cloned());
+
+    let merged = CovergroupDeclaration {
+        name: ext.name.clone(),
+        kind: base.kind.clone(),
+        items: merged_items,
+        end_label: ext.end_label.clone(),
+        header: ext.header,
+        tokens: ext.tokens,
+    };
+    Ok((merged, hidden_points, surviving_base_crosses))
+}
+
 /// What the items of covergroup `declaration`, shown as `display`, are to
 /// the analysis. An error is what the standard makes illegal: an option
 /// member that does not exist, that its level has not or that one
@@ -703,6 +969,17 @@ pub(super) fn check(
     declaration: &CovergroupDeclaration,
     display: &str,
     sample_formals: &[String],
+) -> Converted<Option<AnalyzerError>> {
+    check_with_hidden(native, declaration, display, sample_formals, &[], 0)
+}
+
+pub(super) fn check_with_hidden(
+    native: &Declarations,
+    declaration: &CovergroupDeclaration,
+    display: &str,
+    sample_formals: &[String],
+    hidden_points: &[usize],
+    base_crosses: usize,
 ) -> Converted<Option<AnalyzerError>> {
     if matches!(declaration.kind, CovergroupKind::Extends) {
         return Ok(None);
@@ -730,15 +1007,15 @@ pub(super) fn check(
         seen.push(key);
         Ok(compiled.err())
     };
-    // In a `with` expression (`filter`), `item` is the value the filter is
-    // asked about (19.5.1.1), not an argument of that name.
-    let no_sample_formal = |root: ExprId, what: &str, in_filter: bool| -> Converted<()> {
+    // In a `with` expression, `item` (coverpoint) or crossed coverpoint names
+    // (cross) shadow outer/sample-formal names.
+    let no_sample_formal_except = |root: ExprId, what: &str, shadowed: &[&str]| -> Converted<()> {
         if sample_formals.is_empty() {
             return Ok(());
         }
         match variable_names(native, root)
             .into_iter()
-            .find(|(name, _)| sample_formals.contains(name) && !(in_filter && name == ITEM))
+            .find(|(name, _)| sample_formals.contains(name) && !shadowed.contains(&name.as_str()))
         {
             Some((name, _)) => Err(invalid(format!(
                 "argument `{name}` of the sample method of covergroup `{display}` is used in {what}: it is visible in coverpoint expressions and their guards only (IEEE 1800-2023 19.8.1)"
@@ -746,10 +1023,17 @@ pub(super) fn check(
             None => Ok(()),
         }
     };
+    let no_sample_formal = |root: ExprId, what: &str, in_filter: bool| -> Converted<()> {
+        if in_filter {
+            no_sample_formal_except(root, what, &[ITEM])
+        } else {
+            no_sample_formal_except(root, what, &[])
+        }
+    };
     let mut group_options = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut points = 0;
-    let layout = Layout::of(native, declaration);
+    let layout = Layout::of_with_hidden(native, declaration, hidden_points, base_crosses);
     let cross_labels: Vec<String> = crosses(declaration)
         .filter_map(|cross| cross.label.as_ref())
         .map(|label| instances::normalize_identifier(&label.spelling))
@@ -767,9 +1051,10 @@ pub(super) fn check(
                 no_sample_formal(option.value, "an option value", false)?;
             }
             CoverageItem::Coverpoint(coverpoint) => {
+                let point_idx = points;
                 points += 1;
                 let (name, generated) = point_name(native, coverpoint, points);
-                if !generated {
+                if !generated && !hidden_points.contains(&point_idx) {
                     if names.contains(&name) {
                         return Err(invalid(format!(
                             "covergroup `{display}` has two items named `{name}` (IEEE 1800-2023 19.5)"
@@ -805,14 +1090,12 @@ pub(super) fn check(
                                 no_sample_formal(operand, "a bin", Some(operand) == with)?;
                             }
                             check_bins(bins, &name, &place)?;
-                            if let Some(construct) = unsupported_bins(bins) {
-                                reject(unsupported(construct));
-                            }
                         }
                     }
                 }
             }
             CoverageItem::Cross(cross) => {
+                let cross_idx = crossed;
                 crossed += 1;
                 let name = cross_name(cross, crossed);
                 if cross.label.is_some() {
@@ -824,8 +1107,18 @@ pub(super) fn check(
                     names.push(name.clone());
                 }
                 let place = format!("cross `{name}` of covergroup `{display}`");
-                let points = &layout.crosses[crossed - 1].1;
-                for (position, &item) in cross.items.iter().enumerate() {
+                let points = &layout.crosses[cross_idx].1;
+                let cross_point_names: Vec<String> = points
+                    .iter()
+                    .filter_map(|&pt| layout.names[pt as usize].clone())
+                    .collect();
+                let cross_point_refs: Vec<&str> =
+                    cross_point_names.iter().map(String::as_str).collect();
+                let own_label = cross
+                    .label
+                    .as_ref()
+                    .map(|label| instances::normalize_identifier(&label.spelling));
+                for &item in &cross.items {
                     let item = cross_item_name(native, item);
                     // A cross name is visible only after a covergroup
                     // variable or `::` (19.6), so `item` is a variable, whose
@@ -835,16 +1128,12 @@ pub(super) fn check(
                             "covergroup `{display}` has two items named `{item}`: the coverpoint of the variable that {place} crosses and a cross (IEEE 1800-2023 19.5, 19.6)"
                         )));
                     }
-                    if points[..position].contains(&points[position]) {
-                        reject(unsupported(
-                            "covergroup cross that lists an item twice (IEEE 1800-2023 19.6)",
-                        ));
-                    }
                 }
                 let mut options = Vec::new();
                 // The label of a cross "creates a hierarchical scope for the
                 // bins defined within the cross" (19.6).
                 let mut bin_names: Vec<String> = Vec::new();
+                let mut fn_names: Vec<String> = Vec::new();
                 for item in &cross.body_items {
                     match item {
                         CrossItem::Option(option) => {
@@ -855,9 +1144,15 @@ pub(super) fn check(
                             }
                             no_sample_formal(option.value, "an option value", false)?;
                         }
-                        CrossItem::Function(_) => reject(unsupported(
-                            "covergroup function declared in a cross body (IEEE 1800-2023 19.6, 19.6.1.4)",
-                        )),
+                        CrossItem::Function(function) => {
+                            let fn_name = instances::normalize_identifier(&function.name.spelling);
+                            if fn_names.contains(&fn_name) {
+                                return Err(invalid(format!(
+                                    "{place} has two functions named `{fn_name}` (IEEE 1800-2023 19.6.1.4)"
+                                )));
+                            }
+                            fn_names.push(fn_name);
+                        }
                         CrossItem::Bins(bins) => {
                             let bin = instances::normalize_identifier(&bins.name.spelling);
                             if bin_names.contains(&bin) {
@@ -866,14 +1161,19 @@ pub(super) fn check(
                                 )));
                             }
                             bin_names.push(bin);
-                            for operand in intersect_operands(native, bins.select) {
+                            let (operands, withs) =
+                                select_operands(native, bins.select, own_label.as_deref());
+                            for operand in operands {
                                 no_sample_formal(operand, "a cross bin", false)?;
+                            }
+                            for with in withs {
+                                no_sample_formal_except(with, "a cross bin", &cross_point_refs)?;
                             }
                             if let Some(error) = check_select(
                                 native,
                                 &layout,
                                 cross,
-                                points,
+                                cross_idx,
                                 bins,
                                 &cross_labels,
                                 &place,
@@ -890,17 +1190,16 @@ pub(super) fn check(
 }
 
 /// What the standard excludes of the select expression of bin declaration
-/// `bins` of `cross`, which crosses the coverpoints `points` of `layout`
-/// and which `place` names, as the declaration alone shows: a `binsof` of
-/// what is no coverpoint, of a bin that its coverpoint does not declare
-/// (19.6.1), and the identifier of another cross (19.6.1.2), the labels of
-/// the crosses of the covergroup being `labels`. `Ok(Some(_))` is the
-/// rejection of what the analysis does not support.
+/// `bins` of `cross`, which `place` names, as the declaration alone shows: a
+/// `binsof` of what is no coverpoint, of a bin that its coverpoint does not
+/// declare (19.6.1), and the identifier of another cross (19.6.1.2), the
+/// labels of the crosses of the covergroup being `labels`. `Ok(Some(_))` is
+/// the rejection of what the analysis does not support.
 fn check_select(
     native: &Declarations,
     layout: &Layout<'_>,
     cross: &Cross,
-    points: &[u32],
+    cross_idx: usize,
     bins: &CrossBins,
     labels: &[String],
     place: &str,
@@ -917,6 +1216,14 @@ fn check_select(
                 pending.extend(parts);
                 continue;
             }
+            SelectTree::Not(inner) => {
+                pending.push(inner);
+                continue;
+            }
+            SelectTree::With { select, .. } => {
+                pending.push(select);
+                continue;
+            }
             SelectTree::Leaf(kind) => kind,
         };
         match kind {
@@ -928,7 +1235,7 @@ fn check_select(
                 // which can be either a coverage point (explicitly defined
                 // or implicitly defined for a single variable) or a
                 // coverage point bin" (19.6.1).
-                let Some(point) = layout.point(&target) else {
+                let Some(point) = layout.point_for_cross(&target, cross_idx) else {
                     return Err(invalid(format!(
                         "bin `{bin}` of {place} selects the bins of `{target}`, which is no coverpoint of the covergroup and no variable that it crosses (IEEE 1800-2023 19.6.1)"
                     )));
@@ -947,11 +1254,6 @@ fn check_select(
                         )));
                     }
                 }
-                if !points.contains(&(point as u32)) {
-                    return Ok(Some(unsupported(
-                        "covergroup cross selection of the bins of a coverpoint that the cross does not cross (IEEE 1800-2023 19.6.1)",
-                    )));
-                }
             }
             SelectKind::Expression { value, .. } => {
                 let named = match &native.expression(*value).kind {
@@ -962,21 +1264,13 @@ fn check_select(
                     .label
                     .as_ref()
                     .map(|label| instances::normalize_identifier(&label.spelling));
-                match named {
-                    // "When a cross_identifier is used as a
-                    // select_expression, it selects all possible bin
-                    // tuples" (19.6.1.2).
-                    Some(named) if Some(&named) == own.as_ref() => {}
-                    Some(named) if labels.contains(&named) => {
-                        return Err(invalid(format!(
-                            "bin `{bin}` of {place} selects the bin tuples of cross `{named}`: only the cross_identifier of the enclosing cross may be used (IEEE 1800-2023 19.6.1.2)"
-                        )));
-                    }
-                    _ => {
-                        return Ok(Some(unsupported(
-                            "covergroup cross set expression (IEEE 1800-2023 19.6.1.3, 19.6.1.4)",
-                        )));
-                    }
+                if let Some(named) = named
+                    && Some(&named) != own.as_ref()
+                    && labels.contains(&named)
+                {
+                    return Err(invalid(format!(
+                        "bin `{bin}` of {place} selects the bin tuples of cross `{named}`: only the cross_identifier of the enclosing cross may be used (IEEE 1800-2023 19.6.1.2)"
+                    )));
                 }
             }
             _ => {}
@@ -1060,18 +1354,6 @@ pub(in crate::ast) fn one_value_transition(sets: &[TransitionSet]) -> Option<Exp
             },
             _ => None,
         },
-        _ => None,
-    }
-}
-
-/// What of bin declaration `bins` the analysis does not support: a
-/// `default` bin array with a size, whose values the standard does not
-/// distribute.
-fn unsupported_bins(bins: &Bins) -> Option<&'static str> {
-    match &bins.value {
-        BinsValue::Default if matches!(bins.array, Some(BinsArray::Sized(_))) => {
-            Some("covergroup default bin array with a size (IEEE 1800-2023 19.5)")
-        }
         _ => None,
     }
 }

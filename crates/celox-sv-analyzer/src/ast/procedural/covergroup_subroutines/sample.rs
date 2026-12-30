@@ -118,7 +118,7 @@ fn stored_formals(
         let ty = &formal.r#type;
         let local = builder.declare(&formal.name, ty.clone());
         let stored = match ty.kind() {
-            TypeKind::String | TypeKind::Object => {
+            TypeKind::String | TypeKind::Object | TypeKind::Real | TypeKind::Shortreal => {
                 let field = classes::field(
                     &builder.tree.functions,
                     ty,
@@ -669,11 +669,19 @@ pub(super) fn body(
     // What runs when the instance samples: it reads the arguments it kept,
     // evaluates the coverpoints and hands their values over.
     let mut loads = Vec::new();
-    let mut kept = Kept::default();
+    let mut kept = Kept {
+        offset: if site.class.is_some() { 8 } else { 0 },
+        ..Kept::default()
+    };
     let bound = covergroups::Bound::of(native, site.declaration());
     let read = names_read(site, &bound, &model.new_formals);
     stored_formals(site, builder, &cg, &read, &mut kept, &mut loads)?;
-    let layout = covergroups::Layout::of(native, site.declaration());
+    let layout = covergroups::Layout::of_with_hidden(
+        native,
+        site.declaration(),
+        &model.hidden_points,
+        model.base_crosses,
+    );
     let mut typed_points = Vec::new();
     for (index, coverpoint) in layout.declared.iter().enumerate() {
         typed_points.push(typed(site, builder, coverpoint, index + 1)?);

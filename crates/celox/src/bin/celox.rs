@@ -29,6 +29,8 @@ mod cdsp;
 mod checkpoint_fs;
 #[path = "celox/counters.rs"]
 mod counters;
+#[path = "celox/coverage.rs"]
+mod coverage;
 #[path = "celox/project.rs"]
 mod project;
 #[path = "celox/runner.rs"]
@@ -62,6 +64,8 @@ enum CliCommand {
     Vpi(VpiArgs),
     /// Inspect saved simulation state files.
     State(StateArgs),
+    /// Merge, report, and compare covergroup coverage databases.
+    Coverage(coverage::CoverageArgs),
 }
 
 #[derive(Args)]
@@ -98,6 +102,19 @@ struct RunArgs {
     /// when the run ends, also when it fails (SystemVerilog).
     #[arg(long, value_name = "FILE", conflicts_with = "compile_only")]
     coverage_report: Option<PathBuf>,
+
+    /// Write a mergeable coverage database (`celox::CoverageDatabase` JSON) to
+    /// this file when the run ends, also when it fails (SystemVerilog).
+    #[arg(long, value_name = "FILE", conflicts_with = "compile_only")]
+    coverage_db: Option<PathBuf>,
+
+    /// Load an existing coverage database before starting the run (repeatable, SystemVerilog).
+    #[arg(
+        long = "load-coverage-db",
+        value_name = "FILE",
+        conflicts_with = "compile_only"
+    )]
+    load_coverage_dbs: Vec<PathBuf>,
 
     /// Pass a testbench argument such as `+iterations=9` (repeatable).
     /// Positional arguments starting with `+` also reach Veryl's
@@ -163,6 +180,8 @@ struct RunConfig {
     max_steps: u64,
     save_state: SaveStateArgs,
     coverage_report: Option<PathBuf>,
+    coverage_db: Option<PathBuf>,
+    load_coverage_dbs: Vec<PathBuf>,
     plusargs: Vec<String>,
 }
 
@@ -208,7 +227,7 @@ fn cli_from_matches(mut matches: clap::ArgMatches) -> Result<Cli, clap::Error> {
         CliCommand::Vpi(VpiArgs {
             command: VpiCommand::Build(arguments),
         }) => &mut arguments.design,
-        CliCommand::State(_) => return Ok(cli),
+        CliCommand::State(_) | CliCommand::Coverage(_) => return Ok(cli),
     };
     design.capture_input_order(sources, filelists);
     Ok(cli)
@@ -240,6 +259,8 @@ fn resolve_run_config(arguments: RunArgs) -> RunConfig {
         design,
         save_state: arguments.save_state,
         coverage_report: arguments.coverage_report,
+        coverage_db: arguments.coverage_db,
+        load_coverage_dbs: arguments.load_coverage_dbs,
         plusargs: arguments.plusargs,
     }
 }
@@ -296,6 +317,11 @@ fn run_testbench(arguments: RunArgs) -> Result<(), String> {
     if arguments.coverage_report.is_some() {
         return Err("--coverage-report requires a SystemVerilog testbench".into());
     }
+    if arguments.coverage_db.is_some() || !arguments.load_coverage_dbs.is_empty() {
+        return Err(
+            "--coverage-db and --load-coverage-db require a SystemVerilog testbench".into(),
+        );
+    }
     if arguments.execution.native_image_input.is_none()
         && !arguments.design.sources.iter().all(|path| {
             path.extension()
@@ -348,8 +374,29 @@ fn run_sv(
             clap::Error::raw(clap::error::ErrorKind::InvalidValue, message).exit()
         });
     if let Some(path) = &arguments.coverage_report {
-        check_coverage_report(path, &arguments)?;
+        check_coverage_output("--coverage-report", path, &arguments)?;
     }
+    if let Some(path) = &arguments.coverage_db {
+        check_coverage_output("--coverage-db", path, &arguments)?;
+        if let Some(report_path) = &arguments.coverage_report
+            && file_identity(path).is_some()
+            && file_identity(path) == file_identity(report_path)
+        {
+            return Err(format!(
+                "--coverage-db {} names the same file as --coverage-report {}",
+                path.display(),
+                report_path.display()
+            ));
+        }
+    }
+    let preloaded_coverage_dbs: Vec<celox::CoverageDatabase> = arguments
+        .load_coverage_dbs
+        .iter()
+        .map(|path| {
+            celox::CoverageDatabase::read_file(path)
+                .map_err(|err| format!("cannot read --load-coverage-db {}: {err}", path.display()))
+        })
+        .collect::<Result<_, _>>()?;
     // Install before compiling so requests received during compilation are
     // deferred until the first safe simulation boundary.
     let signal =
@@ -765,6 +812,9 @@ fn run_sv(
             )?
             let compile_elapsed = compile_start.elapsed();
             report_warnings(simulation.warnings())?;
+            for db in preloaded_coverage_dbs {
+                simulation.load_coverage_database(db);
+            }
             let mut execute_counts = None;
             let (result, execute_elapsed) = if let Some(port) = arguments.cdsp {
                 // A port that cannot be opened ends the command before the run.
@@ -813,6 +863,18 @@ fn run_sv(
             let result = match &arguments.coverage_report {
                 Some(path) => {
                     let written = write_coverage_report(path, &simulation.coverage());
+                    match (result, written) {
+                        (Err(run), Err(write)) => Err(format!("{run}\ncelox: {write}")),
+                        (result, written) => result.and(written),
+                    }
+                }
+                None => result,
+            };
+            let result = match &arguments.coverage_db {
+                Some(path) => {
+                    let written = simulation.save_coverage_db(path).map_err(|error| {
+                        format!("cannot write the coverage database {}: {error}", path.display())
+                    });
                     match (result, written) {
                         (Err(run), Err(write)) => Err(format!("{run}\ncelox: {write}")),
                         (result, written) => result.and(written),
@@ -925,9 +987,9 @@ fn run_sv(
     }
 }
 
-/// Check that `--coverage-report` `path` is none of the files the run reads
-/// or writes, which writing the report would overwrite.
-fn check_coverage_report(path: &Path, arguments: &RunConfig) -> Result<(), String> {
+/// Check that a coverage output (`--coverage-report` or `--coverage-db`) `path`
+/// is none of the files the run reads or writes, which writing it would overwrite.
+fn check_coverage_output(flag: &str, path: &Path, arguments: &RunConfig) -> Result<(), String> {
     let execution = &arguments.execution;
     let save_state = &arguments.save_state;
     let mut others: Vec<(&str, &Path)> = Vec::new();
@@ -954,7 +1016,7 @@ fn check_coverage_report(path: &Path, arguments: &RunConfig) -> Result<(), Strin
     for (option, other) in others {
         if report.is_some() && file_identity(other) == report {
             return Err(format!(
-                "--coverage-report {} names the same file as {option} {}",
+                "{flag} {} names the same file as {option} {}",
                 path.display(),
                 other.display()
             ));
@@ -2382,6 +2444,7 @@ fn run() -> Result<ExitCode, String> {
                 VpiCommand::Build(arguments) => build(arguments).map(|()| ExitCode::SUCCESS),
             },
             CliCommand::State(arguments) => run_state(arguments),
+            CliCommand::Coverage(arguments) => coverage::run_coverage(arguments),
         },
     }
 }

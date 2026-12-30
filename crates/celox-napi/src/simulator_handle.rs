@@ -768,6 +768,67 @@ impl NativeSimulatorHandle {
         Ok(unsafe { Uint8Array::with_external_data(ptr, stable_size, move |_, _| drop(owner)) })
     }
 
+    /// Return covergroup coverage as JSON (`celox::CoverageReport` with camelCase fields).
+    #[napi]
+    pub fn coverage_json(&self) -> Result<String> {
+        let b = self
+            .backend
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("Simulator has been disposed"))?;
+        serde_json::to_string(&b.coverage_report())
+            .map_err(|e| Error::from_reason(format!("Failed to serialize coverage: {e}")))
+    }
+
+    /// Return the portable, mergeable coverage database as JSON (`celox::CoverageDatabase`).
+    #[napi]
+    pub fn coverage_db_json(&self) -> Result<String> {
+        let b = self
+            .backend
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("Simulator has been disposed"))?;
+        b.coverage_database()
+            .to_json()
+            .map_err(|e| Error::from_reason(format!("Failed to serialize coverage database: {e}")))
+    }
+
+    /// Save the coverage database to `path` as pretty-printed JSON.
+    #[napi]
+    pub fn save_coverage_db(&self, path: String) -> Result<()> {
+        let b = self
+            .backend
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("Simulator has been disposed"))?;
+        b.coverage_database()
+            .write_file(path)
+            .map_err(|e| Error::from_reason(format!("Failed to write coverage database: {e}")))
+    }
+
+    /// Load a coverage database from `path` and merge its type-level coverage.
+    #[napi]
+    pub fn load_coverage_db(&mut self, path: String) -> Result<()> {
+        let b = self
+            .backend
+            .as_mut()
+            .ok_or_else(|| Error::from_reason("Simulator has been disposed"))?;
+        let db = celox::CoverageDatabase::read_file(path)
+            .map_err(|e| Error::from_reason(format!("Failed to read coverage database: {e}")))?;
+        b.load_coverage_database(db);
+        Ok(())
+    }
+
+    /// Load a coverage database from JSON and merge its type-level coverage.
+    #[napi]
+    pub fn load_coverage_db_json(&mut self, json: String) -> Result<()> {
+        let b = self
+            .backend
+            .as_mut()
+            .ok_or_else(|| Error::from_reason("Simulator has been disposed"))?;
+        let db = celox::CoverageDatabase::from_json(&json)
+            .map_err(|e| Error::from_reason(format!("Failed to parse coverage database: {e}")))?;
+        b.load_coverage_database(db);
+        Ok(())
+    }
+
     /// Invalidate this handle and release its simulator resources.
     #[napi]
     pub fn dispose(&mut self) -> Result<()> {

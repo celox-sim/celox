@@ -573,7 +573,7 @@ fn statement_effects(statement: &Stmt) -> Effects {
         | Stmt::DeferActive
         | Stmt::AssertionRegion { .. } => effects.suspends = true,
         Stmt::DisableFork => effects.controls = true,
-        Stmt::Block { .. } | Stmt::DisableBlock(_) => {}
+        Stmt::Block { .. } | Stmt::DisableBlock(_) | Stmt::Postponed(_) => {}
         Stmt::ProceduralAssign { .. }
         | Stmt::Deassign { .. }
         | Stmt::Force { .. }

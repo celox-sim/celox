@@ -110,10 +110,13 @@ pub fn sv_has_directives(code: &str, path: &std::path::Path) -> Result<bool, Sim
 }
 pub use celox_frontend_veryl::{FrontendDiagnostic, LoweringPhase, ParserError};
 /// The functional coverage of covergroups (IEEE 1800-2023 clause 19), as
-/// [`Simulator::coverage`] and [`Simulation::coverage`] report it.
+/// [`Simulator::coverage`] and [`Simulation::coverage`] report it, and the
+/// portable [`CoverageDatabase`] format for saving, loading and merging runs.
 pub use celox_heap::coverage::{
-    BinReport, BinReportKind, CoverItemKind, CoverItemReport, CoverageReport,
-    CovergroupInstanceReport, CovergroupReport,
+    BinReport, BinReportKind, COVERAGE_DB_FORMAT_VERSION, CoverItemKind, CoverItemReport,
+    CoverageDatabase, CoverageDbBin, CoverageDbDiff, CoverageDbError, CoverageDbGroup,
+    CoverageDbGroupDiff, CoverageDbInstance, CoverageDbItem, CoverageDbItemDiff, CoverageDbRun,
+    CoverageReport, CovergroupInstanceReport, CovergroupReport,
 };
 pub use celox_runtime::{
     BaselineRecord, DesignReflection, NbaRecord, ProcessRecord, ReflectionScope, ReflectionScopeId,
