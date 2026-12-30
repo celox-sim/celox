@@ -1,0 +1,1 @@
+Require arena.node_width(last) == Some(1) in zero_ext_bit so truncated wide concat parts are not unwrapped as 1-bit flags (addresses Codex P2 review)
