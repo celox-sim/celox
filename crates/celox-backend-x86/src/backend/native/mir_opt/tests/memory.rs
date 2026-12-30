@@ -1065,6 +1065,165 @@ fn folds_clear_then_set_of_same_narrow_bits_into_direct_memory_or() {
 }
 
 #[test]
+fn folds_direct_or_store_and_rejects_or32_on_s64() {
+    let mut func = make_func(
+        vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 16,
+                size: OpSize::S8,
+            },
+            MInst::Load {
+                dst: VReg(1),
+                base: BaseReg::SimState,
+                offset: 40,
+                size: OpSize::S8,
+            },
+            MInst::Or32 {
+                dst: VReg(2),
+                lhs: VReg(1),
+                rhs: VReg(0),
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 40,
+                src: VReg(2),
+                size: OpSize::S8,
+            },
+            MInst::Return,
+        ],
+        3,
+    );
+    assert_eq!(fold_direct_immediate_stores(&mut func), 1);
+    assert_eq!(
+        func.blocks[0].insts[1],
+        MInst::OrStore {
+            base: BaseReg::SimState,
+            offset: 40,
+            size: OpSize::S8,
+            src: VReg(0),
+        }
+    );
+    assert_eq!(func.verify_result(), Ok(()));
+
+    // Or32 clears the upper 32 bits, so it must NOT fold into an S64 OrStore.
+    let mut func64 = make_func(
+        vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 16,
+                size: OpSize::S64,
+            },
+            MInst::Load {
+                dst: VReg(1),
+                base: BaseReg::SimState,
+                offset: 40,
+                size: OpSize::S64,
+            },
+            MInst::Or32 {
+                dst: VReg(2),
+                lhs: VReg(1),
+                rhs: VReg(0),
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 40,
+                src: VReg(2),
+                size: OpSize::S64,
+            },
+            MInst::Return,
+        ],
+        3,
+    );
+    assert_eq!(fold_direct_immediate_stores(&mut func64), 0);
+    assert_eq!(func64.verify_result(), Ok(()));
+}
+
+#[test]
+fn algebraic_folds_consecutive_shifts_and_double_not() {
+    let mut func = make_func(
+        vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 0,
+                size: OpSize::S64,
+            },
+            MInst::ShrImm {
+                dst: VReg(1),
+                src: VReg(0),
+                imm: 8,
+            },
+            MInst::ShrImm {
+                dst: VReg(2),
+                src: VReg(1),
+                imm: 3,
+            },
+            MInst::ShlImm {
+                dst: VReg(3),
+                src: VReg(1),
+                imm: 8,
+            },
+            MInst::BitNot {
+                dst: VReg(4),
+                src: VReg(0),
+            },
+            MInst::BitNot {
+                dst: VReg(5),
+                src: VReg(4),
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 8,
+                src: VReg(2),
+                size: OpSize::S64,
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 16,
+                src: VReg(3),
+                size: OpSize::S64,
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 24,
+                src: VReg(5),
+                size: OpSize::S64,
+            },
+            MInst::Return,
+        ],
+        6,
+    );
+    algebraic_simplify(&mut func);
+    assert_eq!(
+        func.blocks[0].insts[2],
+        MInst::ShrImm {
+            dst: VReg(2),
+            src: VReg(0),
+            imm: 11,
+        }
+    );
+    assert_eq!(
+        func.blocks[0].insts[3],
+        MInst::AndImm {
+            dst: VReg(3),
+            src: VReg(0),
+            imm: !0xffu64,
+        }
+    );
+    assert_eq!(
+        func.blocks[0].insts[5],
+        MInst::Mov {
+            dst: VReg(5),
+            src: VReg(0),
+        }
+    );
+    assert_eq!(func.verify_result(), Ok(()));
+}
+
+#[test]
 fn keeps_clear_then_set_when_the_or_does_not_restore_every_cleared_bit() {
     let mut func = make_func(
         vec![
