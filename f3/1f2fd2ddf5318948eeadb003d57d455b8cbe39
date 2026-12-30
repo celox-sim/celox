@@ -1,0 +1,1 @@
+Preserve ToTwoState conversions on unknown masked terms in one_hot::reduce and hoist maximal shared dynamic-arm dependencies once before Switch dispatch in InputBank (addresses Codex P2 reviews)
