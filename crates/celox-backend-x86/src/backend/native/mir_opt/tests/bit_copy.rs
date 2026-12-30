@@ -580,3 +580,142 @@ fn keeps_or_of_different_select_terms() {
         func.blocks[0].insts
     );
 }
+
+#[test]
+fn folds_one_bit_constant_mask_scatter_across_nested_or32_chain() {
+    // `(b << 2) | (b << 8) | (b << 12) | (b << 30)` where `b` is 1-bit
+    // should fold into `neg b; and.w32 neg, 0x4000_1104`.
+    let mut func = make_func(
+        vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 0,
+                size: OpSize::S8,
+            },
+            MInst::AndImm32 {
+                dst: VReg(1),
+                src: VReg(0),
+                imm: 1,
+            },
+            MInst::ShlImm {
+                dst: VReg(2),
+                src: VReg(1),
+                imm: 2,
+            },
+            MInst::ShlImm {
+                dst: VReg(3),
+                src: VReg(1),
+                imm: 8,
+            },
+            MInst::Or32 {
+                dst: VReg(4),
+                lhs: VReg(2),
+                rhs: VReg(3),
+            },
+            MInst::ShlImm {
+                dst: VReg(5),
+                src: VReg(1),
+                imm: 12,
+            },
+            MInst::Or32 {
+                dst: VReg(6),
+                lhs: VReg(4),
+                rhs: VReg(5),
+            },
+            MInst::ShlImm {
+                dst: VReg(7),
+                src: VReg(1),
+                imm: 30,
+            },
+            MInst::Or32 {
+                dst: VReg(8),
+                lhs: VReg(6),
+                rhs: VReg(7),
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 8,
+                src: VReg(8),
+                size: OpSize::S32,
+            },
+            MInst::Return,
+        ],
+        9,
+    );
+
+    fold_relocated_bit_copy_groups(&mut func);
+
+    assert!(
+        func.blocks[0]
+            .insts
+            .iter()
+            .any(|inst| matches!(inst, MInst::Neg { src: VReg(1), .. })),
+        "{:#?}",
+        func.blocks[0].insts
+    );
+    assert!(
+        func.blocks[0].insts.iter().any(|inst| matches!(
+            inst,
+            MInst::AndImm32 {
+                imm: 0x4000_1104,
+                ..
+            }
+        )),
+        "{:#?}",
+        func.blocks[0].insts
+    );
+}
+
+#[test]
+fn does_not_fold_scatter_when_source_is_not_provably_one_bit() {
+    let mut func = make_func(
+        vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 0,
+                size: OpSize::S8,
+            },
+            MInst::AndImm32 {
+                dst: VReg(1),
+                src: VReg(0),
+                imm: 3,
+            },
+            MInst::ShlImm {
+                dst: VReg(2),
+                src: VReg(1),
+                imm: 2,
+            },
+            MInst::ShlImm {
+                dst: VReg(3),
+                src: VReg(1),
+                imm: 8,
+            },
+            MInst::Or32 {
+                dst: VReg(4),
+                lhs: VReg(2),
+                rhs: VReg(3),
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 8,
+                src: VReg(4),
+                size: OpSize::S32,
+            },
+            MInst::Return,
+        ],
+        5,
+    );
+
+    fold_relocated_bit_copy_groups(&mut func);
+
+    assert!(
+        !func.blocks[0]
+            .insts
+            .iter()
+            .any(|inst| matches!(inst, MInst::Neg { .. })),
+        "{:#?}",
+        func.blocks[0].insts
+    );
+}
