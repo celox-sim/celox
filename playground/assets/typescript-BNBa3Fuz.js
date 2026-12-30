@@ -1,1 +1,0 @@
-export{t as conf,n as language}from"./typescript-YB2k1iz8.js";
