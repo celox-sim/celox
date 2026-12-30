@@ -1592,3 +1592,117 @@ endmodule"#;
         .collect();
     assert_eq!(copies, [1, 1]);
 }
+
+#[test]
+fn wide_packed_2d_array_uses_indexed_loads_and_element_stores() {
+    let source = r#"
+module Top(
+    input logic clk,
+    input logic we,
+    input logic [3:0] widx,
+    input logic [3:0] ridx,
+    input logic [31:0] wdata,
+    input logic [25:0] wtag,
+    output logic [31:0] rdata,
+    output logic [25:0] rtag
+);
+    logic [15:0][31:0] targets;
+    logic [15:0][25:0] tags;
+
+    always_ff @(posedge clk) begin
+        if (we) begin
+            targets[widx] <= wdata;
+            tags[widx] <= wtag;
+        end
+    end
+
+    assign rdata = targets[ridx];
+    assign rtag = tags[ridx];
+endmodule
+"#;
+    use celox_frontend_core::direct::{Interpretation, Lowered};
+    for four_state in [false, true] {
+        let Lowered::Scheduled(lowered) = lower_sources(
+            &[(source, Path::new("packed_2d.sv"))],
+            "Top",
+            &[],
+            &[],
+            &[],
+            four_state,
+            Default::default,
+            &FrontendTraceOptions::default(),
+            None,
+            false,
+            &mut Vec::new(),
+            Default::default(),
+            &[],
+            Interpretation::Disabled,
+        )
+        .unwrap() else {
+            panic!("expected scheduled RTL")
+        };
+        let mut element_stores = 0usize;
+        for (_, units) in lowered
+            .scheduled
+            .sir
+            .updates
+            .groups(celox_sir::UpdateEntry::Transition)
+            .chain(
+                lowered
+                    .scheduled
+                    .sir
+                    .updates
+                    .groups(celox_sir::UpdateEntry::Sample),
+            )
+        {
+            for eu in units {
+                for block in eu.blocks.values() {
+                    for inst in &block.instructions {
+                        if matches!(
+                            inst,
+                            celox_sir::SIRInstruction::Store(
+                                _,
+                                celox_sir::SIROffset::Element {
+                                    element_width: 32 | 26,
+                                    ..
+                                },
+                                32 | 26,
+                                ..
+                            )
+                        ) {
+                            element_stores += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            element_stores >= 2,
+            "four_state={four_state}: expected wide packed 2D array writes to lower to SIROffset::Element stores, got {element_stores}"
+        );
+        let indexed_loads = lowered
+            .scheduled
+            .sir
+            .updates
+            .observe
+            .iter()
+            .flat_map(|eu| eu.blocks.values())
+            .flat_map(|block| &block.instructions)
+            .filter(|inst| {
+                matches!(
+                    inst,
+                    celox_sir::SIRInstruction::Load(
+                        _,
+                        _,
+                        celox_sir::SIROffset::Dynamic(_),
+                        32 | 26
+                    )
+                )
+            })
+            .count();
+        assert!(
+            indexed_loads >= 2,
+            "four_state={four_state}: expected wide packed 2D array reads to lower to SIROffset::Dynamic loads, got {indexed_loads}"
+        );
+    }
+}

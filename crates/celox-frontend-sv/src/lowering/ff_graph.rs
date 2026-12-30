@@ -72,9 +72,20 @@ impl FfGraph {
             matches!(raw.get(node), SLTNode::Input { variable, .. } if variable.0 >= first_temp.0 || active.contains(variable))
         });
         // Constant-index writes can appear as wide packed roots. Use the sparse
-        // protocol only for element-addressed memory writes.
+        // protocol only for element-addressed memory writes, and never mix
+        // dense `WORKING_REGION` roots with sparse `SPARSE_WORKING_REGION`
+        // ports on the same variable within a clock batch.
+        let pending = self.pending.get(trigger);
+        let has_mixed_root_and_port = form.roots.iter().any(|root| {
+            form.ports.iter().any(|port| port.array == root.target)
+                || pending
+                    .is_some_and(|batch| batch.ports.iter().any(|port| port.array == root.target))
+        }) || form.ports.iter().any(|port| {
+            pending.is_some_and(|batch| batch.roots.iter().any(|root| root.target == port.array))
+        });
         if (form.ports.is_empty() && form.roots.is_empty())
             || unavailable_input
+            || has_mixed_root_and_port
             || form
                 .roots
                 .iter()

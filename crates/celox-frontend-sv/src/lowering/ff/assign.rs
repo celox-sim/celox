@@ -263,7 +263,16 @@ impl Ff<'_, '_> {
                     self.m.name_to_id,
                     constants,
                     parameter_types,
-                ) {
+                )
+                .or_else(|| {
+                    dynamic_packed_element_lvalue(
+                        lvalue,
+                        self.m.variables,
+                        self.m.name_to_id,
+                        constants,
+                        parameter_types,
+                    )
+                }) {
                     return Ok(access.msb - access.lsb + 1);
                 }
                 if let Some(write) = dynamic_packed_write(
@@ -357,7 +366,16 @@ impl Ff<'_, '_> {
                     self.m.name_to_id,
                     constants,
                     parameter_types,
-                ) {
+                )
+                .or_else(|| {
+                    dynamic_packed_element_lvalue(
+                        lhs,
+                        self.m.variables,
+                        self.m.name_to_id,
+                        constants,
+                        parameter_types,
+                    )
+                }) {
                     return self.write_element(id, element_width, &offset, access, arena, node);
                 }
                 // A bit at a run-time position within a run-time element of a
@@ -822,6 +840,7 @@ impl Ff<'_, '_> {
         let (index, valid) = dynamic_array_index_guard_slt(arena, index, element_count)
             .ok_or_else(|| unsupported("dynamic assignment index"))?;
         let packed_element_width = unpacked_element_width(self.m.var(id))
+            .or_else(|| packed_array_element_width(self.m.var(id)))
             .ok_or_else(|| unsupported("dynamic assignment"))?;
         let index = self.lower_slt(arena, index)?;
         let valid = self.lower_slt(arena, valid)?;
