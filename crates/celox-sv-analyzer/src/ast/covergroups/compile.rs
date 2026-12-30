@@ -800,7 +800,8 @@ pub(in crate::ast) fn variable_names(native: &Declarations, root: ExprId) -> Vec
                 separator,
                 ..
             } if separator == "::" => skipped.push(*expression),
-            ExprKind::Pattern { items, .. } => {
+            ExprKind::Pattern { target, items } => {
+                skipped.extend(*target);
                 skipped.extend(items.iter().filter_map(|item| item.key));
             }
             _ => {}

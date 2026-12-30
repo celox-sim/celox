@@ -5533,3 +5533,46 @@ endmodule"#;
     assert_eq!(mixed_c.ty.real, Some(RealKind::Real));
     assert_eq!(mixed_c.value, num_bigint::BigUint::from(1.0_f64.to_bits()));
 }
+
+#[test]
+fn typed_shortreal_pattern_sets_preserve_element_type() {
+    use celox_heap::coverage::{BinValues, Operand, RangeDescriptor, RealKind};
+
+    let source = r#"module Top;
+    typedef shortreal vals_t[1];
+    real r;
+    covergroup cg(bit pick);
+        coverpoint r {
+            bins direct = vals_t'{0.1};
+            bins chosen = pick ? vals_t'{0.1} : vals_t'{0.2};
+        }
+    endgroup
+    cg c;
+    initial c = new(1'b1);
+endmodule"#;
+
+    let ir = analyze(source).unwrap();
+    let top = module(&ir, "Top");
+    let desc = descriptor(top, "Top.cg");
+
+    // Direct typed pattern `vals_t'{0.1}` rounds 0.1 to shortreal (binary32).
+    match &desc.points[0].bins[0].values {
+        BinValues::Ranges { ranges, .. } => match ranges.as_slice() {
+            [RangeDescriptor::Value(Operand::Constant(c))] => {
+                assert_eq!(c.ty.real, Some(RealKind::Shortreal));
+                assert_eq!(c.value, num_bigint::BigUint::from(0.1_f32.to_bits()));
+            }
+            other => panic!("expected single shortreal constant, got {other:?}"),
+        },
+        other => panic!("expected Ranges, got {other:?}"),
+    }
+
+    // Conditional typed pattern `pick ? vals_t'{0.1} : vals_t'{0.2}` infers set element type Shortreal.
+    match &desc.points[0].bins[1].values {
+        BinValues::Set(idx) => {
+            assert_eq!(desc.sets[*idx as usize].real, Some(RealKind::Shortreal));
+            assert_eq!(desc.sets[*idx as usize].width, 32);
+        }
+        other => panic!("expected Set, got {other:?}"),
+    }
+}

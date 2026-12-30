@@ -669,3 +669,104 @@ fn real_open_array_preserves_one_ulp_partial_interval() {
     assert_eq!(inst_counts(&mut heap, obj, 1), (2, 2));
     assert_close(inst_coverage(&mut heap, obj, 1), 100.0);
 }
+
+#[test]
+fn shortreal_fixed_array_cuts_do_not_drift() {
+    let mut heap = Heap::new();
+    // On `shortreal`, `bins b[10] = {[0.0 : 1.0]}` must place `shortreal'(0.8)`
+    // into `b[8]`, not `b[7]`, without accumulating rounding error across cuts.
+    let cp = point(
+        "sr",
+        real_point_type(RealKind::Shortreal),
+        vec![fixed_bins(
+            "b",
+            10,
+            vec![range(real_const(0.0), real_const(1.0))],
+        )],
+    );
+    let key = register(&mut heap, group("g_sr_10", vec![cp]));
+    let obj = construct(&mut heap, key, &[]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (0, 10));
+
+    sample(&mut heap, obj, &[u64::from(0.8_f32.to_bits())]);
+    let report = heap.coverage_report();
+    let bins = &report.covergroups[0].items[0].bins;
+    assert_eq!(bins.len(), 10);
+    assert_eq!(bins[7].hits, 0, "b[7] must not capture shortreal 0.8");
+    assert_eq!(bins[8].hits, 1, "b[8] must capture shortreal 0.8");
+}
+
+#[test]
+fn cross_with_filter_ignores_unrelated_continuous_real_bins() {
+    let make_desc = |name: &str, selected_bin: Option<u32>| {
+        let cp_r = point(
+            "cp_r",
+            real_point_type(RealKind::Real),
+            vec![
+                bins("single", vec![value(real_const(0.0))]),
+                bins("span", vec![range(real_const(1.0), real_const(2.0))]),
+            ],
+        );
+        let cp_i = point(
+            "cp_i",
+            point_type(2, false),
+            vec![
+                bins("zero", vec![value(constant(2, false, 0))]),
+                bins("one", vec![value(constant(2, false, 1))]),
+            ],
+        );
+        let mut desc = group(name, vec![cp_r, cp_i]);
+        desc.filters.push(FilterDescriptor::new(vec![
+            ValueType::real(),
+            ValueType::integral(2, false),
+        ]));
+        let mut cross = CrossDescriptor::new("cx", vec![0, 1]);
+        cross.bins.push(CrossBinDescriptor::new(
+            "sel",
+            Select::With {
+                select: Box::new(Select::BinsOf {
+                    position: 0,
+                    bin: selected_bin,
+                    intersect: None,
+                    negate: false,
+                }),
+                filter: Some(0),
+                matches: CrossMatches::AtLeast(Operand::Constant(constant(32, true, 1))),
+            },
+        ));
+        desc.crosses.push(cross);
+        desc
+    };
+
+    // Selecting only `cp_r.single` must succeed despite the unrelated `span` interval.
+    let mut heap = Heap::new();
+    let key = register(&mut heap, make_desc("g_cross_real_filter", Some(0)));
+    let obj = call(&mut heap, op::NEW, 0, 0, [key, 8, CLASS.into()]) as Handle;
+    let mut kept_any = false;
+    let mut keep = 0u64;
+    while call(&mut heap, op::FILTER_NEXT, 0, 0, [obj.into(), keep, 0]) != 0 {
+        let r_bits = call(&mut heap, op::FILTER_ITEM, 0, 0, [obj.into(), 0, 0]);
+        let i_val = call(&mut heap, op::FILTER_ITEM, 0, 0, [obj.into(), 1, 0]);
+        keep = u64::from(f64::from_bits(r_bits) == 0.0 && i_val == 0);
+        kept_any |= keep != 0;
+    }
+    assert!(kept_any);
+    assert_eq!(call(&mut heap, op::BUILD, 0, 0, [obj.into(), 0, 0]), 0);
+    assert_eq!(heap.take_fault(), None);
+
+    // Cross has 4 products: `(single, zero)` in `sel`, plus 3 automatic bins.
+    assert_eq!(inst_counts(&mut heap, obj, 3), (0, 4));
+    sample(&mut heap, obj, &[0.0_f64.to_bits(), 0]);
+    assert_eq!(inst_counts(&mut heap, obj, 3), (1, 4));
+
+    // Selecting all bins of `cp_r` (including `span`) must still reject enumeration.
+    let mut heap2 = Heap::new();
+    let key2 = register(&mut heap2, make_desc("g_cross_real_filter_all", None));
+    let obj2 = call(&mut heap2, op::NEW, 0, 0, [key2, 8, CLASS.into()]) as Handle;
+    let _ = call(&mut heap2, op::FILTER_NEXT, 0, 0, [obj2.into(), 0, 0]);
+    let fault = heap2.take_fault().expect("expected continuous-real fault");
+    assert!(
+        format!("{fault:?}").contains("cannot enumerate continuous real intervals"),
+        "unexpected fault: {fault:?}"
+    );
+}

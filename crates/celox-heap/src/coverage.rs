@@ -1748,7 +1748,7 @@ impl Registry {
                     let dim_values = if candidates.is_empty() {
                         Vec::new()
                     } else {
-                        cross_inputs.dim_bin_values(&dims, &subject)?
+                        cross_inputs.dim_bin_values(&dims, &candidates, &subject)?
                     };
                     let types = cross_desc
                         .points

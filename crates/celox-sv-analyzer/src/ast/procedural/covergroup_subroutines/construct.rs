@@ -1293,6 +1293,32 @@ impl Construction<'_> {
         Ok(Some(elements))
     }
 
+    /// Element [`heap::ValueType`] declared by a typed array assignment pattern
+    /// (e.g. `vals_t'{0.1}` where `typedef shortreal vals_t[1]`).
+    fn pattern_declared_element_type(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        set: ExprId,
+    ) -> Option<heap::ValueType> {
+        let native = self.site.tree.declarations();
+        let ty =
+            expression_types::type_of(&builder.tree, builder.session, set, native, &builder.dims)
+                .ok()?;
+        let semantic_types::TyData::Array { element, .. } = builder.session.types.data(ty).clone()
+        else {
+            return None;
+        };
+        match builder.session.types.data(element) {
+            semantic_types::TyData::Real => Some(heap::ValueType::real()),
+            semantic_types::TyData::Shortreal => Some(heap::ValueType::shortreal()),
+            semantic_types::TyData::Packed(packed) => {
+                let width = u32::try_from(packed.bits()).ok().filter(|w| *w != 0)?;
+                Some(heap::ValueType::integral(width, packed.signed))
+            }
+            _ => None,
+        }
+    }
+
     /// Infer the element [`heap::ValueType`] of set expression `set`, if
     /// known, for dynamic runtime set construction (e.g. conditional set
     /// expressions).
@@ -1334,7 +1360,12 @@ impl Construction<'_> {
                     (None, None) => None,
                 }
             }
-            ExprKind::Pattern { items, .. } => {
+            ExprKind::Pattern { target, items } => {
+                if target.is_some()
+                    && let Some(elem_ty) = self.pattern_declared_element_type(builder, set)
+                {
+                    return Some(elem_ty);
+                }
                 let mut width = 0u32;
                 let mut all_signed = true;
                 let mut has_integral = false;
@@ -1531,17 +1562,32 @@ impl Construction<'_> {
                         "the values of {place} are no array (IEEE 1800-2023 19.5.1.2)"
                     )));
                 }
+                let pattern_elem_ty = target
+                    .is_some()
+                    .then(|| self.pattern_declared_element_type(builder, set))
+                    .flatten();
                 let elements = self
                     .pattern_elements(builder, set, items, place)?
                     .ok_or_else(not_supported)?;
                 let target_type = value_local_type(ty);
                 for elem in elements {
                     self.check_operand(builder, elem, place, false)?;
-                    let elem_ty = builder.covergroup_operand_type(elem)?;
+                    let mut cur_ty = builder.covergroup_operand_type(elem)?;
                     let mut val = builder.covergroup_value(elem, None)?;
                     self.check_calls(builder, &val, place)?;
                     builder.rename_expr(&mut val);
-                    if elem_ty != ty {
+                    if let Some(pat_ty) = pattern_elem_ty
+                        && cur_ty != pat_ty
+                    {
+                        let tmp = builder.declare(
+                            &format!("$set_pat{}_{}", index, out.len()),
+                            value_local_type(pat_ty),
+                        );
+                        out.push(assign(&tmp, val));
+                        val = Expr::Ident(tmp);
+                        cur_ty = pat_ty;
+                    }
+                    if cur_ty != ty {
                         let tmp = builder.declare(
                             &format!("$set_elem{}_{}", index, out.len()),
                             target_type.clone(),
@@ -1844,13 +1890,49 @@ impl Construction<'_> {
                         "the values of {place} are no array (IEEE 1800-2023 19.5.1.2)"
                     )));
                 }
+                let pattern_elem_ty = target
+                    .is_some()
+                    .then(|| self.pattern_declared_element_type(builder, set))
+                    .flatten();
                 let elements = self
                     .pattern_elements(builder, set, items, place)?
                     .ok_or_else(not_supported)?;
                 let mut values = Vec::new();
                 let mut details = Vec::new();
                 for elem in elements {
-                    let op = self.operand(builder, elem, place)?;
+                    let op = if let Some(pat_ty) = pattern_elem_ty
+                        && let Some(kind) = pat_ty.real
+                        && builder.covergroup_operand_type(elem).ok() != Some(pat_ty)
+                    {
+                        self.check_operand(builder, elem, place, false)?;
+                        let orig_ty = builder.covergroup_operand_type(elem)?;
+                        let value = builder.covergroup_value(elem, None)?;
+                        self.check_calls(builder, &value, place)?;
+                        let folded = if orig_ty.real.is_some() {
+                            builder.covergroup_real_constant(elem)
+                        } else {
+                            builder
+                                .covergroup_constant(&value)
+                                .filter(|lit| lit.mask.bits() == 0)
+                                .map(|lit| {
+                                    bigint_to_f64(&integral_constant_bigint(&constant(
+                                        lit,
+                                        Some(orig_ty),
+                                    )))
+                                })
+                        };
+                        match folded {
+                            Some(real) => heap::Operand::Constant(real_constant_value(kind, real)),
+                            None => heap::Operand::Input(self.integral_input(
+                                builder,
+                                value,
+                                pat_ty,
+                                value_local_type(pat_ty),
+                            )),
+                        }
+                    } else {
+                        self.operand(builder, elem, place)?
+                    };
                     self.warns |= matches!(op, heap::Operand::Input(_));
                     let mut found = Vec::new();
                     self.resolved(

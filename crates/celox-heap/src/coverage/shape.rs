@@ -2457,12 +2457,17 @@ impl PointBuilder<'_> {
                 let mut cur_seg = 0usize;
                 let mut cur_lo_key = segs[0].0;
                 let mut cur_lo_val = float_of_key(kind, cur_lo_key);
-                let mut consumed = 0.0f64;
-                let advance = |cur_seg: &mut usize, cur_lo_key: &mut u64, cur_lo_val: &mut f64| {
+                let mut seg_lo_val = cur_lo_val;
+                let mut seg_base_consumed = 0.0f64;
+                let advance = |cur_seg: &mut usize,
+                               cur_lo_key: &mut u64,
+                               cur_lo_val: &mut f64,
+                               seg_lo_val: &mut f64| {
                     *cur_seg += 1;
                     if *cur_seg < segs.len() {
                         *cur_lo_key = segs[*cur_seg].0;
                         *cur_lo_val = float_of_key(kind, *cur_lo_key);
+                        *seg_lo_val = *cur_lo_val;
                     }
                 };
                 for index in 0..size {
@@ -2481,7 +2486,12 @@ impl PointBuilder<'_> {
                                     bin: bin_index,
                                 });
                             }
-                            advance(&mut cur_seg, &mut cur_lo_key, &mut cur_lo_val);
+                            advance(
+                                &mut cur_seg,
+                                &mut cur_lo_key,
+                                &mut cur_lo_val,
+                                &mut seg_lo_val,
+                            );
                         }
                         continue;
                     }
@@ -2494,28 +2504,38 @@ impl PointBuilder<'_> {
                                 high: BigUint::from(seg_hi_key),
                                 bin: bin_index,
                             });
-                            advance(&mut cur_seg, &mut cur_lo_key, &mut cur_lo_val);
+                            advance(
+                                &mut cur_seg,
+                                &mut cur_lo_key,
+                                &mut cur_lo_val,
+                                &mut seg_lo_val,
+                            );
                             continue;
                         }
                         let seg_hi_val = float_of_key(kind, seg_hi_key);
-                        let avail = seg_hi_val - cur_lo_val;
-                        let need = goal - consumed;
-                        if need <= 0.0 {
+                        let seg_end_consumed = seg_base_consumed + (seg_hi_val - seg_lo_val);
+                        let cur_consumed = seg_base_consumed + (cur_lo_val - seg_lo_val);
+                        if goal <= cur_consumed {
                             break;
                         }
-                        if avail <= need + total_span * eps {
+                        if seg_end_consumed <= goal + total_span * eps {
                             self.values.intervals.push(Interval {
                                 low: BigUint::from(cur_lo_key),
                                 high: BigUint::from(seg_hi_key),
                                 bin: bin_index,
                             });
-                            consumed += avail;
-                            advance(&mut cur_seg, &mut cur_lo_key, &mut cur_lo_val);
-                            if avail >= need - total_span * eps {
+                            seg_base_consumed = seg_end_consumed;
+                            advance(
+                                &mut cur_seg,
+                                &mut cur_lo_key,
+                                &mut cur_lo_val,
+                                &mut seg_lo_val,
+                            );
+                            if seg_end_consumed >= goal - total_span * eps {
                                 break;
                             }
                         } else {
-                            let cut_val = cur_lo_val + need;
+                            let cut_val = seg_lo_val + (goal - seg_base_consumed);
                             let mut cut_key = float_key(kind, cut_val)
                                 .unwrap_or(seg_hi_key)
                                 .min(seg_hi_key);
@@ -2529,7 +2549,6 @@ impl PointBuilder<'_> {
                             });
                             cur_lo_key = cut_key;
                             cur_lo_val = float_of_key(kind, cut_key);
-                            consumed = goal;
                             break;
                         }
                     }

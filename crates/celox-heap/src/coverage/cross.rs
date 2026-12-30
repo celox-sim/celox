@@ -367,22 +367,36 @@ impl CrossInputs<'_> {
         }
     }
 
-    /// Concrete values held by each coverable bin of every dimension of `dims`,
-    /// indexed by `[dim][position]`. Transition bins contribute their last values
-    /// (IEEE 1800-2023 19.6.1.2).
+    /// Concrete values held by each coverable bin referenced by `candidates` in
+    /// every dimension of `dims`, indexed by `[dim][position]`. Transition bins
+    /// contribute their last values (IEEE 1800-2023 19.6.1.2).
     pub(crate) fn dim_bin_values(
         &self,
         dims: &[Dimension],
+        candidates: &[u128],
         subject: &str,
     ) -> Result<Vec<Vec<BinKeyValues>>, String> {
+        let mut selected: Vec<Vec<bool>> =
+            dims.iter().map(|dim| vec![false; dim.bins.len()]).collect();
+        for &prod_key in candidates {
+            for (d, dim) in dims.iter().enumerate() {
+                if !dim.bins.is_empty() {
+                    let pos = ((prod_key / dim.stride) % (dim.bins.len() as u128)) as usize;
+                    selected[d][pos] = true;
+                }
+            }
+        }
         let mut out = Vec::with_capacity(dims.len());
-        for dim in dims {
+        for (d, dim) in dims.iter().enumerate() {
             let point = &self.descriptor.points[dim.point as usize];
             let shape = &self.points[dim.point as usize];
             let mut wanted_value = vec![false; shape.bins.len()];
             let mut wanted_trans = vec![false; shape.bins.len()];
             let mut any_trans = false;
-            for &bin in &dim.bins {
+            for (pos, &bin) in dim.bins.iter().enumerate() {
+                if !selected[d][pos] {
+                    continue;
+                }
                 let bin_shape = &shape.bins[bin as usize];
                 if bin_shape.filter.is_some() {
                     return Err(format!(
@@ -427,7 +441,11 @@ impl CrossInputs<'_> {
                 None
             };
             let mut pos_vals = Vec::with_capacity(dim.bins.len());
-            for &bin in &dim.bins {
+            for (pos, &bin) in dim.bins.iter().enumerate() {
+                if !selected[d][pos] {
+                    pos_vals.push(BinKeyValues::default());
+                    continue;
+                }
                 let vals = if shape.bins[bin as usize].class == BinClass::Transition {
                     trans_map.as_ref().unwrap()[bin as usize].clone()
                 } else {
@@ -626,7 +644,8 @@ impl CrossInputs<'_> {
                 }
             }
             None => {
-                let bin_vals = self.dim_bin_values(dims, subject)?;
+                let keys: Vec<u128> = counts.keys().copied().collect();
+                let bin_vals = self.dim_bin_values(dims, &keys, subject)?;
                 for (prod_key, count) in counts {
                     let total: BigUint = dims
                         .iter()
@@ -766,7 +785,7 @@ impl CrossInputs<'_> {
                         warnings,
                         MAX_FILTER_CANDIDATES,
                     )?;
-                    let bin_vals = self.dim_bin_values(dims, subject)?;
+                    let bin_vals = self.dim_bin_values(dims, &candidates, subject)?;
                     let mut kept = FxHashSet::default();
                     for prod_key in candidates {
                         let total: BigUint = dims
