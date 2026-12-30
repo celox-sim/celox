@@ -314,10 +314,11 @@ fn redundant_mask_action(
 ) -> Option<MaskElimAction> {
     match inst {
         MInst::AndImm { dst, src, imm } => {
-            if possible_bits(*src, possible_ones, constants) & !*imm == 0 {
+            let source_bits = possible_bits(*src, possible_ones, constants);
+            if source_bits & !*imm == 0 {
                 return Some(MaskElimAction::Mov(*dst, *src));
             }
-            match definitions.get(src) {
+            if let Some(folded) = match definitions.get(src) {
                 Some(MaskDefinition::Immediate {
                     src: inner,
                     mask: first,
@@ -333,22 +334,47 @@ fn redundant_mask_action(
                     *first as u32 & *imm as u32,
                 )),
                 _ => None,
+            } {
+                return Some(folded);
             }
+            // Narrow the mask to only bits that can be 1 in `src` when it
+            // enables a shorter encoding (32-bit, movzx 0xff/0xffff, or imm8).
+            let effective = source_bits & *imm;
+            if effective <= u64::from(u32::MAX) {
+                let eff32 = effective as u32;
+                let improves = *imm > u64::from(u32::MAX)
+                    || (eff32 != *imm as u32
+                        && (matches!(eff32, 0 | 0xff | 0xffff)
+                            || (eff32 <= 0x7f && *imm > 0x7f && !matches!(*imm, 0xff | 0xffff))));
+                if improves {
+                    return Some(MaskElimAction::FoldAnd32(*dst, *src, eff32));
+                }
+            }
+            None
         }
         MInst::AndImm32 { dst, src, imm } => {
             redundant_32_bit_mask_action(*dst, *src, *imm, possible_ones, constants).or_else(|| {
-                match definitions.get(src) {
-                    Some(MaskDefinition::Immediate {
-                        src: inner,
-                        mask: first,
-                        ..
-                    }) => Some(MaskElimAction::FoldAnd32(
+                if let Some(MaskDefinition::Immediate {
+                    src: inner,
+                    mask: first,
+                    ..
+                }) = definitions.get(src)
+                {
+                    return Some(MaskElimAction::FoldAnd32(
                         *dst,
                         *inner,
                         *first as u32 & *imm,
-                    )),
-                    _ => None,
+                    ));
                 }
+                let source_bits = possible_bits(*src, possible_ones, constants);
+                let effective = (source_bits as u32) & *imm;
+                if effective != *imm
+                    && (matches!(effective, 0 | 0xff | 0xffff)
+                        || (effective <= 0x7f && *imm > 0x7f && !matches!(*imm, 0xff | 0xffff)))
+                {
+                    return Some(MaskElimAction::FoldAnd32(*dst, *src, effective));
+                }
+                None
             })
         }
         MInst::And { dst, lhs, rhs } => {
