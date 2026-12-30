@@ -116,17 +116,35 @@ impl Comb<'_, '_> {
         if self.folds.folding > 0 || self.folds.probing > 0 {
             return Err(unsupported("a memory write port in a loop fold"));
         }
-        let offset_expr =
-            expr_from_select_position(&offset, self.m.constants, self.m.parameter_types)
-                .ok_or_else(|| unsupported("dynamic assignment index"))?;
-        let (bit_offset, _) = self.eval(store, frames, &offset_expr, None)?;
-        let bit_offset =
-            coerce_node_width(self.arena, bit_offset, Some(64), false).map_err(slt_error)?;
-        let stride = self.constant(element_width as u64, 64)?;
-        let index = self.alloc(SLTNode::Binary(bit_offset, BinaryOp::DivU, stride))?;
+        if self.form().shadows.contains_key(&id) {
+            return Err(unsupported(
+                "a write port after a root write of the same array in the next-state form",
+            ));
+        }
+        let element_index = element_index_position(
+            &offset,
+            element_width,
+            self.m.constants,
+            self.m.parameter_types,
+        );
+        let offset_expr = expr_from_select_position(
+            element_index.as_ref().unwrap_or(&offset),
+            self.m.constants,
+            self.m.parameter_types,
+        )
+        .ok_or_else(|| unsupported("dynamic assignment index"))?;
+        let (position, _) = self.eval(store, frames, &offset_expr, None)?;
+        let position =
+            coerce_node_width(self.arena, position, Some(64), false).map_err(slt_error)?;
+        let index = if element_index.is_some() {
+            position
+        } else {
+            let stride = self.constant(element_width as u64, 64)?;
+            self.alloc(SLTNode::Binary(position, BinaryOp::DivU, stride))?
+        };
         // An unknown or out-of-range index writes nothing (IEEE 1800-2023
         // 7.4.6).
-        let (_, valid) = dynamic_array_index_guard_slt(self.arena, index, element_count)
+        let (safe_index, valid) = dynamic_array_index_guard_slt(self.arena, index, element_count)
             .ok_or_else(|| unsupported("dynamic assignment index"))?;
         let guard = match self.path_condition()? {
             Some((path, _)) => slt_and(self.arena, &mut self.consts, path, valid)?,
@@ -134,7 +152,7 @@ impl Comb<'_, '_> {
         };
         self.form().ports.push(RamWritePort {
             array: id,
-            index,
+            index: safe_index,
             element_width,
             access,
             value,

@@ -274,6 +274,56 @@ pub(super) fn lower_bits_with_context(
             lsb,
             signed,
         } => {
+            if let Some((id, element_width, access)) = dynamic_packed_element_subselection(
+                expr,
+                msb,
+                lsb,
+                variables,
+                name_to_id,
+                constants,
+                parameter_types,
+            ) && let Some((offset, mut sources)) = lower_dynamic_array_element_index_slt(
+                lsb,
+                variables,
+                name_to_id,
+                constants,
+                parameter_types,
+                arena,
+                element_width,
+            ) && let Some(variable) = variables.get(&id)
+                && let Some(element_count) = variable.width.checked_div(element_width)
+                && let Some((offset, valid)) =
+                    dynamic_array_index_guard_slt(arena, offset, element_count)
+                && let Some(node) = lower_dynamic_array_selection_slt(
+                    arena,
+                    id,
+                    *signed,
+                    offset,
+                    access,
+                    element_width,
+                    variable,
+                )
+                && let Some(node) = guard_dynamic_array_read_slt(
+                    arena,
+                    valid,
+                    node,
+                    access.msb - access.lsb + 1,
+                    variable.is_4state,
+                )
+                && let Some(last_bit) = variable.width.checked_sub(1)
+            {
+                sources.insert(VarAtomBase::new(id, 0, last_bit));
+                return Some((
+                    coerce_node_width(
+                        arena,
+                        node,
+                        context_width,
+                        context_signed.unwrap_or(*signed),
+                    )
+                    .ok()?,
+                    sources,
+                ));
+            }
             if let Some(rewritten) = runtime_select_as_shift(
                 expr,
                 msb,
