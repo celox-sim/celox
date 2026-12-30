@@ -613,6 +613,20 @@ pub enum BranchPredicate {
         imm: i32,
         kind: CmpKind,
     },
+    /// Test a single bit `bit` (`0..64`) of `lhs`, branching to `true_bb`
+    /// when `((lhs >> bit) & 1 != 0) == non_zero`.
+    BitTest {
+        lhs: VReg,
+        bit: u8,
+        non_zero: bool,
+    },
+    /// Test `lhs & u64::from(imm)` (`imm != 0`), branching to `true_bb` when
+    /// `((lhs & u64::from(imm)) != 0) == non_zero`.
+    TestImm {
+        lhs: VReg,
+        imm: u32,
+        non_zero: bool,
+    },
     MemoryNonZero {
         base: BaseReg,
         offset: i32,
@@ -1934,7 +1948,10 @@ impl MInst {
                 ..
             } => Uses::two(*lhs, *rhs),
             MInst::BranchPred {
-                predicate: BranchPredicate::CompareImm { lhs, .. },
+                predicate:
+                    BranchPredicate::CompareImm { lhs, .. }
+                    | BranchPredicate::BitTest { lhs, .. }
+                    | BranchPredicate::TestImm { lhs, .. },
                 ..
             } => Uses::one(*lhs),
             MInst::BranchPred {
@@ -2216,7 +2233,9 @@ impl MInst {
                         *rhs = new;
                     }
                 }
-                BranchPredicate::CompareImm { lhs, .. } => {
+                BranchPredicate::CompareImm { lhs, .. }
+                | BranchPredicate::BitTest { lhs, .. }
+                | BranchPredicate::TestImm { lhs, .. } => {
                     if *lhs == old {
                         *lhs = new;
                     }

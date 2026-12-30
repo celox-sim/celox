@@ -130,6 +130,16 @@ pub(super) fn cluster_clean_guards(func: &MFunction, order: Vec<usize>) -> Vec<u
                         let (v, d) = facts[lhs.0 as usize]?;
                         (compare(kind, v, imm as i64 as u64), d)
                     }
+                    BranchPredicate::BitTest { lhs, bit, non_zero } => {
+                        let (v, d) = facts[lhs.0 as usize]?;
+                        let set = ((v >> bit) & 1) != 0;
+                        (u64::from(set == non_zero), d)
+                    }
+                    BranchPredicate::TestImm { lhs, imm, non_zero } => {
+                        let (v, d) = facts[lhs.0 as usize]?;
+                        let nz = (v & u64::from(imm)) != 0;
+                        (u64::from(nz == non_zero), d)
+                    }
                     BranchPredicate::Compare { lhs, rhs, kind } => {
                         let (a, ad) = facts[lhs.0 as usize]?;
                         let (b, bd) = facts[rhs.0 as usize]?;

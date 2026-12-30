@@ -12,6 +12,22 @@ fn function(vregs: VRegAllocator, spills: Vec<SpillDesc>) -> MFunction {
     MFunction::new(vregs, spills)
 }
 
+fn target_predicate(path: &Path, predicate: BranchPredicate) -> String {
+    match predicate {
+        BranchPredicate::BitTest { lhs, bit, non_zero } => {
+            let extracted = path.regs[&lhs].extract(usize::from(bit), 1);
+            let op = if non_zero { "distinct" } else { "=" };
+            format!("({op} {extracted} {})", Bv::literal(1, 0))
+        }
+        BranchPredicate::TestImm { lhs, imm, non_zero } => {
+            let masked = path.regs[&lhs].binary("bvand", &word(u64::from(imm)));
+            let op = if non_zero { "distinct" } else { "=" };
+            format!("({op} {masked} {})", word(0))
+        }
+        other => panic!("unsupported x86 branch predicate {other:?}"),
+    }
+}
+
 fn target_inst(q: &mut Query, path: &mut Path, inst: &MInst) -> Option<Bv> {
     use MInst::*;
     match *inst {

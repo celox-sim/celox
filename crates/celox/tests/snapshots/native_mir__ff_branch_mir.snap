@@ -163,8 +163,7 @@ bb3:
 bb0:
   v0 = load.i8 [sim + 49]
   v4 = not v0
-  v1 = and.w32 v4, 0x1
-  br v1, bb4, bb5
+  br_pred BitTest { lhs: v4, bit: 0, non_zero: true }, bb4, bb5
 bb4:
   jmp bb1
 bb1:
@@ -182,8 +181,7 @@ bb3:
 bb0:
   v0 = load.i8 [sim + 49]
   v4 = not v0
-  v1 = and.w32 v4, 0x1
-  br v1, bb4, bb5
+  br_pred BitTest { lhs: v4, bit: 0, non_zero: true }, bb4, bb5
 bb4:
   jmp bb1
 bb1:
@@ -201,8 +199,7 @@ bb3:
 bb0:
   v0 = load.i8 [sim + 49]
   v4 = not v0
-  v1 = and.w32 v4, 0x1
-  br v1, bb1, bb2
+  br_pred BitTest { lhs: v4, bit: 0, non_zero: true }, bb1, bb2
 bb1:
   store_imm.i8 [sim + 48], 0x0
   jmp bb3
@@ -215,7 +212,6 @@ bb3:
 Spill frame: 0 bytes
 Register assignment:
   v0 -> rax
-  v1 -> rax
   v3 -> rax
   v4 -> rax
 x86-64 disassembly of emitted function:
@@ -231,26 +227,26 @@ x86-64 disassembly of emitted function:
 bb0:
   0x0000002a  movzx eax,byte [gs:31h]
   0x00000033  not rax
-  0x00000036  and eax,1
-  0x0000003b  jne short 0000000000000050h
+  0x00000036  test al,1
+  0x00000038  jne short 000000000000004Dh
 bb2:
-  0x0000003d  movzx eax,byte [gs:32h]
-  0x00000046  mov [gs:30h],al
-  0x0000004e  jmp short 0000000000000059h
+  0x0000003a  movzx eax,byte [gs:32h]
+  0x00000043  mov [gs:30h],al
+  0x0000004b  jmp short 0000000000000056h
 bb1:
-  0x00000050  mov byte [gs:30h],0
+  0x0000004d  mov byte [gs:30h],0
 bb3:
-  0x00000059  movq rax,xmm15
-  0x0000005e  dec rax
-  0x00000061  movq xmm15,rax
-  0x00000066  je short 000000000000006Ah
-  0x00000068  jmp short 000000000000002Ah
-  0x0000006a  xor eax,eax
-  0x0000006c  movq r10,xmm15
-  0x00000071  mov [gs:8],r10
-  0x0000007a  mov r11,[gs:520h]
-  0x00000083  wrgsbase r11
-  0x00000088  ret
+  0x00000056  movq rax,xmm15
+  0x0000005b  dec rax
+  0x0000005e  movq xmm15,rax
+  0x00000063  je short 0000000000000067h
+  0x00000065  jmp short 000000000000002Ah
+  0x00000067  xor eax,eax
+  0x00000069  movq r10,xmm15
+  0x0000006e  mov [gs:8],r10
+  0x00000077  mov r11,[gs:520h]
+  0x00000080  wrgsbase r11
+  0x00000085  ret
 
 === Native function eval_only_ff[0] ===
 Bindings:

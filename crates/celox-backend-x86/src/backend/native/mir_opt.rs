@@ -1107,6 +1107,17 @@ fn fold_branch_predicates(func: &mut MFunction, class: BranchPredicateClass) -> 
         }
     }
 
+    let mut consts: HashMap<VReg, u64> = HashMap::default();
+    if matches!(class, BranchPredicateClass::Register) {
+        for block in &func.blocks {
+            for inst in &block.insts {
+                if let MInst::LoadImm { dst, value } = *inst {
+                    consts.insert(dst, value);
+                }
+            }
+        }
+    }
+
     let mut folded = 0usize;
     for block in &mut func.blocks {
         if block.insts.len() < 2 {
@@ -1151,67 +1162,193 @@ fn fold_branch_predicates(func: &mut MFunction, class: BranchPredicateClass) -> 
             folded += 1;
             continue;
         }
-        let MInst::Branch {
+
+        let mut block_folded = false;
+        if let MInst::Branch {
             cond,
             true_bb,
             false_bb,
         } = block.insts[block.insts.len() - 1].clone()
-        else {
-            continue;
-        };
-        if use_counts[cond.0 as usize] != 1 {
-            continue;
+            && use_counts[cond.0 as usize] == 1
+        {
+            let definition = if matches!(class, BranchPredicateClass::Register) {
+                block.insts[..=adjacent]
+                    .iter()
+                    .rposition(|inst| inst.def() == Some(cond))
+            } else {
+                Some(adjacent)
+            };
+            if let Some(definition) = definition {
+                let predicate = match block.insts[definition].clone() {
+                    MInst::Cmp {
+                        dst,
+                        lhs,
+                        rhs,
+                        kind,
+                    } if matches!(class, BranchPredicateClass::Register)
+                        && definition == adjacent
+                        && dst == cond =>
+                    {
+                        Some(BranchPredicate::Compare { lhs, rhs, kind })
+                    }
+                    MInst::CmpImm {
+                        dst,
+                        lhs,
+                        imm,
+                        kind,
+                    } if matches!(class, BranchPredicateClass::Register) && dst == cond => {
+                        Some(BranchPredicate::CompareImm { lhs, imm, kind })
+                    }
+                    MInst::Load {
+                        dst,
+                        base,
+                        offset,
+                        size,
+                    } if matches!(class, BranchPredicateClass::Memory) && dst == cond => {
+                        Some(BranchPredicate::MemoryNonZero { base, offset, size })
+                    }
+                    _ => None,
+                };
+                if let Some(predicate) = predicate {
+                    block.insts.pop();
+                    block.insts.remove(definition);
+                    block.insts.push(MInst::BranchPred {
+                        predicate,
+                        true_bb,
+                        false_bb,
+                    });
+                    block_folded = true;
+                }
+            }
         }
 
-        let definition = if matches!(class, BranchPredicateClass::Register) {
-            let Some(index) = block.insts[..=adjacent]
-                .iter()
-                .rposition(|inst| inst.def() == Some(cond))
-            else {
-                continue;
+        // In the register pass, also fold single-use masked/bit-extracted
+        // branch conditions (`AndImm`, `AndImm32`, `And` with power-of-two
+        // constant, and `ShrImm + AndImm32(1)`) directly into `BitTest`
+        // (`bt r64, imm8` / `test r8, imm8`) or `TestImm` (`test r32, imm32`)
+        // so the source register is tested in place without copying or
+        // materializing 64-bit bit masks.
+        if matches!(class, BranchPredicateClass::Register) && block.insts.len() >= 2 {
+            let zero_test = match block.insts[block.insts.len() - 1].clone() {
+                MInst::Branch {
+                    cond,
+                    true_bb,
+                    false_bb,
+                } => Some((cond, true, true_bb, false_bb)),
+                MInst::BranchPred {
+                    predicate:
+                        BranchPredicate::CompareImm {
+                            lhs,
+                            imm: 0,
+                            kind: kind @ (CmpKind::Eq | CmpKind::Ne),
+                        },
+                    true_bb,
+                    false_bb,
+                } => Some((lhs, kind == CmpKind::Ne, true_bb, false_bb)),
+                _ => None,
             };
-            index
-        } else {
-            adjacent
-        };
-        let predicate = match block.insts[definition].clone() {
-            MInst::Cmp {
-                dst,
-                lhs,
-                rhs,
-                kind,
-            } if matches!(class, BranchPredicateClass::Register)
-                && definition == adjacent
-                && dst == cond =>
+            if let Some((tested, non_zero, true_bb, false_bb)) = zero_test
+                && use_counts[tested.0 as usize] == 1
+                && let Some(def_idx) = block.insts[..block.insts.len() - 1]
+                    .iter()
+                    .rposition(|inst| inst.def() == Some(tested))
             {
-                BranchPredicate::Compare { lhs, rhs, kind }
+                let mut extra_remove: Option<usize> = None;
+                let pred = match block.insts[def_idx].clone() {
+                    MInst::AndImm { src, imm, .. } if imm.is_power_of_two() => {
+                        Some(BranchPredicate::BitTest {
+                            lhs: src,
+                            bit: imm.trailing_zeros() as u8,
+                            non_zero,
+                        })
+                    }
+                    MInst::AndImm { src, imm, .. } if imm > 0 && imm <= u64::from(u32::MAX) => {
+                        Some(BranchPredicate::TestImm {
+                            lhs: src,
+                            imm: imm as u32,
+                            non_zero,
+                        })
+                    }
+                    MInst::AndImm32 { src, imm: 1, .. } => {
+                        if use_counts[src.0 as usize] == 1
+                            && let Some(shr_idx) = block.insts[..def_idx]
+                                .iter()
+                                .rposition(|inst| inst.def() == Some(src))
+                            && let MInst::ShrImm {
+                                src: base,
+                                imm: shift,
+                                ..
+                            } = block.insts[shr_idx]
+                            && shift < 64
+                        {
+                            extra_remove = Some(shr_idx);
+                            Some(BranchPredicate::BitTest {
+                                lhs: base,
+                                bit: shift,
+                                non_zero,
+                            })
+                        } else {
+                            Some(BranchPredicate::BitTest {
+                                lhs: src,
+                                bit: 0,
+                                non_zero,
+                            })
+                        }
+                    }
+                    MInst::AndImm32 { src, imm, .. } if imm.is_power_of_two() => {
+                        Some(BranchPredicate::BitTest {
+                            lhs: src,
+                            bit: imm.trailing_zeros() as u8,
+                            non_zero,
+                        })
+                    }
+                    MInst::AndImm32 { src, imm, .. } if imm > 0 => Some(BranchPredicate::TestImm {
+                        lhs: src,
+                        imm,
+                        non_zero,
+                    }),
+                    MInst::And { lhs, rhs, .. } => {
+                        let pick = [(lhs, rhs), (rhs, lhs)].into_iter().find_map(|(val, c)| {
+                            let mask = consts.get(&c).copied()?;
+                            mask.is_power_of_two().then_some((val, c, mask))
+                        });
+                        if let Some((val, c_reg, mask)) = pick {
+                            if use_counts[c_reg.0 as usize] == 1 {
+                                extra_remove = block.insts[..def_idx]
+                                    .iter()
+                                    .rposition(|inst| inst.def() == Some(c_reg));
+                            }
+                            Some(BranchPredicate::BitTest {
+                                lhs: val,
+                                bit: mask.trailing_zeros() as u8,
+                                non_zero,
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(predicate) = pred {
+                    block.insts.pop();
+                    block.insts.remove(def_idx);
+                    if let Some(extra_idx) = extra_remove {
+                        debug_assert!(extra_idx < def_idx);
+                        block.insts.remove(extra_idx);
+                    }
+                    block.insts.push(MInst::BranchPred {
+                        predicate,
+                        true_bb,
+                        false_bb,
+                    });
+                    block_folded = true;
+                }
             }
-            MInst::CmpImm {
-                dst,
-                lhs,
-                imm,
-                kind,
-            } if matches!(class, BranchPredicateClass::Register) && dst == cond => {
-                BranchPredicate::CompareImm { lhs, imm, kind }
-            }
-            MInst::Load {
-                dst,
-                base,
-                offset,
-                size,
-            } if matches!(class, BranchPredicateClass::Memory) && dst == cond => {
-                BranchPredicate::MemoryNonZero { base, offset, size }
-            }
-            _ => continue,
-        };
-        block.insts.pop();
-        block.insts.remove(definition);
-        block.insts.push(MInst::BranchPred {
-            predicate,
-            true_bb,
-            false_bb,
-        });
-        folded += 1;
+        }
+
+        if block_folded {
+            folded += 1;
+        }
     }
     folded
 }
