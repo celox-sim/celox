@@ -1706,3 +1706,191 @@ endmodule
         );
     }
 }
+
+#[test]
+fn two_state_casez_lowers_to_multilevel_switch_and_deduplicates_default_arms() {
+    // Models a RISC-V style decoder where all arms share opcode [6:0],
+    // OP-IMM arms further dispatch on funct3 [14:12], an illegal shamt[5]=1
+    // arm shadows a later wildcard slli arm, and many unsupported opcodes
+    // share the exact same default handler.
+    let source = r#"
+module Top(
+    input  logic        clk,
+    input  logic [31:0] icode,
+    output logic [7:0]  kind
+);
+    always_ff @(posedge clk) begin
+        casez (icode)
+            32'b???????_?????_?????_???_?????_0110111: kind <= 8'h01; // LUI
+            32'b???????_?????_?????_???_?????_0010111: kind <= 8'h02; // AUIPC
+            32'b???????_?????_?????_???_?????_1101111: kind <= 8'h03; // JAL
+            32'b???????_?????_?????_000_?????_1100111: kind <= 8'h04; // JALR
+            32'b???????_?????_?????_000_?????_0010011: kind <= 8'h10; // ADDI
+            32'b???????_?????_?????_010_?????_0010011: kind <= 8'h12; // SLTI
+            32'b???????_?????_?????_011_?????_0010011: kind <= 8'h13; // SLTIU
+            32'b???????_?????_?????_100_?????_0010011: kind <= 8'h14; // XORI
+            32'b???????_?????_?????_110_?????_0010011: kind <= 8'h16; // ORI
+            32'b???????_?????_?????_111_?????_0010011: kind <= 8'h17; // ANDI
+            32'b0000001_?????_?????_001_?????_0010011: kind <= 8'hff; // illegal SLLI (shadows wildcard)
+            32'b000000?_?????_?????_001_?????_0010011: kind <= 8'h11; // SLLI
+            32'b???????_?????_?????_000_?????_0000011: kind <= 8'h20; // LB
+            32'b???????_?????_?????_001_?????_0000011: kind <= 8'h21; // LH
+            32'b???????_?????_?????_010_?????_0000011: kind <= 8'h22; // LW
+            // Unsupported opcodes sharing the default body:
+            32'b???????_?????_?????_???_?????_0011011: kind <= 8'hff;
+            32'b???????_?????_?????_???_?????_0111011: kind <= 8'hff;
+            32'b???????_?????_?????_???_?????_0000111: kind <= 8'hff;
+            32'b???????_?????_?????_???_?????_0100111: kind <= 8'hff;
+            default:                                   kind <= 8'hff;
+        endcase
+    end
+endmodule
+"#;
+    let output = schedule_sources(
+        &[(source, Path::new("decoder.sv"))],
+        "Top",
+        &[],
+        &[],
+        &[],
+        false,
+        &celox_frontend_core::ParallelScheduleOptions::default(),
+        &FrontendTraceOptions::default(),
+        None,
+        &mut Vec::new(),
+    )
+    .unwrap();
+
+    let mut switches = 0usize;
+    let mut default_stores = 0usize;
+    for (_, units) in output
+        .scheduled
+        .sir
+        .updates
+        .groups(celox_sir::UpdateEntry::Transition)
+        .chain(
+            output
+                .scheduled
+                .sir
+                .updates
+                .groups(celox_sir::UpdateEntry::Sample),
+        )
+    {
+        for eu in units {
+            eu.verify();
+            for block in eu.blocks.values() {
+                if matches!(block.terminator, celox_sir::SIRTerminator::Switch { .. }) {
+                    switches += 1;
+                }
+                for inst in &block.instructions {
+                    if let celox_sir::SIRInstruction::Imm(_, val) = inst
+                        && val.payload == BigUint::from(0xffu8)
+                        && val.mask == BigUint::default()
+                    {
+                        default_stores += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        switches >= 2,
+        "expected multi-level Switch terminators (opcode + funct3), got {switches}"
+    );
+    assert_eq!(
+        default_stores, 1,
+        "expected duplicate default arms to share one lowered default block"
+    );
+}
+
+#[test]
+fn two_state_casez_merges_tasks_with_unused_string_formals_and_cubes() {
+    // Models rvdasm.sv under `-D SYNTHESIS`: tasks accept an unused `input
+    // string` mnemonic formal. All 8 funct3 encodings for funct7=0 share one
+    // effective body and merge into a single funct7 check with no funct3 switch.
+    let source = r#"
+module Top(
+    input  logic        clk,
+    input  logic [31:0] icode,
+    output logic [3:0]  kind
+);
+    task automatic t_alu_r(input string name, input logic sub);
+        kind <= sub ? 4'h2 : 4'h1;
+    endtask
+    task automatic t_branch(input string name);
+        kind <= 4'h3;
+    endtask
+    task automatic t_udef;
+        kind <= 4'hf;
+    endtask
+
+    always_ff @(posedge clk) begin
+        casez (icode)
+            32'b0000000??????????000?????0110011: t_alu_r("add", 1'b0);
+            32'b0000000??????????001?????0110011: t_alu_r("sll", 1'b0);
+            32'b0000000??????????010?????0110011: t_alu_r("slt", 1'b0);
+            32'b0000000??????????011?????0110011: t_alu_r("sltu", 1'b0);
+            32'b0000000??????????100?????0110011: t_alu_r("xor", 1'b0);
+            32'b0000000??????????101?????0110011: t_alu_r("srl", 1'b0);
+            32'b0000000??????????110?????0110011: t_alu_r("or", 1'b0);
+            32'b0000000??????????111?????0110011: t_alu_r("and", 1'b0);
+            32'b0100000??????????000?????0110011: t_alu_r("sub", 1'b1);
+            32'b0100000??????????101?????0110011: t_alu_r("sra", 1'b1);
+            32'b?????????????????000?????1100011: t_branch("beq");
+            32'b?????????????????001?????1100011: t_branch("bne");
+            32'b?????????????????100?????1100011: t_branch("blt");
+            32'b?????????????????101?????1100011: t_branch("bge");
+            32'b?????????????????110?????1100011: t_branch("bltu");
+            32'b?????????????????111?????1100011: t_branch("bgeu");
+            default:                              t_udef;
+        endcase
+    end
+endmodule
+"#;
+    let output = schedule_sources(
+        &[(source, Path::new("rvdasm_mini.sv"))],
+        "Top",
+        &[],
+        &[],
+        &[],
+        false,
+        &celox_frontend_core::ParallelScheduleOptions::default(),
+        &FrontendTraceOptions::default(),
+        None,
+        &mut Vec::new(),
+    )
+    .unwrap();
+
+    let mut total_blocks = 0usize;
+    let mut switches = 0usize;
+    for (_, units) in output
+        .scheduled
+        .sir
+        .updates
+        .groups(celox_sir::UpdateEntry::Transition)
+        .chain(
+            output
+                .scheduled
+                .sir
+                .updates
+                .groups(celox_sir::UpdateEntry::Sample),
+        )
+    {
+        for eu in units {
+            eu.verify();
+            total_blocks += eu.blocks.len();
+            for block in eu.blocks.values() {
+                if matches!(block.terminator, celox_sir::SIRTerminator::Switch { .. }) {
+                    switches += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        switches, 0,
+        "after merging unused string formals and cubes, 2 opcodes should need no funct3 Switch"
+    );
+    assert!(
+        total_blocks <= 16,
+        "expected merged 16-arm decoder to collapse to <= 16 SIR blocks, got {total_blocks}"
+    );
+}

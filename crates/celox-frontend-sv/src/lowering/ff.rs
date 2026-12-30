@@ -12,6 +12,7 @@
 mod actuals;
 mod assign;
 mod calls;
+mod case;
 mod classify;
 mod comb_process;
 pub(super) mod containers;
