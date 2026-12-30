@@ -977,36 +977,48 @@ pub(super) fn lower_concat(
 
     if dst_width <= 64 {
         // args are [MSB, ..., LSB]
-        // Build from LSB to MSB
+        // Build from LSB to MSB, skipping known-zero value pieces.
         let mut accumulated: Option<VReg> = None;
         let mut shift_pos = 0usize;
+        let mut max_known_bits = 0usize;
 
         for arg in args.iter().rev() {
-            let arg_vreg = ctx.reg_map.get(*arg);
             let arg_width = ctx.sir_width(arg);
-
-            match accumulated {
-                None => {
-                    // First (LSB) element
-                    accumulated = Some(arg_vreg);
-                }
+            if ctx.consts.get(arg) == Some(&0) {
+                shift_pos += arg_width;
+                continue;
+            }
+            let arg_vreg = ctx.reg_map.get(*arg);
+            let piece = if shift_pos == 0 {
+                arg_vreg
+            } else {
+                let shifted = ctx.alloc_vreg(SpillDesc::transient());
+                block.push(MInst::ShlImm {
+                    dst: shifted,
+                    src: arg_vreg,
+                    imm: shift_pos as u8,
+                });
+                shifted
+            };
+            accumulated = Some(match accumulated {
+                None => piece,
                 Some(acc) => {
-                    // Shift this arg and OR with accumulator
-                    let shifted = ctx.alloc_vreg(SpillDesc::transient());
-                    block.push(MInst::ShlImm {
-                        dst: shifted,
-                        src: arg_vreg,
-                        imm: shift_pos as u8,
-                    });
                     let merged = ctx.alloc_vreg(SpillDesc::transient());
                     block.push(MInst::Or {
                         dst: merged,
                         lhs: acc,
-                        rhs: shifted,
+                        rhs: piece,
                     });
-                    accumulated = Some(merged);
+                    merged
                 }
-            }
+            });
+            let arg_bits = ctx
+                .known_bits
+                .get(&arg_vreg)
+                .copied()
+                .unwrap_or(arg_width)
+                .min(arg_width);
+            max_known_bits = max_known_bits.max(shift_pos + arg_bits);
             shift_pos += arg_width;
         }
 
@@ -1014,6 +1026,14 @@ pub(super) fn lower_concat(
             if result != dst_vreg {
                 ctx.emit_mov(block, dst_vreg, result);
             }
+            ctx.known_bits
+                .insert(dst_vreg, max_known_bits.min(dst_width));
+        } else {
+            block.push(MInst::LoadImm {
+                dst: dst_vreg,
+                value: 0,
+            });
+            ctx.known_bits.insert(dst_vreg, 0);
         }
 
         // 4-state: concat masks the same way, skipping known-zero pieces

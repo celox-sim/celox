@@ -1229,6 +1229,7 @@ fn is_pressure_schedulable_kind(inst: &MInst) -> bool {
         | MInst::PackedLaneCompare { .. }
         | MInst::PackedByteAffineCompare { .. }
         | MInst::Store { .. }
+        | MInst::OrStore { .. }
         | MInst::StoreIndexed { .. }
         | MInst::OrStoreIndexed { .. }
         | MInst::MemFill { .. }

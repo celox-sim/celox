@@ -16,10 +16,14 @@ use celox_sir::{BinaryOp, BlockId, SIRTerminator, SIRValue};
 use celox_state_layout::{SettleLayout, SettleObject};
 use std::collections::BTreeMap;
 
+#[cfg(feature = "host-runtime")]
+mod branchless;
 mod cone;
 pub(crate) mod predicates;
 mod prune;
 
+#[cfg(feature = "host-runtime")]
+pub(crate) use branchless::if_convert_flag_marks;
 #[cfg(feature = "host-runtime")]
 pub(crate) use cone::clock_cone;
 #[cfg(feature = "host-runtime")]

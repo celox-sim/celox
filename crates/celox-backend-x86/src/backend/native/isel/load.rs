@@ -381,6 +381,7 @@ fn lower_static_narrow_load(
                 offset: byte_off,
                 size: op_size,
             });
+            ctx.known_bits.insert(vreg, *width_bits);
         }
     } else {
         // Unaligned or non-native width: load containing word + shift + mask
