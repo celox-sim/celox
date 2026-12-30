@@ -1217,3 +1217,207 @@ fn one_hot_1bit_preserves_conjunct_to_two_state_for_wildcard_pattern() {
         "all 6 conjunct ToTwoState wrappers must be preserved"
     );
 }
+
+#[test]
+fn replicated_mask_and_around_one_hot_mux_lowers_to_guarded_switch() {
+    let mut arena = SLTNodeArena::new();
+    let sel = input(&mut arena, 0, 4);
+    let enable = input(&mut arena, 1, 1);
+    let mut terms = Vec::new();
+    for label in 1u64..=10 {
+        let lit = constant(&mut arena, label, 4);
+        let cmp = arena
+            .alloc(SLTNode::Binary(sel, BinaryOp::Eq, lit))
+            .unwrap();
+        let mask = arena.alloc(SLTNode::Concat(vec![(cmp, 1); 2])).unwrap();
+        let val = input(&mut arena, 10 + label as u32, 2);
+        terms.push(
+            arena
+                .alloc(SLTNode::Binary(mask, BinaryOp::And, val))
+                .unwrap(),
+        );
+    }
+    let mut inner = terms[0];
+    for &t in &terms[1..] {
+        inner = arena
+            .alloc(SLTNode::Binary(inner, BinaryOp::Or, t))
+            .unwrap();
+    }
+    let outer_mask = arena.alloc(SLTNode::Concat(vec![(enable, 1); 2])).unwrap();
+    let mut root = arena
+        .alloc(SLTNode::Binary(outer_mask, BinaryOp::And, inner))
+        .unwrap();
+
+    reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+    assert!(
+        matches!(arena.get(root), SLTNode::Mux { cond, .. } if *cond == enable),
+        "outer replicated-mask AND must become a Mux guarded by enable"
+    );
+
+    let mut builder = SIRBuilder::new();
+    let result =
+        SLTToSIRLowerer::new(false).lower(&mut builder, root, &arena, &mut Default::default());
+    let unit = finish_lowering(builder);
+    let entry = &unit.blocks[&unit.entry_block_id];
+    assert!(
+        matches!(entry.terminator, SIRTerminator::Branch { .. }),
+        "outer guard must branch before entering the Switch"
+    );
+    assert!(
+        unit.blocks
+            .values()
+            .any(|b| matches!(b.terminator, SIRTerminator::Switch { .. })),
+        "inner one-hot decode must still lower to a Switch"
+    );
+
+    for en in 0..=1u64 {
+        for s in 0..16u64 {
+            let mut memory: crate::HashMap<u32, TestSIRValue> = [(0, s), (1, en)]
+                .into_iter()
+                .chain((1u64..=10).map(|lbl| (10 + lbl as u32, (lbl % 3) + 1)))
+                .map(|(k, v)| {
+                    (
+                        k,
+                        TestSIRValue {
+                            payload: v.into(),
+                            mask: 0u8.into(),
+                        },
+                    )
+                })
+                .collect();
+            let expected = if en == 1 && (1..=10).contains(&s) {
+                (s % 3) + 1
+            } else {
+                0
+            };
+            assert_eq!(
+                execute_fold_group_sir_with_memory(&unit, &memory)[&result].payload,
+                BigUint::from(expected),
+                "en={en}, sel={s}"
+            );
+            memory.clear();
+        }
+    }
+}
+
+#[test]
+fn replicated_mask_and_rejects_unknown_guard_and_z_data() {
+    let mut arena = SLTNodeArena::new();
+    let sel = input(&mut arena, 0, 4);
+    let lhs_wild = input(&mut arena, 1, 4);
+    let rhs_wild = input(&mut arena, 2, 4);
+    let unknown_guard = arena
+        .alloc(SLTNode::Binary(lhs_wild, BinaryOp::EqWildcard, rhs_wild))
+        .unwrap();
+    let mut terms = Vec::new();
+    for label in 1u64..=8 {
+        let lit = constant(&mut arena, label, 4);
+        let cmp = arena
+            .alloc(SLTNode::Binary(sel, BinaryOp::Eq, lit))
+            .unwrap();
+        let mask = arena.alloc(SLTNode::Concat(vec![(cmp, 1); 2])).unwrap();
+        let val = input(&mut arena, 10 + label as u32, 2);
+        terms.push(
+            arena
+                .alloc(SLTNode::Binary(mask, BinaryOp::And, val))
+                .unwrap(),
+        );
+    }
+    let mut inner = terms[0];
+    for &t in &terms[1..] {
+        inner = arena
+            .alloc(SLTNode::Binary(inner, BinaryOp::Or, t))
+            .unwrap();
+    }
+    let outer_mask = arena
+        .alloc(SLTNode::Concat(vec![(unknown_guard, 1); 2]))
+        .unwrap();
+    let mut root = arena
+        .alloc(SLTNode::Binary(outer_mask, BinaryOp::And, inner))
+        .unwrap();
+
+    reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+    assert!(
+        matches!(arena.get(root), SLTNode::Binary(_, BinaryOp::And, _)),
+        "unknown guard must keep the bitwise AND instead of turning into a Mux"
+    );
+
+    // Also verify a decoded mux containing a Z literal is not rewritten to Mux
+    // (1'b1 & 1'bz === 1'bx, whereas 1'b1 ? 1'bz : 1'b0 === 1'bz).
+    let mut z_arena = SLTNodeArena::new();
+    let z_sel = input(&mut z_arena, 0, 4);
+    let z_en = input(&mut z_arena, 1, 1);
+    let z_lit = z_arena
+        .alloc(SLTNode::Constant(0u8.into(), 3u8.into(), 2, false))
+        .unwrap();
+    let mut z_terms = Vec::new();
+    for label in 1u64..=8 {
+        let lit = constant(&mut z_arena, label, 4);
+        let cmp = z_arena
+            .alloc(SLTNode::Binary(z_sel, BinaryOp::Eq, lit))
+            .unwrap();
+        let mask = z_arena.alloc(SLTNode::Concat(vec![(cmp, 1); 2])).unwrap();
+        let val = if label == 1 {
+            z_lit
+        } else {
+            input(&mut z_arena, 10 + label as u32, 2)
+        };
+        z_terms.push(
+            z_arena
+                .alloc(SLTNode::Binary(mask, BinaryOp::And, val))
+                .unwrap(),
+        );
+    }
+    let mut z_inner = z_terms[0];
+    for &t in &z_terms[1..] {
+        z_inner = z_arena
+            .alloc(SLTNode::Binary(z_inner, BinaryOp::Or, t))
+            .unwrap();
+    }
+    let z_outer_mask = z_arena.alloc(SLTNode::Concat(vec![(z_en, 1); 2])).unwrap();
+    let mut z_root = z_arena
+        .alloc(SLTNode::Binary(z_outer_mask, BinaryOp::And, z_inner))
+        .unwrap();
+    reduce_two_state_decodes(&mut z_arena, [&mut z_root]).unwrap();
+    assert!(
+        matches!(z_arena.get(z_root), SLTNode::Binary(_, BinaryOp::And, _)),
+        "decoded mux with unknown literal must keep the bitwise AND"
+    );
+
+    // `UnaryOp::FromPlanes` can synthesize Z bits from an entirely two-state
+    // operand, so a decoded priority chain with a `FromPlanes` default must
+    // also keep the bitwise AND.
+    let mut fp_arena = SLTNodeArena::new();
+    let fp_sel = input(&mut fp_arena, 0, 4);
+    let fp_en = input(&mut fp_arena, 1, 1);
+    let fp_planes = input(&mut fp_arena, 2, 128);
+    let fp_default = fp_arena
+        .alloc(SLTNode::Unary(UnaryOp::FromPlanes, fp_planes))
+        .unwrap();
+    let mut fp_chain = fp_default;
+    for label in (1u64..=8).rev() {
+        let lit = constant(&mut fp_arena, label, 4);
+        let cond = fp_arena
+            .alloc(SLTNode::Binary(fp_sel, BinaryOp::Eq, lit))
+            .unwrap();
+        let val = input(&mut fp_arena, 10 + label as u32, 64);
+        fp_chain = fp_arena
+            .alloc(SLTNode::Mux {
+                cond,
+                then_expr: val,
+                else_expr: fp_chain,
+            })
+            .unwrap();
+    }
+    let fp_mask = fp_arena
+        .alloc(SLTNode::Concat(vec![(fp_en, 1); 64]))
+        .unwrap();
+    let mut fp_root = fp_arena
+        .alloc(SLTNode::Binary(fp_mask, BinaryOp::And, fp_chain))
+        .unwrap();
+    reduce_two_state_decodes(&mut fp_arena, [&mut fp_root]).unwrap();
+    assert!(
+        matches!(fp_arena.get(fp_root), SLTNode::Binary(_, BinaryOp::And, _)),
+        "decoded mux containing FromPlanes must keep the bitwise AND"
+    );
+}

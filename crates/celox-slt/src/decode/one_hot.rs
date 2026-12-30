@@ -123,7 +123,7 @@ fn literal_comparison_ext<A: Clone + Eq + Hash>(
 
 /// Extract the replicated 1-bit predicate from a full-width bitmask:
 /// `{W{bit}}` (`Concat([(bit, 1); W])`) or `Mux(bit, all_ones, 0)`.
-fn replicated_mask_bit<A: Clone + Eq + Hash>(
+pub(super) fn replicated_mask_bit<A: Clone + Eq + Hash>(
     arena: &SLTNodeArena<A>,
     node: NodeId,
     width: usize,

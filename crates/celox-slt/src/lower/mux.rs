@@ -149,6 +149,55 @@ impl SLTToSIRLowerer {
         skipped_cost > introduced_cost
     }
 
+    fn guarded_input_bank<A: Hash + Eq + Clone>(
+        &self,
+        then_expr: NodeId,
+        else_expr: NodeId,
+        arena: &SLTNodeArena<A>,
+        materialized: &crate::HashMap<NodeId, RegisterId>,
+    ) -> bool {
+        let is_const = |n: NodeId| matches!(arena.get(n), SLTNode::Constant(..));
+        let mut arm = if is_const(else_expr) {
+            then_expr
+        } else if is_const(then_expr) {
+            else_expr
+        } else {
+            return false;
+        };
+        for _ in 0..4 {
+            if self.cost_cache.fanout[arm.0] > 1 || materialized.contains_key(&arm) {
+                return false;
+            }
+            if input_bank::InputBank::recognize(
+                arena,
+                arm,
+                materialized,
+                &self.region_slice_cache,
+                true,
+            )
+            .is_some()
+            {
+                return true;
+            }
+            let SLTNode::Mux {
+                then_expr: inner_then,
+                else_expr: inner_else,
+                ..
+            } = *arena.get(arm)
+            else {
+                return false;
+            };
+            if is_const(inner_else) {
+                arm = inner_then;
+            } else if is_const(inner_then) {
+                arm = inner_else;
+            } else {
+                return false;
+            }
+        }
+        false
+    }
+
     pub(super) fn mux_cfg_plan<A: Hash + Eq + Clone + std::fmt::Debug>(
         &mut self,
         cond: NodeId,
@@ -201,6 +250,12 @@ impl SLTToSIRLowerer {
         let shared_nodes = match self.shared_mux_nodes(then_expr, else_expr, arena, materialized) {
             Some(shared) => shared,
             None if forced => Vec::new(),
+            None if !self.four_state
+                && allow_cache
+                && self.guarded_input_bank(then_expr, else_expr, arena, materialized) =>
+            {
+                Vec::new()
+            }
             None => {
                 self.with_mux_stats(|stats| stats.kept_deep_shared += 1);
                 return None;
