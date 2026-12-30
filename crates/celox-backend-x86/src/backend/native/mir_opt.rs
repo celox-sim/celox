@@ -46,7 +46,8 @@ use bit_copy::{
 };
 use bit_permutation::{
     fold_add_chain_to_popcnt, fold_bit_toggle_insert, fold_byte_enable_spread_to_pdep,
-    fold_deposit_chain_to_pdep, fold_extract_chain_to_pext, fold_xor_chain_to_pext,
+    fold_deposit_chain_to_pdep, fold_extract_chain_to_pext, fold_swar_stride_pack_to_pext,
+    fold_xor_chain_to_pext,
 };
 use constants::{constant_dedup, constant_fold};
 use gvn::global_gvn;
