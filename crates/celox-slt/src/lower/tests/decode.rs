@@ -1421,3 +1421,231 @@ fn replicated_mask_and_rejects_unknown_guard_and_z_data() {
         "decoded mux containing FromPlanes must keep the bitwise AND"
     );
 }
+
+#[test]
+fn decision_compacts_mixed_slice_disjunction_preserving_residual_terms() {
+    let mut arena = SLTNodeArena::new();
+    let word = input(&mut arena, 0, 32);
+    let sel = arena
+        .alloc(SLTNode::Slice {
+            expr: word,
+            access: BitAccess::new(0, 11),
+        })
+        .unwrap();
+    let extra = input(&mut arena, 1, 1);
+    // 10 exact CSR addresses across 2 64-entry pages plus 1 residual predicate.
+    let labels = [
+        0x300u64, 0x301, 0x304, 0x305, 0x320, 0x340, 0x341, 0x342, 0x343, 0x344,
+    ];
+    let mut root = extra;
+    for &lbl in &labels {
+        let lit = constant(&mut arena, lbl, 12);
+        let cmp = arena
+            .alloc(SLTNode::Binary(sel, BinaryOp::Eq, lit))
+            .unwrap();
+        root = arena
+            .alloc(SLTNode::Binary(root, BinaryOp::Or, cmp))
+            .unwrap();
+    }
+    let before_eq = arena
+        .iter()
+        .filter(|n| matches!(n, SLTNode::Binary(_, BinaryOp::Eq, _)))
+        .count();
+    assert_eq!(before_eq, labels.len());
+
+    reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+
+    // Lower and verify exact truth table for every matching label, nearby misses,
+    // and both values of `extra`.
+    let mut builder = SIRBuilder::new();
+    let result =
+        SLTToSIRLowerer::new(false).lower(&mut builder, root, &arena, &mut Default::default());
+    let unit = finish_lowering(builder);
+    let eq_insts = instruction_count(&unit, |i| {
+        matches!(i, SIRInstruction::Binary(_, _, BinaryOp::Eq, _))
+    });
+    assert!(
+        eq_insts < labels.len(),
+        "expected mixed slice disjunction to compact comparisons, got {eq_insts}"
+    );
+    for ex in [0u64, 1] {
+        for addr in [
+            0x000u64, 0x2ff, 0x300, 0x301, 0x302, 0x304, 0x305, 0x320, 0x33f, 0x340, 0x341, 0x342,
+            0x343, 0x344, 0x345, 0x7ff, 0xfff,
+        ] {
+            let full_word = (0xabcd_0000u64) | addr;
+            let memory: crate::HashMap<u32, TestSIRValue> = [(0, full_word), (1, ex)]
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        k,
+                        TestSIRValue {
+                            payload: v.into(),
+                            mask: 0u8.into(),
+                        },
+                    )
+                })
+                .collect();
+            let expected = u64::from(ex == 1 || labels.contains(&addr));
+            assert_eq!(
+                execute_fold_group_sir_with_memory(&unit, &memory)[&result].payload,
+                BigUint::from(expected),
+                "extra={ex}, addr={addr:#x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn factor_common_guard_wraps_wide_masked_or_through_mux_concat_slices() {
+    let mut arena = SLTNodeArena::new();
+    let gate = input(&mut arena, 0, 1);
+    let cond = input(&mut arena, 1, 1);
+    let a = input(&mut arena, 2, 32);
+    let b = input(&mut arena, 3, 32);
+    // Build 6 wide masked-OR terms without a single 6-way selector, where 2
+    // terms receive `gate` through `Slice(Mux(cond, Concat(gate & ...), Concat(gate & ...)))`
+    // (mirroring bitmanip cofactored min/max + datapath muxes).
+    let mut terms = Vec::new();
+    for i in 0u32..4 {
+        let sel = input(&mut arena, 10 + i, 1);
+        let pred = arena
+            .alloc(SLTNode::Binary(gate, BinaryOp::And, sel))
+            .unwrap();
+        let mask = arena.alloc(SLTNode::Concat(vec![(pred, 1); 32])).unwrap();
+        let mut val = arena.alloc(SLTNode::Binary(a, BinaryOp::Add, b)).unwrap();
+        for k in 1u64..=10 {
+            let c = constant(&mut arena, k + u64::from(i) * 16, 32);
+            val = arena.alloc(SLTNode::Binary(val, BinaryOp::Xor, c)).unwrap();
+        }
+        terms.push(
+            arena
+                .alloc(SLTNode::Binary(mask, BinaryOp::And, val))
+                .unwrap(),
+        );
+    }
+    let s4 = input(&mut arena, 20, 1);
+    let s5 = input(&mut arena, 21, 1);
+    let g_then_hi = arena
+        .alloc(SLTNode::Binary(gate, BinaryOp::And, s4))
+        .unwrap();
+    let g_then_lo = arena
+        .alloc(SLTNode::Binary(gate, BinaryOp::And, s5))
+        .unwrap();
+    let g_else_hi = arena
+        .alloc(SLTNode::Binary(gate, BinaryOp::And, s5))
+        .unwrap();
+    let g_else_lo = arena
+        .alloc(SLTNode::Binary(gate, BinaryOp::And, s4))
+        .unwrap();
+    let pair_then = arena
+        .alloc(SLTNode::Concat(vec![(g_then_hi, 1), (g_then_lo, 1)]))
+        .unwrap();
+    let pair_else = arena
+        .alloc(SLTNode::Concat(vec![(g_else_hi, 1), (g_else_lo, 1)]))
+        .unwrap();
+    let pair_mux = arena
+        .alloc(SLTNode::Mux {
+            cond,
+            then_expr: pair_then,
+            else_expr: pair_else,
+        })
+        .unwrap();
+    for (bit, val) in [(1usize, a), (0usize, b)] {
+        let bit_sel = arena
+            .alloc(SLTNode::Slice {
+                expr: pair_mux,
+                access: BitAccess::new(bit, bit),
+            })
+            .unwrap();
+        let mask = arena
+            .alloc(SLTNode::Concat(vec![(bit_sel, 1); 32]))
+            .unwrap();
+        terms.push(
+            arena
+                .alloc(SLTNode::Binary(mask, BinaryOp::And, val))
+                .unwrap(),
+        );
+    }
+    let mut root = terms[0];
+    for &t in &terms[1..] {
+        root = arena.alloc(SLTNode::Binary(root, BinaryOp::Or, t)).unwrap();
+    }
+
+    reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+    assert!(
+        matches!(arena.get(root), SLTNode::Mux { cond, .. } if *cond == gate),
+        "expected wide masked-OR tree to be wrapped in Mux(gate, ..., 0)"
+    );
+}
+
+#[test]
+fn decision_preserves_to_two_state_on_unknown_residual_and_handles_shared_or_dags() {
+    // 1. Mixed disjunction containing `ToTwoState(1'bx)` must keep `ToTwoState`
+    //    so unknown bits never leak when the selector misses all labels.
+    let mut arena = SLTNodeArena::new();
+    let sel = input(&mut arena, 0, 4);
+    let x_lit = arena
+        .alloc(SLTNode::Constant(0u8.into(), 1u8.into(), 1, false))
+        .unwrap();
+    let coerced = arena
+        .alloc(SLTNode::Unary(UnaryOp::ToTwoState, x_lit))
+        .unwrap();
+    let mut root = coerced;
+    for lbl in 0u64..8 {
+        let lit = constant(&mut arena, lbl, 4);
+        let cmp = arena
+            .alloc(SLTNode::Binary(sel, BinaryOp::Eq, lit))
+            .unwrap();
+        root = arena
+            .alloc(SLTNode::Binary(root, BinaryOp::Or, cmp))
+            .unwrap();
+    }
+    reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+    let mut builder = SIRBuilder::new();
+    let result =
+        SLTToSIRLowerer::new(true).lower(&mut builder, root, &arena, &mut Default::default());
+    let unit = finish_lowering(builder);
+    let memory: crate::HashMap<u32, TestSIRValue> = [(
+        0,
+        TestSIRValue {
+            payload: 15u8.into(),
+            mask: 0u8.into(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let out = &execute_fold_group_sir_with_memory(&unit, &memory)[&result];
+    assert_eq!(out.mask, 0u8.into(), "ToTwoState must remain on residual X");
+    assert_eq!(out.payload, 0u8.into());
+
+    // 2. Shared OR DAG `p_{k+1} = p_k | p_k` built atop a compacted 8-label
+    //    disjunction must stay linear rather than expanding exponentially.
+    let mut dag_arena = SLTNodeArena::new();
+    let dsel = input(&mut dag_arena, 0, 4);
+    let c0 = constant(&mut dag_arena, 0, 4);
+    let mut p = dag_arena
+        .alloc(SLTNode::Binary(dsel, BinaryOp::Eq, c0))
+        .unwrap();
+    for lbl in 1u64..8 {
+        let lit = constant(&mut dag_arena, lbl, 4);
+        let cmp = dag_arena
+            .alloc(SLTNode::Binary(dsel, BinaryOp::Eq, lit))
+            .unwrap();
+        p = dag_arena
+            .alloc(SLTNode::Binary(p, BinaryOp::Or, cmp))
+            .unwrap();
+    }
+    for _ in 0..32 {
+        p = dag_arena
+            .alloc(SLTNode::Binary(p, BinaryOp::Or, p))
+            .unwrap();
+    }
+    let nodes_before = dag_arena.len();
+    reduce_two_state_decodes(&mut dag_arena, [&mut p]).unwrap();
+    assert!(
+        dag_arena.len() < nodes_before + 256,
+        "shared OR DAG must stay linear, grew from {nodes_before} to {}",
+        dag_arena.len()
+    );
+}
