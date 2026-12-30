@@ -899,6 +899,9 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
             crate::derived_edge::attach_test_units(&mut laid_out, sink);
         }
         crate::settle::instrument_processes_from(&mut laid_out, first_generated_process, false);
+        if native_image {
+            crate::settle::if_convert_flag_marks(&mut laid_out);
+        }
         laid_out.set_settle_check(self.options.settle_check);
 
         // Link DPI-C imports before code generation, so a missing C
