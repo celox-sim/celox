@@ -332,7 +332,8 @@ pub(super) fn instruction_emits_no_code(inst: &MInst, assignment: &AssignmentMap
             src,
             imm: u64::MAX,
         }
-        | MInst::OrImm { dst, src, imm: 0 } => {
+        | MInst::OrImm { dst, src, imm: 0 }
+        | MInst::XorImm { dst, src, imm: 0 } => {
             matches!((assignment.get(*dst), assignment.get(*src)), (Some(dst), Some(src)) if dst == src)
         }
         MInst::CmpSelect {

@@ -692,6 +692,24 @@ pub(super) fn emit_or_imm64(
     Ok(())
 }
 
+/// Emit XOR with a sign-extended 32-bit immediate.
+pub(super) fn emit_xor_imm64(
+    asm: &mut EmitAssembler,
+    d: AsmRegister64,
+    imm: u64,
+) -> Result<(), IcedError> {
+    if imm == 0 {
+        return Ok(());
+    }
+    let signed = imm as i64;
+    assert!(
+        signed >= i32::MIN as i64 && signed <= i32::MAX as i64,
+        "XorImm {imm:#x} exceeds i32: ISel should emit LoadImm + Xor instead"
+    );
+    asm.xor(d, signed as i32)?;
+    Ok(())
+}
+
 /// Truncation masks can copy and clear the high bits in one instruction. MIR
 /// does not expose the flags written by AND, so MOVZX/MOV may replace it.
 pub(super) fn emit_and_imm(

@@ -500,7 +500,12 @@ pub(super) fn canonical_instruction_bits(
         MInst::AndImm32 { src, imm, .. } => {
             known(*src)?.min(significant_bits(u64::from(*imm))).min(32)
         }
-        MInst::OrImm { src, imm, .. } => known(*src)?.max(significant_bits(*imm)),
+        MInst::OrImm { src, imm, .. } | MInst::XorImm { src, imm, .. } => {
+            known(*src)?.max(significant_bits(*imm))
+        }
+        MInst::XorImm32 { src, imm, .. } => {
+            known(*src)?.max(significant_bits(u64::from(*imm))).min(32)
+        }
         MInst::ShrImm { src, imm, .. } => known(*src)?.saturating_sub(*imm),
         MInst::ShlImm { src, imm, .. } => known(*src)?.saturating_add(*imm).min(64),
         MInst::Cmp { .. } | MInst::CmpImm { .. } => 1,
@@ -689,6 +694,14 @@ pub(super) fn pure_expression(inst: &MInst) -> Option<PureRecipe> {
             immediate: *imm,
         }),
         MInst::OrImm { src, imm, .. } => Some(PureRecipe::OrImm64 {
+            source: *src,
+            immediate: *imm,
+        }),
+        MInst::XorImm { src, imm, .. } => Some(PureRecipe::XorImm64 {
+            source: *src,
+            immediate: *imm,
+        }),
+        MInst::XorImm32 { src, imm, .. } => Some(PureRecipe::XorImm32 {
             source: *src,
             immediate: *imm,
         }),

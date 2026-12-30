@@ -123,6 +123,8 @@ pub(super) fn interpret(func: &MFunction, input: &[u8]) -> Vec<u8> {
                 }
                 MInst::AndImm { src, imm, .. } => v(src) & imm,
                 MInst::OrImm { src, imm, .. } => v(src) | imm,
+                MInst::XorImm { src, imm, .. } => v(src) ^ imm,
+                MInst::XorImm32 { src, imm, .. } => u64::from((v(src) as u32) ^ imm),
                 MInst::AddImm { src, imm, .. } => v(src).wrapping_add(imm as i64 as u64),
                 MInst::ShrImm { src, imm, .. } => v(src) >> imm,
                 MInst::BitNot { src, .. } => !v(src),

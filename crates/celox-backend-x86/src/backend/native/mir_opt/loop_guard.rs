@@ -35,6 +35,8 @@ pub(super) fn movable(inst: &MInst) -> bool {
             | MInst::OrImm { .. }
             | MInst::Xor { .. }
             | MInst::Xor32 { .. }
+            | MInst::XorImm { .. }
+            | MInst::XorImm32 { .. }
             | MInst::BitNot { .. }
             | MInst::Neg { .. }
             | MInst::Shl { .. }

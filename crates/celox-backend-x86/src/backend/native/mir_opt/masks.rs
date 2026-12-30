@@ -428,7 +428,8 @@ fn compute_possible_one_bits(inst: &MInst, mut bits: impl FnMut(VReg) -> u64) ->
         MInst::Or32 { lhs, rhs, .. } | MInst::Xor32 { lhs, rhs, .. } => {
             (bits(*lhs) | bits(*rhs)) & low32
         }
-        MInst::OrImm { src, imm, .. } => bits(*src) | *imm,
+        MInst::OrImm { src, imm, .. } | MInst::XorImm { src, imm, .. } => bits(*src) | *imm,
+        MInst::XorImm32 { src, imm, .. } => (bits(*src) | u64::from(*imm)) & low32,
         MInst::Add32 { .. }
         | MInst::Sub32 { .. }
         | MInst::Mul32 { .. }

@@ -88,6 +88,30 @@ pub(super) fn fold_imm_use(inst: &MInst, imm_vreg: VReg, value: u64) -> Option<M
                 imm: imm as u64,
             })
         }
+        MInst::Xor { dst, lhs, rhs } if *rhs == imm_vreg => {
+            sign_extended_i32(value).map(|imm| MInst::XorImm {
+                dst: *dst,
+                src: *lhs,
+                imm: imm as u64,
+            })
+        }
+        MInst::Xor { dst, lhs, rhs } if *lhs == imm_vreg => {
+            sign_extended_i32(value).map(|imm| MInst::XorImm {
+                dst: *dst,
+                src: *rhs,
+                imm: imm as u64,
+            })
+        }
+        MInst::Xor32 { dst, lhs, rhs } if *rhs == imm_vreg => Some(MInst::XorImm32 {
+            dst: *dst,
+            src: *lhs,
+            imm: value as u32,
+        }),
+        MInst::Xor32 { dst, lhs, rhs } if *lhs == imm_vreg => Some(MInst::XorImm32 {
+            dst: *dst,
+            src: *rhs,
+            imm: value as u32,
+        }),
         MInst::Shr { dst, lhs, rhs } if *rhs == imm_vreg && value < 64 => Some(MInst::ShrImm {
             dst: *dst,
             src: *lhs,

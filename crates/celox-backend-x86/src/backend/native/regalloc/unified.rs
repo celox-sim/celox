@@ -407,6 +407,8 @@ fn inst_opcode(inst: &MInst) -> &'static str {
         MInst::AndImm { .. } => "and_imm.w64",
         MInst::AndImm32 { .. } => "and_imm.w32",
         MInst::OrImm { .. } => "or_imm",
+        MInst::XorImm { .. } => "xor_imm.w64",
+        MInst::XorImm32 { .. } => "xor_imm.w32",
         MInst::ShrImm { .. } => "shr_imm",
         MInst::ShlImm { .. } => "shl_imm",
         MInst::SarImm { .. } => "sar_imm",

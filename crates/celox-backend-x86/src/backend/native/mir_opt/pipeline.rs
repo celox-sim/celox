@@ -280,6 +280,7 @@ fn run_final_pipeline(runner: &mut PassRunner<'_>) {
     runner.run("balanced_global_gvn", global_gvn);
     runner.run("balanced_gvn_copy_propagate", copy_propagate);
     runner.run("balanced_algebraic_simplify", algebraic_simplify);
+    runner.run("fold_one_bit_idioms", boolean::fold_one_bit_idioms);
     runner.run("balanced_final_copy_propagate", copy_propagate);
     runner.run("balanced_final_dead_code_eliminate", dead_code_eliminate);
     // CFG simplification concatenates linear blocks. Re-place constants only

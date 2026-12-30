@@ -186,6 +186,8 @@ pub(super) fn cluster_clean_guards(func: &MFunction, order: Vec<usize>) -> Vec<u
             | MInst::Or { .. }
             | MInst::Or32 { .. }
             | MInst::OrImm { .. }
+            | MInst::XorImm { .. }
+            | MInst::XorImm32 { .. }
             | MInst::AndImm { .. }
             | MInst::AndImm32 { .. }
             | MInst::Jump { .. } => true,

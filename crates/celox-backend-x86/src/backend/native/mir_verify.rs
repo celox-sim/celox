@@ -371,6 +371,16 @@ fn verify_instruction_constraints(
                 format!("or immediate {imm:#x} is not encodable as sign-extended imm32"),
             ))
         }
+        MInst::XorImm { imm, .. }
+            if (*imm as i64) < i32::MIN as i64 || (*imm as i64) > i32::MAX as i64 =>
+        {
+            Err(MirVerifyError::instruction(
+                "OPCODE.XOR_IMMEDIATE_ENCODABLE",
+                block,
+                index,
+                format!("xor immediate {imm:#x} is not encodable as sign-extended imm32"),
+            ))
+        }
         MInst::AndStoreImm { size, imm, .. }
         | MInst::OrStoreImm { size, imm, .. }
         | MInst::StoreImm { size, imm, .. }
