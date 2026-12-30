@@ -336,7 +336,15 @@ pub fn schedule_with_hierarchy(
         )
     );
 
-    let var_widths = prepare_comb_logic(&design, &mut logic, &mut units, trace_opts, &mut trace)?;
+    let var_widths = prepare_comb_logic(
+        &design,
+        &mut logic,
+        &mut units,
+        four_state,
+        parallel.unobserved_nets != celox_design::DeadStorePolicy::Off,
+        trace_opts,
+        &mut trace,
+    )?;
 
     // The event signals and their aliases: a partitioned settle keeps their
     // paths apart from the rest.

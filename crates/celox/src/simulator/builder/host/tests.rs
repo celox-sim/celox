@@ -924,7 +924,7 @@ fn discarded_stale_bits_keep_settles_deferred() {
                 physical: output logic<12>,
             ) {
                 var translated: logic<32>;
-                assign translated = {frame, pc};
+                assign translated = {frame, pc} ^ 32'h1;
                 assign physical = if translate ? translated[11:0] : pc;
             }
             module Top (
@@ -942,8 +942,8 @@ fn discarded_stale_bits_keep_settles_deferred() {
                 assign frame = frame_q;
             }
         "#;
-    // Concat folding would take the selected bits from the stored
-    // concatenation, so that nothing stale is loaded.
+    // Keep the 32-bit `translated` expression (which includes stale `frame` in
+    // bits 31:12) from folding its low-bit slice directly to `pc` before SIR.
     let (program, _, _, _, _) = crate::Simulation::builder(source, "Top")
         .four_state(false)
         .disable_pass(crate::SirPass::ConcatFolding)
