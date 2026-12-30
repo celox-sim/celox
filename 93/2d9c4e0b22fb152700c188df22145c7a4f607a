@@ -1,6 +1,1 @@
-Revision history for #7542:
-
-rev 2 (content) 2026-12-30 14:15 UTC — Preserve ToTwoState conversions on unknown masked terms in one_hot::reduce and hoist maximal shared dynamic-arm dependencies once before Switch dispatch in InputBank (addresses Codex P2 reviews)
-rev 1 (initial) 2026-12-30 14:15 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":7542,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"860b1f9c844ac718d25484f40d921122c4a0c0dc","timestamp_iso":"2026-12-30T14:15:07Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"860b1f9c844ac718d25484f40d921122c4a0c0dc","new_sha":"932d9c4e0b22fb152700c188df22145c7a4f607a","timestamp_iso":"2026-12-30T14:15:07Z","reason":"Preserve ToTwoState conversions on unknown masked terms in one_hot::reduce and hoist maximal shared dynamic-arm dependencies once before Switch dispatch in InputBank (addresses Codex P2 reviews)","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/860b1f9c844ac718d25484f40d921122c4a0c0dc...932d9c4e0b22fb152700c188df22145c7a4f607a"}]} -->
+Fix Codex P2 review: preserve ToTwoState wrappers on individual conjuncts when operand is not proved known two-state
