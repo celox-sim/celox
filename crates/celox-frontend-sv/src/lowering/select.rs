@@ -332,6 +332,25 @@ pub(super) fn unpacked_element_width(variable: &SvVariable) -> Option<usize> {
     (element_count != 0).then(|| variable.width.checked_div(element_count))?
 }
 
+/// Innermost element width of a wide multi-dimensional packed array
+/// (`logic [N-1:0][W-1:0]`) whose flattened dynamic element selects can use
+/// indexed memory accesses and write ports instead of wide whole-vector shifts.
+pub(super) fn packed_array_element_width(variable: &SvVariable) -> Option<usize> {
+    if !variable.array_dims.is_empty()
+        || variable.is_unpacked_struct
+        || variable.packed_ranges.len() < 2
+        || variable.width <= 64
+    {
+        return None;
+    }
+    let &(left, right) = variable.packed_ranges.last()?;
+    let width = usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)?;
+    if width < 2 || width >= variable.width || !variable.width.is_multiple_of(width) {
+        return None;
+    }
+    Some(width)
+}
+
 /// A single column folds into the element index. A slice spanning
 /// several columns instead uses the stride of its enclosing row, with
 /// the selected columns in the access range.
@@ -364,12 +383,25 @@ fn dynamic_array_selection(
     }
     let mut stride = packed_element_width;
     if access.msb >= stride {
-        // Only a larger unpacked subarray can contain the column.
+        // Only a larger enclosing subarray can contain the column.
         // A packed select past one element must not reach its neighbor.
-        for &dimension in variable.array_dims.iter().skip(1).rev() {
-            stride = stride.checked_mul(dimension)?;
-            if access.msb < stride {
-                break;
+        if !variable.array_dims.is_empty() {
+            for &dimension in variable.array_dims.iter().skip(1).rev() {
+                stride = stride.checked_mul(dimension)?;
+                if access.msb < stride {
+                    break;
+                }
+            }
+        } else if variable.packed_ranges.len() >= 3 {
+            for &(left, right) in variable.packed_ranges[1..variable.packed_ranges.len() - 1]
+                .iter()
+                .rev()
+            {
+                let dimension = usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)?;
+                stride = stride.checked_mul(dimension)?;
+                if access.msb < stride {
+                    break;
+                }
             }
         }
         if access.msb >= stride {
@@ -415,7 +447,8 @@ pub(super) fn lower_dynamic_array_selection_slt<A: std::hash::Hash + Eq + Clone>
     element_width: usize,
     variable_info: &SvVariable,
 ) -> Option<NodeId> {
-    let packed_element_width = unpacked_element_width(variable_info)?;
+    let packed_element_width = unpacked_element_width(variable_info)
+        .or_else(|| packed_array_element_width(variable_info))?;
     if element_width == packed_element_width {
         return dynamic_array_input_slt(
             arena,
@@ -472,9 +505,7 @@ pub(super) fn lower_dynamic_array_selection_slt<A: std::hash::Hash + Eq + Clone>
             SLTIndex {
                 node,
                 stride: packed_element_width,
-                kind: SLTIndexKind::Unpacked {
-                    element_width: packed_element_width,
-                },
+                kind: dynamic_array_index_kind(variable_info, packed_element_width),
             },
             BitAccess::new(0, packed_element_width - 1),
             variable_info.width,
@@ -1674,6 +1705,58 @@ pub(super) fn expr_from_const_expr_with_calls(
     })
 }
 
+fn is_flattened_packed_array_offset(
+    base: &sv::ir::ConstExpr,
+    variable_width: usize,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> bool {
+    let sv::ir::ConstExpr::Mux { else_expr, .. } = base else {
+        return false;
+    };
+    sv::typecheck::eval_const_expr_with_types(else_expr, constants, parameter_types)
+        == i128::try_from(variable_width).ok()
+}
+
+pub(super) fn dynamic_packed_element_subselection(
+    expr: &sv::ir::Expr,
+    msb: &sv::ir::ConstExpr,
+    lsb: &sv::ir::ConstExpr,
+    variables: &HashMap<SourceVarId, SvVariable>,
+    name_to_id: &VariableNames,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> Option<(SourceVarId, usize, BitAccess)> {
+    let sv::ir::Expr::Ident(name) = expr else {
+        return None;
+    };
+    let id = *name_to_id.get(name)?;
+    let variable = variables.get(&id)?;
+    let packed_element_width = packed_array_element_width(variable)?;
+    let is_dynamic = sv::typecheck::eval_const_expr_with_types(msb, constants, parameter_types)
+        .is_none()
+        || sv::typecheck::eval_const_expr_with_types(lsb, constants, parameter_types).is_none();
+    if !is_dynamic {
+        return None;
+    }
+    // Require the bounds-guarded `Mux { else: variable.width }` shape emitted
+    // by multi-dimensional element flattening so a raw user part-select
+    // `v[i * W +: W]` or user ternary keeps shift semantics.
+    let (base, _) = split_dynamic_array_offset(lsb, constants, parameter_types)?;
+    if !is_flattened_packed_array_offset(base, variable.width, constants, parameter_types) {
+        return None;
+    }
+    let (element_width, access) = dynamic_array_selection(
+        variable,
+        msb,
+        lsb,
+        packed_element_width,
+        constants,
+        parameter_types,
+    )?;
+    Some((id, element_width, access))
+}
+
 pub(super) fn dynamic_array_element_subselection(
     expr: &sv::ir::Expr,
     msb: &sv::ir::ConstExpr,
@@ -1805,6 +1888,52 @@ fn dynamic_array_base_has_stride(
         } => has_stride(then_expr) && has_stride(else_expr),
         _ => false,
     }
+}
+
+pub(super) fn dynamic_packed_element_lvalue(
+    lvalue: &sv::ir::LValue,
+    variables: &HashMap<SourceVarId, SvVariable>,
+    name_to_id: &VariableNames,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> Option<(SourceVarId, usize, sv::ir::ConstExpr, BitAccess)> {
+    let sv::ir::LValue::Select {
+        name,
+        msb,
+        lsb,
+        array_slice_width: None,
+        window: None,
+        ..
+    } = lvalue
+    else {
+        return None;
+    };
+    let id = *name_to_id.get(name)?;
+    let variable = variables.get(&id)?;
+    let packed_element_width = packed_array_element_width(variable)?;
+    let is_dynamic = sv::typecheck::eval_const_expr_with_types(msb, constants, parameter_types)
+        .is_none()
+        || sv::typecheck::eval_const_expr_with_types(lsb, constants, parameter_types).is_none();
+    if !is_dynamic {
+        return None;
+    }
+    let (base, _) = split_dynamic_array_offset(lsb, constants, parameter_types)?;
+    if !is_flattened_packed_array_offset(base, variable.width, constants, parameter_types) {
+        return None;
+    }
+    let (element_width, access) = dynamic_array_selection(
+        variable,
+        msb,
+        lsb,
+        packed_element_width,
+        constants,
+        parameter_types,
+    )?;
+    // Only single-element writes can become a single `RamWritePort` store.
+    if access.msb >= element_width {
+        return None;
+    }
+    Some((id, element_width, lsb.clone(), access))
 }
 
 pub(super) fn dynamic_array_element_lvalue(
@@ -2564,6 +2693,17 @@ pub(super) fn out_of_range_constant_selects(
                 parameter_types,
                 four_state,
             )
+            && !(choice.cases.len() >= 8
+                && dynamic_packed_element_subselection(
+                    inner,
+                    msb,
+                    lsb,
+                    variables,
+                    name_to_id,
+                    constants,
+                    parameter_types,
+                )
+                .is_some())
             && enumeration_pays(
                 choice.cases.len(),
                 usize::try_from(choice.cases[0].msb.abs_diff(choice.cases[0].lsb)).ok()? + 1,
