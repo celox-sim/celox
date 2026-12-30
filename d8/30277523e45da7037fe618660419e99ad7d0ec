@@ -1,6 +1,1 @@
-Revision history for #7504:
-
-rev 2 (rebase) 2026-12-30 04:39 UTC
-rev 1 (initial) 2026-12-30 04:39 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":7504,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b5c162bccd1e0905cd097d9cd47faf6a6ac2020e","timestamp_iso":"2026-12-30T04:39:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"b5c162bccd1e0905cd097d9cd47faf6a6ac2020e","new_sha":"0dede33e3b56381c8c3a6ace01df4ceb24345914","timestamp_iso":"2026-12-30T04:39:45Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b5c162bccd1e0905cd097d9cd47faf6a6ac2020e...0dede33e3b56381c8c3a6ace01df4ceb24345914"}]} -->
+Fix WASM build (gate settle::branchless on feature host-runtime) and Codex review (reject flag-clearing zero stores)
