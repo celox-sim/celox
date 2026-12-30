@@ -15,14 +15,21 @@ type ValueNumber = u32;
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 enum GvnOpcode {
     Add,
+    Add32,
     Sub,
+    Sub32,
     Mul,
+    Mul32,
     MulImm,
     MulImm32,
     UMulHi,
     And,
+    And32,
     Or,
+    Or32,
     Xor,
+    Xor32,
+    Mov32,
     Shr,
     Shl,
     Sar,
@@ -112,11 +119,16 @@ fn gvn_is_commutative(op: GvnOpcode) -> bool {
     matches!(
         op,
         GvnOpcode::Add
+            | GvnOpcode::Add32
             | GvnOpcode::Mul
+            | GvnOpcode::Mul32
             | GvnOpcode::UMulHi
             | GvnOpcode::And
+            | GvnOpcode::And32
             | GvnOpcode::Or
+            | GvnOpcode::Or32
             | GvnOpcode::Xor
+            | GvnOpcode::Xor32
     )
 }
 
@@ -133,7 +145,8 @@ fn gvn_is_commutative(op: GvnOpcode) -> bool {
 fn allocator_can_recover_extended_gvn_leader(inst: &MInst) -> bool {
     matches!(
         inst,
-        MInst::AndImm { .. }
+        MInst::Mov32 { .. }
+            | MInst::AndImm { .. }
             | MInst::MulImm { .. }
             | MInst::MulImm32 { .. }
             | MInst::AndImm32 { .. }
@@ -169,9 +182,13 @@ fn gvn_key<'versions>(
     match inst {
         MInst::LoadImm { value, .. } => Some(GvnKey::Constant(*value)),
         MInst::LoadConstantTableAddr { table, .. } => Some(GvnKey::ConstantTable(*table)),
+        MInst::Mov32 { src, .. } => Some(GvnKey::Unary(GvnOpcode::Mov32, value(*src))),
         MInst::Add { lhs, rhs, .. } => Some(binary(GvnOpcode::Add, *lhs, *rhs)),
+        MInst::Add32 { lhs, rhs, .. } => Some(binary(GvnOpcode::Add32, *lhs, *rhs)),
         MInst::Sub { lhs, rhs, .. } => Some(binary(GvnOpcode::Sub, *lhs, *rhs)),
+        MInst::Sub32 { lhs, rhs, .. } => Some(binary(GvnOpcode::Sub32, *lhs, *rhs)),
         MInst::Mul { lhs, rhs, .. } => Some(binary(GvnOpcode::Mul, *lhs, *rhs)),
+        MInst::Mul32 { lhs, rhs, .. } => Some(binary(GvnOpcode::Mul32, *lhs, *rhs)),
         MInst::MulImm { src, imm, .. } => {
             Some(GvnKey::BinaryImmI32(GvnOpcode::MulImm, value(*src), *imm))
         }
@@ -180,8 +197,11 @@ fn gvn_key<'versions>(
         }
         MInst::UMulHi { lhs, rhs, .. } => Some(binary(GvnOpcode::UMulHi, *lhs, *rhs)),
         MInst::And { lhs, rhs, .. } => Some(binary(GvnOpcode::And, *lhs, *rhs)),
+        MInst::And32 { lhs, rhs, .. } => Some(binary(GvnOpcode::And32, *lhs, *rhs)),
         MInst::Or { lhs, rhs, .. } => Some(binary(GvnOpcode::Or, *lhs, *rhs)),
+        MInst::Or32 { lhs, rhs, .. } => Some(binary(GvnOpcode::Or32, *lhs, *rhs)),
         MInst::Xor { lhs, rhs, .. } => Some(binary(GvnOpcode::Xor, *lhs, *rhs)),
+        MInst::Xor32 { lhs, rhs, .. } => Some(binary(GvnOpcode::Xor32, *lhs, *rhs)),
         MInst::Shr { lhs, rhs, .. } => Some(binary(GvnOpcode::Shr, *lhs, *rhs)),
         MInst::Shl { lhs, rhs, .. } => Some(binary(GvnOpcode::Shl, *lhs, *rhs)),
         MInst::Sar { lhs, rhs, .. } => Some(binary(GvnOpcode::Sar, *lhs, *rhs)),
