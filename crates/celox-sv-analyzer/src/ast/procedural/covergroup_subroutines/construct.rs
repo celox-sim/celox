@@ -460,7 +460,7 @@ impl Construction<'_> {
                         matches!(value, Expr::Literal(_))
                             || builder.covergroup_constant(&value).is_some()
                     })
-                    || builder.covergroup_real_constant(id).is_some();
+                    || builder.covergroup_is_real_constant(id);
                 if !folds {
                     return Err(invalid(format!(
                         "the call of `{}` in {place} is not a constant system function call (IEEE 1800-2023 19.5)",
@@ -570,7 +570,7 @@ impl Construction<'_> {
             };
             if matches!(value, Expr::Literal(_))
                 || builder.covergroup_constant(&value).is_some()
-                || builder.covergroup_real_constant(whole).is_some()
+                || builder.covergroup_is_real_constant(whole)
             {
                 continue;
             }
@@ -681,7 +681,7 @@ impl Construction<'_> {
                                 ..
                             }
                     ) && builder.covergroup_constant(&value).is_none()
-                        && builder.covergroup_real_constant(id).is_none()
+                        && !builder.covergroup_is_real_constant(id)
                 }),
             (".", Some("this" | "super")) => self.scope_class().is_some_and(|class| {
                 class

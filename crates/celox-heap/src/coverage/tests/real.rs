@@ -641,3 +641,31 @@ fn real_coverpoint_normalizes_mixed_sign_integral_range_bounds() {
     assert_eq!(inst_counts(&mut heap, obj, 1), (2, 2));
     assert_close(inst_coverage(&mut heap, obj, 1), 100.0);
 }
+
+#[test]
+fn real_open_array_preserves_one_ulp_partial_interval() {
+    let mut heap = Heap::new();
+    // On `real`, `1.0 + f64::EPSILON == 1.0000000000000002` is strictly above
+    // `1.0`, so `[0.0 : 1.0000000000000002]` with `real_interval = 1.0` must
+    // split into `[0:1)` and `[1:upper]`, not collapse into a single bin.
+    let upper = 1.0_f64 + f64::EPSILON;
+    let cp = point(
+        "r",
+        real_point_type(RealKind::Real),
+        vec![open_bins(
+            "b",
+            vec![range(real_const(0.0), real_const(upper))],
+        )],
+    );
+    let key = register(&mut heap, group("g_f64_partial", vec![cp]));
+    let obj = construct(&mut heap, key, &[]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (0, 2));
+
+    sample(&mut heap, obj, &[0.0_f64.to_bits()]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (1, 2));
+    assert_close(inst_coverage(&mut heap, obj, 1), 50.0);
+
+    sample(&mut heap, obj, &[1.0_f64.to_bits()]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (2, 2));
+    assert_close(inst_coverage(&mut heap, obj, 1), 100.0);
+}

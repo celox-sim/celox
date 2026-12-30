@@ -589,8 +589,251 @@ impl BodyBuilder<'_, '_, '_> {
         ))
     }
 
-    /// Native expression `root` evaluated as a constant `f64`, or `None` when
-    /// it depends on a covergroup formal/local or is not a constant expression.
+    /// Whether `root` or any subexpression of it has type `shortreal`.
+    fn expr_has_shortreal(&mut self, root: ExprId) -> bool {
+        let native = self.syntax().declarations();
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            if let Ok(ty) =
+                expression_types::type_of(&self.tree, self.session, id, native, &self.dims)
+                && matches!(
+                    self.session.types.data(ty),
+                    semantic_types::TyData::Shortreal
+                )
+            {
+                return true;
+            }
+            let kind = native.expression(id).kind.clone();
+            if let ExprKind::Cast { expression, .. } = kind {
+                pending.push(expression);
+            } else {
+                kind.map_expressions(|child| {
+                    pending.push(child);
+                    child
+                });
+            }
+        }
+        false
+    }
+
+    /// Evaluate constant expression `id` with `f32` precision on `shortreal`
+    /// subexpressions and `f64` precision on `real` subexpressions.
+    fn eval_covergroup_real_node(&mut self, id: ExprId) -> Option<f64> {
+        if !self.expr_has_shortreal(id) {
+            let bound = constant_binding::bind(id, &self.tree, self.session, &self.dims).ok()??;
+            return crate::typecheck::eval_const_real_expr(&bound, &*self.dims.const_env);
+        }
+        let native = self.syntax().declarations();
+        let ty =
+            expression_types::type_of(&self.tree, self.session, id, native, &self.dims).ok()?;
+        let is_short = matches!(
+            self.session.types.data(ty),
+            semantic_types::TyData::Shortreal
+        );
+        let is_real = matches!(self.session.types.data(ty), semantic_types::TyData::Real);
+        let kind = native.expression(id).kind.clone();
+        match kind {
+            ExprKind::Group(inner) => self.eval_covergroup_real_node(inner),
+            ExprKind::Cast { expression, .. } => {
+                let v = self.eval_covergroup_real_node(expression)?;
+                if is_short {
+                    Some(f64::from(v as f32))
+                } else if is_real {
+                    Some(v)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Unary {
+                operator,
+                expression,
+                postfix: false,
+            } => {
+                let v = self.eval_covergroup_real_node(expression)?;
+                match operator.as_str() {
+                    "+" => Some(if is_short { f64::from(v as f32) } else { v }),
+                    "-" => Some(if is_short { f64::from(-(v as f32)) } else { -v }),
+                    "!" => Some(f64::from(u8::from(v == 0.0))),
+                    _ => None,
+                }
+            }
+            ExprKind::Binary {
+                left,
+                operator,
+                right,
+            } => match operator.as_str() {
+                "+" | "-" | "*" | "/" | "**" => {
+                    let l = self.eval_covergroup_real_node(left)?;
+                    let r = self.eval_covergroup_real_node(right)?;
+                    if is_short {
+                        let (lf, rf) = (l as f32, r as f32);
+                        let res = match operator.as_str() {
+                            "+" => lf + rf,
+                            "-" => lf - rf,
+                            "*" => lf * rf,
+                            "/" => lf / rf,
+                            "**" => f32::from_bits(celox_design::eval_float_binary(
+                                celox_design::FloatBinaryOp::Pow,
+                                celox_design::FloatPrecision::F32,
+                                u64::from(lf.to_bits()),
+                                u64::from(rf.to_bits()),
+                            ) as u32),
+                            _ => unreachable!(),
+                        };
+                        Some(f64::from(res))
+                    } else if is_real {
+                        let res = match operator.as_str() {
+                            "+" => l + r,
+                            "-" => l - r,
+                            "*" => l * r,
+                            "/" => l / r,
+                            "**" => f64::from_bits(celox_design::eval_float_binary(
+                                celox_design::FloatBinaryOp::Pow,
+                                celox_design::FloatPrecision::F64,
+                                l.to_bits(),
+                                r.to_bits(),
+                            )),
+                            _ => unreachable!(),
+                        };
+                        Some(res)
+                    } else {
+                        None
+                    }
+                }
+                "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" => {
+                    let l = self.eval_covergroup_real_node(left)?;
+                    if operator == "&&" && l == 0.0 {
+                        return Some(0.0);
+                    }
+                    if operator == "||" && l != 0.0 {
+                        return Some(1.0);
+                    }
+                    let r = self.eval_covergroup_real_node(right)?;
+                    let native = self.syntax().declarations();
+                    let lty = expression_types::type_of(
+                        &self.tree,
+                        self.session,
+                        left,
+                        native,
+                        &self.dims,
+                    )
+                    .ok()?;
+                    let rty = expression_types::type_of(
+                        &self.tree,
+                        self.session,
+                        right,
+                        native,
+                        &self.dims,
+                    )
+                    .ok()?;
+                    let cmp_short = matches!(
+                        (self.session.types.data(lty), self.session.types.data(rty)),
+                        (
+                            semantic_types::TyData::Shortreal,
+                            semantic_types::TyData::Shortreal
+                        ) | (
+                            semantic_types::TyData::Shortreal,
+                            semantic_types::TyData::Packed(_)
+                        ) | (
+                            semantic_types::TyData::Packed(_),
+                            semantic_types::TyData::Shortreal
+                        )
+                    );
+                    let (lv, rv) = if cmp_short {
+                        (f64::from(l as f32), f64::from(r as f32))
+                    } else {
+                        (l, r)
+                    };
+                    let b = match operator.as_str() {
+                        "==" => lv == rv,
+                        "!=" => lv != rv,
+                        "<" => lv < rv,
+                        "<=" => lv <= rv,
+                        ">" => lv > rv,
+                        ">=" => lv >= rv,
+                        "&&" => lv != 0.0 && rv != 0.0,
+                        "||" => lv != 0.0 || rv != 0.0,
+                        _ => unreachable!(),
+                    };
+                    Some(f64::from(u8::from(b)))
+                }
+                _ => None,
+            },
+            ExprKind::Conditional {
+                condition,
+                then_expression,
+                else_expression,
+            } => {
+                let cond = self.eval_covergroup_real_node(condition)?;
+                let branch = if cond != 0.0 {
+                    then_expression
+                } else {
+                    else_expression
+                };
+                let v = self.eval_covergroup_real_node(branch)?;
+                Some(if is_short { f64::from(v as f32) } else { v })
+            }
+            ExprKind::Call {
+                expression,
+                arguments,
+            } => {
+                let native = self.syntax().declarations();
+                if let ExprKind::Name(name) = &native.expression(expression).kind
+                    && let Some(sys) = crate::ir::SystemFunction::from_name(&name.spelling)
+                {
+                    if sys.is_real_math() {
+                        if arguments
+                            .iter()
+                            .any(|a| a.name.is_some() || a.value.is_none())
+                        {
+                            return None;
+                        }
+                        let mut args = Vec::with_capacity(arguments.len());
+                        for a in &arguments {
+                            args.push(self.eval_covergroup_real_node(a.value?)?);
+                        }
+                        return sys.eval_real_math(&args);
+                    }
+                    if sys == crate::ir::SystemFunction::Bitstoshortreal
+                        && arguments.len() == 1
+                        && arguments[0].name.is_none()
+                    {
+                        let arg = arguments[0].value?;
+                        if !self.expr_has_shortreal(arg) {
+                            let bound =
+                                constant_binding::bind(id, &self.tree, self.session, &self.dims)
+                                    .ok()??;
+                            return crate::typecheck::eval_const_real_expr(
+                                &bound,
+                                &*self.dims.const_env,
+                            )
+                            .map(|v| f64::from(v as f32));
+                        }
+                    }
+                    if sys == crate::ir::SystemFunction::Shortrealtobits
+                        && arguments.len() == 1
+                        && arguments[0].name.is_none()
+                    {
+                        let v = self.eval_covergroup_real_node(arguments[0].value?)?;
+                        return Some(f64::from((v as f32).to_bits()));
+                    }
+                }
+                None
+            }
+            ExprKind::Name(_) | ExprKind::Member { .. } | ExprKind::Literal(_) => {
+                let bound =
+                    constant_binding::bind(id, &self.tree, self.session, &self.dims).ok()??;
+                let v = crate::typecheck::eval_const_real_expr(&bound, &*self.dims.const_env)?;
+                Some(if is_short { f64::from(v as f32) } else { v })
+            }
+            _ => None,
+        }
+    }
+
+    /// Native expression `root` evaluated as a constant `f64` while preserving
+    /// `shortreal` (`f32`) subexpression precision, or `None` when it depends on
+    /// a covergroup formal/local, is not constant, or requires runtime
+    /// `shortreal` evaluation.
     fn covergroup_real_constant(&mut self, root: ExprId) -> Option<f64> {
         let native = self.syntax().declarations();
         let names = covergroups::variable_names(native, root);
@@ -600,8 +843,28 @@ impl BodyBuilder<'_, '_, '_> {
         {
             return None;
         }
-        let bound = constant_binding::bind(root, &self.tree, self.session, &self.dims).ok()??;
-        crate::typecheck::eval_const_real_expr(&bound, &*self.dims.const_env)
+        self.eval_covergroup_real_node(root)
+    }
+
+    /// Whether native expression `root` is a constant real expression, including
+    /// constant expressions left to runtime `shortreal` construction.
+    fn covergroup_is_real_constant(&mut self, root: ExprId) -> bool {
+        let native = self.syntax().declarations();
+        let names = covergroups::variable_names(native, root);
+        if names
+            .iter()
+            .any(|(name, _)| self.names.lookup(name).is_some())
+        {
+            return false;
+        }
+        if self.eval_covergroup_real_node(root).is_some() {
+            return true;
+        }
+        let Ok(Some(bound)) = constant_binding::bind(root, &self.tree, self.session, &self.dims)
+        else {
+            return false;
+        };
+        crate::typecheck::eval_const_real_expr(&bound, &*self.dims.const_env).is_some()
     }
 
     /// Operand `root` of a bin as a constant of its type, where the body

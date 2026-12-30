@@ -450,7 +450,7 @@ fn implicit<'x>(
                 ..
             }
     ) || builder.covergroup_constant(&value).is_some()
-        || builder.covergroup_real_constant(expression).is_some()
+        || builder.covergroup_is_real_constant(expression)
     {
         return Err(not_a_variable());
     }

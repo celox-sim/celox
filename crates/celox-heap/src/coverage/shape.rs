@@ -2338,9 +2338,7 @@ impl PointBuilder<'_> {
                     let reaches_end = nearest >= 1.0
                         && float_key(kind, lo_val + nearest * interval)
                             .is_some_and(|k| k >= upper_key);
-                    let n_f = if nearest >= 1.0
-                        && (reaches_end || (raw - nearest).abs() <= nearest * eps)
-                    {
+                    let n_f = if reaches_end {
                         nearest
                     } else {
                         raw.ceil().max(1.0)

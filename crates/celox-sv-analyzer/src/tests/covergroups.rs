@@ -5475,3 +5475,61 @@ fn real_coverpoint_constructs_the_standard_excludes_are_errors() {
         );
     }
 }
+
+#[test]
+fn shortreal_constant_bin_expressions_preserve_f32_precision() {
+    use celox_heap::coverage::{BinValues, Operand, RangeDescriptor, RealKind};
+
+    let source = r#"module Top;
+    localparam shortreal BIG = 16777216.0;
+    localparam shortreal ONE = 1.0;
+    shortreal sr;
+    real r;
+    covergroup cg;
+        cp_sr: coverpoint sr {
+            bins cast_expr = {(shortreal'(16777216.0) + shortreal'(1.0)) - shortreal'(16777216.0)};
+            bins param_expr = {(BIG + ONE) - BIG};
+        }
+        cp_r: coverpoint r {
+            bins widened = {real'((shortreal'(16777216.0) + shortreal'(1.0)) - shortreal'(16777216.0))};
+            bins mixed_f64 = {(shortreal'(16777216.0) + 1.0) - shortreal'(16777216.0)};
+        }
+    endgroup
+    cg c;
+    initial c = new;
+endmodule"#;
+
+    let ir = analyze(source).unwrap();
+    let top = module(&ir, "Top");
+    let desc = descriptor(top, "Top.cg");
+
+    let single_const =
+        |pt_idx: usize, bin_idx: usize| match &desc.points[pt_idx].bins[bin_idx].values {
+            BinValues::Ranges { ranges, .. } => match ranges.as_slice() {
+                [RangeDescriptor::Value(Operand::Constant(c))] => c,
+                other => panic!("expected single constant range, got {other:?}"),
+            },
+            other => panic!("expected Ranges, got {other:?}"),
+        };
+
+    // In binary32, `16777216.0f + 1.0f == 16777216.0f`, so subtracting `16777216.0f` yields `0.0f`.
+    let cast_c = single_const(0, 0);
+    assert_eq!(cast_c.ty.real, Some(RealKind::Shortreal));
+    assert_eq!(cast_c.value, num_bigint::BigUint::from(0.0_f32.to_bits()));
+
+    let param_c = single_const(0, 1);
+    assert_eq!(param_c.ty.real, Some(RealKind::Shortreal));
+    assert_eq!(param_c.value, num_bigint::BigUint::from(0.0_f32.to_bits()));
+
+    let widened_c = single_const(1, 0);
+    assert_eq!(widened_c.ty.real, Some(RealKind::Real));
+    assert_eq!(
+        widened_c.value,
+        num_bigint::BigUint::from(0.0_f64.to_bits())
+    );
+
+    // Mixing `shortreal` with a `real` literal promotes `+` to binary64, yielding `1.0`.
+    let mixed_c = single_const(1, 1);
+    assert_eq!(mixed_c.ty.real, Some(RealKind::Real));
+    assert_eq!(mixed_c.value, num_bigint::BigUint::from(1.0_f64.to_bits()));
+}
