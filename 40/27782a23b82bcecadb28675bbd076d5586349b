@@ -1,0 +1,1 @@
+Store IntMap pages in a persistent imbl::OrdMap so Clone/DELETE preserve structural sharing and ordered traversal stays O(log P) (addresses Codex P2 review)
