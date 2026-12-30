@@ -3,11 +3,13 @@
 //! Hardware testbenches routinely model main memory as a SystemVerilog
 //! associative array (`bit [7:0] mem[bit [31:0]]`). Storing integer-keyed
 //! associative arrays in 64-entry reference-counted pages inside a persistent
-//! ordered B-tree (`imbl::OrdMap`) gives cache-local point reads/writes,
-//! O(1) structural sharing on clones/snapshots, and O(log P) ordered traversal
-//! (`first`/`last`/`next`/`prev`).
+//! hash array mapped trie (`imbl::GenericHashMap` with `FxBuildHasher`) paired
+//! with an ordered persistent page index (`imbl::OrdSet`) gives O(1) point
+//! reads/writes, O(1) structural sharing on clones/snapshots, and O(log P)
+//! ordered traversal (`first`/`last`/`next`/`prev`).
 
-use imbl::OrdMap;
+use fxhash::FxBuildHasher;
+use imbl::{GenericHashMap, OrdMap, OrdSet};
 use serde::de::{SeqAccess, Visitor};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -51,15 +53,19 @@ impl IntPage {
     }
 }
 
+type PageMap = GenericHashMap<u64, Arc<IntPage>, FxBuildHasher, imbl::shared_ptr::DefaultSharedPtr>;
+
 /// Paged sparse map for integer-keyed associative arrays.
 ///
-/// Invariant: every page in `pages` has `present != 0` and every unset slot
-/// holds `ZERO_ELEMENT`, so two `IntMap`s with the same entries compare equal
-/// directly page-by-page. Storing pages in a persistent `OrdMap` keeps `Clone`
-/// O(1) with full structural sharing across snapshots and copy-on-write edits.
+/// Invariant: every page in `pages` has `present != 0`, every unset slot holds
+/// `ZERO_ELEMENT`, and `order` contains the exact set of live page indices in
+/// `pages`. Storing pages in a persistent HAMT (`GenericHashMap`) plus a
+/// persistent ordered index (`OrdSet`) keeps `Clone` O(1) with full structural
+/// sharing while giving O(1) point lookups and O(log P) ordered traversal.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct IntMap {
-    pages: OrdMap<u64, Arc<IntPage>>,
+    pages: PageMap,
+    order: OrdSet<u64>,
     len: usize,
 }
 
@@ -119,19 +125,24 @@ impl IntMap {
         {
             return Err(());
         }
-        let entry = self
-            .pages
-            .entry(page_idx)
-            .or_insert_with(|| Arc::new(IntPage::empty()));
-        let page = Arc::make_mut(entry);
-        let existed = (page.present & bit) != 0;
-        let prev = existed.then_some(page.elements[slot]);
-        page.present |= bit;
-        page.elements[slot] = value;
-        if !existed {
-            self.len += 1;
+        if let Some(entry) = self.pages.get_mut(&page_idx) {
+            let page = Arc::make_mut(entry);
+            let existed = (page.present & bit) != 0;
+            let prev = existed.then_some(page.elements[slot]);
+            page.present |= bit;
+            page.elements[slot] = value;
+            if !existed {
+                self.len += 1;
+            }
+            return Ok(prev);
         }
-        Ok(prev)
+        let mut page = IntPage::empty();
+        page.present = bit;
+        page.elements[slot] = value;
+        self.pages.insert(page_idx, Arc::new(page));
+        self.order.insert(page_idx);
+        self.len += 1;
+        Ok(None)
     }
 
     #[inline]
@@ -139,19 +150,24 @@ impl IntMap {
         let page_idx = key >> PAGE_SHIFT;
         let slot = (key & PAGE_MASK) as usize;
         let bit = 1u64 << slot;
-        let entry = self
-            .pages
-            .entry(page_idx)
-            .or_insert_with(|| Arc::new(IntPage::empty()));
-        let page = Arc::make_mut(entry);
-        let existed = (page.present & bit) != 0;
-        let prev = existed.then_some(page.elements[slot]);
-        page.present |= bit;
-        page.elements[slot] = value;
-        if !existed {
-            self.len += 1;
+        if let Some(entry) = self.pages.get_mut(&page_idx) {
+            let page = Arc::make_mut(entry);
+            let existed = (page.present & bit) != 0;
+            let prev = existed.then_some(page.elements[slot]);
+            page.present |= bit;
+            page.elements[slot] = value;
+            if !existed {
+                self.len += 1;
+            }
+            return prev;
         }
-        prev
+        let mut page = IntPage::empty();
+        page.present = bit;
+        page.elements[slot] = value;
+        self.pages.insert(page_idx, Arc::new(page));
+        self.order.insert(page_idx);
+        self.len += 1;
+        None
     }
 
     #[inline]
@@ -166,6 +182,7 @@ impl IntMap {
         let prev = page.elements[slot];
         if page.present == bit {
             self.pages.remove(&page_idx);
+            self.order.remove(&page_idx);
             self.len -= 1;
             return Some(prev);
         }
@@ -178,13 +195,15 @@ impl IntMap {
     }
 
     pub(crate) fn first_int(&self) -> Option<u64> {
-        let (page_idx, page) = self.pages.get_min()?;
-        Some((*page_idx << PAGE_SHIFT) | u64::from(page.present.trailing_zeros()))
+        let &page_idx = self.order.get_min()?;
+        let page = &self.pages[&page_idx];
+        Some((page_idx << PAGE_SHIFT) | u64::from(page.present.trailing_zeros()))
     }
 
     pub(crate) fn last_int(&self) -> Option<u64> {
-        let (page_idx, page) = self.pages.get_max()?;
-        Some((*page_idx << PAGE_SHIFT) | u64::from(63 - page.present.leading_zeros()))
+        let &page_idx = self.order.get_max()?;
+        let page = &self.pages[&page_idx];
+        Some((page_idx << PAGE_SHIFT) | u64::from(63 - page.present.leading_zeros()))
     }
 
     pub(crate) fn next_int(&self, key: u64) -> Option<u64> {
@@ -198,10 +217,11 @@ impl IntMap {
                 return Some((page_idx << PAGE_SHIFT) | u64::from(above.trailing_zeros()));
             }
         }
-        let (&next_page, page) = self
-            .pages
+        let &next_page = self
+            .order
             .range((Bound::Excluded(page_idx), Bound::Unbounded))
             .next()?;
+        let page = &self.pages[&next_page];
         Some((next_page << PAGE_SHIFT) | u64::from(page.present.trailing_zeros()))
     }
 
@@ -216,19 +236,25 @@ impl IntMap {
                 return Some((page_idx << PAGE_SHIFT) | u64::from(63 - below.leading_zeros()));
             }
         }
-        let (&prev_page, page) = self
-            .pages
+        let &prev_page = self
+            .order
             .range((Bound::Unbounded, Bound::Excluded(page_idx)))
             .next_back()?;
+        let page = &self.pages[&prev_page];
         Some((prev_page << PAGE_SHIFT) | u64::from(63 - page.present.leading_zeros()))
     }
 
     pub(crate) fn iter_int(&self) -> IntMapIter<'_> {
-        let mut pages = self.pages.iter();
-        let current = pages
-            .next()
-            .map(|(&idx, page)| (idx, &**page, page.present));
-        IntMapIter { pages, current }
+        let mut order = self.order.iter();
+        let current = order.next().map(|&idx| {
+            let page = &*self.pages[&idx];
+            (idx, page, page.present)
+        });
+        IntMapIter {
+            pages: &self.pages,
+            order,
+            current,
+        }
     }
 
     pub(crate) fn range_int(&self, lo: u64, hi: u64) -> Vec<(u64, &Element)> {
@@ -238,7 +264,8 @@ impl IntMap {
         let lo_page = lo >> PAGE_SHIFT;
         let hi_page = hi >> PAGE_SHIFT;
         let mut out = Vec::new();
-        for (&page_idx, page) in self.pages.range(lo_page..=hi_page) {
+        for &page_idx in self.order.range(lo_page..=hi_page) {
+            let page = &self.pages[&page_idx];
             let mut bits = page.present;
             if page_idx == lo_page {
                 let lo_slot = (lo & PAGE_MASK) as u32;
@@ -278,15 +305,15 @@ impl PartialEq for IntMap {
         if self.len != other.len || self.pages.len() != other.pages.len() {
             return false;
         }
-        if OrdMap::ptr_eq(&self.pages, &other.pages) {
+        if GenericHashMap::ptr_eq(&self.pages, &other.pages) {
             return true;
         }
-        self.pages
-            .iter()
-            .zip(other.pages.iter())
-            .all(|((li, left), (ri, right))| {
-                li == ri && (Arc::ptr_eq(left, right) || left == right)
-            })
+        self.pages.iter().all(|(idx, left)| {
+            other
+                .pages
+                .get(idx)
+                .is_some_and(|right| Arc::ptr_eq(left, right) || left == right)
+        })
     }
 }
 
@@ -334,7 +361,8 @@ impl<'de> Deserialize<'de> for IntMap {
 }
 
 pub(crate) struct IntMapIter<'a> {
-    pages: imbl::ordmap::Iter<'a, u64, Arc<IntPage>, imbl::shared_ptr::DefaultSharedPtr>,
+    pages: &'a PageMap,
+    order: imbl::ordset::Iter<'a, u64, imbl::shared_ptr::DefaultSharedPtr>,
     current: Option<(u64, &'a IntPage, u64)>,
 }
 
@@ -346,8 +374,9 @@ impl<'a> Iterator for IntMapIter<'a> {
         let (page_idx, page, bits) = match self.current.as_mut() {
             Some(cur) if cur.2 != 0 => cur,
             _ => {
-                let (&next_idx, next_page) = self.pages.next()?;
-                self.current = Some((next_idx, &**next_page, next_page.present));
+                let &next_idx = self.order.next()?;
+                let next_page = &*self.pages[&next_idx];
+                self.current = Some((next_idx, next_page, next_page.present));
                 self.current.as_mut()?
             }
         };
@@ -737,7 +766,8 @@ mod tests {
             );
         }
         let cloned = map.clone();
-        assert!(OrdMap::ptr_eq(&map.pages, &cloned.pages));
+        assert!(GenericHashMap::ptr_eq(&map.pages, &cloned.pages));
+        assert!(OrdSet::ptr_eq(&map.order, &cloned.order));
         assert_eq!(Arc::strong_count(map.pages.get(&0).unwrap()), 1);
 
         // Removing every sparse entry via clone-then-remove shares untouched
