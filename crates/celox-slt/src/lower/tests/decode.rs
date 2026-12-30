@@ -680,3 +680,540 @@ fn input_bank_respects_materialized_selector_bits_and_four_state_muxes() {
         );
     }
 }
+
+#[test]
+fn one_hot_masked_or_mux_with_common_guard_lowers_to_switch() {
+    let mut arena = SLTNodeArena::new();
+    let raddr = input(&mut arena, 0, 5);
+    let rden = input(&mut arena, 1, 1);
+    let bank = input(&mut arena, 2, 1);
+    let bank_zero = constant(&mut arena, 0, 1);
+    let bank_match = arena
+        .alloc(SLTNode::Binary(bank, BinaryOp::Eq, bank_zero))
+        .unwrap();
+    let mut root = constant(&mut arena, 0, 32);
+    for j in 1u32..32 {
+        let idx = constant(&mut arena, j as u64, 5);
+        let addr_match = arena
+            .alloc(SLTNode::Binary(raddr, BinaryOp::Eq, idx))
+            .unwrap();
+        let p0 = arena
+            .alloc(SLTNode::Binary(rden, BinaryOp::And, addr_match))
+            .unwrap();
+        let pred = arena
+            .alloc(SLTNode::Binary(p0, BinaryOp::And, bank_match))
+            .unwrap();
+        let mask = arena.alloc(SLTNode::Concat(vec![(pred, 1); 32])).unwrap();
+        let gpr = input(&mut arena, 10 + j, 32);
+        let term = arena
+            .alloc(SLTNode::Binary(mask, BinaryOp::And, gpr))
+            .unwrap();
+        root = arena
+            .alloc(SLTNode::Binary(root, BinaryOp::Or, term))
+            .unwrap();
+    }
+    reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+    let mut builder = SIRBuilder::new();
+    let result =
+        SLTToSIRLowerer::new(false).lower(&mut builder, root, &arena, &mut Default::default());
+    let unit = finish_lowering(builder);
+    assert!(
+        unit.blocks
+            .values()
+            .any(|block| matches!(block.terminator, SIRTerminator::Switch { .. }))
+    );
+
+    for en in [0u8, 1] {
+        for b in [0u8, 1] {
+            for addr in 0u32..32 {
+                let mut memory: crate::HashMap<u32, TestSIRValue> = (1u32..32)
+                    .map(|j| {
+                        (
+                            10 + j,
+                            TestSIRValue {
+                                payload: (0x1000u32 + j * 17).into(),
+                                mask: 0u8.into(),
+                            },
+                        )
+                    })
+                    .collect();
+                memory.insert(
+                    0,
+                    TestSIRValue {
+                        payload: addr.into(),
+                        mask: 0u8.into(),
+                    },
+                );
+                memory.insert(
+                    1,
+                    TestSIRValue {
+                        payload: en.into(),
+                        mask: 0u8.into(),
+                    },
+                );
+                memory.insert(
+                    2,
+                    TestSIRValue {
+                        payload: b.into(),
+                        mask: 0u8.into(),
+                    },
+                );
+                let expected = if en == 1 && b == 0 && addr >= 1 {
+                    0x1000u32 + addr * 17
+                } else {
+                    0
+                };
+                assert_eq!(
+                    execute_fold_group_sir_with_memory(&unit, &memory)[&result].payload,
+                    expected.into()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn one_hot_masked_or_mux_merges_duplicate_labels_and_preserves_residual() {
+    let mut arena = SLTNodeArena::new();
+    let sel = input(&mut arena, 0, 3);
+    let extra_en = input(&mut arena, 1, 1);
+    let residual = input(&mut arena, 2, 8);
+    let mut root = residual;
+    for label in 1u32..=6 {
+        let lit = constant(&mut arena, label as u64, 3);
+        let cmp = arena
+            .alloc(SLTNode::Binary(sel, BinaryOp::Eq, lit))
+            .unwrap();
+        let mask = arena.alloc(SLTNode::Concat(vec![(cmp, 1); 8])).unwrap();
+        let val = input(&mut arena, 10 + label, 8);
+        let term = arena
+            .alloc(SLTNode::Binary(mask, BinaryOp::And, val))
+            .unwrap();
+        root = arena
+            .alloc(SLTNode::Binary(root, BinaryOp::Or, term))
+            .unwrap();
+    }
+    // Add a duplicate label=3 arm gated by `extra_en`.
+    let lit3 = constant(&mut arena, 3, 3);
+    let cmp3 = arena
+        .alloc(SLTNode::Binary(sel, BinaryOp::Eq, lit3))
+        .unwrap();
+    let pred3 = arena
+        .alloc(SLTNode::Binary(cmp3, BinaryOp::And, extra_en))
+        .unwrap();
+    let mask3 = arena.alloc(SLTNode::Concat(vec![(pred3, 1); 8])).unwrap();
+    let val3_dup = input(&mut arena, 30, 8);
+    let term3_dup = arena
+        .alloc(SLTNode::Binary(mask3, BinaryOp::And, val3_dup))
+        .unwrap();
+    root = arena
+        .alloc(SLTNode::Binary(root, BinaryOp::Or, term3_dup))
+        .unwrap();
+
+    reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+    let mut builder = SIRBuilder::new();
+    let result =
+        SLTToSIRLowerer::new(false).lower(&mut builder, root, &arena, &mut Default::default());
+    let unit = finish_lowering(builder);
+    assert!(
+        unit.blocks
+            .values()
+            .any(|block| matches!(block.terminator, SIRTerminator::Switch { .. }))
+    );
+
+    for en in [0u8, 1] {
+        for s in 0u32..8 {
+            let mut memory: crate::HashMap<u32, TestSIRValue> = (1u32..=6)
+                .map(|label| {
+                    (
+                        10 + label,
+                        TestSIRValue {
+                            payload: (1u8 << (label - 1)).into(),
+                            mask: 0u8.into(),
+                        },
+                    )
+                })
+                .collect();
+            memory.insert(
+                0,
+                TestSIRValue {
+                    payload: s.into(),
+                    mask: 0u8.into(),
+                },
+            );
+            memory.insert(
+                1,
+                TestSIRValue {
+                    payload: en.into(),
+                    mask: 0u8.into(),
+                },
+            );
+            memory.insert(
+                2,
+                TestSIRValue {
+                    payload: 0x80u8.into(),
+                    mask: 0u8.into(),
+                },
+            );
+            memory.insert(
+                30,
+                TestSIRValue {
+                    payload: 0x40u8.into(),
+                    mask: 0u8.into(),
+                },
+            );
+            let mut expected = 0x80u8;
+            if (1..=6).contains(&s) {
+                expected |= 1u8 << (s - 1);
+            }
+            if s == 3 && en == 1 {
+                expected |= 0x40;
+            }
+            assert_eq!(
+                execute_fold_group_sir_with_memory(&unit, &memory)[&result].payload,
+                expected.into()
+            );
+        }
+    }
+}
+
+#[test]
+fn one_hot_zero_ext_selector_unwraps_exact_width_and_rejects_truncation() {
+    for (sel_width, expect_switch) in [(4usize, true), (8usize, false)] {
+        let mut arena = SLTNodeArena::new();
+        let raw_sel = input(&mut arena, 0, sel_width);
+        let zero28 = constant(&mut arena, 0, 28);
+        let wide_sel = arena
+            .alloc(SLTNode::Concat(vec![(zero28, 28), (raw_sel, 4)]))
+            .unwrap();
+        let mut root = constant(&mut arena, 0, 16);
+        for i in 0u32..8 {
+            let lit = constant(&mut arena, i as u64, 32);
+            let cmp = arena
+                .alloc(SLTNode::Binary(wide_sel, BinaryOp::Eq, lit))
+                .unwrap();
+            let mask = arena.alloc(SLTNode::Concat(vec![(cmp, 1); 16])).unwrap();
+            let val = input(&mut arena, 10 + i, 16);
+            let term = arena
+                .alloc(SLTNode::Binary(mask, BinaryOp::And, val))
+                .unwrap();
+            root = arena
+                .alloc(SLTNode::Binary(root, BinaryOp::Or, term))
+                .unwrap();
+        }
+        reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+        let mut builder = SIRBuilder::new();
+        let result =
+            SLTToSIRLowerer::new(false).lower(&mut builder, root, &arena, &mut Default::default());
+        let unit = finish_lowering(builder);
+        assert_eq!(
+            unit.blocks
+                .values()
+                .any(|block| matches!(block.terminator, SIRTerminator::Switch { .. })),
+            expect_switch
+        );
+        // For sel_width=8, value 0x13 truncates to 3 in Concat([(zero28, 28), (raw_sel, 4)]),
+        // so it must still match i=3.
+        let mut memory: crate::HashMap<u32, TestSIRValue> = (0u32..8)
+            .map(|i| {
+                (
+                    10 + i,
+                    TestSIRValue {
+                        payload: (0x200u16 + i as u16).into(),
+                        mask: 0u8.into(),
+                    },
+                )
+            })
+            .collect();
+        let test_sel = if sel_width == 8 { 0x13u16 } else { 0x3u16 };
+        memory.insert(
+            0,
+            TestSIRValue {
+                payload: test_sel.into(),
+                mask: 0u8.into(),
+            },
+        );
+        assert_eq!(
+            execute_fold_group_sir_with_memory(&unit, &memory)[&result].payload,
+            0x203u16.into()
+        );
+    }
+}
+
+#[test]
+fn one_hot_preserves_multibit_logic_and_guard() {
+    let mut arena = SLTNodeArena::new();
+    let sel = input(&mut arena, 0, 3);
+    let wide_guard = input(&mut arena, 1, 4);
+    let mut root = constant(&mut arena, 0, 8);
+    for i in 1u32..=6 {
+        let lit = constant(&mut arena, i as u64, 3);
+        let cmp = arena
+            .alloc(SLTNode::Binary(sel, BinaryOp::Eq, lit))
+            .unwrap();
+        let pred = arena
+            .alloc(SLTNode::Binary(wide_guard, BinaryOp::LogicAnd, cmp))
+            .unwrap();
+        let mask = arena.alloc(SLTNode::Concat(vec![(pred, 1); 8])).unwrap();
+        let val = input(&mut arena, 10 + i, 8);
+        let term = arena
+            .alloc(SLTNode::Binary(mask, BinaryOp::And, val))
+            .unwrap();
+        root = arena
+            .alloc(SLTNode::Binary(root, BinaryOp::Or, term))
+            .unwrap();
+    }
+    reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+    let mut builder = SIRBuilder::new();
+    let result =
+        SLTToSIRLowerer::new(false).lower(&mut builder, root, &arena, &mut Default::default());
+    let unit = finish_lowering(builder);
+    for g in [0u8, 2, 15] {
+        let mut memory: crate::HashMap<u32, TestSIRValue> = (1u32..=6)
+            .map(|i| {
+                (
+                    10 + i,
+                    TestSIRValue {
+                        payload: (0x10u8 + i as u8).into(),
+                        mask: 0u8.into(),
+                    },
+                )
+            })
+            .collect();
+        memory.insert(
+            0,
+            TestSIRValue {
+                payload: 4u8.into(),
+                mask: 0u8.into(),
+            },
+        );
+        memory.insert(
+            1,
+            TestSIRValue {
+                payload: g.into(),
+                mask: 0u8.into(),
+            },
+        );
+        let expected = if g != 0 { 0x14u8 } else { 0 };
+        assert_eq!(
+            execute_fold_group_sir_with_memory(&unit, &memory)[&result].payload,
+            expected.into()
+        );
+    }
+}
+
+#[test]
+fn one_hot_preserves_to_two_state_on_unknown_masked_terms() {
+    let mut arena = SLTNodeArena::new();
+    let sel = input(&mut arena, 0, 3);
+    let mut root = constant(&mut arena, 0, 8);
+    // Six distinct arms with unknown (X) bits wrapped in `ToTwoState(mask & val)`.
+    // Rewriting must preserve `ToTwoState` so unknown bits stay cleared to 0
+    // (observable when flowing into `==?` wildcard comparisons).
+    for i in 1u32..=6 {
+        let lit = constant(&mut arena, i as u64, 3);
+        let cmp = arena
+            .alloc(SLTNode::Binary(sel, BinaryOp::Eq, lit))
+            .unwrap();
+        let mask = arena.alloc(SLTNode::Concat(vec![(cmp, 1); 8])).unwrap();
+        let unknown_val = arena
+            .alloc(SLTNode::Constant(
+                (i as u8 | 0x80).into(),
+                0x80u8.into(),
+                8,
+                false,
+            ))
+            .unwrap();
+        let masked = arena
+            .alloc(SLTNode::Binary(mask, BinaryOp::And, unknown_val))
+            .unwrap();
+        let term = arena
+            .alloc(SLTNode::Unary(UnaryOp::ToTwoState, masked))
+            .unwrap();
+        root = arena
+            .alloc(SLTNode::Binary(root, BinaryOp::Or, term))
+            .unwrap();
+    }
+    reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+    let mut builder = SIRBuilder::new();
+    let result =
+        SLTToSIRLowerer::new(false).lower(&mut builder, root, &arena, &mut Default::default());
+    let unit = finish_lowering(builder);
+    for s in 1u32..=6 {
+        let memory = [(
+            0,
+            TestSIRValue {
+                payload: s.into(),
+                mask: 0u8.into(),
+            },
+        )]
+        .into_iter()
+        .collect();
+        let out = &execute_fold_group_sir_with_memory(&unit, &memory)[&result];
+        assert_eq!(out.mask, 0u8.into(), "ToTwoState must clear unknown mask");
+        assert_eq!(out.payload, s.into());
+    }
+}
+
+#[test]
+fn input_bank_hoists_shared_nested_dynamic_dependencies_once() {
+    let mut arena = SLTNodeArena::new();
+    let base = input(&mut arena, 0, 16);
+    let mut cur = base;
+    // Build 3 nested 8-way selector trees where each level's 8 arms are
+    // `cur + distinct_const`. Without hoisting shared arm dependencies,
+    // lowering would emit 73 Switches and 512 copies of `base`.
+    for level in 0u32..3 {
+        let sel = input(&mut arena, 1 + level, 3);
+        let mut vals: Vec<_> = (0u64..8)
+            .map(|c| {
+                let k = constant(&mut arena, (level as u64) * 16 + c + 1, 16);
+                arena.alloc(SLTNode::Binary(cur, BinaryOp::Add, k)).unwrap()
+            })
+            .collect();
+        for bit in 0..3 {
+            let cond = arena
+                .alloc(SLTNode::Slice {
+                    expr: sel,
+                    access: BitAccess::new(bit, bit),
+                })
+                .unwrap();
+            vals = vals
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| {
+                    arena
+                        .alloc(SLTNode::Mux {
+                            cond,
+                            then_expr: pair[1],
+                            else_expr: pair[0],
+                        })
+                        .unwrap()
+                })
+                .collect();
+        }
+        cur = vals[0];
+    }
+
+    let mut builder = SIRBuilder::new();
+    let result =
+        SLTToSIRLowerer::new(false).lower(&mut builder, cur, &arena, &mut Default::default());
+    let unit = finish_lowering(builder);
+    let base_loads = instruction_count(
+        &unit,
+        |i| matches!(i, SIRInstruction::Load(_, addr, ..) if *addr == 0),
+    );
+    let switch_count = unit
+        .blocks
+        .values()
+        .filter(|b| matches!(b.terminator, SIRTerminator::Switch { .. }))
+        .count();
+    assert_eq!(base_loads, 1, "base load must be hoisted once");
+    assert_eq!(
+        switch_count, 3,
+        "each nested selector level emits one Switch"
+    );
+
+    let memory: crate::HashMap<u32, TestSIRValue> = [(0, 100u16), (1, 2), (2, 5), (3, 7)]
+        .into_iter()
+        .map(|(k, v)| {
+            (
+                k,
+                TestSIRValue {
+                    payload: v.into(),
+                    mask: 0u8.into(),
+                },
+            )
+        })
+        .collect();
+    // 100 + (0*16 + 2 + 1) + (1*16 + 5 + 1) + (2*16 + 7 + 1) = 100 + 3 + 22 + 40 = 165
+    assert_eq!(
+        execute_fold_group_sir_with_memory(&unit, &memory)[&result].payload,
+        165u16.into()
+    );
+}
+
+#[test]
+fn one_hot_1bit_preserves_conjunct_to_two_state_for_wildcard_pattern() {
+    let mut arena = SLTNodeArena::new();
+    let sel = arena
+        .alloc(SLTNode::Input {
+            variable: 0u32,
+            signed: false,
+            index: Vec::new(),
+            access: BitAccess::new(0, 2),
+        })
+        .unwrap();
+    let x_lit = arena
+        .alloc(SLTNode::Constant(0u8.into(), 1u8.into(), 1, false))
+        .unwrap();
+    let mut terms = Vec::new();
+    for label in 1u8..=6 {
+        let lit = arena
+            .alloc(SLTNode::Constant(label.into(), 0u8.into(), 3, false))
+            .unwrap();
+        let cmp = arena
+            .alloc(SLTNode::Binary(sel, BinaryOp::Eq, lit))
+            .unwrap();
+        let inp = arena
+            .alloc(SLTNode::Input {
+                variable: 10 + u32::from(label),
+                signed: false,
+                index: Vec::new(),
+                access: BitAccess::new(0, 0),
+            })
+            .unwrap();
+        let unknown_expr = arena
+            .alloc(SLTNode::Binary(inp, BinaryOp::Or, x_lit))
+            .unwrap();
+        let coerced = arena
+            .alloc(SLTNode::Unary(UnaryOp::ToTwoState, unknown_expr))
+            .unwrap();
+        terms.push(
+            arena
+                .alloc(SLTNode::Binary(cmp, BinaryOp::And, coerced))
+                .unwrap(),
+        );
+    }
+    let mut root = terms[0];
+    for &t in &terms[1..] {
+        root = arena.alloc(SLTNode::Binary(root, BinaryOp::Or, t)).unwrap();
+    }
+
+    crate::decode::reduce_two_state_decodes(&mut arena, [&mut root]).unwrap();
+
+    // Every reconstructed arm must retain its `UnaryOp::ToTwoState` wrapper so
+    // unknown bits are cleared before flowing into wildcard comparisons (`==?`).
+    let mut stack = vec![(root, false)];
+    let mut seen = crate::HashSet::default();
+    let mut preserved = 0usize;
+    while let Some((node, under_to_two_state)) = stack.pop() {
+        if !seen.insert((node, under_to_two_state)) {
+            continue;
+        }
+        match arena.get(node) {
+            SLTNode::Unary(UnaryOp::ToTwoState, inner) => {
+                if matches!(arena.get(*inner), SLTNode::Binary(_, BinaryOp::Or, _)) {
+                    preserved += 1;
+                }
+                stack.push((*inner, true));
+            }
+            SLTNode::Constant(_, mask, ..) if !mask.is_zero() => {
+                assert!(
+                    under_to_two_state,
+                    "unknown literal escaped ToTwoState conversion in rewritten one-hot tree"
+                );
+            }
+            other => {
+                for child in crate::canon::operands(other) {
+                    stack.push((child, under_to_two_state));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        preserved, 6,
+        "all 6 conjunct ToTwoState wrappers must be preserved"
+    );
+}
