@@ -205,7 +205,7 @@ test("install.sh rejects malformed version tags", async () => {
   assert.match(result.stderr, /invalid version/);
 });
 
-test("install.sh awk fallback selects latest stable release without python3, node, or jq", async (t) => {
+test("install.sh awk fallback selects latest stable release under POSIX awk semantics", async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), "celox-install-awk-"));
   t.after(() => rmSync(workDir, { recursive: true, force: true }));
 
@@ -219,7 +219,21 @@ test("install.sh awk fallback selects latest stable release without python3, nod
   }
 
   const v19 = makeFakeRelease(workDir, "0.19.0");
+  // Exercise draft/prerelease filtering, key ordering (assets/flags before tag_name),
+  // nested uploader/author objects, escaped quotes in body, and pretty-printed JSON.
   const releases = [
+    {
+      draft: true,
+      prerelease: false,
+      assets: [{ name: ARCHIVE }, { name: SUMS }],
+      tag_name: "v0.21.0",
+    },
+    {
+      prerelease: true,
+      draft: false,
+      assets: [{ name: ARCHIVE }, { name: SUMS }],
+      tag_name: "v0.20.0",
+    },
     {
       tag_name: "aplite-v0.2.2",
       draft: false,
@@ -227,35 +241,53 @@ test("install.sh awk fallback selects latest stable release without python3, nod
       assets: [{ name: ARCHIVE }, { name: SUMS }],
     },
     {
-      tag_name: "v0.19.0",
+      tag_name: "v0.19.1",
       draft: false,
       prerelease: false,
-      assets: [{ name: ARCHIVE }, { name: SUMS }],
+      body: `Mentions "${ARCHIVE}" and "${SUMS}" in notes, but asset list is incomplete.`,
+      assets: [{ name: ARCHIVE, uploader: { name: SUMS } }],
+    },
+    {
+      draft: false,
+      prerelease: false,
+      body: 'Release notes with escaped \\"draft\\": true and \\"tag_name\\": \\"v9.9.9\\".',
+      author: { login: "bot", name: "release-bot" },
+      assets: [
+        { name: ARCHIVE, uploader: { login: "bot" } },
+        { name: SUMS, uploader: { login: "bot" } },
+      ],
+      tag_name: "v0.19.0",
     },
   ];
-  const routes = new Map([
-    [
-      "/repos/celox-sim/celox/releases?per_page=30",
-      { contentType: "application/json", body: JSON.stringify(releases) },
-    ],
-    [`/download/v0.19.0/${ARCHIVE}`, { body: v19.bytes }],
-    [`/download/v0.19.0/${SUMS}`, { body: v19.sumsText }],
-  ]);
+  for (const [label, body] of [
+    ["compact", JSON.stringify(releases)],
+    ["pretty", JSON.stringify(releases, null, 2)],
+  ]) {
+    const routes = new Map([
+      [
+        "/repos/celox-sim/celox/releases?per_page=30",
+        { contentType: "application/json", body },
+      ],
+      [`/download/v0.19.0/${ARCHIVE}`, { body: v19.bytes }],
+      [`/download/v0.19.0/${SUMS}`, { body: v19.sumsText }],
+    ]);
 
-  const base = await startFixtureServer(t, routes);
-  const installDir = join(workDir, "bin");
-  const result = await runSh(["--dir", installDir], {
-    HOME: workDir,
-    PATH: minimalBin,
-    CELOX_API_BASE: base,
-    CELOX_DOWNLOAD_BASE: `${base}/download`,
-    CELOX_TARGET: TARGET,
-  });
+    const base = await startFixtureServer(t, routes);
+    const installDir = join(workDir, `bin-${label}`);
+    const result = await runSh(["--dir", installDir], {
+      HOME: workDir,
+      PATH: minimalBin,
+      POSIXLY_CORRECT: "1",
+      CELOX_API_BASE: base,
+      CELOX_DOWNLOAD_BASE: `${base}/download`,
+      CELOX_TARGET: TARGET,
+    });
 
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(
-    execFileSync(join(installDir, "celox"), [], { encoding: "utf8" }).trim(),
-    "celox 0.19.0",
-  );
+    assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+    assert.equal(
+      execFileSync(join(installDir, "celox"), [], { encoding: "utf8" }).trim(),
+      "celox 0.19.0",
+    );
+  }
 });
 

@@ -207,21 +207,123 @@ JS
     return 1
   fi
 
-  # Zero-dependency fallback: tokenize top-level release objects via awk.
+  # Zero-dependency fallback: parse top-level release objects via POSIX awk.
   awk -v archive="$archive_name" -v sums="$sums_name" '
-    BEGIN { RS = "\"tag_name\"[[:space:]]*:[[:space:]]*\""; found = 0 }
-    NR == 1 { next }
+    BEGIN {
+      depth = 0; arr_depth = 0; in_assets = 0; expect_val = 0; cur_key = ""
+      in_str = 0; esc = 0; capture = 0; str = ""
+      in_lit = 0; lit = ""
+      tag = ""; is_draft = 0; is_pre = 0; has_archive = 0; has_sums = 0
+      found = 0
+    }
     {
-      idx = index($0, "\"")
-      if (idx <= 1) next
-      tag = substr($0, 1, idx - 1)
-      if (tag !~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) next
-      if ($0 ~ /"draft"[[:space:]]*:[[:space:]]*true/) next
-      if ($0 ~ /"prerelease"[[:space:]]*:[[:space:]]*true/) next
-      if (index($0, "\"" archive "\"") > 0 && index($0, "\"" sums "\"") > 0) {
-        print tag
-        found = 1
-        exit 0
+      line = $0 " "
+      n = length(line)
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (in_str) {
+          if (esc) {
+            if (capture) str = str c
+            esc = 0
+          } else if (c == "\\") {
+            esc = 1
+          } else if (c == "\"") {
+            in_str = 0
+            if (depth == 1 && arr_depth == 1) {
+              if (!expect_val) {
+                cur_key = str
+              } else {
+                if (cur_key == "tag_name") tag = str
+                expect_val = 0
+              }
+            } else if (in_assets && depth == 2 && arr_depth == 2) {
+              if (!expect_val) {
+                cur_key = str
+              } else {
+                if (cur_key == "name") {
+                  if (str == archive) has_archive = 1
+                  if (str == sums) has_sums = 1
+                }
+                expect_val = 0
+              }
+            }
+          } else if (capture) {
+            str = str c
+          }
+          continue
+        }
+
+        if (in_lit) {
+          if (c ~ /[A-Za-z0-9._+-]/) {
+            lit = lit c
+            continue
+          }
+          if (depth == 1 && arr_depth == 1 && expect_val) {
+            if (cur_key == "draft" && lit == "true") is_draft = 1
+            else if (cur_key == "prerelease" && lit == "true") is_pre = 1
+            expect_val = 0
+          } else if (in_assets && depth == 2 && arr_depth == 2 && expect_val) {
+            expect_val = 0
+          }
+          in_lit = 0
+          lit = ""
+        }
+
+        if (c == " " || c == "\t" || c == "\r") continue
+
+        if (c == "\"") {
+          in_str = 1; esc = 0; str = ""; capture = 0
+          if (depth == 1 && arr_depth == 1 && (!expect_val || cur_key == "tag_name")) {
+            capture = 1
+          } else if (in_assets && depth == 2 && arr_depth == 2 && (!expect_val || cur_key == "name")) {
+            capture = 1
+          }
+        } else if (c == ":") {
+          if ((depth == 1 && arr_depth == 1) || (in_assets && depth == 2 && arr_depth == 2)) {
+            expect_val = 1
+          }
+        } else if (c == ",") {
+          if ((depth == 1 && arr_depth == 1) || (in_assets && depth == 2 && arr_depth == 2)) {
+            expect_val = 0; cur_key = ""
+          }
+        } else if (c == "{") {
+          depth++
+          if (depth == 1 && arr_depth == 1) {
+            tag = ""; is_draft = 0; is_pre = 0; has_archive = 0; has_sums = 0
+            in_assets = 0; expect_val = 0; cur_key = ""
+          } else if (in_assets && depth == 2 && arr_depth == 2) {
+            expect_val = 0; cur_key = ""
+          } else {
+            expect_val = 0
+          }
+        } else if (c == "}") {
+          if (depth == 1 && arr_depth == 1) {
+            if (!is_draft && !is_pre && tag ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && has_archive && has_sums) {
+              print tag
+              found = 1
+              exit 0
+            }
+          }
+          depth--
+          if ((depth == 1 && arr_depth == 1) || (in_assets && depth == 2 && arr_depth == 2)) {
+            expect_val = 0; cur_key = ""
+          }
+        } else if (c == "[") {
+          if (depth == 1 && arr_depth == 1) {
+            if (expect_val && cur_key == "assets") in_assets = 1
+            expect_val = 0
+          } else if (in_assets && depth == 2 && arr_depth == 2) {
+            expect_val = 0
+          }
+          arr_depth++
+        } else if (c == "]") {
+          if (in_assets && depth == 1 && arr_depth == 2) {
+            in_assets = 0; cur_key = ""
+          }
+          arr_depth--
+        } else if (c ~ /[A-Za-z0-9._+-]/) {
+          in_lit = 1; lit = c
+        }
       }
     }
     END { if (!found) exit 1 }
