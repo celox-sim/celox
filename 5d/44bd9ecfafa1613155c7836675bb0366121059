@@ -1,0 +1,1 @@
+Maintain an ordered OrdSet<u64> of live page indices in IntMap so first/last/next/prev/iter/range run in O(log P) instead of scanning all pages (addresses Codex P2 review)
