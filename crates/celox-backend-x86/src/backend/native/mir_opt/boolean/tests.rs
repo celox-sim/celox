@@ -1040,3 +1040,133 @@ fn one_bit_idioms_fold_not_and_neg_and_cmp_to_xor_imm_and_mov() {
         assert_eq!(&left[16..80], &right[16..80], "sample={sample:#x}");
     }
 }
+
+#[test]
+fn pair_bitnot_with_and_sinks_single_use_not_past_intervening_load() {
+    let mut vregs = VRegAllocator::new();
+    let v: Vec<_> = (0..8).map(|_| vregs.alloc()).collect();
+    let mut func = MFunction::new(vregs, vec![SpillDesc::transient(); 8]);
+    func.target_features = crate::features::X86Features::for_test(false).with_bmi1(true);
+    let mut block = MBlock::new(BlockId(0));
+    block.insts = vec![
+        MInst::Load {
+            dst: v[0],
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S8,
+        },
+        // Single-use BitNot separated from its And32 consumer by an intervening Load.
+        MInst::BitNot {
+            dst: v[1],
+            src: v[0],
+        },
+        MInst::Load {
+            dst: v[2],
+            base: BaseReg::SimState,
+            offset: 1,
+            size: OpSize::S8,
+        },
+        MInst::And32 {
+            dst: v[3],
+            lhs: v[2],
+            rhs: v[1],
+        },
+        // Multi-use BitNot must stay in place.
+        MInst::BitNot {
+            dst: v[4],
+            src: v[2],
+        },
+        MInst::Load {
+            dst: v[5],
+            base: BaseReg::SimState,
+            offset: 2,
+            size: OpSize::S8,
+        },
+        MInst::And32 {
+            dst: v[6],
+            lhs: v[5],
+            rhs: v[4],
+        },
+        MInst::Store {
+            base: BaseReg::SimState,
+            offset: 8,
+            src: v[3],
+            size: OpSize::S8,
+        },
+        MInst::Store {
+            base: BaseReg::SimState,
+            offset: 16,
+            src: v[4],
+            size: OpSize::S8,
+        },
+        MInst::Store {
+            base: BaseReg::SimState,
+            offset: 24,
+            src: v[6],
+            size: OpSize::S8,
+        },
+        MInst::Return,
+    ];
+    func.push_block(block);
+
+    let mut optimized = func.clone();
+    pair_bitnot_with_and(&mut optimized);
+    optimized.verify();
+
+    // v[1] = BitNot(v[0]) must now sit immediately before v[3] = And32(v[2], v[1]).
+    let insts = &optimized.blocks[0].insts;
+    assert_eq!(
+        insts[1],
+        MInst::Load {
+            dst: v[2],
+            base: BaseReg::SimState,
+            offset: 1,
+            size: OpSize::S8,
+        }
+    );
+    assert_eq!(
+        insts[2],
+        MInst::BitNot {
+            dst: v[1],
+            src: v[0],
+        }
+    );
+    assert_eq!(
+        insts[3],
+        MInst::And32 {
+            dst: v[3],
+            lhs: v[2],
+            rhs: v[1],
+        }
+    );
+    // Multi-use v[4] = BitNot(v[2]) remains before v[5] = Load.
+    assert_eq!(
+        insts[4],
+        MInst::BitNot {
+            dst: v[4],
+            src: v[2],
+        }
+    );
+    assert_eq!(
+        insts[5],
+        MInst::Load {
+            dst: v[5],
+            base: BaseReg::SimState,
+            offset: 2,
+            size: OpSize::S8,
+        }
+    );
+
+    let (before, before_size) = compile(func);
+    let (after, after_size) = compile(optimized);
+    for (a, b, c) in [(0u8, 0u8, 0u8), (0, 1, 1), (1, 1, 1), (0xa5, 0x3c, 0xff)] {
+        let mut left = vec![0u8; before_size.max(after_size).max(32)];
+        left[0] = a;
+        left[1] = b;
+        left[2] = c;
+        let mut right = left.clone();
+        assert_eq!(unsafe { before.call(&mut left) }, 0);
+        assert_eq!(unsafe { after.call(&mut right) }, 0);
+        assert_eq!(&left[8..32], &right[8..32]);
+    }
+}

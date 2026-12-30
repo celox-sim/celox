@@ -937,5 +937,77 @@ pub(super) fn fold_one_bit_idioms(func: &mut MFunction) {
     }
 }
 
+/// Move single-use `BitNot` instructions immediately before their same-block
+/// `And` / `And32` consumer so x86 emission can fuse them into BMI1 `andn`,
+/// even when intervening loads were scheduled between them.
+pub(super) fn pair_bitnot_with_and(func: &mut MFunction) {
+    if !func.target_features.bmi1() {
+        return;
+    }
+    let value_count = func.vregs.count() as usize;
+    let mut use_counts = vec![0usize; value_count];
+    for block in &func.blocks {
+        for phi in &block.phis {
+            for &(_, src) in &phi.sources {
+                use_counts[src.0 as usize] += 1;
+            }
+        }
+        for inst in &block.insts {
+            for src in inst.uses() {
+                use_counts[src.0 as usize] += 1;
+            }
+        }
+    }
+
+    for block in &mut func.blocks {
+        let len = block.insts.len();
+        if len < 3 {
+            continue;
+        }
+        let mut single_use_not: HashMap<VReg, usize> = HashMap::default();
+        let mut deferred = vec![false; len];
+        let mut attach_before: Vec<Option<usize>> = vec![None; len];
+        let mut any_moved = false;
+
+        for (idx, inst) in block.insts.iter().enumerate() {
+            match *inst {
+                MInst::BitNot { dst, .. } if use_counts[dst.0 as usize] == 1 => {
+                    single_use_not.insert(dst, idx);
+                }
+                MInst::And { lhs, rhs, .. } | MInst::And32 { lhs, rhs, .. } => {
+                    let chosen = single_use_not
+                        .get(&rhs)
+                        .copied()
+                        .or_else(|| single_use_not.get(&lhs).copied());
+                    if let Some(not_idx) = chosen
+                        && not_idx + 1 < idx
+                    {
+                        deferred[not_idx] = true;
+                        attach_before[idx] = Some(not_idx);
+                        any_moved = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !any_moved {
+            continue;
+        }
+        let orig = std::mem::take(&mut block.insts);
+        let mut rewritten = Vec::with_capacity(len);
+        for (idx, inst) in orig.iter().enumerate() {
+            if deferred[idx] {
+                continue;
+            }
+            if let Some(not_idx) = attach_before[idx] {
+                rewritten.push(orig[not_idx].clone());
+            }
+            rewritten.push(inst.clone());
+        }
+        block.insts = rewritten;
+    }
+}
+
 #[cfg(test)]
 mod tests;
