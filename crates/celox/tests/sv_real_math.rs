@@ -5,6 +5,76 @@ macro_rules! math_backend {
         mod $module {
             use super::*;
             #[test]
+            fn itor_converts_through_a_signed_integer_formal() {
+                for (width, bits, unsigned, signed) in [
+                    (4, 11u64, 11.0f64, -5.0f64),
+                    (32, 0xffff_ffff, -1.0, -1.0),
+                    (40, 0x80_0000_000b, 11.0, 11.0),
+                    (40, 0x00_8000_0000, -2147483648.0, -2147483648.0),
+                ] {
+                    let source = format!(
+                        "module Top(input logic [{width}-1:0] x, output logic [63:0] u, s);
+                            assign u = $realtobits($itor(x));
+                            assign s = $realtobits($itor($signed(x)));
+                         endmodule"
+                    );
+                    let mut sim = celox::Simulator::from_sv_sources(
+                        vec![(&source, Path::new("itor.sv"))],
+                        "Top",
+                    )
+                    .$backend()
+                    .unwrap();
+                    let x = sim.signal("x");
+                    sim.modify(|io| io.set(x, bits)).unwrap();
+                    for (name, expected) in [("u", unsigned), ("s", signed)] {
+                        assert_eq!(
+                            sim.get(sim.signal(name)),
+                            expected.to_bits().into(),
+                            "{width}'h{bits:x} {name}"
+                        );
+                    }
+                }
+                let source = r#"
+                    module Top(input logic [3:0] code,
+                               output logic [63:0] inv_u, add_u, sub_u, add_s, fill_1, from_real);
+                        assign inv_u = $realtobits($itor(~code));
+                        assign add_u = $realtobits($itor(code + 4'd1));
+                        assign sub_u = $realtobits($itor(4'd1 - code));
+                        assign add_s = $realtobits($itor($signed(4'sd7) + $signed(4'sd1)));
+                        assign fill_1 = $realtobits($itor('1));
+                        assign from_real = $realtobits($itor(1.6));
+                    endmodule
+                "#;
+                let mut sim = celox::Simulator::from_sv_sources(
+                    vec![(source, Path::new("itor_expr.sv"))],
+                    "Top",
+                )
+                .$backend()
+                .unwrap();
+                let code = sim.signal("code");
+                for (input, inv_u, add_u, sub_u) in [
+                    (15u8, 0.0f64, 0.0f64, 2.0f64),
+                    (11u8, 4.0f64, 12.0f64, 6.0f64),
+                ] {
+                    sim.modify(|io| io.set(code, input)).unwrap();
+                    for (name, expected) in [
+                        ("inv_u", inv_u),
+                        ("add_u", add_u),
+                        ("sub_u", sub_u),
+                        ("add_s", -8.0f64),
+                        ("fill_1", 1.0f64),
+                        ("from_real", 2.0f64),
+                    ] {
+                        assert_eq!(
+                            sim.get(sim.signal(name)),
+                            expected.to_bits().into(),
+                            "code={input} {name}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
             fn real_math_ieee_domains_zero_precision_and_large_hypot() {
                 let source = r#"module Top(input real x, input shortreal narrow_input, output bit ok);
                   localparam real NAN_VALUE = $sqrt(-1.0);
