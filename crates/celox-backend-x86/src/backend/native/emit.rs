@@ -36,7 +36,7 @@ pub use crate::native::function_unit::{place_frame_slots, remove_frame_slots};
 use arithmetic::{
     BinOp, DivOp, ShiftOp, emit_and_imm, emit_and_memory_imm, emit_binop_memory, emit_binop_rr,
     emit_cmp_imm_select, emit_cmp_select, emit_divrem, emit_guarded_cmp_select, emit_inverse_jcc,
-    emit_jcc, emit_or_imm64, emit_select_memory, emit_setcc, emit_shift,
+    emit_jcc, emit_or_imm64, emit_select_memory, emit_setcc, emit_shift, emit_xor_imm64,
 };
 use control_flow::{
     BlockLabels, EmittedBranchCondition, branch_label, emission_block_order, emit_branch_predicate,

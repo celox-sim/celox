@@ -105,6 +105,10 @@ pub(super) fn constant_fold(func: &mut MFunction) {
                         .get(src)
                         .map(|&v| (*dst, u64::from((v as u32) & *imm))),
                     MInst::OrImm { dst, src, imm } => consts.get(src).map(|&v| (*dst, v | *imm)),
+                    MInst::XorImm { dst, src, imm } => consts.get(src).map(|&v| (*dst, v ^ *imm)),
+                    MInst::XorImm32 { dst, src, imm } => consts
+                        .get(src)
+                        .map(|&v| (*dst, u64::from((v as u32) ^ *imm))),
                     MInst::ShrImm { dst, src, imm } => consts
                         .get(src)
                         .map(|&v| (*dst, if *imm >= 64 { 0 } else { v >> *imm })),

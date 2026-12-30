@@ -128,7 +128,9 @@ pub(super) fn fold_contiguous_load_packs(func: &mut MFunction) {
                     .get(&src)
                     .copied()
                     .filter(|summary| summary.memory_bytes[4..].iter().all(Option::is_none)),
-                MInst::OrImm { src, imm: 0, .. } => summaries.get(&src).copied(),
+                MInst::OrImm { src, imm: 0, .. } | MInst::XorImm { src, imm: 0, .. } => {
+                    summaries.get(&src).copied()
+                }
                 _ => None,
             };
 

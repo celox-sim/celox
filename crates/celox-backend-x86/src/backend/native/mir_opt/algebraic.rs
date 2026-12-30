@@ -296,20 +296,47 @@ fn sink_bitwise_and_masks(func: &mut MFunction) {
     }
 }
 
-/// Fold chained immediate shifts and cancel equal-width shift pairs into masks.
+/// Fold chained immediate shifts, cancel equal-width shift pairs into masks,
+/// and commute `(x & wide_mask) >> imm` into `(x >> imm) & (wide_mask >> imm)`
+/// when the shifted mask fits in a 32-bit immediate.
 /// Kept separate from the identity match in [`algebraic_simplify`] so the
 /// proof extractor sees each identity immediate arm cleanly.
 fn fold_immediate_shifts(func: &mut MFunction) {
+    let mut consts: HashMap<VReg, u64> = HashMap::default();
     let mut shr_immediates: HashMap<VReg, (VReg, u8)> = HashMap::default();
     let mut shl_immediates: HashMap<VReg, (VReg, u8)> = HashMap::default();
-    for block in &func.blocks {
-        for inst in &block.insts {
-            match inst {
-                MInst::ShrImm { dst, src, imm } if *imm > 0 => {
-                    shr_immediates.insert(*dst, (*src, *imm));
+    let mut wide_ands: HashMap<VReg, (usize, usize, VReg, u64)> = HashMap::default();
+    let mut use_counts = vec![0usize; func.vregs.count() as usize];
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for phi in &block.phis {
+            for &(_, src) in &phi.sources {
+                use_counts[src.0 as usize] += 1;
+            }
+        }
+        for (ii, inst) in block.insts.iter().enumerate() {
+            for src in inst.uses() {
+                use_counts[src.0 as usize] += 1;
+            }
+            match *inst {
+                MInst::LoadImm { dst, value } => {
+                    consts.insert(dst, value);
                 }
-                MInst::ShlImm { dst, src, imm } if *imm > 0 => {
-                    shl_immediates.insert(*dst, (*src, *imm));
+                MInst::ShrImm { dst, src, imm } if imm > 0 => {
+                    shr_immediates.insert(dst, (src, imm));
+                }
+                MInst::ShlImm { dst, src, imm } if imm > 0 => {
+                    shl_immediates.insert(dst, (src, imm));
+                }
+                MInst::And { dst, lhs, rhs } => {
+                    if let Some(&mask) = consts.get(&rhs)
+                        && !and_imm_ok(mask)
+                    {
+                        wide_ands.insert(dst, (bi, ii, lhs, mask));
+                    } else if let Some(&mask) = consts.get(&lhs)
+                        && !and_imm_ok(mask)
+                    {
+                        wide_ands.insert(dst, (bi, ii, rhs, mask));
+                    }
                 }
                 _ => {}
             }
@@ -318,10 +345,16 @@ fn fold_immediate_shifts(func: &mut MFunction) {
     if shr_immediates.is_empty() && shl_immediates.is_empty() {
         return;
     }
+    // Any ShrImm whose operand is a wide-mask And may be rewritten into
+    // AndImm32(ShrImm(orig, imm), shifted_mask) below; exclude it from
+    // chained-shift collapse so a downstream ShrImm cannot bypass the mask
+    // and read the mutated source directly.
+    shr_immediates.retain(|_, (src, _)| !wide_ands.contains_key(src));
+    let mut rewritten_ands: Vec<(usize, usize, MInst)> = Vec::new();
     for block in &mut func.blocks {
         for inst in &mut block.insts {
             match *inst {
-                MInst::ShrImm { dst, src, imm } if imm > 0 => {
+                MInst::ShrImm { dst, src, imm } if imm > 0 && imm < 64 => {
                     if let Some(&(orig, prev)) = shr_immediates.get(&src) {
                         let total = u16::from(prev) + u16::from(imm);
                         if total >= 64 {
@@ -342,6 +375,31 @@ fn fold_immediate_shifts(func: &mut MFunction) {
                             src: orig,
                             imm: (u64::MAX >> imm) as u32,
                         };
+                    } else if let Some(&(and_bi, and_ii, orig, wide_mask)) = wide_ands.get(&src) {
+                        let shifted = wide_mask >> imm;
+                        if shifted == 0 {
+                            *inst = MInst::LoadImm { dst, value: 0 };
+                        } else if use_counts[src.0 as usize] == 1 && shifted <= u64::from(u32::MAX)
+                        {
+                            rewritten_ands.push((
+                                and_bi,
+                                and_ii,
+                                MInst::ShrImm {
+                                    dst: src,
+                                    src: orig,
+                                    imm,
+                                },
+                            ));
+                            if shifted == (u64::MAX >> imm) {
+                                *inst = MInst::Mov { dst, src };
+                            } else {
+                                *inst = MInst::AndImm32 {
+                                    dst,
+                                    src,
+                                    imm: shifted as u32,
+                                };
+                            }
+                        }
                     }
                 }
                 MInst::ShlImm { dst, src, imm } if imm > 0 => {
@@ -370,6 +428,9 @@ fn fold_immediate_shifts(func: &mut MFunction) {
                 _ => {}
             }
         }
+    }
+    for (bi, ii, replacement) in rewritten_ands {
+        func.blocks[bi].insts[ii] = replacement;
     }
 }
 
