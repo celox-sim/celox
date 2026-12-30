@@ -794,6 +794,59 @@ pub(super) fn fold(func: &mut MFunction) {
                     lhs: imm_vreg,
                     rhs: *base_shift,
                 };
+            } else if let MInst::And { dst, lhs, rhs } = *inst {
+                let rhs_and_imm = match definitions.get(&rhs) {
+                    Some(MInst::AndImm { src, imm, .. }) => Some((*src, *imm)),
+                    Some(MInst::AndImm32 { src, imm, .. }) => Some((*src, u64::from(*imm))),
+                    _ => None,
+                };
+                if let Some((inner, mask)) = rhs_and_imm
+                    && (!facts[lhs.0 as usize].zero) & !mask == 0
+                {
+                    *inst = MInst::And {
+                        dst,
+                        lhs,
+                        rhs: inner,
+                    };
+                } else if let Some((inner, mask)) = match definitions.get(&lhs) {
+                    Some(MInst::AndImm { src, imm, .. }) => Some((*src, *imm)),
+                    Some(MInst::AndImm32 { src, imm, .. }) => Some((*src, u64::from(*imm))),
+                    _ => None,
+                } && (!facts[rhs.0 as usize].zero) & !mask == 0
+                {
+                    *inst = MInst::And {
+                        dst,
+                        lhs: inner,
+                        rhs,
+                    };
+                }
+            } else if let MInst::And32 { dst, lhs, rhs } = *inst {
+                let low32 = u64::from(u32::MAX);
+                let rhs_and_imm = match definitions.get(&rhs) {
+                    Some(MInst::AndImm { src, imm, .. }) => Some((*src, *imm & low32)),
+                    Some(MInst::AndImm32 { src, imm, .. }) => Some((*src, u64::from(*imm))),
+                    _ => None,
+                };
+                if let Some((inner, mask)) = rhs_and_imm
+                    && ((!facts[lhs.0 as usize].zero) & low32) & !mask == 0
+                {
+                    *inst = MInst::And32 {
+                        dst,
+                        lhs,
+                        rhs: inner,
+                    };
+                } else if let Some((inner, mask)) = match definitions.get(&lhs) {
+                    Some(MInst::AndImm { src, imm, .. }) => Some((*src, *imm & low32)),
+                    Some(MInst::AndImm32 { src, imm, .. }) => Some((*src, u64::from(*imm))),
+                    _ => None,
+                } && ((!facts[rhs.0 as usize].zero) & low32) & !mask == 0
+                {
+                    *inst = MInst::And32 {
+                        dst,
+                        lhs: inner,
+                        rhs,
+                    };
+                }
             } else if let MInst::AndImm { dst, src, imm } = *inst {
                 if imm == 1
                     && let Some(MInst::ShrImm {
