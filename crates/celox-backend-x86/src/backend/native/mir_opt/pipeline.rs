@@ -297,5 +297,6 @@ fn run_final_pipeline(runner: &mut PassRunner<'_>) {
     // very long artificial live range in the merged block.
     runner.run("fold_branch_differences", boolean::fold_branch_differences);
     runner.run("final_sink_loads", sink_loads);
+    runner.run("pair_bitnot_with_and", boolean::pair_bitnot_with_and);
     runner.run("refresh_constant_spill_descs", refresh_constant_spill_descs);
 }

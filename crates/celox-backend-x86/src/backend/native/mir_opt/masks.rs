@@ -111,7 +111,7 @@ fn propagate_in_order(
         }
         for inst in &block.insts {
             let Some(dst) = inst.def() else { continue };
-            let computed = compute_possible_one_bits(inst, |v| {
+            let computed = compute_possible_one_bits(inst, &func.load_known_bits, |v| {
                 read[v.0 as usize] = true;
                 possible_bits(v, facts, constants)
             });
@@ -203,11 +203,11 @@ pub(super) fn global_possible_one_bits(
                 .iter()
                 .map(|(_, source)| possible_bits(*source, &possible_ones, constants))
                 .fold(0, |possible, source| possible | source),
-            ValueDefinition::Instruction { block, instruction } => {
-                compute_possible_one_bits(&func.blocks[block].insts[instruction], |v| {
-                    possible_bits(v, &possible_ones, constants)
-                })
-            }
+            ValueDefinition::Instruction { block, instruction } => compute_possible_one_bits(
+                &func.blocks[block].insts[instruction],
+                &func.load_known_bits,
+                |v| possible_bits(v, &possible_ones, constants),
+            ),
         };
         let old = possible_ones[value_index];
         let improved = old & computed;
@@ -436,14 +436,50 @@ pub(super) fn machine_width_mask(size: OpSize) -> u64 {
     }
 }
 
-fn compute_possible_one_bits(inst: &MInst, mut bits: impl FnMut(VReg) -> u64) -> u64 {
+fn compute_possible_one_bits(
+    inst: &MInst,
+    load_known_bits: &HashMap<VReg, (bool, BaseReg, i32, OpSize, u8)>,
+    mut bits: impl FnMut(VReg) -> u64,
+) -> u64 {
     let low32 = u64::from(u32::MAX);
     match inst {
         MInst::LoadImm { value, .. } => *value,
-        MInst::Load { size, .. }
-        | MInst::LoadIndexed { size, .. }
-        | MInst::LoadPtr { size, .. }
-        | MInst::LoadPtrIndexed { size, .. } => machine_width_mask(*size),
+        MInst::Load {
+            dst,
+            base,
+            offset,
+            size,
+        } => {
+            let hw = machine_width_mask(*size);
+            load_known_bits
+                .get(dst)
+                .filter(|&&(indexed, b, off, sz, w)| {
+                    !indexed && b == *base && off == *offset && sz == *size && (1..=64).contains(&w)
+                })
+                .map_or(hw, |&(_, _, _, _, width)| {
+                    (u64::MAX >> (64 - u32::from(width))) & hw
+                })
+        }
+        MInst::LoadIndexed {
+            dst,
+            base,
+            offset,
+            size,
+            ..
+        } => {
+            let hw = machine_width_mask(*size);
+            load_known_bits
+                .get(dst)
+                .filter(|&&(indexed, b, off, sz, w)| {
+                    indexed && b == *base && off == *offset && sz == *size && (1..=64).contains(&w)
+                })
+                .map_or(hw, |&(_, _, _, _, width)| {
+                    (u64::MAX >> (64 - u32::from(width))) & hw
+                })
+        }
+        MInst::LoadPtr { size, .. } | MInst::LoadPtrIndexed { size, .. } => {
+            machine_width_mask(*size)
+        }
         MInst::Mov { src, .. } => bits(*src),
         MInst::Mov32 { src, .. } => bits(*src) & low32,
         MInst::And { lhs, rhs, .. } => bits(*lhs) & bits(*rhs),
@@ -621,5 +657,36 @@ mod tests {
         assert_eq!(solved, [0xffff, 0x1ff, 0x1ff, 0x1ff, 0x7f, 0x7f]);
         f.blocks.reverse();
         assert_eq!(global_possible_one_bits(&f, &constants), solved);
+    }
+
+    #[test]
+    fn possible_one_bits_uses_matching_load_known_bits() {
+        let mut f = make_func(
+            vec![
+                MInst::Load {
+                    dst: VReg(0),
+                    base: BaseReg::SimState,
+                    offset: 8,
+                    size: OpSize::S8,
+                },
+                MInst::AndImm32 {
+                    dst: VReg(1),
+                    src: VReg(0),
+                    imm: 0x1,
+                },
+                MInst::Return,
+            ],
+            2,
+        );
+        f.load_known_bits
+            .insert(VReg(0), (false, BaseReg::SimState, 8, OpSize::S8, 1));
+        redundant_mask_eliminate(&mut f);
+        assert_eq!(
+            f.blocks[0].insts[1],
+            MInst::Mov {
+                dst: VReg(1),
+                src: VReg(0),
+            }
+        );
     }
 }
