@@ -279,10 +279,14 @@ impl DesignArgs {
     }
 
     pub fn resolve(self) -> Result<Design, String> {
-        self.resolve_for_run(false)
+        self.resolve_with_mode(false, false)
     }
 
     pub fn resolve_for_run(self, image_input: bool) -> Result<Design, String> {
+        self.resolve_with_mode(true, image_input)
+    }
+
+    fn resolve_with_mode(self, is_run: bool, image_input: bool) -> Result<Design, String> {
         let manifest_path = match self.project {
             Some(path) => Some(path),
             None if self.target.is_some()
@@ -576,7 +580,7 @@ impl DesignArgs {
             );
         }
         if design.top.trim().is_empty() && !image_input {
-            design.infer_top()?;
+            design.infer_top(is_run)?;
         }
         Ok(design)
     }
@@ -1028,11 +1032,11 @@ impl Design {
             .collect()
     }
 
-    fn infer_top(&mut self) -> Result<(), String> {
+    fn infer_top(&mut self, is_run: bool) -> Result<(), String> {
         if self.has_sv() && !self.has_veryl() {
             self.infer_sv_top()
         } else if self.has_veryl() && !self.has_sv() {
-            self.infer_veryl_top()
+            self.infer_veryl_top(is_run)
         } else {
             Err("provide --top MODULE or set top in celox.toml".to_string())
         }
@@ -1076,7 +1080,7 @@ impl Design {
         }
     }
 
-    fn infer_veryl_top(&mut self) -> Result<(), String> {
+    fn infer_veryl_top(&mut self, is_run: bool) -> Result<(), String> {
         use veryl_parser::veryl_grammar_trait::{ComponentInstantiation, ModuleDeclaration};
         use veryl_parser::veryl_walker::VerylWalker;
 
@@ -1084,16 +1088,81 @@ impl Design {
             return Err("provide --top MODULE or set top in celox.toml".to_string());
         }
 
-        #[derive(Default)]
+        // Resolve the same Veryl project source set and per-file namespaces used
+        // by compilation (`runner::load_sources` / `vpi::driver` / `analyze.rs`).
+        let entry = self
+            .project_root
+            .as_deref()
+            .or_else(|| self.sources.first().map(PathBuf::as_path))
+            .unwrap_or(Path::new("."));
+        let metadata = veryl_metadata::Metadata::search_from(entry)
+            .ok()
+            .map(|path| {
+                veryl_metadata::Metadata::load(&path)
+                    .map_err(|error| format!("failed to load {}: {error}", path.display()))
+            })
+            .transpose()?;
+        let root_project = metadata
+            .as_ref()
+            .map(|meta| meta.project.name.clone())
+            .unwrap_or_else(|| "prj".to_string());
+
+        let mut source_projects: BTreeMap<PathBuf, String> = BTreeMap::new();
+        let mut paths: Vec<PathBuf> = self
+            .sources
+            .iter()
+            .filter(|path| Self::is_veryl_path(path))
+            .cloned()
+            .collect();
+
+        if let Some(mut meta) = metadata {
+            if is_run {
+                let discovered = meta
+                    .paths::<&Path>(&[], false, true)
+                    .map_err(|error| format!("failed to discover project sources: {error}"))?;
+                for path_set in &discovered {
+                    source_projects.insert(path_set.src.clone(), path_set.prj.clone());
+                    if let Ok(canon) = path_set.src.canonicalize() {
+                        source_projects.insert(canon, path_set.prj.clone());
+                    }
+                }
+                if self.project_root.is_none() {
+                    for path_set in discovered {
+                        if !paths
+                            .iter()
+                            .any(|p| p.canonicalize().ok().as_ref() == Some(&path_set.src))
+                        {
+                            paths.push(path_set.src);
+                        }
+                    }
+                }
+            } else if paths.len() == 1 {
+                let discovered = meta
+                    .paths(&[paths[0].as_path()], false, true)
+                    .map_err(|error| format!("failed to discover project sources: {error}"))?;
+                paths.clear();
+                for path_set in discovered {
+                    source_projects.insert(path_set.src.clone(), path_set.prj.clone());
+                    if let Ok(canon) = path_set.src.canonicalize() {
+                        source_projects.insert(canon, path_set.prj.clone());
+                    }
+                    paths.push(path_set.src);
+                }
+            }
+        }
+
         struct ModuleGraph {
-            declared: BTreeSet<String>,
-            instantiated: BTreeSet<String>,
+            current_project: String,
+            declared: BTreeSet<(String, String)>,
+            instantiated: BTreeSet<(String, String)>,
         }
 
         impl VerylWalker for ModuleGraph {
             fn module_declaration(&mut self, arg: &ModuleDeclaration) {
-                self.declared
-                    .insert(arg.identifier.identifier_token.token.to_string());
+                self.declared.insert((
+                    self.current_project.clone(),
+                    arg.identifier.identifier_token.token.to_string(),
+                ));
                 for item in &arg.module_declaration_list {
                     self.module_group(&item.module_group);
                 }
@@ -1103,34 +1172,57 @@ impl Design {
                 let path: veryl_analyzer::symbol_path::GenericSymbolPath =
                     arg.scoped_identifier.as_ref().into();
                 let segments = path.generic_path();
-                if segments
-                    .as_slice()
+                let slice = segments.as_slice();
+                if slice
                     .first()
                     .is_some_and(|first| first.to_string().starts_with('$'))
                 {
                     return;
                 }
-                if let Some(target) = segments.as_slice().last() {
-                    self.instantiated.insert(target.to_string());
+                match slice {
+                    [name] => {
+                        self.instantiated
+                            .insert((self.current_project.clone(), name.to_string()));
+                    }
+                    [project, name] => {
+                        self.instantiated
+                            .insert((project.to_string(), name.to_string()));
+                    }
+                    _ => {}
                 }
             }
         }
 
-        let mut graph = ModuleGraph::default();
-        for (text, path) in self.veryl_sources()? {
-            let parsed = veryl_parser::Parser::parse(&text, &path).map_err(|error| {
+        let mut graph = ModuleGraph {
+            current_project: root_project.clone(),
+            declared: BTreeSet::new(),
+            instantiated: BTreeSet::new(),
+        };
+        for path in &paths {
+            let text = std::fs::read_to_string(path)
+                .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+            let parsed = veryl_parser::Parser::parse(&text, path).map_err(|error| {
                 format!(
                     "failed to infer top-level module in {}: {error}",
                     path.display()
                 )
             })?;
+            let project = path
+                .canonicalize()
+                .ok()
+                .and_then(|canon| source_projects.get(&canon))
+                .or_else(|| source_projects.get(path))
+                .unwrap_or(&root_project);
+            graph.current_project.clone_from(project);
             graph.veryl(&parsed.veryl);
         }
 
+        let has_root_modules = graph.declared.iter().any(|(prj, _)| prj == &root_project);
         let tops: Vec<String> = graph
             .declared
             .difference(&graph.instantiated)
-            .cloned()
+            .filter(|(prj, _)| !has_root_modules || prj == &root_project)
+            .map(|(_, name)| name.clone())
             .collect();
         match tops.as_slice() {
             [only] => {

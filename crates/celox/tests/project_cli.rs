@@ -1681,3 +1681,152 @@ fn run_infers_sole_top_module_for_sv_and_veryl_and_rejects_ambiguity() {
     success(&output);
     assert!(vpi_out.is_file());
 }
+
+#[test]
+fn run_infers_veryl_top_across_project_sources_and_preserves_namespaces() {
+    // 1. Passing a non-top Veryl file inside a Veryl.toml project discovers
+    //    sibling sources and infers the real sole root (Tb, not Child).
+    let proj = tempfile::tempdir().unwrap();
+    let proj = proj.path();
+    fs::create_dir_all(proj.join("src")).unwrap();
+    fs::write(
+        proj.join("Veryl.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[build]\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        proj.join("src/child.veryl"),
+        r#"
+        module Child (
+            a: input logic<8>,
+            y: output logic<8>,
+        ) {
+            assign y = a + 8'd1;
+        }
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        proj.join("src/tb.veryl"),
+        r#"
+        #[test(Tb)]
+        module Tb {
+            inst clk: $tb::clock_gen;
+            var a: logic<8>;
+            var y: logic<8>;
+            inst u_child: Child (
+                a: a,
+                y: y,
+            );
+            initial {
+                a = 8'd41;
+                clk.next(1);
+                $display("project_tb y=%0d", y);
+                $finish();
+            }
+        }
+        "#,
+    )
+    .unwrap();
+
+    let output = invoke(proj, &["run", "src/child.veryl"]);
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("project_tb y=42"),
+        "expected sibling testbench Tb to be inferred and run: {stderr}"
+    );
+
+    // 2. Project and dependency modules sharing a bare name stay distinct:
+    //    instantiating `lib::Child` must not mark application `Child` as instantiated.
+    let ns = tempfile::tempdir().unwrap();
+    let ns = ns.path();
+    fs::create_dir_all(ns.join("src")).unwrap();
+    fs::create_dir_all(ns.join("lib/src")).unwrap();
+    fs::write(
+        ns.join("Veryl.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[build]\nsources = [\"src\"]\n\n[dependencies]\nlib = { path = \"lib\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        ns.join("Veryl.lock"),
+        "version = 1\n\n[[projects]]\nname = \"lib\"\nsource = \"lib\"\ndependencies = []\n\n[projects.properties]\n",
+    )
+    .unwrap();
+    fs::write(
+        ns.join("lib/Veryl.toml"),
+        "[project]\nname = \"lib\"\nversion = \"0.1.0\"\n\n[build]\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        ns.join("lib/src/child.veryl"),
+        r#"
+        pub module Child (
+            a: input logic<8>,
+            y: output logic<8>,
+        ) {
+            assign y = a + 8'd2;
+        }
+
+        pub module UnusedLibModule (
+            a: input logic<8>,
+            y: output logic<8>,
+        ) {
+            assign y = a;
+        }
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        ns.join("src/child.veryl"),
+        r#"
+        module Child (
+            a: input logic<8>,
+            y: output logic<8>,
+        ) {
+            assign y = a + 8'd1;
+        }
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        ns.join("src/tb.veryl"),
+        r#"
+        #[test(Tb)]
+        module Tb {
+            inst clk: $tb::clock_gen;
+            var a: logic<8>;
+            var y: logic<8>;
+            inst u_child: lib::Child (
+                a: a,
+                y: y,
+            );
+            initial {
+                a = 8'd40;
+                clk.next(1);
+                $display("dep_tb y=%0d", y);
+                $finish();
+            }
+        }
+        "#,
+    )
+    .unwrap();
+
+    // Both application roots (Child and Tb) are uninstantiated -> must report ambiguity.
+    let output = invoke(ns, &["run", "src/tb.veryl"]);
+    rejected(
+        &output,
+        "multiple top-level Veryl modules found (Child, Tb)",
+    );
+
+    // Removing the uninstantiated application Child leaves Tb as the sole application root,
+    // even though the dependency still declares UnusedLibModule.
+    fs::remove_file(ns.join("src/child.veryl")).unwrap();
+    let output = invoke(ns, &["run", "src/tb.veryl"]);
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("dep_tb y=42"),
+        "expected Tb to run using lib::Child: {stderr}"
+    );
+}
