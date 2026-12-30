@@ -164,6 +164,7 @@ impl SimulatorOptions {
             && self.optimize_options.parallel_lanes() == 1
             && !self.four_state
             && !self.native_force_support
+            && !self.observable_updates
             && self.signal_access.force_signals.is_empty()
     }
 }
@@ -184,6 +185,9 @@ mod tests {
         options.native_force_support = true;
         assert!(!options.allows_native_packing(true, false));
         options.native_force_support = false;
+        options.observable_updates = true;
+        assert!(!options.allows_native_packing(true, false));
+        options.observable_updates = false;
         options.signal_access.force_signals.push("top.x".into());
         assert!(!options.allows_native_packing(true, false));
         options.signal_access.force_signals.clear();
