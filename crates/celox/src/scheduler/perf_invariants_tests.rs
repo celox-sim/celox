@@ -893,11 +893,75 @@ endmodule"#;
     }
 }
 
-/// One physical clock, including a sensed opposite edge, and a retained
-/// value feeding a deferred datapath. Changing q must rearm the latch
-/// even if the full settle is already pending.
+/// One physical clock, including a sensed opposite edge that writes a settle
+/// input (`rst`) via a `Pending` domain, and a retained value feeding a
+/// deferred datapath. Because `negedge clk` mutates `rst` without settling
+/// first, the eager latch slice must stay active; unchanged pass boundaries
+/// still reuse it while `clock_data` and `two_clocks` stay conservative.
 #[test]
 fn single_clock_reuses_only_unchanged_eager_settles() {
+    let source = r#"
+`timescale 1ns/1ns
+module top;
+  bit clk, rst=1;
+  bit [15:0] q=1, held, x;
+  int unsigned n;
+  always #5 clk = ~clk;
+  always @(negedge clk) if (rst) rst <= 0;
+  always_latch if (q[0] && !rst) held = q;
+  always_comb begin
+    x = held ^ q;
+    for (int i = 0; i < 8; ++i)
+        x = {x[12:0], x[15:13]} + (q ^ i[15:0]);
+  end
+  always @(posedge clk) if (!rst) begin
+    q <= x ^ (n[0] ? 16'hac13 : 16'h9d14);
+    n <= n + 1;
+    if (n == 63) begin
+      $display("%h %h %h", q, held, x);
+      $finish;
+    end
+  end
+endmodule
+"#;
+    let clock_data = source.replace("if (q[0] && !rst)", "if (q[0] && !rst && clk)");
+    let two_clocks = source.replace("bit clk,", "bit clk2, clk,").replace(
+        "always @(negedge clk)",
+        "always #7 clk2 = ~clk2; always @(negedge clk2)",
+    );
+    for four_state in [false, true] {
+        for sv in [source, clock_data.as_str(), two_clocks.as_str()] {
+            verify_differential(sv, four_state, &[12, 55, 250, 1500]);
+        }
+    }
+
+    let (profile, _) = run_profiled(source, false, 1500);
+    let full = profile.count(ActivationKind::Settle, "dirty", "").unwrap();
+    let inputs = profile
+        .count(ActivationKind::Settle, "dirty: inputs", "")
+        .unwrap();
+    let eager = profile
+        .count(ActivationKind::EagerSettle, "dirty", "")
+        .unwrap();
+    assert_eq!(full, inputs);
+    // `posedge` and `negedge` both dirty `settle_reads`, so eager runs once
+    // per edge (~129) rather than also repeating at every process-phase pass.
+    assert!((126..=132).contains(&eager), "{eager} eager settles");
+    // Additional clocks and clocks used as data stay conservative.
+    for sv in [&clock_data, &two_clocks] {
+        let (profile, _) = run_profiled(sv, false, 1500);
+        let guarded = profile
+            .count(ActivationKind::EagerSettle, "dirty", "")
+            .unwrap();
+        assert!(guarded >= 2 * eager - 5, "{guarded} vs {eager}");
+    }
+}
+
+/// When every writer of settle inputs settles before writing (no other domain,
+/// kernel, or clock mutates `settle_reads` while a settle is pending), the
+/// eager slice is redundant and omitted entirely while keeping exact semantics.
+#[test]
+fn settle_before_write_schedule_omits_redundant_eager_settle() {
     let source = r#"
 `timescale 1ns/1ns
 module top;
@@ -922,33 +986,125 @@ module top;
   end
 endmodule
 "#;
-    let clock_data = source.replace("if (q[0])", "if (q[0] && clk)");
-    let two_clocks = source.replace("bit clk,", "bit clk2, clk,").replace(
-        "always @(negedge clk)",
-        "always #7 clk2 = ~clk2; always @(negedge clk2)",
-    );
+    let single_edge = r#"
+`timescale 1ns/1ns
+module top;
+  bit clk;
+  bit [15:0] q=1, held, x;
+  int unsigned n;
+  always #5 clk = ~clk;
+  always_latch if (q[0]) held = q;
+  always_comb begin
+    x = held ^ q;
+    for (int i = 0; i < 8; ++i)
+        x = {x[12:0], x[15:13]} + (q ^ i[15:0]);
+  end
+  always @(posedge clk) begin
+    q <= x ^ (n[0] ? 16'hac13 : 16'h9d14);
+    n <= n + 1;
+    if (n == 63) begin
+      $display("%h %h %h", q, held, x);
+      $finish;
+    end
+  end
+endmodule
+"#;
+    // Negative control: `negedge clk` mutates `en` (a settle input) without
+    // settling first, so the latch MUST still run eagerly after `posedge clk`.
+    let negedge_mutates_latch_input = r#"
+`timescale 1ns/1ns
+module top;
+  bit clk, en = 1;
+  bit [15:0] q = 1, held, x;
+  int unsigned n;
+  always #5 clk = ~clk;
+  always @(negedge clk) en <= ~en;
+  always_latch if (en) held = q;
+  always_comb begin
+    x = held ^ q;
+    for (int i = 0; i < 8; ++i)
+        x = {x[12:0], x[15:13]} + (q ^ i[15:0]);
+  end
+  always @(posedge clk) begin
+    q <= x ^ (n[0] ? 16'hac13 : 16'h9d14);
+    n <= n + 1;
+    if (n == 63) begin
+      $display("%h %h %h", q, held, x);
+      $finish;
+    end
+  end
+endmodule
+"#;
+    let startup_gated_comb = r#"
+`timescale 1ns/1ns
+module top;
+  bit clk;
+  bit [15:0] q = 1, x, y;
+  int unsigned n;
+  always #5 clk = ~clk;
+  initial q = 16'h1234;
+  always_comb begin
+    if (q[0]) y = q;
+    x = y ^ q;
+    for (int i = 0; i < 8; ++i)
+        x = {x[12:0], x[15:13]} + (q ^ i[15:0]);
+  end
+  always @(posedge clk) begin
+    q <= x ^ (n[0] ? 16'hac13 : 16'h9d14);
+    n <= n + 1;
+    if (n == 63) begin
+      $display("%h %h %h", q, y, x);
+      $finish;
+    end
+  end
+endmodule
+"#;
     for four_state in [false, true] {
-        for sv in [source, clock_data.as_str(), two_clocks.as_str()] {
+        for sv in [
+            source,
+            single_edge,
+            startup_gated_comb,
+            negedge_mutates_latch_input,
+        ] {
             verify_differential(sv, four_state, &[12, 55, 250, 1500]);
         }
     }
-
-    let (profile, _) = run_profiled(source, false, 1500);
-    let full = profile.count(ActivationKind::Settle, "dirty", "").unwrap();
-    let inputs = profile
-        .count(ActivationKind::Settle, "dirty: inputs", "")
-        .unwrap();
+    for sv in [source, single_edge, startup_gated_comb] {
+        let (profile, _) = run_profiled(sv, false, 1500);
+        let eager = profile
+            .count(ActivationKind::EagerSettle, "dirty", "")
+            .unwrap_or(0);
+        let requests = profile
+            .count(
+                ActivationKind::EagerSettle,
+                "requests",
+                "domains: after domains",
+            )
+            .unwrap_or(0);
+        let eval_apply = profile
+            .count(ActivationKind::Domain, "eval_apply", "clk")
+            .unwrap_or(0);
+        let eval_only = profile
+            .count(ActivationKind::Domain, "eval_only", "clk")
+            .unwrap_or(0);
+        let apply = profile
+            .count(ActivationKind::Domain, "apply", "clk")
+            .unwrap_or(0);
+        assert_eq!(eager, 0, "expected redundant eager settle to be omitted");
+        assert_eq!(requests, 0, "expected no eager settle dispatch");
+        assert!(
+            eval_apply >= 60,
+            "expected termination guard to keep eval_apply fast path, got {eval_apply}"
+        );
+        assert_eq!(eval_only, 1, "expected only the terminating cycle to split");
+        assert_eq!(apply, 0, "expected terminating cycle to stop before apply");
+    }
+    let (profile, _) = run_profiled(negedge_mutates_latch_input, false, 1500);
     let eager = profile
         .count(ActivationKind::EagerSettle, "dirty", "")
-        .unwrap();
-    assert_eq!(full, inputs);
-    assert!((63..=67).contains(&eager), "{eager} eager settles");
-    // Additional clocks and clocks used as data stay conservative.
-    for sv in [&clock_data, &two_clocks] {
-        let (profile, _) = run_profiled(sv, false, 1500);
-        let guarded = profile
-            .count(ActivationKind::EagerSettle, "dirty", "")
-            .unwrap();
-        assert!(guarded > 3 * eager, "{guarded} vs {eager}");
-    }
+        .unwrap_or(0);
+    assert!(
+        eager >= 63,
+        "expected eager settle to be preserved when negedge mutates settle input, got {eager}"
+    );
 }
