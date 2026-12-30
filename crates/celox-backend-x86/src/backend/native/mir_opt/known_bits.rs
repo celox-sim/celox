@@ -247,20 +247,69 @@ fn comparison_selection(inst: &MInst, bits: impl Fn(VReg) -> KnownBits) -> Optio
     condition.map(|condition| if condition { true_val } else { false_val })
 }
 
-fn instruction_bits(inst: &MInst, facts: &[KnownBits]) -> KnownBits {
+fn instruction_bits(
+    inst: &MInst,
+    facts: &[KnownBits],
+    load_known_bits: &HashMap<VReg, (bool, BaseReg, i32, OpSize, u8)>,
+) -> KnownBits {
     let bits = |value: VReg| facts[value.0 as usize];
     let low32 = u64::from(u32::MAX);
     match inst {
         MInst::LoadImm { value, .. } => KnownBits::constant(*value),
-        MInst::Load { size, .. }
-        | MInst::LoadIndexed { size, .. }
-        | MInst::LoadPtr { size, .. }
-        | MInst::LoadPtrIndexed { size, .. } => {
+        MInst::Load {
+            dst,
+            base,
+            offset,
+            size,
+        } => {
+            let mask = load_known_bits
+                .get(dst)
+                .filter(|&&(indexed, b, off, sz, _)| {
+                    !indexed && b == *base && off == *offset && sz == *size
+                })
+                .map_or_else(
+                    || machine_width_mask(*size),
+                    |&(_, _, _, _, width)| {
+                        if width == 0 {
+                            0
+                        } else {
+                            u64::MAX >> (64 - u32::from(width))
+                        }
+                    },
+                );
+            KnownBits::default().truncate(mask)
+        }
+        MInst::LoadIndexed {
+            dst,
+            base,
+            offset,
+            size,
+            ..
+        } => {
+            let mask = load_known_bits
+                .get(dst)
+                .filter(|&&(indexed, b, off, sz, _)| {
+                    indexed && b == *base && off == *offset && sz == *size
+                })
+                .map_or_else(
+                    || machine_width_mask(*size),
+                    |&(_, _, _, _, width)| {
+                        if width == 0 {
+                            0
+                        } else {
+                            u64::MAX >> (64 - u32::from(width))
+                        }
+                    },
+                );
+            KnownBits::default().truncate(mask)
+        }
+        MInst::LoadPtr { size, .. } | MInst::LoadPtrIndexed { size, .. } => {
             KnownBits::default().truncate(machine_width_mask(*size))
         }
         MInst::Mov { src, .. } => bits(*src),
         MInst::Mov32 { src, .. } => bits(*src).truncate(low32),
         MInst::BitNot { src, .. } => bits(*src).not(),
+        MInst::Neg { src, .. } => KnownBits::constant(0).sub(bits(*src)),
         MInst::And { lhs, rhs, .. } => bits(*lhs).and(bits(*rhs)),
         MInst::And32 { lhs, rhs, .. } => bits(*lhs).and(bits(*rhs)).truncate(low32),
         MInst::AndImm { src, imm, .. } => bits(*src).and(KnownBits::constant(*imm)),
@@ -397,7 +446,7 @@ fn propagate_in_order(func: &MFunction, facts: &mut [KnownBits]) -> Vec<VReg> {
                 read[src.0 as usize] = true;
             }
             let index = dst.0 as usize;
-            let computed = instruction_bits(inst, facts);
+            let computed = instruction_bits(inst, facts, &func.load_known_bits);
             if facts[index].refine(computed) && read[index] {
                 late.push(dst);
             }
@@ -463,9 +512,11 @@ fn analyze(func: &MFunction) -> Vec<KnownBits> {
                 .map(|(_, source)| facts[source.0 as usize])
                 .reduce(KnownBits::join)
                 .unwrap_or_default(),
-            Some(ValueDefinition::Instruction { block, instruction }) => {
-                instruction_bits(&func.blocks[block].insts[instruction], &facts)
-            }
+            Some(ValueDefinition::Instruction { block, instruction }) => instruction_bits(
+                &func.blocks[block].insts[instruction],
+                &facts,
+                &func.load_known_bits,
+            ),
             None => continue,
         };
         if facts[index].refine(computed) {
@@ -503,6 +554,23 @@ fn bit_fold_inserts_helpers_before_their_users_and_reuses_block_storage() {
     }
 }
 
+/// If `vreg` is `(-b) & mask` where `b` is a boolean (`0` or `1`), return `(b, mask)`.
+fn bit_scatter_source(
+    vreg: VReg,
+    definitions: &HashMap<VReg, MInst>,
+    facts: &[KnownBits],
+) -> Option<(VReg, u64)> {
+    let (inner, mask) = match definitions.get(&vreg)? {
+        MInst::AndImm { src, imm, .. } => (*src, *imm),
+        MInst::AndImm32 { src, imm, .. } => (*src, u64::from(*imm)),
+        _ => return None,
+    };
+    let MInst::Neg { src: b, .. } = *definitions.get(&inner)? else {
+        return None;
+    };
+    (facts[b.0 as usize].zero & !1 == !1).then_some((b, mask))
+}
+
 /// Resolve fixed portions of dynamic bit addresses before allocation. For
 /// example, `(index * 288 + 163) & 7` is always 3, so it needs neither an
 /// address-dependent mask nor a variable shift in the generated code. Move
@@ -510,18 +578,35 @@ fn bit_fold_inserts_helpers_before_their_users_and_reuses_block_storage() {
 /// prove that the original multiply/add/left shift cannot wrap.
 pub(super) fn fold(func: &mut MFunction) {
     let facts = analyze(func);
-    let definitions = func
-        .blocks
-        .iter()
-        .flat_map(|block| &block.insts)
-        .filter_map(|inst| match inst {
-            MInst::ShlImm { .. }
-            | MInst::AddImm { .. }
-            | MInst::Mul { .. }
-            | MInst::MulImm { .. } => Some((inst.def().unwrap(), inst.clone())),
-            _ => None,
-        })
-        .collect::<HashMap<_, _>>();
+    let mut uses = vec![0usize; facts.len()];
+    let mut definitions = HashMap::default();
+    for block in &func.blocks {
+        for phi in &block.phis {
+            for &(_, src) in &phi.sources {
+                uses[src.0 as usize] += 1;
+            }
+        }
+        for inst in &block.insts {
+            for src in inst.uses() {
+                uses[src.0 as usize] += 1;
+            }
+            if matches!(
+                inst,
+                MInst::ShlImm { .. }
+                    | MInst::ShrImm { .. }
+                    | MInst::AddImm { .. }
+                    | MInst::Mul { .. }
+                    | MInst::MulImm { .. }
+                    | MInst::AndImm { .. }
+                    | MInst::AndImm32 { .. }
+                    | MInst::Neg { .. }
+                    | MInst::Or { .. }
+                    | MInst::Or32 { .. }
+            ) {
+                definitions.insert(inst.def().unwrap(), inst.clone());
+            }
+        }
+    }
     let mut additions = Vec::new();
     for block in &mut func.blocks {
         for (index, inst) in block.insts.iter_mut().enumerate() {
@@ -592,7 +677,9 @@ pub(super) fn fold(func: &mut MFunction) {
                 let true_bits = facts[true_val.0 as usize];
                 let false_bits = facts[false_val.0 as usize];
                 let is_boolean = |bits: KnownBits| bits.zero & !1 == !1;
-                if let Some(condition) = condition.truth() {
+                if true_val == false_val {
+                    *inst = MInst::Mov { dst, src: true_val };
+                } else if let Some(condition) = condition.truth() {
                     *inst = MInst::Mov {
                         dst,
                         src: if condition { true_val } else { false_val },
@@ -680,6 +767,136 @@ pub(super) fn fold(func: &mut MFunction) {
                     lhs: *shifted_src,
                     rhs: *base_shift,
                 };
+            } else if let MInst::Shr { dst, lhs, rhs } = *inst
+                && let Some(c) = facts[lhs.0 as usize].value()
+                && let Some(MInst::AddImm {
+                    src: base_shift,
+                    imm: add_k @ 1..=63,
+                    ..
+                }) = definitions.get(&rhs)
+                && c.trailing_zeros() >= *add_k as u32
+                && (!facts[base_shift.0 as usize].zero) < u64::from(64 - *add_k as u8)
+            {
+                let shifted_c = c >> (*add_k as u32);
+                let Some(imm_vreg) = try_alloc_helper(
+                    &mut func.vregs,
+                    &mut func.spill_descs,
+                    SpillDesc::remat(shifted_c),
+                ) else {
+                    continue;
+                };
+                before(MInst::LoadImm {
+                    dst: imm_vreg,
+                    value: shifted_c,
+                });
+                *inst = MInst::Shr {
+                    dst,
+                    lhs: imm_vreg,
+                    rhs: *base_shift,
+                };
+            } else if let MInst::AndImm { dst, src, imm } = *inst {
+                if imm == 1
+                    && let Some(MInst::ShrImm {
+                        src: inner,
+                        imm: shift,
+                        ..
+                    }) = definitions.get(&src)
+                    && *shift < 64
+                    && let Some((b, smask)) = bit_scatter_source(*inner, &definitions, &facts)
+                    && (smask >> *shift) & 1 == 1
+                {
+                    *inst = MInst::Mov { dst, src: b };
+                } else if let Some(or_inst @ (MInst::Or { .. } | MInst::Or32 { .. })) =
+                    definitions.get(&src)
+                {
+                    let (lhs, rhs, or_mask) = match *or_inst {
+                        MInst::Or { lhs, rhs, .. } => (lhs, rhs, u64::MAX),
+                        MInst::Or32 { lhs, rhs, .. } => (lhs, rhs, u64::from(u32::MAX)),
+                        _ => unreachable!(),
+                    };
+                    let eff_mask = imm & or_mask;
+                    let lhs_bits = (!facts[lhs.0 as usize].zero) & or_mask;
+                    let rhs_bits = (!facts[rhs.0 as usize].zero) & or_mask;
+                    if lhs_bits & eff_mask == 0 {
+                        *inst = if (!facts[rhs.0 as usize].zero) & !eff_mask == 0 {
+                            MInst::Mov { dst, src: rhs }
+                        } else if eff_mask <= u64::from(u32::MAX) {
+                            MInst::AndImm32 {
+                                dst,
+                                src: rhs,
+                                imm: eff_mask as u32,
+                            }
+                        } else {
+                            MInst::AndImm {
+                                dst,
+                                src: rhs,
+                                imm: eff_mask,
+                            }
+                        };
+                    } else if rhs_bits & eff_mask == 0 {
+                        *inst = if (!facts[lhs.0 as usize].zero) & !eff_mask == 0 {
+                            MInst::Mov { dst, src: lhs }
+                        } else if eff_mask <= u64::from(u32::MAX) {
+                            MInst::AndImm32 {
+                                dst,
+                                src: lhs,
+                                imm: eff_mask as u32,
+                            }
+                        } else {
+                            MInst::AndImm {
+                                dst,
+                                src: lhs,
+                                imm: eff_mask,
+                            }
+                        };
+                    }
+                }
+            } else if let MInst::AndImm32 { dst, src, imm } = *inst {
+                let mask = u64::from(imm);
+                if mask == 1
+                    && let Some(MInst::ShrImm {
+                        src: inner,
+                        imm: shift,
+                        ..
+                    }) = definitions.get(&src)
+                    && *shift < 64
+                    && let Some((b, smask)) = bit_scatter_source(*inner, &definitions, &facts)
+                    && (smask >> *shift) & 1 == 1
+                {
+                    *inst = MInst::Mov { dst, src: b };
+                } else if let Some(or_inst @ (MInst::Or { .. } | MInst::Or32 { .. })) =
+                    definitions.get(&src)
+                {
+                    let (lhs, rhs, or_mask) = match *or_inst {
+                        MInst::Or { lhs, rhs, .. } => (lhs, rhs, u64::MAX),
+                        MInst::Or32 { lhs, rhs, .. } => (lhs, rhs, u64::from(u32::MAX)),
+                        _ => unreachable!(),
+                    };
+                    let eff_mask = mask & or_mask;
+                    let lhs_bits = (!facts[lhs.0 as usize].zero) & or_mask;
+                    let rhs_bits = (!facts[rhs.0 as usize].zero) & or_mask;
+                    if lhs_bits & eff_mask == 0 {
+                        *inst = if (!facts[rhs.0 as usize].zero) & !eff_mask == 0 {
+                            MInst::Mov { dst, src: rhs }
+                        } else {
+                            MInst::AndImm32 {
+                                dst,
+                                src: rhs,
+                                imm: eff_mask as u32,
+                            }
+                        };
+                    } else if rhs_bits & eff_mask == 0 {
+                        *inst = if (!facts[lhs.0 as usize].zero) & !eff_mask == 0 {
+                            MInst::Mov { dst, src: lhs }
+                        } else {
+                            MInst::AndImm32 {
+                                dst,
+                                src: lhs,
+                                imm: eff_mask as u32,
+                            }
+                        };
+                    }
+                }
             } else if let MInst::ShrImm {
                 dst,
                 src,
@@ -687,6 +904,68 @@ pub(super) fn fold(func: &mut MFunction) {
             } = *inst
             {
                 match definitions.get(&src) {
+                    Some(MInst::ShrImm {
+                        src: inner,
+                        imm: k1,
+                        ..
+                    }) => {
+                        let total = u16::from(*k1) + u16::from(shift);
+                        *inst = if total < 64 {
+                            MInst::ShrImm {
+                                dst,
+                                src: *inner,
+                                imm: total as u8,
+                            }
+                        } else {
+                            MInst::LoadImm { dst, value: 0 }
+                        };
+                    }
+                    Some(MInst::AndImm { src: inner, .. } | MInst::AndImm32 { src: inner, .. }) => {
+                        let mask = match definitions.get(&src) {
+                            Some(MInst::AndImm { imm, .. }) => *imm,
+                            Some(MInst::AndImm32 { imm, .. }) => u64::from(*imm),
+                            _ => unreachable!(),
+                        };
+                        if let Some((b, smask)) = bit_scatter_source(src, &definitions, &facts)
+                            && (smask >> shift) == 1
+                        {
+                            *inst = MInst::Mov { dst, src: b };
+                        } else if let Some(MInst::ShrImm {
+                            src: root, imm: k1, ..
+                        }) = definitions.get(inner)
+                            && let total = u16::from(*k1) + u16::from(shift)
+                            && total < 64
+                        {
+                            let shifted_mask = mask >> shift;
+                            if ((!facts[root.0 as usize].zero) >> total) & !shifted_mask == 0 {
+                                *inst = MInst::ShrImm {
+                                    dst,
+                                    src: *root,
+                                    imm: total as u8,
+                                };
+                            } else if uses[src.0 as usize] == 1
+                                && shifted_mask <= u64::from(u32::MAX)
+                            {
+                                let Some(shifted) = try_alloc_helper(
+                                    &mut func.vregs,
+                                    &mut func.spill_descs,
+                                    SpillDesc::transient(),
+                                ) else {
+                                    continue;
+                                };
+                                before(MInst::ShrImm {
+                                    dst: shifted,
+                                    src: *root,
+                                    imm: total as u8,
+                                });
+                                *inst = MInst::AndImm32 {
+                                    dst,
+                                    src: shifted,
+                                    imm: shifted_mask as u32,
+                                };
+                            }
+                        }
+                    }
                     Some(MInst::ShlImm { src, imm, .. })
                         if *imm < 64 && !facts[src.0 as usize].zero <= (u64::MAX >> imm) =>
                     {

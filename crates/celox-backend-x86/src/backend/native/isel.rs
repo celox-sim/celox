@@ -1765,8 +1765,44 @@ fn lower_execution_unit_for_target(
     }
     let saved_wide_regs = std::mem::take(&mut ctx.wide_regs);
     let saved_wide_masks = std::mem::take(&mut ctx.wide_masks);
+    let saved_known_bits = std::mem::take(&mut ctx.known_bits);
     let wide_value_verifications = ctx.wide_value_verifications;
     drop(ctx); // Release borrows on func
+
+    for block in &func.blocks {
+        for inst in &block.insts {
+            match *inst {
+                MInst::Load {
+                    dst,
+                    base,
+                    offset,
+                    size,
+                } => {
+                    if let Some(&width) = saved_known_bits.get(&dst)
+                        && width < size.bytes() as usize * 8
+                    {
+                        func.load_known_bits
+                            .insert(dst, (false, base, offset, size, width as u8));
+                    }
+                }
+                MInst::LoadIndexed {
+                    dst,
+                    base,
+                    offset,
+                    size,
+                    ..
+                } => {
+                    if let Some(&width) = saved_known_bits.get(&dst)
+                        && width < size.bytes() as usize * 8
+                    {
+                        func.load_known_bits
+                            .insert(dst, (true, base, offset, size, width as u8));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 
     // Build phi nodes from SIR block params and predecessor terminators.
     // For each SIR block with params, find all predecessors that pass args.
