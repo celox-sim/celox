@@ -283,6 +283,113 @@ fn simulates_systemverilog_always_ff() {
     assert_eq!(sim.get(q), 1u8.into());
 }
 
+#[test]
+fn case_decision_tree_preserves_context_width_unknown_selector_and_impure_default() {
+    let source = r#"
+        module Top(
+            input  logic       clk,
+            input  logic [1:0] a,
+            input  logic [1:0] b,
+            input  logic [1:0] sel,
+            output logic [3:0] sum_out,
+            output logic [3:0] unk_out,
+            output logic [3:0] oob_out,
+            output logic [3:0] call_out,
+            output logic [7:0] bumps
+        );
+            function automatic int bump();
+                bumps = bumps + 8'd1;
+                return 0;
+            endfunction
+
+            task automatic t(input int unused = bump(), input logic [3:0] value = 4'd1);
+                call_out = value;
+            endtask
+
+            always_ff @(posedge clk) begin
+                // Context-determined selector `a + b` must widen to the 32-bit
+                // unsized labels so 2 + 2 == 4 takes default instead of 0.
+                case (a + b)
+                    0: sum_out <= 4'd1;
+                    1: sum_out <= 4'd2;
+                    2: sum_out <= 4'd3;
+                    3: sum_out <= 4'd4;
+                    default: sum_out <= 4'd9;
+                endcase
+
+                // Exact `case` with a literal X in the selector must still take
+                // `default` in two-state mode rather than rewriting 1'bx to 0.
+                case ({a[0], 1'bx})
+                    2'b00: unk_out <= 4'd1;
+                    2'b01: unk_out <= 4'd2;
+                    2'b10: unk_out <= 4'd3;
+                    2'b11: unk_out <= 4'd4;
+                    default: unk_out <= 4'd7;
+                endcase
+
+                // Exact `case` with an out-of-range constant select on a
+                // `logic` vector must preserve bit 2 as X and take `default`.
+                case (a[2:1])
+                    2'b00: oob_out <= 4'd1;
+                    2'b01: oob_out <= 4'd2;
+                    2'b10: oob_out <= 4'd3;
+                    2'b11: oob_out <= 4'd4;
+                    default: oob_out <= 4'd11;
+                endcase
+
+                // Erasing a pure explicit unused argument `0` must not collide
+                // with an omitted argument whose default calls `bump()`.
+                case (sel)
+                    2'd0: t(0, 4'd5);
+                    2'd1: t(, 4'd5);
+                    2'd2: t(1, 4'd5);
+                    2'd3: t(2, 4'd5);
+                endcase
+            end
+        endmodule
+    "#;
+    let mut sim = Simulator::from_sv_sources(vec![(source, Path::new("case_dt.sv"))], "Top")
+        .build_native()
+        .unwrap();
+    let clk = sim.event("clk");
+    let a = sim.signal("a");
+    let b = sim.signal("b");
+    let sel = sim.signal("sel");
+    let sum_out = sim.signal("sum_out");
+    let unk_out = sim.signal("unk_out");
+    let oob_out = sim.signal("oob_out");
+    let call_out = sim.signal("call_out");
+    let bumps = sim.signal("bumps");
+
+    sim.modify(|io| {
+        io.set(a, 2u8);
+        io.set(b, 2u8);
+        io.set(sel, 0u8);
+    })
+    .unwrap();
+    sim.tick(clk).unwrap();
+    assert_eq!(sim.get(sum_out), 9u8.into());
+    assert_eq!(sim.get(unk_out), 7u8.into());
+    assert_eq!(sim.get(oob_out), 11u8.into());
+    assert_eq!(sim.get(call_out), 5u8.into());
+    assert_eq!(sim.get(bumps), 0u8.into());
+
+    sim.modify(|io| io.set(sel, 1u8)).unwrap();
+    sim.tick(clk).unwrap();
+    assert_eq!(sim.get(call_out), 5u8.into());
+    assert_eq!(sim.get(bumps), 1u8.into());
+
+    sim.modify(|io| {
+        io.set(a, 1u8);
+        io.set(b, 2u8);
+        io.set(sel, 2u8);
+    })
+    .unwrap();
+    sim.tick(clk).unwrap();
+    assert_eq!(sim.get(sum_out), 4u8.into());
+    assert_eq!(sim.get(bumps), 1u8.into());
+}
+
 #[path = "frontends/systemverilog/floating_point.rs"]
 mod floating_point;
 
