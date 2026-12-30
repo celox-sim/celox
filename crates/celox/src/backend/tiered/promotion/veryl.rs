@@ -233,6 +233,7 @@ impl Host {
         native.signals = signals;
         std::mem::swap(self.files_mut(), native.files_mut());
         std::mem::swap(&mut self.stochastic_queues, &mut native.stochastic_queues);
+        native.coverage_db = std::mem::take(&mut self.coverage_db);
         native.warnings = std::mem::take(&mut self.warnings);
         native.native.service_calls = self.native.service_calls;
         let backend = &mut native.backend;

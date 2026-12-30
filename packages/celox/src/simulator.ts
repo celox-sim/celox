@@ -20,6 +20,8 @@ import {
 } from "./napi-helpers.js";
 import type {
 	ClockEdge,
+	CoverageDatabase,
+	CoverageReport,
 	CreateResult,
 	EventHandle,
 	FourStateValue,
@@ -722,6 +724,62 @@ export class Simulator<P = Record<string, unknown>> {
 		}
 		this._handle.loadState(bytes);
 		this._state.dirty = false;
+	}
+
+	/**
+	 * Return the covergroup coverage of the simulator (IEEE 1800-2023 clause 19).
+	 */
+	coverage(): CoverageReport {
+		this.ensureAlive();
+		if (!this._handle.coverage) {
+			throw new Error("This simulator does not support coverage reports");
+		}
+		return this._handle.coverage();
+	}
+
+	/**
+	 * Export the portable, mergeable covergroup coverage database
+	 * (`celox::CoverageDatabase`, IEEE 1800-2023 19.9).
+	 */
+	coverageDatabase(): CoverageDatabase {
+		this.ensureAlive();
+		if (!this._handle.coverageDatabase) {
+			throw new Error("This simulator does not support coverage databases");
+		}
+		return this._handle.coverageDatabase();
+	}
+
+	/** Save the coverage database to `path` as pretty-printed JSON. */
+	saveCoverageDb(path: string): void {
+		this.ensureAlive();
+		if (!this._handle.saveCoverageDb) {
+			throw new Error("This simulator does not support coverage databases");
+		}
+		this._handle.saveCoverageDb(path);
+	}
+
+	/**
+	 * Load a coverage database from `path` and merge its type-level coverage
+	 * into this simulator (IEEE 1800-2023 19.9).
+	 */
+	loadCoverageDb(path: string): void {
+		this.ensureAlive();
+		if (!this._handle.loadCoverageDb) {
+			throw new Error("This simulator does not support coverage databases");
+		}
+		this._handle.loadCoverageDb(path);
+	}
+
+	/**
+	 * Merge an in-memory coverage database into this simulator's type-level
+	 * coverage (IEEE 1800-2023 19.9).
+	 */
+	loadCoverageDatabase(db: CoverageDatabase): void {
+		this.ensureAlive();
+		if (!this._handle.loadCoverageDatabase) {
+			throw new Error("This simulator does not support coverage databases");
+		}
+		this._handle.loadCoverageDatabase(db);
 	}
 
 	/** Release native resources. */

@@ -8,33 +8,65 @@ impl BodyBuilder<'_, '_, '_> {
     pub(super) fn method_call_statement(
         &mut self,
         root: celox_sv_syntax::ExprId,
-    ) -> Result<Option<Stmt>, AnalyzerError> {
+    ) -> Result<Option<Vec<Stmt>>, AnalyzerError> {
         let native = self.syntax().declarations();
         // `sample` of a covergroup (IEEE 1800-2023 19.8), and the uses of
         // its other predefined members as statements.
-        if let Some((name, mut args, arg_order)) =
-            covergroups::sample_statement(&self.tree, self.session, root, native, &self.dims)?
+        if let Some(covergroups::SampleCall {
+            name,
+            mut args,
+            arg_order,
+            guarded_handle,
+        }) = covergroups::sample_statement(&self.tree, self.session, root, native, &self.dims)?
         {
             for arg in args.iter_mut().flatten() {
                 self.rename_expr(arg);
             }
-            return Ok(Some(Stmt::Call {
+            if let Some(mut cg_expr) = guarded_handle {
+                self.rename_expr(&mut cg_expr);
+                let tmp = self.declare("$cg_recv", classes::unsigned_type(classes::HANDLE_WIDTH));
+                args[0] = Some(classes::object_call(
+                    ObjectOp::Load(covergroups::owner_field()),
+                    vec![Expr::Ident(tmp.clone())],
+                ));
+                return Ok(Some(vec![
+                    Stmt::Assign {
+                        lhs: LValue::Ident(tmp.clone()),
+                        rhs: cg_expr,
+                        nonblocking: false,
+                    },
+                    Stmt::If {
+                        condition: Expr::Binary {
+                            left: Box::new(Expr::Ident(tmp)),
+                            op: BinaryOp::Ne,
+                            right: Box::new(Expr::Literal("32'd0".into())),
+                        },
+                        then_body: vec![Stmt::Call {
+                            name,
+                            args,
+                            arg_order,
+                        }],
+                        else_body: Vec::new(),
+                    },
+                ]));
+            }
+            return Ok(Some(vec![Stmt::Call {
                 name,
                 args,
                 arg_order,
-            }));
+            }]));
         }
         if let Some(mut call) =
             covergroups::value(&self.tree, self.session, root, native, &self.dims, true)?
         {
             self.rename_expr(&mut call);
-            return Ok(Some(Stmt::Eval(call)));
+            return Ok(Some(vec![Stmt::Eval(call)]));
         }
         if let Some(mut call) =
             processes::value(&self.tree, self.session, root, native, &self.dims, true)?
         {
             self.rename_expr(&mut call);
-            return Ok(Some(Stmt::Eval(call)));
+            return Ok(Some(vec![Stmt::Eval(call)]));
         }
         if let Some(mut call) =
             semaphores::value(&self.tree, self.session, root, native, &self.dims, true)?
@@ -44,7 +76,7 @@ impl BodyBuilder<'_, '_, '_> {
             if events::blocks(&stmt) {
                 self.allow_timing("semaphore get")?;
             }
-            return Ok(Some(stmt));
+            return Ok(Some(vec![stmt]));
         }
         if let Some(mut call) =
             mailboxes::call(&self.tree, self.session, root, native, &self.dims, true)?
@@ -53,7 +85,7 @@ impl BodyBuilder<'_, '_, '_> {
                 self.allow_timing("mailbox put, get or peek")?;
             }
             call.rename(|expr| self.rename_expr(expr));
-            return call.statement(self.session).map(Some);
+            return call.statement(self.session).map(|stmt| Some(vec![stmt]));
         }
         // The rand_mode of a static rand property is one bit every object
         // shares (IEEE 1800-2023 18.8).
@@ -68,14 +100,14 @@ impl BodyBuilder<'_, '_, '_> {
             self.rename_expr(&mut enabled);
             let mut lhs = LValue::Ident(off);
             self.rename_lvalue(&mut lhs);
-            return Ok(Some(Stmt::Assign {
+            return Ok(Some(vec![Stmt::Assign {
                 lhs,
                 rhs: Expr::Unary {
                     op: UnaryOp::LogicNot,
                     expr: Box::new(enabled),
                 },
                 nonblocking: false,
-            }));
+            }]));
         }
         if let Some(mut call) = expression_binding::object_constraint_mode_call(
             &self.tree,
@@ -94,7 +126,7 @@ impl BodyBuilder<'_, '_, '_> {
             true,
         )?) {
             self.rename_expr(&mut call);
-            return Ok(Some(match call {
+            return Ok(Some(vec![match call {
                 Expr::Call {
                     callee: Callee::Subroutine(name),
                     args,
@@ -105,7 +137,7 @@ impl BodyBuilder<'_, '_, '_> {
                     arg_order,
                 },
                 call => Stmt::Eval(call),
-            }));
+            }]));
         }
         let call = match native.expression(root).kind {
             celox_sv_syntax::ExprKind::Call { .. } => {
@@ -184,11 +216,11 @@ impl BodyBuilder<'_, '_, '_> {
         else {
             return Err(unsupported("method call statement"));
         };
-        Ok(Some(Stmt::Call {
+        Ok(Some(vec![Stmt::Call {
             name,
             args,
             arg_order,
-        }))
+        }]))
     }
 
     /// `string = op(string, args)`: a method that updates the string it is
@@ -398,8 +430,8 @@ impl BodyBuilder<'_, '_, '_> {
                 self.rename_expr(&mut call);
                 return Ok(vec![Stmt::Eval(call)]);
             }
-            if let Some(call) = self.method_call_statement(query_root)? {
-                return Ok(vec![call]);
+            if let Some(stmts) = self.method_call_statement(query_root)? {
+                return Ok(stmts);
             }
             if let celox_sv_syntax::ExprKind::Call { expression, .. } =
                 self.syntax().declarations().expression(query_root).kind
@@ -796,38 +828,15 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 return Ok(vec![assertion_control::set(task == SystemTask::AssertOff)]);
             }
-            // The coverage database tasks name a database Celox does not
-            // keep: nothing is saved or loaded (19.9), which the source
-            // warns of (see `warnings::AnalyzerWarning::NoCoverageDatabase`),
-            // and the name is evaluated.
+            // IEEE 1800-2023 19.9: `$set_coverage_db_name` and `$load_coverage_db`.
+            // Constant functions ignore system task calls (13.4.3).
             system_functions::SystemCall::Task(
-                SystemTask::SetCoverageDbName | SystemTask::LoadCoverageDb,
+                task @ (SystemTask::SetCoverageDbName | SystemTask::LoadCoverageDb),
             ) => {
-                // A constant function ignores its system task calls
-                // (13.4.3).
                 if self.dims.constant_function_bodies {
                     return Ok(Vec::new());
                 }
-                let mut stmts = Vec::new();
-                for id in arguments.iter().filter_map(|arg| arg.value) {
-                    if matches!(
-                        declarations.expression(id).kind,
-                        celox_sv_syntax::ExprKind::Literal(_)
-                    ) {
-                        continue;
-                    }
-                    let mut value = expression_binding::bind_value(
-                        id,
-                        declarations,
-                        &self.tree,
-                        self.session,
-                        &self.dims,
-                        None,
-                    )?;
-                    self.rename_expr(&mut value);
-                    stmts.push(Stmt::Eval(value));
-                }
-                return Ok(stmts);
+                task
             }
             system_functions::SystemCall::Task(task) => task,
         };
@@ -964,6 +973,8 @@ impl BodyBuilder<'_, '_, '_> {
                         SystemTask::Readmem(_)
                         | SystemTask::Writemem(_)
                         | SystemTask::SdfAnnotate
+                        | SystemTask::SetCoverageDbName
+                        | SystemTask::LoadCoverageDb
                             if index == 0 =>
                         {
                             expression_binding::string_literal_content(text)
@@ -1041,7 +1052,12 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 let string_operand = match (task, index) {
                     (SystemTask::Timeformat, 2) => Some("suffix"),
-                    (SystemTask::SdfAnnotate, 0) => Some("filename"),
+                    (
+                        SystemTask::SdfAnnotate
+                        | SystemTask::SetCoverageDbName
+                        | SystemTask::LoadCoverageDb,
+                        0,
+                    ) => Some("filename"),
                     _ => None,
                 };
                 if let Some(operand) = string_operand {

@@ -18,6 +18,7 @@ import {
 	wrapDirectSimulationHandle,
 } from "./napi-helpers.js";
 import type {
+	CoverageDatabase,
 	CoverageReport,
 	CreateResult,
 	FourStateValue,
@@ -529,6 +530,63 @@ export class Simulation<P = Record<string, unknown>> {
 			throw new Error("This simulation does not support coverage reports");
 		}
 		return this._handle.coverage();
+	}
+
+	/**
+	 * Export the portable, mergeable covergroup coverage database
+	 * (`celox::CoverageDatabase`, IEEE 1800-2023 19.9).
+	 */
+	coverageDatabase(): CoverageDatabase {
+		this.ensureAlive();
+		if (!this._handle.coverageDatabase) {
+			throw new Error("This simulation does not support coverage databases");
+		}
+		return this._handle.coverageDatabase();
+	}
+
+	/** Save the coverage database to `path` as pretty-printed JSON. */
+	saveCoverageDb(path: string): void {
+		this.ensureAlive();
+		if (!this._handle.saveCoverageDb) {
+			throw new Error("This simulation does not support coverage databases");
+		}
+		this._handle.saveCoverageDb(path);
+	}
+
+	/**
+	 * Load a coverage database from `path` and merge its type-level coverage
+	 * into this simulation (IEEE 1800-2023 19.9).
+	 */
+	loadCoverageDb(path: string): void {
+		this.ensureAlive();
+		if (!this._handle.loadCoverageDb) {
+			throw new Error("This simulation does not support coverage databases");
+		}
+		this._handle.loadCoverageDb(path);
+	}
+
+	/**
+	 * Merge an in-memory coverage database into this simulation's type-level
+	 * coverage (IEEE 1800-2023 19.9).
+	 */
+	loadCoverageDatabase(db: CoverageDatabase): void {
+		this.ensureAlive();
+		if (!this._handle.loadCoverageDatabase) {
+			throw new Error("This simulation does not support coverage databases");
+		}
+		this._handle.loadCoverageDatabase(db);
+	}
+
+	/**
+	 * Configure the coverage database path saved automatically when the
+	 * simulation finishes, as `$set_coverage_db_name` does (IEEE 1800-2023 19.9).
+	 */
+	setCoverageDbName(path: string): void {
+		this.ensureAlive();
+		if (!this._handle.setCoverageDbName) {
+			throw new Error("This simulation does not support coverage databases");
+		}
+		this._handle.setCoverageDbName(path);
 	}
 
 	/**

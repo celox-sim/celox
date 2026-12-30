@@ -307,3 +307,97 @@ fn readmem_reads_what_writemem_wrote_through_the_simulations_file_system() {
     // takes its first.
     assert_eq!(lines, ["12 34", "12 12"]);
 }
+
+/// `$set_coverage_db_name` automatic saves and `$load_coverage_db` reads must
+/// route through the injected `FileSystem` rather than bypassing it with direct
+/// OS filesystem I/O (IEEE 1800-2023 19.9).
+#[test]
+fn coverage_db_tasks_use_injected_file_system() {
+    let seed_name = "celox_virtual_seed_19_9.ccdb";
+    let out_name = "celox_virtual_out_19_9.ccdb";
+    assert!(!Path::new(seed_name).exists());
+    assert!(!Path::new(out_name).exists());
+
+    // Run 1: auto-save to a virtual path inside `TestIo` (never touches host OS).
+    let src1 = format!(
+        r#"`timescale 1ns/1ns
+module Top;
+    bit x;
+    covergroup cg;
+        cp: coverpoint x {{ bins zero = {{0}}; bins one = {{1}}; }}
+    endgroup
+    cg c = new;
+    initial begin
+        $set_coverage_db_name("{seed_name}");
+        x = 0;
+        c.sample();
+        #1 $finish;
+    end
+endmodule
+"#
+    );
+    let mut sim1 = celox::Simulation::from_sv_sources(vec![(&src1, Path::new("cov1.sv"))], "Top")
+        .file_system(|| Box::<file_system::TestIo>::default())
+        .build()
+        .unwrap();
+    sim1.run_until(10).unwrap();
+    assert!(
+        !Path::new(seed_name).exists(),
+        "auto-save must not bypass injected FileSystem to touch host OS"
+    );
+    let mut restored_io1 = sim1
+        .file_io()
+        .prepare_restore(&sim1.file_io().try_snapshot().unwrap())
+        .unwrap();
+    let seed_json = restored_io1
+        .read_to_string(seed_name)
+        .expect("injected FileSystem must contain auto-saved seed DB");
+    let seed_db = celox::CoverageDatabase::from_json(&seed_json).unwrap();
+    assert!((seed_db.overall_coverage() - 50.0).abs() < 1e-9);
+
+    // Run 2: seed `TestIo` with `seed_json` only in memory, load via `$load_coverage_db`,
+    // sample the other bin, and auto-save combined coverage to `out_name`.
+    let src2 = format!(
+        r#"`timescale 1ns/1ns
+module Top(output int cov_pct, output int done);
+    bit x;
+    covergroup cg;
+        cp: coverpoint x {{ bins zero = {{0}}; bins one = {{1}}; }}
+    endgroup
+    cg c = new;
+    initial begin
+        $load_coverage_db("{seed_name}");
+        $set_coverage_db_name("{out_name}");
+        x = 1;
+        c.sample();
+        cov_pct = int'(cg::get_coverage());
+        done = 1;
+        #1 $finish;
+    end
+endmodule
+"#
+    );
+    let seed_bytes = seed_json.into_bytes();
+    let mut sim2 = celox::Simulation::from_sv_sources(vec![(&src2, Path::new("cov2.sv"))], "Top")
+        .file_system(move || {
+            Box::new(file_system::TestIo::default().with_file(seed_name, seed_bytes.clone()))
+        })
+        .build()
+        .unwrap();
+    sim2.run_until(10).unwrap();
+    assert_eq!(sim2.get(sim2.signal("done")), 1u32.into());
+    assert_eq!(sim2.get(sim2.signal("cov_pct")), 100u32.into());
+    assert!(
+        !Path::new(out_name).exists(),
+        "auto-save must not write to host OS when FileSystem is injected"
+    );
+    let mut restored_io2 = sim2
+        .file_io()
+        .prepare_restore(&sim2.file_io().try_snapshot().unwrap())
+        .unwrap();
+    let out_json = restored_io2
+        .read_to_string(out_name)
+        .expect("injected FileSystem must contain auto-saved output DB");
+    let out_db = celox::CoverageDatabase::from_json(&out_json).unwrap();
+    assert!((out_db.overall_coverage() - 100.0).abs() < 1e-9);
+}

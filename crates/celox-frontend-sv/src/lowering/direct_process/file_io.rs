@@ -10,6 +10,8 @@ pub(super) fn task(task: T) -> bool {
         T::Vcd(_)
             | T::SdfAnnotate
             | T::SdfPath
+            | T::SetCoverageDbName
+            | T::LoadCoverageDb
             | T::Writemem(_)
             | T::WritememContainer(..)
             | T::Fflush
@@ -90,6 +92,18 @@ pub(super) fn execute(
     let mut values = Vec::new();
     let mut strings = Vec::new();
     let operation = match task {
+        T::SetCoverageDbName | T::LoadCoverageDb => {
+            let file = input(plan, context, process, args.first()?, None)?;
+            let op = if task == T::SetCoverageDbName { 0 } else { 1 };
+            return host::call(
+                process,
+                HostRequestKind::CoverageDb,
+                op,
+                vec![file],
+                vec![],
+                vec![],
+            );
+        }
         T::SdfAnnotate => {
             let (file, fields) = procedural::sdf_arguments(args)?;
             let file = input(plan, context, process, file, None)?;

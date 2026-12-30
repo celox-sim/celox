@@ -153,6 +153,16 @@ export interface NativeFrontendSimulatorHandle
 	loadState?(bytes: Uint8Array): void;
 	/** Continue the waveform in a new VCD file. */
 	switchVcd?(path: string): void;
+	/** The covergroup coverage report as JSON (`celox::CoverageReport`). */
+	coverageJson?(): string;
+	/** The coverage database as JSON (`celox::CoverageDatabase`). */
+	coverageDbJson?(): string;
+	/** Save the coverage database to `path` as pretty-printed JSON. */
+	saveCoverageDb?(path: string): void;
+	/** Load a coverage database from `path` and merge its type-level coverage. */
+	loadCoverageDb?(path: string): void;
+	/** Load a coverage database from JSON and merge its type-level coverage. */
+	loadCoverageDbJson?(json: string): void;
 	initialMemoryBytes?: never;
 	combWasmBytes?: never;
 	eventWasmBytes?: never;
@@ -236,6 +246,16 @@ export interface NativeSimulatorHandle extends StringHeapAccess {
 	loadState?(bytes: Uint8Array): void;
 	/** Continue the waveform in a new VCD file. */
 	switchVcd?(path: string): void;
+	/** The covergroup coverage of the simulator. */
+	coverage?(): CoverageReport;
+	/** Export the portable, mergeable coverage database. */
+	coverageDatabase?(): CoverageDatabase;
+	/** Save the coverage database to `path`. */
+	saveCoverageDb?(path: string): void;
+	/** Load and merge a coverage database from `path`. */
+	loadCoverageDb?(path: string): void;
+	/** Load and merge an in-memory coverage database. */
+	loadCoverageDatabase?(db: CoverageDatabase): void;
 }
 
 /**
@@ -389,6 +409,112 @@ export interface BinReport {
 	covered: boolean;
 }
 
+/** Metadata for one simulation run recorded in a {@link CoverageDatabase}. */
+export interface CoverageDbRun {
+	name?: string;
+	toolVersion?: string;
+}
+
+/** Portable, mergeable covergroup coverage database (IEEE 1800-2023 19.9). */
+export interface CoverageDatabase {
+	formatVersion: number;
+	runs?: CoverageDbRun[];
+	covergroups: CoverageDbGroup[];
+}
+
+/** One covergroup type stored in a {@link CoverageDatabase}. */
+export interface CoverageDbGroup {
+	name: string;
+	/** Lossless 64-bit type key encoded as a decimal string (`"0"` matches by name). */
+	key?: string | number;
+	comment?: string;
+	weight?: number;
+	goal?: number;
+	mergeInstances?: boolean;
+	/** Whether type-level scoring uses merged `items` (e.g. after `$load_coverage_db`). */
+	mergedTypeScoring?: boolean;
+	samples?: number;
+	items: CoverageDbItem[];
+	instances?: CoverageDbInstance[];
+}
+
+/** Per-instance coverage stored in a {@link CoverageDbGroup}. */
+export interface CoverageDbInstance {
+	name: string;
+	comment?: string;
+	weight?: number;
+	goal?: number;
+	atLeast?: number;
+	perInstance?: boolean;
+	getInstCoverage?: boolean;
+	samples?: number;
+	items: CoverageDbItem[];
+}
+
+/** One crossed coverpoint axis in a {@link CoverageDbCrossShape}. */
+export interface CoverageDbCrossDim {
+	bins: string[];
+	classes?: number[];
+	classCount?: number;
+}
+
+/** Portable cross shape used to compute exact unions of automatic cross bins across runs. */
+export interface CoverageDbCrossShape {
+	dims: CoverageDbCrossDim[];
+	automaticRuns?: [number, number][];
+}
+
+/** One coverpoint or cross stored in a {@link CoverageDatabase}. */
+export interface CoverageDbItem {
+	name: string;
+	kind: "coverpoint" | "cross";
+	id?: number;
+	coverpoints?: string[];
+	comment?: string;
+	weight?: number;
+	goal?: number;
+	atLeast?: number;
+	bins: CoverageDbBin[];
+	autoBins?: CoverageDbBin[];
+	autoBinTotal?: number;
+	autoShapes?: CoverageDbCrossShape[];
+}
+
+/** One bin and its cumulative hit count in a {@link CoverageDatabase}. */
+export interface CoverageDbBin {
+	name: string;
+	kind: "bins" | "default" | "ignore" | "illegal";
+	hits: number;
+}
+
+/** Structural diff between two coverage databases. */
+export interface CoverageDbDiff {
+	baseCoverage: number;
+	headCoverage: number;
+	delta: number;
+	covergroups: CoverageDbGroupDiff[];
+}
+
+/** Diff of a single covergroup between two coverage databases. */
+export interface CoverageDbGroupDiff {
+	name: string;
+	baseCoverage: number | null;
+	headCoverage: number | null;
+	delta: number;
+	items: CoverageDbItemDiff[];
+}
+
+/** Diff of a single coverpoint or cross between two coverage databases. */
+export interface CoverageDbItemDiff {
+	name: string;
+	kind: "coverpoint" | "cross";
+	baseCoverage: number | null;
+	headCoverage: number | null;
+	delta: number;
+	newlyCovered: string[];
+	newlyUncovered: string[];
+}
+
 export interface NativeSimulationHandle extends StringHeapAccess {
 	addClock(eventId: number, period: number, initialDelay: number): void;
 	schedule(eventId: number, time: number, value: number): void;
@@ -432,6 +558,16 @@ export interface NativeSimulationHandle extends StringHeapAccess {
 	setFailOn?(severity: Severity | null): void;
 	/** The covergroup coverage as of the last completed step. */
 	coverage?(): CoverageReport;
+	/** Export the portable, mergeable coverage database. */
+	coverageDatabase?(): CoverageDatabase;
+	/** Save the coverage database to `path`. */
+	saveCoverageDb?(path: string): void;
+	/** Load and merge a coverage database from `path`. */
+	loadCoverageDb?(path: string): void;
+	/** Load and merge an in-memory coverage database. */
+	loadCoverageDatabase?(db: CoverageDatabase): void;
+	/** Set the path saved automatically on simulation finish. */
+	setCoverageDbName?(path: string): void;
 }
 
 /**

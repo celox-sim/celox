@@ -49,7 +49,6 @@ pub(crate) use covergroups::{
     is_interface_class as interface_covergroup_class,
     outside_the_interface as interface_covergroup_outside,
 };
-pub(crate) use warnings::COVERAGE_DATABASE_TASKS;
 mod charge_storage;
 mod events;
 mod mailboxes;

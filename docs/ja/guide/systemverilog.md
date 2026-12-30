@@ -103,18 +103,29 @@ C と SV の型を一致させる必要があるため、どちらも `unsafe` A
 POSIX 環境では `--dpi-source FILE` で C と C++ のソースをコンパイルできます。
 対応する型や呼び出し位置、C から SV へのコールバックは [DPI-C imports](./systemverilog-reference#dpi-c-imports)を参照してください。
 
-## covergroup のカバレッジを読む
+## covergroup のカバレッジとデータベース
 
 `Simulation::coverage()` と `Simulator::coverage()` は設計の covergroup のカバレッジを返し、
-TypeScript の `Simulation` の `coverage()` は同じレポートをオブジェクトとして返します。
-`celox run --coverage-report FILE` は実行が終わったとき、失敗した場合も含めて、それを JSON として `FILE` に書き出します。
-コンパイルに失敗した実行など、開始しなかった実行は書き出さず、既存の `FILE`（以前の実行のレポート）はそのまま残ります。
+TypeScript の `Simulation` と `Simulator` も `coverage()` および `coverageDatabase()`
+（加えて `saveCoverageDb`、`loadCoverageDb`、`loadCoverageDatabase`）を提供します。
+SystemVerilog 内からは `$set_coverage_db_name` と `$load_coverage_db`（IEEE 1800-2023 19.9）
+で実行をまたいだデータベースの保存と読み込みができます。
+
+`celox run --coverage-report FILE` は実行が終わったとき、失敗した場合も含めて、レポートを JSON として
+`FILE` に書き出します。`--coverage-db FILE` はマージ可能な JSON カバレッジデータベースを保存し、
+`--load-coverage-db FILE`（複数指定可）は実行前に既存データベースを読み込みます。
+コンパイルに失敗した実行など、開始しなかった実行は何も書き出さず、既存ファイルはそのまま残ります。
+保存したデータベースの結合・集計・しきい値判定・差分比較には `celox coverage` サブコマンドを使います。
 
 ```sh
-celox run tb.sv --top tb --coverage-report coverage.json
+celox run tb.sv --top tb --coverage-report coverage.json --coverage-db run1.ccdb
+celox run tb.sv --top tb --load-coverage-db run1.ccdb --coverage-db run2.ccdb
+celox coverage merge run1.ccdb run2.ccdb -o merged.ccdb
+celox coverage report merged.ccdb --details --min-coverage 90
+celox coverage diff run1.ccdb merged.ccdb
 ```
 
-レポートの内容は[カバレッジ](./systemverilog-reference#coverage)を、オプションは
+レポートとデータベースの詳細は[カバレッジ](./systemverilog-reference#coverage)を、オプションは
 [CLI ガイド](./cocotb)を参照してください。
 
 ## 個別の挙動を調べる {#semantics-worth-knowing}

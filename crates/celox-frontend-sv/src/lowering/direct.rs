@@ -836,6 +836,7 @@ pub(super) fn lower_with<'a>(
         fixed_row_indices: Default::default(),
         host_units: Default::default(),
         active_tasks: Vec::new(),
+        in_postponed: false,
         declarations: {
             let mut index = HashMap::default();
             for (id, sub) in procedural::declarations(module) {
@@ -1343,6 +1344,7 @@ pub(super) struct Context<'a> {
     pub(super) fixed_row_indices: HashSet<usize>,
     pub(super) host_units: HashMap<super::direct_process::CallKey, super::direct_process::CallBody>,
     pub(super) active_tasks: Vec<procedural::SubroutineId>,
+    pub(super) in_postponed: bool,
     pub(super) disable_epochs: HashMap<u64, usize>,
     pub(super) host_functions: HashSet<procedural::SubroutineId>,
     pub(super) recursive_calls: HashSet<procedural::SubroutineId>,

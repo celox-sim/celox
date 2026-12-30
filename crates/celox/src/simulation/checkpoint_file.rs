@@ -39,7 +39,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // Version 26 updates registered constraint program schemas (two_state flag and
 // expanded constraint expression variants).
 // Version 27 encodes associative arrays with a paged integer-key variant.
-const VERSION: u32 = 27;
+// Version 28 keeps loaded coverage database entries in the heap's coverage registry.
+const VERSION: u32 = 28;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

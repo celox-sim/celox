@@ -2665,3 +2665,453 @@ fn run_mixed_veryl_and_sv_manifest_with_veryl_metadata() {
         "expected direct JIT mode:\n{stdout}"
     );
 }
+
+#[test]
+fn sv_coverage_db_cli_run_merge_report_and_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let src1 = dir.path().join("run1.sv");
+    let src2 = dir.path().join("run2.sv");
+    let db1 = dir.path().join("run1.ccdb");
+    let db2 = dir.path().join("run2.ccdb");
+    let merged = dir.path().join("merged.ccdb");
+    let loaded_out = dir.path().join("loaded.ccdb");
+
+    let mk_src = |sample_val: u8| {
+        format!(
+            r#"`timescale 1ns/1ns
+module Top;
+    bit [1:0] v;
+    covergroup cg;
+        cp: coverpoint v {{
+            bins lo = {{0, 1}};
+            bins hi = {{2, 3}};
+        }}
+    endgroup
+    cg c = new;
+    initial begin
+        v = {sample_val};
+        c.sample();
+        $display("COV=%0.1f", cg::get_coverage());
+        $finish;
+    end
+endmodule
+"#
+        )
+    };
+    std::fs::write(&src1, mk_src(0)).unwrap();
+    std::fs::write(&src2, mk_src(3)).unwrap();
+
+    // Run 1 saves db1 (50%).
+    let out1 = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "run",
+            src1.to_str().unwrap(),
+            "--top",
+            "Top",
+            "--coverage-db",
+        ])
+        .arg(&db1)
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "run1 failed:\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out1.stdout).contains("COV=50.0"));
+
+    // Run 2 saves db2 (50%).
+    let out2 = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "run",
+            src2.to_str().unwrap(),
+            "--top",
+            "Top",
+            "--coverage-db",
+        ])
+        .arg(&db2)
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "run2 failed:\n{}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out2.stdout).contains("COV=50.0"));
+
+    // Run 2 with --load-coverage-db db1 sees 100% live coverage and writes combined DB.
+    let out_loaded = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "run",
+            src2.to_str().unwrap(),
+            "--top",
+            "Top",
+            "--load-coverage-db",
+            db1.to_str().unwrap(),
+            "--coverage-db",
+            loaded_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_loaded.status.success(),
+        "loaded run failed:\n{}",
+        String::from_utf8_lossy(&out_loaded.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out_loaded.stdout).contains("COV=100.0"));
+
+    // `celox coverage merge` combines db1 + db2 -> merged (100%).
+    let out_merge = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args(["coverage", "merge"])
+        .arg(&db1)
+        .arg(&db2)
+        .args(["-o", merged.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out_merge.status.success(),
+        "merge failed:\n{}",
+        String::from_utf8_lossy(&out_merge.stderr)
+    );
+
+    // `celox coverage report --details --min-coverage 100` succeeds on merged.
+    let out_report = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "coverage",
+            "report",
+            merged.to_str().unwrap(),
+            "--details",
+            "--min-coverage",
+            "100",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_report.status.success(),
+        "report failed:\n{}",
+        String::from_utf8_lossy(&out_report.stderr)
+    );
+    let rep_text = String::from_utf8_lossy(&out_report.stdout);
+    assert!(rep_text.contains("Overall coverage: 100.00%"), "{rep_text}");
+    assert!(rep_text.contains("[HIT] lo: 1"), "{rep_text}");
+    assert!(rep_text.contains("[HIT] hi: 1"), "{rep_text}");
+
+    // `--min-coverage 80` fails with exit code 1 on db1 (50%).
+    let out_gate = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "coverage",
+            "report",
+            db1.to_str().unwrap(),
+            "--min-coverage",
+            "80",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_gate.status.success());
+
+    // `celox coverage diff db1 merged` shows +50.00% and `+ covered: hi`.
+    let out_diff = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args(["coverage", "diff"])
+        .arg(&db1)
+        .arg(&merged)
+        .output()
+        .unwrap();
+    assert!(
+        out_diff.status.success(),
+        "diff failed:\n{}",
+        String::from_utf8_lossy(&out_diff.stderr)
+    );
+    let diff_text = String::from_utf8_lossy(&out_diff.stdout);
+    assert!(diff_text.contains("+50.00%"), "{diff_text}");
+    assert!(diff_text.contains("+ covered: hi"), "{diff_text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn sv_coverage_db_load_applies_after_checkpoint_restore() {
+    use std::{
+        io::BufRead,
+        process::{Child, Stdio},
+        time::Duration,
+    };
+    struct Running(Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let preload_src = dir.path().join("preload.sv");
+    let main_src = dir.path().join("main.sv");
+    let preload_db = dir.path().join("preload.ccdb");
+    let out_db = dir.path().join("resumed.ccdb");
+
+    // Preload run covers `hi` only (50%).
+    std::fs::write(
+        &preload_src,
+        "`timescale 1ns/1ns
+module Top;
+  bit [1:0] v;
+  covergroup cg;
+    cp: coverpoint v {
+      bins lo = {0, 1};
+      bins hi = {2, 3};
+    }
+  endgroup
+  cg c = new;
+  initial begin
+    v = 2'd3;
+    c.sample();
+    $finish;
+  end
+endmodule
+",
+    )
+    .unwrap();
+    let out_pre = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "run",
+            preload_src.to_str().unwrap(),
+            "--top",
+            "Top",
+            "--coverage-db",
+            preload_db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_pre.status.success(),
+        "preload run failed:\n{}",
+        String::from_utf8_lossy(&out_pre.stderr)
+    );
+
+    // Main run covers `lo` only (50%) and runs until checkpointed via SIGUSR1.
+    std::fs::write(
+        &main_src,
+        r#"`timescale 1ns/1ns
+module Top;
+  bit [1:0] v = 2'd0;
+  covergroup cg;
+    cp: coverpoint v {
+      bins lo = {0, 1};
+      bins hi = {2, 3};
+    }
+  endgroup
+  cg c = new;
+  always #1 begin
+    c.sample();
+    $display("COV=%0.1f", cg::get_coverage());
+  end
+endmodule
+"#,
+    )
+    .unwrap();
+    let mut process = Running(
+        Command::new(env!("CARGO_BIN_EXE_celox"))
+            .arg("run")
+            .arg(&main_src)
+            .args(["--top", "Top", "--unlimited", "--save-state-dir"])
+            .arg(dir.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stderr = process.0.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            if tx.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let wait = |message: &str| loop {
+        let line = rx
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|error| panic!("{message}: {error}"));
+        if line.contains(message) {
+            break;
+        }
+    };
+    wait("SIGUSR1 checkpoint ready");
+    std::thread::sleep(Duration::from_millis(200));
+    let pid = process.0.id();
+    // SAFETY: signal a live child owned by this test.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) }, 0);
+    wait("saved SIGUSR1 checkpoint");
+    drop(process);
+    reader.join().unwrap();
+
+    let checkpoint = dir.path().join(format!("signal-{pid}-1.checkpoint"));
+    let resumed = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "run",
+            main_src.to_str().unwrap(),
+            "--top",
+            "Top",
+            "--no-checkpoint-on-signal",
+            "--max-steps",
+            "5",
+            "--restore-checkpoint",
+            checkpoint.to_str().unwrap(),
+            "--load-coverage-db",
+            preload_db.to_str().unwrap(),
+            "--coverage-db",
+            out_db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(resumed.status.code(), Some(1), "{resumed:?}");
+    assert!(
+        String::from_utf8_lossy(&resumed.stderr).contains("exceeded --max-steps 5"),
+        "{resumed:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&resumed.stdout).contains("COV=100.0"),
+        "expected live resumed coverage to reflect --load-coverage-db:\n{}",
+        String::from_utf8_lossy(&resumed.stdout)
+    );
+    let db = celox::CoverageDatabase::read_file(&out_db).unwrap();
+    assert!(
+        (db.overall_coverage() - 100.0).abs() < 1e-9,
+        "expected 100% combined coverage after restore + --load-coverage-db, got {}",
+        db.overall_coverage()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn sv_coverage_db_name_survives_cli_checkpoint_restore() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let auto_db = dir.path().join("auto_from_hdl.ccdb");
+    let auto_db_lit = auto_db.to_string_lossy().replace('\\', "/");
+    let src = dir.path().join("top.sv");
+    std::fs::write(
+        &src,
+        format!(
+            r#"`timescale 1ns/1ns
+module Top;
+  bit x = 1'b0;
+  int step = 0;
+  covergroup cg;
+    cp: coverpoint x {{
+      bins zero = {{0}};
+      bins one = {{1}};
+    }}
+  endgroup
+  cg c = new;
+  initial begin
+    $set_coverage_db_name("{auto_db_lit}");
+    x = 1'b0;
+    c.sample();
+    $display("ARMED");
+    $fflush();
+  end
+  always #1 begin
+    step <= step + 1;
+    if ($test$plusargs("FINISH_NOW")) begin
+      x = 1'b1;
+      c.sample();
+      $finish;
+    end
+  end
+endmodule
+"#
+        ),
+    )
+    .unwrap();
+
+    let mut process = Running(
+        Command::new(env!("CARGO_BIN_EXE_celox"))
+            .arg("run")
+            .arg(&src)
+            .args(["--top", "Top", "--unlimited", "--save-state-dir"])
+            .arg(dir.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let (tx_out, rx_out) = std::sync::mpsc::channel();
+    let stdout = process.0.stdout.take().unwrap();
+    let out_reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            if tx_out.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let (tx_err, rx_err) = std::sync::mpsc::channel();
+    let stderr = process.0.stderr.take().unwrap();
+    let err_reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            if tx_err.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let wait = |rx: &std::sync::mpsc::Receiver<String>, message: &str| loop {
+        let line = rx
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|error| panic!("{message}: {error}"));
+        if line.contains(message) {
+            break;
+        }
+    };
+    wait(&rx_err, "SIGUSR1 checkpoint ready");
+    wait(&rx_out, "ARMED");
+    let pid = process.0.id();
+    // SAFETY: signal a live child owned by this test.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) }, 0);
+    wait(&rx_err, "saved SIGUSR1 checkpoint");
+    drop(process);
+    out_reader.join().unwrap();
+    err_reader.join().unwrap();
+
+    assert!(
+        !auto_db.exists(),
+        "killed process should not have finished or written auto DB yet"
+    );
+
+    let checkpoint = dir.path().join(format!("signal-{pid}-1.checkpoint"));
+    let resumed = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "run",
+            src.to_str().unwrap(),
+            "--top",
+            "Top",
+            "--no-checkpoint-on-signal",
+            "--unlimited",
+            "--restore-checkpoint",
+            checkpoint.to_str().unwrap(),
+            "+FINISH_NOW",
+        ])
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert!(
+        auto_db.exists(),
+        "resumed CLI process must preserve $set_coverage_db_name and auto-save on $finish"
+    );
+    let db = celox::CoverageDatabase::read_file(&auto_db).unwrap();
+    assert!(
+        (db.overall_coverage() - 100.0).abs() < 1e-9,
+        "expected 100% combined coverage in auto-saved DB, got {}",
+        db.overall_coverage()
+    );
+}

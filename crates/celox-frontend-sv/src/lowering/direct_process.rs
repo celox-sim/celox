@@ -508,6 +508,45 @@ fn block(
             Stmt::AssertionRegion { reactive } => process.actions.push(Action::AssertionRegion {
                 reactive: *reactive,
             }),
+            Stmt::Postponed(body) => {
+                if !context.active_tasks.is_empty() {
+                    return None;
+                }
+                let resume = process.continuations().count();
+                let pc = process.actions.len();
+                process.actions.push(Action::Postponed(0));
+                let was_postponed = std::mem::replace(&mut context.in_postponed, true);
+                let lowered = block(plan, context, body, process, scope);
+                context.in_postponed = was_postponed;
+                lowered?;
+                // A postponed continuation runs synchronously at slot end without
+                // yielding, suspending, or invoking non-output host requests.
+                if process.continuations().count() != resume + 1
+                    || process.actions[pc + 1..].iter().any(|action| {
+                        matches!(
+                            action,
+                            Action::Finish
+                                | Action::Stop
+                                | Action::Exit
+                                | Action::EndChild
+                                | Action::ReturnCall
+                                | Action::LeaveCall
+                        )
+                    })
+                {
+                    return None;
+                }
+                process.actions.push(Action::EndPostponed);
+                process.actions[pc] = Action::Postponed(process.actions.len());
+                host::call(
+                    process,
+                    celox_design::HostRequestKind::FileIo,
+                    16,
+                    Vec::new(),
+                    Vec::new(),
+                    vec![resume.to_string(), "coalesce".to_string()],
+                )?;
+            }
             Stmt::Return(value) => {
                 if let Some(rhs) = value {
                     let name = scope.result.as_ref()?.clone();

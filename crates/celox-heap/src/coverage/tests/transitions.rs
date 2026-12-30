@@ -493,7 +493,11 @@ fn transitions_of_length_0_and_unbounded_arrays_are_refused() {
     );
     assert!(
         build_fault(counted.clone(), &[0, 3])
-            .is_some_and(|fault| fault.contains("has the repetition count 0"))
+            .is_some_and(|fault| fault.contains("has a transition of length 0"))
+    );
+    assert!(
+        build_fault(counted.clone(), &[-1, 3])
+            .is_some_and(|fault| fault.contains("has the repetition count -1"))
     );
     assert!(
         build_fault(counted, &[3, 2])
@@ -1978,4 +1982,260 @@ fn an_ignored_transition_of_every_value_empties_the_bins_it_is_part_of() {
             "{context}"
         );
     }
+}
+
+#[test]
+fn sized_default_bin_arrays_partition_unmatched_values() {
+    let mut heap = Heap::new();
+    let mut fixed_default = BinDescriptor::new("others", BinValues::Default);
+    fixed_default.array = BinArray::Fixed(Operand::Constant(int(4)));
+    let mut fixed_illegal = with_kind(
+        BinDescriptor::new("bad", BinValues::Default),
+        BinKind::Illegal,
+    );
+    fixed_illegal.array = BinArray::Fixed(Operand::Constant(int(2)));
+    let key = register(
+        &mut heap,
+        group(
+            "g",
+            vec![
+                point(
+                    "p",
+                    point_type(4, false),
+                    vec![bins("known", vec![value(int(0))]), fixed_default],
+                ),
+                point(
+                    "q",
+                    point_type(4, false),
+                    vec![bins("ok", vec![range(int(0), int(7))]), fixed_illegal],
+                ),
+            ],
+        ),
+    );
+    let object = construct(&mut heap, key, &[]);
+    // Known bin takes 0; others[0..3] partition 0..15 into chunks of 4 (0..3, 4..7, 8..11, 12..15).
+    sample(&mut heap, object, &[0, 1]);
+    sample(&mut heap, object, &[2, 2]);
+    sample(&mut heap, object, &[6, 3]);
+    sample(&mut heap, object, &[14, 4]);
+    // Unmatched 9 on q hits bad[1] (illegal).
+    assert_eq!(
+        call(&mut heap, op::SAMPLING, 0, 0, [object.into(), 0, 0]),
+        1
+    );
+    call(&mut heap, op::POINT, 1, 0, [object.into(), 10, 0]);
+    call(&mut heap, op::POINT, 2, 0, [object.into(), 9, 0]);
+    assert_eq!(
+        call(&mut heap, op::SAMPLE_END, 0, 0, [object.into(), 0, 0]),
+        1
+    );
+    let report = heap.coverage_report();
+    let p_bins = &report.covergroups[0].instances[0].items[0].bins;
+    assert_eq!(
+        p_bins
+            .iter()
+            .map(|b| (b.name.as_str(), b.kind, b.hits))
+            .collect::<Vec<_>>(),
+        vec![
+            ("known", BinReportKind::Bins, 1),
+            ("others[0]", BinReportKind::Default, 1),
+            ("others[1]", BinReportKind::Default, 1),
+            ("others[2]", BinReportKind::Default, 1),
+            ("others[3]", BinReportKind::Default, 1),
+        ]
+    );
+    // Default bins never contribute to coverage denominator.
+    assert_eq!(inst_counts(&mut heap, object, 1), (1, 1));
+    let q_bins = &report.covergroups[0].instances[0].items[1].bins;
+    assert_eq!(q_bins[2].name, "bad[1]");
+    assert_eq!(q_bins[2].kind, BinReportKind::Illegal);
+    assert_eq!(q_bins[2].hits, 1);
+}
+
+#[test]
+fn transition_repetition_count_zero_expands_optional_steps() {
+    use Repeat::*;
+    let mut heap = Heap::new();
+    let key = register(
+        &mut heap,
+        group(
+            "g",
+            vec![point(
+                "v",
+                point_type(4, false),
+                vec![
+                    // (1 => 2[*0] => 3) == (1 => 3)
+                    transitions(
+                        "skip",
+                        vec![vec![
+                            once(&[1]),
+                            repeated(&[2], Consecutive, 0, 0),
+                            once(&[3]),
+                        ]],
+                    ),
+                    // (1 => 2[*0:2] => 4) == (1 => 4), (1 => 2 => 4), (1 => 2 => 2 => 4)
+                    transitions(
+                        "opt",
+                        vec![vec![
+                            once(&[1]),
+                            repeated(&[2], Consecutive, 0, 2),
+                            once(&[4]),
+                        ]],
+                    ),
+                    // (5 => 6[->0:1] => 7) == (5 => 7), (5 => 6[->1] => 7)
+                    transitions(
+                        "goto0",
+                        vec![vec![once(&[5]), repeated(&[6], Goto, 0, 1), once(&[7])]],
+                    ),
+                    // (8 => 9[=0:1] => 10) == (8 => 10), (8 => 9[=1] => 10)
+                    transitions(
+                        "nc0",
+                        vec![vec![
+                            once(&[8]),
+                            repeated(&[9], NonConsecutive, 0, 1),
+                            once(&[10]),
+                        ]],
+                    ),
+                    // bins arr[] = (11 => 12[*0:1] => 13) -> arr[11=>13], arr[11=>12=>13]
+                    each(transitions(
+                        "arr",
+                        vec![vec![
+                            once(&[11]),
+                            repeated(&[12], Consecutive, 0, 1),
+                            once(&[13]),
+                        ]],
+                    )),
+                ],
+            )],
+        ),
+    );
+    let object = construct(&mut heap, key, &[]);
+    for v in [
+        1, 3, 1, 4, 1, 2, 4, 5, 7, 5, 0, 6, 7, 8, 10, 8, 9, 0, 10, 11, 13, 11, 12, 13,
+    ] {
+        sample(&mut heap, object, &[v]);
+    }
+    let report = heap.coverage_report();
+    let bins = &report.covergroups[0].instances[0].items[0].bins;
+    let hits: Vec<(&str, u64)> = bins.iter().map(|b| (b.name.as_str(), b.hits)).collect();
+    assert_eq!(
+        hits,
+        vec![
+            ("skip", 1),
+            ("opt", 2),
+            ("goto0", 2),
+            ("nc0", 2),
+            ("arr[11=>13]", 1),
+            ("arr[11=>12=>13]", 1),
+        ]
+    );
+}
+
+#[test]
+fn transition_detect_overlap_warns_on_shared_sequences() {
+    let mut heap = Heap::new();
+    let mut desc = group(
+        "g",
+        vec![point(
+            "v",
+            point_type(4, false),
+            vec![
+                transitions("a", vec![vec![once(&[1]), once(&[2]), once(&[3])]]),
+                transitions("b", vec![vec![once(&[1, 4]), once(&[2]), once(&[3])]]),
+                transitions("c", vec![vec![once(&[2]), once(&[3])]]),
+                each(transitions(
+                    "d",
+                    vec![vec![once(&[4, 5]), once(&[2]), once(&[3])]],
+                )),
+                // Ignored transition removes 6=>7 from both e and f, leaving no overlap.
+                transitions("e", vec![vec![once(&[6, 8]), once(&[7])]]),
+                transitions("f", vec![vec![once(&[6, 9]), once(&[7])]]),
+                with_kind(
+                    transitions("ig", vec![vec![once(&[6]), once(&[7])]]),
+                    BinKind::Ignore,
+                ),
+            ],
+        )],
+    );
+    desc.options.push(OptionInit {
+        item: 1,
+        option: OptionId::DetectOverlap,
+        value: OptionValue::Operand(Operand::Constant(int(1))),
+    });
+    let key = register(&mut heap, desc);
+    let (object, warnings) = construct_with_warnings(&mut heap, key, &[]);
+    // Overlaps: (a, b) share 1=>2=>3; (b, d[4=>2=>3]) share 4=>2=>3.
+    // c (2=>3) does not share an exact sequence with a or b; e and f only shared ignored 6=>7.
+    assert_eq!(warnings, 2);
+    let msg = message(&mut heap, object);
+    assert!(
+        msg.contains("bins `a` and `b` overlap (option.detect_overlap)"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("bins `b` and `d[4=>2=>3]` overlap (option.detect_overlap)"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn transition_bin_array_supports_long_variable_repetition_ranges() {
+    use Repeat::*;
+    let mut heap = Heap::new();
+    let key = register(
+        &mut heap,
+        group(
+            "g",
+            vec![
+                point(
+                    "long_arr",
+                    point_type(4, false),
+                    vec![each(transitions(
+                        "b",
+                        vec![vec![
+                            once(&[1, 2]),
+                            repeated(&[0], Consecutive, 1, 1000),
+                            once(&[3, 4]),
+                        ]],
+                    ))],
+                ),
+                point(
+                    "overlap_starts",
+                    point_type(4, false),
+                    vec![each(transitions(
+                        "o",
+                        vec![vec![repeated(&[0], Consecutive, 1, 3), once(&[1])]],
+                    ))],
+                ),
+            ],
+        ),
+    );
+    let object = construct(&mut heap, key, &[]);
+    // 2 * 1000 * 2 = 4000 bins in long_arr, 3 bins in overlap_starts.
+    assert_eq!(inst_counts(&mut heap, object, 1), (0, 4000));
+    assert_eq!(inst_counts(&mut heap, object, 2), (0, 3));
+    // Trigger 1 => 0 => 0 => 3 on long_arr and 0, 0, 1 on overlap_starts (hits BOTH o[0=>1] and o[0=>0=>1]).
+    sample(&mut heap, object, &[1, 0]);
+    sample(&mut heap, object, &[0, 0]);
+    sample(&mut heap, object, &[0, 1]);
+    sample(&mut heap, object, &[3, 2]);
+    assert_eq!(inst_counts(&mut heap, object, 1), (1, 4000));
+    assert_eq!(inst_counts(&mut heap, object, 2), (2, 3));
+    let report = heap.coverage_report();
+    let hit_long: Vec<&str> = report.covergroups[0].instances[0].items[0]
+        .bins
+        .iter()
+        .filter(|b| b.hits > 0)
+        .map(|b| b.name.as_str())
+        .collect();
+    assert_eq!(hit_long, vec!["b[1=>0=>0=>3]"]);
+    let hit_overlap: Vec<(&str, u64)> = report.covergroups[0].instances[0].items[1]
+        .bins
+        .iter()
+        .map(|b| (b.name.as_str(), b.hits))
+        .collect();
+    assert_eq!(
+        hit_overlap,
+        vec![("o[0=>1]", 1), ("o[0=>0=>1]", 1), ("o[0=>0=>0=>1]", 0)]
+    );
 }

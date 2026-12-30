@@ -1306,6 +1306,15 @@ fn class_member_scopes(tree: &SyntaxTree, types_only: bool) -> NameRanges {
                 })
                 .map(|parameter| member(&parameter.name))
                 .collect();
+            // An embedded covergroup declares both a type name (which can qualify
+            // `cg::get_coverage()` / `cg::type_option`) and a property of the class
+            // (IEEE 1800-2023 19.4, 19.7.1, 19.8).
+            names.extend(
+                class
+                    .covergroups
+                    .iter()
+                    .map(|&id| member(&native.covergroup(id).name)),
+            );
             if !types_only {
                 names.extend(
                     class

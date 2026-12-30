@@ -176,15 +176,33 @@ pub(crate) struct Overlaps {
 
 impl Overlaps {
     /// Note that each two of `bins`, which are in order, share a value.
-    fn add(&mut self, bins: &[u32]) {
+    pub(crate) fn add(&mut self, bins: &[u32]) {
         for (index, &first) in bins.iter().enumerate() {
             for &second in &bins[index + 1..] {
+                let pair = if first <= second {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
                 if self.pairs.len() < MAX_OVERLAPS {
-                    self.pairs.insert((first, second));
-                } else if !self.pairs.contains(&(first, second)) {
+                    self.pairs.insert(pair);
+                } else if !self.pairs.contains(&pair) {
                     self.more = true;
                     return;
                 }
+            }
+        }
+    }
+
+    /// Merge another overlap set into `self`, honoring [`MAX_OVERLAPS`].
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.more |= other.more;
+        for pair in other.pairs {
+            if self.pairs.len() < MAX_OVERLAPS {
+                self.pairs.insert(pair);
+            } else if !self.pairs.contains(&pair) {
+                self.more = true;
+                break;
             }
         }
     }
@@ -345,6 +363,70 @@ impl Matcher {
                 matcher.exact_hits(&u64::from_bits(value), &u64::from_bits(mask), mark)
             }
             Self::Wide(matcher) => matcher.exact_hits(value, mask, mark),
+        }
+    }
+
+    /// Concrete values held by each bin in `0..bin_count` for which `wanted[bin]`
+    /// is true. Returns `Err(())` if any wanted bin or any removing wildcard uses
+    /// an unexpanded wildcard pattern.
+    pub(crate) fn bin_values(
+        &self,
+        width: u32,
+        bin_count: usize,
+        wanted: &[bool],
+    ) -> Result<Vec<BinKeyValues>, ()> {
+        match self {
+            Self::Narrow(matcher) => matcher.bin_values(width, bin_count, wanted),
+            Self::Wide(matcher) => matcher.bin_values(width, bin_count, wanted),
+        }
+    }
+}
+
+/// Concrete values held by one coverpoint bin: sorted disjoint key ranges (2-state)
+/// and unique `(value, mask)` patterns (4-state with x/z bits).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BinKeyValues {
+    pub ranges: Vec<(BigUint, BigUint)>,
+    pub exact: Vec<(BigUint, BigUint)>,
+}
+
+impl BinKeyValues {
+    /// Total number of distinct values held by this bin.
+    pub(crate) fn count(&self) -> BigUint {
+        let range_count: BigUint = self.ranges.iter().map(|(low, high)| high - low + 1u8).sum();
+        range_count + BigUint::from(self.exact.len())
+    }
+
+    /// The `(value, mask)` planes of the value at `index` (`0 <= index < count()`).
+    pub(crate) fn planes(
+        &self,
+        mut index: BigUint,
+        width: u32,
+        signed: bool,
+    ) -> (BigUint, BigUint) {
+        for (low, high) in &self.ranges {
+            let len = high - low + 1u8;
+            if index < len {
+                let key = low + index;
+                return (key ^ bias(width, signed), BigUint::ZERO);
+            }
+            index -= len;
+        }
+        let pos = usize::try_from(&index).expect("exact value index fits usize");
+        self.exact[pos].clone()
+    }
+
+    /// Push a sorted key interval, coalescing adjacent ranges.
+    fn push_range(&mut self, low: BigUint, high: BigUint) {
+        if low > high {
+            return;
+        }
+        if let Some((_, last_high)) = self.ranges.last_mut()
+            && &*last_high + 1u8 == low
+        {
+            *last_high = high;
+        } else {
+            self.ranges.push((low, high));
         }
     }
 }
@@ -794,5 +876,89 @@ impl<K: Key> MatcherOf<K> {
                 hit(pattern.bin);
             }
         }
+    }
+
+    /// See [`Matcher::bin_values`].
+    fn bin_values(
+        &self,
+        width: u32,
+        bin_count: usize,
+        wanted: &[bool],
+    ) -> Result<Vec<BinKeyValues>, ()> {
+        if self
+            .wild
+            .iter()
+            .any(|wild| wild.removes || wanted.get(wild.bin as usize).copied().unwrap_or(false))
+        {
+            return Err(());
+        }
+        let mut out = vec![BinKeyValues::default(); bin_count];
+        for segment in &self.segments {
+            if segment.removed {
+                continue;
+            }
+            let (low, high) = (segment.low.bits(), segment.high.bits());
+            let first = segment.first as usize;
+            for &bin in &self.hits[first..first + segment.count as usize] {
+                if wanted.get(bin as usize).copied().unwrap_or(false) {
+                    out[bin as usize].push_range(low.clone(), high.clone());
+                }
+            }
+        }
+        if let Some(auto) = &self.auto {
+            let last = auto.bins - 1;
+            let top = ones(width);
+            let per = auto.per.bits();
+            for i in 0..auto.bins {
+                let bin = (auto.first + i) as usize;
+                if !wanted.get(bin).copied().unwrap_or(false) {
+                    continue;
+                }
+                let low = if auto.bins == 1 {
+                    BigUint::ZERO
+                } else {
+                    &per * i
+                };
+                let high = if i == last {
+                    top.clone()
+                } else {
+                    &per * (i + 1) - 1u8
+                };
+                let (low_k, high_k) = (K::from_bits(&low), K::from_bits(&high));
+                let start = self
+                    .segments
+                    .partition_point(|segment| segment.high < low_k);
+                let mut from = Some(low);
+                for segment in self.segments[start..]
+                    .iter()
+                    .take_while(|segment| segment.low <= high_k)
+                {
+                    if !segment.removed {
+                        continue;
+                    }
+                    let Some(cur) = from.take() else {
+                        break;
+                    };
+                    let (rem_low, rem_high) = (segment.low.bits(), segment.high.bits());
+                    if rem_low > cur {
+                        out[bin].push_range(cur, rem_low - 1u8);
+                    }
+                    if rem_high < high {
+                        from = Some(rem_high + 1u8);
+                    }
+                }
+                if let Some(cur) = from {
+                    out[bin].push_range(cur, high);
+                }
+            }
+        }
+        for pattern in &self.patterns {
+            if wanted.get(pattern.bin as usize).copied().unwrap_or(false) {
+                out[pattern.bin as usize]
+                    .exact
+                    .push((pattern.value.bits(), pattern.mask.bits()));
+            }
+        }
+        Ok(out)
     }
 }

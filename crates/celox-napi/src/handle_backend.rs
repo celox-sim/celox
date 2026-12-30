@@ -201,4 +201,25 @@ impl HandleBackend {
             Self::Tiered(backend) => image.restore_into(backend.as_mut(), fingerprint),
         }
     }
+
+    pub(super) fn coverage_report(&self) -> celox::CoverageReport {
+        match self {
+            Self::Default(backend) => backend.heap().coverage_report(),
+            Self::Tiered(backend) => backend.heap().coverage_report(),
+        }
+    }
+
+    pub(super) fn coverage_database(&self) -> celox::CoverageDatabase {
+        match self {
+            Self::Default(backend) => backend.heap().coverage_database(),
+            Self::Tiered(backend) => backend.heap().coverage_database(),
+        }
+    }
+
+    pub(super) fn load_coverage_database(&mut self, db: celox::CoverageDatabase) {
+        match self {
+            Self::Default(backend) => backend.heap_mut().load_coverage_database(db),
+            Self::Tiered(backend) => backend.heap_mut().load_coverage_database(db),
+        }
+    }
 }

@@ -102,7 +102,7 @@ pub struct CoverItemReport {
     pub omitted_bins: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CoverItemKind {
     Coverpoint,
@@ -125,7 +125,7 @@ pub struct BinReport {
 }
 
 /// What a bin is to coverage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BinReportKind {
     /// A bin that counts towards coverage.
@@ -139,16 +139,16 @@ pub enum BinReportKind {
 }
 
 /// A bin as a report lists it, before it has its name.
-struct Listed {
-    id: BinId,
-    kind: BinReportKind,
-    hits: u64,
+pub(super) struct Listed {
+    pub(super) id: BinId,
+    pub(super) kind: BinReportKind,
+    pub(super) hits: u64,
 }
 
 /// The bins of coverpoint `point` of `instance` that a report lists, in the
 /// order of their declarations, the automatic bins first, with the hits a
 /// `default` bin array has no bin for.
-fn listed(registry: &Registry, instance: &Instance, point: usize) -> (Vec<Listed>, u64) {
+pub(super) fn listed(registry: &Registry, instance: &Instance, point: usize) -> (Vec<Listed>, u64) {
     let mut bins = Vec::new();
     let mut omitted = 0;
     for bin in compute::bins(registry, instance, point)
@@ -251,16 +251,46 @@ fn cross_of_type(
     let declared = &descriptor.crosses[cross];
     let item = descriptor.points.len() + cross;
     let options = &entry.options.items[item];
-    let at_least = compute::merged_at_least(registry, entry, item);
+    let loaded_item = registry.loaded_for(entry).and_then(|g| {
+        g.find_item(
+            &declared.name,
+            CoverItemKind::Cross,
+            descriptor.item_occurrence(item),
+        )
+    });
+    let at_least = match loaded_item {
+        Some(loaded) if entry.instances.is_empty() => loaded.at_least,
+        Some(loaded) => compute::merged_at_least(registry, entry, item).max(loaded.at_least),
+        None => compute::merged_at_least(registry, entry, item),
+    };
     let mut bins: Vec<BinReport> = Vec::new();
+    let mut declared_index: FxHashMap<(String, BinReportKind), usize> = FxHashMap::default();
     for (index, bin) in declared.bins.iter().enumerate() {
         if let Some(hits) = compute::united_bin(registry, entry, cross, index) {
+            let kind = bin_kind(bin.kind);
+            declared_index.insert((bin.name.clone(), kind), bins.len());
             bins.push(BinReport {
                 name: bin.name.clone(),
-                kind: bin_kind(bin.kind),
+                kind,
                 hits,
                 covered: compute::covered(hits, at_least),
             });
+        }
+    }
+    if let Some(loaded) = loaded_item {
+        for bin in &loaded.bins {
+            if let Some(&idx) = declared_index.get(&(bin.name.clone(), bin.kind)) {
+                bins[idx].hits = bins[idx].hits.saturating_add(bin.hits);
+                bins[idx].covered = compute::covered(bins[idx].hits, at_least);
+            } else {
+                declared_index.insert((bin.name.clone(), bin.kind), bins.len());
+                bins.push(BinReport {
+                    name: bin.name.clone(),
+                    kind: bin.kind,
+                    hits: bin.hits,
+                    covered: compute::covered(bin.hits, at_least),
+                });
+            }
         }
     }
     let name = |shape: u32, key: u128| {
@@ -268,13 +298,41 @@ fn cross_of_type(
         crossed.name(descriptor, crossed.cross.product(key))
     };
     let sampled = compute::united_hits(registry, entry, cross, true);
-    bins.extend(sampled.iter().map(|hit| BinReport {
-        name: name(hit.shape, hit.key),
-        kind: BinReportKind::Bins,
-        hits: hit.hits,
-        covered: compute::covered(hit.hits, at_least),
-    }));
-    let mut listed = sampled.len();
+    let mut auto_index: FxHashMap<String, usize> = FxHashMap::default();
+    let mut listed = 0usize;
+    for hit in &sampled {
+        let bin_name = name(hit.shape, hit.key);
+        if let Some(&idx) = auto_index.get(&bin_name) {
+            bins[idx].hits = bins[idx].hits.saturating_add(hit.hits);
+            bins[idx].covered = compute::covered(bins[idx].hits, at_least);
+        } else {
+            auto_index.insert(bin_name.clone(), bins.len());
+            bins.push(BinReport {
+                name: bin_name,
+                kind: BinReportKind::Bins,
+                hits: hit.hits,
+                covered: compute::covered(hit.hits, at_least),
+            });
+            listed += 1;
+        }
+    }
+    if let Some(loaded) = loaded_item {
+        for bin in &loaded.auto_bins {
+            if let Some(&idx) = auto_index.get(&bin.name) {
+                bins[idx].hits = bins[idx].hits.saturating_add(bin.hits);
+                bins[idx].covered = compute::covered(bins[idx].hits, at_least);
+            } else {
+                auto_index.insert(bin.name.clone(), bins.len());
+                bins.push(BinReport {
+                    name: bin.name.clone(),
+                    kind: bin.kind,
+                    hits: bin.hits,
+                    covered: compute::covered(bin.hits, at_least),
+                });
+                listed += 1;
+            }
+        }
+    }
     let mut missing = entry
         .instances
         .iter()
@@ -303,8 +361,11 @@ fn cross_of_type(
             let mut keys = Vec::new();
             crossed.cross.each_automatic(|key| {
                 if missing != 0 && seen.insert(crossed.ids(key)) {
-                    keys.push(key);
-                    missing -= 1;
+                    let candidate_name = name(shape, key);
+                    if !auto_index.contains_key(&candidate_name) {
+                        keys.push(key);
+                        missing -= 1;
+                    }
                 }
                 missing != 0
             });
@@ -318,7 +379,14 @@ fn cross_of_type(
             }));
         }
     }
-    let automatic = unions.get(cross).copied().unwrap_or(0);
+    let live_auto = unions.get(cross).copied().unwrap_or(0);
+    let automatic = match loaded_item {
+        Some(loaded) => super::database::united_cross_auto_with_loaded(
+            registry, entry, cross, live_auto, loaded,
+        ),
+        None => live_auto,
+    }
+    .max(listed as u128);
     CoverItemReport {
         name: declared.name.clone(),
         kind: CoverItemKind::Cross,
@@ -419,7 +487,10 @@ fn cross_of_instance(
 /// different bins that are looked for, which the types do not keep.
 pub(super) fn report(registry: &Registry, found: &mut u64) -> CoverageReport {
     let mut types: Vec<usize> = (0..registry.types.len())
-        .filter(|&ty| !registry.types[ty].instances.is_empty())
+        .filter(|&ty| {
+            !registry.types[ty].instances.is_empty()
+                || registry.loaded_for(&registry.types[ty]).is_some()
+        })
         .collect();
     types.sort_by(|&first, &second| {
         let (first, second) = (&registry.types[first], &registry.types[second]);
@@ -435,18 +506,36 @@ pub(super) fn report(registry: &Registry, found: &mut u64) -> CoverageReport {
     let scores: Vec<TypeScores> = (0..registry.types.len())
         .map(|ty| compute::type_scores(registry, ty, &unions[ty]))
         .collect();
+    let registered_scores = registry
+        .types
+        .iter()
+        .zip(&scores)
+        .map(|(entry, scores)| (scores.group, entry.options.weight));
+    let unmatched_scores = registry
+        .unmatched_loaded()
+        .map(|loaded| (super::database::group_merged_score(loaded), loaded.weight));
+    let mut keyed_reports: Vec<(String, u64, CovergroupReport)> = types
+        .into_iter()
+        .map(|ty| {
+            let entry = &registry.types[ty];
+            (
+                entry.descriptor.name.clone(),
+                entry.key,
+                covergroup(registry, ty, &unions[ty], &scores[ty]),
+            )
+        })
+        .collect();
+    for loaded in registry.unmatched_loaded() {
+        keyed_reports.push((
+            loaded.name.clone(),
+            loaded.key,
+            super::database::loaded_group_to_report(loaded),
+        ));
+    }
+    keyed_reports.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
     CoverageReport {
-        coverage: compute::average_types(
-            registry
-                .types
-                .iter()
-                .zip(&scores)
-                .map(|(entry, scores)| (scores.group, entry.options.weight)),
-        ),
-        covergroups: types
-            .into_iter()
-            .map(|ty| covergroup(registry, ty, &unions[ty], &scores[ty]))
-            .collect(),
+        coverage: compute::average_types(registered_scores.chain(unmatched_scores)),
+        covergroups: keyed_reports.into_iter().map(|(_, _, r)| r).collect(),
     }
 }
 
@@ -461,13 +550,27 @@ fn covergroup(
     let entry = &registry.types[ty];
     let descriptor = &entry.descriptor;
     let score = scores.group;
+    let loaded_group = registry.loaded_for(entry);
     let items = descriptor
         .points
         .iter()
         .enumerate()
         .map(|(index, point)| {
             let options = &entry.options.items[index];
-            let at_least = compute::merged_at_least(registry, entry, index);
+            let loaded_item = loaded_group.and_then(|g| {
+                g.find_item(
+                    &point.name,
+                    CoverItemKind::Coverpoint,
+                    descriptor.item_occurrence(index),
+                )
+            });
+            let at_least = match loaded_item {
+                Some(loaded) if entry.instances.is_empty() => loaded.at_least,
+                Some(loaded) => {
+                    compute::merged_at_least(registry, entry, index).max(loaded.at_least)
+                }
+                None => compute::merged_at_least(registry, entry, index),
+            };
             let score = scores.items[index];
             // The union of the bins of the instances by name (19.11.3), in
             // the order instances first have them.
@@ -488,6 +591,28 @@ fn covergroup(
                     }
                 }
             }
+            let mut reported = bin_reports(point, bins, at_least);
+            if let Some(loaded) = loaded_item {
+                let mut by_name: FxHashMap<(String, BinReportKind), usize> = reported
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| ((b.name.clone(), b.kind), i))
+                    .collect();
+                for bin in &loaded.bins {
+                    if let Some(&idx) = by_name.get(&(bin.name.clone(), bin.kind)) {
+                        reported[idx].hits = reported[idx].hits.saturating_add(bin.hits);
+                        reported[idx].covered = compute::covered(reported[idx].hits, at_least);
+                    } else {
+                        by_name.insert((bin.name.clone(), bin.kind), reported.len());
+                        reported.push(BinReport {
+                            name: bin.name.clone(),
+                            kind: bin.kind,
+                            hits: bin.hits,
+                            covered: compute::covered(bin.hits, at_least),
+                        });
+                    }
+                }
+            }
             CoverItemReport {
                 name: point.name.clone(),
                 kind: CoverItemKind::Coverpoint,
@@ -499,7 +624,7 @@ fn covergroup(
                 coverage: score.coverage,
                 covered: score.parts.covered,
                 total: score.parts.total,
-                bins: bin_reports(point, bins, at_least),
+                bins: reported,
                 omitted_bins,
             }
         })

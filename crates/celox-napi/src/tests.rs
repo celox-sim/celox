@@ -1348,3 +1348,85 @@ fn coverage_json_after_dispose_fails() {
     let error = handle.coverage_json().unwrap_err();
     assert_eq!(error.reason, "Simulation has been disposed");
 }
+
+#[test]
+fn coverage_database_save_load_merge_and_diff_via_napi() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("napi.ccdb");
+    let src1 = r#"`timescale 1ns/1ns
+module Top;
+    bit [1:0] v;
+    covergroup cg;
+        cp: coverpoint v { bins lo = {0, 1}; bins hi = {2, 3}; }
+    endgroup
+    cg c = new;
+    initial begin v = 0; c.sample(); end
+endmodule"#;
+    let src2 = r#"`timescale 1ns/1ns
+module Top;
+    bit [1:0] v;
+    covergroup cg;
+        cp: coverpoint v { bins lo = {0, 1}; bins hi = {2, 3}; }
+    endgroup
+    cg c = new;
+    initial begin v = 3; c.sample(); end
+endmodule"#;
+
+    let mut h1 = sv_simulation(src1);
+    h1.run_until(1.0).unwrap();
+    let db1_json = h1.coverage_db_json().unwrap();
+    h1.save_coverage_db(db_path.to_str().unwrap().to_owned())
+        .unwrap();
+
+    let mut h2 = sv_simulation(src2);
+    h2.run_until(1.0).unwrap();
+    let db2_json = h2.coverage_db_json().unwrap();
+
+    // Standalone merge, report, and diff functions.
+    let merged_json = merge_coverage_dbs_json(vec![db1_json.clone(), db2_json]).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(&coverage_db_to_report_json(merged_json.clone()).unwrap()).unwrap();
+    assert_eq!(report["coverage"], 100.0);
+    let diff: serde_json::Value =
+        serde_json::from_str(&diff_coverage_dbs_json(db1_json, merged_json).unwrap()).unwrap();
+    assert_eq!(diff["delta"], 50.0);
+
+    // Loading saved DB into live handle merges into type coverage.
+    h2.load_coverage_db(db_path.to_str().unwrap().to_owned())
+        .unwrap();
+    let live_report: serde_json::Value =
+        serde_json::from_str(&h2.coverage_json().unwrap()).unwrap();
+    assert_eq!(live_report["coverage"], 100.0);
+}
+
+#[test]
+fn simulator_handle_exposes_coverage_and_database() {
+    let source = r#"module Top(input bit clk, input bit [1:0] v);
+    covergroup cg;
+        cp: coverpoint v { bins lo = {0, 1}; bins hi = {2, 3}; }
+    endgroup
+    cg c;
+    always @(posedge clk) begin
+        if (c == null) c = new;
+        c.sample();
+    end
+endmodule"#;
+    let mut sim = NativeSimulatorHandle::new(
+        vec![NapiSourceFile {
+            content: source.into(),
+            path: "Top.sv".into(),
+        }],
+        "Top".into(),
+        None,
+    )
+    .unwrap();
+    let events: serde_json::Value = serde_json::from_str(&sim.events_json).unwrap();
+    let clk = events["clk"].as_u64().unwrap() as u32;
+    sim.tick(clk).unwrap();
+    let rep: serde_json::Value = serde_json::from_str(&sim.coverage_json().unwrap()).unwrap();
+    assert_eq!(rep["coverage"], 50.0);
+    let db_json = sim.coverage_db_json().unwrap();
+    let db: serde_json::Value = serde_json::from_str(&db_json).unwrap();
+    assert_eq!(db["formatVersion"], 1);
+    assert_eq!(db["covergroups"].as_array().unwrap().len(), 1);
+}

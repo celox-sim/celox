@@ -306,7 +306,7 @@ fn keep_in<T>(
                     )?;
                 }
             }
-            Stmt::Block { body, .. } => {
+            Stmt::Block { body, .. } | Stmt::Postponed(body) => {
                 keep_in(
                     tree,
                     session,
@@ -816,6 +816,10 @@ impl Flow<'_> {
                     continues: exits.continues,
                 })
             }
+            Stmt::Postponed(body) => {
+                self.block(body, written)?;
+                Ok(Exits::next(written))
+            }
             // Leaving an enclosing block ends this path, like a return.
             Stmt::DisableBlock(_) => Ok(Exits::default()),
             Stmt::Break => Ok(Exits {
@@ -1049,6 +1053,7 @@ pub(super) fn stmt_exprs(stmt: &Stmt) -> Vec<&Expr> {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Block { .. }
+        | Stmt::Postponed(_)
         | Stmt::Deassign { .. }
         | Stmt::Release { .. }
         | Stmt::DisableBlock(_) => Vec::new(),

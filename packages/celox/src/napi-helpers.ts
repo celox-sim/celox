@@ -16,6 +16,8 @@ import type { NativeCreateSimulationFn } from "./simulation.js";
 import type { NativeCreateFn } from "./simulator.js";
 import type {
 	AssertionSite,
+	CoverageDatabase,
+	CoverageDbDiff,
 	CoverageReport,
 	CreateResult,
 	FrontendSimulatorHandle,
@@ -74,6 +76,16 @@ export interface RawNapiSimulationHandle extends StringHeapAccess {
 	setFailOn?(severity: string | null): void;
 	/** The coverage report as JSON (`celox::CoverageReport`). */
 	coverageJson?(): string;
+	/** The coverage database as JSON (`celox::CoverageDatabase`). */
+	coverageDbJson?(): string;
+	/** Save the coverage database to `path`. */
+	saveCoverageDb?(path: string): void;
+	/** Load and merge a coverage database from `path`. */
+	loadCoverageDb?(path: string): void;
+	/** Load and merge a coverage database from JSON. */
+	loadCoverageDbJson?(json: string): void;
+	/** Configure the auto-saved coverage database path. */
+	setCoverageDbName?(path: string): void;
 	dispose(): void;
 }
 
@@ -310,6 +322,9 @@ export interface RawNapiAddon {
 		components?: NapiInjectedManifest[],
 	): string;
 	clearJitCache(): void;
+	mergeCoverageDbsJson?(jsons: string[]): string;
+	coverageDbToReportJson?(json: string): string;
+	diffCoverageDbsJson?(baseJson: string, headJson: string): string;
 	runTest(
 		sources: NapiSourceFile[],
 		top: string,
@@ -914,6 +929,30 @@ export function wrapDirectSimulatorHandle(
 		...(raw.switchVcd
 			? { switchVcd: (path: string) => raw.switchVcd!(path) }
 			: {}),
+		...(raw.coverageJson
+			? {
+					coverage: (): CoverageReport =>
+						JSON.parse(raw.coverageJson!()) as CoverageReport,
+				}
+			: {}),
+		...(raw.coverageDbJson
+			? {
+					coverageDatabase: (): CoverageDatabase =>
+						JSON.parse(raw.coverageDbJson!()) as CoverageDatabase,
+				}
+			: {}),
+		...(raw.saveCoverageDb
+			? { saveCoverageDb: (path: string) => raw.saveCoverageDb!(path) }
+			: {}),
+		...(raw.loadCoverageDb
+			? { loadCoverageDb: (path: string) => raw.loadCoverageDb!(path) }
+			: {}),
+		...(raw.loadCoverageDbJson
+			? {
+					loadCoverageDatabase: (db: CoverageDatabase) =>
+						raw.loadCoverageDbJson!(JSON.stringify(db)),
+				}
+			: {}),
 	};
 }
 
@@ -992,6 +1031,27 @@ export function wrapDirectSimulationHandle(
 					coverage: (): CoverageReport =>
 						JSON.parse(raw.coverageJson!()) as CoverageReport,
 				}
+			: {}),
+		...(raw.coverageDbJson
+			? {
+					coverageDatabase: (): CoverageDatabase =>
+						JSON.parse(raw.coverageDbJson!()) as CoverageDatabase,
+				}
+			: {}),
+		...(raw.saveCoverageDb
+			? { saveCoverageDb: (path: string) => raw.saveCoverageDb!(path) }
+			: {}),
+		...(raw.loadCoverageDb
+			? { loadCoverageDb: (path: string) => raw.loadCoverageDb!(path) }
+			: {}),
+		...(raw.loadCoverageDbJson
+			? {
+					loadCoverageDatabase: (db: CoverageDatabase) =>
+						raw.loadCoverageDbJson!(JSON.stringify(db)),
+				}
+			: {}),
+		...(raw.setCoverageDbName
+			? { setCoverageDbName: (path: string) => raw.setCoverageDbName!(path) }
 			: {}),
 	};
 }
@@ -1105,4 +1165,44 @@ export function createSimulationBridge(
  */
 export function clearJitCache(addon: RawNapiAddon): void {
 	addon.clearJitCache();
+}
+
+/** Merge multiple {@link CoverageDatabase} objects into one using the native addon. */
+export function mergeCoverageDatabases(
+	dbs: ReadonlyArray<CoverageDatabase>,
+	addon: RawNapiAddon = loadNativeAddon(),
+): CoverageDatabase {
+	if (!addon.mergeCoverageDbsJson) {
+		throw new Error("The native addon does not support coverage databases");
+	}
+	return JSON.parse(
+		addon.mergeCoverageDbsJson(dbs.map((db) => JSON.stringify(db))),
+	) as CoverageDatabase;
+}
+
+/** Convert a {@link CoverageDatabase} into a {@link CoverageReport} using the native addon. */
+export function coverageDatabaseToReport(
+	db: CoverageDatabase,
+	addon: RawNapiAddon = loadNativeAddon(),
+): CoverageReport {
+	if (!addon.coverageDbToReportJson) {
+		throw new Error("The native addon does not support coverage databases");
+	}
+	return JSON.parse(
+		addon.coverageDbToReportJson(JSON.stringify(db)),
+	) as CoverageReport;
+}
+
+/** Compare two {@link CoverageDatabase} objects (`base` -> `head`) using the native addon. */
+export function diffCoverageDatabases(
+	base: CoverageDatabase,
+	head: CoverageDatabase,
+	addon: RawNapiAddon = loadNativeAddon(),
+): CoverageDbDiff {
+	if (!addon.diffCoverageDbsJson) {
+		throw new Error("The native addon does not support coverage databases");
+	}
+	return JSON.parse(
+		addon.diffCoverageDbsJson(JSON.stringify(base), JSON.stringify(head)),
+	) as CoverageDbDiff;
 }

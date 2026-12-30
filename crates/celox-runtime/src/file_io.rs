@@ -672,6 +672,20 @@ impl FileIo {
         read_to_string(self.backend.as_mut(), path)
     }
 
+    /// Write `bytes` to `path` through the injected backend, creating or
+    /// truncating the file (e.g. for `$set_coverage_db_name` output).
+    pub fn write_bytes(&mut self, path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
+        let id = self
+            .backend
+            .open(path.as_ref(), FileMode::parse("w").unwrap())?;
+        let written = {
+            let mut file = self.file(id);
+            file.write_all(bytes).and_then(|()| file.flush())
+        };
+        let closed = self.backend.close(id);
+        written.and(closed)
+    }
+
     /// Write memory through the injected backend, including its snapshot policy.
     pub fn write_memory_with_backend<'a>(
         &mut self,

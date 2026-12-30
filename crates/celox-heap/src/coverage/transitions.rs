@@ -47,7 +47,7 @@ use super::shape::{
     show_sequence,
 };
 use super::value::{
-    Exact, Interval, KeyValue, Matcher, Values, Wild, bias, low_ones, numeric, ones,
+    Exact, Interval, KeyValue, Matcher, Overlaps, Values, Wild, bias, low_ones, numeric, ones,
 };
 use super::{
     MAX_BINS_PER_ITEM, MAX_TRANSITION_STATES, MAX_TRANSITION_THREADS, MAX_TRANSITION_WORK, big,
@@ -81,6 +81,7 @@ struct Step {
 }
 
 /// A step as a construction evaluated it, with the values of its set.
+#[derive(Clone)]
 pub(crate) struct StepItems {
     items: Vec<Item>,
     pub low: u32,
@@ -121,10 +122,7 @@ pub(crate) fn step(
                  the transitions of a coverpoint allow"
             ));
         }
-        u32::try_from(&value)
-            .ok()
-            .filter(|&count| count >= 1)
-            .ok_or_else(|| format!("has the repetition count {value}"))
+        u32::try_from(&value).map_err(|_| format!("has the repetition count {value}"))
     };
     let (low, high) = (count(low)?, count(high)?);
     if high < low {
@@ -136,6 +134,58 @@ pub(crate) fn step(
         high,
         kind,
     })
+}
+
+/// Expand steps with a repetition minimum of 0 (`[*0]`, `[*0:N]`, `[->0:N]`,
+/// `[=0:N]`; IEEE 1800-2023 16.9.2.1, 19.5.2) into concrete step lists where
+/// every step has `low >= 1`. Rejects transitions whose minimum sample count
+/// is at most 1 (length 0), and drops branches that require a step whose
+/// value set is empty.
+pub(crate) fn expand_zero_repeats(
+    steps: Vec<StepItems>,
+    subject: &str,
+) -> Result<Vec<Vec<StepItems>>, String> {
+    let min_samples: u64 = steps.iter().map(|step| u64::from(step.low)).sum();
+    if min_samples <= 1 {
+        return Err(format!(
+            "{subject} has a transition of length 0 (IEEE 1800-2023 19.5.2)"
+        ));
+    }
+    let mut branches: Vec<Vec<StepItems>> = vec![Vec::new()];
+    for step in steps {
+        if step.low == 0 && step.high == 0 {
+            continue;
+        }
+        if step.low == 0 {
+            if !step.items.is_empty() {
+                if branches.len().saturating_mul(2) > MAX_TRANSITION_STATES {
+                    return Err(format!(
+                        "{subject} expands zero-count repetitions into more than \
+                         {MAX_TRANSITION_STATES} sequences"
+                    ));
+                }
+                let mut taken = branches.clone();
+                let positive = StepItems {
+                    items: step.items,
+                    low: 1,
+                    high: step.high,
+                    kind: step.kind,
+                };
+                for branch in &mut taken {
+                    branch.push(positive.clone());
+                }
+                branches.extend(taken);
+            }
+        } else {
+            if step.items.is_empty() {
+                return Ok(Vec::new());
+            }
+            for branch in &mut branches {
+                branch.push(step.clone());
+            }
+        }
+    }
+    Ok(branches)
 }
 
 /// Where a thread of a sequence is: at step `step`, after `count` samples
@@ -155,6 +205,17 @@ const START: State = State {
     occurred: false,
 };
 
+/// How an array transition sequence maps matched value traces to bin indices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum ArrayElements {
+    /// Fixed-length sequence: rank-indexed lookup table.
+    Fixed(Vec<u32>),
+    /// Variable-length sequence (has a step with `low < high`): bin indices
+    /// sorted by their `NameTag::Sequence` values, binary-searched against
+    /// `history`.
+    Variable(Vec<u32>),
+}
+
 /// A sequence of a transition bin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Sequence {
@@ -164,7 +225,7 @@ struct Sequence {
     kind: BinKind,
     steps: Vec<Step>,
     /// For an element of an array, the bin of each sequence of values.
-    elements: Option<Vec<u32>>,
+    elements: Option<ArrayElements>,
 }
 
 /// Where a thread of a sequence is.
@@ -358,6 +419,16 @@ impl Sequence {
             .iter()
             .map(|step| (step.kind == StepKind::Consecutive).then_some(u64::from(step.high)))
             .sum()
+    }
+
+    /// The fewest samples a match takes.
+    fn min_length(&self) -> u64 {
+        self.steps.iter().map(|step| u64::from(step.low)).sum()
+    }
+
+    /// Whether this sequence belongs to a variable-length transition bin array.
+    fn is_variable_array(&self) -> bool {
+        matches!(self.elements, Some(ArrayElements::Variable(_)))
     }
 }
 
@@ -616,6 +687,19 @@ impl Run {
         }
     }
 
+    /// A thread that started at sample `start` enters the step of a
+    /// variable-length array sequence with sample `now`, preserving all
+    /// distinct `(entered, start)` entries so every matched sequence counts.
+    fn enter_variable(&mut self, now: u64, start: u64, low: u32) {
+        if low <= 1 {
+            if !self.ready.contains(&(now, start)) {
+                self.ready.push_back((now, start));
+            }
+        } else if !self.pending.contains(&(now, start)) {
+            self.pending.push_back((now, start));
+        }
+    }
+
     /// Sample `now` is of the values of the step: every thread has one
     /// more sample of it, and those with more than `high` are none.
     fn take(&mut self, now: u64, low: u32, high: u32) {
@@ -625,6 +709,21 @@ impl Run {
             }
             self.pending.pop_front();
             self.push_ready(front);
+        }
+        self.drop_over(now, u64::from(high));
+    }
+
+    /// Like [`Self::take`], for a variable-length array sequence that keeps
+    /// every active `(entered, start)` entry.
+    fn take_variable(&mut self, now: u64, low: u32, high: u32) {
+        while let Some(&front) = self.pending.front() {
+            if Self::count(now, front.0) < u64::from(low) {
+                break;
+            }
+            self.pending.pop_front();
+            if !self.ready.contains(&front) {
+                self.ready.push_back(front);
+            }
         }
         self.drop_over(now, u64::from(high));
     }
@@ -712,7 +811,14 @@ impl TransitionShape {
             matched,
             bins,
         } = scratch;
-        let ty = counting.ty;
+        let Counting {
+            ty,
+            bins: shapes,
+            holds,
+            counts,
+            illegal,
+            mut counted,
+        } = counting;
         sets.clear();
         let keep = self.history != 0;
         let key = match &self.sets {
@@ -800,26 +906,63 @@ impl TransitionShape {
         }
         for run in &mut progress.runs {
             let sequence = &self.sequences[run.sequence as usize];
+            let variable = sequence.is_variable_array();
             let step = sequence.steps[run.step as usize];
             let last = run.step as usize + 1 == sequence.steps.len();
             // The threads with enough samples may go on to the next step
             // with this one.
-            if !last && let Some(start) = run.ready_start() {
+            if !last && !run.ready.is_empty() {
                 nodes.clear();
-                if sequence.advance_at(Sequence::entered(run.step + 1), &has, nodes) {
-                    matched.push((run.sequence, start));
-                }
+                let next_matched =
+                    sequence.advance_at(Sequence::entered(run.step + 1), &has, nodes);
                 going_on |= !nodes.is_empty();
-                route(run.sequence, nodes, start, next, entering);
-            }
-            if has(step.set) {
-                run.take(now, step.low, step.high);
-                if last {
-                    if let Some(start) = run.ready_start() {
+                if variable {
+                    for &(_, start) in &run.ready {
+                        if next_matched {
+                            matched.push((run.sequence, start));
+                        }
+                        for node in nodes.iter() {
+                            match node {
+                                Node::At(state)
+                                    if sequence.steps[state.step as usize].kind
+                                        == StepKind::Consecutive =>
+                                {
+                                    entering.push((run.sequence, state.step, start));
+                                }
+                                node => next.push(Thread {
+                                    sequence: run.sequence,
+                                    node: node.clone(),
+                                    start,
+                                }),
+                            }
+                        }
+                    }
+                    nodes.clear();
+                } else if let Some(start) = run.ready_start() {
+                    if next_matched {
                         matched.push((run.sequence, start));
                     }
-                    // Those with `high` samples have no more to take.
-                    run.drop_over(now, u64::from(step.high) - 1);
+                    route(run.sequence, nodes, start, next, entering);
+                }
+            }
+            if has(step.set) {
+                if variable {
+                    run.take_variable(now, step.low, step.high);
+                    if last {
+                        for &(_, start) in &run.ready {
+                            matched.push((run.sequence, start));
+                        }
+                        run.drop_over(now, u64::from(step.high) - 1);
+                    }
+                } else {
+                    run.take(now, step.low, step.high);
+                    if last {
+                        if let Some(start) = run.ready_start() {
+                            matched.push((run.sequence, start));
+                        }
+                        // Those with `high` samples have no more to take.
+                        run.drop_over(now, u64::from(step.high) - 1);
+                    }
                 }
                 going_on |= !run.is_empty();
             } else {
@@ -839,15 +982,21 @@ impl TransitionShape {
             }
         }
         // The threads that entered a run with this sample, one for each
-        // sequence and step with the latest start.
+        // sequence and step with the latest start (or each distinct start
+        // for a variable-length array sequence).
         entering.sort_unstable_by(|first, second| {
             (first.0, first.1)
                 .cmp(&(second.0, second.1))
                 .then(second.2.cmp(&first.2))
         });
-        entering.dedup_by_key(|entry| (entry.0, entry.1));
+        entering.dedup_by(|later, kept| {
+            later.0 == kept.0
+                && later.1 == kept.1
+                && (!self.sequences[kept.0 as usize].is_variable_array() || later.2 == kept.2)
+        });
         for &(sequence, step, start) in entering.iter() {
             let low = self.sequences[sequence as usize].steps[step as usize].low;
+            let variable = self.sequences[sequence as usize].is_variable_array();
             let at = progress
                 .runs
                 .binary_search_by_key(&(sequence, step), |run| (run.sequence, run.step));
@@ -863,7 +1012,11 @@ impl TransitionShape {
                 );
                 at
             });
-            progress.runs[index].enter(now, start, low);
+            if variable {
+                progress.runs[index].enter_variable(now, start, low);
+            } else {
+                progress.runs[index].enter(now, start, low);
+            }
         }
         // The matches of ignored and illegal sequences come first: a match
         // that took their samples is removed (19.5.5, 19.5.6).
@@ -880,7 +1033,12 @@ impl TransitionShape {
             }
             let bin = match &sequence.elements {
                 None => sequence.bin,
-                Some(elements) => self.element(sequence, elements, &progress.history),
+                Some(ArrayElements::Fixed(elements)) => {
+                    self.element(sequence, elements, &progress.history)
+                }
+                Some(ArrayElements::Variable(elements)) => {
+                    self.variable_element(elements, now, start, &progress.history, shapes)
+                }
             };
             if bin != NONE {
                 bins.push((bin, start));
@@ -889,14 +1047,6 @@ impl TransitionShape {
         // Each bin once, with the latest start: the shortest match.
         bins.sort_unstable_by(|first, second| first.0.cmp(&second.0).then(second.1.cmp(&first.1)));
         bins.dedup_by_key(|(bin, _)| *bin);
-        let Counting {
-            ty,
-            bins: shapes,
-            holds,
-            counts,
-            illegal,
-            mut counted,
-        } = counting;
         let window = |start: u64| {
             let length = (now + 1 - start) as usize;
             let skip = progress.history.len().saturating_sub(length);
@@ -952,8 +1102,8 @@ impl TransitionShape {
         Ok(())
     }
 
-    /// The bin of the element of an array that `sequence` matched with
-    /// the last of the values `history`.
+    /// The bin of the element of a fixed-length array that `sequence`
+    /// matched with the last of the values `history`.
     fn element(&self, sequence: &Sequence, elements: &[u32], history: &VecDeque<ValueKey>) -> u32 {
         let length = sequence.steps.len();
         let Some(skip) = history.len().checked_sub(length) else {
@@ -972,6 +1122,31 @@ impl TransitionShape {
             stride *= ranks.count;
         }
         elements.get(index as usize).copied().unwrap_or(NONE)
+    }
+
+    /// The bin of the element of a variable-length array that matched from
+    /// sample `start` through `now` in `history`.
+    fn variable_element(
+        &self,
+        elements: &[u32],
+        now: u64,
+        start: u64,
+        history: &VecDeque<ValueKey>,
+        bins: &[BinShape],
+    ) -> u32 {
+        let length = (now + 1 - start) as usize;
+        let Some(skip) = history.len().checked_sub(length) else {
+            return NONE;
+        };
+        elements
+            .binary_search_by(|&bin| {
+                let NameTag::Sequence(values) = &bins[bin as usize].id.tag else {
+                    return std::cmp::Ordering::Less;
+                };
+                values.iter().cmp(history.iter().skip(skip))
+            })
+            .ok()
+            .map_or(NONE, |idx| elements[idx])
     }
 }
 
@@ -1125,57 +1300,105 @@ impl TransitionBuilder {
                     self.distinct[set as usize] = Some(distinct);
                 }
             }
-            // The number of samples of each step, the first counting least.
-            let mut lengths: Vec<u32> = steps.iter().map(|step| step.low).collect();
-            'lengths: loop {
-                // The limit is checked before the positions are listed.
-                let length = lengths.iter().map(|&length| u64::from(length)).sum();
-                self.spend_states(length, point)?;
-                let positions: Vec<u32> = sets
+            let variable = steps.iter().any(|step| step.low < step.high);
+            if variable {
+                // One compact automaton over the variable-length steps so
+                // long repetition ranges such as `0[*1:1000]` spend
+                // `sum(high + 1)` states rather than `sum_lengths(length)`.
+                let states: u64 = steps
                     .iter()
-                    .zip(&lengths)
-                    .flat_map(|(&set, &length)| std::iter::repeat_n(set, length as usize))
-                    .collect();
-                self.flat(
-                    subject,
-                    decl,
-                    kind,
-                    &positions,
-                    &mut known,
-                    &mut listed,
-                    bin,
-                )?;
-                let mut at = 0;
-                loop {
-                    let Some(step) = steps.get(at) else {
-                        break 'lengths;
-                    };
-                    if lengths[at] < step.high {
-                        lengths[at] += 1;
-                        break;
+                    .map(|step| u64::from(step.high) + 1)
+                    .fold(0, u64::saturating_add);
+                self.spend_states(states, point)?;
+                let mut var_elements = Vec::new();
+                let mut lengths: Vec<u32> = steps.iter().map(|step| step.low).collect();
+                'var_lengths: loop {
+                    let positions: Vec<u32> = sets
+                        .iter()
+                        .zip(&lengths)
+                        .flat_map(|(&set, &length)| std::iter::repeat_n(set, length as usize))
+                        .collect();
+                    let elements = self.enumerate_elements(
+                        subject,
+                        decl,
+                        &positions,
+                        &mut known,
+                        &mut listed,
+                        bin,
+                    )?;
+                    var_elements.extend(elements);
+                    let mut at = 0;
+                    loop {
+                        let Some(step) = steps.get(at) else {
+                            break 'var_lengths;
+                        };
+                        if lengths[at] < step.high {
+                            lengths[at] += 1;
+                            break;
+                        }
+                        lengths[at] = step.low;
+                        at += 1;
                     }
-                    lengths[at] = step.low;
-                    at += 1;
                 }
+                if !var_elements.is_empty() {
+                    var_elements.sort_unstable();
+                    var_elements.dedup();
+                    let max_length: u64 = steps.iter().map(|step| u64::from(step.high)).sum();
+                    self.history = self
+                        .history
+                        .max(u32::try_from(max_length).unwrap_or(u32::MAX));
+                    self.sequences.push(Sequence {
+                        bin: NONE,
+                        kind,
+                        steps: sets
+                            .iter()
+                            .zip(&steps)
+                            .map(|(&set, step)| Step {
+                                set,
+                                low: step.low,
+                                high: step.high,
+                                kind: StepKind::Consecutive,
+                            })
+                            .collect(),
+                        elements: Some(ArrayElements::Variable(var_elements)),
+                    });
+                }
+                continue;
             }
+            // Fixed-length sequence: one flat rank-indexed sequence.
+            let lengths: Vec<u32> = steps.iter().map(|step| step.low).collect();
+            let length = lengths.iter().map(|&length| u64::from(length)).sum();
+            self.spend_states(length, point)?;
+            let positions: Vec<u32> = sets
+                .iter()
+                .zip(&lengths)
+                .flat_map(|(&set, &length)| std::iter::repeat_n(set, length as usize))
+                .collect();
+            self.flat(
+                subject,
+                decl,
+                kind,
+                &positions,
+                &mut known,
+                &mut listed,
+                bin,
+            )?;
         }
         Ok(())
     }
 
-    /// Add the sequence of the sets `positions`, one sample each, of the
-    /// array of declaration `decl`, with a bin for each of its sequences of
-    /// values that `known` does not have one for yet.
-    #[allow(clippy::too_many_arguments)]
-    fn flat(
+    /// Enumerate the distinct value sequences of `positions`, registering a
+    /// bin for each one not yet in `known`, and return the rank-ordered bin
+    /// indices.
+    fn enumerate_elements(
         &mut self,
         subject: &str,
         decl: u32,
-        kind: BinKind,
         positions: &[u32],
         known: &mut FxHashMap<Vec<ValueKey>, u32>,
         listed: &mut u64,
         bin: &mut dyn FnMut(BinId) -> Result<u32, String>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<u32>, String> {
         let distinct = |set: u32| {
             self.distinct[set as usize]
                 .as_ref()
@@ -1192,7 +1415,7 @@ impl TransitionBuilder {
         }
         *listed += count;
         if count == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let mut elements = Vec::with_capacity(count as usize);
         let mut values = Vec::with_capacity(positions.len());
@@ -1230,6 +1453,27 @@ impl TransitionBuilder {
             };
             elements.push(element);
         }
+        Ok(elements)
+    }
+
+    /// Add the sequence of the sets `positions`, one sample each, of the
+    /// array of declaration `decl`, with a bin for each of its sequences of
+    /// values that `known` does not have one for yet.
+    #[allow(clippy::too_many_arguments)]
+    fn flat(
+        &mut self,
+        subject: &str,
+        decl: u32,
+        kind: BinKind,
+        positions: &[u32],
+        known: &mut FxHashMap<Vec<ValueKey>, u32>,
+        listed: &mut u64,
+        bin: &mut dyn FnMut(BinId) -> Result<u32, String>,
+    ) -> Result<(), String> {
+        let elements = self.enumerate_elements(subject, decl, positions, known, listed, bin)?;
+        if elements.is_empty() {
+            return Ok(());
+        }
         let length = u32::try_from(positions.len()).unwrap_or(u32::MAX);
         self.history = self.history.max(length);
         self.sequences.push(Sequence {
@@ -1244,21 +1488,24 @@ impl TransitionBuilder {
                     kind: StepKind::Consecutive,
                 })
                 .collect(),
-            elements: Some(elements),
+            elements: Some(ArrayElements::Fixed(elements)),
         });
         Ok(())
     }
 
     /// The transitions of `point` once every declaration is added, where
     /// `bins` are the bins of the coverpoint: the transition bins that are
-    /// left without a sequence are noted as empty (19.5.5, 19.5.6, 19.11).
+    /// left without a sequence are noted as empty (19.5.5, 19.5.6, 19.11),
+    /// and when `detect_overlap` is set, overlapping pairs of transition
+    /// bins are reported (Table 19-1).
     pub(crate) fn finish(
-        self,
+        mut self,
         point: &PointDescriptor,
         bins: &mut [BinShape],
-    ) -> Result<Option<Box<TransitionShape>>, String> {
+        detect_overlap: bool,
+    ) -> Result<(Option<Box<TransitionShape>>, Overlaps, bool), String> {
         if self.sequences.is_empty() && self.defaults.is_empty() {
-            return Ok(None);
+            return Ok((None, Overlaps::default(), false));
         }
         let ty = &point.ty;
         // A wildcard value matched as a pattern has values that are not
@@ -1281,6 +1528,17 @@ impl TransitionBuilder {
                 point.name,
                 super::MAX_WILDCARD_EXPANSION
             ));
+        }
+        for sequence in &mut self.sequences {
+            if let Some(ArrayElements::Variable(elements)) = &mut sequence.elements {
+                elements.sort_unstable_by(|&a, &b| {
+                    let seq_of = |idx: u32| match &bins[idx as usize].id.tag {
+                        NameTag::Sequence(values) => values.as_slice(),
+                        _ => &[],
+                    };
+                    seq_of(a).cmp(seq_of(b))
+                });
+            }
         }
         let mut values = Values::default();
         for (set, items) in self.sets.iter().enumerate() {
@@ -1327,7 +1585,7 @@ impl TransitionBuilder {
             )
             .matcher,
         };
-        Emptiness {
+        let mut analysis = Emptiness {
             shape: &shape,
             ty,
             holds: &built.holds,
@@ -1337,14 +1595,21 @@ impl TransitionBuilder {
             classes: None,
             work: 0,
             point: &point.name,
-        }
-        .mark(bins)?;
-        Ok(Some(Box::new(shape)))
+        };
+        analysis.mark(bins)?;
+        let wild_overlap_warn = detect_overlap && patterns;
+        let overlaps = if detect_overlap && !patterns {
+            analysis.overlaps(bins)
+        } else {
+            Overlaps::default()
+        };
+        Ok((Some(Box::new(shape)), overlaps, wild_overlap_warn))
     }
 }
 
 /// Which transition bins are left with a sequence once the ignored and
-/// illegal sequences are removed (19.5.5, 19.5.6).
+/// illegal sequences are removed (19.5.5, 19.5.6), and whether two
+/// transition bins share a matchable sequence (`option.detect_overlap`).
 struct Emptiness<'a> {
     shape: &'a TransitionShape,
     ty: &'a PointType,
@@ -1373,7 +1638,7 @@ impl Emptiness<'_> {
     }
 
     /// Note which transition bins of `bins` have no sequence left.
-    fn mark(mut self, bins: &mut [BinShape]) -> Result<(), String> {
+    fn mark(&mut self, bins: &mut [BinShape]) -> Result<(), String> {
         let mut kept = vec![false; bins.len()];
         let shape = self.shape;
         for (index, sequence) in shape.sequences.iter().enumerate() {
@@ -1405,6 +1670,205 @@ impl Emptiness<'_> {
             };
         }
         Ok(())
+    }
+
+    /// Detect pairs of distinct non-empty `bins` transition bins that share
+    /// at least one matchable sequence (IEEE 1800-2023 Table 19-1).
+    fn overlaps(&mut self, bins: &[BinShape]) -> Overlaps {
+        let mut overlaps = Overlaps::default();
+        // 1. Array-element transition bins: exact value sequences.
+        let mut array_bins: Vec<(u32, &[ValueKey])> = Vec::new();
+        let mut by_values: FxHashMap<&[ValueKey], Vec<u32>> = FxHashMap::default();
+        for (index, bin) in bins.iter().enumerate() {
+            if bin.class == BinClass::Transition
+                && bin.kind == BinKind::Bins
+                && !bin.empty
+                && let NameTag::Sequence(values) = &bin.id.tag
+            {
+                let id = index as u32;
+                array_bins.push((id, values.as_slice()));
+                by_values.entry(values.as_slice()).or_default().push(id);
+            }
+        }
+        for group in by_values.values() {
+            if group.len() > 1 {
+                overlaps.add(group);
+            }
+        }
+        // 2. Scalar transition bins grouped by bin index.
+        let mut scalar_by_bin: Vec<(u32, Vec<u32>)> = Vec::new();
+        let mut bin_pos: FxHashMap<u32, usize> = FxHashMap::default();
+        for (seq_idx, sequence) in self.shape.sequences.iter().enumerate() {
+            if sequence.elements.is_some() || sequence.kind != BinKind::Bins {
+                continue;
+            }
+            let bin_idx = sequence.bin;
+            if bins[bin_idx as usize].empty {
+                continue;
+            }
+            if sequence
+                .steps
+                .iter()
+                .any(|step| !self.holds[step.set as usize])
+            {
+                continue;
+            }
+            let pos = *bin_pos.entry(bin_idx).or_insert_with(|| {
+                let pos = scalar_by_bin.len();
+                scalar_by_bin.push((bin_idx, Vec::new()));
+                pos
+            });
+            scalar_by_bin[pos].1.push(seq_idx as u32);
+        }
+        // 3. Scalar vs array element overlaps (array elements are already
+        // guaranteed not to be removed by ignore/illegal sequences).
+        for &(scalar_bin, ref seqs) in &scalar_by_bin {
+            for &(array_bin, values) in &array_bins {
+                if overlaps.more {
+                    return overlaps;
+                }
+                let pair = if scalar_bin < array_bin {
+                    (scalar_bin, array_bin)
+                } else {
+                    (array_bin, scalar_bin)
+                };
+                if scalar_bin == array_bin || overlaps.pairs.contains(&pair) {
+                    continue;
+                }
+                let len = values.len() as u64;
+                if seqs.iter().any(|&seq_idx| {
+                    let seq = &self.shape.sequences[seq_idx as usize];
+                    len >= seq.min_length()
+                        && seq.length().is_none_or(|max| len <= max)
+                        && self.matches_exact(seq, values)
+                }) {
+                    overlaps.add(&[pair.0, pair.1]);
+                }
+            }
+        }
+        // 4. Scalar vs scalar overlaps via product BFS over equivalence classes.
+        if scalar_by_bin.len() < 2 {
+            return overlaps;
+        }
+        if self.classes.is_none() {
+            self.classes = Some(self.shape.sets.classes(self.ty.width, self.ty.four_state));
+        }
+        let classes = self.classes.take().unwrap_or_default();
+        'outer: for i in 0..scalar_by_bin.len() {
+            let (b1, ref seqs1) = scalar_by_bin[i];
+            for (b2, seqs2) in &scalar_by_bin[i + 1..] {
+                let b2 = *b2;
+                if overlaps.more {
+                    break 'outer;
+                }
+                let pair = if b1 < b2 { (b1, b2) } else { (b2, b1) };
+                if overlaps.pairs.contains(&pair) {
+                    continue;
+                }
+                'seqs: for &s1 in seqs1 {
+                    let seq1 = &self.shape.sequences[s1 as usize];
+                    let (min1, max1) = (seq1.min_length(), seq1.length());
+                    for &s2 in seqs2 {
+                        let seq2 = &self.shape.sequences[s2 as usize];
+                        let (min2, max2) = (seq2.min_length(), seq2.length());
+                        if max1.is_some_and(|m| m < min2) || max2.is_some_and(|m| m < min1) {
+                            continue;
+                        }
+                        match self.overlap_pair(s1, s2, &classes) {
+                            Ok(true) => {
+                                overlaps.add(&[pair.0, pair.1]);
+                                break 'seqs;
+                            }
+                            Ok(false) => {}
+                            Err(_) => break 'outer,
+                        }
+                    }
+                }
+            }
+        }
+        self.classes = Some(classes);
+        overlaps
+    }
+
+    /// Whether `sequence` matches the exact concrete trace `values` from
+    /// start to end.
+    fn matches_exact(&self, sequence: &Sequence, values: &[ValueKey]) -> bool {
+        let mut states = vec![START];
+        let mut next = Vec::new();
+        for (idx, value) in values.iter().enumerate() {
+            let sets = self.sets_of(value);
+            let has = |set: u32| sets.binary_search(&set).is_ok();
+            let last = idx + 1 == values.len();
+            next.clear();
+            let mut matched = false;
+            for &state in &states {
+                matched |= sequence.advance_union(state, &has, &mut |st| next.push(st));
+            }
+            if last {
+                return matched;
+            }
+            if next.is_empty() {
+                return false;
+            }
+            next.sort_unstable();
+            next.dedup();
+            std::mem::swap(&mut states, &mut next);
+        }
+        false
+    }
+
+    /// Whether sequences `first` and `second` share a matchable trace not
+    /// removed by any ignored or illegal sequence.
+    fn overlap_pair(
+        &mut self,
+        first: u32,
+        second: u32,
+        classes: &[Vec<u32>],
+    ) -> Result<bool, String> {
+        let shape = self.shape;
+        let seq1 = &shape.sequences[first as usize];
+        let seq2 = &shape.sequences[second as usize];
+        type Node = (State, State, Vec<(u32, State)>);
+        let mut seen: FxHashSet<Node> = FxHashSet::default();
+        let mut queue: VecDeque<Node> = VecDeque::from([(START, START, Vec::new())]);
+        let mut threads = Vec::new();
+        let mut next1 = Vec::new();
+        let mut next2 = Vec::new();
+        while let Some((st1, st2, removing)) = queue.pop_front() {
+            for class in classes {
+                self.spend(2 + removing.len() + self.removers.len())?;
+                let has = |set: u32| class.binary_search(&set).is_ok();
+                threads.clear();
+                let mut removed = false;
+                let fresh = self.removers.iter().map(|&remover| (remover, START));
+                for (remover, at) in removing.iter().copied().chain(fresh) {
+                    removed |=
+                        shape.sequences[remover as usize]
+                            .advance_union(at, &has, &mut |state| threads.push((remover, state)));
+                }
+                if removed {
+                    continue;
+                }
+                threads.sort_unstable();
+                threads.dedup();
+                next1.clear();
+                next2.clear();
+                let m1 = seq1.advance_union(st1, &has, &mut |state| next1.push(state));
+                let m2 = seq2.advance_union(st2, &has, &mut |state| next2.push(state));
+                if m1 && m2 {
+                    return Ok(true);
+                }
+                for &n1 in &next1 {
+                    for &n2 in &next2 {
+                        let node = (n1, n2, threads.clone());
+                        if seen.insert(node.clone()) {
+                            queue.push_back(node);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The sets of the value `value`, ascending.

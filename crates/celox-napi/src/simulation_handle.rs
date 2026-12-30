@@ -388,6 +388,64 @@ impl NativeSimulationHandle {
             .map_err(|e| Error::from_reason(format!("Failed to serialize coverage: {e}")))
     }
 
+    /// Export the portable, mergeable coverage database as JSON (`celox::CoverageDatabase`).
+    #[napi]
+    pub fn coverage_db_json(&self) -> Result<String> {
+        let sim = self
+            .sim
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("Simulation has been disposed"))?;
+        sim.coverage_database()
+            .to_json()
+            .map_err(|e| Error::from_reason(format!("Failed to serialize coverage database: {e}")))
+    }
+
+    /// Save the coverage database to `path` as pretty-printed JSON.
+    #[napi]
+    pub fn save_coverage_db(&self, path: String) -> Result<()> {
+        let sim = self
+            .sim
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("Simulation has been disposed"))?;
+        sim.save_coverage_db(path)
+            .map_err(|e| Error::from_reason(format!("Failed to write coverage database: {e}")))
+    }
+
+    /// Load a coverage database from `path` and merge its type-level coverage.
+    #[napi]
+    pub fn load_coverage_db(&mut self, path: String) -> Result<()> {
+        let sim = self
+            .sim
+            .as_mut()
+            .ok_or_else(|| Error::from_reason("Simulation has been disposed"))?;
+        sim.load_coverage_db(path)
+            .map_err(|e| Error::from_reason(format!("Failed to read coverage database: {e}")))
+    }
+
+    /// Load a coverage database from JSON and merge its type-level coverage.
+    #[napi]
+    pub fn load_coverage_db_json(&mut self, json: String) -> Result<()> {
+        let sim = self
+            .sim
+            .as_mut()
+            .ok_or_else(|| Error::from_reason("Simulation has been disposed"))?;
+        let db = celox::CoverageDatabase::from_json(&json)
+            .map_err(|e| Error::from_reason(format!("Failed to parse coverage database: {e}")))?;
+        sim.load_coverage_database(db);
+        Ok(())
+    }
+
+    /// Set the coverage database path saved automatically on simulation finish.
+    #[napi]
+    pub fn set_coverage_db_name(&mut self, path: String) -> Result<()> {
+        let sim = self
+            .sim
+            .as_mut()
+            .ok_or_else(|| Error::from_reason("Simulation has been disposed"))?;
+        sim.set_coverage_db_name(path);
+        Ok(())
+    }
+
     /// Make runs and steps fail after the time step of a report of at least
     /// `severity` (`"info"`, `"warning"`, `"error"` or `"fatal"`); `null`
     /// fails only at `$fatal`.

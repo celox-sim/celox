@@ -159,7 +159,12 @@ impl BodyBuilder<'_, '_, '_> {
         // A member of the options of a covergroup (IEEE 1800-2023 19.7) is
         // no variable the scope declares: its assignment is a coverage
         // operation of the covergroup.
-        if let Some((mut assigned, member_type)) = covergroups::option_assignment(
+        if let Some(covergroups::OptionAssignment {
+            handle,
+            mut set,
+            get,
+            member_type,
+        }) = covergroups::option_assignment(
             &self.tree,
             self.session,
             left,
@@ -169,13 +174,52 @@ impl BodyBuilder<'_, '_, '_> {
             self.syntax().declarations(),
             &self.dims,
         )? {
-            self.rename_expr(&mut assigned);
             let mut stmts = Vec::new();
+            if let Some(mut get_expr) = get {
+                // Compound assignment evaluates the receiver handle once before
+                // reading the current option value and computing the update.
+                if let Some((mut handle_expr, handle_ty)) = handle {
+                    self.rename_expr(&mut handle_expr);
+                    let handle_local = self.declare("$option_handle", handle_ty);
+                    stmts.push(Stmt::Assign {
+                        lhs: LValue::Ident(handle_local.clone()),
+                        rhs: handle_expr,
+                        nonblocking: false,
+                    });
+                    if let Expr::Call { args, .. } = &mut get_expr
+                        && let Some(slot) = args.first_mut()
+                    {
+                        *slot = Some(Expr::Ident(handle_local.clone()));
+                    }
+                    if let Expr::Call { args, .. } = &mut set
+                        && let Some(slot) = args.first_mut()
+                    {
+                        *slot = Some(Expr::Ident(handle_local));
+                    }
+                }
+                if let Expr::Call { args, .. } = &mut set
+                    && let Some(Some(rhs)) = args.get_mut(1)
+                {
+                    let rhs_expr = std::mem::replace(rhs, Expr::Literal("0".into()));
+                    let mut combined = statements::assignment_op_value(
+                        &self.tree,
+                        self.session,
+                        get_expr,
+                        op,
+                        rhs_expr,
+                        &self.dims,
+                    )?;
+                    self.rename_expr(&mut combined);
+                    *rhs = combined;
+                }
+            } else {
+                self.rename_expr(&mut set);
+            }
             // An `int` or `bit` member takes the value as a variable of its
             // type is assigned it (19.10): converted to the type, real
             // values rounded and x and z bits 0.
             if let Some(ty) = member_type
-                && let Expr::Call { args, .. } = &mut assigned
+                && let Expr::Call { args, .. } = &mut set
                 && let Some(Some(value)) = args.get_mut(1)
             {
                 let local = self.declare("$option", ty);
@@ -185,7 +229,7 @@ impl BodyBuilder<'_, '_, '_> {
                     nonblocking: false,
                 });
             }
-            stmts.push(Stmt::Eval(assigned));
+            stmts.push(Stmt::Eval(set));
             return Ok(stmts);
         }
         // Another predefined member of a covergroup is no variable either,

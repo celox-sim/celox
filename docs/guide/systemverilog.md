@@ -108,22 +108,34 @@ and C++ sources on POSIX hosts with `--dpi-source FILE`. See
 [DPI-C imports](./systemverilog-reference#dpi-c-imports) for the supported
 types, call sites and callbacks into SV.
 
-## Read covergroup coverage
+## Read covergroup coverage and databases
 
 `Simulation::coverage()` and `Simulator::coverage()` return the coverage of
-the design's covergroups, and `coverage()` of a TypeScript `Simulation`
-returns the same report as an object. `celox run --coverage-report FILE`
-writes it to `FILE` as JSON when the run ends, also when the run fails. A
-run that does not start, such as one that fails to compile, writes none
-and leaves an existing `FILE`, an earlier run's report, as it was:
+the design's covergroups, and both TypeScript `Simulation` and `Simulator`
+expose `coverage()` and `coverageDatabase()` (along with `saveCoverageDb`,
+`loadCoverageDb`, and `loadCoverageDatabase`). In SystemVerilog,
+`$set_coverage_db_name` and `$load_coverage_db` (IEEE 1800-2023 19.9) persist
+and merge coverage databases across runs.
+
+`celox run --coverage-report FILE` writes the report to `FILE` as JSON when
+the run ends, also when the run fails. `--coverage-db FILE` writes a portable,
+mergeable JSON coverage database, and `--load-coverage-db FILE` (repeatable)
+preloads existing databases before running. A run that does not start, such as
+one that fails to compile, writes no report or database and leaves any existing
+file as it was. Use `celox coverage merge`, `celox coverage report`, and
+`celox coverage diff` to combine, inspect, gate, and compare saved databases:
 
 ```sh
-celox run tb.sv --top tb --coverage-report coverage.json
+celox run tb.sv --top tb --coverage-report coverage.json --coverage-db run1.ccdb
+celox run tb.sv --top tb --load-coverage-db run1.ccdb --coverage-db run2.ccdb
+celox coverage merge run1.ccdb run2.ccdb -o merged.ccdb
+celox coverage report merged.ccdb --details --min-coverage 90
+celox coverage diff run1.ccdb merged.ccdb
 ```
 
-See [Coverage](./systemverilog-reference#coverage) for what the report
-contains and the [CLI guide](./cocotb#run-an-hdl-testbench-directly) for
-the option.
+See [Coverage](./systemverilog-reference#coverage) for what the report and
+database contain and the [CLI guide](./cocotb#run-an-hdl-testbench-directly)
+for the options.
 
 ## Find a specific behavior {#semantics-worth-knowing}
 

@@ -295,18 +295,16 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 
 | Aspect | Not supported |
 | --- | --- |
-| **Declarations (19.3, 19.4)** | No `covergroup extends`, declarations in checkers or loop generate blocks, or construction/sampling through module type parameters. Interface covergroups cannot be used from outside the interface, through class properties, or by subroutines called through virtual interfaces. Classes declared in an interface cannot embed or use its covergroups. An interface instantiated in or bound into another interface cannot construct or sample its own covergroups. |
+| **Declarations (19.3, 19.4)** | Cross-file `covergroup extends` (derived and base classes must be in the same compilation unit), declarations in checkers or loop generate blocks, or construction/sampling through module type parameters. Interface covergroups cannot be used from outside the interface, through class properties, or by subroutines called through virtual interfaces. Classes declared in an interface cannot embed or use its covergroups. An interface instantiated in or bound into another interface cannot construct or sample its own covergroups. |
 | **Coverpoints (19.5)** | Real coverpoints, enums with X/Z enumerators, and clockvars read through an interface instance. |
-| **Bins (19.5)** | Transition counts of zero or constant counts above 65,535. Transition bins ignore `option.detect_overlap`. Ignored or illegal transitions cannot coexist with wildcard transitions spanning more than 65,536 ranges. Bin arrays and filtered bins have the same wildcard range limit. A `with` filter on bin arrays, `ignore_bins`, or `illegal_bins` cannot enumerate more than 1,048,576 constant values. No sized default bin arrays, nonintegral values or tolerance operands, or set expressions other than integral array parameters and integral dynamic arrays, queues, or constant arrays of the enclosing class. |
-| **Crosses (19.6)** | `with` and `matches` in a select expression (19.6.1.2); cross set expressions and functions declared in a cross body (19.6.1.3, 19.6.1.4); `!` before a parenthesized selection (`!(binsof(a) && binsof(b))`) and a conditional cross set expression, both rejected where the covergroup is declared; a cross that lists one item twice; `binsof` of a coverpoint that the cross does not cross; `&&` and `\|\|` that alternate through more than 32 levels of parentheses; an `intersect` list that meets values only a sample sorts into bins (see [Coverage](#coverage)) |
-| **Options (19.7, 19.7.1)** | `type_option.real_interval` (real coverpoints are not supported); `type_option.strobe` read in a procedure; a `type_option.comment` that is no string literal, such as a string parameter; a member assigned with another operator (`+=`, `++`) or with `<=`; a member read in the select of a place that an increment or a compound assignment writes (`arr[c.cp.option.weight]++`); `option` or `type_option` used as a whole structure; `type_option.strobe = 1` of a covergroup with a clocking event (`covergroup strobe sampling`), as no sample is taken in the Postponed region |
+| **Bins (19.5)** | Constant transition repetition counts above 65,535. Ignored or illegal transitions cannot coexist with wildcard transitions spanning more than 65,536 ranges. Bin arrays and filtered bins have the same wildcard range limit. A `with` filter on bin arrays, `ignore_bins`, or `illegal_bins` cannot enumerate more than 1,048,576 constant values. No nonintegral values or tolerance operands, or set expressions other than constant/class/fixed-size 1D integral arrays, integral dynamic arrays, queues, assignment patterns (`'{...}`), and conditional (`? :`) expressions over them. |
+| **Crosses (19.6)** | `&&` and `\|\|` that alternate through more than 32 levels of parentheses; an `intersect` list that meets values only a sample sorts into bins (see [Coverage](#coverage)) |
+| **Options (19.7, 19.7.1)** | `type_option.real_interval` (real coverpoints are not supported); `type_option.strobe` read in a procedure; `type_option.strobe = 1` on spawned covergroup samplers (embedded class covergroups, package/compilation-unit clocked covergroups, or dynamically constructed clocked instances); a member assigned with `<=` or read in the select of a place that an increment or a compound assignment writes (`arr[c.cp.option.weight]++`); `option` or `type_option` used as a whole structure |
 | **Sampling (19.3, 19.8.1)** | Clocked instances cannot be constructed from package or compilation-unit initializers. Class-embedded, package and compilation-unit clocked instances cannot be constructed from `always_comb`, `always_latch`, `always_ff`, continuous assignments or `final`, including through calls. Interface clocked instances cannot be constructed by functions called through interface ports. No embedded-group events or `iff` on value members reached through handle properties, events naming group arguments, block events, clocked sampling under [`Simulator`](#celox-execution-model), or `sample()` in sequence match items. |
-| **Arguments (19.3, 19.8.1)** | Group `ref` arguments require a module, interface or program declaration initializer, including in generate blocks. The instance variable cannot be reassigned or sampled through an alias. A `ref` actual must be explicit and integral or a fixed integral array. Hierarchical names, nonstatic class properties, members other than those of unpacked struct variables, variable indices and dynamic-container elements are unsupported. No unpacked input arguments. Inputs read by coverpoints must be integral, strings or class handles. |
-| **`let` declarations (11.12)** | Covergroup declarations do not expand `let` references. |
-| **Methods (19.8)** | A method of an embedded covergroup called on another expression that gives the handle, such as a conditional expression |
+| **Arguments (19.3, 19.8.1)** | Group `ref` arguments require a module, interface or program declaration initializer, including in generate blocks. The instance variable cannot be reassigned or sampled through an alias. A `ref` actual must be explicit and integral or a fixed integral array. Hierarchical names, nonstatic class properties, members other than those of unpacked struct variables, variable indices and dynamic-container elements are unsupported. No unpacked input arguments. Inputs read at sample time must be integral, `real`, `shortreal`, strings, or class handles. |
 | **Construction (19.3, 19.4)** | `new` with a covergroup handle as a shallow copy (8.12); an embedded covergroup assigned through another handle of the class (`other.cg = new;`) in the `new` method (outside that method the assignment is the error 19.4 makes it) |
 | **Type names (20.6.1)** | `$typename` of a covergroup type, of a variable of one, or of an array or structure that holds one (20.6.1 has no rule for the name) |
-| **Results (19.9)** | The coverage database; see [No coverage database](#deviations-standard-code) |
+| **Results (19.9)** | Assertion coverage database entries and clause 40 code coverage; covergroup coverage databases are supported (see [Coverage](#coverage)) |
 
 ### I/O, formatting, and system tasks {#formatted-output-to-strings}
 
@@ -369,16 +367,10 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
   conversion comes from a format string evaluated at run time rather than a
   compile-time literal, Celox prints `string` values in quotes and any other
   value as `%0d`.
-- **No coverage database.** `$set_coverage_db_name` and `$load_coverage_db`
-  evaluate their argument and report a compilation warning
-  (`no_coverage_database` in
-  [`[diagnostics]`](./celox-toml.md#diagnostics)); nothing is saved or
-  loaded (19.9; [#4294](https://github.com/celox-sim/celox/issues/4294)).
-  Read the coverage of covergroups with `Simulation::coverage()`, with
-  `coverage()` of a `Simulation` in TypeScript, or from
-  `celox run --coverage-report`. Immediate
-  `cover` executes its pass statement; assertion coverage and the code
-  coverage of clause 40 are not collected.
+- **Immediate `cover` and clause 40 coverage.** Covergroup coverage databases
+  (`$set_coverage_db_name` and `$load_coverage_db`, 19.9) are supported (see
+  [Coverage](#coverage)). Immediate `cover` executes its pass statement;
+  assertion coverage and the code coverage of clause 40 are not collected.
 - **Clocking events of covergroups.** IEEE 1800-2023 19.3 samples a
   covergroup "the instant the clocking event takes place, as if the process
   triggering the event were to call the built-in sample() method". Celox
@@ -652,19 +644,32 @@ Clause 4.7 permits either order in the cases below; Celox is deterministic:
 ### Coverage {#coverage}
 
 `Simulation::coverage()` and `Simulator::coverage()` report every covergroup
-type that has an instance, with its instances, their numbers of samples and
-the coverage `$get_coverage` gives. Reading the report changes nothing and
-advances no time. In TypeScript, `coverage()` of a `Simulation` returns the
-same report as a `CoverageReport` object with camelCase field names
-(see [Writing Tests](./writing-tests.md#coverage)). The event-based
-`Simulator` of TypeScript has no `coverage()`: the only covergroup
-construction a `Simulator` builds is one in a clocked procedure, and its
-handle does not drain the runtime events that report illegal bin hits.
+type that has an instance (or type-level data loaded from a coverage database),
+with its instances, their numbers of samples and the coverage `$get_coverage`
+gives. Reading the report changes nothing and advances no time. In TypeScript,
+both `Simulation` and `Simulator` expose `coverage()` (returning a
+`CoverageReport` with camelCase field names), `coverageDatabase()`,
+`saveCoverageDb()`, `loadCoverageDb()`, and `loadCoverageDatabase()`
+(`Simulation` also exposes `setCoverageDbName()`; see
+[Writing Tests](./writing-tests.md#coverage)).
 `celox run --coverage-report FILE` writes the report as pretty-printed JSON
-with the same field names when a SystemVerilog run ends; a run that does
-not start writes none and leaves an existing `FILE`, from an earlier run,
-as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
+with the same field names when a SystemVerilog run ends; `--coverage-db FILE`
+writes a portable JSON coverage database, `--load-coverage-db FILE` preloads
+saved databases, and `celox coverage merge|report|diff` operates on saved
+databases offline (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
+A run that does not start writes none and leaves any existing file as it was.
 
+- **Coverage database (19.9).** `$set_coverage_db_name(filename)` sets the
+  path to which Celox saves a portable JSON coverage database (`celox::CoverageDatabase`)
+  when the simulation finishes; `$load_coverage_db(filename)` reads a saved
+  database and merges its type-level coverage into `$get_coverage()` and
+  `cg::get_coverage()` without altering live instances' `get_inst_coverage()`.
+  The same operations are available from Rust (`Simulation::coverage_database`,
+  `save_coverage_db`, `load_coverage_db`, `load_coverage_database`,
+  `set_coverage_db_name`, `CoverageDatabase::merge`/`diff`/`to_report`) and
+  TypeScript (`mergeCoverageDatabases`, `diffCoverageDatabases`,
+  `coverageDatabaseToReport`). Loaded database state and the configured
+  database output path are part of checkpoints.
 - **A covergroup type belongs to its elaborated scope.** Instances of a
   module, an interface or a program share the covergroup types it declares
   when each parameter has the same value of the same type (a parameter
@@ -682,7 +687,9 @@ as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
   source file.
 - **`sample()` on `null` samples nothing**, for an embedded covergroup that
   the constructor did not create (19.4) and for any other covergroup
-  variable. `get_coverage()` and `type_option` through a handle are those of
+  variable, including through arbitrary expressions such as `(cond ? a.cg : b.cg).sample()`.
+  `get_coverage()` and `type_option` through a handle or static scope (`C::cg::get_coverage()`,
+  `C::cg::type_option.*`, or bare `cg::...` inside a method of `C`) are those of
   the type and do not read the handle; `get_inst_coverage()`, `start()`,
   `stop()`, `set_inst_name()` and `option` on `null` are a runtime error.
   The expression that names the covergroup of an operation of the type is
@@ -719,15 +726,24 @@ as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
   `option.get_inst_coverage`, `get_inst_coverage` gives what `get_coverage`
   does (Table 19-1); without `merge_instances` it is always the coverage of
   the instance.
-- **`option.detect_overlap`** warns of each pair of overlapping bins of
-  values of a coverpoint with a `$warning` report of the `new` that
-  constructs the instance (Table 19-1). It does not look at transition
-  bins, whose overlapping transition lists Table 19-1 asks to warn of too
-  ([#4294](https://github.com/celox-sim/celox/issues/4294)).
+- **`option.detect_overlap`** warns of each pair of overlapping value bins or
+  overlapping transition bin sequences of a coverpoint with a `$warning`
+  report of the `new` that constructs the instance (Table 19-1).
 - **`type_option.strobe`** has no effect on a covergroup without a clocking
   event: it "only applies to the scheduling of samples triggered by a
-  clocking event" (19.3). A nonzero value on one with a clocking event is
-  rejected (`covergroup strobe sampling`).
+  clocking event" (19.3). On a covergroup with a clocking event in a module,
+  interface, or program, `type_option.strobe = 1` defers the clocking-event
+  sample to the Postponed region so it observes the end-of-slot settled
+  values (19.3, Table 19-3). Spawned covergroup samplers (embedded class
+  covergroups, package/compilation-unit clocked covergroups, or dynamically
+  constructed clocked instances) do not support `type_option.strobe = 1`.
+- **Extended embedded covergroups (19.4.1).** A derived class in the same
+  compilation unit may refine an inherited embedded covergroup with
+  `covergroup cg extends ...;`. Derived options, coverpoints, and crosses
+  override base ones of the same name; an overridden base coverpoint that is
+  still referenced by a surviving base cross is retained at weight 0 for that
+  cross. Base handles dispatch `new` and `sample()` virtually to the derived
+  covergroup.
 - **The instance is sampled, not the variable.** A
   declaration `cg c = new;` of a covergroup with a clocking event samples
   the instance it constructs at each occurrence of the event, whatever `c`
@@ -823,8 +839,9 @@ as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
   ignored value is no `default` value. A sample with x or z bits that no
   bin lists with those bits is such a sample, so `illegal_bins b = default`
   reports it in four-state simulation. A `default[]` array has a bin for
-  each distinct default value sampled. Its name includes the value, using
-  a sized binary literal for x or z bits, such as `b[4'b1x0z]`.
+  each distinct default value sampled, and a sized `default[N]` array
+  allocates `N` bins populated on demand. Their names include the value,
+  using a sized binary literal for x or z bits, such as `b[4'b1x0z]`.
   A coverpoint with a `default` bin of `bins` has no automatic bins, and
   where it declares no other `bins` it has no bin to cover (19.11.1).
 - **Wildcard bins** (19.5.4) list the values their x, z and `?` bits stand
@@ -863,10 +880,11 @@ as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
 - **Set expressions** (19.5.1.2). The elements of an array parameter
   (`localparam int S [3] = '{1, 4, 6};`, also of a package) are the values
   of the bin as if it listed them, and the build warns of those the
-  coverpoint type has not. The elements of a dynamic array or a queue,
-  such as a function returns for the arguments of the covergroup, and of a
-  constant array of the class of an embedded covergroup are read when an
-  instance is constructed, which then warns. The first element is the
+  coverpoint type has not. The elements of a dynamic array, a queue, a 1D
+  fixed-size unpacked integral array, an assignment pattern (`'{...}`), or a
+  conditional expression (`SEL ? S : T`) over them (including ones returned
+  by functions or constant arrays of an enclosing class) are evaluated when
+  an instance is constructed, which then warns. The first element is the
   first value: `bins b[2] = S` of four elements has the first two in
   `b[0]`.
 - **Tolerance ranges** (11.4.13) take integral operands; the tolerance of
@@ -930,20 +948,18 @@ as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
     for it (`bins w = (20 => 1);` on 4 bits).
   - A repetition count is a non-negative integer and the maximum of a
     range is not below its minimum (16.9.2): a constant that is not is an
-    error of the build. A count of 0 (`[* 0]`, `[* 0:2]`), an empty
-    sequence (16.9.2.1), is not supported: a constant is rejected where the
-    covergroup is used, and a 0 that an argument gives ends the simulation
-    with an error at `new`, as does a negative count of an argument. A
-    constant count above 65,535 is rejected, as no step of it fits the
-    states of a coverpoint (see the limits); an argument count of 2^32 or
-    more ends the simulation with an error at `new` that says the count is
-    too large. A transition of one step without a repetition, or with one
-    whose minimum is 1 (`(3 [* 1:2])` is "the same as" `(3), (3=>3)`), is
-    of length 0 and an error (19.5.2). `(e)` alone, also with `[]` or `[N]`,
-    is a set expression in parentheses (19.5.1.2) unless `e` is of an
-    integral, real or string type, which makes it a transition of length
-    0; a set expression of a form Celox does not support, such as
-    `(SEL ? S : T)`, is rejected as one.
+    error of the build, and a negative argument count ends the simulation
+    with an error at `new`. A repetition count of 0 (`[* 0]`, `[* 0:2]`,
+    `[= 0:2]`, `[-> 0:2]`) represents an empty step (16.9.2.1) and is
+    expanded by omitting that step when adjacent steps remain. A constant
+    count above 65,535 is rejected, as no step of it fits the states of a
+    coverpoint (see the limits); an argument count of 2^32 or more ends the
+    simulation with an error at `new` that says the count is too large. A
+    transition of one step without a repetition, or with one whose minimum
+    is 0 or 1 (`(3 [* 1:2])` is "the same as" `(3), (3=>3)`), is of length
+    0 and an error (19.5.2). `(e)` alone, also with `[]` or `[N]`, is a
+    set expression in parentheses (19.5.1.2) unless `e` is of an integral,
+    real or string type, which makes it a transition of length 0.
   - An illegal transition is reported with the values of the shortest of
     its matches (`transition 4=>5=>6`), `illegal_bins b = default sequence`
     with the value before the sample and the sampled one (`transition
@@ -951,21 +967,15 @@ as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
 
   The limits: the sequences of a coverpoint have at most 65,536 states
   (`MAX_TRANSITION_STATES`; a step of a repetition up to `n` has `n + 1`,
-  twice as many for a goto or nonconsecutive one, and each sequence of a
-  `name[]` array as many as it has samples), a `name[]` declaration lists at
-  most 1,048,576 sequences of values, and finding the bins that ignored and
-  illegal transitions empty takes at most 2^26 steps
+  twice as many for a goto or nonconsecutive one), a `name[]` declaration
+  lists at most 1,048,576 sequences of values, and finding the bins that
+  ignored and illegal transitions empty takes at most 2^26 steps
   (`MAX_TRANSITION_WORK`): a construction beyond one of them ends the
-  simulation with an error. A `name[]` declaration with a repetition range
-  is a sequence for each of its lengths, each of as many states as samples:
-  `bins b[] = (1, 2 => 0 [* 1:N] => 3, 4)` has the sequences of 3 to N + 2
-  samples, N (N + 1) / 2 + 2 N states, which is beyond the limit from
-  N = 360 on; with N = 1000 (4,000 bins of up to 1,002 samples) the `new`
-  that constructs the instance ends the simulation with the error
-  "coverpoint `...` has transitions of more than 65536 states". Below the
-  limit, a sample costs work in proportion to the number of those
-  sequences that are under way: a sample of a first value starts one for
-  each length. A sample after which the sequences of a
+  simulation with an error. Variable-length `name[]` declarations with
+  consecutive repetition ranges (such as `bins b[] = (1, 2 => 0 [* 1:N] => 3, 4)`)
+  are tracked with a compact shared state machine rather than expanding one
+  linear sequence per length, keeping large ranges within
+  `MAX_TRANSITION_STATES`. A sample after which the sequences of a
   coverpoint are under way in more than 2^18 ways
   (`MAX_TRANSITION_THREADS`, which only the continuations of
   nonconsecutive gaps reach) ends the simulation with an error. A
@@ -1001,20 +1011,25 @@ as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
   sample once however many of its cross products it is, and a cross bin
   whose guard is false counts nothing; its cross products stay those of no
   automatic bin.
-- **Cross bins.** The values of an `intersect` list are resolved as those
-  of a bin of the coverpoint of its `binsof` (19.5.7), with the warnings of
-  bin values: of the build for a constant, of the `new` of the instance for
-  a value an argument gives. `intersect` keeps the bins that hold one of
-  them after ignored and illegal values are taken from the bins. The cross
-  products of `ignore_bins` and `illegal_bins` are those of no other bin
-  (19.6.2, 19.6.3), and a declared `bins` bin left without a cross product
-  takes no part in the coverage. A sample of an illegal cross product
-  issues a report of `$error` severity that names the bin, the cross, the
-  covergroup, the instance and the cross product, as an illegal value of a
-  coverpoint does. With `option.cross_retain_auto_bins` 0 a cross that
-  declares any bin, `ignore_bins` and `illegal_bins` among them, has no
-  automatic bin (Table 19-1), so a cross with only `ignore_bins` has no bin
-  and takes no part in the coverage (19.11.2).
+- **Cross bins.** Select expressions support `!` over parenthesized
+  selections (`!(binsof(a) && binsof(b))`), duplicate cross items,
+  `binsof` on uncrossed coverpoints, `with (...)` and `matches` filters
+  (19.6.1.2), cross set expressions (including conditional ones),
+  `CrossValType` / `CrossQueueType`, and functions declared in a cross
+  body (19.6.1.3, 19.6.1.4). The values of an `intersect` list are resolved
+  as those of a bin of the coverpoint of its `binsof` (19.5.7), with the
+  warnings of bin values: of the build for a constant, of the `new` of the
+  instance for a value an argument gives. `intersect` keeps the bins that
+  hold one of them after ignored and illegal values are taken from the
+  bins. The cross products of `ignore_bins` and `illegal_bins` are those of
+  no other bin (19.6.2, 19.6.3), and a declared `bins` bin left without a
+  cross product takes no part in the coverage. A sample of an illegal cross
+  product issues a report of `$error` severity that names the bin, the
+  cross, the covergroup, the instance and the cross product, as an illegal
+  value of a coverpoint does. With `option.cross_retain_auto_bins` 0 a
+  cross that declares any bin, `ignore_bins` and `illegal_bins` among them,
+  has no automatic bin (Table 19-1), so a cross with only `ignore_bins` has
+  no bin and takes no part in the coverage (19.11.2).
 - **Crosses are not listed product by product.** A report lists the bins
   a cross declares, its automatic bins that were sampled, then as many
   others as `option.cross_num_print_missing` requests. The report gives

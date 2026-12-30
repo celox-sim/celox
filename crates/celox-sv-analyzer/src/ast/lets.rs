@@ -290,13 +290,146 @@ fn plan(
             _ => None,
         })
         .collect::<HashSet<_>>();
-    // What follows the name of a covergroup is not the element's to bind.
+    // Build per-covergroup shadowing/skip info so `let` calls inside
+    // covergroup headers and bodies expand per IEEE 1800-2023 11.12 without
+    // hijacking covergroup formals, `item`, cross items, own cross labels, or
+    // cross-body function names/locals.
+    struct CovergroupLetContext {
+        tokens: TokenRange,
+        port_ranges: Vec<TokenRange>,
+        body_formals: HashSet<String>,
+        bound: covergroups::Bound,
+        skip_exprs: HashSet<ExprId>,
+        extra_scopes: Vec<(TokenRange, HashSet<String>)>,
+    }
+    impl CovergroupLetContext {
+        fn shadows(&self, native: &Declarations, wanted: &str, at: TokenRange) -> bool {
+            if self.port_ranges.iter().any(|r| contains(*r, at)) {
+                return false;
+            }
+            self.body_formals.contains(wanted)
+                || self.bound.names_item(native, wanted, at)
+                || self
+                    .extra_scopes
+                    .iter()
+                    .any(|(r, names)| contains(*r, at) && names.contains(wanted))
+        }
+    }
+    let mut cg_contexts: Vec<CovergroupLetContext> = Vec::new();
+    for cg in &native.covergroups {
+        if !contains(unit.tokens, cg.tokens)
+            || children.iter().any(|child| contains(*child, cg.tokens))
+        {
+            continue;
+        }
+        let mut port_ranges = Vec::new();
+        let mut body_formals = HashSet::default();
+        for port in covergroups::formal_ports(cg) {
+            port_ranges.push(port.tokens);
+            if let Some(port_name) = &port.name {
+                body_formals.insert(name(port_name));
+            }
+        }
+        let bound = covergroups::Bound::of(native, cg);
+        let mut skip_exprs = HashSet::default();
+        let mut extra_scopes = Vec::new();
+        for item in &cg.items {
+            let celox_sv_syntax::CoverageItem::Cross(cross) = item else {
+                continue;
+            };
+            for &cross_item in &cross.items {
+                skip_exprs.insert(cross_item);
+            }
+            let own_label = cross.label.as_ref().map(name);
+            let mut cross_fns = HashSet::default();
+            for body_item in &cross.body_items {
+                match body_item {
+                    celox_sv_syntax::CrossItem::Bins(bins) => {
+                        if let Some(own) = &own_label {
+                            let mut pending = vec![bins.select];
+                            while let Some(sel) = pending.pop() {
+                                match &native.coverage_select(sel).kind {
+                                    celox_sv_syntax::SelectKind::Expression { value, .. } => {
+                                        let ungrouped = expression_binding::ungroup(*value, native);
+                                        if let ExprKind::Name(n) =
+                                            &native.expression(ungrouped).kind
+                                            && name(n) == *own
+                                        {
+                                            skip_exprs.insert(*value);
+                                            skip_exprs.insert(ungrouped);
+                                        }
+                                    }
+                                    celox_sv_syntax::SelectKind::And { left, right }
+                                    | celox_sv_syntax::SelectKind::Or { left, right } => {
+                                        pending.extend([*left, *right]);
+                                    }
+                                    celox_sv_syntax::SelectKind::Group(inner)
+                                    | celox_sv_syntax::SelectKind::Not(inner) => {
+                                        pending.push(*inner);
+                                    }
+                                    celox_sv_syntax::SelectKind::With { select, .. } => {
+                                        pending.push(*select);
+                                    }
+                                    celox_sv_syntax::SelectKind::Binsof { .. } => {}
+                                }
+                            }
+                        }
+                    }
+                    celox_sv_syntax::CrossItem::Function(func) => {
+                        let fn_name = name(&func.name);
+                        cross_fns.insert(fn_name.clone());
+                        let mut fn_locals = HashSet::default();
+                        fn_locals.insert(fn_name);
+                        for port in func.ports.iter().flatten() {
+                            if let Some(port_name) = &port.name {
+                                fn_locals.insert(name(port_name));
+                            }
+                        }
+                        let mut stmts: Vec<StatementId> = func.items.clone();
+                        while let Some(sid) = stmts.pop() {
+                            let stmt = native.statement(sid);
+                            if let StatementKind::Declaration(
+                                LocalDeclaration::Variables(v) | LocalDeclaration::Constructed(v),
+                            ) = &stmt.kind
+                            {
+                                for var in &v.variables {
+                                    fn_locals.insert(name(&var.name));
+                                }
+                            }
+                            stmts.extend(stmt.kind.children());
+                        }
+                        extra_scopes.push((func.tokens, fn_locals));
+                    }
+                    celox_sv_syntax::CrossItem::Option(_) => {}
+                }
+            }
+            if !cross_fns.is_empty() {
+                extra_scopes.push((cross.tokens, cross_fns));
+            }
+        }
+        cg_contexts.push(CovergroupLetContext {
+            tokens: cg.tokens,
+            port_ranges,
+            body_formals,
+            bound,
+            skip_exprs,
+            extra_scopes,
+        });
+    }
+
     let covergroups = &tree.spans().covergroups;
     for (id, node) in native.expression_nodes() {
         let at = node.tokens;
-        if !contains(unit.tokens, at)
-            || children.iter().any(|child| contains(*child, at))
-            || covergroups.contain(at)
+        if !contains(unit.tokens, at) || children.iter().any(|child| contains(*child, at)) {
+            continue;
+        }
+        let cg_ctx = if covergroups.contain(at) {
+            cg_contexts.iter().find(|cg| contains(cg.tokens, at))
+        } else {
+            None
+        };
+        if let Some(cg_ctx) = cg_ctx
+            && cg_ctx.skip_exprs.contains(&id)
         {
             continue;
         }
@@ -312,6 +445,11 @@ fn plan(
             _ => continue,
         };
         let called = name(callee);
+        if let Some(cg_ctx) = cg_ctx
+            && cg_ctx.shadows(native, &called, at)
+        {
+            continue;
+        }
         let Some(binding) = visible_let(tree, &named, &called, at)? else {
             continue;
         };
@@ -358,7 +496,10 @@ fn plan(
         let mut qualified = Vec::new();
         let inside = (binding.scope != unit.tokens).then_some(binding.scope);
         for hidden in &free[&index] {
-            if is_formal(hidden) || dimensions::hides_scope_item(tree, at, hidden, inside)? {
+            if is_formal(hidden)
+                || dimensions::hides_scope_item(tree, at, hidden, inside)?
+                || cg_ctx.is_some_and(|cg_ctx| cg_ctx.shadows(native, hidden, at))
+            {
                 if unit.kind == UnitKind::Module
                     && binding.scope == unit.tokens
                     && let Some(value) = module_value(unit, native, hidden)

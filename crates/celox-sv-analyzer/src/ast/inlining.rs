@@ -1,6 +1,7 @@
 //! Function-call expansion and expression identifier substitution.
 
 use super::*;
+use crate::system_functions::CoverageOp;
 
 pub(super) fn expr_signedness(
     expr: &Expr,
@@ -207,11 +208,23 @@ pub(super) fn reads_only(callee: &Callee) -> bool {
         | Callee::Lookup { .. }
         | Callee::Stream(_)
         | Callee::ElementConditional(_) => true,
+        Callee::Subroutine(name)
+            if name.ends_with("::$type") && super::covergroups::is_class(name) =>
+        {
+            true
+        }
         Callee::Object(op) => matches!(
             **op,
             ObjectOp::RecordArrayBits(_)
                 | ObjectOp::Load(_)
                 | ObjectOp::Unbox(_)
+                | ObjectOp::Coverage(
+                    CoverageOp::GetOption { .. }
+                        | CoverageOp::GetTypeOption { .. }
+                        | CoverageOp::InstCoverage { .. }
+                        | CoverageOp::TypeCoverage { .. }
+                        | CoverageOp::Overall
+                )
                 | ObjectOp::Container {
                     op: ContainerOp::Get
                         | ContainerOp::Size

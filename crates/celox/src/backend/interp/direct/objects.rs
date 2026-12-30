@@ -500,18 +500,24 @@ fn coverage(
         Read {
             filter,
             slot,
+            component,
             width,
             four_state,
         } => {
             let mut read = |plane: u64| {
                 let mut data = BigUint::default();
                 for n in 0..width.div_ceil(64) {
-                    let (sub, selector) = if *filter {
-                        (op::FILTER_ITEM, (n as u64) << 8 | plane << 23)
+                    let (sub, comp) = if *filter {
+                        (op::FILTER_ITEM, u64::from(*component))
                     } else {
-                        (op::FORMAL, 2 * n as u64 + plane)
+                        (op::FORMAL, 0)
                     };
-                    let part = heap.call(code(sub, (*slot).into(), selector), key, 0, 0);
+                    let part = heap.call(
+                        code(sub, (*slot).into(), 2 * n as u64 + plane),
+                        key,
+                        comp,
+                        0,
+                    );
                     data |= BigUint::from(part) << (64 * n);
                 }
                 data & low_mask(*width)

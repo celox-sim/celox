@@ -698,7 +698,8 @@ impl ProcModule<'_> {
                         }
                         sv::ir::Stmt::WaitImplicit { .. }
                         | sv::ir::Stmt::DeferActive
-                        | sv::ir::Stmt::AssertionRegion { .. } => note(Reason::MaySuspend),
+                        | sv::ir::Stmt::AssertionRegion { .. }
+                        | sv::ir::Stmt::Postponed(_) => note(Reason::MaySuspend),
                         // A nonblocking assignment hands the runtime its
                         // update by suspending; the process goes on at once.
                         sv::ir::Stmt::Assign {
@@ -736,13 +737,15 @@ impl ProcModule<'_> {
                             Some(SystemTaskKind::Message(_) | SystemTaskKind::Fatal) => {
                                 state.time = true;
                             }
-                            // File output suspends for its host request.
+                            // File output and coverage DB tasks suspend for their host request.
                             None if matches!(
                                 task,
                                 sv::ir::SystemTask::Fdisplay(_)
                                     | sv::ir::SystemTask::Fwrite(_)
                                     | sv::ir::SystemTask::Fclose
                                     | sv::ir::SystemTask::Fflush
+                                    | sv::ir::SystemTask::SetCoverageDbName
+                                    | sv::ir::SystemTask::LoadCoverageDb
                             ) =>
                             {
                                 state.suspends = true;

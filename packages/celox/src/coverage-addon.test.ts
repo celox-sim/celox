@@ -1,8 +1,18 @@
-/** Covergroup coverage reports through the native addon. */
-import { afterEach, describe, expect, expectTypeOf, test } from "vitest";
-import { createSimulationBridge, loadNativeAddon } from "./napi-helpers.js";
+/** Covergroup coverage reports and database APIs through the native addon. */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import {
+	coverageDatabaseToReport,
+	createSimulationBridge,
+	createSimulatorBridge,
+	diffCoverageDatabases,
+	loadNativeAddon,
+	mergeCoverageDatabases,
+} from "./napi-helpers.js";
 import { Simulation } from "./simulation.js";
-import type { Simulator } from "./simulator.js";
+import { Simulator } from "./simulator.js";
 import type { CoverItemReport, ModuleDefinition, Report } from "./types.js";
 
 /**
@@ -158,8 +168,114 @@ describe("covergroup coverage through the addon", () => {
 		expect(sim.coverage()).toEqual(report);
 	});
 
-	test("the event-based Simulator has no coverage()", () => {
-		expectTypeOf<Simulator<unknown>>().not.toHaveProperty("coverage");
+	test("the event-based Simulator exposes coverage() and coverageDatabase()", () => {
+		const sim = Simulator.create(
+			{
+				__celox_module: true as const,
+				name: "Top",
+				sources: [
+					{
+						path: "Top.sv",
+						content: `module Top(input bit clk, input bit [1:0] v);
+							covergroup cg;
+								cp: coverpoint v { bins lo = {0, 1}; bins hi = {2, 3}; }
+							endgroup
+							cg c;
+							always @(posedge clk) begin
+								if (c == null) c = new;
+								c.sample();
+							end
+						endmodule`,
+					},
+				],
+				ports: {
+					clk: { direction: "input", type: "clock", width: 1 },
+					v: { direction: "input", type: "logic", width: 2 },
+				},
+				events: ["clk"],
+			} as ModuleDefinition<{ clk: number; v: bigint }>,
+			{ __nativeCreate: createSimulatorBridge(loadNativeAddon()) },
+		);
+		sim.dut.v = 0n;
+		sim.tick(sim.event("clk"));
+		expect(sim.coverage().coverage).toBe(50);
+		const db1 = sim.coverageDatabase();
+		expect(db1.formatVersion).toBe(1);
+		expect(db1.covergroups).toHaveLength(1);
+		sim.dispose();
+	});
+
+	test("coverage database save, load, merge, report, and diff work across runs", () => {
+		const dir = mkdtempSync(join(tmpdir(), "celox-covdb-"));
+		try {
+			const makeMod = (
+				val: number,
+			): ModuleDefinition<Record<string, never>> => ({
+				__celox_module: true,
+				name: "Top",
+				sources: [
+					{
+						path: "Top.sv",
+						content: `\`timescale 1ns/1ns
+module Top;
+	bit [1:0] v;
+	covergroup cg;
+		cp: coverpoint v { bins lo = {0, 1}; bins hi = {2, 3}; }
+	endgroup
+	cg c = new;
+	initial begin
+		v = ${val};
+		c.sample();
+	end
+endmodule`,
+					},
+				],
+				ports: {},
+				events: [],
+			});
+
+			const db1Path = join(dir, "run1.covdb.json");
+			const sim1 = simulation(makeMod(0));
+			sim1.runUntil(1);
+			sim1.saveCoverageDb(db1Path);
+			const db1 = sim1.coverageDatabase();
+			expect(typeof db1.covergroups[0]!.key).toBe("string");
+			expect(coverageDatabaseToReport(db1).coverage).toBe(50);
+
+			const sim2 = simulation(makeMod(2));
+			sim2.runUntil(1);
+			const db2 = sim2.coverageDatabase();
+			expect(db2.covergroups[0]!.key).toBe(db1.covergroups[0]!.key);
+			expect(sim2.coverage().coverage).toBe(50);
+
+			// Load DB1 from JS object into sim2 -> exact 64-bit key matches live type
+			const sim3 = simulation(makeMod(2));
+			sim3.runUntil(1);
+			sim3.loadCoverageDatabase(db1);
+			expect(sim3.coverage().covergroups).toHaveLength(1);
+			expect(sim3.coverage().coverage).toBe(100);
+			sim3.dispose();
+
+			// Load DB1 from disk into sim2 -> merged type coverage becomes 100%
+			sim2.loadCoverageDb(db1Path);
+			expect(sim2.coverage().covergroups).toHaveLength(1);
+			expect(sim2.coverage().coverage).toBe(100);
+
+			// Standalone merge and diff
+			const merged = mergeCoverageDatabases([db1, db2]);
+			expect(merged.covergroups).toHaveLength(1);
+			expect(coverageDatabaseToReport(merged).coverage).toBe(100);
+			const diff = diffCoverageDatabases(db1, merged);
+			expect(diff.baseCoverage).toBe(50);
+			expect(diff.headCoverage).toBe(100);
+			expect(diff.delta).toBe(50);
+			expect(diff.covergroups[0]!.items[0]!.newlyCovered).toEqual(["hi"]);
+			expect(diff.covergroups[0]!.items[0]!.newlyUncovered).toEqual([]);
+			sim1.dispose();
+			sim2.dispose();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("a Veryl design has an empty report", () => {

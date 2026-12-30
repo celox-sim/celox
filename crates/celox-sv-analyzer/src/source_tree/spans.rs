@@ -215,10 +215,6 @@ pub(crate) struct Spans {
     /// names resolve in the scope that declares the covergroup, after its
     /// formals. `expressions` and `types` have none of them.
     pub covergroup_bound: (Starts<ExprId>, Starts<TypeId>),
-    /// The names of the coverage database tasks (IEEE 1800-2023 19.9) the
-    /// file calls, in arena order, each with which of
-    /// `crate::ast::COVERAGE_DATABASE_TASKS` it is.
-    pub coverage_database_tasks: Vec<(TokenRange, usize)>,
     pub(super) text: SourceText,
 }
 
@@ -363,18 +359,6 @@ impl Spans {
                     )
                 }
             },
-            coverage_database_tasks: native
-                .expression_nodes()
-                .filter_map(|(_, node)| match &node.kind {
-                    celox_sv_syntax::ExprKind::Name(name) if name.spelling.starts_with('$') => {
-                        crate::ast::COVERAGE_DATABASE_TASKS
-                            .iter()
-                            .position(|task| *task == name.spelling)
-                            .map(|task| (node.tokens, task))
-                    }
-                    _ => None,
-                })
-                .collect(),
             covergroups,
             text: SourceText::new(native),
         }

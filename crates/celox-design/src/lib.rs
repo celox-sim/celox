@@ -984,6 +984,8 @@ pub enum HostRequestKind {
     HdlRead,
     /// SDF annotation calls and the module path tables they update (IEEE 1800-2023 32).
     Sdf,
+    /// Coverage database tasks (`$set_coverage_db_name`, `$load_coverage_db`, IEEE 1800-2023 19.9).
+    CoverageDb,
 }
 
 /// The text after the format of a `$sformatf` or file output request that
@@ -1037,6 +1039,7 @@ impl HostRequestKind {
             Self::StochasticQueue => 10,
             Self::HdlRead => 11,
             Self::Sdf => 12,
+            Self::CoverageDb => 13,
         };
         (family << 32) | site as u64
     }
@@ -1056,6 +1059,7 @@ impl HostRequestKind {
             10 => Self::StochasticQueue,
             11 => Self::HdlRead,
             12 => Self::Sdf,
+            13 => Self::CoverageDb,
             _ => return None,
         };
         Some((family, request as u32))

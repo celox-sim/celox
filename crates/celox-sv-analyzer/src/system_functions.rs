@@ -1970,6 +1970,7 @@ pub enum CoverageOp {
     /// bits.
     FilterItem {
         filter: u32,
+        component: u32,
         width: u32,
         signed: bool,
         four_state: bool,
@@ -3547,7 +3548,9 @@ fn check_clocked_call(
     // such as `$display(a,,b)` may omit operands. Only the filename is
     // required for `$sdf_annotate` (32.9).
     let required = |position: usize| match checked {
-        SystemCall::Task(SystemTask::SdfAnnotate) => position == 0,
+        SystemCall::Task(
+            SystemTask::SdfAnnotate | SystemTask::SetCoverageDbName | SystemTask::LoadCoverageDb,
+        ) => position == 0,
         SystemCall::Task(SystemTask::Sreadmem(_)) => true,
         SystemCall::Task(_) => false,
         SystemCall::Function(SystemFunction::Fread) => position < 2,

@@ -530,6 +530,83 @@ fn eval_const_integral_expr_preserving_mask(
                 })
                 .collect::<Option<Vec<_>>>()?,
         ),
+        // String concatenation and replication of constants (6.16, 11.4.12.2).
+        Expr::Call {
+            callee: Callee::String(StringOp::Concat),
+            args,
+            ..
+        } => {
+            let mut bytes = Vec::new();
+            for arg in args {
+                let operand = eval_const_integral_expr_preserving_mask(
+                    tree,
+                    session,
+                    arg.as_ref()?,
+                    const_env,
+                    parameter_types,
+                )?;
+                let packed = typecheck::packed_string_literal(&operand)?;
+                let raw = packed.value.to_bytes_be();
+                let width = packed.width.div_ceil(8);
+                let mut padded = vec![0u8; width.saturating_sub(raw.len())];
+                padded.extend(&raw[raw.len().saturating_sub(width)..]);
+                bytes.extend(padded.into_iter().filter(|&b| b != 0));
+                if bytes.len().saturating_mul(8) > MAX_CONSTANT_CONCAT_BITS {
+                    return None;
+                }
+            }
+            Some(typecheck::IntegralLiteral {
+                width: (bytes.len() * 8).max(8),
+                signed: false,
+                value: num_bigint::BigUint::from_bytes_be(&bytes),
+                mask: num_bigint::BigUint::default(),
+            })
+        }
+        Expr::Call {
+            callee: Callee::String(StringOp::Replicate),
+            args,
+            ..
+        } => {
+            let [Some(part), Some(count)] = args.as_slice() else {
+                return None;
+            };
+            let part = eval_const_integral_expr_preserving_mask(
+                tree,
+                session,
+                part,
+                const_env,
+                parameter_types,
+            )?;
+            let count = eval_const_integral_expr_preserving_mask(
+                tree,
+                session,
+                count,
+                const_env,
+                parameter_types,
+            )?;
+            let count = typecheck::integral_literal_as_i128(&count, count.signed)
+                .and_then(|v| usize::try_from(v).ok())?;
+            let packed = typecheck::packed_string_literal(&part)?;
+            let raw = packed.value.to_bytes_be();
+            let width = packed.width.div_ceil(8);
+            let mut padded = vec![0u8; width.saturating_sub(raw.len())];
+            padded.extend(&raw[raw.len().saturating_sub(width)..]);
+            let unit: Vec<u8> = padded.into_iter().filter(|&b| b != 0).collect();
+            let total_bytes = unit.len().checked_mul(count)?;
+            if total_bytes.saturating_mul(8) > MAX_CONSTANT_CONCAT_BITS {
+                return None;
+            }
+            let mut bytes = Vec::with_capacity(total_bytes);
+            for _ in 0..count {
+                bytes.extend_from_slice(&unit);
+            }
+            Some(typecheck::IntegralLiteral {
+                width: (bytes.len() * 8).max(8),
+                signed: false,
+                value: num_bigint::BigUint::from_bytes_be(&bytes),
+                mask: num_bigint::BigUint::default(),
+            })
+        }
         Expr::RepeatConcat { count, parts } => {
             let count = usize::try_from(eval_ast_const_expr(functions, count, const_env)?).ok()?;
             let part = concat_integral_literals(
