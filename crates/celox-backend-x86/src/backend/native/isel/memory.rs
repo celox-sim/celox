@@ -755,6 +755,56 @@ pub(super) fn emit_static_commit_plane(
         return;
     }
 
+    // A whole packed scalar object owns every byte in `0..width.div_ceil(8)`,
+    // including the unused top padding bits of its final byte. Copy it in
+    // native byte-sized chunks without RMW masking on non-power-of-two widths
+    // such as 22-bit (3-byte) or 48-bit (6-byte) registers.
+    let src_abs = src_addr.absolute_addr();
+    let dst_abs = dst_addr.absolute_addr();
+    let whole_packed_object = bit_offset == 0
+        && width > 0
+        && !ctx.layout.unpacked_arrays.contains_key(&src_abs)
+        && !ctx.layout.unpacked_arrays.contains_key(&dst_abs)
+        && ctx.layout.widths.get(&src_abs) == Some(&width)
+        && ctx.layout.widths.get(&dst_abs) == Some(&width);
+    if whole_packed_object {
+        let total_bytes = width.div_ceil(8);
+        let src_base = if mask_plane {
+            ctx.mask_byte_offset(src_addr, 0)
+        } else {
+            ctx.byte_offset(src_addr, 0)
+        };
+        let dst_base = if mask_plane {
+            ctx.mask_byte_offset(dst_addr, 0)
+        } else {
+            ctx.byte_offset(dst_addr, 0)
+        };
+        let mut off = 0usize;
+        while off < total_bytes {
+            let size = match total_bytes - off {
+                1 => OpSize::S8,
+                2..=3 => OpSize::S16,
+                4..=7 => OpSize::S32,
+                _ => OpSize::S64,
+            };
+            let value = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Load {
+                dst: value,
+                base: BaseReg::SimState,
+                offset: src_base + off as i32,
+                size,
+            });
+            block.push(MInst::Store {
+                base: BaseReg::SimState,
+                offset: dst_base + off as i32,
+                src: value,
+                size,
+            });
+            off += size.bytes() as usize;
+        }
+        return;
+    }
+
     let mut copied = 0usize;
     while copied < width {
         let part_bit_offset = bit_offset + copied;
