@@ -1,0 +1,1 @@
+Address Codex review comments on #7527 (preserve SV comparison context sizing, check literal unknowns before 2-state rewrite, use distinct sentinel for erased unused args vs impure defaults, plan disjoint care masks iteratively)
