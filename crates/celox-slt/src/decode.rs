@@ -348,6 +348,66 @@ fn reduce_chain<A: Clone + Eq + Hash>(
     .then_some(result))
 }
 
+/// Rewrite `{W{cond}} & decoded_mux` (or `cond & decoded_mux` for 1-bit) into
+/// `Mux(cond, decoded_mux, 0)` so `SLTToSIRLowerer` can emit a single branch
+/// around the decoded switch/mux tree when `cond` is false.
+fn guard_decoded_mux_and<A: Clone + Eq + Hash>(
+    arena: &mut SLTNodeArena<A>,
+    candidate: NodeId,
+    orig_lhs: NodeId,
+    orig_rhs: NodeId,
+    uses: &HashMap<NodeId, usize>,
+    decoded_muxes: &HashSet<NodeId>,
+    maybe_unknown: &HashSet<NodeId>,
+) -> Result<Option<NodeId>, SLTNodeFactsError> {
+    let SLTNode::Binary(lhs, BinaryOp::And, rhs) = *arena.get(candidate) else {
+        return Ok(None);
+    };
+    let Some(width) = arena.node_width(candidate) else {
+        return Ok(None);
+    };
+    if width == 0 || arena.node_width(lhs) != Some(width) || arena.node_width(rhs) != Some(width) {
+        return Ok(None);
+    }
+    for (mask_side, data_side, orig_data) in [(lhs, rhs, orig_rhs), (rhs, lhs, orig_lhs)] {
+        if mask_side == data_side
+            || uses.get(&orig_data).copied().unwrap_or(0) != 1
+            || !decoded_muxes.contains(&data_side)
+            || maybe_unknown.contains(&orig_data)
+        {
+            continue;
+        }
+        let cond = if width == 1 {
+            Some((mask_side, true))
+        } else {
+            one_hot::replicated_mask_bit(arena, mask_side, width)
+        };
+        let Some((bit, positive)) = cond else {
+            continue;
+        };
+        if !known_selector(arena, bit) {
+            continue;
+        }
+        let zero = arena.alloc(SLTNode::Constant(0u8.into(), 0u8.into(), width, false))?;
+        let (then_expr, else_expr) = if positive {
+            (data_side, zero)
+        } else {
+            (zero, data_side)
+        };
+        let mux = arena.alloc(SLTNode::Mux {
+            cond: bit,
+            then_expr,
+            else_expr,
+        })?;
+        if !canon::signed_register(arena, mux)
+            && bound_signed(mux, arena) == bound_signed(candidate, arena)
+        {
+            return Ok(Some(mux));
+        }
+    }
+    Ok(None)
+}
+
 /// Group equal-valued arms and balance dense scalar-input selections. Call
 /// only for two-state storage: masking a differing selector bit would hide X/Z.
 pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
@@ -407,7 +467,9 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
     // Arena operands precede their users, so replacements propagate in one pass.
     order.sort_unstable();
     let mut changed = HashMap::default();
+    let mut decoded_muxes = HashSet::default();
     let mut impure = HashSet::default();
+    let mut maybe_unknown = HashSet::default();
     for node in order {
         let children = canon::operands(arena.get(node));
         if matches!(
@@ -424,6 +486,18 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
         {
             impure.insert(node);
         }
+        if !matches!(arena.get(node), SLTNode::Unary(UnaryOp::ToTwoState, _))
+            && (matches!(arena.get(node), SLTNode::Constant(_, mask, ..) if !mask.is_zero())
+                || matches!(arena.get(node), SLTNode::Input { index, .. } if !index.is_empty())
+                || matches!(arena.get(node), SLTNode::Unary(UnaryOp::FromPlanes, _))
+                || matches!(
+                    arena.get(node),
+                    SLTNode::Binary(_, BinaryOp::EqWildcard | BinaryOp::NeWildcard, _)
+                )
+                || children.iter().any(|c| maybe_unknown.contains(c)))
+        {
+            maybe_unknown.insert(node);
+        }
         let mapped = |id: &NodeId| changed.get(id).copied().unwrap_or(*id);
         let mut replacement = if disjunctions.contains(&node) {
             decision::reduce(arena, node, &uses)?
@@ -436,6 +510,11 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
             && interior.contains(&head.tail)
         {
             replacement = reduce_chain(arena, node, head.selector, &rows, &interior, mapped)?;
+            if let Some(rewritten) = replacement
+                && matches!(arena.get(rewritten), SLTNode::Mux { .. })
+            {
+                decoded_muxes.insert(rewritten);
+            }
         }
         if replacement.is_none()
             && children.iter().any(|c| changed.contains_key(c))
@@ -447,7 +526,45 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
             let candidate = replacement.unwrap_or(node);
             if let Some(rewritten) = one_hot::reduce(arena, candidate, &uses)? {
                 replacement = Some(rewritten);
+                if matches!(arena.get(rewritten), SLTNode::Mux { .. }) {
+                    decoded_muxes.insert(rewritten);
+                }
             }
+        }
+        if !impure.contains(&node)
+            && let SLTNode::Binary(orig_lhs, BinaryOp::And, orig_rhs) = *arena.get(node)
+        {
+            let candidate = replacement.unwrap_or(node);
+            if let Some(guarded) = guard_decoded_mux_and(
+                arena,
+                candidate,
+                orig_lhs,
+                orig_rhs,
+                &uses,
+                &decoded_muxes,
+                &maybe_unknown,
+            )? {
+                replacement = Some(guarded);
+                decoded_muxes.insert(guarded);
+            }
+        }
+        let result = replacement.unwrap_or(node);
+        match *arena.get(node) {
+            SLTNode::Unary(UnaryOp::Ident | UnaryOp::ToTwoState, inner)
+                if uses.get(&inner).copied().unwrap_or(0) == 1
+                    && decoded_muxes.contains(&mapped(&inner)) =>
+            {
+                decoded_muxes.insert(result);
+            }
+            SLTNode::Slice { expr, access }
+                if uses.get(&expr).copied().unwrap_or(0) == 1
+                    && access.lsb == 0
+                    && arena.node_width(expr) == Some(access.msb + 1)
+                    && decoded_muxes.contains(&mapped(&expr)) =>
+            {
+                decoded_muxes.insert(result);
+            }
+            _ => {}
         }
         if let Some(result) = replacement
             && result != node
