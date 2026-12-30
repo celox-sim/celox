@@ -174,6 +174,24 @@ endmodule
   (modify (set a 7)) (assert_eq result 4) (assert_eq task_result 4)
   (modify (set a 0xfffffff9)) (assert_eq result 0xfffffffc) (assert_eq task_result 0xfffffffc))
 
+(case itor_integer_width
+  (source "itor.sv" #"
+module Top(input logic [3:0] code, output logic [7:0] u, s);
+    real vu, vs;
+    always_comb begin
+        vu = $itor(code);
+        vs = $itor($signed(code));
+    end
+    assign u = $rtoi(vu * 10.0);
+    assign s = $rtoi(vs * 10.0);
+endmodule
+"#)
+  (top Top)
+  (modify (set code 11))
+  (assert_eq u 110) (assert_eq s 0xce)
+  (modify (set code 7))
+  (assert_eq u 70) (assert_eq s 70))
+
 (case real_conversion_functions
   (source "float.sv" #"
 module Top(input logic [63:0] bits, input logic [31:0] integer_bits, short_bits,

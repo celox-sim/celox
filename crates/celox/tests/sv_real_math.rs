@@ -5,6 +5,38 @@ macro_rules! math_backend {
         mod $module {
             use super::*;
             #[test]
+            fn itor_converts_through_a_signed_integer_formal() {
+                for (width, bits, unsigned, signed) in [
+                    (4, 11u64, 11.0f64, -5.0f64),
+                    (32, 0xffff_ffff, -1.0, -1.0),
+                    (40, 0x80_0000_000b, 11.0, 11.0),
+                    (40, 0x00_8000_0000, -2147483648.0, -2147483648.0),
+                ] {
+                    let source = format!(
+                        "module Top(input logic [{width}-1:0] x, output logic [63:0] u, s);
+                            assign u = $realtobits($itor(x));
+                            assign s = $realtobits($itor($signed(x)));
+                         endmodule"
+                    );
+                    let mut sim = celox::Simulator::from_sv_sources(
+                        vec![(&source, Path::new("itor.sv"))],
+                        "Top",
+                    )
+                    .$backend()
+                    .unwrap();
+                    let x = sim.signal("x");
+                    sim.modify(|io| io.set(x, bits)).unwrap();
+                    for (name, expected) in [("u", unsigned), ("s", signed)] {
+                        assert_eq!(
+                            sim.get(sim.signal(name)),
+                            expected.to_bits().into(),
+                            "{width}'h{bits:x} {name}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
             fn real_math_ieee_domains_zero_precision_and_large_hypot() {
                 let source = r#"module Top(input real x, input shortreal narrow_input, output bit ok);
                   localparam real NAN_VALUE = $sqrt(-1.0);

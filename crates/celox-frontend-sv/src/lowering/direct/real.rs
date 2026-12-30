@@ -198,13 +198,9 @@ impl Context<'_> {
                     }
                     F::Itor => {
                         let value = self.expr(arg, Some(32))?;
-                        return Some(from_integer(
-                            Expr {
-                                signed: true,
-                                ..value
-                            },
-                            p,
-                        ));
+                        // Extend the argument with its own signedness before
+                        // interpreting the 32-bit integer formal as signed.
+                        return Some(from_integer(resize(value, 32, true), p));
                     }
                     F::Realtime => {
                         let ticks = Expr {
