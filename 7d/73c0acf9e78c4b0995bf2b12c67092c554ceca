@@ -1,0 +1,1 @@
+Fix all 4 Codex review findings on #7564: remove bogus AND-mask identity from OR simplification, guard two-state bounds/mask folds against maybe-unknown operands, require matching part widths in slice_eq concat flattening, and make slice_eq AND-tree flattening iterative and bounded.
