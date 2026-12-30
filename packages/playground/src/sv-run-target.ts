@@ -38,13 +38,15 @@ export function collectSvRunTargets(
 /**
  * Parse playground `#run-args` for a direct SystemVerilog testbench run.
  *
- * Defaults to 4-state mode (`fourState: true`) to match IEEE 1800 SystemVerilog
- * semantics; `--2state` / `--two-state` switches to 2-state, `--4state` /
- * `--four-state` re-enables 4-state, and `--max-steps <N>` overrides the step
- * limit.
+ * Defaults to 4-state mode (`fourState: true`) and automatic VCD waveform
+ * recording (`vcd: true`); `--2state` / `--two-state` switches to 2-state,
+ * `--4state` / `--four-state` re-enables 4-state, `--no-vcd` disables auto
+ * VCD (`$dumpvars` in SV still works), `--vcd` re-enables it, and
+ * `--max-steps <N>` overrides the step limit.
  */
 export function parseSvRunArgs(args: string): TimedTestbenchOptions {
 	let fourState = true;
+	let vcd = true;
 	let maxSteps: number | undefined;
 	const tokens = args.trim().split(/\s+/).filter(Boolean);
 	for (let i = 0; i < tokens.length; i++) {
@@ -53,6 +55,10 @@ export function parseSvRunArgs(args: string): TimedTestbenchOptions {
 			fourState = false;
 		} else if (token === "--4state" || token === "--four-state") {
 			fourState = true;
+		} else if (token === "--no-vcd") {
+			vcd = false;
+		} else if (token === "--vcd") {
+			vcd = true;
 		} else if (token === "--max-steps" && i + 1 < tokens.length) {
 			const parsed = Number.parseInt(tokens[++i], 10);
 			if (Number.isFinite(parsed) && parsed > 0) {
@@ -65,5 +71,7 @@ export function parseSvRunArgs(args: string): TimedTestbenchOptions {
 			}
 		}
 	}
-	return maxSteps !== undefined ? { fourState, maxSteps } : { fourState };
+	return maxSteps !== undefined
+		? { fourState, vcd, maxSteps }
+		: { fourState, vcd };
 }

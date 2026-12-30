@@ -1501,6 +1501,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1552,6 +1553,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1575,6 +1577,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(false),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1666,6 +1669,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1705,6 +1709,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1737,6 +1742,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1772,6 +1778,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1819,6 +1826,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1856,6 +1864,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1902,6 +1911,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1934,6 +1944,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -1973,6 +1984,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -2013,6 +2025,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -2064,6 +2077,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -2120,6 +2134,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: Some(5000),
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -2170,6 +2185,7 @@ endmodule
         Some(NapiTimedTestbenchOptions {
             max_steps: None,
             four_state: Some(true),
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -2179,4 +2195,142 @@ endmodule
     assert_eq!(value["passed"], true, "{value}");
     assert_eq!(value["signals"]["escaped"], "0", "{value}");
     assert_eq!(value["signals"]["returned"], "1", "{value}");
+}
+
+#[test]
+fn run_timed_testbench_records_auto_vcd_with_four_state_signals() {
+    let sv = r#"
+module CounterTb;
+    timeunit 1ns;
+    timeprecision 1ns;
+
+    logic       clk;
+    logic       rst_n;
+    logic [7:0] count;
+    logic [7:0] uninit_sig;
+
+    Counter dut (.clk(clk), .rst_n(rst_n), .count(count));
+
+    always #5 clk = ~clk;
+
+    initial begin
+        clk = 0;
+        rst_n = 0;
+        #12 rst_n = 1;
+        repeat (3) @(posedge clk);
+        #1 $finish;
+    end
+endmodule
+
+module Counter(input logic clk, input logic rst_n, output logic [7:0] count);
+    timeunit 1ns;
+    timeprecision 1ns;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) count <= 8'd0;
+        else count <= count + 8'd1;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: sv.to_string(),
+            path: "src/CounterTb.sv".to_string(),
+        }],
+        "CounterTb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            four_state: Some(true),
+            vcd: Some(true),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["passed"], true, "{value}");
+    assert_eq!(value["vcdFile"], serde_json::Value::Null, "{value}");
+    let vcd = value["vcd"].as_str().expect("expected auto VCD string");
+    assert!(vcd.contains("$timescale 1ns $end"), "{vcd}");
+    assert!(vcd.contains("$scope module CounterTb $end"), "{vcd}");
+    assert!(vcd.contains("$scope module CounterTb.dut $end"), "{vcd}");
+    assert!(vcd.contains("bxxxxxxxx "), "{vcd}");
+    assert!(vcd.contains("#0\n"), "{vcd}");
+    assert!(vcd.contains("#5\n"), "{vcd}");
+}
+
+#[test]
+fn run_timed_testbench_honors_sv_dumpfile_and_dumpvars_without_vcd_option() {
+    let sv = r#"
+module Tb;
+    timeunit 1ns;
+    timeprecision 1ns;
+
+    logic clk = 0;
+    logic [3:0] data = 4'd0;
+
+    initial begin
+        $dumpfile("waves.vcd");
+        $dumpvars(0, Tb);
+        #5 clk = 1; data = 4'hA;
+        #5 clk = 0; data = 4'h5;
+        #5 $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: sv.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            four_state: Some(true),
+            vcd: Some(false),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["passed"], true, "{value}");
+    assert_eq!(value["vcdFile"], "waves.vcd", "{value}");
+    let vcd = value["vcd"].as_str().expect("expected SV $dumpvars VCD");
+    assert!(vcd.contains("$timescale 1ns $end"), "{vcd}");
+    assert!(vcd.contains("b1010 "), "{vcd}");
+    assert!(vcd.contains("b101 "), "{vcd}");
+}
+
+#[test]
+fn run_timed_testbench_caps_vcd_output_with_max_vcd_bytes() {
+    let sv = r#"
+module Tb;
+    logic [31:0] ctr;
+    initial begin
+        ctr = 0;
+        for (int i = 0; i < 200; i = i + 1) begin
+            #1 ctr = i;
+        end
+        $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: sv.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            four_state: Some(true),
+            vcd: Some(true),
+            max_vcd_bytes: Some(512),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["passed"], true, "{value}");
+    let vcd = value["vcd"].as_str().expect("expected truncated VCD");
+    assert!(
+        vcd.contains("$comment VCD dump limit reached $end"),
+        "{vcd}"
+    );
+    assert!(vcd.len() < 4096, "expected bounded VCD, got {}", vcd.len());
 }

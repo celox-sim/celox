@@ -26,6 +26,8 @@ export type CompiledSimulator = {
 export type TimedTestbenchOptions = {
 	maxSteps?: number;
 	fourState?: boolean;
+	vcd?: boolean;
+	maxVcdBytes?: number;
 };
 
 export type CeloxCompilerRequest =

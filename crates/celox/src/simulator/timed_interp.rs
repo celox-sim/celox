@@ -14,11 +14,15 @@
 //! - watched out-of-line task call continuations (`unit_continuation`),
 //! - timed heap collection safepoints with live process/NBA/call-stack root
 //!   retention,
+//! - in-memory VCD recording (`enable_vcd`) and IEEE 1800-2023 21.7.1 VCD
+//!   system tasks (`$dumpfile`, `$dumpvars`, `$dumpflush`, `$dumpon`,
+//!   `$dumpoff`, `$dumpall`, `$dumplimit`),
 //! - proactive, bounded runtime-event ring draining so events are preserved
 //!   across units without unbounded in-step allocations, while preserving
 //!   error/finish/missed status independently of discarded output.
 
 use std::collections::VecDeque;
+use std::io::Cursor;
 use std::sync::Arc;
 
 use celox_design::{
@@ -26,8 +30,11 @@ use celox_design::{
     InitialStateData, InitialStateValue, InitialStateWriteRun, MemoryFileLoad, ReportLocation,
     RuntimeEventKind, RuntimeEventSite, Severity, VarAtomBase,
 };
-use celox_runtime::{Halt, HostBoundary, UnitExecutor};
+use celox_runtime::{
+    Halt, HostBoundary, UnitExecutor, VcdSignalDesc, WaveformFormat, WaveformWriter,
+};
 use num_bigint::BigUint;
+use num_traits::{ToPrimitive, Zero};
 
 use crate::backend::memory_image::{write_bits_to_memory, write_initial_run_to_plane};
 use crate::backend::{InterpBackend, SimBackend, SimulatorErrorCode as RuntimeErrorCode};
@@ -43,6 +50,17 @@ use crate::simulator::stochastic::StochasticQueues;
 use crate::simulator::{SimulatorError, message_diagnostic};
 
 type MemoryFileKey = (AbsoluteAddr, MemoryFileLoad, usize);
+
+#[derive(Default)]
+struct TimedSvVcdState {
+    filename: Option<String>,
+    started: Option<u64>,
+    pending: bool,
+    selections: Vec<VcdSignalDesc>,
+    source_writer: bool,
+    limit: u64,
+    suspended: bool,
+}
 
 fn estimate_raw_event_bytes(event: &RawRuntimeEvent, sites: &[RuntimeEventSite]) -> usize {
     match event {
@@ -102,6 +120,9 @@ pub struct TimedInterpExecutor<'a> {
     comb_deferred_groups: Vec<(u32, usize)>,
     sample_shadows: Vec<(SignalSlot, SignalSlot)>,
     loaded_memory_files: crate::HashMap<MemoryFileKey, Arc<[InitialStateWriteRun]>>,
+    vcd_writer: Option<WaveformWriter<Cursor<Vec<u8>>>>,
+    vcd_max_bytes: u64,
+    sv_vcd: TimedSvVcdState,
 }
 
 impl<'a> TimedInterpExecutor<'a> {
@@ -169,6 +190,9 @@ impl<'a> TimedInterpExecutor<'a> {
             comb_deferred_groups,
             sample_shadows,
             loaded_memory_files: crate::HashMap::default(),
+            vcd_writer: None,
+            vcd_max_bytes: 0,
+            sv_vcd: TimedSvVcdState::default(),
         };
         executor.apply_initial_records(&program.design.initial_state);
         executor.initialize_copies();
@@ -181,6 +205,70 @@ impl<'a> TimedInterpExecutor<'a> {
     /// overflow status continue to be tracked even after the cap is reached.
     pub fn set_event_cap(&mut self, max_events: usize, max_bytes: usize) {
         self.event_cap = Some((max_events, max_bytes));
+    }
+
+    /// Set a host-enforced byte cap for VCD output (both auto-recorded and
+    /// `$dumpvars`-recorded). Zero disables the host cap.
+    pub fn set_vcd_max_bytes(&mut self, max_bytes: u64) {
+        self.vcd_max_bytes = max_bytes;
+        let limit = self.effective_vcd_limit();
+        if let Some(writer) = self.vcd_writer.as_mut() {
+            writer.set_byte_limit(limit);
+        }
+    }
+
+    /// Enable automatic VCD recording of all dumpable design signals into an
+    /// in-memory buffer. The program should be laid out with
+    /// [`crate::MemoryLayoutMode::Packed`] and [`LaidOutProgram::enable_vcd_tracking`].
+    ///
+    /// If the design invokes `$dumpvars` during execution, the `$dumpvars`
+    /// selection replaces this automatic writer at that simulation time.
+    pub fn enable_vcd(&mut self, max_bytes: u64) {
+        self.vcd_max_bytes = max_bytes;
+        let descs = crate::simulator::vcd::build_design_vcd_descs(
+            &self.program.design,
+            &self.backend,
+            self.backend.layout().four_state,
+        );
+        if descs.is_empty() {
+            return;
+        }
+        let mut writer = WaveformWriter::from_writer_with_time_precision(
+            Cursor::new(Vec::new()),
+            WaveformFormat::Vcd,
+            &descs,
+            self.program.design.time_precision,
+        );
+        writer.set_byte_limit(self.effective_vcd_limit());
+        self.vcd_writer = Some(writer);
+    }
+
+    /// Flush and consume the recorded VCD text, if any waveform data was
+    /// emitted. Returns `(filename, vcd_text)` where `filename` is `Some(...)`
+    /// when initiated by `$dumpvars` (default `"dump.vcd"` or the `$dumpfile`
+    /// argument) and `None` when initiated by [`Self::enable_vcd`].
+    pub fn finish_vcd(&mut self) -> std::io::Result<Option<(Option<String>, String)>> {
+        let Some(writer) = self.vcd_writer.take() else {
+            return Ok(None);
+        };
+        let cursor = writer.into_inner()?;
+        let bytes = cursor.into_inner();
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        let filename = if self.sv_vcd.source_writer {
+            Some(
+                self.sv_vcd
+                    .filename
+                    .clone()
+                    .unwrap_or_else(|| "dump.vcd".to_string()),
+            )
+        } else {
+            None
+        };
+        Ok(Some((filename, text)))
     }
 
     /// Access the underlying interpreter backend.
@@ -522,7 +610,7 @@ impl<'a> TimedInterpExecutor<'a> {
                 );
             }
         }
-        self.backend.mark_settle_range(signal.offset, 1);
+        self.backend.mark_vcd_signal(signal);
     }
 
     fn load_initial_memory_file(
@@ -680,6 +768,168 @@ impl<'a> TimedInterpExecutor<'a> {
             message: message_diagnostic(&report.message),
             signals: Vec::new(),
         })
+    }
+
+    fn effective_vcd_limit(&self) -> u64 {
+        match (self.vcd_max_bytes, self.sv_vcd.limit) {
+            (0, limit) => limit,
+            (cap, 0) => cap,
+            (cap, limit) => cap.min(limit),
+        }
+    }
+
+    fn flush_vcd(&mut self) -> std::io::Result<()> {
+        if let Some(writer) = self.vcd_writer.as_mut() {
+            writer.flush()?;
+        }
+        Ok(())
+    }
+
+    fn start_sv_vcd(&mut self, timestamp: u64) -> std::io::Result<()> {
+        if !self.sv_vcd.pending {
+            return Ok(());
+        }
+        if let Some(old) = self.vcd_writer.as_mut() {
+            old.flush()?;
+        }
+        self.vcd_writer = None;
+        let mut writer = WaveformWriter::from_writer_with_time_precision(
+            Cursor::new(Vec::new()),
+            WaveformFormat::Vcd,
+            &self.sv_vcd.selections,
+            self.program.design.time_precision,
+        );
+        writer.set_byte_limit(self.effective_vcd_limit());
+        if self.sv_vcd.suspended {
+            writer.checkpoint_backend("dumpoff", timestamp, &self.backend, &[])?;
+        }
+        self.vcd_writer = Some(writer);
+        self.sv_vcd.source_writer = true;
+        self.sv_vcd.pending = false;
+        Ok(())
+    }
+
+    fn try_dump_unless_rewound(&mut self, timestamp: u64) -> std::io::Result<()> {
+        if self.frozen {
+            return Ok(());
+        }
+        let Some(writer) = self.vcd_writer.as_mut() else {
+            return Ok(());
+        };
+        if writer.last_timestamp().is_some_and(|last| timestamp < last) {
+            return Ok(());
+        }
+        writer.dump_backend(timestamp, &mut self.backend, &[])
+    }
+
+    fn run_vcd_request(
+        &mut self,
+        site: &HostRequestSite<SignalSlot>,
+        timestamp: u64,
+    ) -> Result<(), Halt> {
+        self.vcd_request(site, timestamp).map_err(|message| {
+            Halt::Error(RuntimeErrorCode::Runtime {
+                message,
+                signals: Vec::new(),
+            })
+        })
+    }
+
+    fn vcd_request(
+        &mut self,
+        site: &HostRequestSite<SignalSlot>,
+        timestamp: u64,
+    ) -> Result<(), String> {
+        let mut args = Vec::new();
+        for arg in &site.args {
+            let (value, mask) = self.backend.get_four_state(arg.id);
+            if !mask.is_zero() {
+                return Err("VCD task argument contains x or z".into());
+            }
+            if (matches!(site.operation, 1 | 6) || site.operation == 11 && args.is_empty())
+                && arg.signed
+                && arg.width > 0
+                && value.bit((arg.width - 1) as u64)
+            {
+                return Err("VCD depth and size arguments must be nonnegative".into());
+            }
+            args.push(value);
+        }
+        let io_error = |error: std::io::Error| format!("VCD task failed: {error}");
+        match site.operation {
+            0 => {
+                if self.sv_vcd.started.is_some() {
+                    return Err("$dumpfile must execute before $dumpvars".into());
+                }
+                let filename = args
+                    .first()
+                    .map(|arg| {
+                        crate::simulator::vcd::request_filename(&self.backend, &site.args[0], arg)
+                    })
+                    .transpose()?
+                    .unwrap_or_else(|| "dump.vcd".into());
+                self.sv_vcd.filename = Some(filename);
+            }
+            1 => {
+                if self.sv_vcd.started.is_some_and(|time| time != timestamp) {
+                    return Err(
+                        "all $dumpvars calls must execute at the same simulation time".into(),
+                    );
+                }
+                let selection = crate::simulator::vcd::select_dumpvars_descs(
+                    &self.program.design,
+                    &self.program.runtime_schema,
+                    &self.backend,
+                    site,
+                    &args,
+                )?;
+                if selection.descs.is_empty() && !selection.names_instances {
+                    return Err("$dumpvars selection matches no dumpable variables".into());
+                }
+                for desc in selection.descs {
+                    if !self
+                        .sv_vcd
+                        .selections
+                        .iter()
+                        .any(|old| old.scope == desc.scope && old.name == desc.name)
+                    {
+                        self.sv_vcd.selections.push(desc);
+                    }
+                }
+                self.sv_vcd.started = Some(timestamp);
+                self.sv_vcd.pending = true;
+            }
+            2 => self.flush_vcd().map_err(io_error)?,
+            3..=5 => {
+                let command = match site.operation {
+                    3 => "dumpon",
+                    4 => "dumpoff",
+                    _ => "dumpall",
+                };
+                self.sv_vcd.suspended =
+                    site.operation == 4 || (site.operation == 5 && self.sv_vcd.suspended);
+                if !self.sv_vcd.pending
+                    && let Some(writer) = self.vcd_writer.as_mut()
+                {
+                    writer
+                        .checkpoint_backend(command, timestamp, &self.backend, &[])
+                        .map_err(io_error)?;
+                }
+            }
+            6 => {
+                self.sv_vcd.limit = args
+                    .first()
+                    .and_then(ToPrimitive::to_u64)
+                    .ok_or("$dumplimit requires a nonnegative 64-bit size")?;
+                let limit = self.effective_vcd_limit();
+                if let Some(writer) = self.vcd_writer.as_mut() {
+                    writer.set_byte_limit(limit);
+                }
+            }
+            7..=12 => return Err("$dumpports is not supported in this runtime".into()),
+            _ => return Err("unknown VCD task operation".into()),
+        }
+        Ok(())
     }
 }
 
@@ -961,8 +1211,8 @@ impl UnitExecutor for TimedInterpExecutor<'_> {
                 self.dirty = true;
                 Ok(())
             }
+            HostRequestKind::Vcd => self.run_vcd_request(request, timestamp),
             HostRequestKind::FileIo
-            | HostRequestKind::Vcd
             | HostRequestKind::Sdf
             | HostRequestKind::HdlRead
             | HostRequestKind::System
@@ -982,9 +1232,17 @@ impl HostBoundary for TimedInterpExecutor<'_> {
         self.frozen = true;
     }
 
+    fn flush_output(&mut self) -> Result<(), RuntimeErrorCode> {
+        self.flush_vcd().map_err(|error| RuntimeErrorCode::Runtime {
+            message: format!("VCD flush at finish failed: {error}"),
+            signals: Vec::new(),
+        })
+    }
+
     fn try_freeze(&mut self) -> Result<(), RuntimeErrorCode> {
+        let output = self.flush_output();
         self.freeze();
-        Ok(())
+        output
     }
 
     fn observes_domains(&self) -> bool {
@@ -1082,10 +1340,22 @@ impl HostBoundary for TimedInterpExecutor<'_> {
         Ok(())
     }
 
-    fn try_finish_timed_step(&mut self, _timestamp: u64) -> Result<(), Halt> {
+    fn try_finish_timed_step(&mut self, timestamp: u64) -> Result<(), Halt> {
         crate::backend::take_heap_fault(self.backend.heap_mut()).map_err(Halt::Error)?;
         self.heap_safepoint();
+        self.start_sv_vcd(timestamp).map_err(|error| {
+            Halt::Error(RuntimeErrorCode::Runtime {
+                message: format!("VCD setup failed: {error}"),
+                signals: Vec::new(),
+            })
+        })?;
         self.dirty = false;
+        self.try_dump_unless_rewound(timestamp).map_err(|error| {
+            Halt::Error(RuntimeErrorCode::Runtime {
+                message: format!("VCD dump failed: {error}"),
+                signals: Vec::new(),
+            })
+        })?;
         Ok(())
     }
 }
@@ -1176,6 +1446,176 @@ endmodule
                 RuntimeEvent::Display { message } if message == b"done:held_42:step_1499"
             )),
             "unexpected events: {events:?}"
+        );
+    }
+
+    fn run_sv_timed_with_vcd(
+        source: &str,
+        top: &str,
+        auto_vcd: bool,
+        max_vcd_bytes: u64,
+    ) -> Option<(Option<String>, String)> {
+        let (sir, _) = crate::compile_sv_to_sir(
+            &[(source, std::path::Path::new("vcd_test.sv"))],
+            top,
+            &[],
+            &[],
+            true,
+            &crate::TraceOptions::default(),
+            None,
+            None,
+            None,
+            None,
+            &[],
+            &crate::OptimizeOptions::default(),
+        )
+        .unwrap();
+        let mut laid_out = sir.into_laid_out_with_mode(true, crate::MemoryLayoutMode::Packed);
+        laid_out.enable_vcd_tracking();
+        let mut executor = TimedInterpExecutor::new(&laid_out, true).unwrap();
+        if auto_vcd {
+            executor.enable_vcd(max_vcd_bytes);
+        } else {
+            executor.set_vcd_max_bytes(max_vcd_bytes);
+        }
+        let schedule = celox_design::schedule::ScheduleModel::derive(
+            &laid_out.design,
+            &laid_out.runtime_schema,
+        );
+        let mut sim = celox_runtime::SimulationState::new(
+            executor.backend(),
+            celox_runtime::ResolvedSchedule::resolve(executor.backend(), &schedule),
+        );
+        for _ in 0..5000 {
+            match sim.step(&mut executor).unwrap() {
+                Some(_) if !sim.is_finished() && !executor.ever_finished() => {}
+                _ => break,
+            }
+        }
+        assert!(
+            sim.is_finished() || executor.ever_finished(),
+            "testbench did not reach $finish"
+        );
+        executor.finish_vcd().unwrap()
+    }
+
+    #[test]
+    fn timed_interp_records_auto_vcd_with_four_state_hierarchy_and_timeprecision() {
+        let source = r#"
+module Top;
+    timeunit 1ns;
+    timeprecision 1ns;
+
+    logic clk;
+    logic [3:0] uninit_bus;
+    logic hi_z;
+    logic [3:0] count;
+
+    Child dut (.clk(clk), .count(count));
+
+    always #5 clk = ~clk;
+
+    initial begin
+        clk = 0;
+        hi_z = 1'bz;
+        #22 $finish;
+    end
+endmodule
+
+module Child(input logic clk, output logic [3:0] count);
+    timeunit 1ns;
+    timeprecision 1ns;
+    initial count = 4'd0;
+    always_ff @(posedge clk) begin
+        count <= count + 4'd1;
+    end
+endmodule
+"#;
+        let (filename, vcd) = run_sv_timed_with_vcd(source, "Top", true, 0).unwrap();
+        assert_eq!(filename, None);
+        assert!(vcd.contains("$timescale 1ns $end"), "{vcd}");
+        assert!(vcd.contains("$scope module Top $end"), "{vcd}");
+        assert!(vcd.contains("$scope module Top.dut $end"), "{vcd}");
+        assert!(vcd.contains("bxxxx "), "{vcd}");
+        assert!(vcd.contains("z"), "{vcd}");
+        assert!(vcd.contains("#0\n"), "{vcd}");
+        assert!(vcd.contains("#5\n"), "{vcd}");
+        assert!(vcd.contains("#22\n"), "{vcd}");
+    }
+
+    #[test]
+    fn timed_interp_supports_sv_dumpfile_dumpvars_and_controls() {
+        let source = r#"
+module Tb;
+    timeunit 1ns;
+    timeprecision 1ns;
+
+    logic [3:0] a;
+    logic [3:0] out;
+    Sub dut (.a(a), .out(out));
+
+    initial begin
+        $dumpfile("custom.vcd");
+        $dumpvars(1, Tb);
+        a = 4'd1;
+        #5;
+        $dumpoff;
+        a = 4'd2;
+        #5;
+        $dumpon;
+        a = 4'd3;
+        #5;
+        $dumpall;
+        $dumpflush;
+        #5;
+        $finish;
+    end
+endmodule
+
+module Sub(input logic [3:0] a, output logic [3:0] out);
+    logic [3:0] hidden_child;
+    assign hidden_child = a ^ 4'hF;
+    assign out = hidden_child;
+endmodule
+"#;
+        let (filename, vcd) = run_sv_timed_with_vcd(source, "Tb", false, 0).unwrap();
+        assert_eq!(filename.as_deref(), Some("custom.vcd"));
+        assert!(vcd.contains("$scope module Tb $end"), "{vcd}");
+        assert!(
+            !vcd.contains("hidden_child"),
+            "depth-1 $dumpvars(1, Tb) must exclude child signals:\n{vcd}"
+        );
+        assert!(vcd.contains("$dumpoff"), "{vcd}");
+        assert!(vcd.contains("$dumpon"), "{vcd}");
+        assert!(vcd.contains("$dumpall"), "{vcd}");
+    }
+
+    #[test]
+    fn timed_interp_enforces_host_vcd_byte_cap_over_sv_dumplimit() {
+        let source = r#"
+module Tb;
+    logic [31:0] ctr;
+    initial begin
+        $dumpvars(0, Tb);
+        $dumplimit(0);
+        ctr = 0;
+        for (int i = 0; i < 200; i = i + 1) begin
+            #1 ctr = i;
+        end
+        $finish;
+    end
+endmodule
+"#;
+        let (filename, vcd) = run_sv_timed_with_vcd(source, "Tb", false, 512).unwrap();
+        assert_eq!(filename.as_deref(), Some("dump.vcd"));
+        assert!(
+            vcd.contains("$comment VCD dump limit reached $end"),
+            "{vcd}"
+        );
+        assert!(
+            vcd.len() < 4096,
+            "expected capped VCD, got {} bytes",
+            vcd.len()
         );
     }
 }

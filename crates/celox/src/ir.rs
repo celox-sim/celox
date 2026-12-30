@@ -82,7 +82,6 @@ impl RuntimeInstance {
 
     /// The externally addressable names in this scope. An interface port
     /// can name storage in an enclosing instance (IEEE 1800-2023 25.5).
-    #[cfg(feature = "host-runtime")]
     pub(crate) fn visible_paths(&self) -> impl Iterator<Item = (&[String], &AbsoluteAddr)> {
         self.path_index
             .iter()
@@ -91,7 +90,6 @@ impl RuntimeInstance {
 
     /// Preserve declaration order for physical signals and break ties
     /// between names of the same storage deterministically.
-    #[cfg(feature = "host-runtime")]
     pub(crate) fn ordered_paths(&self) -> Vec<(&[String], &AbsoluteAddr)> {
         let mut names: Vec<_> = self.visible_paths().collect();
         names.sort_unstable_by_key(|(path, addr)| (*addr, *path));
@@ -504,7 +502,6 @@ impl RuntimeDesign {
     }
 
     /// Package state has its own scope and is not a child of the top module.
-    #[cfg(feature = "host-runtime")]
     pub(crate) fn is_package_instance(&self, id: InstanceId) -> bool {
         self.package_instances.contains(&id)
     }
@@ -1287,8 +1284,9 @@ impl LaidOutProgram {
         (&mut self.sir, &self.layout, &self.runtime)
     }
 
-    #[cfg(feature = "host-runtime")]
-    pub(crate) fn enable_vcd_tracking(&mut self) {
+    /// Enable incremental VCD change-tracking in the memory layout before
+    /// constructing a backend.
+    pub fn enable_vcd_tracking(&mut self) {
         self.layout.enable_trace();
     }
 
