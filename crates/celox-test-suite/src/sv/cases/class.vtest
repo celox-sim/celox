@@ -9582,3 +9582,54 @@ endmodule
   (assert_eq from_pkg 15)
   (assert_eq from_local 10))
 
+; IEEE 1800-2023 8.14, 8.23: a property or constant declared in a derived class
+; hides an inherited method of the same name (bare and member-selected), while
+; a derived method hides an inherited property and `super` reaches the base.
+(case derived_property_shadows_inherited_method_and_vice_versa
+  (source "property_method_shadowing.sv" #"
+class Base;
+    int rev = 4;
+    function int value(); return 1; endfunction
+    static function int sval(); return 2; endfunction
+    function int cval(); return 3; endfunction
+endclass
+class Derived extends Base;
+    int value = 7;
+    static int sval = 9;
+    localparam int cval = 11;
+    function int rev(); return 13; endfunction
+    function int read_bare(); return value; endfunction
+    function int read_super(); return super.value(); endfunction
+    function int read_static(); return sval; endfunction
+    function int read_const(); return cval; endfunction
+    function int call_rev(); return rev; endfunction
+endclass
+module Top(
+    output int bare_prop,
+    output int member_prop,
+    output int super_call,
+    output int static_prop,
+    output int const_param,
+    output int derived_method,
+    output int member_method
+);
+    initial begin
+        automatic Derived d = new;
+        bare_prop = d.read_bare();
+        member_prop = d.value;
+        super_call = d.read_super();
+        static_prop = d.read_static();
+        const_param = d.read_const();
+        derived_method = d.call_rev();
+        member_method = d.rev;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq bare_prop 7)
+  (assert_eq member_prop 7)
+  (assert_eq super_call 1)
+  (assert_eq static_prop 9)
+  (assert_eq const_param 11)
+  (assert_eq derived_method 13)
+  (assert_eq member_method 13))

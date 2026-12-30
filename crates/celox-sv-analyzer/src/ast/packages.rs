@@ -1342,14 +1342,15 @@ impl Packages {
         }
         // A source always spells its own scope $unit. Only the storage
         // owner needs a design-wide identity (3.12.1). Preserve the public
-        // $unit::name paths when just one file owns state.
+        // $unit::name paths when just one file owns state or can lazily create
+        // state while specializing compilation-unit class templates.
         let multiple = analyzed_units
             .iter()
             .filter(|(_, path, unit)| {
                 unit.scope
                     .as_ref()
                     .is_ok_and(|scope| scope.state_module.is_some())
-                    || session.foreign.unit_has_template_statics(&unit_owner(path))
+                    || session.foreign.owns(&unit_owner(path))
             })
             .nth(1)
             .is_some();

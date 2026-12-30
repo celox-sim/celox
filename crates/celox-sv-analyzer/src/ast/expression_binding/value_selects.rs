@@ -134,10 +134,22 @@ fn selection_in(
 ) -> Converted<Selection> {
     let mut scope = dimensions.clone();
     let mut shape = procedural::dimensions_from_type(ty);
-    if normalize_single {
-        for dimension in &mut shape.packed {
-            dimension.normalize_single = true;
-        }
+    if normalize_single
+        && shape.unpacked.is_empty()
+        && shape.packed.len() == 1
+        && !(eval_ast_const_expr(
+            &tree.functions,
+            &shape.packed[0].right,
+            &dimensions.const_env,
+        ) == Some(0)
+            && eval_ast_const_expr(
+                &tree.functions,
+                &shape.packed[0].left,
+                &dimensions.const_env,
+            )
+            .is_some_and(|left| left >= 0))
+    {
+        shape.packed[0].normalize_single = true;
     }
     scope.insert(key.to_owned(), shape);
     scope

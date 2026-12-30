@@ -315,16 +315,6 @@ impl Registry {
             }),
         );
     }
-    pub fn unit_has_template_statics(&self, owner_key: &str) -> bool {
-        let Some(owner) = self.owners.get(owner_key) else {
-            return false;
-        };
-        owner.tree.declarations().classes.iter().any(|class| {
-            class.parameter_ports.is_some()
-                && enclosing_unit(owner.tree.declarations(), class.tokens).is_none()
-                && class.properties.iter().any(|p| p.qualifiers.is_static)
-        })
-    }
     pub fn set_unit_state_owner(&mut self, owner_key: &str, state_owner: String) {
         if let Some(owner) = self.owners.get_mut(owner_key) {
             Arc::make_mut(owner).state_owner = state_owner;

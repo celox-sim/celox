@@ -10480,4 +10480,107 @@ endmodule
     analyze_source(source, Path::new("nested_packed_struct_part_select.sv")).unwrap();
 }
 
+#[test]
+fn multi_unit_template_method_static_locals_get_distinct_state_owners() {
+    let a = r#"
+class C #(parameter int N = 1);
+    static function int next();
+        static int n = 10;
+        n = n + N;
+        return n;
+    endfunction
+endclass
+module A(output int x);
+    initial x = C#(2)::next();
+endmodule
+"#;
+    let b = r#"
+class C #(parameter int N = 1);
+    static function int next();
+        static int n = 100;
+        n = n + N;
+        return n;
+    endfunction
+endclass
+module Top(output int x, output int y);
+    A u_a(.x(x));
+    initial y = C#(3)::next();
+endmodule
+"#;
+    let packages = analyze_packages(&[(a, Path::new("a.sv")), (b, Path::new("b.sv"))]).unwrap();
+    let mut design = packages.design();
+    let empty = HashMap::default();
+    let _ir_a = analyze_source_module_with_packages(
+        a,
+        Path::new("a.sv"),
+        "A",
+        &empty,
+        &packages,
+        &mut design,
+    )
+    .unwrap();
+    let _ir_b = analyze_source_module_with_packages(
+        b,
+        Path::new("b.sv"),
+        "Top",
+        &empty,
+        &packages,
+        &mut design,
+    )
+    .unwrap();
+    let state_names: Vec<String> = packages
+        .specialized_state_modules(&design)
+        .into_iter()
+        .map(|module| module.name().to_owned())
+        .collect();
+    assert_eq!(state_names, vec!["$unit[0]", "$unit[1]"]);
+}
+
+#[test]
+fn derived_property_hides_inherited_bare_method_name() {
+    let source = r#"
+class Base;
+    function int value(); return 1; endfunction
+endclass
+class Derived extends Base;
+    int value = 7;
+    function int get(); return value; endfunction
+    function int base_get(); return super.value(); endfunction
+endclass
+module Top(output int x, output int y);
+    initial begin
+        automatic Derived d = new;
+        x = d.get();
+        y = d.base_get();
+    end
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("derived_property_hides_method.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let get_fn = module
+        .subroutines()
+        .iter()
+        .find(|sub| sub.name.ends_with("::get"))
+        .expect("Derived::get subroutine");
+    let rendered = format!("{get_fn:?}");
+    assert!(
+        !rendered.contains("::value"),
+        "bare `value` in Derived::get must bind to Derived's property, not Base::value: {rendered}"
+    );
+    let base_get_fn = module
+        .subroutines()
+        .iter()
+        .find(|sub| sub.name.ends_with("::base_get"))
+        .expect("Derived::base_get subroutine");
+    let base_rendered = format!("{base_get_fn:?}");
+    assert!(
+        base_rendered.contains("::value"),
+        "`super.value()` must still call Base::value: {base_rendered}"
+    );
+}
+
 mod constant_expressions;
