@@ -10,7 +10,8 @@
 
 mod lower;
 pub use lower::{
-    Publication, SampledStore, lower_transition, sample_enabled_transition, sample_transition,
+    Publication, SampledStore, lower_transition, sample_direct_transition,
+    sample_enabled_transition, sample_transition,
 };
 
 use std::hash::Hash;
@@ -42,13 +43,15 @@ pub struct WriteEnable<A> {
     /// a subsequent hold edge (`condition == 0`) still publishes its sampled
     /// hold value over the earlier evaluation.
     pub reeval_pending: Option<A>,
-    /// Optional component-wide 1-bit working-region flag shared across
-    /// multiple independent events that bank the same target(s). When set,
-    /// `emit_deferred_banks` checks this shared flag and unconditionally stages
-    /// sampled stable values for its banks on the cold path so an earlier
-    /// event's staged write is overwritten even if this event has not staged
-    /// anything itself yet.
-    pub cross_event_pending: Option<A>,
+    /// Optional per-event 1-bit working-region flag written whenever any bank
+    /// in this event stages a write, so `Publish` and other events in a
+    /// shared-target component can detect unpublished writes without
+    /// self-triggering across distinct graph epochs of the same event.
+    pub event_pending_write: Option<A>,
+    /// Other events' `event_pending_write` slots in the same shared-target
+    /// component. Checked at `emit_deferred_banks` entry to unconditionally
+    /// stage `STABLE -> WORKING` on the cold cross-event re-evaluation path.
+    pub cross_event_checks: Vec<A>,
 }
 
 /// A nonblocking write of an unpacked-array element at a run-time index.
@@ -116,7 +119,12 @@ impl<A> NextStateForm<A> {
                         condition: node(enable.condition)?,
                         data: node(enable.data)?,
                         reeval_pending: enable.reeval_pending.as_ref().map(&mut var),
-                        cross_event_pending: enable.cross_event_pending.as_ref().map(&mut var),
+                        event_pending_write: enable.event_pending_write.as_ref().map(&mut var),
+                        cross_event_checks: enable
+                            .cross_event_checks
+                            .iter()
+                            .map(&mut var)
+                            .collect(),
                     }),
                     None => None,
                 },
