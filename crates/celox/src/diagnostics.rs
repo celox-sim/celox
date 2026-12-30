@@ -110,7 +110,7 @@ mod host {
         #[doc(hidden)]
         #[allow(clippy::disallowed_methods)]
         pub fn native_word_pack_from_env() -> bool {
-            std::env::var_os("CELOX_NATIVE_WORD_PACK").is_some_and(|value| value != "0")
+            std::env::var_os("CELOX_NATIVE_WORD_PACK").is_none_or(|value| value != "0")
         }
 
         /// Read legacy `CELOX_*` switches once at the application boundary.
@@ -127,7 +127,7 @@ mod host {
         #[doc(hidden)]
         #[allow(clippy::disallowed_methods)]
         pub fn native_bit_pack_from_env() -> bool {
-            std::env::var_os("CELOX_NATIVE_BIT_PACK").is_some_and(|value| value != "0")
+            std::env::var_os("CELOX_NATIVE_BIT_PACK").is_none_or(|value| value != "0")
         }
 
         /// Parse diagnostics from an environment-like iterator without mutating
