@@ -548,7 +548,7 @@ fn descending_index_retains_its_address_width() {
             (MInst::Sub { dst, lhs, rhs }, u64::MAX),
             (MInst::Sub32 { dst, lhs, rhs }, u64::from(u32::MAX)),
         ] {
-            let offset = instruction_bits(&inst, &facts);
+            let offset = instruction_bits(&inst, &facts, &HashMap::default());
             assert_eq!(offset, index.truncate(mask));
             let in_range = |offset: KnownBits| {
                 offset
@@ -559,7 +559,10 @@ fn descending_index_retains_its_address_width() {
             if count <= mask {
                 // The next index would wrap. The guard must stay in this case.
                 let wider = index.join(KnownBits::constant(count));
-                assert_eq!(in_range(instruction_bits(&inst, &[last, wider])), None);
+                assert_eq!(
+                    in_range(instruction_bits(&inst, &[last, wider], &HashMap::default())),
+                    None
+                );
             }
         }
     }
@@ -1257,4 +1260,222 @@ fn folds_matching_left_shift_and_shift_amount_offset_when_proven_in_bounds() {
             rhs: VReg(5),
         }
     );
+}
+
+#[test]
+fn load_known_bits_proves_narrow_bounds_and_ignores_widened_loads() {
+    let mut vregs = VRegAllocator::new();
+    for _ in 0..5 {
+        vregs.alloc();
+    }
+    let mut func = MFunction::new(vregs, vec![SpillDesc::transient(); 5]);
+    let mut block = MBlock::new(BlockId(0));
+    block.insts = vec![
+        MInst::Load {
+            dst: VReg(0),
+            base: BaseReg::SimState,
+            offset: 16,
+            size: OpSize::S8,
+        },
+        MInst::Load {
+            dst: VReg(1),
+            base: BaseReg::SimState,
+            offset: 24,
+            size: OpSize::S16,
+        },
+        MInst::CmpImm {
+            dst: VReg(2),
+            lhs: VReg(0),
+            imm: 3,
+            kind: CmpKind::LeU,
+        },
+        MInst::CmpImm {
+            dst: VReg(3),
+            lhs: VReg(1),
+            imm: 3,
+            kind: CmpKind::LeU,
+        },
+        MInst::Store {
+            base: BaseReg::SimState,
+            offset: 32,
+            src: VReg(2),
+            size: OpSize::S8,
+        },
+        MInst::Store {
+            base: BaseReg::SimState,
+            offset: 40,
+            src: VReg(3),
+            size: OpSize::S8,
+        },
+        MInst::Return,
+    ];
+    func.push_block(block);
+    // VReg(0) matches (false, SimState, 16, S8) with proven 2-bit width -> LeU 3 folds to 1.
+    func.load_known_bits
+        .insert(VReg(0), (false, BaseReg::SimState, 16, OpSize::S8, 2));
+    // VReg(1) was widened to S16 so stale S8 metadata must be ignored -> LeU 3 stays live.
+    func.load_known_bits
+        .insert(VReg(1), (false, BaseReg::SimState, 24, OpSize::S8, 2));
+    fold(&mut func);
+    assert_eq!(
+        func.blocks[0].insts[2],
+        MInst::LoadImm {
+            dst: VReg(2),
+            value: 1,
+        }
+    );
+    assert_eq!(
+        func.blocks[0].insts[3],
+        MInst::CmpImm {
+            dst: VReg(3),
+            lhs: VReg(1),
+            imm: 3,
+            kind: CmpKind::LeU,
+        }
+    );
+}
+
+#[test]
+fn folds_constant_lut_matched_shift_shift_mask_shift_scatter_and_disjoint_or() {
+    let mut vregs = VRegAllocator::new();
+    for _ in 0..16 {
+        vregs.alloc();
+    }
+    let mut func = MFunction::new(vregs, vec![SpillDesc::transient(); 16]);
+    let mut block = MBlock::new(BlockId(0));
+    block.insts = vec![
+        // Inputs: v0 (64-bit), v1 (4-bit nibble), v2 (1-bit bool)
+        MInst::Load {
+            dst: VReg(0),
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        },
+        MInst::AndImm32 {
+            dst: VReg(1),
+            src: VReg(0),
+            imm: 0xf,
+        },
+        MInst::AndImm32 {
+            dst: VReg(2),
+            src: VReg(0),
+            imm: 0x1,
+        },
+        // 1) Constant LUT matched shift: 0xfdd0 >> (v1 + 1) -> 0x7ee8 >> v1
+        MInst::LoadImm {
+            dst: VReg(3),
+            value: 0xfdd0,
+        },
+        MInst::AddImm {
+            dst: VReg(4),
+            src: VReg(1),
+            imm: 1,
+        },
+        MInst::Shr {
+            dst: VReg(5),
+            lhs: VReg(3),
+            rhs: VReg(4),
+        },
+        // 2) Shift-mask-shift: ((v0 >> 8) & 0xffff) >> 4 -> (v0 >> 12) & 0xfff
+        MInst::ShrImm {
+            dst: VReg(6),
+            src: VReg(0),
+            imm: 8,
+        },
+        MInst::AndImm32 {
+            dst: VReg(7),
+            src: VReg(6),
+            imm: 0xffff,
+        },
+        MInst::ShrImm {
+            dst: VReg(8),
+            src: VReg(7),
+            imm: 4,
+        },
+        // 3) Bit-scatter extraction & disjoint OR mask
+        MInst::Neg {
+            dst: VReg(9),
+            src: VReg(2),
+        },
+        MInst::AndImm32 {
+            dst: VReg(10),
+            src: VReg(9),
+            imm: 0x38,
+        },
+        MInst::ShrImm {
+            dst: VReg(11),
+            src: VReg(10),
+            imm: 4,
+        },
+        MInst::AndImm32 {
+            dst: VReg(12),
+            src: VReg(11),
+            imm: 1,
+        },
+        MInst::ShrImm {
+            dst: VReg(13),
+            src: VReg(10),
+            imm: 5,
+        },
+        MInst::Or32 {
+            dst: VReg(14),
+            lhs: VReg(2),
+            rhs: VReg(10),
+        },
+        MInst::AndImm32 {
+            dst: VReg(15),
+            src: VReg(14),
+            imm: 0x38,
+        },
+        MInst::Return,
+    ];
+    func.push_block(block);
+    fold(&mut func);
+
+    let insts = &func.blocks[0].insts;
+    // Constant LUT shift folded to `imm(0x7ee8) >> v1`.
+    assert!(insts.iter().any(|i| matches!(
+        i,
+        MInst::Shr {
+            dst: VReg(5),
+            rhs: VReg(1),
+            ..
+        }
+    )));
+    assert!(
+        insts
+            .iter()
+            .any(|i| matches!(i, MInst::LoadImm { value: 0x7ee8, .. }))
+    );
+    // Shift-mask-shift folded to `ShrImm(v0, 12)` + `AndImm32(v8, tmp, 0xfff)`.
+    assert!(insts.iter().any(|i| matches!(
+        i,
+        MInst::ShrImm {
+            src: VReg(0),
+            imm: 12,
+            ..
+        }
+    )));
+    assert!(insts.iter().any(|i| matches!(
+        i,
+        MInst::AndImm32 {
+            dst: VReg(8),
+            imm: 0xfff,
+            ..
+        }
+    )));
+    // Bit-scatter extractions folded to `Mov(v2)`.
+    assert!(insts.contains(&MInst::Mov {
+        dst: VReg(12),
+        src: VReg(2),
+    }));
+    assert!(insts.contains(&MInst::Mov {
+        dst: VReg(13),
+        src: VReg(2),
+    }));
+    // Disjoint OR mask `(v2 | v10) & 0x38` folded to `Mov(v10)`.
+    assert!(insts.contains(&MInst::Mov {
+        dst: VReg(15),
+        src: VReg(10),
+    }));
 }

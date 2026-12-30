@@ -2425,6 +2425,10 @@ pub struct MFunction {
         allow(dead_code)
     )]
     pub(crate) settle_flags: Option<std::ops::Range<i32>>,
+    /// Proven upper-zero bit widths of `Load` / `LoadIndexed` results emitted by
+    /// ISel, keyed by destination VReg together with `(is_indexed, base, offset, size)`
+    /// so any pass that widens or rewrites a load safely falls back to `size`.
+    pub(crate) load_known_bits: crate::HashMap<VReg, (bool, BaseReg, i32, OpSize, u8)>,
 }
 
 impl MFunction {
@@ -2441,6 +2445,7 @@ impl MFunction {
             call_stack: None,
             frame_window: None,
             settle_flags: None,
+            load_known_bits: crate::HashMap::default(),
         }
     }
 
