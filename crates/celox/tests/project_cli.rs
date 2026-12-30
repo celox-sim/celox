@@ -1554,3 +1554,130 @@ fn dpi_library_calls_an_exported_function_in_its_import_scope() {
     success(&output);
     assert_eq!(output.stdout, b"round trip 42\n");
 }
+
+#[test]
+fn run_infers_sole_top_module_for_sv_and_veryl_and_rejects_ambiguity() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+
+    // 1. Single SystemVerilog module without --top.
+    fs::write(
+        root.join("single.sv"),
+        r#"
+        module SingleTop;
+            initial begin
+                $display("inferred single sv");
+                $finish;
+            end
+        endmodule
+        "#,
+    )
+    .unwrap();
+    let output = invoke(root, &["run", "single.sv"]);
+    success(&output);
+    assert_eq!(output.stdout, b"inferred single sv\n");
+
+    // 2. Multi-file SV hierarchy: Tb instantiates Dut, so Tb is the sole top.
+    fs::write(
+        root.join("dut.sv"),
+        r#"
+        module Dut(input logic [7:0] a, output logic [7:0] y);
+            assign y = a + 8'd1;
+        endmodule
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("tb.sv"),
+        r#"
+        module Tb;
+            logic [7:0] a, y;
+            Dut u_dut(.a(a), .y(y));
+            initial begin
+                a = 8'd41;
+                #1;
+                $display("y=%0d", y);
+                $finish;
+            end
+        endmodule
+        "#,
+    )
+    .unwrap();
+    let output = invoke(root, &["run", "dut.sv", "tb.sv"]);
+    success(&output);
+    assert_eq!(output.stdout, b"y=42\n");
+
+    // 3. Ambiguous multi-top SV sources list every candidate.
+    fs::write(
+        root.join("ambiguous.sv"),
+        r#"
+        module Alpha;
+            initial $finish;
+        endmodule
+        module Beta;
+            initial $finish;
+        endmodule
+        "#,
+    )
+    .unwrap();
+    let output = invoke(root, &["run", "ambiguous.sv"]);
+    rejected(
+        &output,
+        "multiple top-level SystemVerilog modules found (Alpha, Beta)",
+    );
+    rejected(&output, "provide --top MODULE");
+
+    // 4. SV source with no modules fails clearly.
+    fs::write(root.join("pkg_only.sv"), "package P; endpackage\n").unwrap();
+    rejected(
+        &invoke(root, &["run", "pkg_only.sv"]),
+        "no top-level SystemVerilog module found",
+    );
+
+    // 5. Standalone Veryl testbench with hierarchy and $tb::clock_gen without --top.
+    fs::write(
+        root.join("single.veryl"),
+        r#"
+        module Child (
+            a: input logic<8>,
+            y: output logic<8>,
+        ) {
+            assign y = a + 8'd1;
+        }
+
+        #[test(SingleVerylTop)]
+        module SingleVerylTop {
+            inst clk: $tb::clock_gen;
+            var a: logic<8>;
+            var y: logic<8>;
+            inst u_child: Child (
+                a: a,
+                y: y,
+            );
+            initial {
+                a = 8'd41;
+                clk.next(1);
+                $display("inferred single veryl y=%0d", y);
+                $finish();
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    let output = invoke(root, &["run", "single.veryl"]);
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("inferred single veryl y=42"),
+        "expected Veryl display output in stderr: {stderr}"
+    );
+
+    // 6. celox vpi build also infers the sole top module without --top.
+    let vpi_out = root.join("dut-sim");
+    let output = invoke(
+        root,
+        &["vpi", "build", "dut.sv", "-o", vpi_out.to_str().unwrap()],
+    );
+    success(&output);
+    assert!(vpi_out.is_file());
+}

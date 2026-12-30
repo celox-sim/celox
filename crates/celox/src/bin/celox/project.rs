@@ -1,7 +1,7 @@
 //! Project and file-list resolution shared by `run` and `vpi build`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -103,7 +103,8 @@ pub(super) struct DesignArgs {
     )]
     parameters: Vec<String>,
     /// Top-level module or SystemVerilog configuration (e.g. Run:config),
-    /// overriding the selected project's top.
+    /// overriding the selected project's top. When omitted, Celox infers the
+    /// sole uninstantiated top-level module if unambiguous.
     /// Repeat for several top-level modules, each an instance of its own name
     /// (IEEE 1800-2023 23.3.1, 33.5.4).
     #[arg(long)]
@@ -554,9 +555,6 @@ impl DesignArgs {
                 "provide sources, -f FILE, or a celox.toml project with sources".to_string(),
             );
         }
-        if design.top.trim().is_empty() && !image_input {
-            return Err("provide --top MODULE or set top in celox.toml".to_string());
-        }
         if !design.has_sv() && design.single_unit.is_some() {
             return Err("compilation-unit options require SystemVerilog sources".into());
         }
@@ -576,6 +574,9 @@ impl DesignArgs {
             return Err(
                 "include directories and defines require SystemVerilog sources".to_string(),
             );
+        }
+        if design.top.trim().is_empty() && !image_input {
+            design.infer_top()?;
         }
         Ok(design)
     }
@@ -1025,6 +1026,126 @@ impl Design {
                 Ok((expanded.text, path.clone()))
             })
             .collect()
+    }
+
+    fn infer_top(&mut self) -> Result<(), String> {
+        if self.has_sv() && !self.has_veryl() {
+            self.infer_sv_top()
+        } else if self.has_veryl() && !self.has_sv() {
+            self.infer_veryl_top()
+        } else {
+            Err("provide --top MODULE or set top in celox.toml".to_string())
+        }
+    }
+
+    fn infer_sv_top(&mut self) -> Result<(), String> {
+        let sv_paths = self.sv_source_paths();
+        if self.manifest_dir.is_some() && !sv_paths.iter().all(|path| path.is_file()) {
+            return Err("provide --top MODULE or set top in celox.toml".to_string());
+        }
+        let first_modules = match self.diagnostics.overrides().get("duplicate_module") {
+            Some(&level) => level != celox::DiagnosticLevel::Error,
+            None => !self.diagnostics.strict,
+        };
+        let tops = match self.sv_design_sources()? {
+            SvDesignSources::Raw(sources) => {
+                let borrowed: Vec<_> = sources
+                    .iter()
+                    .map(|(text, path)| (text.as_str(), path.as_path()))
+                    .collect();
+                celox_frontend_sv::top_level_modules(&borrowed, first_modules)
+            }
+            SvDesignSources::Preprocessed(preprocessed) => {
+                celox_frontend_sv::top_level_modules_preprocessed(&preprocessed, first_modules)
+            }
+        }
+        .map_err(|error| format!("failed to infer top-level module: {error}"))?;
+        match tops.as_slice() {
+            [only] => {
+                self.top.clone_from(only);
+                Ok(())
+            }
+            [] => Err(
+                "no top-level SystemVerilog module found; provide --top MODULE or set top in celox.toml"
+                    .to_string(),
+            ),
+            many => Err(format!(
+                "multiple top-level SystemVerilog modules found ({}); provide --top MODULE or set top in celox.toml",
+                many.join(", ")
+            )),
+        }
+    }
+
+    fn infer_veryl_top(&mut self) -> Result<(), String> {
+        use veryl_parser::veryl_grammar_trait::{ComponentInstantiation, ModuleDeclaration};
+        use veryl_parser::veryl_walker::VerylWalker;
+
+        if self.manifest_dir.is_some() && !self.sources.iter().all(|path| path.is_file()) {
+            return Err("provide --top MODULE or set top in celox.toml".to_string());
+        }
+
+        #[derive(Default)]
+        struct ModuleGraph {
+            declared: BTreeSet<String>,
+            instantiated: BTreeSet<String>,
+        }
+
+        impl VerylWalker for ModuleGraph {
+            fn module_declaration(&mut self, arg: &ModuleDeclaration) {
+                self.declared
+                    .insert(arg.identifier.identifier_token.token.to_string());
+                for item in &arg.module_declaration_list {
+                    self.module_group(&item.module_group);
+                }
+            }
+
+            fn component_instantiation(&mut self, arg: &ComponentInstantiation) {
+                let path: veryl_analyzer::symbol_path::GenericSymbolPath =
+                    arg.scoped_identifier.as_ref().into();
+                let segments = path.generic_path();
+                if segments
+                    .as_slice()
+                    .first()
+                    .is_some_and(|first| first.to_string().starts_with('$'))
+                {
+                    return;
+                }
+                if let Some(target) = segments.as_slice().last() {
+                    self.instantiated.insert(target.to_string());
+                }
+            }
+        }
+
+        let mut graph = ModuleGraph::default();
+        for (text, path) in self.veryl_sources()? {
+            let parsed = veryl_parser::Parser::parse(&text, &path).map_err(|error| {
+                format!(
+                    "failed to infer top-level module in {}: {error}",
+                    path.display()
+                )
+            })?;
+            graph.veryl(&parsed.veryl);
+        }
+
+        let tops: Vec<String> = graph
+            .declared
+            .difference(&graph.instantiated)
+            .cloned()
+            .collect();
+        match tops.as_slice() {
+            [only] => {
+                self.top.clone_from(only);
+                Ok(())
+            }
+            [] => Err(
+                "no top-level Veryl module found; provide --top MODULE or set top in celox.toml"
+                    .to_string(),
+            ),
+            many => Err(format!(
+                "multiple top-level Veryl modules found ({}); provide --top MODULE or set top in celox.toml",
+                many.join(", ")
+            )),
+        }
     }
 }
 
