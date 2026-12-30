@@ -52,14 +52,23 @@ fn is_zero_u32(v: &u32) -> bool {
 mod key_serde {
     use std::fmt;
 
+    use serde::Deserialize;
     use serde::de::{self, Visitor};
     use serde::{Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&value.to_string())
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&value.to_string())
+        } else {
+            serializer.serialize_u64(*value)
+        }
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        if !deserializer.is_human_readable() {
+            return u64::deserialize(deserializer);
+        }
+
         struct KeyVisitor;
 
         impl Visitor<'_> for KeyVisitor {
@@ -93,6 +102,258 @@ mod key_serde {
         }
 
         deserializer.deserialize_any(KeyVisitor)
+    }
+}
+
+/// Binary-checkpoint-safe positional serde adapter for `Registry.loaded`.
+///
+/// The public JSON database types use stringified 64-bit keys (`deserialize_any`)
+/// and `skip_serializing_if` for clean JSON output, neither of which is compatible
+/// with positional binary encodings such as `postcard`. This mirror encodes every
+/// field unconditionally in fixed order.
+pub(super) mod loaded_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{
+        BinReportKind, CoverItemKind, CoverageDbBin, CoverageDbCrossDim, CoverageDbCrossShape,
+        CoverageDbGroup, CoverageDbInstance, CoverageDbItem,
+    };
+
+    #[derive(Serialize, Deserialize)]
+    struct PersistedCrossDim {
+        bins: Vec<String>,
+        classes: Vec<u32>,
+        class_count: u32,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct PersistedCrossShape {
+        dims: Vec<PersistedCrossDim>,
+        automatic_runs: Option<Vec<(u32, u32)>>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct PersistedBin {
+        name: String,
+        kind: BinReportKind,
+        hits: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct PersistedItem {
+        name: String,
+        kind: CoverItemKind,
+        coverpoints: Vec<String>,
+        comment: String,
+        weight: i32,
+        goal: i32,
+        at_least: i32,
+        bins: Vec<PersistedBin>,
+        auto_bins: Vec<PersistedBin>,
+        auto_bin_total: u64,
+        auto_shapes: Vec<PersistedCrossShape>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct PersistedInstance {
+        name: String,
+        comment: String,
+        weight: i32,
+        goal: i32,
+        at_least: i32,
+        per_instance: bool,
+        get_inst_coverage: bool,
+        samples: u64,
+        items: Vec<PersistedItem>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct PersistedGroup {
+        name: String,
+        key: u64,
+        comment: String,
+        weight: i32,
+        goal: i32,
+        merge_instances: bool,
+        merged_type_scoring: bool,
+        samples: u64,
+        items: Vec<PersistedItem>,
+        instances: Vec<PersistedInstance>,
+    }
+
+    impl From<&CoverageDbCrossDim> for PersistedCrossDim {
+        fn from(d: &CoverageDbCrossDim) -> Self {
+            Self {
+                bins: d.bins.clone(),
+                classes: d.classes.clone(),
+                class_count: d.class_count,
+            }
+        }
+    }
+
+    impl From<PersistedCrossDim> for CoverageDbCrossDim {
+        fn from(d: PersistedCrossDim) -> Self {
+            Self {
+                bins: d.bins,
+                classes: d.classes,
+                class_count: d.class_count,
+            }
+        }
+    }
+
+    impl From<&CoverageDbCrossShape> for PersistedCrossShape {
+        fn from(s: &CoverageDbCrossShape) -> Self {
+            Self {
+                dims: s.dims.iter().map(Into::into).collect(),
+                automatic_runs: s.automatic_runs.clone(),
+            }
+        }
+    }
+
+    impl From<PersistedCrossShape> for CoverageDbCrossShape {
+        fn from(s: PersistedCrossShape) -> Self {
+            Self {
+                dims: s.dims.into_iter().map(Into::into).collect(),
+                automatic_runs: s.automatic_runs,
+            }
+        }
+    }
+
+    impl From<&CoverageDbBin> for PersistedBin {
+        fn from(b: &CoverageDbBin) -> Self {
+            Self {
+                name: b.name.clone(),
+                kind: b.kind,
+                hits: b.hits,
+            }
+        }
+    }
+
+    impl From<PersistedBin> for CoverageDbBin {
+        fn from(b: PersistedBin) -> Self {
+            Self {
+                name: b.name,
+                kind: b.kind,
+                hits: b.hits,
+            }
+        }
+    }
+
+    impl From<&CoverageDbItem> for PersistedItem {
+        fn from(i: &CoverageDbItem) -> Self {
+            Self {
+                name: i.name.clone(),
+                kind: i.kind,
+                coverpoints: i.coverpoints.clone(),
+                comment: i.comment.clone(),
+                weight: i.weight,
+                goal: i.goal,
+                at_least: i.at_least,
+                bins: i.bins.iter().map(Into::into).collect(),
+                auto_bins: i.auto_bins.iter().map(Into::into).collect(),
+                auto_bin_total: i.auto_bin_total,
+                auto_shapes: i.auto_shapes.iter().map(Into::into).collect(),
+            }
+        }
+    }
+
+    impl From<PersistedItem> for CoverageDbItem {
+        fn from(i: PersistedItem) -> Self {
+            Self {
+                name: i.name,
+                kind: i.kind,
+                coverpoints: i.coverpoints,
+                comment: i.comment,
+                weight: i.weight,
+                goal: i.goal,
+                at_least: i.at_least,
+                bins: i.bins.into_iter().map(Into::into).collect(),
+                auto_bins: i.auto_bins.into_iter().map(Into::into).collect(),
+                auto_bin_total: i.auto_bin_total,
+                auto_shapes: i.auto_shapes.into_iter().map(Into::into).collect(),
+            }
+        }
+    }
+
+    impl From<&CoverageDbInstance> for PersistedInstance {
+        fn from(i: &CoverageDbInstance) -> Self {
+            Self {
+                name: i.name.clone(),
+                comment: i.comment.clone(),
+                weight: i.weight,
+                goal: i.goal,
+                at_least: i.at_least,
+                per_instance: i.per_instance,
+                get_inst_coverage: i.get_inst_coverage,
+                samples: i.samples,
+                items: i.items.iter().map(Into::into).collect(),
+            }
+        }
+    }
+
+    impl From<PersistedInstance> for CoverageDbInstance {
+        fn from(i: PersistedInstance) -> Self {
+            Self {
+                name: i.name,
+                comment: i.comment,
+                weight: i.weight,
+                goal: i.goal,
+                at_least: i.at_least,
+                per_instance: i.per_instance,
+                get_inst_coverage: i.get_inst_coverage,
+                samples: i.samples,
+                items: i.items.into_iter().map(Into::into).collect(),
+            }
+        }
+    }
+
+    impl From<&CoverageDbGroup> for PersistedGroup {
+        fn from(g: &CoverageDbGroup) -> Self {
+            Self {
+                name: g.name.clone(),
+                key: g.key,
+                comment: g.comment.clone(),
+                weight: g.weight,
+                goal: g.goal,
+                merge_instances: g.merge_instances,
+                merged_type_scoring: g.merged_type_scoring,
+                samples: g.samples,
+                items: g.items.iter().map(Into::into).collect(),
+                instances: g.instances.iter().map(Into::into).collect(),
+            }
+        }
+    }
+
+    impl From<PersistedGroup> for CoverageDbGroup {
+        fn from(g: PersistedGroup) -> Self {
+            Self {
+                name: g.name,
+                key: g.key,
+                comment: g.comment,
+                weight: g.weight,
+                goal: g.goal,
+                merge_instances: g.merge_instances,
+                merged_type_scoring: g.merged_type_scoring,
+                samples: g.samples,
+                items: g.items.into_iter().map(Into::into).collect(),
+                instances: g.instances.into_iter().map(Into::into).collect(),
+            }
+        }
+    }
+
+    pub fn serialize<S: Serializer>(
+        groups: &[CoverageDbGroup],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let persisted: Vec<PersistedGroup> = groups.iter().map(Into::into).collect();
+        persisted.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<CoverageDbGroup>, D::Error> {
+        let persisted = Vec::<PersistedGroup>::deserialize(deserializer)?;
+        Ok(persisted.into_iter().map(Into::into).collect())
     }
 }
 
@@ -204,7 +465,8 @@ pub struct CoverageDbGroup {
     /// Merged type-level coverpoints (first) and crosses (next) in declaration order.
     #[serde(default)]
     pub items: Vec<CoverageDbItem>,
-    /// Per-instance coverage records, merged by instance name across runs.
+    /// Per-instance coverage records, keeping distinct instances within a run
+    /// and matching corresponding instances by name across merged runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instances: Vec<CoverageDbInstance>,
 }
@@ -224,6 +486,8 @@ pub struct CoverageDbInstance {
     pub at_least: i32,
     #[serde(default)]
     pub per_instance: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub get_inst_coverage: bool,
     #[serde(default)]
     pub samples: u64,
     #[serde(default)]
@@ -633,8 +897,21 @@ impl CoverageDbGroup {
         self.merged_type_scoring |= other.merged_type_scoring;
         self.samples = self.samples.saturating_add(other.samples);
         merge_items(&mut self.items, &other.items);
+        let mut seen: FxHashMap<String, usize> = FxHashMap::default();
         for inst in &other.instances {
-            if let Some(existing) = self.instances.iter_mut().find(|i| i.name == inst.name) {
+            let occ = seen.entry(inst.name.clone()).or_insert(0);
+            let target_occ = *occ;
+            *occ += 1;
+            let mut count = 0usize;
+            if let Some(existing) = self.instances.iter_mut().find(|i| {
+                if i.name == inst.name {
+                    let matched = count == target_occ;
+                    count += 1;
+                    matched
+                } else {
+                    false
+                }
+            }) {
                 existing.merge_from(inst);
             } else {
                 self.instances.push(inst.clone());
@@ -656,6 +933,7 @@ impl CoverageDbInstance {
         }
         self.at_least = self.at_least.max(other.at_least);
         self.per_instance |= other.per_instance;
+        self.get_inst_coverage |= other.get_inst_coverage;
         self.samples = self.samples.saturating_add(other.samples);
         merge_items(&mut self.items, &other.items);
     }
@@ -964,7 +1242,8 @@ pub(super) fn group_to_report(group: &CoverageDbGroup) -> CovergroupReport {
         .instances
         .iter()
         .map(|inst| {
-            let (inst_score, _) = if group.merge_instances {
+            let takes_type = group.merge_instances && !inst.get_inst_coverage;
+            let (inst_score, _) = if takes_type {
                 (group_score, group_score.parts)
             } else {
                 instance_score(inst)
@@ -972,12 +1251,14 @@ pub(super) fn group_to_report(group: &CoverageDbGroup) -> CovergroupReport {
             let inst_items = inst
                 .items
                 .iter()
-                .enumerate()
-                .map(|(idx, item)| {
-                    let s = if group.merge_instances {
-                        item_scores
-                            .get(idx)
-                            .copied()
+                .map(|item| {
+                    let s = if takes_type {
+                        group
+                            .items
+                            .iter()
+                            .zip(&item_scores)
+                            .find(|(gi, _)| gi.name == item.name && gi.kind == item.kind)
+                            .map(|(_, &s)| s)
                             .unwrap_or_else(|| item_score(item, None))
                     } else {
                         item_score(item, None)
@@ -1242,14 +1523,11 @@ fn extract_type(registry: &Registry, entry: &TypeEntry, unions: &[u128]) -> Cove
             goal: inst.options.goal,
             at_least: inst.options.at_least,
             per_instance: inst.options.per_instance,
+            get_inst_coverage: inst.options.get_inst_coverage,
             samples: inst.samples,
             items: inst_items,
         };
-        if let Some(existing) = instances.iter_mut().find(|i| i.name == inst_record.name) {
-            existing.merge_from(&inst_record);
-        } else {
-            instances.push(inst_record);
-        }
+        instances.push(inst_record);
     }
     let mut group = CoverageDbGroup {
         name: descriptor.name.clone(),
@@ -1687,5 +1965,149 @@ mod tests {
         let exported_rep = h2_live.coverage_database().to_report();
         assert_eq!(exported_rep.covergroups[0].items[3].total, 15);
         assert!((exported_rep.covergroups[0].items[3].coverage - 100.0 / 15.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn loaded_coverage_database_round_trips_through_postcard_heap_checkpoint() {
+        use crate::coverage::OptionId;
+
+        let (key, desc) = simple_type("Top.cg_postcard");
+        assert!(key > (1u64 << 53));
+
+        let mut h1 = Heap::default();
+        h1.register_cover_type(key, Arc::clone(&desc));
+        let c1 = h1.new_cover_instance(key, 0, 100);
+        assert_eq!(h1.cover_build(c1), 0);
+        h1.set_cover_option(c1, 0, OptionId::GetInstCoverage, 1);
+        run_sample(&mut h1, c1, 0, 0);
+        let db1 = h1.coverage_database();
+
+        let mut h2 = Heap::default();
+        h2.load_coverage_database(db1.clone());
+        h2.register_cover_type(key, Arc::clone(&desc));
+        let c2 = h2.new_cover_instance(key, 0, 100);
+        assert_eq!(h2.cover_build(c2), 0);
+        run_sample(&mut h2, c2, 2, 1);
+
+        let bytes = postcard::to_allocvec(&h2).expect("serialize Heap with loaded coverage DB");
+        let restored: Heap =
+            postcard::from_bytes(&bytes).expect("deserialize Heap with loaded coverage DB");
+        assert_eq!(restored.coverage_report(), h2.coverage_report());
+        assert_eq!(restored.coverage_database(), h2.coverage_database());
+        assert!((restored.overall_coverage() - h2.overall_coverage()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn database_report_honors_get_inst_coverage_with_merge_instances() {
+        use crate::coverage::OptionId;
+
+        let mut desc = TypeDescriptor::new("Top.cg_inst_cov");
+        desc.type_options.merge_instances = true;
+        let mut p = PointDescriptor::new("cp", pt(2));
+        p.bins.push(BinDescriptor::new(
+            "lo",
+            BinValues::ranges(vec![val(0), val(1)]),
+        ));
+        p.bins.push(BinDescriptor::new(
+            "hi",
+            BinValues::ranges(vec![val(2), val(3)]),
+        ));
+        desc.points.push(p);
+        let key = type_key("$covergroup::Top::cg_inst_cov");
+        let desc = Arc::new(desc);
+
+        let mut h = Heap::default();
+        h.register_cover_type(key, Arc::clone(&desc));
+        let c1 = h.new_cover_instance(key, 0, 100);
+        assert_eq!(h.cover_build(c1), 0);
+        let n1 = h.intern(b"own");
+        h.set_cover_option(c1, 0, OptionId::Name, u64::from(n1));
+        h.set_cover_option(c1, 0, OptionId::GetInstCoverage, 1);
+        h.cover_point(1, 0, 0, 0);
+        assert_eq!(h.cover_sample_end(c1), 0);
+
+        let c2 = h.new_cover_instance(key, 0, 100);
+        assert_eq!(h.cover_build(c2), 0);
+        let n2 = h.intern(b"merged");
+        h.set_cover_option(c2, 0, OptionId::Name, u64::from(n2));
+        h.cover_point(1, 0, 2, 0);
+        assert_eq!(h.cover_sample_end(c2), 0);
+
+        let live_rep = h.coverage_report();
+        let db = CoverageDatabase::from_json(&h.coverage_database().to_json().unwrap()).unwrap();
+        let db_rep = db.to_report();
+
+        // Both live and DB reports show 100% merged type coverage, 50% for `own`
+        // (option.get_inst_coverage = 1), and 100% for `merged` (takes type score).
+        for rep in [&live_rep, &db_rep] {
+            let cg = &rep.covergroups[0];
+            assert!((cg.coverage - 100.0).abs() < 1e-9);
+            assert_eq!(cg.instances.len(), 2);
+            assert_eq!(cg.instances[0].name, "own");
+            assert!((cg.instances[0].coverage - 50.0).abs() < 1e-9);
+            assert!((cg.instances[0].items[0].coverage - 50.0).abs() < 1e-9);
+            assert_eq!(cg.instances[1].name, "merged");
+            assert!((cg.instances[1].coverage - 100.0).abs() < 1e-9);
+            assert!((cg.instances[1].items[0].coverage - 100.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn same_named_live_instances_stay_separate_on_export() {
+        use crate::coverage::OptionId;
+
+        let mut desc = TypeDescriptor::new("Top.cg_same_name");
+        let mut p = PointDescriptor::new("cp", pt(2));
+        p.bins.push(BinDescriptor::new(
+            "lo",
+            BinValues::ranges(vec![val(0), val(1)]),
+        ));
+        p.bins.push(BinDescriptor::new(
+            "hi",
+            BinValues::ranges(vec![val(2), val(3)]),
+        ));
+        desc.points.push(p);
+        let key = type_key("$covergroup::Top::cg_same_name");
+        let desc = Arc::new(desc);
+
+        let make_run = || {
+            let mut h = Heap::default();
+            h.register_cover_type(key, Arc::clone(&desc));
+            let c1 = h.new_cover_instance(key, 0, 100);
+            assert_eq!(h.cover_build(c1), 0);
+            let n1 = h.intern(b"dup");
+            h.set_cover_option(c1, 0, OptionId::Name, u64::from(n1));
+            h.cover_point(1, 0, 0, 0);
+            assert_eq!(h.cover_sample_end(c1), 0);
+
+            let c2 = h.new_cover_instance(key, 0, 100);
+            assert_eq!(h.cover_build(c2), 0);
+            let n2 = h.intern(b"dup");
+            h.set_cover_option(c2, 0, OptionId::Name, u64::from(n2));
+            h.cover_point(1, 0, 2, 0);
+            assert_eq!(h.cover_sample_end(c2), 0);
+            h
+        };
+
+        let h1 = make_run();
+        assert!((h1.overall_coverage() - 50.0).abs() < 1e-9);
+
+        let db1 = CoverageDatabase::from_json(&h1.coverage_database().to_json().unwrap()).unwrap();
+        let rep1 = db1.to_report();
+        assert!((db1.overall_coverage() - 50.0).abs() < 1e-9);
+        assert_eq!(rep1.covergroups[0].instances.len(), 2);
+        assert!((rep1.covergroups[0].instances[0].coverage - 50.0).abs() < 1e-9);
+        assert!((rep1.covergroups[0].instances[1].coverage - 50.0).abs() < 1e-9);
+
+        // Merging two identical runs with duplicate instance names keeps each slot aligned
+        // instead of collapsing both instances into the first one.
+        let h2 = make_run();
+        let db2 = h2.coverage_database();
+        let merged = CoverageDatabase::merge_all([&db1, &db2]);
+        let merged_rep = merged.to_report();
+        assert!((merged.overall_coverage() - 50.0).abs() < 1e-9);
+        assert_eq!(merged_rep.covergroups[0].instances.len(), 2);
+        assert!((merged_rep.covergroups[0].instances[0].coverage - 50.0).abs() < 1e-9);
+        assert!((merged_rep.covergroups[0].instances[1].coverage - 50.0).abs() < 1e-9);
     }
 }

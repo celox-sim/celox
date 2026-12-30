@@ -335,7 +335,7 @@ pub(crate) struct Registry {
     by_handle: FxHashMap<Handle, u32>,
     /// Merged type-level coverage loaded via `$load_coverage_db` or host API
     /// (IEEE 1800-2023 19.9). Live covergroup instances are unaffected.
-    #[serde(default)]
+    #[serde(default, with = "database::loaded_serde")]
     loaded: Vec<CoverageDbGroup>,
 }
 

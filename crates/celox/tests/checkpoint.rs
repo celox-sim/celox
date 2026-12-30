@@ -999,3 +999,63 @@ fn restore_hierarchically_initialized_clocked_port() {
         check(build().build_tiered().unwrap());
     }
 }
+
+#[test]
+fn loaded_coverage_database_survives_binary_checkpoint() {
+    let source = r#"
+module Top;
+    logic [1:0] a = 0;
+    logic b = 0;
+    covergroup cg;
+        type_option.merge_instances = 1;
+        cp_a: coverpoint a {
+            bins lo = {0, 1};
+            bins hi = {2, 3};
+        }
+        cp_b: coverpoint b;
+        x_ab: cross cp_a, cp_b;
+    endgroup
+    cg g;
+    initial begin
+        g = new();
+        #5;
+        a = 2'd0; b = 1'b0; g.sample();
+        #10;
+        a = 2'd2; b = 1'b1; g.sample();
+        #5;
+    end
+endmodule
+"#;
+    let build = || {
+        Simulation::from_sv_sources(vec![(source, std::path::Path::new("loaded_cov.sv"))], "Top")
+            .build_interpreter()
+            .unwrap()
+    };
+
+    // Run 1 produces a nonempty database with coverpoints, automatic cross shapes, and a 64-bit key.
+    let mut run1 = build();
+    run1.run_until(6).unwrap();
+    let db1 = run1.coverage_database();
+    assert!(!db1.covergroups.is_empty());
+    assert!(db1.covergroups[0].key > (1u64 << 53));
+
+    // Run 2 loads db1, checkpoints to postcard bytes mid-run, and continues.
+    let mut run2 = build();
+    run2.load_coverage_database(db1);
+    run2.run_until(8).unwrap();
+    let checkpoint = run2.checkpoint().unwrap();
+    let bytes = checkpoint.to_bytes().unwrap();
+    run2.run_until(25).unwrap();
+    let expected_cov = run2.coverage();
+    let expected_db = run2.coverage_database();
+
+    // Restoring from binary checkpoint bytes must preserve loaded coverage cleanly.
+    let mut restored = build();
+    // SAFETY: unchanged bytes from the same build's checkpoint encoder.
+    let decoded = unsafe { restored.checkpoint_from_bytes(&bytes) }.unwrap();
+    restored.restore(&decoded).unwrap();
+    assert_eq!(restored.time(), 8);
+    restored.run_until(25).unwrap();
+    assert_eq!(restored.coverage(), expected_cov);
+    assert_eq!(restored.coverage_database(), expected_db);
+}

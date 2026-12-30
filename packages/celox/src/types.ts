@@ -446,6 +446,7 @@ export interface CoverageDbInstance {
 	goal?: number;
 	atLeast?: number;
 	perInstance?: boolean;
+	getInstCoverage?: boolean;
 	samples?: number;
 	items: CoverageDbItem[];
 }
