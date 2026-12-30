@@ -17,6 +17,14 @@ import {
 	createPlaygroundSimulator,
 	type PlaygroundDumpSink,
 } from "./playground-simulator.js";
+import {
+	createShareLoadController,
+	encodeShareHash,
+	extractExampleParam,
+	type PlaygroundShareState,
+	resolveSharedRunTarget,
+	SHARE_HASH_PREFIX,
+} from "./share.js";
 import { SV_EXAMPLES } from "./sv-examples.js";
 import { transpileTestbench } from "./testbench-transpile.js";
 import {
@@ -801,6 +809,8 @@ document.getElementById("app")!.innerHTML = `
   button { background: #e94560; color: #fff; border-color: #e94560; font-weight: 600; }
   button:hover { background: #c73e54; }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.btn-secondary { background: #1a1a2e; color: #c9d1d9; border-color: #0f3460; font-weight: 500; }
+  button.btn-secondary:hover { background: #0f3460; }
   .status { margin-left: auto; font-size: 0.8rem; color: #888; }
   .panels { display: grid; grid-template-columns: 1fr 1fr; height: calc(100vh - 42px); }
   .panel { display: flex; flex-direction: column; border: 1px solid #0f3460; overflow: hidden; }
@@ -839,6 +849,7 @@ document.getElementById("app")!.innerHTML = `
   <select id="run-target"></select>
   <input id="run-args" type="text" placeholder="vitest args (e.g. --grep &quot;add&quot;)" style="width: 180px; font-size: 0.8rem;" />
   <button id="run" disabled>Run</button>
+  <button id="share" class="btn-secondary" title="Copy shareable link to this playground">Share</button>
   <span class="status" id="status">Loading WASM…</span>
 </header>
 <div class="panels">
@@ -869,6 +880,7 @@ document.getElementById("app")!.innerHTML = `
 
 const consoleEl = document.getElementById("console")!;
 const runBtn = document.getElementById("run") as HTMLButtonElement;
+const shareBtn = document.getElementById("share") as HTMLButtonElement;
 const statusEl = document.getElementById("status")!;
 const examplesEl = document.getElementById("examples") as HTMLSelectElement;
 const runTargetEl = document.getElementById("run-target") as HTMLSelectElement;
@@ -1948,9 +1960,12 @@ async function run() {
 
 // ── Events ──────────────────────────────────────────────
 
+const shareLoads = createShareLoadController();
+
 function loadExample(name: string) {
 	const svExample = SV_EXAMPLES[name];
 	if (svExample) {
+		shareLoads.invalidate();
 		removeAllFiles();
 		createFile("Veryl.toml", DEFAULT_VERYL_TOML);
 		createFile("celox.toml", DEFAULT_CELOX_TOML);
@@ -1963,6 +1978,7 @@ function loadExample(name: string) {
 
 	const ex = EXAMPLES[name];
 	if (!ex) return;
+	shareLoads.invalidate();
 
 	// Derive module name from the Veryl source
 	const moduleName =
@@ -2057,15 +2073,131 @@ function installPlaygroundTestApi() {
 	).__CELOX_PLAYGROUND_TEST_API__ = api;
 }
 
+function collectShareState(): PlaygroundShareState {
+	const snapshot: Record<string, string> = {};
+	for (const [path, file] of files) {
+		snapshot[path] = file.model.getValue();
+	}
+	const state: PlaygroundShareState = { v: 1, files: snapshot };
+	if (activeFilePath && Object.hasOwn(snapshot, activeFilePath)) {
+		state.active = activeFilePath;
+	}
+	if (runTargetEl.value && runTargetEl.value !== "*") {
+		state.target = runTargetEl.value;
+	}
+	if (runArgsEl.value.trim()) {
+		state.args = runArgsEl.value;
+	}
+	return state;
+}
+
+function applySharedState(state: PlaygroundShareState) {
+	removeAllFiles();
+	for (const [path, content] of Object.entries(state.files)) {
+		createFile(path, content);
+	}
+	const firstPath = Object.keys(state.files)[0];
+	const nextActive =
+		state.active && files.has(state.active) ? state.active : firstPath;
+	if (nextActive) {
+		activateFile(nextActive);
+	} else {
+		renderTabs();
+	}
+	runTargetEl.value = resolveSharedRunTarget(
+		state.target,
+		[...runTargetEl.options].map((opt) => opt.value),
+	);
+	runArgsEl.value = state.args ?? "";
+	examplesEl.value = "";
+	onHdlChange();
+}
+
+let shareResetTimer: number | null = null;
+
+async function shareWorkspace() {
+	try {
+		const isCurrent = shareLoads.begin();
+		const hash = await encodeShareHash(collectShareState());
+		if (!isCurrent()) return;
+		const url = `${window.location.origin}${window.location.pathname}${hash}`;
+		window.history.replaceState(null, "", hash);
+		let copied = false;
+		if (navigator.clipboard?.writeText) {
+			try {
+				await navigator.clipboard.writeText(url);
+				copied = true;
+			} catch {
+				copied = false;
+			}
+		}
+		shareBtn.textContent = copied ? "Copied!" : "Link updated";
+		if (shareResetTimer !== null) window.clearTimeout(shareResetTimer);
+		shareResetTimer = window.setTimeout(() => {
+			shareBtn.textContent = "Share";
+			shareResetTimer = null;
+		}, 1800);
+		appendConsole(
+			copied
+				? "Shareable playground link copied to clipboard."
+				: "Updated the page URL with a shareable playground link.",
+			"log-info",
+		);
+	} catch (err) {
+		appendConsole(
+			`Could not create share link: ${err instanceof Error ? err.message : String(err)}`,
+			"log-error",
+		);
+	}
+}
+
+async function loadSharedFromHash(hash: string) {
+	await shareLoads.loadHash(hash, {
+		onApply: applySharedState,
+		onInvalid: () => {
+			appendConsole(
+				"Ignoring invalid or truncated share link in URL.",
+				"log-error",
+			);
+		},
+	});
+}
+
+const availableExamples = new Set([
+	...Object.keys(EXAMPLES),
+	...Object.keys(SV_EXAMPLES),
+]);
+
 examplesEl.addEventListener("change", () => {
-	if (examplesEl.value) loadExample(examplesEl.value);
+	if (examplesEl.value) {
+		loadExample(examplesEl.value);
+		if (window.location.hash.startsWith(SHARE_HASH_PREFIX)) {
+			window.history.replaceState(
+				null,
+				"",
+				`${window.location.pathname}${window.location.search}`,
+			);
+		}
+	}
 });
 runBtn.addEventListener("click", run);
+shareBtn.addEventListener("click", () => {
+	void shareWorkspace();
+});
+window.addEventListener("hashchange", () => {
+	void loadSharedFromHash(window.location.hash);
+});
 document.addEventListener("keydown", (e) => {
 	if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !runBtn.disabled) run();
 });
 
-loadExample("adder");
+const initialExample =
+	extractExampleParam(window.location.search, availableExamples) ?? "adder";
+loadExample(initialExample);
+examplesEl.value = initialExample;
+if (window.location.hash.startsWith(SHARE_HASH_PREFIX)) {
+	void loadSharedFromHash(window.location.hash);
+}
 onVerylChange(); // Inject types immediately from regex (no WASM needed)
 installPlaygroundTestApi();
 init();
