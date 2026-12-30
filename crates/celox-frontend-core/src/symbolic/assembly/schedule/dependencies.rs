@@ -11,7 +11,11 @@ use crate::symbolic::{read_objects, written_objects};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Update {
-    Expression { root: NodeId, continuous: bool },
+    Expression {
+        root: NodeId,
+        access: BitAccess,
+        continuous: bool,
+    },
     Sample(AbsoluteAddr),
     Publication(AbsoluteAddr),
     Procedure(Option<AbsoluteAddr>),
@@ -114,6 +118,7 @@ impl StateDependencies {
                     );
                     let update = Update::Expression {
                         root: path.expr,
+                        access: target.access,
                         continuous: path.transparent_copy,
                     };
                     deps.insert(update, reads, [stable(target.id)]);
