@@ -92,7 +92,25 @@ impl Comb<'_, '_> {
                         lvalue: lvalue.clone(),
                     });
                 }
+                let packed_element_write = if self.next_state.is_some() {
+                    dynamic_packed_element_lvalue(
+                        &lvalue,
+                        self.m.variables,
+                        self.m.name_to_id,
+                        constants,
+                        parameter_types,
+                    )
+                } else {
+                    None
+                };
+                let prefer_packed_element_write =
+                    packed_element_write
+                        .as_ref()
+                        .is_some_and(|(_, element_width, _, _)| {
+                            var_width / (*element_width).max(1) >= 8
+                        });
                 if array_slice_width.is_none()
+                    && !prefer_packed_element_write
                     && let Some(target) = self.enumerated_target(id, msb, lsb, member.as_ref())
                 {
                     return Ok(target);
@@ -103,7 +121,9 @@ impl Comb<'_, '_> {
                     self.m.name_to_id,
                     constants,
                     parameter_types,
-                ) {
+                )
+                .or(packed_element_write)
+                {
                     let element_count = var_width / element_width.max(1);
                     return Ok(Target::Dynamic {
                         id,
