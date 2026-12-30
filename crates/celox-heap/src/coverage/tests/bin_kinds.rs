@@ -1317,19 +1317,13 @@ fn filters_are_asked_in_the_type_of_the_coverpoint() {
     descriptor.filters = vec![item_filter(&small), item_filter(&wide)];
     let key = register(&mut heap, descriptor);
     let object = start(&mut heap, key, &[]);
-    // The bits of a value are zero extended; bit 23 of the second
+    // The bits of a value are zero extended; bit 0 of the second
     // operand selects the plane of the x and z bits.
     let mut asked = Vec::new();
     let mut keep = 0;
     while call(&mut heap, op::FILTER_NEXT, 0, 0, [object.into(), keep, 0]) != 0 {
         let value = call(&mut heap, op::FILTER_ITEM, 0, 0, [object.into(), 0, 0]);
-        let mask = call(
-            &mut heap,
-            op::FILTER_ITEM,
-            0,
-            1 << 23,
-            [object.into(), 0, 0],
-        );
+        let mask = call(&mut heap, op::FILTER_ITEM, 0, 1, [object.into(), 0, 0]);
         asked.push((value, mask));
         // Keep -2, 0 and the value with x and z.
         keep = u64::from(value != 0b1111 && value != 1);
@@ -1338,12 +1332,12 @@ fn filters_are_asked_in_the_type_of_the_coverpoint() {
         asked,
         [(0b1110, 0), (0b1111, 0), (0, 0), (1, 0), (0b1100, 0b0101)]
     );
-    // A value of more than a word has a word index from bit 8 on.
+    // A value of more than a word has its word index in `y >> 1`.
     let mut words = Vec::new();
     let mut keep = 0;
     while call(&mut heap, op::FILTER_NEXT, 1, 0, [object.into(), keep, 0]) != 0 {
         let low = call(&mut heap, op::FILTER_ITEM, 1, 0, [object.into(), 0, 0]);
-        let high = call(&mut heap, op::FILTER_ITEM, 1, 1 << 8, [object.into(), 0, 0]);
+        let high = call(&mut heap, op::FILTER_ITEM, 1, 2, [object.into(), 0, 0]);
         words.push((low, high));
         keep = u64::from(high != 0);
     }
@@ -1421,7 +1415,7 @@ fn a_filter_that_is_not_run_as_it_is_to_be_is_a_fault() {
         1
     );
     assert_eq!(
-        call(&mut heap, op::FILTER_ITEM, 0, 1, [object.into(), 0, 0]),
+        call(&mut heap, op::FILTER_ITEM, 0, 0, [object.into(), 1, 0]),
         0
     );
     failed(&mut heap, "a value of filter 0 has no component 1");

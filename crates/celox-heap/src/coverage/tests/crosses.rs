@@ -3005,7 +3005,7 @@ fn cross_with_and_matches_filter_products() {
         let mut keep = 0u64;
         while call(&mut heap, op::FILTER_NEXT, f, 0, [object.into(), keep, 0]) != 0 {
             let a = call(&mut heap, op::FILTER_ITEM, f, 0, [object.into(), 0, 0]);
-            let b = call(&mut heap, op::FILTER_ITEM, f, 1, [object.into(), 0, 0]);
+            let b = call(&mut heap, op::FILTER_ITEM, f, 0, [object.into(), 1, 0]);
             keep = u64::from(a > b);
             eval_counts[f as usize] += 1;
         }
@@ -3152,4 +3152,94 @@ fn cross_set_selects_products_deduplicates_and_warns() {
         names(&instance_item(&heap, 0, 3)),
         [("s_all", 1), ("<hi,lo>", 1), ("<lo,lo>", 0), ("<lo,hi>", 0)]
     );
+}
+
+#[test]
+fn cross_with_filter_supports_more_than_256_components() {
+    let ty = ValueType {
+        width: 4,
+        signed: false,
+    };
+    let n = 257usize;
+    let mut points = Vec::with_capacity(n);
+    for i in 0..n {
+        let val = if i == 256 { 1u64 } else { 0u64 };
+        points.push(point(
+            &format!("p{i}"),
+            point_type(4, false),
+            vec![bins(&format!("b{i}"), vec![number(4, val)])],
+        ));
+    }
+    let crossed: Vec<u32> = (0..n as u32).collect();
+    let mut descriptor = crossing(
+        "wide_cx",
+        points,
+        vec![cross(
+            "cx",
+            &crossed,
+            vec![
+                cross_bins(
+                    "keep_last",
+                    Select::With {
+                        select: Box::new(Select::Const(true)),
+                        filter: Some(0),
+                        matches: CrossMatches::AtLeast(Operand::Constant(int(1))),
+                    },
+                ),
+                cross_bins(
+                    "drop_first",
+                    Select::With {
+                        select: Box::new(Select::Const(true)),
+                        filter: Some(1),
+                        matches: CrossMatches::AtLeast(Operand::Constant(int(1))),
+                    },
+                ),
+            ],
+        )],
+    );
+    let components = vec![ty; n];
+    descriptor.filters = vec![
+        FilterDescriptor::new(components.clone()),
+        FilterDescriptor::new(components),
+    ];
+
+    let mut heap = Heap::new();
+    let key = register(&mut heap, descriptor);
+    let object = call(&mut heap, op::NEW, 0, 0, [key, 8, CLASS.into()]) as Handle;
+
+    // Filter 0 checks component 256 == 1 (must be true, not aliased to component 0 == 0).
+    let mut keep = 0u64;
+    let mut seen_256 = Vec::new();
+    while call(&mut heap, op::FILTER_NEXT, 0, 0, [object.into(), keep, 0]) != 0 {
+        let v0 = call(&mut heap, op::FILTER_ITEM, 0, 0, [object.into(), 0, 0]);
+        let v256 = call(&mut heap, op::FILTER_ITEM, 0, 0, [object.into(), 256, 0]);
+        seen_256.push((v0, v256));
+        keep = u64::from(v256 == 1);
+    }
+    assert_eq!(seen_256, [(0, 1)]);
+
+    // Filter 1 checks component 0 == 1 (must be false).
+    let mut keep = 0u64;
+    while call(&mut heap, op::FILTER_NEXT, 1, 0, [object.into(), keep, 0]) != 0 {
+        let v0 = call(&mut heap, op::FILTER_ITEM, 1, 0, [object.into(), 0, 0]);
+        keep = u64::from(v0 == 1);
+    }
+
+    assert_eq!(call(&mut heap, op::BUILD, 0, 0, [object.into(), 0, 0]), 0);
+    assert_eq!(heap.take_fault(), None);
+
+    // Sample all zeros except point 256 = 1 -> hits `keep_last`.
+    for i in 0..n {
+        let val = if i == 256 { 1u64 } else { 0u64 };
+        call(
+            &mut heap,
+            op::POINT,
+            (i + 1) as u64,
+            0,
+            [object.into(), val, 0],
+        );
+    }
+    call(&mut heap, op::SAMPLE_END, 0, 0, [object.into(), 0, 0]);
+    assert_eq!(heap.take_fault(), None);
+    assert_eq!(names(&instance_item(&heap, 0, n)), [("keep_last", 1)]);
 }

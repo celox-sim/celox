@@ -930,11 +930,17 @@ pub(super) fn merge_extended(
         }
         let mut binding = std::collections::BTreeMap::new();
         for name in refs {
-            if let Some(pt_idx) = base_layout.point_for_cross(&name, idx)
-                && pt_idx < base_layout.declared.len()
-            {
-                binding.insert(name, pt_idx);
-                needed_base_points.insert(pt_idx);
+            if let Some(pt_idx) = base_layout.point_for_cross(&name, idx) {
+                if pt_idx < base_layout.declared.len() {
+                    binding.insert(name, pt_idx);
+                    needed_base_points.insert(pt_idx);
+                } else {
+                    let imp_idx = pt_idx - base_layout.declared.len();
+                    if ext_point_names.contains(&base_layout.implicit[imp_idx].0) {
+                        binding.insert(name, pt_idx);
+                        needed_base_points.insert(pt_idx);
+                    }
+                }
             }
         }
         surviving_cross_bindings.insert(idx, binding);
@@ -997,6 +1003,31 @@ pub(super) fn merge_extended(
                         .push(surviving_cross_bindings.remove(&idx).unwrap_or_default());
                 }
             }
+        }
+    }
+    // Materialize any implicit coverpoint from `base` that a surviving base
+    // cross still references and `ext` overrides with a new coverpoint of the
+    // same name, so the inherited cross keeps its original automatic-bin point.
+    for (imp_idx, (_, imp_expr)) in base_layout.implicit.iter().enumerate() {
+        let old_pt_idx = base_layout.declared.len() + imp_idx;
+        if needed_base_points.contains(&old_pt_idx) {
+            let owner = base_item_owners
+                .get(base_layout.implicit_item_indices[imp_idx])
+                .map(String::as_str)
+                .unwrap_or(base_owner);
+            hidden_points.push(merged_point_idx);
+            pt_remap.insert(old_pt_idx, merged_point_idx);
+            merged_items.push(CoverageItem::Coverpoint(Coverpoint {
+                label: None,
+                data_type: None,
+                expression: *imp_expr,
+                iff: None,
+                items: Vec::new(),
+                body: None,
+                tokens: native.expression(*imp_expr).tokens,
+            }));
+            merged_item_owners.push(owner.to_owned());
+            merged_point_idx += 1;
         }
     }
     let merged_cross_bindings: Vec<std::collections::BTreeMap<String, usize>> =

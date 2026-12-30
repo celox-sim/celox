@@ -220,11 +220,10 @@ pub mod op {
     /// type handed over the same values, there is no value to ask about
     /// and the first call says so.
     pub const FILTER_NEXT: u64 = 6;
-    /// `filter_item(object)`: a word of the value that filter `x` is at,
-    /// in the type of the coverpoint, zero extended: bits 8 to 22 of `y`
-    /// are the word index, and with bit 23 the word is of the mask plane.
-    /// The low byte of `y` is the component of the value, which is 0 for
-    /// the filter of a coverpoint bin.
+    /// `filter_item(object, component)`: a word of component `component` of
+    /// the value that filter `x` is at, in the type of the coverpoint, zero
+    /// extended: `y` is twice the word index, plus 1 for the mask plane.
+    /// `component` is 0 for the filter of a coverpoint bin.
     pub const FILTER_ITEM: u64 = 7;
     /// `build(object)`: make the bins of the instance from its inputs: the
     /// number of warnings, whose text [`MESSAGE`] gives.
@@ -2683,11 +2682,13 @@ impl Heap {
                 }
             }),
             op::FILTER_ITEM => self.cover_instance(object).map_or(0, |instance| {
-                let (component, word, mask) = (y & 0xff, y >> 8 & 0x7fff, y >> 23 & 1 != 0);
-                match self
-                    .coverage
-                    .filter_item(instance, x, component, word, mask)
-                {
+                let result = u32::try_from(b)
+                    .map_err(|_| format!("cross filter component {b} out of range"))
+                    .and_then(|component| {
+                        self.coverage
+                            .filter_item(instance, x, component, y >> 1, y & 1 != 0)
+                    });
+                match result {
                     Ok(word) => word,
                     Err(reason) => {
                         self.cover_check(instance, Err(reason));

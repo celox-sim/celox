@@ -1368,7 +1368,10 @@ impl Construction<'_> {
                 let mut cond = builder.covergroup_value(*condition, None)?;
                 self.check_calls(builder, &cond, place)?;
                 if let Some(literal) = builder.covergroup_constant(&cond) {
-                    let branch = if literal.mask.bits() == 0 && literal.value.bits() != 0 {
+                    let branch = if matches!(
+                        crate::typecheck::integral_literal_truth(&literal),
+                        Some(true)
+                    ) {
                         *then_expression
                     } else {
                         *else_expression
@@ -1651,7 +1654,10 @@ impl Construction<'_> {
                 let cond_val = builder.covergroup_value(*condition, None)?;
                 self.check_calls(builder, &cond_val, place)?;
                 if let Some(literal) = builder.covergroup_constant(&cond_val) {
-                    let branch = if literal.mask.bits() == 0 && literal.value.bits() != 0 {
+                    let branch = if matches!(
+                        crate::typecheck::integral_literal_truth(&literal),
+                        Some(true)
+                    ) {
                         *then_expression
                     } else {
                         *else_expression
@@ -2742,11 +2748,12 @@ impl Construction<'_> {
                 let mut cond = builder.covergroup_value(*condition, None)?;
                 self.check_calls(builder, &cond, place)?;
                 if let Some(lit) = builder.covergroup_constant(&cond) {
-                    let branch = if lit.mask.bits() == 0 && lit.value.bits() != 0 {
-                        *then_expression
-                    } else {
-                        *else_expression
-                    };
+                    let branch =
+                        if matches!(crate::typecheck::integral_literal_truth(&lit), Some(true)) {
+                            *then_expression
+                        } else {
+                            *else_expression
+                        };
                     return self.emit_cross_set_pushes(
                         builder, branch, sets, set_types, cross, place, out,
                     );

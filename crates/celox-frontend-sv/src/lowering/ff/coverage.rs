@@ -224,10 +224,9 @@ impl Ff<'_, '_> {
                     CoverageOp::FilterItem { component, .. } => Some(u64::from(*component)),
                     _ => None,
                 };
-                let sub = if component.is_some() {
-                    op::FILTER_ITEM
-                } else {
-                    op::FORMAL
+                let (sub, component_reg) = match component {
+                    Some(comp) => (op::FILTER_ITEM, Some(self.constant64(comp))),
+                    None => (op::FORMAL, None),
                 };
                 // The planes of the value, each in words from the least
                 // significant.
@@ -237,12 +236,21 @@ impl Ff<'_, '_> {
                     let mut words = Vec::new();
                     for (word, first) in (0..width).step_by(64).enumerate() {
                         let bits = (width - first).min(64);
-                        let selector = match component {
-                            Some(comp) => (comp & 0xff) | (word as u64) << 8 | plane << 23,
-                            None => 2 * word as u64 + plane,
+                        let selector = 2 * word as u64 + plane;
+                        let loaded = match component_reg {
+                            Some(comp) => self.coverage_helper_call(
+                                sub,
+                                u64::from(*index),
+                                selector,
+                                &[object, comp],
+                            ),
+                            None => self.coverage_helper_call(
+                                sub,
+                                u64::from(*index),
+                                selector,
+                                &[object],
+                            ),
                         };
-                        let loaded =
-                            self.coverage_helper_call(sub, u64::from(*index), selector, &[object]);
                         let part = self.b.alloc_bit(bits, false);
                         self.b.emit(SIRInstruction::Slice(part, loaded, 0, bits));
                         words.push(part);

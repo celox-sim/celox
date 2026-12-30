@@ -10685,4 +10685,198 @@ endmodule
         assert_eq!(sim2.get(sim2.signal("done")), BigUint::from(1u32));
         assert_eq!(sim2.get(sim2.signal("cov_loaded")), BigUint::from(50u32));
     }
+
+    /// 19.4.1: when a base cross creates an implicit coverpoint and an extending
+    /// covergroup declares a replacement coverpoint of the same name, the inherited
+    /// cross retains its original implicit coverpoint (automatic bins) rather than
+    /// rebinding to the derived coverpoint.
+    fn covergroup_extends_preserves_implicit_cross_coverpoint(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(
+    output int d_bx,
+    output int d_x,
+    output int d_dx,
+    output int e_bx,
+    output int e_x,
+    output int done
+);
+    class B;
+        bit x;
+        bit y;
+        covergroup cg;
+            bx: cross x, y {
+                bins x0_y0 = binsof(x) intersect {0} && binsof(y) intersect {0};
+            }
+        endgroup
+        function new();
+            cg = new;
+        endfunction
+    endclass
+
+    class D extends B;
+        covergroup extends cg;
+            x: coverpoint x {
+                bins one = {1};
+            }
+            dx: cross x, y;
+        endgroup
+        function new();
+            super.new();
+        endfunction
+    endclass
+
+    class E extends D;
+        covergroup extends cg;
+            y: coverpoint y {
+                bins one = {1};
+            }
+        endgroup
+        function new();
+            super.new();
+        endfunction
+    endclass
+
+    D d;
+    E e;
+    initial begin
+        d = new;
+        // Sampling (x=0, y=0) hits B's original automatic bin on bx (1/4 = 25%),
+        // but misses D's overridden x (bins one = {1} -> 0%) and D's dx (0%).
+        d.x = 0; d.y = 0; d.cg.sample();
+        d_bx = int'(d.cg.bx.get_inst_coverage());
+        d_x = int'(d.cg.x.get_inst_coverage());
+        d_dx = int'(d.cg.dx.get_inst_coverage());
+
+        // Three-level chain: E also overrides y, yet bx still hits (0,0) = 25%.
+        e = new;
+        e.x = 0; e.y = 0; e.cg.sample();
+        e_bx = int'(e.cg.bx.get_inst_coverage());
+        e_x = int'(e.cg.x.get_inst_coverage());
+        done = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("d_bx")), BigUint::from(25u32));
+        assert_eq!(sim.get(sim.signal("d_x")), BigUint::from(0u32));
+        assert_eq!(sim.get(sim.signal("d_dx")), BigUint::from(0u32));
+        assert_eq!(sim.get(sim.signal("e_bx")), BigUint::from(25u32));
+        assert_eq!(sim.get(sim.signal("e_x")), BigUint::from(0u32));
+    }
+
+    /// 19.5.1.2 + 19.6.1.2: constant conditional set selectors use four-state
+    /// truth semantics (e.g. `2'b1x` is definitively true, `2'b0x` is false).
+    fn covergroup_constant_set_selector_four_state_truth(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(
+    output int direct_t,
+    output int direct_f,
+    output int nested_t,
+    output int cross_t,
+    output int done
+);
+    localparam logic [1:0] SEL_T = 2'b1x;
+    localparam logic [1:0] SEL_F = 2'b0x;
+    int v;
+    int w;
+
+    covergroup cg(int dyn_flag);
+        cp_t: coverpoint v {
+            bins b[] = (SEL_T ? '{1} : '{2});
+        }
+        cp_f: coverpoint v {
+            bins b[] = (SEL_F ? '{1} : '{2});
+        }
+        cp_nested: coverpoint v {
+            bins b[] = (dyn_flag ? (SEL_T ? '{1} : '{2}) : '{3});
+        }
+        cp_v: coverpoint v {
+            bins v1 = {1};
+            bins v2 = {2};
+        }
+        cp_w: coverpoint w {
+            bins w0 = {0};
+        }
+        cx: cross cp_v, cp_w {
+            ignore_bins dropped = (SEL_T ? '{'{2, 0}} : '{'{1, 0}});
+        }
+    endgroup
+
+    cg c;
+    initial begin
+        c = new(1);
+        v = 1; w = 0; c.sample();
+        direct_t = int'(c.cp_t.get_inst_coverage());
+        direct_f = int'(c.cp_f.get_inst_coverage());
+        nested_t = int'(c.cp_nested.get_inst_coverage());
+        cross_t = int'(c.cx.get_inst_coverage());
+        done = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("direct_t")), BigUint::from(100u32));
+        assert_eq!(sim.get(sim.signal("direct_f")), BigUint::from(0u32));
+        assert_eq!(sim.get(sim.signal("nested_t")), BigUint::from(100u32));
+        assert_eq!(sim.get(sim.signal("cross_t")), BigUint::from(100u32));
+    }
+
+    /// 19.6.1.2: cross `with` filter predicates must preserve coverpoint
+    /// component indices above 255 without aliasing component 256 to component 0.
+    fn covergroup_cross_with_filter_over_256_components(sim) {
+        @setup {
+            let mut decls = String::new();
+            let mut names = Vec::with_capacity(257);
+            for i in 0..257 {
+                let val = if i == 256 { 1 } else { 0 };
+                decls.push_str(&format!(
+                    "        p{i}: coverpoint v{i} {{ bins only = {{{val}}}; }}\n"
+                ));
+                names.push(format!("p{i}"));
+            }
+            let vars: String = (0..257)
+                .map(|i| {
+                    let val = if i == 256 { 1 } else { 0 };
+                    format!("    bit v{i} = 1'b{val};\n")
+                })
+                .collect();
+            let cross_list = names.join(", ");
+            let source = format!(
+                "`timescale 1ns/1ns\n\
+module Top(output int cov_keep, output int cov_num, output int cov_den, output int done);\n\
+{vars}\
+    covergroup cg;\n\
+{decls}\
+        cx: cross {cross_list} {{\n\
+            bins keep = binsof(p0) with (p256 == 1);\n\
+            ignore_bins drop = binsof(p0) with (p256 == 0);\n\
+        }}\n\
+    endgroup\n\
+    cg c;\n\
+    real r;\n\
+    initial begin\n\
+        c = new;\n\
+        c.sample();\n\
+        r = c.cx.get_inst_coverage(cov_num, cov_den);\n\
+        cov_keep = int'(r);\n\
+        done = 1;\n\
+    end\n\
+endmodule\n"
+            );
+        }
+        @build simulation(&source).four_state(false);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("cov_keep")), BigUint::from(100u32));
+        assert_eq!(sim.get(sim.signal("cov_num")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("cov_den")), BigUint::from(1u32));
+    }
 }
