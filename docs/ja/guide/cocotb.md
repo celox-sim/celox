@@ -7,17 +7,25 @@ CeloxはVerylまたはSystemVerilogの設計を、VPI経由で通常の
 
 ## CLIをインストールする
 
-crates.ioから`celox`コマンドをインストールします。
+Linux・macOS（x86-64 / AArch64）向けのビルド済み `celox` と `veryl-celox` をインストールします。
 
 ```sh
-cargo install celox
+curl -fsSL https://raw.githubusercontent.com/celox-sim/celox/master/scripts/install.sh | sh
 ```
 
-`cargo binstall celox`を使うと、コンパイルせずにリリースのビルド済みバイナリを取得します。
-ビルド済みバイナリは各[GitHub Release](https://github.com/celox-sim/celox/releases)にも
-Linux、macOS、Windows向けの`celox-<target>`アーカイブとして添付されています。
-対応するホストはx86-64とAArch64です。Celoxのソースツリーにあるコマンドを使う場合は、
-`cargo build --release -p celox --bin celox`でビルドすると`target/release/celox`ができます。
+Cargo からもインストールできます。
+
+```sh
+cargo binstall celox          # GitHub Releases からビルド済みバイナリを取得
+cargo install celox --locked  # ソースからビルド
+```
+
+ビルド済みバイナリは各[GitHub Release](https://github.com/celox-sim/celox/releases)に
+Linux、macOS、Windows 向けの `celox-<target>` アーカイブと `celox-sha256sums.txt` として
+添付されています（x86-64・AArch64 対応）。GitHub Actions では
+[`celox-sim/install-celox@v1`](https://github.com/celox-sim/install-celox) を利用できます。
+Celox のソースツリーにあるコマンドを使う場合は、
+`cargo build --release -p celox --bin celox` でビルドすると `target/release/celox` ができます。
 
 インストールすると`veryl-celox`も入るため、Veryl 0.20.3以降ではVerylのサブコマンドとして
 実行できます。`veryl celox run ...`は`celox run ...`と同じで、`veryl --list`にも`celox`が表示されます。
@@ -35,16 +43,19 @@ python3 -m pip install cocotb
 SystemVerilogのテストベンチとVerylのnative `#[test]`モジュールを、同じコマンドで実行できます。
 
 ```sh
-celox run src/types.sv src/Dut.sv test/Top.sv --top Top
-celox run test/Top.veryl --top Top
+celox run src/types.sv src/Dut.sv test/Top.sv
+celox run test/Top.veryl
 ```
+
+`--top`を省略した場合（かつ`celox.toml`にも`top`が未設定の場合）、未インスタンス化の
+トップレベルモジュールが1つだけなら自動的に推論します。複数のトップモジュールがある設計や、
+特定のモジュール・SystemVerilog構成を指定したい場合は`--top Top`を明示してください。
 
 SVは`.sv`または`.v`をコンパイル順に指定します。既定では2値シミュレーションを使い、
 `$finish`または実行待ちイベントがなくなるまで実行します。
 X/Zを保持する場合は`--four-state`または`celox.toml`の`four_state = true`を指定します。
 Verylはプロジェクト内の1ファイルを指定すると、`Veryl.toml`から
 ソースと依存関係を収集します。単独のVerylファイルも使用でき、Verylも既定は2値です。
-`--top`にはnative testbenchのモジュール名を指定します。
 既存のnative testbench実行器を使うため、initialブロックの末尾への到達でも完了します。
 
 実行できる構文は既存フロントエンドの対応範囲に従い、未対応構文にはコンパイル診断を返します。
