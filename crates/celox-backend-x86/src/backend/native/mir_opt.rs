@@ -302,6 +302,25 @@ pub(crate) fn fold_direct_immediate_stores(func: &mut MFunction) -> usize {
                     {
                         return None;
                     }
+                    match update {
+                        MInst::Or { dst, lhs, rhs } | MInst::Or32 { dst, lhs, rhs }
+                            if *dst == *stored && (*lhs == *loaded || *rhs == *loaded) =>
+                        {
+                            // Or32 zero-extends to 64 bits; folding into an S64
+                            // memory OR would not clear the upper 32 bits.
+                            if matches!(update, MInst::Or32 { .. }) && *load_size == OpSize::S64 {
+                                return None;
+                            }
+                            let other = if *lhs == *loaded { *rhs } else { *lhs };
+                            return Some(MInst::OrStore {
+                                base: *load_base,
+                                offset: *load_offset,
+                                size: *load_size,
+                                src: other,
+                            });
+                        }
+                        _ => {}
+                    }
                     let (result, source, immediate, is_or, word32) = match update {
                         MInst::AndImm { dst, src, imm } => (*dst, *src, *imm, false, false),
                         MInst::AndImm32 { dst, src, imm } => {

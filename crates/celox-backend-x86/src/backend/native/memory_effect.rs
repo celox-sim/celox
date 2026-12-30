@@ -253,6 +253,9 @@ pub(crate) fn reads(inst: &MInst) -> MemoryEffects {
         | MInst::OrStoreImm {
             base, offset, size, ..
         }
+        | MInst::OrStore {
+            base, offset, size, ..
+        }
         | MInst::BranchPred {
             predicate: BranchPredicate::MemoryNonZero { base, offset, size },
             ..
@@ -348,6 +351,9 @@ pub(crate) fn writes(inst: &MInst) -> MemoryEffects {
             base, offset, size, ..
         }
         | MInst::OrStoreImm {
+            base, offset, size, ..
+        }
+        | MInst::OrStore {
             base, offset, size, ..
         }
         | MInst::StoreImm {

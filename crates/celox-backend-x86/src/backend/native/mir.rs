@@ -813,6 +813,14 @@ pub enum MInst {
         size: OpSize,
         imm: u64,
     },
+    /// Non-atomic `memory |= src` over simulator-owned direct memory, selected
+    /// from an exact load/or/store chain.
+    OrStore {
+        base: BaseReg,
+        offset: i32,
+        size: OpSize,
+        src: VReg,
+    },
     /// `memory = immediate` over simulator-owned direct memory, selected from
     /// a store of a constant register. `imm` is truncated to the access width
     /// by construction.
@@ -1253,6 +1261,12 @@ impl fmt::Display for MInst {
                 size,
                 imm,
             } => write!(f, "or_store_imm.{size} [{base} + {offset}], {imm:#x}"),
+            MInst::OrStore {
+                base,
+                offset,
+                size,
+                src,
+            } => write!(f, "or_store.{size} [{base} + {offset}], {src}"),
             MInst::StoreImm {
                 base,
                 offset,
@@ -1666,6 +1680,7 @@ impl MInst {
             | MInst::X86Simd(_)
             | MInst::AndStoreImm { .. }
             | MInst::OrStoreImm { .. }
+            | MInst::OrStore { .. }
             | MInst::StoreImm { .. }
             | MInst::StorePtr { .. }
             | MInst::ReleaseStorePtr { .. }
@@ -1759,6 +1774,7 @@ impl MInst {
             | MInst::X86Simd(_)
             | MInst::AndStoreImm { .. }
             | MInst::OrStoreImm { .. }
+            | MInst::OrStore { .. }
             | MInst::StoreImm { .. }
             | MInst::StorePtr { .. }
             | MInst::ReleaseStorePtr { .. }
@@ -1807,7 +1823,9 @@ impl MInst {
             | MInst::SparseCommitWorklist { .. }
             | MInst::CallExtern { .. }
             | MInst::ExternResult { .. } => Uses::none(),
-            MInst::Store { src, .. } | MInst::ExternArg { src, .. } => Uses::one(*src),
+            MInst::Store { src, .. }
+            | MInst::OrStore { src, .. }
+            | MInst::ExternArg { src, .. } => Uses::one(*src),
             MInst::LoadPtr { ptr, .. } => Uses::one(*ptr),
             MInst::StorePtr { ptr, src, .. } => Uses::two(*ptr, *src),
             MInst::ReleaseStorePtr { ptr, src, .. } => Uses::two(*ptr, *src),
@@ -1937,7 +1955,9 @@ impl MInst {
                     *high = new;
                 }
             }
-            MInst::Store { src, .. } | MInst::ExternArg { src, .. } => {
+            MInst::Store { src, .. }
+            | MInst::OrStore { src, .. }
+            | MInst::ExternArg { src, .. } => {
                 if *src == old {
                     *src = new;
                 }

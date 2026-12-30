@@ -175,6 +175,21 @@ pub(super) fn emit_inst(
                 OpSize::S64 => asm.or(qword_ptr(mem), *imm as i32)?,
             }
         }
+        MInst::OrStore {
+            base,
+            offset,
+            size,
+            src,
+        } => {
+            let mem = mem_operand(&context, *base, *offset);
+            let r = resolve(assignment, *src);
+            match size {
+                OpSize::S8 => asm.or(byte_ptr(mem), preg_to_reg8(r))?,
+                OpSize::S16 => asm.or(word_ptr(mem), preg_to_reg16(r))?,
+                OpSize::S32 => asm.or(dword_ptr(mem), preg_to_reg32(r))?,
+                OpSize::S64 => asm.or(qword_ptr(mem), preg_to_reg64(r))?,
+            }
+        }
         MInst::StoreImm {
             base,
             offset,
