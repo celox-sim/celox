@@ -44,6 +44,7 @@ import {
 } from "./virtual-module-dts.js";
 import {
 	generateVcdText,
+	traceHasData,
 	type VcdSignalInfo,
 	type VcdSnapshot,
 	type VcdTrace,
@@ -981,15 +982,21 @@ function presentVcdTraces(autoSwitch: boolean) {
 	}
 	showVcdTrace(0);
 
-	const totalSnaps = vcdTraces.reduce(
-		(s, t) => s + t.trace.snapshots.length,
+	const totalPoints = vcdTraces.reduce(
+		(s, t) =>
+			s +
+			(t.trace.tracks
+				? (t.trace.transitionCount ??
+					t.trace.tracks.reduce((a, tr) => a + tr.timestamps.length, 0))
+				: t.trace.snapshots.length),
 		0,
 	);
+	const allSparse = vcdTraces.every((t) => t.trace.tracks !== undefined);
 	const anyTruncated = vcdTraces.some((t) => t.trace.truncated);
 	wvBadgeEl.textContent = `${vcdTraces.length}`;
 	wvBadgeEl.classList.add("visible");
 	appendConsole(
-		`\n[vcd] ${vcdTraces.length} trace(s), ${totalSnaps} total snapshots${anyTruncated ? " (truncated at byte limit)" : ""}`,
+		`\n[vcd] ${vcdTraces.length} trace(s), ${totalPoints} total ${allSparse ? "changes" : "snapshots"}${anyTruncated ? " (truncated at limit)" : ""}`,
 		anyTruncated ? "log-warn" : "log-info",
 	);
 	if (autoSwitch) {
@@ -1789,11 +1796,11 @@ function recordTimedTestbenchVcd(label: string, result: TimedTestbenchResult) {
 	if (result.vcdFile) {
 		trace.filename = result.vcdFile;
 	}
-	if (trace.signals.length > 0 && trace.snapshots.length > 0) {
+	if (traceHasData(trace)) {
 		vcdTraces.push({ label, trace });
 	} else if (trace.truncated) {
 		appendConsole(
-			"[vcd] waveform reached byte limit before recording any snapshots",
+			"[vcd] waveform reached limit before recording any changes",
 			"log-warn",
 		);
 	}

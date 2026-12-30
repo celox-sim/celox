@@ -1,8 +1,9 @@
 /**
- * Lightweight IEEE 1800-2023 VCD parser for the Celox Playground.
+ * Lightweight, streaming IEEE 1800-2023 VCD parser for the Celox Playground.
  *
  * Parses VCD text emitted by Celox (`VcdWriter`) or standard simulators into
- * the `VcdTrace` representation consumed by `WaveformViewer`, preserving:
+ * sparse per-signal `VcdSignalTrack`s so memory and parse time scale with
+ * O(changes) instead of O(signals * timestamps), bounded by `maxTransitions`:
  * - `$timescale` metadata,
  * - hierarchical `$scope` / `$upscope` names (with single-top prefix stripping
  *   for compact display while keeping the original `rawVcd` verbatim),
@@ -10,16 +11,24 @@
  *   Table 21-10 left-extension rules,
  * - GTKWave/Celox `string` (`s...`) and `real` (`r...`) records,
  * - repeated same-timestamp coalescing and truncation detection
- *   (`$comment VCD dump limit reached $end`).
+ *   (`$comment VCD dump limit reached $end` or `maxTransitions` cap).
  *
  * @module
  */
 
 import type {
 	VcdSignalInfo,
-	VcdSnapshot,
+	VcdSignalTrack,
 	VcdTrace,
 } from "./waveform-viewer.js";
+
+/** Default upper bound on total stored per-signal transitions across a parsed trace. */
+export const DEFAULT_MAX_VCD_TRANSITIONS = 500_000;
+
+export interface ParseVcdOptions {
+	/** Maximum total per-signal transitions retained across all signals. */
+	maxTransitions?: number;
+}
 
 const textDecoder = new TextDecoder();
 
@@ -72,7 +81,6 @@ export function unescapeVcdString(raw: string): string {
 				}
 			}
 		}
-		// Plain printable ASCII (or literal UTF-8 char if present)
 		const code = raw.charCodeAt(i);
 		if (code < 0x80) {
 			bytes.push(code);
@@ -156,10 +164,13 @@ function isRangeToken(token: string): boolean {
 }
 
 /**
- * Parse VCD text into a `VcdTrace` ready for `WaveformViewer`.
+ * Parse VCD text into a sparse `VcdTrace` ready for `WaveformViewer`.
  */
-export function parseVcdText(vcd: string): VcdTrace {
-	const tokens = vcd.trim().split(/\s+/).filter(Boolean);
+export function parseVcdText(vcd: string, options?: ParseVcdOptions): VcdTrace {
+	const maxTransitions = Math.max(
+		1,
+		options?.maxTransitions ?? DEFAULT_MAX_VCD_TRANSITIONS,
+	);
 	const signals: VcdSignalInfo[] = [];
 	const rawNames: string[] = [];
 	const idToSignals = new Map<string, number[]>();
@@ -167,50 +178,61 @@ export function parseVcdText(vcd: string): VcdTrace {
 
 	let timescale: string | undefined;
 	let truncated = false;
-	let i = 0;
+
+	let pos = 0;
+	const len = vcd.length;
+	const nextToken = (): string | null => {
+		while (pos < len && vcd.charCodeAt(pos) <= 32) pos++;
+		if (pos >= len) return null;
+		const start = pos;
+		while (pos < len && vcd.charCodeAt(pos) > 32) pos++;
+		return vcd.slice(start, pos);
+	};
+
+	const readUntilEnd = (): string[] => {
+		const parts: string[] = [];
+		for (;;) {
+			const t = nextToken();
+			if (t === null || t === "$end") break;
+			parts.push(t);
+		}
+		return parts;
+	};
+
+	const skipUntilEnd = (): void => {
+		for (;;) {
+			const t = nextToken();
+			if (t === null || t === "$end") break;
+		}
+	};
 
 	// ── Header section ──
-	while (i < tokens.length) {
-		const tok = tokens[i++];
+	for (;;) {
+		const tok = nextToken();
+		if (tok === null) break;
 		if (tok === "$enddefinitions") {
-			while (i < tokens.length && tokens[i] !== "$end") i++;
-			if (i < tokens.length) i++;
+			skipUntilEnd();
 			break;
 		}
 		if (tok === "$timescale") {
-			const parts: string[] = [];
-			while (i < tokens.length && tokens[i] !== "$end") {
-				parts.push(tokens[i++]);
-			}
-			if (i < tokens.length) i++;
-			const joined = parts.join("").trim();
+			const joined = readUntilEnd().join("").trim();
 			if (joined.length > 0) timescale = joined;
 			continue;
 		}
 		if (tok === "$scope") {
-			const parts: string[] = [];
-			while (i < tokens.length && tokens[i] !== "$end") {
-				parts.push(tokens[i++]);
-			}
-			if (i < tokens.length) i++;
-			// `$scope <type> <identifier> $end`
+			const parts = readUntilEnd();
 			if (parts.length >= 2) {
 				scopeStack.push(parts[1]);
 			}
 			continue;
 		}
 		if (tok === "$upscope") {
-			while (i < tokens.length && tokens[i] !== "$end") i++;
-			if (i < tokens.length) i++;
+			skipUntilEnd();
 			scopeStack.pop();
 			continue;
 		}
 		if (tok === "$var") {
-			const parts: string[] = [];
-			while (i < tokens.length && tokens[i] !== "$end") {
-				parts.push(tokens[i++]);
-			}
-			if (i < tokens.length) i++;
+			const parts = readUntilEnd();
 			// `$var <type> <size> <id> <reference> [<range>] $end`
 			if (parts.length >= 4) {
 				const varType = parts[0].toLowerCase();
@@ -259,20 +281,13 @@ export function parseVcdText(vcd: string): VcdTrace {
 			continue;
 		}
 		if (tok === "$comment") {
-			const parts: string[] = [];
-			while (i < tokens.length && tokens[i] !== "$end") {
-				parts.push(tokens[i++]);
-			}
-			if (i < tokens.length) i++;
-			if (parts.join(" ").includes("VCD dump limit reached")) {
+			if (readUntilEnd().join(" ").includes("VCD dump limit reached")) {
 				truncated = true;
 			}
 			continue;
 		}
 		if (tok.startsWith("$")) {
-			// Skip `$date`, `$version`, etc.
-			while (i < tokens.length && tokens[i] !== "$end") i++;
-			if (i < tokens.length) i++;
+			skipUntilEnd();
 		}
 	}
 
@@ -281,47 +296,104 @@ export function parseVcdText(vcd: string): VcdTrace {
 		signals[s].name = displayNames[s];
 	}
 
-	const sigCount = signals.length;
-	const hasStringOrReal = signals.some(
-		(sig) => sig.kind === "string" || sig.kind === "real",
+	const tracks: VcdSignalTrack[] = signals.map((sig) =>
+		sig.kind === "string" || sig.kind === "real"
+			? { timestamps: [], values: [], strings: [] }
+			: { timestamps: [], values: [] },
 	);
-	const currentValues = new Array<bigint>(sigCount).fill(0n);
-	const currentMasks = new Array<bigint>(sigCount).fill(0n);
-	const currentStrings: (string | undefined)[] = hasStringOrReal
-		? signals.map((sig) => (sig.kind === "string" ? "" : undefined))
-		: [];
 
-	const snapshots: VcdSnapshot[] = [];
 	let currentTime: number | null = null;
-	let dirtySinceEmit = false;
-	let sawAnyMask = false;
+	let endTime = 0;
+	let totalTransitions = 0;
 
-	const emitSnapshot = (timestamp: number) => {
-		const snap: VcdSnapshot = {
-			timestamp,
-			values: [...currentValues],
-		};
-		if (sawAnyMask) {
-			snap.masks = [...currentMasks];
+	const recordBits = (idx: number, val: bigint, mask: bigint): boolean => {
+		const track = tracks[idx];
+		const t = currentTime ?? 0;
+		const n = track.timestamps.length;
+		if (n > 0 && track.timestamps[n - 1] === t) {
+			track.values[n - 1] = val;
+			if (track.masks) {
+				track.masks[n - 1] = mask;
+			} else if (mask !== 0n) {
+				track.masks = new Array<bigint>(n).fill(0n);
+				track.masks[n - 1] = mask;
+			}
+			if (
+				n > 1 &&
+				track.values[n - 2] === val &&
+				(track.masks ? track.masks[n - 2] : 0n) === mask
+			) {
+				track.timestamps.pop();
+				track.values.pop();
+				track.masks?.pop();
+				totalTransitions--;
+			}
+			return true;
 		}
-		if (hasStringOrReal) {
-			snap.strings = [...currentStrings];
+		if (
+			n > 0 &&
+			track.values[n - 1] === val &&
+			(track.masks ? track.masks[n - 1] : 0n) === mask
+		) {
+			return true;
 		}
-		snapshots.push(snap);
-		dirtySinceEmit = false;
+		if (totalTransitions >= maxTransitions) {
+			truncated = true;
+			return false;
+		}
+		track.timestamps.push(t);
+		track.values.push(val);
+		if (track.masks) {
+			track.masks.push(mask);
+		} else if (mask !== 0n) {
+			const masks = new Array<bigint>(n + 1).fill(0n);
+			masks[n] = mask;
+			track.masks = masks;
+		}
+		totalTransitions++;
+		if (t > endTime) endTime = t;
+		return true;
+	};
+
+	const recordString = (idx: number, str: string): boolean => {
+		const track = tracks[idx];
+		const strs = track.strings;
+		if (!strs) return true;
+		const t = currentTime ?? 0;
+		const n = track.timestamps.length;
+		if (n > 0 && track.timestamps[n - 1] === t) {
+			strs[n - 1] = str;
+			if (n > 1 && strs[n - 2] === str) {
+				track.timestamps.pop();
+				track.values.pop();
+				strs.pop();
+				totalTransitions--;
+			}
+			return true;
+		}
+		if (n > 0 && strs[n - 1] === str) {
+			return true;
+		}
+		if (totalTransitions >= maxTransitions) {
+			truncated = true;
+			return false;
+		}
+		track.timestamps.push(t);
+		track.values.push(0n);
+		strs.push(str);
+		totalTransitions++;
+		if (t > endTime) endTime = t;
+		return true;
 	};
 
 	// ── Value-change section ──
-	while (i < tokens.length) {
-		const tok = tokens[i++];
+	let hitLimit = false;
+	while (!hitLimit) {
+		const tok = nextToken();
+		if (tok === null) break;
 
 		if (tok === "$comment") {
-			const parts: string[] = [];
-			while (i < tokens.length && tokens[i] !== "$end") {
-				parts.push(tokens[i++]);
-			}
-			if (i < tokens.length) i++;
-			if (parts.join(" ").includes("VCD dump limit reached")) {
+			if (readUntilEnd().join(" ").includes("VCD dump limit reached")) {
 				truncated = true;
 			}
 			continue;
@@ -338,23 +410,17 @@ export function parseVcdText(vcd: string): VcdTrace {
 		}
 
 		if (tok.startsWith("$")) {
-			// Skip any unknown directive block
-			while (i < tokens.length && tokens[i] !== "$end") i++;
-			if (i < tokens.length) i++;
+			skipUntilEnd();
 			continue;
 		}
 
 		if (tok.startsWith("#")) {
 			const nextTime = Number(tok.slice(1));
 			if (!Number.isFinite(nextTime)) continue;
-			if (currentTime === null) {
-				currentTime = nextTime;
-			} else if (nextTime !== currentTime) {
-				if (snapshots.length === 0 || dirtySinceEmit) {
-					emitSnapshot(currentTime);
-				}
-				currentTime = nextTime;
+			if (currentTime !== null && currentTime > endTime) {
+				endTime = currentTime;
 			}
+			currentTime = nextTime;
 			continue;
 		}
 
@@ -362,19 +428,17 @@ export function parseVcdText(vcd: string): VcdTrace {
 
 		// Binary vector: `b<bits> <id>`
 		if (first === "b" || first === "B") {
-			if (i >= tokens.length) break;
-			const id = tokens[i++];
+			const id = nextToken();
+			if (id === null) break;
 			const targets = idToSignals.get(id);
 			if (!targets) continue;
 			if (currentTime === null) currentTime = 0;
 			const bits = tok.slice(1);
 			for (const idx of targets) {
 				const [val, mask] = decodeVcdVector(bits, signals[idx].width);
-				if (mask !== 0n) sawAnyMask = true;
-				if (currentValues[idx] !== val || currentMasks[idx] !== mask) {
-					currentValues[idx] = val;
-					currentMasks[idx] = mask;
-					dirtySinceEmit = true;
+				if (!recordBits(idx, val, mask)) {
+					hitLimit = true;
+					break;
 				}
 			}
 			continue;
@@ -382,16 +446,16 @@ export function parseVcdText(vcd: string): VcdTrace {
 
 		// Real value: `r<value> <id>`
 		if (first === "r" || first === "R") {
-			if (i >= tokens.length) break;
-			const id = tokens[i++];
+			const id = nextToken();
+			if (id === null) break;
 			const targets = idToSignals.get(id);
 			if (!targets) continue;
 			if (currentTime === null) currentTime = 0;
 			const realStr = tok.slice(1);
 			for (const idx of targets) {
-				if (hasStringOrReal && currentStrings[idx] !== realStr) {
-					currentStrings[idx] = realStr;
-					dirtySinceEmit = true;
+				if (!recordString(idx, realStr)) {
+					hitLimit = true;
+					break;
 				}
 			}
 			continue;
@@ -399,16 +463,16 @@ export function parseVcdText(vcd: string): VcdTrace {
 
 		// String value: `s<escaped> <id>` (GTKWave / Celox)
 		if (first === "s" || first === "S") {
-			if (i >= tokens.length) break;
-			const id = tokens[i++];
+			const id = nextToken();
+			if (id === null) break;
 			const targets = idToSignals.get(id);
 			if (!targets) continue;
 			if (currentTime === null) currentTime = 0;
 			const decoded = unescapeVcdString(tok.slice(1));
 			for (const idx of targets) {
-				if (hasStringOrReal && currentStrings[idx] !== decoded) {
-					currentStrings[idx] = decoded;
-					dirtySinceEmit = true;
+				if (!recordString(idx, decoded)) {
+					hitLimit = true;
+					break;
 				}
 			}
 			continue;
@@ -429,38 +493,27 @@ export function parseVcdText(vcd: string): VcdTrace {
 			if (!targets) continue;
 			if (currentTime === null) currentTime = 0;
 			const [val, mask] = decodeScalarBit(first);
-			if (mask !== 0n) sawAnyMask = true;
 			for (const idx of targets) {
-				if (currentValues[idx] !== val || currentMasks[idx] !== mask) {
-					currentValues[idx] = val;
-					currentMasks[idx] = mask;
-					dirtySinceEmit = true;
+				if (!recordBits(idx, val, mask)) {
+					hitLimit = true;
+					break;
 				}
 			}
 		}
 	}
 
-	// Always emit the final timestamp so the timeline reaches the end of the run.
-	if (currentTime !== null && sigCount > 0) {
-		if (
-			snapshots.length === 0 ||
-			dirtySinceEmit ||
-			snapshots[snapshots.length - 1].timestamp !== currentTime
-		) {
-			emitSnapshot(currentTime);
-		}
+	if (!hitLimit && currentTime !== null && currentTime > endTime) {
+		endTime = currentTime;
 	}
 
-	// Backfill zero masks on earlier snapshots if 4-state X/Z appeared later.
-	if (sawAnyMask) {
-		for (const snap of snapshots) {
-			if (!snap.masks) {
-				snap.masks = new Array<bigint>(sigCount).fill(0n);
-			}
-		}
-	}
-
-	const trace: VcdTrace = { signals, snapshots, rawVcd: vcd };
+	const trace: VcdTrace = {
+		signals,
+		snapshots: [],
+		tracks,
+		endTime,
+		transitionCount: totalTransitions,
+		rawVcd: vcd,
+	};
 	if (timescale !== undefined) trace.timescale = timescale;
 	if (truncated) trace.truncated = true;
 	return trace;

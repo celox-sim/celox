@@ -4,7 +4,12 @@ import {
 	parseVcdText,
 	unescapeVcdString,
 } from "../src/vcd-parser.js";
-import { generateVcdText } from "../src/waveform-viewer.js";
+import {
+	generateVcdText,
+	sampleTraceAt,
+	traceEndTime,
+	traceHasData,
+} from "../src/waveform-viewer.js";
 
 describe("vcd-parser", () => {
 	it("parses Celox flat-scope VCD with timescale, 4-state X/Z, and common top prefix stripping", () => {
@@ -44,25 +49,34 @@ b10 $
 #20
 `;
 		const trace = parseVcdText(vcd);
+		expect(traceHasData(trace)).toBe(true);
 		expect(trace.timescale).toBe("1ns");
 		expect(trace.truncated).toBeUndefined();
 		expect(trace.rawVcd).toBe(vcd);
+		expect(traceEndTime(trace)).toBe(20);
 		expect(trace.signals).toEqual([
 			{ name: "clk", width: 1 },
 			{ name: "uninit_sig", width: 8 },
 			{ name: "hi_z", width: 1 },
 			{ name: "dut.count", width: 8 },
 		]);
-		// Coalesced repeated #0 and kept final #20 timestamp
-		expect(trace.snapshots.map((s) => s.timestamp)).toEqual([0, 5, 10, 15, 20]);
-		// Initial snapshot: clk=0, uninit_sig=8'hxx (val=255,mask=255), hi_z=1'bz (val=0,mask=1), count=0
-		expect(trace.snapshots[0].values).toEqual([0n, 255n, 0n, 0n]);
-		expect(trace.snapshots[0].masks).toEqual([0n, 255n, 1n, 0n]);
-		// At t=15: clk=1, count=2
-		expect(trace.snapshots[3].values).toEqual([1n, 255n, 0n, 2n]);
-		expect(trace.snapshots[3].masks).toEqual([0n, 255n, 1n, 0n]);
-		// Final snapshot at t=20 preserves steady state
-		expect(trace.snapshots[4].values).toEqual([1n, 255n, 0n, 2n]);
+		// Sparse tracks: uninit_sig and hi_z only changed at #0 (1 entry each!)
+		expect(trace.tracks?.[0].timestamps).toEqual([0, 5, 10, 15]);
+		expect(trace.tracks?.[1].timestamps).toEqual([0]);
+		expect(trace.tracks?.[2].timestamps).toEqual([0]);
+		expect(trace.tracks?.[3].timestamps).toEqual([0, 5, 15]);
+
+		// Initial values at t=0
+		expect(sampleTraceAt(trace, 0, 0)).toEqual({ value: 0n, mask: 0n });
+		expect(sampleTraceAt(trace, 1, 0)).toEqual({ value: 255n, mask: 255n });
+		expect(sampleTraceAt(trace, 2, 0)).toEqual({ value: 0n, mask: 1n });
+		expect(sampleTraceAt(trace, 3, 0)).toEqual({ value: 0n, mask: 0n });
+
+		// At t=15 and steady final t=20: clk=1, count=2
+		expect(sampleTraceAt(trace, 0, 15)).toEqual({ value: 1n, mask: 0n });
+		expect(sampleTraceAt(trace, 3, 15)).toEqual({ value: 2n, mask: 0n });
+		expect(sampleTraceAt(trace, 0, 20)).toEqual({ value: 1n, mask: 0n });
+		expect(sampleTraceAt(trace, 3, 20)).toEqual({ value: 2n, mask: 0n });
 	});
 
 	it("preserves full scope paths when multiple top-level scopes exist", () => {
@@ -86,9 +100,11 @@ b101 "
 			{ name: "Pkg.magic", width: 8 },
 			{ name: "Top.sub.val", width: 4 },
 		]);
-		expect(trace.snapshots).toHaveLength(1);
-		expect(trace.snapshots[0].values).toEqual([0b101010n, 0b0101n]);
-		expect(trace.snapshots[0].masks).toBeUndefined();
+		expect(sampleTraceAt(trace, 0, 0)).toEqual({ value: 0b101010n, mask: 0n });
+		expect(sampleTraceAt(trace, 1, 0)).toEqual({ value: 0b0101n, mask: 0n });
+		// 2-state signals do not allocate masks arrays
+		expect(trace.tracks?.[0].masks).toBeUndefined();
+		expect(trace.tracks?.[1].masks).toBeUndefined();
 	});
 
 	it("follows IEEE 1800-2023 vector left-extension rules for 0, 1, x, z", () => {
@@ -130,16 +146,60 @@ $comment VCD dump limit reached $end
 			{ name: "a", width: 1 },
 			{ name: "a_alias", width: 1 },
 		]);
-		expect(trace.snapshots).toHaveLength(2);
-		expect(trace.snapshots[0].strings).toEqual(["", "1.25", undefined, undefined]);
-		expect(trace.snapshots[0].values).toEqual([0n, 0n, 0n, 0n]);
-		expect(trace.snapshots[1].strings).toEqual([
-			"hello world\\ok",
-			"2.5",
-			undefined,
-			undefined,
-		]);
-		expect(trace.snapshots[1].values).toEqual([0n, 0n, 1n, 1n]);
+		expect(sampleTraceAt(trace, 0, 0)?.string).toBe("");
+		expect(sampleTraceAt(trace, 1, 0)?.string).toBe("1.25");
+		expect(sampleTraceAt(trace, 2, 0)?.value).toBe(0n);
+		expect(sampleTraceAt(trace, 3, 0)?.value).toBe(0n);
+		expect(sampleTraceAt(trace, 0, 5)?.string).toBe("hello world\\ok");
+		expect(sampleTraceAt(trace, 1, 5)?.string).toBe("2.5");
+		expect(sampleTraceAt(trace, 2, 5)?.value).toBe(1n);
+		expect(sampleTraceAt(trace, 3, 5)?.value).toBe(1n);
+	});
+
+	it("keeps memory O(changes) for many idle signals and enforces maxTransitions cap", () => {
+		// 1,000 signals where only 1 signal toggles 10,000 times
+		const lines: string[] = [
+			"$timescale 1ns $end",
+			"$scope module Big $end",
+		];
+		const idFor = (n: number): string => {
+			let id = "";
+			let num = n;
+			do {
+				id = String.fromCharCode((num % 94) + 33) + id;
+				num = Math.floor(num / 94) - 1;
+			} while (num >= 0);
+			return id;
+		};
+		for (let s = 0; s < 1000; s++) {
+			lines.push(`$var wire 1 ${idFor(s)} s${s} $end`);
+		}
+		lines.push("$upscope $end", "$enddefinitions $end", "#0");
+		for (let s = 0; s < 1000; s++) {
+			lines.push(`0${idFor(s)}`);
+		}
+		for (let t = 1; t <= 10_000; t++) {
+			lines.push(`#${t}`, `${t & 1}${idFor(0)}`);
+		}
+		const vcd = `${lines.join("\n")}\n`;
+
+		const full = parseVcdText(vcd);
+		expect(full.truncated).toBeUndefined();
+		expect(full.signals).toHaveLength(1000);
+		expect(full.snapshots).toHaveLength(0);
+		expect(full.transitionCount).toBe(11_000);
+		expect(full.tracks?.[0].timestamps).toHaveLength(10_001);
+		expect(full.tracks?.[999].timestamps).toHaveLength(1);
+		expect(traceEndTime(full)).toBe(10_000);
+		expect(sampleTraceAt(full, 0, 9999)?.value).toBe(1n);
+		expect(sampleTraceAt(full, 999, 9999)?.value).toBe(0n);
+
+		// Explicit transition cap stops cleanly and marks truncated
+		const capped = parseVcdText(vcd, { maxTransitions: 1500 });
+		expect(capped.truncated).toBe(true);
+		expect(capped.transitionCount).toBe(1500);
+		expect(capped.tracks?.[0].timestamps).toHaveLength(501);
+		expect(traceEndTime(capped)).toBe(500);
 	});
 
 	it("unescapes octal and C escape sequences in VCD strings", () => {
@@ -178,16 +238,26 @@ $comment VCD dump limit reached $end
 			{ name: "bus", width: 4 },
 			{ name: "msg", width: 0, kind: "string" },
 		]);
-		expect(parsed.snapshots).toHaveLength(2);
-		expect(parsed.snapshots[0].values).toEqual([0n, 0b1010n, 0n]);
-		expect(parsed.snapshots[0].masks).toEqual([1n, 0b1100n, 0n]);
-		expect(parsed.snapshots[0].strings).toEqual([
-			undefined,
-			undefined,
-			"init state",
-		]);
-		expect(parsed.snapshots[1].values).toEqual([1n, 0b0101n, 0n]);
-		expect(parsed.snapshots[1].masks).toEqual([0n, 0n, 0n]);
-		expect(parsed.snapshots[1].strings).toEqual([undefined, undefined, "done"]);
+		expect(sampleTraceAt(parsed, 0, 0)).toEqual({ value: 0n, mask: 1n });
+		expect(sampleTraceAt(parsed, 1, 0)).toEqual({
+			value: 0b1010n,
+			mask: 0b1100n,
+		});
+		expect(sampleTraceAt(parsed, 2, 0)?.string).toBe("init state");
+		expect(sampleTraceAt(parsed, 0, 10)).toEqual({ value: 1n, mask: 0n });
+		expect(sampleTraceAt(parsed, 1, 10)).toEqual({
+			value: 0b0101n,
+			mask: 0n,
+		});
+		expect(sampleTraceAt(parsed, 2, 10)?.string).toBe("done");
+
+		// Re-generating VCD from a sparse track trace also round-trips cleanly
+		const regenerated = generateVcdText(parsed);
+		const reparsed = parseVcdText(regenerated);
+		expect(sampleTraceAt(reparsed, 1, 0)).toEqual({
+			value: 0b1010n,
+			mask: 0b1100n,
+		});
+		expect(sampleTraceAt(reparsed, 2, 10)?.string).toBe("done");
 	});
 });

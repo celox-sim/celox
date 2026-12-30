@@ -1,7 +1,8 @@
 /**
  * Canvas-based waveform viewer for the Celox Playground.
  *
- * Renders VCD trace data with:
+ * Renders VCD trace data (either dense `snapshots` from `sim.dump(timestamp)`
+ * or sparse per-signal `tracks` from `parseVcdText`) with:
  * - Time ruler at top with `$timescale` unit display
  * - Signal name labels on the left (with hierarchical paths)
  * - 1-bit 4-state digital waveforms (`0`/`1` green, `X` red band, `Z` amber mid-line)
@@ -30,17 +31,125 @@ export interface VcdSnapshot {
 	strings?: (string | undefined)[];
 }
 
+export interface VcdSignalTrack {
+	/** Strictly increasing timestamps where this signal changed value. */
+	timestamps: number[];
+	/** Value at each corresponding timestamp in `timestamps`. */
+	values: bigint[];
+	/** Optional 4-state unknown masks (allocated only if this signal has X/Z). */
+	masks?: bigint[];
+	/** Optional decoded string or real text (for `string` / `real` signals). */
+	strings?: (string | undefined)[];
+}
+
+export interface VcdSample {
+	value: bigint;
+	mask: bigint;
+	string?: string;
+}
+
 export interface VcdTrace {
 	signals: VcdSignalInfo[];
+	/** Dense snapshots (populated by `sim.dump(timestamp)` and legacy callers). */
 	snapshots: VcdSnapshot[];
+	/**
+	 * Sparse per-signal change tracks (populated by `parseVcdText`).
+	 * Keeps memory O(changes) instead of O(signals * timestamps).
+	 */
+	tracks?: VcdSignalTrack[];
+	/** Final simulation timestamp when `tracks` is used. */
+	endTime?: number;
+	/** Total stored per-signal transitions when `tracks` is used. */
+	transitionCount?: number;
 	/** VCD `$timescale` unit label (e.g. `"1ns"`, `"1ps"`). */
 	timescale?: string;
 	/** Original VCD text from the simulator, preserved verbatim for download. */
 	rawVcd?: string;
 	/** Suggested download filename (for example from `$dumpfile`). */
 	filename?: string;
-	/** Whether VCD output stopped early because a byte limit was reached. */
+	/** Whether VCD output stopped early because a byte or transition limit was reached. */
 	truncated?: boolean;
+}
+
+// ── Trace query helpers ────────────────────────────────────
+
+/** Binary-search the last index with `timestamps[idx] <= time`, or `-1`. */
+export function findLastIndexAtOrBefore(
+	timestamps: readonly number[],
+	time: number,
+): number {
+	if (timestamps.length === 0 || timestamps[0] > time) return -1;
+	let lo = 0;
+	let hi = timestamps.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >>> 1;
+		if (timestamps[mid] <= time) lo = mid;
+		else hi = mid - 1;
+	}
+	return lo;
+}
+
+/** Return true if the trace has at least one signal and one recorded sample. */
+export function traceHasData(trace: VcdTrace | null): boolean {
+	if (!trace || trace.signals.length === 0) return false;
+	if (trace.tracks) {
+		return trace.tracks.some((tr) => tr.timestamps.length > 0);
+	}
+	return trace.snapshots.length > 0;
+}
+
+/** Return the end timestamp of a trace (dense or sparse). */
+export function traceEndTime(trace: VcdTrace): number {
+	if (trace.endTime !== undefined) return trace.endTime;
+	if (trace.tracks) {
+		let maxT = 0;
+		for (const tr of trace.tracks) {
+			if (tr.timestamps.length > 0) {
+				const last = tr.timestamps[tr.timestamps.length - 1];
+				if (last > maxT) maxT = last;
+			}
+		}
+		return maxT;
+	}
+	if (trace.snapshots.length > 0) {
+		return trace.snapshots[trace.snapshots.length - 1].timestamp;
+	}
+	return 0;
+}
+
+/** Sample `signalIndex` at `timestamp` from either a sparse or dense `VcdTrace`. */
+export function sampleTraceAt(
+	trace: VcdTrace,
+	signalIndex: number,
+	timestamp: number,
+): VcdSample | undefined {
+	if (signalIndex < 0 || signalIndex >= trace.signals.length) return undefined;
+	if (trace.tracks) {
+		const track = trace.tracks[signalIndex];
+		if (!track) return undefined;
+		const k = findLastIndexAtOrBefore(track.timestamps, timestamp);
+		if (k < 0) return undefined;
+		return {
+			value: track.values[k] ?? 0n,
+			mask: track.masks?.[k] ?? 0n,
+			string: track.strings?.[k],
+		};
+	}
+	const snaps = trace.snapshots;
+	if (snaps.length === 0 || snaps[0].timestamp > timestamp) return undefined;
+	let lo = 0;
+	let hi = snaps.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >>> 1;
+		if (snaps[mid].timestamp <= timestamp) lo = mid;
+		else hi = mid - 1;
+	}
+	const snap = snaps[lo];
+	return {
+		value: snap.values[signalIndex] ?? 0n,
+		mask: snap.masks?.[signalIndex] ?? 0n,
+		string: snap.strings?.[signalIndex],
+	};
 }
 
 // ── VCD text generation ────────────────────────────────────
@@ -123,6 +232,63 @@ export function generateVcdText(trace: VcdTrace): string {
 	}
 	L.push("$upscope $end");
 	L.push("$enddefinitions $end");
+
+	if (trace.tracks && trace.snapshots.length === 0) {
+		const byTime = new Map<number, Array<[number, number]>>();
+		for (let i = 0; i < trace.tracks.length; i++) {
+			const tr = trace.tracks[i];
+			for (let k = 0; k < tr.timestamps.length; k++) {
+				const ts = tr.timestamps[k];
+				let list = byTime.get(ts);
+				if (!list) {
+					list = [];
+					byTime.set(ts, list);
+				}
+				list.push([i, k]);
+			}
+		}
+		const times = [...byTime.keys()].sort((a, b) => a - b);
+		L.push("$dumpvars");
+		if (times.length > 0) {
+			const firstChanges = byTime.get(times[0]) ?? [];
+			for (const [sigIdx, k] of firstChanges) {
+				const tr = trace.tracks[sigIdx];
+				L.push(
+					fmtVal(
+						trace.signals[sigIdx],
+						tr.values[k] ?? 0n,
+						tr.masks?.[k] ?? 0n,
+						tr.strings?.[k],
+						ids[sigIdx],
+					),
+				);
+			}
+		}
+		L.push("$end");
+		for (const ts of times) {
+			L.push(`#${ts}`);
+			for (const [sigIdx, k] of byTime.get(ts) ?? []) {
+				const tr = trace.tracks[sigIdx];
+				L.push(
+					fmtVal(
+						trace.signals[sigIdx],
+						tr.values[k] ?? 0n,
+						tr.masks?.[k] ?? 0n,
+						tr.strings?.[k],
+						ids[sigIdx],
+					),
+				);
+			}
+		}
+		if (
+			trace.endTime !== undefined &&
+			(times.length === 0 || times[times.length - 1] < trace.endTime)
+		) {
+			L.push(`#${trace.endTime}`);
+		}
+		return `${L.join("\n")}\n`;
+	}
+
 	L.push("$dumpvars");
 	if (trace.snapshots.length > 0) {
 		const first = trace.snapshots[0];
@@ -260,23 +426,35 @@ export function formatFourStateVal(
 	return formatGroupedFourState(val, mask, width, 4, "0x");
 }
 
-/** Format any signal (bit, string, or real) at a snapshot for display. */
+/** Format a single sample of any signal (bit, string, or real) for display. */
+export function formatSampleValue(
+	sig: VcdSignalInfo,
+	sample: VcdSample,
+	radix: Radix,
+): string {
+	if (sig.kind === "string") {
+		return `"${sample.string ?? ""}"`;
+	}
+	if (sig.kind === "real") {
+		return sample.string ?? "0";
+	}
+	return formatFourStateVal(sample.value, sample.mask, sig.width, radix);
+}
+
+/** Format any signal (bit, string, or real) at a dense snapshot for display. */
 export function formatSignalValue(
 	sig: VcdSignalInfo,
 	snap: VcdSnapshot,
 	idx: number,
 	radix: Radix,
 ): string {
-	if (sig.kind === "string") {
-		return `"${snap.strings?.[idx] ?? ""}"`;
-	}
-	if (sig.kind === "real") {
-		return snap.strings?.[idx] ?? "0";
-	}
-	return formatFourStateVal(
-		snap.values[idx] ?? 0n,
-		snap.masks?.[idx] ?? 0n,
-		sig.width,
+	return formatSampleValue(
+		sig,
+		{
+			value: snap.values[idx] ?? 0n,
+			mask: snap.masks?.[idx] ?? 0n,
+			string: snap.strings?.[idx],
+		},
 		radix,
 	);
 }
@@ -314,11 +492,13 @@ const TRANSITION_W = 3;
 
 type BitState = "0" | "1" | "x" | "z";
 
-function getBitState(snap: VcdSnapshot, idx: number): BitState {
-	const mask = snap.masks?.[idx] ?? 0n;
-	const val = snap.values[idx] ?? 0n;
+function bitStateFrom(val: bigint, mask: bigint): BitState {
 	if ((mask & 1n) === 0n) return (val & 1n) !== 0n ? "1" : "0";
 	return (val & 1n) !== 0n ? "x" : "z";
+}
+
+function getBitState(snap: VcdSnapshot, idx: number): BitState {
+	return bitStateFrom(snap.values[idx] ?? 0n, snap.masks?.[idx] ?? 0n);
 }
 
 function sameBusValue(
@@ -380,12 +560,10 @@ export class WaveformViewer {
 			Math.min(MAX_NAME_WIDTH, Math.round(maxNameLen * 7.2 + 48)),
 		);
 		// Auto-fit horizontally
-		if (trace.snapshots.length > 1) {
-			const maxT = trace.snapshots[trace.snapshots.length - 1].timestamp;
-			const avail = this.container.clientWidth - this.nameWidth - 60;
-			if (maxT > 0 && avail > 0) {
-				this.pxPerUnit = Math.max(0.5, Math.min(40, avail / maxT));
-			}
+		const maxT = traceEndTime(trace);
+		const avail = this.container.clientWidth - this.nameWidth - 60;
+		if (maxT > 0 && avail > 0) {
+			this.pxPerUnit = Math.max(0.5, Math.min(40, avail / maxT));
 		} else {
 			this.pxPerUnit = 4;
 		}
@@ -396,13 +574,12 @@ export class WaveformViewer {
 	}
 
 	hasTrace(): boolean {
-		return this.trace !== null && this.trace.snapshots.length > 0;
+		return traceHasData(this.trace);
 	}
 
 	fit(): void {
-		if (!this.trace || this.trace.snapshots.length < 2) return;
-		const maxT =
-			this.trace.snapshots[this.trace.snapshots.length - 1].timestamp;
+		if (!this.trace || !traceHasData(this.trace)) return;
+		const maxT = traceEndTime(this.trace);
 		const avail = this.container.clientWidth - this.nameWidth - 60;
 		if (maxT > 0 && avail > 0) {
 			this.pxPerUnit = Math.max(0.5, Math.min(40, avail / maxT));
@@ -433,11 +610,7 @@ export class WaveformViewer {
 		const ctx = this.ctx;
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-		if (
-			!this.trace ||
-			this.trace.snapshots.length === 0 ||
-			this.trace.signals.length === 0
-		) {
+		if (!this.trace || !traceHasData(this.trace)) {
 			ctx.fillStyle = BG;
 			ctx.fillRect(0, 0, w, h);
 			ctx.fillStyle = TEXT_DIM;
@@ -451,9 +624,9 @@ export class WaveformViewer {
 			return;
 		}
 
-		const { signals, snapshots } = this.trace;
+		const { signals } = this.trace;
 		const nameW = this.nameWidth;
-		const maxT = snapshots[snapshots.length - 1].timestamp;
+		const maxT = traceEndTime(this.trace);
 		const timeToX = (t: number) => nameW + t * this.pxPerUnit - this.scrollX;
 
 		// --- Background ---
@@ -542,8 +715,6 @@ export class WaveformViewer {
 		ctx.clip();
 
 		const hasCursor = this.cursorTime !== null;
-		const snapIdx =
-			this.cursorTime !== null ? this.findSnapshotAt(this.cursorTime) : -1;
 		const maxNameDrawW = hasCursor ? Math.max(50, nameW - 62) : nameW - 16;
 
 		for (let i = 0; i < signals.length; i++) {
@@ -580,13 +751,16 @@ export class WaveformViewer {
 			}
 
 			// Cursor value column (overlay on left of names column)
-			if (snapIdx >= 0) {
-				const radix = this.getRadix(sig.name, sig.width);
-				const txt = formatSignalValue(sig, snapshots[snapIdx], i, radix);
-				ctx.fillStyle = CURSOR_COLOR;
-				ctx.font = "9px monospace";
-				ctx.textAlign = "left";
-				ctx.fillText(txt, 6, y + ROW_HEIGHT / 2 + 4, 52);
+			if (this.cursorTime !== null) {
+				const sample = sampleTraceAt(this.trace, i, this.cursorTime);
+				if (sample) {
+					const radix = this.getRadix(sig.name, sig.width);
+					const txt = formatSampleValue(sig, sample, radix);
+					ctx.fillStyle = CURSOR_COLOR;
+					ctx.font = "9px monospace";
+					ctx.textAlign = "left";
+					ctx.fillText(txt, 6, y + ROW_HEIGHT / 2 + 4, 52);
+				}
 			}
 		}
 		ctx.restore();
@@ -659,18 +833,257 @@ export class WaveformViewer {
 		canvasW: number,
 		timeToX: (t: number) => number,
 	): void {
-		const { signals, snapshots } = this.trace!;
-		const sig = signals[idx];
+		const trace = this.trace!;
+		const sig = trace.signals[idx];
 		const top = y + SIGNAL_PAD;
 		const bot = y + ROW_HEIGHT - SIGNAL_PAD;
 		const mid = (top + bot) / 2;
 
-		if (snapshots.length === 0) return;
+		const isScalar =
+			sig.width === 1 && sig.kind !== "string" && sig.kind !== "real";
+		if (trace.tracks) {
+			const track = trace.tracks[idx];
+			if (!track || track.timestamps.length === 0) return;
+			if (isScalar) {
+				this.draw1bitTrack(ctx, track, top, bot, mid, canvasW, timeToX);
+			} else {
+				this.drawBusTrack(ctx, sig, track, top, bot, mid, canvasW, timeToX);
+			}
+			return;
+		}
 
-		if (sig.width === 1 && sig.kind !== "string" && sig.kind !== "real") {
+		if (trace.snapshots.length === 0) return;
+		if (isScalar) {
 			this.draw1bit(ctx, idx, top, bot, mid, canvasW, timeToX);
 		} else {
 			this.drawBus(ctx, idx, top, bot, mid, canvasW, timeToX);
+		}
+	}
+
+	private draw1bitSegment(
+		ctx: CanvasRenderingContext2D,
+		state: BitState,
+		prevState: BitState | null,
+		x1: number,
+		x2: number,
+		top: number,
+		bot: number,
+		mid: number,
+		canvasW: number,
+	): void {
+		const nameW = this.nameWidth;
+		if (x2 < nameW || x1 > canvasW) return;
+		const cx1 = Math.max(nameW, x1);
+		const cx2 = Math.min(canvasW + 10, x2);
+		const stateY = (s: BitState) => (s === "1" ? top : s === "0" ? bot : mid);
+
+		if (state === "x") {
+			ctx.fillStyle = FILL_X;
+			ctx.fillRect(cx1, top, Math.max(1, cx2 - cx1), bot - top);
+			ctx.strokeStyle = TRACE_X;
+			ctx.lineWidth = 1.5;
+			ctx.beginPath();
+			ctx.moveTo(cx1, top);
+			ctx.lineTo(cx2, top);
+			ctx.moveTo(cx1, bot);
+			ctx.lineTo(cx2, bot);
+			if (x1 >= nameW && prevState !== null) {
+				ctx.moveTo(x1, top);
+				ctx.lineTo(x1, bot);
+			}
+			ctx.stroke();
+		} else {
+			const yVal = stateY(state);
+			ctx.strokeStyle = state === "z" ? TRACE_Z : TRACE_1BIT;
+			ctx.lineWidth = 1.5;
+			ctx.beginPath();
+			if (x1 >= nameW && prevState !== null) {
+				if (prevState === "x") {
+					ctx.moveTo(x1, top);
+					ctx.lineTo(x1, bot);
+				} else {
+					const prevY = stateY(prevState);
+					if (prevY !== yVal) {
+						ctx.moveTo(x1, prevY);
+						ctx.lineTo(x1, yVal);
+					}
+				}
+			}
+			ctx.moveTo(cx1, yVal);
+			ctx.lineTo(cx2, yVal);
+			ctx.stroke();
+		}
+	}
+
+	private drawBusSegment(
+		ctx: CanvasRenderingContext2D,
+		sig: VcdSignalInfo,
+		sample: VcdSample,
+		x1: number,
+		x2: number,
+		top: number,
+		bot: number,
+		mid: number,
+		canvasW: number,
+	): void {
+		const nameW = this.nameWidth;
+		if (x2 < nameW || x1 > canvasW) return;
+		const cx1 = Math.max(nameW, x1);
+		const cx2 = Math.min(canvasW + 10, x2);
+		const txStart = cx1 + (x1 >= nameW ? TRANSITION_W : 0);
+
+		let fillColor = BUS_FILL;
+		let strokeColor = TRACE_BUS;
+		if (sig.kind === "string" || sig.kind === "real") {
+			fillColor = FILL_STR;
+			strokeColor = TRACE_STR;
+		} else if (sample.mask !== 0n) {
+			if ((sample.mask & sample.value) !== 0n) {
+				fillColor = FILL_X;
+				strokeColor = TRACE_X;
+			} else {
+				fillColor = FILL_Z;
+				strokeColor = TRACE_Z;
+			}
+		}
+
+		// Fill
+		ctx.fillStyle = fillColor;
+		ctx.beginPath();
+		ctx.moveTo(txStart, top);
+		ctx.lineTo(cx2, top);
+		ctx.lineTo(cx2, bot);
+		ctx.lineTo(txStart, bot);
+		ctx.closePath();
+		ctx.fill();
+
+		// Top/bottom lines
+		ctx.strokeStyle = strokeColor;
+		ctx.lineWidth = 1;
+		ctx.beginPath();
+		ctx.moveTo(txStart, top);
+		ctx.lineTo(cx2, top);
+		ctx.stroke();
+		ctx.beginPath();
+		ctx.moveTo(txStart, bot);
+		ctx.lineTo(cx2, bot);
+		ctx.stroke();
+
+		// Transition diamond at start
+		if (x1 >= nameW) {
+			ctx.beginPath();
+			ctx.moveTo(x1, mid);
+			ctx.lineTo(x1 + TRANSITION_W, top);
+			ctx.stroke();
+			ctx.beginPath();
+			ctx.moveTo(x1, mid);
+			ctx.lineTo(x1 + TRANSITION_W, bot);
+			ctx.stroke();
+		}
+
+		// Value text
+		const textW = cx2 - txStart - 4;
+		if (textW > 18) {
+			const radix = this.getRadix(sig.name, sig.width);
+			const valStr = formatSampleValue(sig, sample, radix);
+			ctx.fillStyle = TEXT_COLOR;
+			ctx.font = '10px "Fira Code", monospace';
+			ctx.textAlign = "center";
+			ctx.fillText(valStr, (txStart + cx2) / 2, mid + 3, textW);
+		}
+	}
+
+	private draw1bitTrack(
+		ctx: CanvasRenderingContext2D,
+		track: VcdSignalTrack,
+		top: number,
+		bot: number,
+		mid: number,
+		canvasW: number,
+		timeToX: (t: number) => number,
+	): void {
+		const visStartTime = this.scrollX / this.pxPerUnit;
+		const visEndTime =
+			(this.scrollX + canvasW - this.nameWidth) / this.pxPerUnit;
+		const startIdx = Math.max(
+			0,
+			findLastIndexAtOrBefore(track.timestamps, visStartTime),
+		);
+		const n = track.timestamps.length;
+		let prevState: BitState | null =
+			startIdx > 0
+				? bitStateFrom(
+						track.values[startIdx - 1] ?? 0n,
+						track.masks?.[startIdx - 1] ?? 0n,
+					)
+				: null;
+
+		for (let k = startIdx; k < n; k++) {
+			const ts = track.timestamps[k];
+			if (ts > visEndTime) break;
+			const state = bitStateFrom(track.values[k] ?? 0n, track.masks?.[k] ?? 0n);
+			const x1 = timeToX(ts);
+			const x2 =
+				k + 1 < n
+					? timeToX(track.timestamps[k + 1])
+					: Math.max(x1 + 30, canvasW);
+			this.draw1bitSegment(
+				ctx,
+				state,
+				prevState,
+				x1,
+				x2,
+				top,
+				bot,
+				mid,
+				canvasW,
+			);
+			prevState = state;
+		}
+	}
+
+	private drawBusTrack(
+		ctx: CanvasRenderingContext2D,
+		sig: VcdSignalInfo,
+		track: VcdSignalTrack,
+		top: number,
+		bot: number,
+		mid: number,
+		canvasW: number,
+		timeToX: (t: number) => number,
+	): void {
+		const visStartTime = this.scrollX / this.pxPerUnit;
+		const visEndTime =
+			(this.scrollX + canvasW - this.nameWidth) / this.pxPerUnit;
+		const startIdx = Math.max(
+			0,
+			findLastIndexAtOrBefore(track.timestamps, visStartTime),
+		);
+		const n = track.timestamps.length;
+
+		for (let k = startIdx; k < n; k++) {
+			const ts = track.timestamps[k];
+			if (ts > visEndTime) break;
+			const x1 = timeToX(ts);
+			const x2 =
+				k + 1 < n
+					? timeToX(track.timestamps[k + 1])
+					: Math.max(x1 + 50, canvasW);
+			this.drawBusSegment(
+				ctx,
+				sig,
+				{
+					value: track.values[k] ?? 0n,
+					mask: track.masks?.[k] ?? 0n,
+					string: track.strings?.[k],
+				},
+				x1,
+				x2,
+				top,
+				bot,
+				mid,
+				canvasW,
+			);
 		}
 	}
 
@@ -684,14 +1097,10 @@ export class WaveformViewer {
 		timeToX: (t: number) => number,
 	): void {
 		const { snapshots } = this.trace!;
-		const nameW = this.nameWidth;
-		const stateY = (s: BitState) => (s === "1" ? top : s === "0" ? bot : mid);
-
 		let prevState: BitState | null = null;
 		let t = 0;
 		while (t < snapshots.length) {
 			const state = getBitState(snapshots[t], idx);
-			// Coalesce consecutive identical states for clean segments
 			let nextT = t + 1;
 			while (
 				nextT < snapshots.length &&
@@ -705,49 +1114,17 @@ export class WaveformViewer {
 				nextT < snapshots.length
 					? timeToX(snapshots[nextT].timestamp)
 					: Math.max(x1 + 30, canvasW);
-
-			if (x2 >= nameW && x1 <= canvasW) {
-				const cx1 = Math.max(nameW, x1);
-				const cx2 = Math.min(canvasW + 10, x2);
-
-				if (state === "x") {
-					ctx.fillStyle = FILL_X;
-					ctx.fillRect(cx1, top, Math.max(1, cx2 - cx1), bot - top);
-					ctx.strokeStyle = TRACE_X;
-					ctx.lineWidth = 1.5;
-					ctx.beginPath();
-					ctx.moveTo(cx1, top);
-					ctx.lineTo(cx2, top);
-					ctx.moveTo(cx1, bot);
-					ctx.lineTo(cx2, bot);
-					if (x1 >= nameW && prevState !== null) {
-						ctx.moveTo(x1, top);
-						ctx.lineTo(x1, bot);
-					}
-					ctx.stroke();
-				} else {
-					const yVal = stateY(state);
-					ctx.strokeStyle = state === "z" ? TRACE_Z : TRACE_1BIT;
-					ctx.lineWidth = 1.5;
-					ctx.beginPath();
-					if (x1 >= nameW && prevState !== null) {
-						if (prevState === "x") {
-							ctx.moveTo(x1, top);
-							ctx.lineTo(x1, bot);
-						} else {
-							const prevY = stateY(prevState);
-							if (prevY !== yVal) {
-								ctx.moveTo(x1, prevY);
-								ctx.lineTo(x1, yVal);
-							}
-						}
-					}
-					ctx.moveTo(cx1, yVal);
-					ctx.lineTo(cx2, yVal);
-					ctx.stroke();
-				}
-			}
-
+			this.draw1bitSegment(
+				ctx,
+				state,
+				prevState,
+				x1,
+				x2,
+				top,
+				bot,
+				mid,
+				canvasW,
+			);
 			prevState = state;
 			t = nextT;
 		}
@@ -764,12 +1141,10 @@ export class WaveformViewer {
 	): void {
 		const { signals, snapshots } = this.trace!;
 		const sig = signals[idx];
-		const nameW = this.nameWidth;
 
 		let t = 0;
 		while (t < snapshots.length) {
 			const snap = snapshots[t];
-			// Coalesce consecutive snapshots where this signal did not change
 			let nextT = t + 1;
 			while (
 				nextT < snapshots.length &&
@@ -778,80 +1153,26 @@ export class WaveformViewer {
 				nextT++;
 			}
 
-			const val = snap.values[idx] ?? 0n;
-			const mask = snap.masks?.[idx] ?? 0n;
 			const x1 = timeToX(snap.timestamp);
 			const x2 =
 				nextT < snapshots.length
 					? timeToX(snapshots[nextT].timestamp)
 					: Math.max(x1 + 50, canvasW);
-
-			if (x2 >= nameW && x1 <= canvasW) {
-				const cx1 = Math.max(nameW, x1);
-				const cx2 = Math.min(canvasW + 10, x2);
-				const txStart = cx1 + (x1 >= nameW ? TRANSITION_W : 0);
-
-				let fillColor = BUS_FILL;
-				let strokeColor = TRACE_BUS;
-				if (sig.kind === "string" || sig.kind === "real") {
-					fillColor = FILL_STR;
-					strokeColor = TRACE_STR;
-				} else if (mask !== 0n) {
-					if ((mask & val) !== 0n) {
-						fillColor = FILL_X;
-						strokeColor = TRACE_X;
-					} else {
-						fillColor = FILL_Z;
-						strokeColor = TRACE_Z;
-					}
-				}
-
-				// Fill
-				ctx.fillStyle = fillColor;
-				ctx.beginPath();
-				ctx.moveTo(txStart, top);
-				ctx.lineTo(cx2, top);
-				ctx.lineTo(cx2, bot);
-				ctx.lineTo(txStart, bot);
-				ctx.closePath();
-				ctx.fill();
-
-				// Top/bottom lines
-				ctx.strokeStyle = strokeColor;
-				ctx.lineWidth = 1;
-				ctx.beginPath();
-				ctx.moveTo(txStart, top);
-				ctx.lineTo(cx2, top);
-				ctx.stroke();
-				ctx.beginPath();
-				ctx.moveTo(txStart, bot);
-				ctx.lineTo(cx2, bot);
-				ctx.stroke();
-
-				// Transition diamond at start
-				if (x1 >= nameW) {
-					ctx.beginPath();
-					ctx.moveTo(x1, mid);
-					ctx.lineTo(x1 + TRANSITION_W, top);
-					ctx.stroke();
-					ctx.beginPath();
-					ctx.moveTo(x1, mid);
-					ctx.lineTo(x1 + TRANSITION_W, bot);
-					ctx.stroke();
-				}
-
-				// Value text
-				const textW = cx2 - txStart - 4;
-				if (textW > 18) {
-					const radix = this.getRadix(sig.name, sig.width);
-					const valStr = formatSignalValue(sig, snap, idx, radix);
-					ctx.fillStyle = TEXT_COLOR;
-					ctx.font = '10px "Fira Code", monospace';
-					ctx.textAlign = "center";
-					ctx.fillText(valStr, (txStart + cx2) / 2, mid + 3, textW);
-				}
-			}
-
+			this.drawBusSegment(
+				ctx,
+				sig,
+				{
+					value: snap.values[idx] ?? 0n,
+					mask: snap.masks?.[idx] ?? 0n,
+					string: snap.strings?.[idx],
+				},
+				x1,
+				x2,
+				top,
+				bot,
+				mid,
+				canvasW,
+			);
 			t = nextT;
 		}
 	}
@@ -865,22 +1186,6 @@ export class WaveformViewer {
 		const norm = raw / mag;
 		const nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
 		return Math.max(1, nice * mag);
-	}
-
-	// ── Find snapshot at cursor time ─────────────────
-
-	private findSnapshotAt(time: number): number {
-		const snaps = this.trace!.snapshots;
-		if (snaps.length === 0) return -1;
-		// Binary search for last snapshot <= time
-		let lo = 0;
-		let hi = snaps.length - 1;
-		while (lo < hi) {
-			const mid = (lo + hi + 1) >>> 1;
-			if (snaps[mid].timestamp <= time) lo = mid;
-			else hi = mid - 1;
-		}
-		return snaps[lo].timestamp <= time ? lo : -1;
 	}
 
 	// ── Event handlers ───────────────────────────────

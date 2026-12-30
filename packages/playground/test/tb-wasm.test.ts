@@ -8,6 +8,11 @@ import { loadNativeAddon } from "@celox-sim/celox";
 import { describe, expect, test } from "vitest";
 import { TB_EXAMPLES } from "../src/tb-examples";
 import { parseVcdText } from "../src/vcd-parser";
+import {
+	sampleTraceAt,
+	traceEndTime,
+	traceHasData,
+} from "../src/waveform-viewer";
 
 const isWasm =
 	!!process.env.NAPI_RS_WASI_FLAVOR ||
@@ -72,16 +77,16 @@ describe.skipIf(!isWasm)("HDL testbench (playground WASM)", () => {
 		expect(result.vcdFile).toBeNull();
 		expect(typeof result.vcd).toBe("string");
 		const trace = parseVcdText(result.vcd);
+		expect(traceHasData(trace)).toBe(true);
 		expect(trace.timescale).toBe("1ns");
-		expect(trace.snapshots.length).toBeGreaterThan(2);
+		const endT = traceEndTime(trace);
+		expect(endT).toBeGreaterThan(0);
 		const countIdx = trace.signals.findIndex((s) => s.name === "count");
 		const uninitIdx = trace.signals.findIndex((s) => s.name === "uninit_sig");
 		expect(countIdx).toBeGreaterThanOrEqual(0);
 		expect(uninitIdx).toBeGreaterThanOrEqual(0);
-		expect(trace.snapshots[0].masks?.[uninitIdx]).toBe(255n);
-		expect(trace.snapshots[trace.snapshots.length - 1].values[countIdx]).toBe(
-			5n,
-		);
+		expect(sampleTraceAt(trace, uninitIdx, 0)?.mask).toBe(255n);
+		expect(sampleTraceAt(trace, countIdx, endT)?.value).toBe(5n);
 	});
 
 	test("SystemVerilog $dumpfile/$dumpvars records VCD in WASM without vcd option", () => {
@@ -111,10 +116,11 @@ describe.skipIf(!isWasm)("HDL testbench (playground WASM)", () => {
 		expect(result.vcdFile).toBe("tb_waves.vcd");
 		expect(typeof result.vcd).toBe("string");
 		const trace = parseVcdText(result.vcd);
+		expect(traceHasData(trace)).toBe(true);
 		expect(trace.timescale).toBe("1ns");
 		const valIdx = trace.signals.findIndex((s) => s.name === "val");
 		expect(valIdx).toBeGreaterThanOrEqual(0);
-		expect(trace.snapshots[trace.snapshots.length - 1].values[valIdx]).toBe(7n);
+		expect(sampleTraceAt(trace, valIdx, traceEndTime(trace))?.value).toBe(7n);
 	});
 
 	test("fourState option toggles 4-state X semantics", () => {
