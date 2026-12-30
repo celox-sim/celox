@@ -254,12 +254,20 @@ fn resolve_real_value(kind: RealKind, b: &Constant, resolved: &mut Resolved) {
         ));
         return;
     }
-    if kind == RealKind::Shortreal && v.is_finite() && !(v as f32).is_finite() {
-        resolved.warnings.push(format!(
-            "value {} is not a value of the coverpoint type and does not take part {CLAUSE}",
-            show(b)
-        ));
-        return;
+    if kind == RealKind::Shortreal {
+        let narrowed = v as f32;
+        let unchanged = if b.ty.real == Some(RealKind::Real) {
+            f64::from(narrowed) == v
+        } else {
+            !v.is_finite() || narrowed.is_finite()
+        };
+        if !unchanged {
+            resolved.warnings.push(format!(
+                "value {} is not a value of the coverpoint type and does not take part {CLAUSE}",
+                show(b)
+            ));
+            return;
+        }
     }
     if let Some(key) = float_key(kind, v) {
         resolved.items.push(ResolvedItem::RealRange {
@@ -337,12 +345,34 @@ fn resolve_real_range(
             ));
         }
     }
-    let Some(k_lo) = float_key(kind, lo_f) else {
+    let Some(mut k_lo) = float_key(kind, lo_f) else {
         return;
     };
-    let Some(k_hi) = float_key(kind, hi_f) else {
+    let Some(mut k_hi) = float_key(kind, hi_f) else {
         return;
     };
+    if kind == RealKind::Shortreal {
+        if float_of_key(kind, k_lo) < lo_f {
+            k_lo += 1;
+        }
+        if float_of_key(kind, k_hi) > hi_f {
+            if k_hi == 0 {
+                resolved.warnings.push(format!(
+                    "range {} holds no value of the coverpoint type and does not take part {CLAUSE}",
+                    shown()
+                ));
+                return;
+            }
+            k_hi -= 1;
+        }
+        if k_lo > k_hi {
+            resolved.warnings.push(format!(
+                "range {} holds no value of the coverpoint type and does not take part {CLAUSE}",
+                shown()
+            ));
+            return;
+        }
+    }
     if k_lo <= k_hi {
         resolved.items.push(ResolvedItem::RealRange {
             low: k_lo,
@@ -2214,10 +2244,7 @@ impl PointBuilder<'_> {
         construction: &Construction<'_>,
     ) -> Result<(), String> {
         let point = self.point;
-        let eps = match kind {
-            RealKind::Real => 64.0 * f64::EPSILON,
-            RealKind::Shortreal => 64.0 * f64::from(f32::EPSILON),
-        };
+        let eps = 16.0 * f64::EPSILON;
         match &bin.array {
             BinArray::Scalar => {
                 let id = BinId {
@@ -2270,7 +2297,12 @@ impl PointBuilder<'_> {
                         ));
                     }
                     let nearest = raw.round();
-                    let n_f = if nearest >= 1.0 && (raw - nearest).abs() <= nearest * eps {
+                    let reaches_end = nearest >= 1.0
+                        && float_key(kind, lo_val + nearest * interval)
+                            .is_some_and(|k| k >= upper_key);
+                    let n_f = if nearest >= 1.0
+                        && (reaches_end || (raw - nearest).abs() <= nearest * eps)
+                    {
                         nearest
                     } else {
                         raw.ceil().max(1.0)
@@ -2417,7 +2449,7 @@ impl PointBuilder<'_> {
                         }
                         continue;
                     }
-                    let goal = ((index + 1) as f64) * total_span / f64::from(size);
+                    let goal = total_span * (((index + 1) as f64) / f64::from(size));
                     while cur_seg < segs.len() {
                         let seg_hi_key = segs[cur_seg].1;
                         if cur_lo_key == seg_hi_key {

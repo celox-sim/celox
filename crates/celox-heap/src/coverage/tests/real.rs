@@ -446,3 +446,89 @@ fn cross_with_real_coverpoint_and_database_merge() {
     assert_eq!(cx_item.total, 4);
     assert_close(cx_item.coverage, 100.0);
 }
+
+#[test]
+fn shortreal_open_array_preserves_small_partial_interval() {
+    let mut heap = Heap::new();
+    // On shortreal, 1.000001 narrows to ~1.0000009536743164 > 1.0.
+    // With default real_interval = 1.0, `[0.0 : 1.000001]` must split into
+    // two bins `[0:1)` and `[1:1.000001]`, not snap down to a single bin.
+    let cp = point(
+        "sr",
+        real_point_type(RealKind::Shortreal),
+        vec![open_bins(
+            "b",
+            vec![range(real_const(0.0), real_const(1.000001))],
+        )],
+    );
+    let key = register(&mut heap, group("g_sr_partial", vec![cp]));
+    let obj = construct(&mut heap, key, &[]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (0, 2));
+
+    sample(&mut heap, obj, &[u64::from(0.0_f32.to_bits())]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (1, 2));
+    assert_close(inst_coverage(&mut heap, obj, 1), 50.0);
+
+    sample(&mut heap, obj, &[u64::from(1.0_f32.to_bits())]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (2, 2));
+    assert_close(inst_coverage(&mut heap, obj, 1), 100.0);
+}
+
+#[test]
+fn fixed_real_bin_array_large_finite_span_does_not_overflow() {
+    let mut heap = Heap::new();
+    // `bins b[4] = {[0.0 : 1.0e308]}` has a finite span whose `(i+1)*span` would
+    // overflow f64 if multiplied before dividing by `size`.
+    let cp = point(
+        "r",
+        real_point_type(RealKind::Real),
+        vec![fixed_bins(
+            "b",
+            4,
+            vec![range(real_const(0.0), real_const(1.0e308))],
+        )],
+    );
+    let key = register(&mut heap, group("g_big_span", vec![cp]));
+    let obj = construct(&mut heap, key, &[]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (0, 4));
+
+    for (idx, val) in [1.0e307_f64, 3.0e307, 6.0e307, 9.0e307]
+        .into_iter()
+        .enumerate()
+    {
+        sample(&mut heap, obj, &[val.to_bits()]);
+        assert_eq!(inst_counts(&mut heap, obj, 1), ((idx + 1) as u64, 4));
+    }
+    assert_close(inst_coverage(&mut heap, obj, 1), 100.0);
+}
+
+#[test]
+fn shortreal_narrowing_rejects_altered_singletons_and_empty_subnormal_ranges() {
+    let mut heap = Heap::new();
+    // `1.0e-50` narrows to `0.0_f32`, which is not equal to `1.0e-50` (19.5.7).
+    // It must warn and be excluded rather than turning into an illegal bin at `0.0`.
+    let mut tiny = bins("tiny", vec![value(real_const(1.0e-50))]);
+    tiny.kind = BinKind::Illegal;
+    let sub_range = bins(
+        "sub_range",
+        vec![range(real_const(1.0e-50), real_const(2.0e-50))],
+    );
+    let cp = point(
+        "sr",
+        real_point_type(RealKind::Shortreal),
+        vec![bins("valid", vec![value(real_const(0.0))]), tiny, sub_range],
+    );
+    let key = register(&mut heap, group("g_sr_narrow", vec![cp]));
+    let (obj, warnings) = construct_with_warnings(&mut heap, key, &[]);
+    assert!(
+        warnings >= 2,
+        "expected warnings for narrowed singleton and empty subnormal range, got {warnings}"
+    );
+    // Only `valid` survives (`sub_range` has no representable shortreal values).
+    assert_eq!(inst_counts(&mut heap, obj, 1), (0, 1));
+
+    // Sampling 0.0 must hit `valid` without triggering `illegal_bins tiny`.
+    sample(&mut heap, obj, &[u64::from(0.0_f32.to_bits())]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (1, 1));
+    assert_close(inst_coverage(&mut heap, obj, 1), 100.0);
+}
