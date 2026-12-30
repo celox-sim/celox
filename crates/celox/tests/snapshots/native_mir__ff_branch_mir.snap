@@ -21,13 +21,16 @@ Register assignment:
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
   0x00000005  movq xmm15,rax
-  0x0000000a  wrgsbase rdi
+  0x0000000a  movq xmm9,rbp
+  0x0000000f  wrgsbase rdi
+  0x00000014  mov rbp,rdi
 bb0:
-  0x0000000f  xor eax,eax
-  0x00000011  jmp short 0000000000000013h
-  0x00000013  movq r11,xmm15
-  0x00000018  wrgsbase r11
-  0x0000001d  ret
+  0x00000017  xor eax,eax
+  0x00000019  jmp short 000000000000001Bh
+  0x0000001b  movq r11,xmm15
+  0x00000020  movq rbp,xmm9
+  0x00000025  wrgsbase r11
+  0x0000002a  ret
 
 === Native function apply_ff[0] ===
 Bindings:
@@ -59,15 +62,18 @@ Register assignment:
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
   0x00000005  movq xmm15,rax
-  0x0000000a  wrgsbase rdi
+  0x0000000a  movq xmm9,rbp
+  0x0000000f  wrgsbase rdi
+  0x00000014  mov rbp,rdi
 bb0:
-  0x0000000f  movzx eax,byte [gs:4E0h]
-  0x00000018  mov [gs:30h],al
-  0x00000020  xor eax,eax
-  0x00000022  jmp short 0000000000000024h
-  0x00000024  movq r11,xmm15
-  0x00000029  wrgsbase r11
-  0x0000002e  ret
+  0x00000017  movzx eax,byte [rbp+4E0h]
+  0x0000001e  mov [rbp+30h],al
+  0x00000021  xor eax,eax
+  0x00000023  jmp short 0000000000000025h
+  0x00000025  movq r11,xmm15
+  0x0000002a  movq rbp,xmm9
+  0x0000002f  wrgsbase r11
+  0x00000034  ret
 
 === Native function eval_apply_ff[0] ===
 Bindings:
@@ -119,19 +125,22 @@ Register assignment:
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
   0x00000005  movq xmm15,rax
-  0x0000000a  wrgsbase rdi
+  0x0000000a  movq xmm9,rbp
+  0x0000000f  wrgsbase rdi
+  0x00000014  mov rbp,rdi
 bb0:
-  0x0000000f  movzx eax,byte [gs:32h]
-  0x00000018  movzx edx,byte [gs:31h]
-  0x00000021  xor edx,1
-  0x00000024  sub rdx,1
-  0x00000028  and eax,edx
-  0x0000002a  mov [gs:30h],al
-  0x00000032  xor eax,eax
-  0x00000034  jmp short 0000000000000036h
-  0x00000036  movq r11,xmm15
-  0x0000003b  wrgsbase r11
-  0x00000040  ret
+  0x00000017  movzx eax,byte [rbp+32h]
+  0x0000001b  movzx edx,byte [rbp+31h]
+  0x0000001f  xor edx,1
+  0x00000022  sub rdx,1
+  0x00000026  and eax,edx
+  0x00000028  mov [rbp+30h],al
+  0x0000002b  xor eax,eax
+  0x0000002d  jmp short 000000000000002Fh
+  0x0000002f  movq r11,xmm15
+  0x00000034  movq rbp,xmm9
+  0x00000039  wrgsbase r11
+  0x0000003e  ret
 
 === Native function eval_comb_apply_ff[0] ===
 Bindings:
@@ -209,36 +218,39 @@ Register assignment:
   v3 -> rax
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
-  0x00000005  mov [rdi+520h],rax
-  0x0000000c  wrgsbase rdi
-  0x00000011  mov rax,[gs:8]
-  0x0000001a  test rax,rax
-  0x0000001d  jne short 0000000000000024h
-  0x0000001f  mov eax,1
-  0x00000024  movq xmm15,rax
-  0x00000029  nop
+  0x00000005  mov [rdi+528h],rax
+  0x0000000c  mov [rdi+520h],rbp
+  0x00000013  wrgsbase rdi
+  0x00000018  mov rbp,rdi
+  0x0000001b  mov rax,[rbp+8]
+  0x0000001f  test rax,rax
+  0x00000022  jne short 0000000000000029h
+  0x00000024  mov eax,1
+  0x00000029  movq xmm15,rax
+  0x0000002e  nop
 bb0:
-  0x0000002a  movzx eax,byte [gs:31h]
+  0x0000002f  movzx eax,byte [rbp+31h]
   0x00000033  xor eax,1
-  0x00000036  jne short 000000000000004Bh
+  0x00000036  jne short 0000000000000041h
 bb2:
-  0x00000038  movzx eax,byte [gs:32h]
-  0x00000041  mov [gs:30h],al
-  0x00000049  jmp short 0000000000000054h
+  0x00000038  movzx eax,byte [rbp+32h]
+  0x0000003c  mov [rbp+30h],al
+  0x0000003f  jmp short 0000000000000045h
 bb1:
-  0x0000004b  mov byte [gs:30h],0
+  0x00000041  mov byte [rbp+30h],0
 bb3:
-  0x00000054  movq rax,xmm15
-  0x00000059  dec rax
-  0x0000005c  movq xmm15,rax
-  0x00000061  je short 0000000000000065h
-  0x00000063  jmp short 000000000000002Ah
-  0x00000065  xor eax,eax
-  0x00000067  movq r10,xmm15
-  0x0000006c  mov [gs:8],r10
-  0x00000075  mov r11,[gs:520h]
-  0x0000007e  wrgsbase r11
-  0x00000083  ret
+  0x00000045  movq rax,xmm15
+  0x0000004a  dec rax
+  0x0000004d  movq xmm15,rax
+  0x00000052  je short 0000000000000056h
+  0x00000054  jmp short 000000000000002Fh
+  0x00000056  xor eax,eax
+  0x00000058  movq r10,xmm15
+  0x0000005d  mov [rbp+8],r10
+  0x00000061  mov r11,[rbp+528h]
+  0x00000068  mov rbp,[rbp+520h]
+  0x0000006f  wrgsbase r11
+  0x00000074  ret
 
 === Native function eval_only_ff[0] ===
 Bindings:
@@ -290,16 +302,19 @@ Register assignment:
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
   0x00000005  movq xmm15,rax
-  0x0000000a  wrgsbase rdi
+  0x0000000a  movq xmm9,rbp
+  0x0000000f  wrgsbase rdi
+  0x00000014  mov rbp,rdi
 bb0:
-  0x0000000f  movzx eax,byte [gs:32h]
-  0x00000018  movzx edx,byte [gs:31h]
-  0x00000021  xor edx,1
-  0x00000024  sub rdx,1
-  0x00000028  and eax,edx
-  0x0000002a  mov [gs:4E0h],al
-  0x00000032  xor eax,eax
-  0x00000034  jmp short 0000000000000036h
-  0x00000036  movq r11,xmm15
-  0x0000003b  wrgsbase r11
-  0x00000040  ret
+  0x00000017  movzx eax,byte [rbp+32h]
+  0x0000001b  movzx edx,byte [rbp+31h]
+  0x0000001f  xor edx,1
+  0x00000022  sub rdx,1
+  0x00000026  and eax,edx
+  0x00000028  mov [rbp+4E0h],al
+  0x0000002e  xor eax,eax
+  0x00000030  jmp short 0000000000000032h
+  0x00000032  movq r11,xmm15
+  0x00000037  movq rbp,xmm9
+  0x0000003c  wrgsbase r11
+  0x00000041  ret

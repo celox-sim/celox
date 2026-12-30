@@ -254,33 +254,35 @@ fn emit_sparse_runtime_plane_copy(asm: &mut EmitAssembler) -> Result<(), IcedErr
     let mut below_two = asm.create_label();
     let mut done = asm.create_label();
 
+    // RCX is dead across all plane-copy calls in `emit_sparse_commit_worklist`,
+    // leaving RBP untouched when RBP holds the simulation state base.
     asm.cmp(r11, 8)?;
     asm.jb(tail)?;
-    asm.mov(rbp, qword_ptr(rsi))?;
-    asm.mov(qword_ptr(rdi), rbp)?;
+    asm.mov(rcx, qword_ptr(rsi))?;
+    asm.mov(qword_ptr(rdi), rcx)?;
     asm.jmp(done)?;
 
     asm.set_label(&mut tail)?;
     asm.test(r11, 4)?;
     asm.je(below_four)?;
-    asm.mov(ebp, dword_ptr(rsi))?;
-    asm.mov(dword_ptr(rdi), ebp)?;
+    asm.mov(ecx, dword_ptr(rsi))?;
+    asm.mov(dword_ptr(rdi), ecx)?;
     asm.add(rsi, 4)?;
     asm.add(rdi, 4)?;
 
     asm.set_label(&mut below_four)?;
     asm.test(r11, 2)?;
     asm.je(below_two)?;
-    asm.mov(bp, word_ptr(rsi))?;
-    asm.mov(word_ptr(rdi), bp)?;
+    asm.mov(cx, word_ptr(rsi))?;
+    asm.mov(word_ptr(rdi), cx)?;
     asm.add(rsi, 2)?;
     asm.add(rdi, 2)?;
 
     asm.set_label(&mut below_two)?;
     asm.test(r11, 1)?;
     asm.je(done)?;
-    asm.mov(bpl, byte_ptr(rsi))?;
-    asm.mov(byte_ptr(rdi), bpl)?;
+    asm.mov(cl, byte_ptr(rsi))?;
+    asm.mov(byte_ptr(rdi), cl)?;
     asm.set_label(&mut done)?;
     asm.nop()?;
     Ok(())

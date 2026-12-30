@@ -18,8 +18,8 @@ pub(super) fn emit_prologue(
         asm.movdqu(xmmword_ptr(rdi + save_offset), xmm15)?;
     }
     // The GPR allocator does not own vector registers. Preserve the used
-    // callee-saved GPRs outside that file. GS mode additionally preserves
-    // the caller's segment base; fallback mode borrows the saved R15.
+    // callee-saved GPRs outside that file. Segment modes additionally preserve
+    // the caller's segment base; RBP-based modes borrow the saved RBP.
     match (tick_loop, state_base) {
         (true, StateBaseStrategy::Fs) => {
             asm.rdfsbase(rax)?;
@@ -28,23 +28,23 @@ pub(super) fn emit_prologue(
                 rax,
             )?;
         }
-        (true, StateBaseStrategy::Gs) => {
+        (true, StateBaseStrategy::Gs | StateBaseStrategy::RbpGs) => {
             asm.rdgsbase(rax)?;
             asm.mov(
                 qword_ptr(rdi + arena.loop_segment_save.expect("loop segment save")),
                 rax,
             )?;
         }
-        (true, StateBaseStrategy::R15) => {}
+        (true, StateBaseStrategy::Rbp) => {}
         (false, StateBaseStrategy::Fs) => {
             asm.rdfsbase(rax)?;
             asm.movq(xmm15, rax)?;
         }
-        (false, StateBaseStrategy::Gs) => {
+        (false, StateBaseStrategy::Gs | StateBaseStrategy::RbpGs) => {
             asm.rdgsbase(rax)?;
             asm.movq(xmm15, rax)?;
         }
-        (false, StateBaseStrategy::R15) => {}
+        (false, StateBaseStrategy::Rbp) => {}
     }
     if let Some(base) = arena.loop_gpr_save_base {
         for (index, &reg) in arena.callee_saved.iter().enumerate() {
@@ -61,7 +61,11 @@ pub(super) fn emit_prologue(
     match state_base {
         StateBaseStrategy::Fs => asm.wrfsbase(rdi)?,
         StateBaseStrategy::Gs => asm.wrgsbase(rdi)?,
-        StateBaseStrategy::R15 => asm.mov(r15, rdi)?,
+        StateBaseStrategy::Rbp => asm.mov(rbp, rdi)?,
+        StateBaseStrategy::RbpGs => {
+            asm.wrgsbase(rdi)?;
+            asm.mov(rbp, rdi)?;
+        }
     }
     if let Some((_, register)) = context.frame {
         // A function unit takes its frame's address after the state
@@ -150,7 +154,27 @@ pub(super) fn emit_epilogue(
             xmmword_ptr(mem_operand(&context, BaseReg::SimState, save_offset)),
         )?;
     }
+    // Load any saved segment base from the arena while `rbp` still holds the
+    // simulation state pointer (and before `arena.callee_saved` restores `rbp`).
+    match (tick_loop, state_base) {
+        (true, StateBaseStrategy::Fs | StateBaseStrategy::Gs | StateBaseStrategy::RbpGs) => {
+            asm.mov(
+                r11,
+                qword_ptr(mem_operand(
+                    &context,
+                    BaseReg::SimState,
+                    arena.loop_segment_save.expect("loop segment save"),
+                )),
+            )?;
+        }
+        (false, StateBaseStrategy::Fs | StateBaseStrategy::Gs | StateBaseStrategy::RbpGs) => {
+            asm.movq(r11, xmm15)?;
+        }
+        (_, StateBaseStrategy::Rbp) => {}
+    }
     if let Some(base) = arena.loop_gpr_save_base {
+        // `CALLEE_SAVED` places `RBP` last so restoring it from `[rbp + ...]`
+        // is always the final memory load in the epilogue.
         for (index, &reg) in arena.callee_saved.iter().enumerate() {
             asm.mov(
                 preg_to_reg64(reg),
@@ -166,39 +190,10 @@ pub(super) fn emit_epilogue(
             asm.movq(preg_to_reg64(reg), saved_gpr_xmm(index))?;
         }
     }
-    match (tick_loop, state_base) {
-        (true, StateBaseStrategy::Fs) => {
-            asm.mov(
-                r11,
-                qword_ptr(mem_operand(
-                    &context,
-                    BaseReg::SimState,
-                    arena.loop_segment_save.expect("loop segment save"),
-                )),
-            )?;
-            asm.wrfsbase(r11)?;
-        }
-        (true, StateBaseStrategy::Gs) => {
-            asm.mov(
-                r11,
-                qword_ptr(mem_operand(
-                    &context,
-                    BaseReg::SimState,
-                    arena.loop_segment_save.expect("loop segment save"),
-                )),
-            )?;
-            asm.wrgsbase(r11)?;
-        }
-        (true, StateBaseStrategy::R15) => {}
-        (false, StateBaseStrategy::Fs) => {
-            asm.movq(r11, xmm15)?;
-            asm.wrfsbase(r11)?;
-        }
-        (false, StateBaseStrategy::Gs) => {
-            asm.movq(r11, xmm15)?;
-            asm.wrgsbase(r11)?;
-        }
-        (false, StateBaseStrategy::R15) => {}
+    match state_base {
+        StateBaseStrategy::Fs => asm.wrfsbase(r11)?,
+        StateBaseStrategy::Gs | StateBaseStrategy::RbpGs => asm.wrgsbase(r11)?,
+        StateBaseStrategy::Rbp => {}
     }
     if context.frame.is_some() {
         asm.add(rsp, stack_arena)?;

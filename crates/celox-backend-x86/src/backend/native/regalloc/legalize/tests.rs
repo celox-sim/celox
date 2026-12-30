@@ -66,7 +66,7 @@ fn perm_rows_never_match_the_reserved_state_base_register() {
     let amount = vregs.alloc();
     let result = vregs.alloc();
     let mut func = MFunction::new(vregs, vec![SpillDesc::transient(); 3]);
-    // Legacy shifts force a Perm boundary; the test features reserve R15
+    // Legacy shifts force a Perm boundary; the test features reserve RBP
     // for the state base.
     select_legacy_shifts(&mut func);
     assert_eq!(func.target_features.allocatable_register_count(), 14);
@@ -88,10 +88,10 @@ fn perm_rows_never_match_the_reserved_state_base_register() {
     let (_cfg, model) =
         materialize_constraint_perms(&mut func, &initial, super::super::NUM_REGS).unwrap();
     let boundary = &model.boundaries[0];
-    assert!(boundary.rows.iter().all(|row| !row.allows(PhysReg::R15)));
-    // Even a source that prefers R15 is matched elsewhere.
-    let matching = boundary.match_colors(|_| Some(PhysReg::R15)).unwrap();
-    assert!(matching.values().all(|&color| color != PhysReg::R15));
+    assert!(boundary.rows.iter().all(|row| !row.allows(PhysReg::RBP)));
+    // Even a source that prefers RBP is matched elsewhere.
+    let matching = boundary.match_colors(|_| Some(PhysReg::RBP)).unwrap();
+    assert!(matching.values().all(|&color| color != PhysReg::RBP));
 }
 
 #[test]

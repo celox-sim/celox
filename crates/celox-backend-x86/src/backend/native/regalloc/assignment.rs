@@ -89,11 +89,11 @@ pub const ALLOCATABLE_REGS: &[PhysReg] = &[
     PhysReg::R11,
     PhysReg::RCX,
     PhysReg::RBX,
-    PhysReg::RBP,
+    PhysReg::R15,
     PhysReg::R12,
     PhysReg::R13,
     PhysReg::R14,
-    PhysReg::R15,
+    PhysReg::RBP,
 ];
 
 /// The register that holds a function unit's frame address: the first one
@@ -263,9 +263,8 @@ pub fn clobbers(inst: &MInst) -> &'static [PhysReg] {
 }
 
 /// Reserved registers (the state base, a function unit's frame register) do
-/// not consume allocator capacity. The worklist caches the same state pointer
-/// in R15 on both target strategies; only the segment-base strategy makes R15
-/// an allocatable value to evict.
+/// not consume allocator capacity. Only registers in the function's
+/// allocatable prefix count toward eviction pressure.
 pub(super) fn allocatable_clobber_count(inst: &MInst, func: &MFunction) -> usize {
     let allocatable = &ALLOCATABLE_REGS[..func.allocatable_register_count()];
     clobbers(inst)

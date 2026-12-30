@@ -158,18 +158,20 @@ fn run(state_base: StateBaseStrategy, tick_loop: bool) {
 }
 
 #[test]
-fn extern_calls_preserve_live_values_with_an_r15_state_base() {
-    run(StateBaseStrategy::R15, false);
-    run(StateBaseStrategy::R15, true);
+fn extern_calls_preserve_live_values_with_an_rbp_state_base() {
+    run(StateBaseStrategy::Rbp, false);
+    run(StateBaseStrategy::Rbp, true);
 }
 
 #[test]
 fn extern_calls_preserve_live_values_with_a_segment_state_base() {
-    if X86Features::detect().state_base() != StateBaseStrategy::Gs {
+    if !X86Features::detect().state_base().uses_segment_base() {
         return;
     }
     run(StateBaseStrategy::Gs, false);
     run(StateBaseStrategy::Gs, true);
+    run(StateBaseStrategy::RbpGs, false);
+    run(StateBaseStrategy::RbpGs, true);
 }
 
 /// Word of the kernel test's state that counts the kernel's calls.
@@ -187,9 +189,10 @@ extern "sysv64" fn kernel_with_status(state: *mut u8) -> i64 {
 
 #[test]
 fn native_kernel_calls_preserve_live_values_and_propagate_signed_status() {
-    let mut strategies = vec![StateBaseStrategy::R15];
-    if X86Features::detect().state_base() == StateBaseStrategy::Gs {
+    let mut strategies = vec![StateBaseStrategy::Rbp];
+    if X86Features::detect().state_base().uses_segment_base() {
         strategies.push(StateBaseStrategy::Gs);
+        strategies.push(StateBaseStrategy::RbpGs);
     }
     for strategy in strategies {
         for tick_loop in [false, true] {
@@ -302,7 +305,7 @@ fn generated_kernel(
 #[test]
 fn generated_callee_spills_do_not_overwrite_live_caller_values() {
     const STATE_SIZE: usize = 4096;
-    let mut child = generated_kernel(StateBaseStrategy::R15, 1024, None);
+    let mut child = generated_kernel(StateBaseStrategy::Rbp, 1024, None);
     let allocation = regalloc::run_regalloc(&mut child).unwrap();
     assert!(allocation.spill_frame_size > 0, "callee must really spill");
     let plan = SsaDestructionPlan::build(&child, &allocation.assignment).unwrap();
@@ -317,7 +320,7 @@ fn generated_callee_spills_do_not_overwrite_live_caller_values() {
     )
     .unwrap();
     let child_jit = JitCode::new(&child_code.code).unwrap();
-    let mut caller = generated_kernel(StateBaseStrategy::R15, BASE, Some(0));
+    let mut caller = generated_kernel(StateBaseStrategy::Rbp, BASE, Some(0));
     let allocation = regalloc::run_regalloc(&mut caller).unwrap();
     assert!(
         allocation.spill_frame_size > 0,
@@ -406,9 +409,10 @@ fn private_regions_propagate_status_and_preserve_live_values() {
 fn nested_kernels(regions: bool) {
     const STATE_SIZE: usize = 4096;
     const COMPLETED: usize = 2048;
-    let mut strategies = vec![StateBaseStrategy::R15];
-    if X86Features::detect().state_base() == StateBaseStrategy::Gs {
+    let mut strategies = vec![StateBaseStrategy::Rbp];
+    if X86Features::detect().state_base().uses_segment_base() {
         strategies.push(StateBaseStrategy::Gs);
+        strategies.push(StateBaseStrategy::RbpGs);
     }
     for strategy in strategies {
         for tick_loop in [false, true] {
@@ -537,9 +541,10 @@ fn region_crosses_the_host_abi_only_for_an_actual_extern() {
 fn dual_entry_trampoline_runs_from_both_host_and_region_callers() {
     const STATE_SIZE: usize = 4096;
     const COMPLETED: usize = 2048;
-    let mut strategies = vec![StateBaseStrategy::R15];
-    if X86Features::detect().state_base() == StateBaseStrategy::Gs {
+    let mut strategies = vec![StateBaseStrategy::Rbp];
+    if X86Features::detect().state_base().uses_segment_base() {
         strategies.push(StateBaseStrategy::Gs);
+        strategies.push(StateBaseStrategy::RbpGs);
     }
     for strategy in strategies {
         for status in [0i64, 9] {
@@ -619,7 +624,7 @@ fn dual_entry_trampoline_runs_from_both_host_and_region_callers() {
 
 #[test]
 fn generated_callee_arena_overflow_is_rejected() {
-    let mut caller = generated_kernel(StateBaseStrategy::R15, BASE, Some(0));
+    let mut caller = generated_kernel(StateBaseStrategy::Rbp, BASE, Some(0));
     let allocation = regalloc::run_regalloc(&mut caller).unwrap();
     let result = emit_with_callees(
         &caller,

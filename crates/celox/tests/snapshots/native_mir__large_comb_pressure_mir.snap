@@ -317,28 +317,29 @@ bb0:
   store.i32 [sim + 168], v48
   v49 = add.w32 v38, v19
   store.i32 [sim + 172], v49
-  v50 = add.w32 v38, v21
+  v59 = load.i32 [sim + 92]
+  v50 = add.w32 v38, v59
   store.i32 [sim + 176], v50
-  v59 = load.i32 [sim + 96]
-  v51 = add.w32 v38, v59
+  v60 = load.i32 [sim + 96]
+  v51 = add.w32 v38, v60
   store.i32 [sim + 180], v51
-  v60 = load.i32 [sim + 100]
-  v52 = add.w32 v38, v60
+  v61 = load.i32 [sim + 100]
+  v52 = add.w32 v38, v61
   store.i32 [sim + 184], v52
-  v61 = load.i32 [sim + 104]
-  v53 = add.w32 v38, v61
+  v62 = load.i32 [sim + 104]
+  v53 = add.w32 v38, v62
   store.i32 [sim + 188], v53
-  v62 = load.i32 [sim + 108]
-  v54 = add.w32 v38, v62
+  v63 = load.i32 [sim + 108]
+  v54 = add.w32 v38, v63
   store.i32 [sim + 192], v54
-  v63 = load.i32 [sim + 112]
-  v55 = add.w32 v38, v63
+  v64 = load.i32 [sim + 112]
+  v55 = add.w32 v38, v64
   store.i32 [sim + 196], v55
-  v64 = load.i32 [sim + 116]
-  v56 = add.w32 v38, v64
+  v65 = load.i32 [sim + 116]
+  v56 = add.w32 v38, v65
   store.i32 [sim + 200], v56
-  v65 = load.i32 [sim + 120]
-  v57 = add.w32 v38, v65
+  v66 = load.i32 [sim + 120]
+  v57 = add.w32 v38, v66
   store.i32 [sim + 204], v57
   v58 = add.w32 v38, v37
   store.i32 [sim + 208], v58
@@ -362,27 +363,27 @@ Register assignment:
   v14 -> rsi
   v15 -> rbx
   v16 -> rsi
-  v17 -> rbp
+  v17 -> r15
   v18 -> rsi
   v19 -> r12
   v20 -> rsi
   v21 -> r13
   v22 -> rsi
-  v23 -> r14
+  v23 -> r13
   v24 -> rsi
-  v25 -> r14
+  v25 -> r13
   v26 -> rsi
-  v27 -> r14
+  v27 -> r13
   v28 -> rsi
-  v29 -> r14
+  v29 -> r13
   v30 -> rsi
-  v31 -> r14
+  v31 -> r13
   v32 -> rsi
-  v33 -> r14
+  v33 -> r13
   v34 -> rsi
-  v35 -> r14
+  v35 -> r13
   v36 -> rsi
-  v37 -> r14
+  v37 -> r13
   v38 -> rsi
   v39 -> rax
   v40 -> rdx
@@ -393,9 +394,9 @@ Register assignment:
   v45 -> r11
   v46 -> rcx
   v47 -> rbx
-  v48 -> rbp
+  v48 -> r15
   v49 -> r12
-  v50 -> r13
+  v50 -> rax
   v51 -> rax
   v52 -> rax
   v53 -> rax
@@ -411,104 +412,106 @@ Register assignment:
   v63 -> rax
   v64 -> rax
   v65 -> rax
+  v66 -> rax
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
   0x00000005  movq xmm15,rax
   0x0000000a  movq xmm9,rbx
-  0x0000000f  movq xmm10,rbp
-  0x00000014  movq xmm11,r12
-  0x00000019  movq xmm12,r13
-  0x0000001e  movq xmm13,r14
+  0x0000000f  movq xmm10,r12
+  0x00000014  movq xmm11,r13
+  0x00000019  movq xmm12,r15
+  0x0000001e  movq xmm13,rbp
   0x00000023  wrgsbase rdi
+  0x00000028  mov rbp,rdi
 bb0:
-  0x00000028  mov eax,[gs:30h]
-  0x00000030  mov edx,[gs:34h]
-  0x00000038  mov esi,eax
-  0x0000003a  xor esi,edx
-  0x0000003c  mov edi,[gs:38h]
-  0x00000044  xor esi,edi
-  0x00000046  mov r8d,[gs:3Ch]
-  0x0000004f  xor esi,r8d
-  0x00000052  mov r9d,[gs:40h]
-  0x0000005b  xor esi,r9d
-  0x0000005e  mov r10d,[gs:44h]
-  0x00000067  xor esi,r10d
-  0x0000006a  mov r11d,[gs:48h]
-  0x00000073  xor esi,r11d
-  0x00000076  mov ecx,[gs:4Ch]
-  0x0000007e  xor esi,ecx
-  0x00000080  mov ebx,[gs:50h]
-  0x00000088  xor esi,ebx
-  0x0000008a  mov ebp,[gs:54h]
-  0x00000092  xor esi,ebp
-  0x00000094  mov r12d,[gs:58h]
-  0x0000009d  xor esi,r12d
-  0x000000a0  mov r13d,[gs:5Ch]
-  0x000000a9  xor esi,r13d
-  0x000000ac  xor esi,[gs:60h]
-  0x000000b4  xor esi,[gs:64h]
-  0x000000bc  xor esi,[gs:68h]
-  0x000000c4  xor esi,[gs:6Ch]
-  0x000000cc  xor esi,[gs:70h]
-  0x000000d4  xor esi,[gs:74h]
-  0x000000dc  xor esi,[gs:78h]
-  0x000000e4  mov r14d,[gs:7Ch]
-  0x000000ed  xor esi,r14d
-  0x000000f0  mov [gs:80h],esi
-  0x000000f8  add eax,esi
-  0x000000fa  mov [gs:84h],eax
-  0x00000102  add edx,esi
-  0x00000104  mov [gs:88h],edx
-  0x0000010c  add edi,esi
-  0x0000010e  mov [gs:8Ch],edi
-  0x00000116  add r8d,esi
-  0x00000119  mov [gs:90h],r8d
-  0x00000122  add r9d,esi
-  0x00000125  mov [gs:94h],r9d
-  0x0000012e  add r10d,esi
-  0x00000131  mov [gs:98h],r10d
-  0x0000013a  add r11d,esi
-  0x0000013d  mov [gs:9Ch],r11d
-  0x00000146  add ecx,esi
-  0x00000148  mov [gs:0A0h],ecx
-  0x00000150  add ebx,esi
-  0x00000152  mov [gs:0A4h],ebx
-  0x0000015a  add ebp,esi
-  0x0000015c  mov [gs:0A8h],ebp
-  0x00000164  add r12d,esi
-  0x00000167  mov [gs:0ACh],r12d
-  0x00000170  add r13d,esi
-  0x00000173  mov [gs:0B0h],r13d
-  0x0000017c  mov eax,esi
-  0x0000017e  add eax,[gs:60h]
-  0x00000186  mov [gs:0B4h],eax
-  0x0000018e  mov eax,esi
-  0x00000190  add eax,[gs:64h]
-  0x00000198  mov [gs:0B8h],eax
-  0x000001a0  mov eax,esi
-  0x000001a2  add eax,[gs:68h]
-  0x000001aa  mov [gs:0BCh],eax
-  0x000001b2  mov eax,esi
-  0x000001b4  add eax,[gs:6Ch]
-  0x000001bc  mov [gs:0C0h],eax
-  0x000001c4  mov eax,esi
-  0x000001c6  add eax,[gs:70h]
-  0x000001ce  mov [gs:0C4h],eax
-  0x000001d6  mov eax,esi
-  0x000001d8  add eax,[gs:74h]
-  0x000001e0  mov [gs:0C8h],eax
-  0x000001e8  mov eax,esi
-  0x000001ea  add eax,[gs:78h]
-  0x000001f2  mov [gs:0CCh],eax
-  0x000001fa  add esi,r14d
-  0x000001fd  mov [gs:0D0h],esi
-  0x00000205  xor eax,eax
-  0x00000207  jmp short 0000000000000209h
-  0x00000209  movq r14,xmm13
-  0x0000020e  movq r13,xmm12
-  0x00000213  movq r12,xmm11
-  0x00000218  movq rbp,xmm10
-  0x0000021d  movq rbx,xmm9
-  0x00000222  movq r11,xmm15
-  0x00000227  wrgsbase r11
-  0x0000022c  ret
+  0x0000002b  mov eax,[rbp+30h]
+  0x0000002e  mov edx,[rbp+34h]
+  0x00000031  mov esi,eax
+  0x00000033  xor esi,edx
+  0x00000035  mov edi,[rbp+38h]
+  0x00000038  xor esi,edi
+  0x0000003a  mov r8d,[rbp+3Ch]
+  0x0000003e  xor esi,r8d
+  0x00000041  mov r9d,[rbp+40h]
+  0x00000045  xor esi,r9d
+  0x00000048  mov r10d,[rbp+44h]
+  0x0000004c  xor esi,r10d
+  0x0000004f  mov r11d,[rbp+48h]
+  0x00000053  xor esi,r11d
+  0x00000056  mov ecx,[rbp+4Ch]
+  0x00000059  xor esi,ecx
+  0x0000005b  mov ebx,[rbp+50h]
+  0x0000005e  xor esi,ebx
+  0x00000060  mov r15d,[rbp+54h]
+  0x00000064  xor esi,r15d
+  0x00000067  mov r12d,[rbp+58h]
+  0x0000006b  xor esi,r12d
+  0x0000006e  xor esi,[rbp+5Ch]
+  0x00000071  xor esi,[rbp+60h]
+  0x00000074  xor esi,[rbp+64h]
+  0x00000077  xor esi,[rbp+68h]
+  0x0000007a  xor esi,[rbp+6Ch]
+  0x0000007d  xor esi,[rbp+70h]
+  0x00000080  xor esi,[rbp+74h]
+  0x00000083  xor esi,[rbp+78h]
+  0x00000086  mov r13d,[rbp+7Ch]
+  0x0000008a  xor esi,r13d
+  0x0000008d  mov [rbp+80h],esi
+  0x00000093  add eax,esi
+  0x00000095  mov [rbp+84h],eax
+  0x0000009b  add edx,esi
+  0x0000009d  mov [rbp+88h],edx
+  0x000000a3  add edi,esi
+  0x000000a5  mov [rbp+8Ch],edi
+  0x000000ab  add r8d,esi
+  0x000000ae  mov [rbp+90h],r8d
+  0x000000b5  add r9d,esi
+  0x000000b8  mov [rbp+94h],r9d
+  0x000000bf  add r10d,esi
+  0x000000c2  mov [rbp+98h],r10d
+  0x000000c9  add r11d,esi
+  0x000000cc  mov [rbp+9Ch],r11d
+  0x000000d3  add ecx,esi
+  0x000000d5  mov [rbp+0A0h],ecx
+  0x000000db  add ebx,esi
+  0x000000dd  mov [rbp+0A4h],ebx
+  0x000000e3  add r15d,esi
+  0x000000e6  mov [rbp+0A8h],r15d
+  0x000000ed  add r12d,esi
+  0x000000f0  mov [rbp+0ACh],r12d
+  0x000000f7  mov eax,esi
+  0x000000f9  add eax,[rbp+5Ch]
+  0x000000fc  mov [rbp+0B0h],eax
+  0x00000102  mov eax,esi
+  0x00000104  add eax,[rbp+60h]
+  0x00000107  mov [rbp+0B4h],eax
+  0x0000010d  mov eax,esi
+  0x0000010f  add eax,[rbp+64h]
+  0x00000112  mov [rbp+0B8h],eax
+  0x00000118  mov eax,esi
+  0x0000011a  add eax,[rbp+68h]
+  0x0000011d  mov [rbp+0BCh],eax
+  0x00000123  mov eax,esi
+  0x00000125  add eax,[rbp+6Ch]
+  0x00000128  mov [rbp+0C0h],eax
+  0x0000012e  mov eax,esi
+  0x00000130  add eax,[rbp+70h]
+  0x00000133  mov [rbp+0C4h],eax
+  0x00000139  mov eax,esi
+  0x0000013b  add eax,[rbp+74h]
+  0x0000013e  mov [rbp+0C8h],eax
+  0x00000144  mov eax,esi
+  0x00000146  add eax,[rbp+78h]
+  0x00000149  mov [rbp+0CCh],eax
+  0x0000014f  add esi,r13d
+  0x00000152  mov [rbp+0D0h],esi
+  0x00000158  xor eax,eax
+  0x0000015a  jmp short 000000000000015Ch
+  0x0000015c  movq r11,xmm15
+  0x00000161  movq rbp,xmm13
+  0x00000166  movq r15,xmm12
+  0x0000016b  movq r13,xmm11
+  0x00000170  movq r12,xmm10
+  0x00000175  movq rbx,xmm9
+  0x0000017a  wrgsbase r11
+  0x0000017f  ret
