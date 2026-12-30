@@ -747,6 +747,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         if plan.uses_waves() && plan.lazy.take().is_some() {
             plan.lazy_disabled_reason = Some("waves");
         }
+        self.drop_redundant_eager(plan);
         self.incremental_settle(plan, comb_slicer);
         tracing::debug!(target: "celox::scheduler",
                 incremental_instructions = plan.incremental.as_ref().map(|cone| cone.units.iter().flat_map(instructions).count()),

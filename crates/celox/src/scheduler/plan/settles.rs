@@ -368,6 +368,186 @@ impl<'a> PlanBuilder<'a, '_> {
         self.found.lazy_disabled_reason = lazy_disabled_reason;
     }
 
+    /// Omit the eager slice of a deferred settle when no writer can mutate any
+    /// settle input while a settle is pending. Every full settle then runs on
+    /// the exact same inputs an eager settle would have seen, so keeping the
+    /// eager slice only repeats combinational work on every cycle.
+    pub(super) fn drop_redundant_eager(&self, plan: &mut Plan<'_>) {
+        if plan.lazy.as_ref().is_none_or(|lazy| lazy.eager.is_empty()) {
+            return;
+        }
+        let Some(reads) = plan.settle_reads.as_ref() else {
+            return;
+        };
+        let schema = self.schema;
+        let sir = self.sir;
+        let storage = home(self.shared);
+        if !self.found.watched_comb.is_empty()
+            || plan.uses_waves()
+            || plan.observers.is_some()
+            || schema.settle_partitions.is_some()
+            || self.program.runtime.testbench.is_some()
+            || !plan.nba_processes.is_empty()
+            || !plan.service_processes.is_empty()
+            || !plan.inactive.is_empty()
+            || !schema.wait_sites.is_empty()
+            || !schema.sample_shadows.is_empty()
+            || schema
+                .time_slots
+                .iter()
+                .any(|&slot| reads.contains(&storage(slot)))
+        {
+            return;
+        }
+        let unit_writes_reads = |unit: &Unit, ignored_status: Option<AbsoluteAddr>| {
+            instructions(unit).any(|inst| {
+                inst.state_writes().objects().is_none()
+                    || written_storage(inst).any(|write| {
+                        let home = storage(write.absolute_addr());
+                        ignored_status != Some(home) && reads.contains(&home)
+                    })
+            })
+        };
+        for (index, kernel) in plan.kernels.iter().enumerate() {
+            let Some(kernel) = kernel else {
+                continue;
+            };
+            let unit = &sir.processes[index];
+            let status = schema.processes[index].status;
+            // `startup_ready_path` reads only `|status` (0 -> nonzero once at
+            // startup, since `ProcessStatus::code` is never zero). Updating a
+            // kernel's own status slot never mutates an active settle input.
+            let bad_writes = unit_writes_reads(unit, Some(storage(status)));
+            let bad_status = [
+                ProcessStatus::AssertionObserved,
+                ProcessStatus::AssertionReactive,
+                ProcessStatus::DeferActive,
+                ProcessStatus::PublishOutput,
+            ]
+            .into_iter()
+            .any(|kind| returns_status(unit, status, kind));
+            if kernel.wait.is_some() || bad_writes || bad_status {
+                return;
+            }
+        }
+        if plan.clocks.iter().any(|&index| {
+            let event = &plan.events[index];
+            reads.contains(&storage(event.signal))
+                || event
+                    .aliases
+                    .as_ref()
+                    .is_some_and(|units| units.iter().any(|u| unit_writes_reads(u, None)))
+        }) {
+            return;
+        }
+        let comb_stores = &self.found.comb_stores;
+        let finish_sites = &plan.finish_sites;
+        let ends = |unit: &Unit| fails(unit) || emits_finish(unit, finish_sites);
+        let reads_comb =
+            |unit: &Unit| loads(unit).any(|source| comb_stores.contains(&storage(source)));
+        let observes = |unit: &Unit| reads_comb(unit) || ends(unit);
+        let mut new_guards = Vec::with_capacity(plan.events.len());
+        let mut new_domains = Vec::with_capacity(plan.events.len());
+        for event in &plan.events {
+            let guard = if event.eval_apply.iter().any(ends)
+                && let (Some(eval), Some(apply)) =
+                    (event.eval_only.as_deref(), event.apply.as_deref())
+            {
+                termination_guard::TerminationGuard::extract(
+                    eval,
+                    apply,
+                    finish_sites,
+                    self.shared,
+                    &schema.extern_functions,
+                    comb_stores,
+                )
+            } else {
+                None
+            };
+            let domain = if event.eval_apply.iter().any(ends)
+                && (event.eval_only.is_none()
+                    || event.apply.is_none()
+                    || guard.as_ref().is_none_or(|g| g.reads_deferred_comb))
+            {
+                DomainSettle::Settled
+            } else if !event.eval_apply.iter().any(reads_comb) {
+                DomainSettle::Pending
+            } else if !event.clock {
+                DomainSettle::Settled
+            } else {
+                let entry = celox_sir::UpdateEntry::FromInputs;
+                let aliased = sir.updates.groups(entry).any(|(key, _)| {
+                    *key != event.canonical && self.topology.canonical(*key) == event.canonical
+                });
+                match sir.updates.at(&event.canonical, entry) {
+                    Some(units) if !aliased => DomainSettle::Fused(units.clone()),
+                    _ => DomainSettle::Settled,
+                }
+            };
+            new_guards.push(guard);
+            new_domains.push(domain);
+        }
+        let new_several = plan.events.iter().any(|event| {
+            event
+                .eval_only
+                .iter()
+                .chain(&event.apply)
+                .flat_map(|units| units.iter())
+                .any(observes)
+        });
+        let edged = plan.edged();
+        let mut any_domain_writes_reads = false;
+        for &index in &edged {
+            let event = &plan.events[index];
+            let writes_reads = event
+                .eval_apply
+                .iter()
+                .chain(event.eval_only.iter().flat_map(|u| u.iter()))
+                .chain(event.apply.iter().flat_map(|u| u.iter()))
+                .chain(event.aliases.iter().flat_map(|u| u.iter()))
+                .any(|u| unit_writes_reads(u, None));
+            if writes_reads {
+                any_domain_writes_reads = true;
+                if !matches!(new_domains[index], DomainSettle::Settled) {
+                    return;
+                }
+            }
+        }
+        if edged.len() >= 2 && any_domain_writes_reads && !new_several {
+            return;
+        }
+        let new_kernels = plan
+            .kernels
+            .iter()
+            .enumerate()
+            .map(|(index, kernel)| {
+                let unit = &sir.processes[index];
+                kernel.is_some()
+                    && (observes(unit)
+                        || !statuses_only(
+                            unit,
+                            schema.processes[index].status,
+                            &[
+                                ProcessStatus::Delay,
+                                ProcessStatus::InactiveDelay,
+                                ProcessStatus::Wait,
+                                ProcessStatus::Pending,
+                                ProcessStatus::Nba,
+                                ProcessStatus::Done,
+                            ],
+                        ))
+            })
+            .collect();
+        for (event, guard) in plan.events.iter_mut().zip(new_guards) {
+            event.termination_guard = guard;
+        }
+        let lazy = plan.lazy.as_mut().unwrap();
+        lazy.eager.clear();
+        lazy.domains = new_domains;
+        lazy.several = new_several;
+        lazy.kernels = new_kernels;
+    }
+
     /// The cone of the settle a single clock write invalidates, when it is
     /// small enough to run alone (see [`Incremental`]).
     pub(super) fn incremental_settle<F: FnOnce() -> CombSlicer<'a>>(
