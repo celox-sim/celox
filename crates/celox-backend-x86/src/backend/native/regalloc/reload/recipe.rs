@@ -291,6 +291,14 @@ pub(in super::super) enum PureRecipe {
         source: VReg,
         immediate: u64,
     },
+    XorImm64 {
+        source: VReg,
+        immediate: u64,
+    },
+    XorImm32 {
+        source: VReg,
+        immediate: u32,
+    },
     ShrImm64 {
         source: VReg,
         immediate: u8,
@@ -334,6 +342,8 @@ impl PureRecipe {
             | Self::AndImm64 { source, .. }
             | Self::AndImm32 { source, .. }
             | Self::OrImm64 { source, .. }
+            | Self::XorImm64 { source, .. }
+            | Self::XorImm32 { source, .. }
             | Self::ShrImm64 { source, .. }
             | Self::ShlImm64 { source, .. }
             | Self::SarImm64 { source, .. }
@@ -354,6 +364,8 @@ impl PureRecipe {
             Self::AndImm64 { immediate, .. } => PureStep::AndImm64 { immediate },
             Self::AndImm32 { immediate, .. } => PureStep::AndImm32 { immediate },
             Self::OrImm64 { immediate, .. } => PureStep::OrImm64 { immediate },
+            Self::XorImm64 { immediate, .. } => PureStep::XorImm64 { immediate },
+            Self::XorImm32 { immediate, .. } => PureStep::XorImm32 { immediate },
             Self::ShrImm64 { immediate, .. } => PureStep::ShrImm64 { immediate },
             Self::ShlImm64 { immediate, .. } => PureStep::ShlImm64 { immediate },
             Self::SarImm64 { immediate, .. } => PureStep::SarImm64 { immediate },
@@ -377,6 +389,8 @@ pub(in super::super) enum PureStep {
     AndImm64 { immediate: u64 },
     AndImm32 { immediate: u32 },
     OrImm64 { immediate: u64 },
+    XorImm64 { immediate: u64 },
+    XorImm32 { immediate: u32 },
     ShrImm64 { immediate: u8 },
     ShlImm64 { immediate: u8 },
     SarImm64 { immediate: u8 },
@@ -418,6 +432,16 @@ pub(in super::super) fn materialize_pure_step(step: PureStep, dst: VReg, source:
             imm: immediate,
         },
         PureStep::OrImm64 { immediate } => MInst::OrImm {
+            dst,
+            src: source,
+            imm: immediate,
+        },
+        PureStep::XorImm64 { immediate } => MInst::XorImm {
+            dst,
+            src: source,
+            imm: immediate,
+        },
+        PureStep::XorImm32 { immediate } => MInst::XorImm32 {
             dst,
             src: source,
             imm: immediate,

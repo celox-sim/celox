@@ -730,5 +730,212 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
     edits.apply(&mut func.blocks);
 }
 
+/// Fold remaining narrow bitwise and 1-bit boolean idioms after BMI1 `andn`
+/// and De Morgan tree balancing have already run:
+///
+/// - `(~x) & mask` -> `x ^ mask` (`XorImm32`) when `x` has no possible one-bits
+///   outside `mask` (`possible_ones[x] & !mask == 0`).
+/// - `(-x) & 1` -> `x` when `possible_ones[x] <= 1`, else `x & 1`.
+/// - `(x != 0)` / `(x == 1)` -> `x` when `possible_ones[x] <= 1`.
+/// - `(x == 0)` / `(x != 1)` -> `x ^ 1` (`XorImm32`) when `possible_ones[x] <= 1`
+///   and the comparison is not exclusively consumed by a `Branch`/`Select`
+///   condition that can reuse flags directly.
+/// - `XorImm` / `XorImm32` zero-identity and adjacent chain collapsing.
+pub(super) fn fold_one_bit_idioms(func: &mut MFunction) {
+    let value_count = func.vregs.count() as usize;
+    let mut constants: HashMap<VReg, u64> = HashMap::default();
+    let mut bit_nots: HashMap<VReg, VReg> = HashMap::default();
+    let mut negs: HashMap<VReg, VReg> = HashMap::default();
+    let mut xor_imms: HashMap<VReg, (VReg, u64)> = HashMap::default();
+    let mut xor_imms32: HashMap<VReg, (VReg, u32)> = HashMap::default();
+    let mut use_counts = vec![0usize; value_count];
+    let mut cond_only_uses = vec![0usize; value_count];
+
+    for block in &func.blocks {
+        for phi in &block.phis {
+            for &(_, src) in &phi.sources {
+                use_counts[src.0 as usize] += 1;
+            }
+        }
+        for inst in &block.insts {
+            for src in inst.uses() {
+                use_counts[src.0 as usize] += 1;
+            }
+            match *inst {
+                MInst::Branch { cond, .. } => {
+                    cond_only_uses[cond.0 as usize] += 1;
+                }
+                MInst::Select {
+                    cond,
+                    true_val,
+                    false_val,
+                    ..
+                } if cond != true_val && cond != false_val => {
+                    cond_only_uses[cond.0 as usize] += 1;
+                }
+                MInst::LoadImm { dst, value } => {
+                    constants.insert(dst, value);
+                }
+                MInst::BitNot { dst, src } => {
+                    bit_nots.insert(dst, src);
+                }
+                MInst::Neg { dst, src } => {
+                    negs.insert(dst, src);
+                }
+                MInst::XorImm { dst, src, imm } => {
+                    xor_imms.insert(dst, (src, imm));
+                }
+                MInst::XorImm32 { dst, src, imm } => {
+                    xor_imms32.insert(dst, (src, imm));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let possible_ones = global_possible_one_bits(func, &constants);
+    let bits = |v: VReg| possible_bits(v, &possible_ones, &constants);
+    let is_single_cond =
+        |v: VReg| use_counts[v.0 as usize] == 1 && cond_only_uses[v.0 as usize] == 1;
+
+    for block in &mut func.blocks {
+        for inst in &mut block.insts {
+            match *inst {
+                MInst::AndImm32 { dst, src, imm } => {
+                    if let Some(&orig) = bit_nots.get(&src)
+                        && (bits(orig) & !u64::from(imm)) == 0
+                    {
+                        *inst = if imm == 0 {
+                            MInst::LoadImm { dst, value: 0 }
+                        } else {
+                            MInst::XorImm32 {
+                                dst,
+                                src: orig,
+                                imm,
+                            }
+                        };
+                    } else if imm == 1
+                        && let Some(&orig) = negs.get(&src)
+                    {
+                        *inst = if bits(orig) <= 1 {
+                            MInst::Mov { dst, src: orig }
+                        } else {
+                            MInst::AndImm32 {
+                                dst,
+                                src: orig,
+                                imm: 1,
+                            }
+                        };
+                    }
+                }
+                MInst::AndImm { dst, src, imm } => {
+                    if let Some(&orig) = bit_nots.get(&src)
+                        && imm <= u64::from(u32::MAX)
+                        && (bits(orig) & !imm) == 0
+                    {
+                        *inst = if imm == 0 {
+                            MInst::LoadImm { dst, value: 0 }
+                        } else {
+                            MInst::XorImm32 {
+                                dst,
+                                src: orig,
+                                imm: imm as u32,
+                            }
+                        };
+                    } else if imm == 1
+                        && let Some(&orig) = negs.get(&src)
+                    {
+                        *inst = if bits(orig) <= 1 {
+                            MInst::Mov { dst, src: orig }
+                        } else {
+                            MInst::AndImm32 {
+                                dst,
+                                src: orig,
+                                imm: 1,
+                            }
+                        };
+                    }
+                }
+                MInst::CmpImm {
+                    dst,
+                    lhs,
+                    imm: 0,
+                    kind: CmpKind::Ne,
+                }
+                | MInst::CmpImm {
+                    dst,
+                    lhs,
+                    imm: 1,
+                    kind: CmpKind::Eq,
+                } if bits(lhs) <= 1 => {
+                    *inst = MInst::Mov { dst, src: lhs };
+                }
+                MInst::CmpImm {
+                    dst,
+                    lhs,
+                    imm: 0,
+                    kind: CmpKind::Eq,
+                }
+                | MInst::CmpImm {
+                    dst,
+                    lhs,
+                    imm: 1,
+                    kind: CmpKind::Ne,
+                } if bits(lhs) <= 1 && !is_single_cond(dst) => {
+                    *inst = MInst::XorImm32 {
+                        dst,
+                        src: lhs,
+                        imm: 1,
+                    };
+                }
+                MInst::XorImm { dst, src, imm } => {
+                    if imm == 0 {
+                        *inst = MInst::Mov { dst, src };
+                    } else if let Some(&(orig, prev)) = xor_imms.get(&src) {
+                        let combined = prev ^ imm;
+                        if combined == 0 {
+                            *inst = MInst::Mov { dst, src: orig };
+                        } else if sign_extended_i32(combined).is_some() {
+                            *inst = MInst::XorImm {
+                                dst,
+                                src: orig,
+                                imm: combined,
+                            };
+                        }
+                    }
+                }
+                MInst::XorImm32 { dst, src, imm } => {
+                    if imm == 0 {
+                        *inst = MInst::Mov32 { dst, src };
+                    } else if let Some(&(orig, prev)) = xor_imms32.get(&src) {
+                        let combined = prev ^ imm;
+                        *inst = if combined == 0 {
+                            MInst::Mov32 { dst, src: orig }
+                        } else {
+                            MInst::XorImm32 {
+                                dst,
+                                src: orig,
+                                imm: combined,
+                            }
+                        };
+                    } else if let Some(&(orig, prev)) = xor_imms.get(&src) {
+                        let combined = (prev as u32) ^ imm;
+                        *inst = if combined == 0 {
+                            MInst::Mov32 { dst, src: orig }
+                        } else {
+                            MInst::XorImm32 {
+                                dst,
+                                src: orig,
+                                imm: combined,
+                            }
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

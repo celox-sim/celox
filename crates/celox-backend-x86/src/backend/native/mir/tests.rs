@@ -403,6 +403,24 @@ fn use_cases() -> Vec<UseCase> {
             expected: vec![a],
         },
         UseCase {
+            name: "XorImm",
+            inst: MInst::XorImm {
+                dst,
+                src: a,
+                imm: 0xff,
+            },
+            expected: vec![a],
+        },
+        UseCase {
+            name: "XorImm32",
+            inst: MInst::XorImm32 {
+                dst,
+                src: a,
+                imm: 0xff,
+            },
+            expected: vec![a],
+        },
+        UseCase {
             name: "ShrImm",
             inst: MInst::ShrImm {
                 dst,
@@ -634,7 +652,7 @@ fn uses_reports_every_use_operand_for_every_instruction_variant() {
     let cases = use_cases();
     assert_eq!(
         cases.len(),
-        57,
+        59,
         "the MInst variant table must stay exhaustive"
     );
 

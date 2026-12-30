@@ -1050,6 +1050,10 @@ pub enum MInst {
     AndImm32 { dst: VReg, src: VReg, imm: u32 },
     /// dst = src | imm
     OrImm { dst: VReg, src: VReg, imm: u64 },
+    /// dst = src ^ imm (full 64-bit word; imm must fit in sign-extended i32)
+    XorImm { dst: VReg, src: VReg, imm: u64 },
+    /// `dst = zero_extend((src ^ imm)[31:0])`
+    XorImm32 { dst: VReg, src: VReg, imm: u32 },
     /// dst = src >> imm (logical)
     ShrImm { dst: VReg, src: VReg, imm: u8 },
     /// dst = src << imm
@@ -1444,6 +1448,8 @@ impl fmt::Display for MInst {
                 write!(f, "{dst} = and.w32 {src}, {imm:#x}")
             }
             MInst::OrImm { dst, src, imm } => write!(f, "{dst} = or {src}, {imm:#x}"),
+            MInst::XorImm { dst, src, imm } => write!(f, "{dst} = xor {src}, {imm:#x}"),
+            MInst::XorImm32 { dst, src, imm } => write!(f, "{dst} = xor.w32 {src}, {imm:#x}"),
             MInst::ShrImm { dst, src, imm } => write!(f, "{dst} = shr {src}, {imm}"),
             MInst::ShlImm { dst, src, imm } => write!(f, "{dst} = shl {src}, {imm}"),
             MInst::SarImm { dst, src, imm } => write!(f, "{dst} = sar {src}, {imm}"),
@@ -1647,6 +1653,8 @@ impl MInst {
             | MInst::AndImm { dst, .. }
             | MInst::AndImm32 { dst, .. }
             | MInst::OrImm { dst, .. }
+            | MInst::XorImm { dst, .. }
+            | MInst::XorImm32 { dst, .. }
             | MInst::ShrImm { dst, .. }
             | MInst::ShlImm { dst, .. }
             | MInst::SarImm { dst, .. }
@@ -1741,6 +1749,8 @@ impl MInst {
             | MInst::AndImm { dst, .. }
             | MInst::AndImm32 { dst, .. }
             | MInst::OrImm { dst, .. }
+            | MInst::XorImm { dst, .. }
+            | MInst::XorImm32 { dst, .. }
             | MInst::ShrImm { dst, .. }
             | MInst::ShlImm { dst, .. }
             | MInst::SarImm { dst, .. }
@@ -1875,6 +1885,8 @@ impl MInst {
             MInst::AndImm { src, .. }
             | MInst::AndImm32 { src, .. }
             | MInst::OrImm { src, .. }
+            | MInst::XorImm { src, .. }
+            | MInst::XorImm32 { src, .. }
             | MInst::ShrImm { src, .. }
             | MInst::ShlImm { src, .. }
             | MInst::SarImm { src, .. }
@@ -2082,6 +2094,8 @@ impl MInst {
             MInst::AndImm { src, .. }
             | MInst::AndImm32 { src, .. }
             | MInst::OrImm { src, .. }
+            | MInst::XorImm { src, .. }
+            | MInst::XorImm32 { src, .. }
             | MInst::ShrImm { src, .. }
             | MInst::ShlImm { src, .. }
             | MInst::SarImm { src, .. }

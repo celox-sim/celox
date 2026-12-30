@@ -1254,6 +1254,8 @@ fn is_pressure_schedulable_kind(inst: &MInst) -> bool {
         | MInst::AndImm { .. }
         | MInst::AndImm32 { .. }
         | MInst::OrImm { .. }
+        | MInst::XorImm { .. }
+        | MInst::XorImm32 { .. }
         | MInst::ShrImm { .. }
         | MInst::ShlImm { .. }
         | MInst::SarImm { .. }

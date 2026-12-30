@@ -619,6 +619,8 @@ pub(super) fn definition_preferences(inst: &MInst) -> [Option<VReg>; 2] {
         | MInst::AndImm { src, .. }
         | MInst::AndImm32 { src, .. }
         | MInst::OrImm { src, .. }
+        | MInst::XorImm { src, .. }
+        | MInst::XorImm32 { src, .. }
         | MInst::ShrImm { src, .. }
         | MInst::ShlImm { src, .. }
         | MInst::SarImm { src, .. }

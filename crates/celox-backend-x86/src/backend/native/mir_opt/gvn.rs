@@ -29,6 +29,8 @@ enum GvnOpcode {
     AndImm,
     AndImm32,
     OrImm,
+    XorImm,
+    XorImm32,
     ShrImm,
     ShlImm,
     SarImm,
@@ -136,6 +138,8 @@ fn allocator_can_recover_extended_gvn_leader(inst: &MInst) -> bool {
             | MInst::MulImm32 { .. }
             | MInst::AndImm32 { .. }
             | MInst::OrImm { .. }
+            | MInst::XorImm { .. }
+            | MInst::XorImm32 { .. }
             | MInst::ShrImm { .. }
             | MInst::ShlImm { .. }
             | MInst::SarImm { .. }
@@ -196,6 +200,14 @@ fn gvn_key<'versions>(
         MInst::OrImm { src, imm, .. } => {
             Some(GvnKey::BinaryImmU64(GvnOpcode::OrImm, value(*src), *imm))
         }
+        MInst::XorImm { src, imm, .. } => {
+            Some(GvnKey::BinaryImmU64(GvnOpcode::XorImm, value(*src), *imm))
+        }
+        MInst::XorImm32 { src, imm, .. } => Some(GvnKey::BinaryImmU64(
+            GvnOpcode::XorImm32,
+            value(*src),
+            u64::from(*imm),
+        )),
         MInst::ShrImm { src, imm, .. } => {
             Some(GvnKey::ShiftImm(GvnOpcode::ShrImm, value(*src), *imm))
         }
