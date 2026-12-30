@@ -270,6 +270,10 @@ fn instruction_bits(inst: &MInst, facts: &[KnownBits]) -> KnownBits {
         MInst::OrImm { src, imm, .. } => bits(*src).or(KnownBits::constant(*imm)),
         MInst::Xor { lhs, rhs, .. } => bits(*lhs).xor(bits(*rhs)),
         MInst::Xor32 { lhs, rhs, .. } => bits(*lhs).xor(bits(*rhs)).truncate(low32),
+        MInst::XorImm { src, imm, .. } => bits(*src).xor(KnownBits::constant(*imm)),
+        MInst::XorImm32 { src, imm, .. } => bits(*src)
+            .xor(KnownBits::constant(u64::from(*imm)))
+            .truncate(low32),
         MInst::Add { lhs, rhs, .. } => bits(*lhs).add(bits(*rhs)),
         MInst::Add32 { lhs, rhs, .. } => bits(*lhs).add(bits(*rhs)).truncate(low32),
         MInst::AddImm { src, imm, .. } => bits(*src).add(KnownBits::constant(*imm as u64)),
@@ -819,6 +823,8 @@ fn demand_masks(func: &MFunction, facts: &[KnownBits]) -> Vec<u64> {
         match *inst {
             MInst::Mov { src, .. } | MInst::BitNot { src, .. } => use_bits(src, mask),
             MInst::OrImm { src, imm, .. } => use_bits(src, mask & !imm),
+            MInst::XorImm { src, .. } => use_bits(src, mask),
+            MInst::XorImm32 { src, .. } => use_bits(src, mask & u64::from(u32::MAX)),
             MInst::Mov32 { src, .. } => use_bits(src, mask & u64::from(u32::MAX)),
             MInst::AndImm { src, imm, .. } => use_bits(src, mask & imm),
             MInst::AndImm32 { src, imm, .. } => use_bits(src, mask & u64::from(imm)),
@@ -1050,6 +1056,12 @@ pub(super) fn fold_demanded(func: &mut MFunction) {
                 MInst::AndImm32 { src, imm, .. } if mask & !u64::from(imm) == 0 => Some(src),
                 MInst::Mov32 { src, .. } if mask & !u64::from(u32::MAX) == 0 => Some(src),
                 MInst::OrImm { src, imm, .. } if mask & imm == 0 => Some(src),
+                MInst::XorImm { src, imm, .. } if mask & imm == 0 => Some(src),
+                MInst::XorImm32 { src, imm, .. }
+                    if mask & !u64::from(u32::MAX) == 0 && mask & u64::from(imm) == 0 =>
+                {
+                    Some(src)
+                }
                 MInst::Or { lhs, rhs, .. }
                 | MInst::Xor { lhs, rhs, .. }
                 | MInst::Or32 { lhs, rhs, .. }

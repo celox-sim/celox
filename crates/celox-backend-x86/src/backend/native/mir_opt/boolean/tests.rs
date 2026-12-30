@@ -869,3 +869,174 @@ fn staged_boolean_rewrites_preserve_block_and_instruction_positions() {
         assert_eq!(values, expected);
     }
 }
+
+#[test]
+fn one_bit_idioms_fold_not_and_neg_and_cmp_to_xor_imm_and_mov() {
+    // Inputs at offsets 0 (raw 64-bit) and 8 (raw 64-bit).
+    // Outputs:
+    //   [16]: (~(a & 1)) & 1          -> XorImm32(b, 1)
+    //   [24]: (-(a & 1)) & 1          -> Mov(b)
+    //   [32]: (-a) & 1                -> AndImm32(a, 1) (wide source!)
+    //   [40]: ((a & 1) != 0)          -> Mov(b)
+    //   [48]: ((a & 1) == 0)          -> XorImm32(b, 1)
+    //   [56]: (~a) & 1                -> stays BitNot + AndImm32 (a has bits above 0!)
+    //   [64]: (a & 0x0000_00ff_0000_0000) >> 32 -> (a >> 32) & 0xff
+    let mut vregs = VRegAllocator::new();
+    let v: Vec<_> = (0..20).map(|_| vregs.alloc()).collect();
+    let mut function = MFunction::new(vregs, vec![SpillDesc::transient(); 20]);
+    let mut block = MBlock::new(BlockId(0));
+    block.push(MInst::Load {
+        dst: v[0],
+        base: BaseReg::SimState,
+        offset: 0,
+        size: OpSize::S64,
+    });
+    block.push(MInst::AndImm32 {
+        dst: v[1],
+        src: v[0],
+        imm: 1,
+    });
+    // (~(a & 1)) & 1
+    block.push(MInst::BitNot {
+        dst: v[2],
+        src: v[1],
+    });
+    block.push(MInst::AndImm32 {
+        dst: v[3],
+        src: v[2],
+        imm: 1,
+    });
+    // (-(a & 1)) & 1
+    block.push(MInst::Neg {
+        dst: v[4],
+        src: v[1],
+    });
+    block.push(MInst::AndImm32 {
+        dst: v[5],
+        src: v[4],
+        imm: 1,
+    });
+    // (-a) & 1
+    block.push(MInst::Neg {
+        dst: v[6],
+        src: v[0],
+    });
+    block.push(MInst::AndImm32 {
+        dst: v[7],
+        src: v[6],
+        imm: 1,
+    });
+    // (a & 1) != 0
+    block.push(MInst::CmpImm {
+        dst: v[8],
+        lhs: v[1],
+        imm: 0,
+        kind: CmpKind::Ne,
+    });
+    // (a & 1) == 0
+    block.push(MInst::CmpImm {
+        dst: v[9],
+        lhs: v[1],
+        imm: 0,
+        kind: CmpKind::Eq,
+    });
+    // (~a) & 1 (must NOT turn into XorImm32(a, 1) because upper bits of a may be 1!)
+    block.push(MInst::BitNot {
+        dst: v[10],
+        src: v[0],
+    });
+    block.push(MInst::AndImm32 {
+        dst: v[11],
+        src: v[10],
+        imm: 1,
+    });
+    // (a & wide_mask) >> 32 and chained ((a & wide_mask) >> 32) >> 4
+    block.push(MInst::LoadImm {
+        dst: v[12],
+        value: 0x0000_00ff_0000_0000,
+    });
+    block.push(MInst::And {
+        dst: v[13],
+        lhs: v[0],
+        rhs: v[12],
+    });
+    block.push(MInst::ShrImm {
+        dst: v[14],
+        src: v[13],
+        imm: 32,
+    });
+    block.push(MInst::ShrImm {
+        dst: v[15],
+        src: v[14],
+        imm: 4,
+    });
+    for (i, &reg) in [v[3], v[5], v[7], v[8], v[9], v[11], v[14], v[15]]
+        .iter()
+        .enumerate()
+    {
+        block.push(MInst::Store {
+            base: BaseReg::SimState,
+            offset: 16 + (i as i32) * 8,
+            src: reg,
+            size: OpSize::S64,
+        });
+    }
+    block.push(MInst::Return);
+    function.push_block(block);
+
+    let mut optimized = function.clone();
+    algebraic_simplify(&mut optimized);
+    fold_one_bit_idioms(&mut optimized);
+    copy_propagate(&mut optimized);
+    dead_code_eliminate(&mut optimized);
+    optimized.verify();
+
+    let insts = &optimized.blocks[0].insts;
+    assert!(
+        insts
+            .iter()
+            .filter(|i| matches!(i, MInst::XorImm32 { imm: 1, .. }))
+            .count()
+            >= 2,
+        "expected XorImm32 folds in {insts:?}"
+    );
+    assert!(
+        !insts.iter().any(|i| matches!(i, MInst::Neg { .. })),
+        "expected both Neg instructions to fold away: {insts:?}"
+    );
+    assert!(
+        !insts.iter().any(|i| matches!(i, MInst::CmpImm { .. })),
+        "expected 1-bit CmpImm instructions to fold away: {insts:?}"
+    );
+    assert!(
+        !insts.iter().any(|i| matches!(
+            i,
+            MInst::LoadImm {
+                value: 0x0000_00ff_0000_0000,
+                ..
+            }
+        )),
+        "expected wide mask constant to fold away: {insts:?}"
+    );
+
+    let (before, before_size) = compile(function);
+    let (after, after_size) = compile(optimized);
+    for sample in [
+        0u64,
+        1,
+        2,
+        3,
+        0x1234_5678_9abc_def0,
+        0xabcd_ef01_2345_6789,
+        1 << 32,
+        0x0000_00ff_0000_0001,
+        u64::MAX,
+    ] {
+        let mut left = vec![0u8; before_size.max(after_size).max(88)];
+        left[..8].copy_from_slice(&sample.to_le_bytes());
+        let mut right = left.clone();
+        assert_eq!(unsafe { before.call(&mut left) }, 0);
+        assert_eq!(unsafe { after.call(&mut right) }, 0);
+        assert_eq!(&left[16..80], &right[16..80], "sample={sample:#x}");
+    }
+}

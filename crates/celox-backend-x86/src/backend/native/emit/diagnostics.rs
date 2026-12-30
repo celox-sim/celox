@@ -110,6 +110,8 @@ pub(super) fn log_mir_stats(label: &str, stage: &str, func: &crate::native::mir:
                 | MInst::MulImm { .. }
                 | MInst::MulImm32 { .. }
                 | MInst::OrImm { .. }
+                | MInst::XorImm { .. }
+                | MInst::XorImm32 { .. }
                 | MInst::ShrImm { .. }
                 | MInst::ShlImm { .. }
                 | MInst::SarImm { .. }
@@ -217,6 +219,8 @@ pub(super) fn log_mir_block_stats(label: &str, stage: &str, func: &crate::native
                     | MInst::MulImm { .. }
                     | MInst::MulImm32 { .. }
                     | MInst::OrImm { .. }
+                    | MInst::XorImm { .. }
+                    | MInst::XorImm32 { .. }
                     | MInst::ShrImm { .. }
                     | MInst::ShlImm { .. }
                     | MInst::SarImm { .. }

@@ -304,6 +304,20 @@ fn emit_inst_with_memory(
             emit_or_imm64(asm, d, *imm)?;
             Ok(true)
         }
+        MInst::XorImm { dst, src, imm } if *src == memory_vreg => {
+            let d = preg_to_reg64(resolve(assignment, *dst));
+            asm.mov(d, qword_ptr(memory))?;
+            emit_xor_imm64(asm, d, *imm)?;
+            Ok(true)
+        }
+        MInst::XorImm32 { dst, src, imm } if *src == memory_vreg => {
+            let d = preg_to_reg32(resolve(assignment, *dst));
+            asm.mov(d, dword_ptr(memory))?;
+            if *imm != 0 {
+                asm.xor(d, *imm as i32)?;
+            }
+            Ok(true)
+        }
         MInst::AddImm { dst, src, imm } if *src == memory_vreg => {
             let d = preg_to_reg64(resolve(assignment, *dst));
             asm.mov(d, qword_ptr(memory))?;

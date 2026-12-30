@@ -676,6 +676,27 @@ pub(super) fn emit_inst(
             }
             emit_or_imm64(asm, d, *imm)?;
         }
+        MInst::XorImm { dst, src, imm } => {
+            let d = preg_to_reg64(resolve(assignment, *dst));
+            let s = preg_to_reg64(resolve(assignment, *src));
+            if d != s {
+                asm.mov(d, s)?;
+            }
+            emit_xor_imm64(asm, d, *imm)?;
+        }
+        MInst::XorImm32 { dst, src, imm } => {
+            let d = preg_to_reg32(resolve(assignment, *dst));
+            let s = preg_to_reg32(resolve(assignment, *src));
+            if *imm == 0 {
+                // Even a self-copy must clear the upper 32 bits.
+                asm.mov(d, s)?;
+            } else {
+                if d != s {
+                    asm.mov(d, s)?;
+                }
+                asm.xor(d, *imm as i32)?;
+            }
+        }
         MInst::ShrImm { dst, src, imm } => {
             let d = preg_to_reg64(resolve(assignment, *dst));
             let s = preg_to_reg64(resolve(assignment, *src));

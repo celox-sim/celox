@@ -22,6 +22,13 @@ fn target_inst(q: &mut Query, path: &mut Path, inst: &MInst) -> Option<Bv> {
                 .resize(32, false)
                 .resize(64, false),
         ),
+        XorImm { src, imm, .. } => Some(path.regs[&src].binary("bvxor", &word(imm))),
+        XorImm32 { src, imm, .. } => Some(
+            path.regs[&src]
+                .binary("bvxor", &word(imm.into()))
+                .resize(32, false)
+                .resize(64, false),
+        ),
         StoreImm {
             base: BaseReg::SimState,
             offset: at,
