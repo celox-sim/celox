@@ -1,0 +1,1 @@
+Keep discarded stale-bit load alive in fixture after SLT Slice(Concat) folding
