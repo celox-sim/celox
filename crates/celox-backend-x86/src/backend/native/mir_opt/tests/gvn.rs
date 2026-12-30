@@ -1257,3 +1257,102 @@ fn global_gvn_bounded_indexed_store_invalidates_only_its_alias_range() {
         }
     );
 }
+
+#[test]
+fn global_gvn_value_numbers_32_bit_alu_without_aliasing_64_bit_ops() {
+    let mut func = make_func(
+        vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 0,
+                size: OpSize::S64,
+            },
+            MInst::Load {
+                dst: VReg(1),
+                base: BaseReg::SimState,
+                offset: 8,
+                size: OpSize::S64,
+            },
+            MInst::And32 {
+                dst: VReg(2),
+                lhs: VReg(0),
+                rhs: VReg(1),
+            },
+            // Commutative duplicate 32-bit AND should reuse v2.
+            MInst::And32 {
+                dst: VReg(3),
+                lhs: VReg(1),
+                rhs: VReg(0),
+            },
+            // 64-bit AND has distinct semantics and must not reuse v2.
+            MInst::And {
+                dst: VReg(4),
+                lhs: VReg(0),
+                rhs: VReg(1),
+            },
+            MInst::Mov32 {
+                dst: VReg(5),
+                src: VReg(0),
+            },
+            MInst::Mov32 {
+                dst: VReg(6),
+                src: VReg(0),
+            },
+            // Keep v2 live so reusing it does not extend its live range.
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 16,
+                src: VReg(2),
+                size: OpSize::S64,
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 24,
+                src: VReg(3),
+                size: OpSize::S64,
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 32,
+                src: VReg(4),
+                size: OpSize::S64,
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 40,
+                src: VReg(5),
+                size: OpSize::S64,
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 48,
+                src: VReg(6),
+                size: OpSize::S64,
+            },
+            MInst::Return,
+        ],
+        7,
+    );
+
+    global_gvn(&mut func);
+
+    assert_eq!(
+        func.blocks[0].insts[3],
+        MInst::Mov {
+            dst: VReg(3),
+            src: VReg(2),
+        }
+    );
+    assert!(matches!(
+        func.blocks[0].insts[4],
+        MInst::And { dst: VReg(4), .. }
+    ));
+    assert_eq!(
+        func.blocks[0].insts[6],
+        MInst::Mov {
+            dst: VReg(6),
+            src: VReg(5),
+        }
+    );
+}

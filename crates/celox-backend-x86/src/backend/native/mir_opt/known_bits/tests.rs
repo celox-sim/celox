@@ -1169,3 +1169,92 @@ fn folds_fixed_offset_bits_across_blocks_but_keeps_distinct_phi_inputs() {
         }
     ));
 }
+
+#[test]
+fn folds_matching_left_shift_and_shift_amount_offset_when_proven_in_bounds() {
+    let build = |val_mask: u64, shift_mask: u64, k: u8| {
+        let mut vregs = VRegAllocator::new();
+        for _ in 0..7 {
+            vregs.alloc();
+        }
+        let mut func = MFunction::new(vregs, vec![SpillDesc::transient(); 7]);
+        let mut block = MBlock::new(BlockId(0));
+        block.insts = vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 0,
+                size: OpSize::S64,
+            },
+            MInst::Load {
+                dst: VReg(1),
+                base: BaseReg::SimState,
+                offset: 8,
+                size: OpSize::S64,
+            },
+            MInst::AndImm {
+                dst: VReg(2),
+                src: VReg(0),
+                imm: val_mask,
+            },
+            MInst::AndImm {
+                dst: VReg(3),
+                src: VReg(1),
+                imm: shift_mask,
+            },
+            MInst::ShlImm {
+                dst: VReg(4),
+                src: VReg(2),
+                imm: k,
+            },
+            MInst::AddImm {
+                dst: VReg(5),
+                src: VReg(3),
+                imm: i32::from(k),
+            },
+            MInst::Shr {
+                dst: VReg(6),
+                lhs: VReg(4),
+                rhs: VReg(5),
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 16,
+                src: VReg(6),
+                size: OpSize::S64,
+            },
+            MInst::Return,
+        ];
+        func.push_block(block);
+        fold(&mut func);
+        func.blocks[0].insts[6].clone()
+    };
+
+    // Valid: 32-bit value shifted left by 1, shift amount in 0..31 (+1 <= 32 < 64).
+    assert_eq!(
+        build(u64::from(u32::MAX), 0x1f, 1),
+        MInst::Shr {
+            dst: VReg(6),
+            lhs: VReg(2),
+            rhs: VReg(3),
+        }
+    );
+    // Invalid: value may have bit 63 set, so `<< 1` loses a bit.
+    assert_eq!(
+        build(u64::MAX, 0x1f, 1),
+        MInst::Shr {
+            dst: VReg(6),
+            lhs: VReg(4),
+            rhs: VReg(5),
+        }
+    );
+    // Invalid: shift amount in 0..63 so `y + 1` can reach 64 (wraps mod 64 on x86).
+    assert_eq!(
+        build(u64::from(u32::MAX), 0x3f, 1),
+        MInst::Shr {
+            dst: VReg(6),
+            lhs: VReg(4),
+            rhs: VReg(5),
+        }
+    );
+}

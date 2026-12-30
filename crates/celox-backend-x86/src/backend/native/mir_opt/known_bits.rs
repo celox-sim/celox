@@ -660,6 +660,26 @@ pub(super) fn fold(func: &mut MFunction) {
                         rhs: false_val,
                     };
                 }
+            } else if let MInst::Shr { dst, lhs, rhs } = *inst
+                && let Some(MInst::ShlImm {
+                    src: shifted_src,
+                    imm: k @ 1..=63,
+                    ..
+                }) = definitions.get(&lhs)
+                && (!facts[shifted_src.0 as usize].zero) <= (u64::MAX >> *k)
+                && let Some(MInst::AddImm {
+                    src: base_shift,
+                    imm: add_k,
+                    ..
+                }) = definitions.get(&rhs)
+                && *add_k == i32::from(*k)
+                && (!facts[base_shift.0 as usize].zero) < u64::from(64 - *k)
+            {
+                *inst = MInst::Shr {
+                    dst,
+                    lhs: *shifted_src,
+                    rhs: *base_shift,
+                };
             } else if let MInst::ShrImm {
                 dst,
                 src,
