@@ -360,6 +360,7 @@ impl Simulation<TieredBackend> {
             transfer: Duration::ZERO,
         };
         std::mem::swap(self.simulator.files_mut(), next.simulator.files_mut());
+        next.simulator.coverage_db = std::mem::take(&mut self.simulator.coverage_db);
         next.simulator.warnings = std::mem::take(&mut self.simulator.warnings);
         *self = next;
         Ok(())
@@ -544,6 +545,7 @@ impl Image {
             &mut old.simulator.stochastic_queues,
             &mut next.simulator.stochastic_queues,
         );
+        next.simulator.coverage_db = std::mem::take(&mut old.simulator.coverage_db);
         next.simulator.warnings = std::mem::take(&mut old.simulator.warnings);
         next.simulator.native.service_calls = old.simulator.native.service_calls;
         Ok(next)

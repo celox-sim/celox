@@ -55,6 +55,7 @@ use celox_testbench::{
 };
 use num_bigint::BigUint;
 
+pub use coverage_db::CoverageDbState;
 pub(in crate::simulator) use deferred::*;
 use eval::*;
 use event_drain::*;

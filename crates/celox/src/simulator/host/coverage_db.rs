@@ -12,6 +12,8 @@ use crate::backend::SimBackend;
 use crate::ir::SignalSlot;
 use crate::simulator::Simulator;
 
+use serde::{Deserialize, Serialize};
+
 /// Per-simulator state for `$set_coverage_db_name` auto-saving.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CoverageDbControl {
@@ -21,6 +23,29 @@ pub(crate) struct CoverageDbControl {
     pub(crate) saved: bool,
     /// Suppress auto-saving on finish (used for differential shadow copies).
     pub(crate) suppress_save: bool,
+}
+
+/// Source-driven coverage database output configuration, separate from core
+/// execution state. Hosts can serialize this alongside a core checkpoint and
+/// restore it before resuming execution.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageDbState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<PathBuf>,
+    #[serde(default)]
+    saved: bool,
+}
+
+impl CoverageDbState {
+    /// Configured automatic coverage database output path, if any.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Whether the configured automatic coverage database has already been flushed.
+    pub fn is_saved(&self) -> bool {
+        self.saved
+    }
 }
 
 impl<B: SimBackend> Simulator<B> {
@@ -73,8 +98,24 @@ impl<B: SimBackend> Simulator<B> {
         self.coverage_db.path.as_deref()
     }
 
-    /// Save the coverage database if a path was configured and has not yet
-    /// been written.
+    /// Capture source-driven coverage database output configuration for
+    /// system-checkpoint persistence.
+    pub fn coverage_db_state(&self) -> CoverageDbState {
+        CoverageDbState {
+            path: self.coverage_db.path.clone(),
+            saved: self.coverage_db.saved,
+        }
+    }
+
+    /// Restore source-driven coverage database output configuration captured
+    /// by [`Self::coverage_db_state`].
+    pub fn restore_coverage_db_state(&mut self, state: CoverageDbState) {
+        self.coverage_db.path = state.path;
+        self.coverage_db.saved = state.saved;
+    }
+
+    /// Save the coverage database through the simulation's file I/O backend if
+    /// a path was configured and has not yet been written.
     pub(crate) fn flush_coverage_db(&mut self) -> Result<(), CoverageDbError> {
         if self.coverage_db.suppress_save || self.coverage_db.saved {
             return Ok(());
@@ -82,7 +123,9 @@ impl<B: SimBackend> Simulator<B> {
         let Some(path) = self.coverage_db.path.clone() else {
             return Ok(());
         };
-        self.coverage_database().write_file(&path)?;
+        let mut json = self.coverage_database().to_json_pretty()?;
+        json.push('\n');
+        self.files_mut().write_bytes(&path, json.as_bytes())?;
         self.coverage_db.saved = true;
         Ok(())
     }
@@ -141,7 +184,12 @@ impl<B: SimBackend> Simulator<B> {
                     );
                     return Ok(());
                 }
-                match CoverageDatabase::read_file(&path) {
+                let loaded = self
+                    .files_mut()
+                    .read_to_string(&path)
+                    .map_err(CoverageDbError::from)
+                    .and_then(|text| CoverageDatabase::from_json(&text));
+                match loaded {
                     Ok(db) => {
                         self.backend.heap_mut().load_coverage_database(db);
                     }

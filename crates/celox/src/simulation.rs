@@ -1272,6 +1272,18 @@ impl<B: SimBackend> Simulation<B> {
         self.simulator.coverage_db_name()
     }
 
+    /// Capture source-driven coverage database output configuration for
+    /// system-checkpoint persistence.
+    pub fn coverage_db_state(&self) -> crate::CoverageDbState {
+        self.simulator.coverage_db_state()
+    }
+
+    /// Restore source-driven coverage database output configuration captured
+    /// by [`Self::coverage_db_state`].
+    pub fn restore_coverage_db_state(&mut self, state: crate::CoverageDbState) {
+        self.simulator.restore_coverage_db_state(state);
+    }
+
     /// Modifies internal state via a callback and re-stabilizes combinational logic.
     ///
     /// A write that changes an event signal, and any write while a process

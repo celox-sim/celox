@@ -2981,3 +2981,137 @@ endmodule
         db.overall_coverage()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn sv_coverage_db_name_survives_cli_checkpoint_restore() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let auto_db = dir.path().join("auto_from_hdl.ccdb");
+    let auto_db_lit = auto_db.to_string_lossy().replace('\\', "/");
+    let src = dir.path().join("top.sv");
+    std::fs::write(
+        &src,
+        format!(
+            r#"`timescale 1ns/1ns
+module Top;
+  bit x = 1'b0;
+  int step = 0;
+  covergroup cg;
+    cp: coverpoint x {{
+      bins zero = {{0}};
+      bins one = {{1}};
+    }}
+  endgroup
+  cg c = new;
+  initial begin
+    $set_coverage_db_name("{auto_db_lit}");
+    x = 1'b0;
+    c.sample();
+    $display("ARMED");
+    $fflush();
+  end
+  always #1 begin
+    step <= step + 1;
+    if ($test$plusargs("FINISH_NOW")) begin
+      x = 1'b1;
+      c.sample();
+      $finish;
+    end
+  end
+endmodule
+"#
+        ),
+    )
+    .unwrap();
+
+    let mut process = Running(
+        Command::new(env!("CARGO_BIN_EXE_celox"))
+            .arg("run")
+            .arg(&src)
+            .args(["--top", "Top", "--unlimited", "--save-state-dir"])
+            .arg(dir.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let (tx_out, rx_out) = std::sync::mpsc::channel();
+    let stdout = process.0.stdout.take().unwrap();
+    let out_reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            if tx_out.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let (tx_err, rx_err) = std::sync::mpsc::channel();
+    let stderr = process.0.stderr.take().unwrap();
+    let err_reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            if tx_err.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let wait = |rx: &std::sync::mpsc::Receiver<String>, message: &str| loop {
+        let line = rx
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|error| panic!("{message}: {error}"));
+        if line.contains(message) {
+            break;
+        }
+    };
+    wait(&rx_err, "SIGUSR1 checkpoint ready");
+    wait(&rx_out, "ARMED");
+    let pid = process.0.id();
+    // SAFETY: signal a live child owned by this test.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) }, 0);
+    wait(&rx_err, "saved SIGUSR1 checkpoint");
+    drop(process);
+    out_reader.join().unwrap();
+    err_reader.join().unwrap();
+
+    assert!(
+        !auto_db.exists(),
+        "killed process should not have finished or written auto DB yet"
+    );
+
+    let checkpoint = dir.path().join(format!("signal-{pid}-1.checkpoint"));
+    let resumed = Command::new(env!("CARGO_BIN_EXE_celox"))
+        .args([
+            "run",
+            src.to_str().unwrap(),
+            "--top",
+            "Top",
+            "--no-checkpoint-on-signal",
+            "--unlimited",
+            "--restore-checkpoint",
+            checkpoint.to_str().unwrap(),
+            "+FINISH_NOW",
+        ])
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert!(
+        auto_db.exists(),
+        "resumed CLI process must preserve $set_coverage_db_name and auto-save on $finish"
+    );
+    let db = celox::CoverageDatabase::read_file(&auto_db).unwrap();
+    assert!(
+        (db.overall_coverage() - 100.0).abs() < 1e-9,
+        "expected 100% combined coverage in auto-saved DB, got {}",
+        db.overall_coverage()
+    );
+}
