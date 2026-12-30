@@ -2780,6 +2780,7 @@ pub(super) fn without_event_blocks(stmt: &Stmt) -> Stmt {
             id: *id,
             body: all(body),
         },
+        Stmt::Postponed(body) => Stmt::Postponed(all(body)),
         stmt => stmt.clone(),
     }
 }

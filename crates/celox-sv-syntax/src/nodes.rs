@@ -2102,6 +2102,8 @@ pub enum SelectKind {
         right: SelectId,
     },
     Group(SelectId),
+    /// `!( select_expression )` (negated parenthesized selection).
+    Not(SelectId),
     /// `select with ( expression ) [ matches count ]` (19.6.1.2).
     With {
         select: SelectId,

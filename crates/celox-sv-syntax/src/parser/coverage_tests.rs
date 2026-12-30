@@ -108,6 +108,7 @@ fn select(syntax: &Declarations, id: SelectId) -> String {
             format!("or({}, {})", select(syntax, *left), select(syntax, *right))
         }
         SelectKind::Group(inner) => format!("group({})", select(syntax, *inner)),
+        SelectKind::Not(inner) => format!("not({})", select(syntax, *inner)),
         SelectKind::With {
             select: inner,
             with,
@@ -1041,7 +1042,6 @@ fn malformed_covergroups_are_syntax_errors() {
         "cross a, b { bins w = binsof(a) }",
         // Select expressions.
         "cross a, b { bins w = !x; }",
-        "cross a, b { bins w = !(binsof(a)); }",
         "cross a, b { bins w = binsof(a) matches 2; }",
         "cross a, b { bins w = binsof(a.b.c); }",
         "cross a, b { bins w = binsof(a) intersect {}; }",
@@ -1050,8 +1050,6 @@ fn malformed_covergroups_are_syntax_errors() {
         "cross a, b { bins w = binsof(a)); }",
         "cross a, b { bins w = binsof(a) &&; }",
         "cross a, b { bins w = binsof(a) with a; }",
-        "cross a, b { bins w = f(a) ? x : y; }",
-        "cross a, b { bins w = (a > b) ? x : y; }",
         "cross a, b { bins w = binsof(a) ? x : y; }",
     ] {
         rejected(&[
@@ -1060,6 +1058,60 @@ fn malformed_covergroups_are_syntax_errors() {
             format!("module M; class C; covergroup cg; {items} endgroup endclass endmodule"),
         ]);
     }
+    let parsed_select = |items: &str| {
+        let syntax = parse(&format!(
+            "module M; covergroup cg; {items} endgroup endmodule"
+        ));
+        let CoverageItem::Cross(cross) = &syntax.covergroups[0].items[0] else {
+            panic!("expected cross");
+        };
+        let CrossItem::Bins(bins) = &cross.body_items[0] else {
+            panic!("expected cross bins");
+        };
+        select(&syntax, bins.select)
+    };
+    // Negated parenthesized selections and conditional cross set expressions
+    // (19.6.1, 19.6.1.4) parse as `Not` and `Expression` select nodes.
+    assert_eq!(
+        parsed_select("cross a, b { bins w = !(binsof(a)); }"),
+        "not(binsof(a))"
+    );
+    assert_eq!(
+        parsed_select("cross a, b { bins w = !(binsof(a) && binsof(b)); }"),
+        "not(and(binsof(a), binsof(b)))"
+    );
+    for (items, expected) in [
+        (
+            "cross a, b { bins w = f(a) ? x : y; }",
+            "expr(f(a) ? x : y)",
+        ),
+        (
+            "cross a, b { bins w = a > b ? x : y; }",
+            "expr(a > b ? x : y)",
+        ),
+        (
+            "cross a, b { bins w = (a > b) ? x : y; }",
+            "expr((a > b) ? x : y)",
+        ),
+        (
+            "cross a, b { bins w = ((a > b) ? x : y); }",
+            "group(expr((a > b) ? x : y))",
+        ),
+        (
+            "cross a, b { bins w = (a > 1 && b < 2 || f(a)) ? x : y; }",
+            "expr((a > 1 && b < 2 || f(a)) ? x : y)",
+        ),
+        (
+            "cross a, b { bins w = a > 1 && (b < 2) ? x : y; }",
+            "expr(a > 1 && (b < 2) ? x : y)",
+        ),
+        (
+            "cross a, b { bins w = c1 ? x : c2 ? y : z matches 2; }",
+            "expr(c1 ? x : c2 ? y : z matches 2)",
+        ),
+    ] {
+        assert_eq!(parsed_select(items), expected, "{items}");
+    }
     let rejection = |items: &str| {
         Declarations::parse(
             &format!("module M; covergroup cg; {items} endgroup endmodule"),
@@ -1067,25 +1119,6 @@ fn malformed_covergroups_are_syntax_errors() {
         )
         .unwrap_err()
     };
-    // A form the grammar lacks but tools accept, and a conditional cross
-    // set expression (19.6.1.4), whose condition reads as a select
-    // expression of expressions, are unsupported syntax of crosses.
-    for items in [
-        "cross a, b { bins w = !(binsof(a) && binsof(b)); }",
-        "cross a, b { bins w = f(a) ? x : y; }",
-        "cross a, b { bins w = a > b ? x : y; }",
-        "cross a, b { bins w = (a > b) ? x : y; }",
-        "cross a, b { bins w = ((a > b) ? x : y); }",
-        "cross a, b { bins w = (a > 1 && b < 2 || f(a)) ? x : y; }",
-        "cross a, b { bins w = a > 1 && (b < 2) ? x : y; }",
-    ] {
-        let error = rejection(items);
-        assert_eq!(error.kind, ParseErrorKind::UnsupportedSyntax, "{items}");
-        assert!(
-            error.to_string().contains(": covergroup cross "),
-            "{items}: {error}"
-        );
-    }
     // A select condition is the condition of no expression.
     for items in [
         "cross a, b { bins w = binsof(a) ? x : y; }",

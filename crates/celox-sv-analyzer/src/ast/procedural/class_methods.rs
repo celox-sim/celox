@@ -489,6 +489,10 @@ pub(super) fn lower_class(
             return Ok(Vec::new());
         }
     }
+    let outer_declaration_env = declaration_env;
+    let outer_type_aliases = type_aliases;
+    let outer_item_dimensions = item_dimensions;
+    let outer_literals = literals;
     // A specialization's methods see its parameters (IEEE 1800-2023 8.25).
     let (declaration_env, type_aliases) =
         classes::specializations::scope(session, name, declaration_env, type_aliases);
@@ -653,22 +657,39 @@ pub(super) fn lower_class(
         .iter()
         .filter(|model| model.owner.as_deref() == Some(name))
     {
-        subroutines.extend(
-            covergroup_subroutines::lower(
-                model,
-                tree,
-                session,
-                declaration_env,
-                item_dimensions,
-                literals,
-                state,
-                item,
-                Some(&class),
-                true,
-                true,
-            )
-            .map_err(crate::ast::covergroups::rejected)?,
-        );
+        let locals = state.locals.len();
+        match covergroup_subroutines::lower(
+            model,
+            tree,
+            session,
+            declaration_env,
+            item_dimensions,
+            literals,
+            Some(covergroup_subroutines::OuterScope {
+                declaration_env: outer_declaration_env,
+                type_aliases: outer_type_aliases,
+                item_dimensions: outer_item_dimensions,
+                literals: outer_literals,
+            }),
+            state,
+            item,
+            Some(&class),
+            true,
+            true,
+        ) {
+            Ok(lowered) => subroutines.extend(lowered),
+            Err(error)
+                if error.is_unsupported() && !session.covergroup_requests.contains(&model.name) =>
+            {
+                state.locals.truncate(locals);
+                let mut rejected = (**model).clone();
+                rejected.rejection = Some(crate::ast::covergroups::rejected(error));
+                session
+                    .covergroups
+                    .insert(rejected.name.clone(), Arc::new(rejected));
+            }
+            Err(error) => return Err(crate::ast::covergroups::rejected(error)),
+        }
     }
     Ok(subroutines)
 }

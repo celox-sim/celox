@@ -213,18 +213,20 @@ impl Ff<'_, '_> {
                 width,
                 signed,
                 four_state,
+                ..
             } => {
                 let width = *width as usize;
                 let four_state = *four_state && self.m.four_state;
                 let object = self.handle(arg(0)?)?;
                 // Which word of which plane a call reads: of a kept
-                // argument, or of the value a filter is at, whose
-                // component 0 is the value of the coverpoint.
-                let filter = matches!(op, CoverageOp::FilterItem { .. });
-                let (sub, selector): (u64, fn(u64, u64) -> u64) = if filter {
-                    (op::FILTER_ITEM, |word, plane| word << 8 | plane << 23)
-                } else {
-                    (op::FORMAL, |word, plane| 2 * word + plane)
+                // argument, or of component `component` of the value a filter is at.
+                let component = match op {
+                    CoverageOp::FilterItem { component, .. } => Some(u64::from(*component)),
+                    _ => None,
+                };
+                let (sub, component_reg) = match component {
+                    Some(comp) => (op::FILTER_ITEM, Some(self.constant64(comp))),
+                    None => (op::FORMAL, None),
                 };
                 // The planes of the value, each in words from the least
                 // significant.
@@ -234,12 +236,21 @@ impl Ff<'_, '_> {
                     let mut words = Vec::new();
                     for (word, first) in (0..width).step_by(64).enumerate() {
                         let bits = (width - first).min(64);
-                        let loaded = self.coverage_helper_call(
-                            sub,
-                            u64::from(*index),
-                            selector(word as u64, plane),
-                            &[object],
-                        );
+                        let selector = 2 * word as u64 + plane;
+                        let loaded = match component_reg {
+                            Some(comp) => self.coverage_helper_call(
+                                sub,
+                                u64::from(*index),
+                                selector,
+                                &[object, comp],
+                            ),
+                            None => self.coverage_helper_call(
+                                sub,
+                                u64::from(*index),
+                                selector,
+                                &[object],
+                            ),
+                        };
                         let part = self.b.alloc_bit(bits, false);
                         self.b.emit(SIRInstruction::Slice(part, loaded, 0, bits));
                         words.push(part);

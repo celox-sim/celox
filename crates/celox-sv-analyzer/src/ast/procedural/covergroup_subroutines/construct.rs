@@ -11,7 +11,7 @@
 use super::*;
 use crate::ast::covergroups::{ITEM, Layout, Level, Member, OptionType, SelectTree};
 use celox_sv_syntax::{
-    BinsArray, CoverageItem, CoverageOption, CoverpointItem, CrossBins, SelectKind,
+    BinsArray, CoverageItem, CoverageOption, CoverpointItem, CrossBins, MatchCount, SelectKind,
     TransitionRepeatKind, TransitionSet,
 };
 use num_bigint::BigInt;
@@ -38,6 +38,9 @@ struct Construction<'x> {
     /// of the instance depend on when the first filter is asked.
     filters: Vec<heap::FilterDescriptor>,
     answer: Vec<Stmt>,
+    /// Cross `with` filter loops (19.6.1.2), emitted after all coverpoint
+    /// filter loops so coverpoints can be built before cross filters run.
+    cross_answer: Vec<Stmt>,
     /// What the `with` expressions read that is no constant, which is
     /// handed over as an input: an instance whose inputs are those of an
     /// earlier one takes its bins without asking its filters again.
@@ -50,6 +53,10 @@ struct Construction<'x> {
     warns: bool,
     /// The `type_option` assignments of the definition, by item (19.7.1).
     type_options: Vec<(u32, heap::TypeOptionId, TypeValue)>,
+    /// Active declaring class override while binding an inherited `covergroup extends` item.
+    active_class: Option<classes::Class>,
+    /// Active parameter literals override while binding an inherited `covergroup extends` item.
+    active_literals: Option<HashMap<String, Expr>>,
 }
 
 /// The constant value of a `type_option` member (19.7.1).
@@ -87,6 +94,14 @@ struct Declared<'x> {
 }
 
 impl Construction<'_> {
+    fn scope_class(&self) -> Option<&classes::Class> {
+        self.active_class.as_ref().or(self.site.class)
+    }
+
+    fn scope_literals(&self) -> &HashMap<String, Expr> {
+        self.active_literals.as_ref().unwrap_or(self.site.literals)
+    }
+
     fn cg(&self) -> Expr {
         Expr::Ident(self.instance.clone())
     }
@@ -127,26 +142,57 @@ impl Construction<'_> {
         index
     }
 
+    /// Evaluate `value` as a constant string expression (string literal,
+    /// string parameter, concatenation, replication, `$sformatf`, or packed
+    /// constant bytes; IEEE 1800-2023 6.16, 19.7.1).
+    fn constant_text(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        value: ExprId,
+    ) -> Converted<Option<String>> {
+        let native = self.site.tree.declarations();
+        if let ExprKind::Literal(text) = &native
+            .expression(expression_binding::ungroup(value, native))
+            .kind
+            && let Some(bytes) = expression_binding::string_literal_bytes(text)
+            && let Ok(text) = String::from_utf8(bytes)
+        {
+            return Ok(Some(text));
+        }
+        let ty = randomization::string_type();
+        let bound = builder.covergroup_value(value, Some(&ty))?;
+        let substituted = substitute_expr_constants_with_parameter_literals(
+            &builder.tree,
+            builder.session,
+            bound,
+            &builder.dims.const_env,
+            self.scope_literals(),
+        );
+        let Some(literal) = builder.covergroup_constant(&substituted) else {
+            return Ok(None);
+        };
+        if literal.mask.bits() != 0 {
+            return Ok(None);
+        }
+        let raw = literal.value.to_bytes_be();
+        let width = literal.width.div_ceil(8);
+        let mut padded = vec![0u8; width.saturating_sub(raw.len())];
+        padded.extend(&raw[raw.len().saturating_sub(width)..]);
+        padded.retain(|&byte| byte != 0);
+        Ok(String::from_utf8(padded).ok())
+    }
+
     /// The value of the string option that `value` assigns: its text where
-    /// it is a string literal, else a string input.
+    /// it is a constant string expression, else a string input.
     fn text(
         &mut self,
         builder: &mut BodyBuilder<'_, '_, '_>,
         value: ExprId,
     ) -> Converted<heap::OptionValue> {
-        let native = self.site.tree.declarations();
-        let ty = randomization::string_type();
-        let literal = match &native
-            .expression(expression_binding::ungroup(value, native))
-            .kind
-        {
-            ExprKind::Literal(text) => expression_binding::string_literal_bytes(text)
-                .and_then(|bytes| String::from_utf8(bytes).ok()),
-            _ => None,
-        };
-        if let Some(text) = literal {
+        if let Some(text) = self.constant_text(builder, value)? {
             return Ok(heap::OptionValue::String(text));
         }
+        let ty = randomization::string_type();
         let value = builder.covergroup_value(value, Some(&ty))?;
         Ok(heap::OptionValue::StringInput(
             self.string_input(builder, value),
@@ -169,8 +215,7 @@ impl Construction<'_> {
 
     /// `type_option.member = value` of item `item` of the definition
     /// (19.7.1): a constant expression, which is part of the descriptor of
-    /// the type. `strobe` has no effect on a type without a clocking event
-    /// (19.3), which is any this analysis makes.
+    /// the type.
     fn type_option(
         &mut self,
         builder: &mut BodyBuilder<'_, '_, '_>,
@@ -191,20 +236,24 @@ impl Construction<'_> {
         let value = match kind {
             OptionType::Text => {
                 let native = self.site.tree.declarations();
-                let literal = match &native
-                    .expression(expression_binding::ungroup(option.value, native))
-                    .kind
-                {
-                    ExprKind::Literal(text) => expression_binding::string_literal_bytes(text)
-                        .and_then(|bytes| String::from_utf8(bytes).ok()),
-                    _ => None,
-                };
-                // Table 19-3 gives `comment=string_literal`.
-                let Some(text) = literal else {
-                    return Err(unsupported(format!(
-                        "covergroup type_option.{name} that is no string literal (IEEE 1800-2023 19.7.1)"
+                if let Ok(ty) = expression_types::type_of(
+                    &builder.tree,
+                    builder.session,
+                    option.value,
+                    native,
+                    &builder.dims,
+                ) && !matches!(
+                    builder.session.types.data(ty),
+                    semantic_types::TyData::String | semantic_types::TyData::Packed(_)
+                ) {
+                    return Err(invalid(format!(
+                        "{} is assigned a value that is not assignment compatible with `string` (IEEE 1800-2023 19.7.1)",
+                        place()
                     )));
-                };
+                }
+                let text = self
+                    .constant_text(builder, option.value)?
+                    .ok_or_else(not_constant)?;
                 TypeValue::Text(text)
             }
             OptionType::Int | OptionType::Bit => {
@@ -344,6 +393,20 @@ impl Construction<'_> {
         place: &str,
         item: bool,
     ) -> Converted<Vec<ExprId>> {
+        if item {
+            self.check_operand_with(builder, root, place, &[ITEM])
+        } else {
+            self.check_operand_with(builder, root, place, &[])
+        }
+    }
+
+    fn check_operand_with(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        root: ExprId,
+        place: &str,
+        extra_locals: &[&str],
+    ) -> Converted<Vec<ExprId>> {
         let model = self.site.model;
         let native = self.site.tree.declarations();
         // The system function calls that are constants: what they are
@@ -418,7 +481,7 @@ impl Construction<'_> {
             if constant_calls
                 .iter()
                 .any(|call| call.start <= at.start && at.end <= call.end)
-                || item && name == ITEM
+                || extra_locals.contains(&name.as_str())
             {
                 continue;
             }
@@ -446,7 +509,7 @@ impl Construction<'_> {
             // 8.19), or a static member of it. A member of unpacked
             // structure type is not told apart from a constant either:
             // its members are properties of their own.
-            if let Some(class) = self.site.class
+            if let Some(class) = self.scope_class()
                 && (builder.dims.class_static_members.contains(&name)
                     || builder.dims.get(&name).is_none()
                         && (class
@@ -594,7 +657,7 @@ impl Construction<'_> {
                             }
                     ) && builder.covergroup_constant(&value).is_none()
                 }),
-            (".", Some("this" | "super")) => self.site.class.is_some_and(|class| {
+            (".", Some("this" | "super")) => self.scope_class().is_some_and(|class| {
                 class
                     .property(&member)
                     .is_some_and(|property| !property.constant)
@@ -957,7 +1020,7 @@ impl Construction<'_> {
         while let Some(id) = pending.pop() {
             let kind = &native.expression(id).kind;
             if let ExprKind::Name(name) = kind
-                && let Some(class) = self.site.class
+                && let Some(class) = self.scope_class()
                 && class
                     .method(&instances::normalize_identifier(&name.spelling))
                     .is_some_and(|method| !method.qualifiers.is_static)
@@ -1081,6 +1144,7 @@ impl Construction<'_> {
                         coverage(
                             CoverageOp::FilterItem {
                                 filter,
+                                component: 0,
                                 width: point.ty.width,
                                 signed: point.ty.signed,
                                 four_state: point.ty.four_state,
@@ -1102,10 +1166,467 @@ impl Construction<'_> {
         Ok(heap::BinFilter::Enumerate(filter))
     }
 
+    /// Flatten the positional elements of assignment pattern `pattern`
+    /// (`'{e1, e2}` or `'{N{e1, e2}}`). Keyed items return `None`.
+    fn pattern_elements(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        pattern: ExprId,
+        items: &[celox_sv_syntax::PatternItem],
+        place: &str,
+    ) -> Converted<Option<Vec<ExprId>>> {
+        let native = self.site.tree.declarations();
+        let pattern_start = native.expression(pattern).tokens.start;
+        let mut elements = Vec::new();
+        for item in items {
+            if item.key.is_some() {
+                return Ok(None);
+            }
+            if let ExprKind::Replication { count, expressions } =
+                &native.expression(item.value).kind
+                && native.expression(item.value).tokens.start == pattern_start
+            {
+                let count_val = builder.covergroup_value(*count, None)?;
+                self.check_calls(builder, &count_val, place)?;
+                let Some(literal) = builder.covergroup_constant(&count_val) else {
+                    return Ok(None);
+                };
+                let Some(times) = known_number(&constant(literal, None))
+                    .and_then(|value| usize::try_from(value).ok())
+                else {
+                    return Err(invalid(format!(
+                        "assignment pattern replication count of {place} is not a non-negative constant integer (IEEE 1800-2023 10.9.1)"
+                    )));
+                };
+                let added = times.saturating_mul(expressions.len());
+                if elements.len().saturating_add(added) > heap::MAX_BINS_PER_ITEM {
+                    return Err(unsupported(format!(
+                        "covergroup set expression with more than {} elements (IEEE 1800-2023 19.5.1.2)",
+                        heap::MAX_BINS_PER_ITEM
+                    )));
+                }
+                for _ in 0..times {
+                    elements.extend(expressions.iter().copied());
+                }
+            } else {
+                elements.push(item.value);
+            }
+        }
+        Ok(Some(elements))
+    }
+
+    /// Infer the element [`heap::ValueType`] of set expression `set`, if
+    /// known, for dynamic runtime set construction (e.g. conditional set
+    /// expressions).
+    fn set_element_type(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        set: ExprId,
+    ) -> Option<heap::ValueType> {
+        let native = self.site.tree.declarations();
+        let set = expression_binding::ungroup(set, native);
+        match &native.expression(set).kind {
+            ExprKind::Conditional {
+                then_expression,
+                else_expression,
+                ..
+            } => {
+                let left = self.set_element_type(builder, *then_expression);
+                let right = self.set_element_type(builder, *else_expression);
+                match (left, right) {
+                    (Some(a), Some(b)) => Some(heap::ValueType {
+                        width: a.width.max(b.width),
+                        signed: a.signed && b.signed,
+                    }),
+                    (Some(a), None) | (None, Some(a)) => Some(a),
+                    (None, None) => None,
+                }
+            }
+            ExprKind::Pattern { items, .. } => {
+                let mut width = 0u32;
+                let mut all_signed = true;
+                let mut any = false;
+                for item in items {
+                    if item.key.is_some() {
+                        return None;
+                    }
+                    let exprs: Vec<ExprId> = match &native.expression(item.value).kind {
+                        ExprKind::Replication { expressions, .. }
+                            if native.expression(item.value).tokens.start
+                                == native.expression(set).tokens.start =>
+                        {
+                            expressions.clone()
+                        }
+                        _ => vec![item.value],
+                    };
+                    for expr in exprs {
+                        if let Ok(ty) = builder.covergroup_operand_type(expr) {
+                            width = width.max(ty.width);
+                            all_signed &= ty.signed;
+                            any = true;
+                        }
+                    }
+                }
+                any.then_some(heap::ValueType {
+                    width: width.max(1),
+                    signed: all_signed,
+                })
+            }
+            _ => {
+                if let Ok(Some(container)) = containers::native_type(
+                    set,
+                    native,
+                    &builder.tree,
+                    builder.session,
+                    &builder.dims,
+                ) {
+                    let layout = &container.layout;
+                    return match &container.record {
+                        Some(record)
+                            if !container.element_is_unpacked_struct(&builder.session.types) =>
+                        {
+                            let field = record.fields[0];
+                            Some(heap::ValueType {
+                                width: field.width,
+                                signed: field.signed,
+                            })
+                        }
+                        None if layout.handle.is_none()
+                            && container.element.container().is_none() =>
+                        {
+                            Some(heap::ValueType {
+                                width: layout.width,
+                                signed: layout.signed,
+                            })
+                        }
+                        _ => None,
+                    };
+                }
+                let array = expression_binding::native_name(&builder.tree, set, native)?;
+                let shape = builder.dims.get(&array)?;
+                if shape.unpacked.len() != 1
+                    || shape.real
+                    || shape.string
+                    || shape.chandle
+                    || shape.container().is_some()
+                    || shape.structure_declaration().is_some()
+                    || shape.class_in(&builder.session.types).is_some()
+                {
+                    return None;
+                }
+                let width = shape.packed.iter().try_fold(1usize, |width, dimension| {
+                    let dim = eval_ast_const_expr(
+                        &builder.tree.functions,
+                        &dimension.width,
+                        &builder.dims.const_env,
+                    )
+                    .and_then(|value| usize::try_from(value).ok())?;
+                    width.checked_mul(dim)
+                })?;
+                (width != 0).then(|| heap::ValueType {
+                    width: u32::try_from(width).unwrap_or(32),
+                    signed: shape.signed,
+                })
+            }
+        }
+    }
+
+    /// Emit statements into `out` that push every element of set expression
+    /// `set` into dynamic set `index` of element type `ty`.
+    fn emit_set_pushes(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        set: ExprId,
+        index: u32,
+        ty: heap::ValueType,
+        place: &str,
+        out: &mut Vec<Stmt>,
+    ) -> Converted<()> {
+        let native = self.site.tree.declarations();
+        let set = expression_binding::ungroup(set, native);
+        let not_supported = || {
+            unsupported(
+                "covergroup bins of a set expression that is neither a dynamic array, a queue, a fixed-size unpacked array, an assignment pattern, a conditional array expression nor an array parameter with integral elements (IEEE 1800-2023 19.5.1.2)",
+            )
+        };
+        let push_stmt = |this: &Self, elem: Expr| {
+            Stmt::Eval(coverage(
+                CoverageOp::SetPush {
+                    set: index,
+                    width: ty.width,
+                    signed: ty.signed,
+                },
+                vec![this.cg(), elem],
+            ))
+        };
+        match &native.expression(set).kind {
+            ExprKind::Conditional {
+                condition,
+                then_expression,
+                else_expression,
+            } => {
+                let mut cond = builder.covergroup_value(*condition, None)?;
+                self.check_calls(builder, &cond, place)?;
+                if let Some(literal) = builder.covergroup_constant(&cond) {
+                    let branch = if matches!(
+                        crate::typecheck::integral_literal_truth(&literal),
+                        Some(true)
+                    ) {
+                        *then_expression
+                    } else {
+                        *else_expression
+                    };
+                    return self.emit_set_pushes(builder, branch, index, ty, place, out);
+                }
+                builder.rename_expr(&mut cond);
+                let mut then_body = Vec::new();
+                let mut else_body = Vec::new();
+                self.emit_set_pushes(builder, *then_expression, index, ty, place, &mut then_body)?;
+                self.emit_set_pushes(builder, *else_expression, index, ty, place, &mut else_body)?;
+                out.push(Stmt::If {
+                    condition: cond,
+                    then_body,
+                    else_body,
+                });
+                return Ok(());
+            }
+            ExprKind::Pattern { target, items } => {
+                if target.is_some()
+                    && expression_types::type_of(
+                        &builder.tree,
+                        builder.session,
+                        set,
+                        native,
+                        &builder.dims,
+                    )
+                    .is_ok_and(|ty| {
+                        !matches!(
+                            builder.session.types.data(ty),
+                            semantic_types::TyData::Array { .. }
+                        )
+                    })
+                {
+                    return Err(invalid(format!(
+                        "the values of {place} are no array (IEEE 1800-2023 19.5.1.2)"
+                    )));
+                }
+                let elements = self
+                    .pattern_elements(builder, set, items, place)?
+                    .ok_or_else(not_supported)?;
+                let target_type = packed_type(ty.width, ty.signed, true);
+                for elem in elements {
+                    self.check_operand(builder, elem, place, false)?;
+                    let elem_ty = builder.covergroup_operand_type(elem)?;
+                    let mut val = builder.covergroup_value(elem, None)?;
+                    self.check_calls(builder, &val, place)?;
+                    builder.rename_expr(&mut val);
+                    if elem_ty.width != ty.width || elem_ty.signed != ty.signed {
+                        let tmp = builder.declare(
+                            &format!("$set_elem{}_{}", index, out.len()),
+                            target_type.clone(),
+                        );
+                        out.push(assign(&tmp, val));
+                        val = Expr::Ident(tmp);
+                    }
+                    out.push(push_stmt(self, val));
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        if expression_types::type_of(&builder.tree, builder.session, set, native, &builder.dims)
+            .is_ok_and(|ty| {
+                !matches!(
+                    builder.session.types.data(ty),
+                    semantic_types::TyData::Array { .. }
+                )
+            })
+        {
+            return Err(invalid(format!(
+                "the values of {place} are no array (IEEE 1800-2023 19.5.1.2)"
+            )));
+        }
+        if let Some(container) =
+            containers::native_type(set, native, &builder.tree, builder.session, &builder.dims)?
+        {
+            if matches!(container.layout.kind, ContainerKind::Associative { .. }) {
+                return Err(invalid(format!(
+                    "the values of {place} are an associative array (IEEE 1800-2023 19.5.1.2)"
+                )));
+            }
+            let layout = container.layout.clone();
+            let elem_ty = match &container.record {
+                Some(record) if !container.element_is_unpacked_struct(&builder.session.types) => {
+                    let field = record.fields[0];
+                    heap::ValueType {
+                        width: field.width,
+                        signed: field.signed,
+                    }
+                }
+                None if layout.handle.is_none() && container.element.container().is_none() => {
+                    heap::ValueType {
+                        width: layout.width,
+                        signed: layout.signed,
+                    }
+                }
+                _ => return Err(not_supported()),
+            };
+            let mut value = builder.covergroup_value(set, None)?;
+            self.check_calls(builder, &value, place)?;
+            builder.rename_expr(&mut value);
+            let serial = out.len();
+            let array = builder.declare(
+                &format!("$set{index}_{serial}"),
+                containers::of((*container).clone()),
+            );
+            let at = builder.declare(&format!("$element{index}_{serial}"), int_type());
+            out.push(assign(&array, value));
+            let binary = |left: Expr, op: BinaryOp, right: Expr| Expr::Binary {
+                left: Box::new(left),
+                op,
+                right: Box::new(right),
+            };
+            let mut read = containers::element_read(
+                &container,
+                &builder.session.types,
+                containers::call(
+                    ContainerOp::Get,
+                    layout.clone(),
+                    vec![Expr::Ident(array.clone()), Expr::Ident(at.clone())],
+                ),
+            );
+            let mut body = Vec::new();
+            if elem_ty.width != ty.width || elem_ty.signed != ty.signed {
+                let tmp = builder.declare(
+                    &format!("$cast{index}_{serial}"),
+                    packed_type(ty.width, ty.signed, true),
+                );
+                body.push(assign(&tmp, read));
+                read = Expr::Ident(tmp);
+            }
+            body.push(push_stmt(self, read));
+            out.push(Stmt::Loop {
+                kind: LoopKind::For,
+                init: vec![assign(&at, Expr::Literal("0".into()))],
+                condition: Some(binary(
+                    Expr::Ident(at.clone()),
+                    BinaryOp::Lt,
+                    containers::call(ContainerOp::Size, layout, vec![Expr::Ident(array)]),
+                )),
+                step: vec![assign(
+                    &at,
+                    binary(
+                        Expr::Ident(at.clone()),
+                        BinaryOp::Add,
+                        Expr::Literal("1".into()),
+                    ),
+                )],
+                body,
+            });
+            return Ok(());
+        }
+        let array = expression_binding::native_name(&builder.tree, set, native)
+            .ok_or_else(not_supported)?;
+        let shape = builder
+            .dims
+            .get(&array)
+            .cloned()
+            .ok_or_else(not_supported)?;
+        if shape.unpacked.len() != 1
+            || shape.real
+            || shape.string
+            || shape.chandle
+            || shape.container().is_some()
+            || shape.structure_declaration().is_some()
+            || shape.class_in(&builder.session.types).is_some()
+        {
+            return Err(not_supported());
+        }
+        let size = |bound: &ConstExpr| {
+            eval_ast_const_expr(&builder.tree.functions, bound, &builder.dims.const_env)
+                .and_then(|value| usize::try_from(value).ok())
+        };
+        let width = shape
+            .packed
+            .iter()
+            .try_fold(1usize, |width, dimension| {
+                width.checked_mul(size(&dimension.width)?)
+            })
+            .filter(|width| *width != 0)
+            .ok_or_else(not_supported)?;
+        let count = size(&shape.unpacked[0].width).ok_or_else(not_supported)?;
+        if let Some(whole) = builder
+            .dims
+            .array_parameter_values
+            .get(&array)
+            .cloned()
+            .and_then(|value| builder.covergroup_constant(&value))
+            .filter(|literal| literal.width == count * width)
+        {
+            let window = (BigUint::from(1u8) << width) - 1u8;
+            let elem_ty = heap::ValueType {
+                width: u32::try_from(width).map_err(|_| not_supported())?,
+                signed: shape.signed,
+            };
+            let target_type = packed_type(ty.width, ty.signed, true);
+            for position in 0..count {
+                let value = (&whole.value >> (position * width)) & &window;
+                let mask = (&whole.mask >> (position * width)) & &window;
+                let digits: String = (0..width as u64)
+                    .rev()
+                    .map(|bit| match (mask.bit(bit), value.bit(bit)) {
+                        (false, false) => '0',
+                        (false, true) => '1',
+                        (true, true) => 'x',
+                        (true, false) => 'z',
+                    })
+                    .collect();
+                let sign = if shape.signed { "s" } else { "" };
+                let mut val = Expr::Literal(format!("{width}'{sign}b{digits}"));
+                if elem_ty.width != ty.width || elem_ty.signed != ty.signed {
+                    let tmp =
+                        builder.declare(&format!("$ap{index}_{position}"), target_type.clone());
+                    out.push(assign(&tmp, val));
+                    val = Expr::Ident(tmp);
+                }
+                out.push(push_stmt(self, val));
+            }
+            return Ok(());
+        }
+        // Fixed-size unpacked array variable: slice each element from its flat storage.
+        if count > heap::MAX_BINS_PER_ITEM {
+            return Err(unsupported(format!(
+                "covergroup set expression of a fixed-size unpacked array with more than {} elements (IEEE 1800-2023 19.5.1.2)",
+                heap::MAX_BINS_PER_ITEM
+            )));
+        }
+        let mut arr_ident = Expr::Ident(array);
+        builder.rename_expr(&mut arr_ident);
+        let target_type = packed_type(ty.width, ty.signed, true);
+        let elem_width = u32::try_from(width).map_err(|_| not_supported())?;
+        for position in 0..count {
+            let lsb = position * width;
+            let msb = lsb + width - 1;
+            let mut val = Expr::Select {
+                expr: Box::new(arr_ident.clone()),
+                msb: ConstExpr::Literal(msb.to_string()),
+                lsb: ConstExpr::Literal(lsb.to_string()),
+                signed: shape.signed,
+            };
+            if elem_width != ty.width || shape.signed != ty.signed {
+                let tmp = builder.declare(&format!("$ua{index}_{position}"), target_type.clone());
+                out.push(assign(&tmp, val));
+                val = Expr::Ident(tmp);
+            }
+            out.push(push_stmt(self, val));
+        }
+        Ok(())
+    }
+
     /// The array `set` that is the values of bin declaration `bins`,
-    /// `declared` (19.5.1.2): a dynamic array, a queue or an array of an
-    /// object, whose elements `new` hands over, or an array parameter,
-    /// whose elements are constants of the bin.
+    /// `declared` (19.5.1.2): a dynamic array, a queue, an array of an
+    /// object, a fixed-size unpacked array, an assignment pattern, a
+    /// conditional array expression, or an array parameter.
     fn set(
         &mut self,
         builder: &mut BodyBuilder<'_, '_, '_>,
@@ -1119,10 +1640,98 @@ impl Construction<'_> {
         let native = self.site.tree.declarations();
         let not_supported = || {
             unsupported(
-                "covergroup bins of a set expression that is neither a dynamic array, a queue or an array of an object with integral elements nor an array parameter with integral elements (IEEE 1800-2023 19.5.1.2)",
+                "covergroup bins of a set expression that is neither a dynamic array, a queue, a fixed-size unpacked array, an assignment pattern, a conditional array expression nor an array parameter with integral elements (IEEE 1800-2023 19.5.1.2)",
             )
         };
+        let set = expression_binding::ungroup(set, native);
         self.check_operand(builder, set, place, false)?;
+        match &native.expression(set).kind {
+            ExprKind::Conditional {
+                condition,
+                then_expression,
+                else_expression,
+            } => {
+                let cond_val = builder.covergroup_value(*condition, None)?;
+                self.check_calls(builder, &cond_val, place)?;
+                if let Some(literal) = builder.covergroup_constant(&cond_val) {
+                    let branch = if matches!(
+                        crate::typecheck::integral_literal_truth(&literal),
+                        Some(true)
+                    ) {
+                        *then_expression
+                    } else {
+                        *else_expression
+                    };
+                    return self.set(builder, bins, branch, declared);
+                }
+                let ty = self
+                    .set_element_type(builder, set)
+                    .unwrap_or(heap::ValueType {
+                        width: point.ty.width,
+                        signed: point.ty.signed,
+                    });
+                let index = self.sets.len() as u32;
+                self.sets.push(ty);
+                let mut pushes = Vec::new();
+                self.emit_set_pushes(builder, set, index, ty, place, &mut pushes)?;
+                self.hand_over.extend(pushes);
+                self.warns = true;
+                return Ok(heap::BinValues::Set(index));
+            }
+            ExprKind::Pattern { target, items } => {
+                if target.is_some()
+                    && expression_types::type_of(
+                        &builder.tree,
+                        builder.session,
+                        set,
+                        native,
+                        &builder.dims,
+                    )
+                    .is_ok_and(|ty| {
+                        !matches!(
+                            builder.session.types.data(ty),
+                            semantic_types::TyData::Array { .. }
+                        )
+                    })
+                {
+                    return Err(invalid(format!(
+                        "the values of {place} are no array (IEEE 1800-2023 19.5.1.2)"
+                    )));
+                }
+                let elements = self
+                    .pattern_elements(builder, set, items, place)?
+                    .ok_or_else(not_supported)?;
+                let mut values = Vec::new();
+                let mut details = Vec::new();
+                for elem in elements {
+                    let op = self.operand(builder, elem, place)?;
+                    self.warns |= matches!(op, heap::Operand::Input(_));
+                    let mut found = Vec::new();
+                    self.resolved(
+                        point,
+                        bins.wildcard,
+                        heap::RangeDescriptor::Value(op),
+                        &mut values,
+                        &mut found,
+                    );
+                    if details.is_empty() {
+                        details.extend(found);
+                    } else if !found.is_empty() {
+                        details.truncate(1);
+                        details.push("so do other elements of the array".into());
+                    }
+                }
+                self.warn(
+                    builder,
+                    &point.name,
+                    name,
+                    details,
+                    native.expression(set).tokens,
+                );
+                return Ok(heap::BinValues::ranges(values));
+            }
+            _ => {}
+        }
         // "an expression yielding an array of values".
         if expression_types::type_of(&builder.tree, builder.session, set, native, &builder.dims)
             .is_ok_and(|ty| {
@@ -1225,7 +1834,8 @@ impl Construction<'_> {
         }
         // The value of an array parameter is known here: its elements,
         // which follow each other in it from the left one, are the values
-        // of the bin as if it listed them.
+        // of the bin as if it listed them. A non-constant 1D fixed-size
+        // unpacked array variable hands its elements over at construction.
         let array = expression_binding::native_name(&builder.tree, set, native)
             .ok_or_else(not_supported)?;
         let shape = builder
@@ -1260,44 +1870,55 @@ impl Construction<'_> {
             width: u32::try_from(width).map_err(|_| not_supported())?,
             signed: shape.signed,
         };
-        let whole = builder
+        if let Some(whole) = builder
             .dims
             .array_parameter_values
             .get(&array)
             .cloned()
             .and_then(|value| builder.covergroup_constant(&value))
             .filter(|literal| literal.width == count * width)
-            .ok_or_else(not_supported)?;
-        let window = (BigUint::from(1u8) << width) - 1u8;
-        let mut values = Vec::new();
-        let mut details = Vec::new();
-        for position in 0..count {
-            let element = crate::typecheck::IntegralLiteral {
-                width,
-                signed: shape.signed,
-                value: (&whole.value >> (position * width)) & &window,
-                mask: (&whole.mask >> (position * width)) & &window,
-            };
-            let value =
-                heap::RangeDescriptor::Value(heap::Operand::Constant(constant(element, Some(ty))));
-            let mut found = Vec::new();
-            self.resolved(point, bins.wildcard, value, &mut values, &mut found);
-            // Many elements may take no part for one reason.
-            if details.is_empty() {
-                details.extend(found);
-            } else if !found.is_empty() {
-                details.truncate(1);
-                details.push("so do other elements of the array".into());
+        {
+            let window = (BigUint::from(1u8) << width) - 1u8;
+            let mut values = Vec::new();
+            let mut details = Vec::new();
+            for position in 0..count {
+                let element = crate::typecheck::IntegralLiteral {
+                    width,
+                    signed: shape.signed,
+                    value: (&whole.value >> (position * width)) & &window,
+                    mask: (&whole.mask >> (position * width)) & &window,
+                };
+                let value = heap::RangeDescriptor::Value(heap::Operand::Constant(constant(
+                    element,
+                    Some(ty),
+                )));
+                let mut found = Vec::new();
+                self.resolved(point, bins.wildcard, value, &mut values, &mut found);
+                // Many elements may take no part for one reason.
+                if details.is_empty() {
+                    details.extend(found);
+                } else if !found.is_empty() {
+                    details.truncate(1);
+                    details.push("so do other elements of the array".into());
+                }
             }
+            self.warn(
+                builder,
+                &point.name,
+                name,
+                details,
+                native.expression(set).tokens,
+            );
+            return Ok(heap::BinValues::ranges(values));
         }
-        self.warn(
-            builder,
-            &point.name,
-            name,
-            details,
-            native.expression(set).tokens,
-        );
-        Ok(heap::BinValues::ranges(values))
+        // Fixed-size unpacked array variable: push its elements at construction.
+        let index = self.sets.len() as u32;
+        self.sets.push(ty);
+        let mut pushes = Vec::new();
+        self.emit_set_pushes(builder, set, index, ty, place, &mut pushes)?;
+        self.hand_over.extend(pushes);
+        self.warns = true;
+        Ok(heap::BinValues::Set(index))
     }
 
     /// Whether native expression `value` is known to be a single value: of
@@ -1318,8 +1939,8 @@ impl Construction<'_> {
     }
 
     /// Repetition count `count` of a step of a transition of a bin
-    /// (19.5.2): a constant where it folds, which is a positive number, or
-    /// an input that `new` evaluates and the construction checks. The
+    /// (19.5.2): a constant where it folds, which is a non-negative number,
+    /// or an input that `new` evaluates and the construction checks. The
     /// value of a constant comes with it. `place` names the bin.
     fn count(
         &mut self,
@@ -1351,13 +1972,6 @@ impl Construction<'_> {
                         "a repetition count of {place} is not a non-negative integer (IEEE 1800-2023 16.9.2, 19.5.2)"
                     )));
                 };
-                // A repetition of no sample is an empty sequence (16.9.2.1),
-                // which the heap does not take as a step.
-                if value == BigInt::ZERO {
-                    return Err(unsupported(
-                        "covergroup transition repetition of no sample (IEEE 1800-2023 19.5.2)",
-                    ));
-                }
                 // A step of more samples has more states than the
                 // transitions of a coverpoint may have.
                 if value >= BigInt::from(heap::MAX_TRANSITION_STATES) {
@@ -1377,8 +1991,7 @@ impl Construction<'_> {
     /// The transitions `sets` of bin declaration `bins`, `declared`
     /// (19.5.2): the values of each step, which are resolved and warned of
     /// as those of a range list (19.5.7), and the counts of its repetition.
-    /// A transition of one step whose repetition is of 1 sample at least is
-    /// of length 0, as is one of one value that is no array.
+    /// A transition whose minimum sample count is at most 1 is of length 0.
     fn transitions(
         &mut self,
         builder: &mut BodyBuilder<'_, '_, '_>,
@@ -1398,6 +2011,8 @@ impl Construction<'_> {
         for set in sets {
             let single = set.steps.len() == 1;
             let mut steps = Vec::with_capacity(set.steps.len());
+            let mut step_lows: Vec<Option<BigInt>> = Vec::with_capacity(set.steps.len());
+            let mut impossible = false;
             for step in &set.steps {
                 if single && step.repeat.is_none() {
                     return Err(length_0());
@@ -1418,8 +2033,8 @@ impl Construction<'_> {
                         heap::MAX_WILDCARD_EXPANSION
                     )));
                 }
-                let repeat = match &step.repeat {
-                    None => heap::Repeat::Once,
+                let (repeat, low_value) = match &step.repeat {
+                    None => (heap::Repeat::Once, Some(BigInt::from(1))),
                     Some(repeat) => {
                         let (low, low_value) = self.count(builder, repeat.low, place)?;
                         let (high, high_value) = match repeat.high {
@@ -1433,15 +2048,7 @@ impl Construction<'_> {
                                 "the repetition range {low}:{high} of {place} has a maximum below its minimum (IEEE 1800-2023 16.9.2)"
                             )));
                         }
-                        // "a single covergroup_value_range with a
-                        // repeat_range evaluating to 1", also as the
-                        // minimum of a range, which stands for each of its
-                        // numbers ("3 [* 3:5]" is "the same as" its three
-                        // sequences).
-                        if single && low_value == Some(BigInt::from(1)) {
-                            return Err(length_0());
-                        }
-                        match repeat.kind {
+                        let kind = match repeat.kind {
                             TransitionRepeatKind::Consecutive => {
                                 heap::Repeat::Consecutive(low, high)
                             }
@@ -1449,15 +2056,32 @@ impl Construction<'_> {
                             TransitionRepeatKind::NonConsecutive => {
                                 heap::Repeat::NonConsecutive(low, high)
                             }
-                        }
+                        };
+                        (kind, low_value)
                     }
                 };
-                steps.push(heap::TransitionStep { values, repeat });
+                step_lows.push(low_value.clone());
+                if values.is_empty() {
+                    // A step whose values never take part (19.5.7) can only
+                    // be skipped if its minimum repetition count is 0.
+                    if low_value == Some(BigInt::ZERO) {
+                        continue;
+                    }
+                    impossible = true;
+                } else {
+                    steps.push(heap::TransitionStep { values, repeat });
+                }
             }
-            // A step none of whose values takes part (19.5.7) is matched by
-            // no sample, so its transition is none of the bin, as a value
-            // that takes part in no value is none of a bin of values.
-            if steps.iter().all(|step| !step.values.is_empty()) {
+            // "Transition bin specifications of length 0 shall be illegal":
+            // any transition whose minimum number of samples is at most 1
+            // includes an empty or single-sample sequence.
+            let min_samples: Option<BigInt> = step_lows
+                .iter()
+                .try_fold(BigInt::ZERO, |acc, low| low.as_ref().map(|v| acc + v));
+            if min_samples.is_some_and(|sum| sum <= BigInt::from(1)) {
+                return Err(length_0());
+            }
+            if !impossible && !steps.is_empty() {
                 sequences.push(steps);
             }
         }
@@ -1598,8 +2222,8 @@ impl Construction<'_> {
 
     /// Select expression `tree` of bin `name` of `cross`, which `place`
     /// names (19.6.1): its `binsof` conditions by the position of their
-    /// coverpoint in the cross, and the values of their `intersect` lists
-    /// resolved as those of a bin of that coverpoint are (19.5.7).
+    /// coverpoint in the cross, `!(...)`, `with`/`matches`, and cross set
+    /// expressions (19.6.1.1 to 19.6.1.4).
     fn select(
         &mut self,
         builder: &mut BodyBuilder<'_, '_, '_>,
@@ -1618,84 +2242,836 @@ impl Construction<'_> {
         let kind = match tree {
             SelectTree::And(and) => return Ok(heap::Select::And(parts(self, builder, and)?)),
             SelectTree::Or(or) => return Ok(heap::Select::Or(parts(self, builder, or)?)),
+            SelectTree::Not(inner) => {
+                return Ok(heap::Select::Not(Box::new(
+                    self.select(builder, inner, cross, name, place)?,
+                )));
+            }
+            SelectTree::With {
+                select,
+                with,
+                matches,
+            } => {
+                // Lower inner selection first so any nested `with` filter runs
+                // before this outer `with` filter.
+                let inner = self.select(builder, select, cross, name, place)?;
+                let matches = self.cross_matches(builder, *matches, place)?;
+                let filter = self.cross_with_filter(builder, *with, cross, place)?;
+                self.warns = true;
+                return Ok(heap::Select::With {
+                    select: Box::new(inner),
+                    filter: Some(filter),
+                    matches,
+                });
+            }
             SelectTree::Leaf(kind) => kind,
         };
-        let SelectKind::Binsof {
-            negated,
-            target,
-            bin,
-            intersect,
-        } = kind
-        else {
-            // The identifier of the cross: every bin tuple, which are those
-            // of every bin of its first coverpoint (19.6.1.2). The
-            // declaration rejected every other expression.
-            return Ok(heap::Select::BinsOf {
-                position: 0,
-                bin: None,
-                intersect: None,
-                negate: false,
-            });
-        };
-        let target = instances::normalize_identifier(&target.spelling);
-        let unknown = || unsupported(format!("covergroup cross selection of `{target}`"));
-        let point = cross.layout.point(&target).ok_or_else(unknown)?;
-        let position = cross
-            .points
-            .iter()
-            .position(|crossed| *crossed as usize == point)
-            .ok_or_else(unknown)?;
-        let declaration = match bin {
-            Some(bin) => {
-                let bin = instances::normalize_identifier(&bin.spelling);
-                Some(
-                    cross
-                        .layout
-                        .declared
-                        .get(point)
-                        .and_then(|coverpoint| {
-                            coverpoint
-                                .items
-                                .iter()
-                                .filter_map(|item| match item {
-                                    CoverpointItem::Bins(bins) => Some(bins),
-                                    CoverpointItem::Option(_) => None,
+        match kind {
+            SelectKind::Binsof {
+                negated,
+                target,
+                bin,
+                intersect,
+            } => {
+                let target = instances::normalize_identifier(&target.spelling);
+                let unknown = || unsupported(format!("covergroup cross selection of `{target}`"));
+                let point = cross
+                    .layout
+                    .point_for_cross(&target, cross.index)
+                    .ok_or_else(unknown)?;
+                let declaration = match bin {
+                    Some(bin) => {
+                        let bin = instances::normalize_identifier(&bin.spelling);
+                        Some(
+                            cross
+                                .layout
+                                .declared
+                                .get(point)
+                                .and_then(|coverpoint| {
+                                    coverpoint
+                                        .items
+                                        .iter()
+                                        .filter_map(|item| match item {
+                                            CoverpointItem::Bins(bins) => Some(bins),
+                                            CoverpointItem::Option(_) => None,
+                                        })
+                                        .position(|declared| {
+                                            instances::normalize_identifier(&declared.name.spelling)
+                                                == bin
+                                        })
                                 })
-                                .position(|declared| {
-                                    instances::normalize_identifier(&declared.name.spelling) == bin
+                                .ok_or_else(unknown)? as u32,
+                        )
+                    }
+                    None => None,
+                };
+                let intersect = match intersect {
+                    Some(ranges) => {
+                        let point = &cross.points_of[point];
+                        let mut values = Vec::new();
+                        for range in ranges {
+                            let value = self.range(builder, range, place)?;
+                            let mut details = Vec::new();
+                            self.resolved(point, false, value, &mut values, &mut details);
+                            let details = details
+                                .into_iter()
+                                .map(|detail| {
+                                    format!("`intersect` of coverpoint `{}`: {detail}", point.name)
                                 })
+                                .collect();
+                            self.warn(builder, &cross.name, name, details, range.tokens);
+                        }
+                        Some(values)
+                    }
+                    None => None,
+                };
+                let positions: Vec<u32> = cross
+                    .points
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(pos, &crossed)| (crossed as usize == point).then_some(pos as u32))
+                    .collect();
+                match positions.as_slice() {
+                    // Coverpoint is not crossed by this cross (19.6.1): `binsof(z)`
+                    // selects no cross tuples; `!binsof(z)` selects all.
+                    [] => Ok(heap::Select::Const(*negated)),
+                    [position] => Ok(heap::Select::BinsOf {
+                        position: *position,
+                        bin: declaration,
+                        intersect,
+                        negate: *negated,
+                    }),
+                    // Coverpoint appears multiple times in the cross (`cross x, x`):
+                    // every occurrence must satisfy the `binsof` condition.
+                    many => {
+                        let terms = many
+                            .iter()
+                            .map(|&position| heap::Select::BinsOf {
+                                position,
+                                bin: declaration,
+                                intersect: intersect.clone(),
+                                negate: false,
+                            })
+                            .collect();
+                        let both = heap::Select::And(terms);
+                        Ok(if *negated {
+                            heap::Select::Not(Box::new(both))
+                        } else {
+                            both
                         })
-                        .ok_or_else(unknown)? as u32,
-                )
-            }
-            None => None,
-        };
-        let intersect = match intersect {
-            Some(ranges) => {
-                let point = &cross.points_of[point];
-                let mut values = Vec::new();
-                for range in ranges {
-                    let value = self.range(builder, range, place)?;
-                    let mut details = Vec::new();
-                    self.resolved(point, false, value, &mut values, &mut details);
-                    let details = details
-                        .into_iter()
-                        .map(|detail| {
-                            format!("`intersect` of coverpoint `{}`: {detail}", point.name)
-                        })
-                        .collect();
-                    self.warn(builder, &cross.name, name, details, range.tokens);
+                    }
                 }
-                Some(values)
             }
-            None => None,
+            SelectKind::Expression { value, matches } => {
+                let native = self.site.tree.declarations();
+                let is_own_cross = matches!(
+                    &native.expression(*value).kind,
+                    ExprKind::Name(ident)
+                        if cross.label.as_deref()
+                            == Some(instances::normalize_identifier(&ident.spelling).as_str())
+                );
+                if is_own_cross {
+                    return match matches {
+                        None => Ok(heap::Select::Const(true)),
+                        Some(m) => Ok(heap::Select::With {
+                            select: Box::new(heap::Select::Const(true)),
+                            filter: None,
+                            matches: self.cross_matches(builder, Some(m), place)?,
+                        }),
+                    };
+                }
+                self.cross_set(builder, *value, matches.as_ref(), cross, place)
+            }
+            _ => unreachable!("handled by SelectTree"),
+        }
+    }
+
+    /// Lower an optional `matches` count of a cross `with` or cross set selection
+    /// (IEEE 1800-2023 19.6.1.2, 19.6.1.4). Omitted `matches` defaults to `1`.
+    fn cross_matches(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        matches: Option<&MatchCount>,
+        place: &str,
+    ) -> Converted<heap::CrossMatches> {
+        let Some(matches) = matches else {
+            return Ok(heap::CrossMatches::AtLeast(heap::Operand::Constant(
+                heap::Constant {
+                    ty: heap::ValueType {
+                        width: 32,
+                        signed: true,
+                    },
+                    value: BigUint::from(1u8),
+                    mask: BigUint::ZERO,
+                },
+            )));
         };
-        Ok(heap::Select::BinsOf {
-            position: position as u32,
-            bin: declaration,
-            intersect,
-            negate: *negated,
-        })
+        match matches {
+            MatchCount::All => Ok(heap::CrossMatches::All),
+            MatchCount::Value(expr) => {
+                let native = self.site.tree.declarations();
+                let integral = expression_types::type_of(
+                    &builder.tree,
+                    builder.session,
+                    *expr,
+                    native,
+                    &builder.dims,
+                )
+                .is_ok_and(|ty| {
+                    matches!(
+                        builder.session.types.data(ty),
+                        semantic_types::TyData::Packed(_)
+                    )
+                });
+                if !integral {
+                    return Err(invalid(format!(
+                        "the `matches` count of {place} is not an integral expression (IEEE 1800-2023 19.6.1.2)"
+                    )));
+                }
+                let operand = self.operand(builder, *expr, place)?;
+                if let heap::Operand::Constant(constant) = &operand {
+                    let positive = constant.mask.bits() == 0
+                        && constant.value.bits() != 0
+                        && !(constant.ty.signed
+                            && constant.ty.width != 0
+                            && constant.value.bit(u64::from(constant.ty.width) - 1));
+                    if !positive {
+                        return Err(invalid(format!(
+                            "the `matches` count of {place} is not a positive integer (IEEE 1800-2023 19.6.1.2)"
+                        )));
+                    }
+                }
+                Ok(heap::CrossMatches::AtLeast(operand))
+            }
+        }
+    }
+
+    /// Compile a cross `with (expr)` filter (IEEE 1800-2023 19.6.1.2), binding
+    /// every crossed coverpoint name to a local variable populated from
+    /// `CoverageOp::FilterItem` per component.
+    fn cross_with_filter(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        with: ExprId,
+        cross: &Crossing<'_>,
+        place: &str,
+    ) -> Converted<u32> {
+        let native = self.site.tree.declarations();
+        builder.push_scope();
+        let mut dim_vars: Vec<(u32, String, heap::PointType)> =
+            Vec::with_capacity(cross.points.len());
+        let mut bound_names: Vec<String> = Vec::with_capacity(cross.points.len());
+        for (dim_idx, &pt) in cross.points.iter().enumerate() {
+            let pt_desc = &cross.points_of[pt as usize];
+            let source_name = if bound_names.contains(&pt_desc.name) {
+                format!("$cross_dim{dim_idx}")
+            } else {
+                bound_names.push(pt_desc.name.clone());
+                pt_desc.name.clone()
+            };
+            let local = builder.declare(&source_name, cross.items[pt as usize].clone());
+            dim_vars.push((dim_idx as u32, local, pt_desc.ty.clone()));
+        }
+        let extra_refs: Vec<&str> = bound_names.iter().map(String::as_str).collect();
+        let bound = (|| {
+            let reads = self.check_operand_with(builder, with, place, &extra_refs)?;
+            let ty = expression_types::type_of(
+                &builder.tree,
+                builder.session,
+                with,
+                native,
+                &builder.dims,
+            )?;
+            if !matches!(
+                builder.session.types.data(ty),
+                semantic_types::TyData::Packed(_)
+                    | semantic_types::TyData::Real
+                    | semantic_types::TyData::Shortreal
+            ) {
+                return Err(invalid(format!(
+                    "the `with` expression of {place} is not of a type that is assignment compatible with an integral type (IEEE 1800-2023 19.6.1.2)"
+                )));
+            }
+            let mut condition = builder.covergroup_value(with, None)?;
+            self.check_calls(builder, &condition, place)?;
+            builder.rename_expr(&mut condition);
+            let mut shared = !self.reads_an_object(builder, with);
+            if shared {
+                for read in reads {
+                    shared &= self.key(builder, read)?;
+                }
+            }
+            Ok((condition, shared))
+        })();
+        builder.pop_scope();
+        let (condition, shared) = bound?;
+
+        let filter = self.filters.len() as u32;
+        let components = dim_vars
+            .iter()
+            .map(|(_, _, ty)| heap::ValueType {
+                width: ty.width,
+                signed: ty.signed,
+            })
+            .collect();
+        let mut descriptor = heap::FilterDescriptor::new(components);
+        descriptor.shared = shared;
+        self.filters.push(descriptor);
+
+        let bit = packed_type(1, false, false);
+        let more = builder.declare(&format!("$more{filter}"), bit.clone());
+        let keep = builder.declare(&format!("$keep{filter}"), bit);
+        let next = |keep: Expr| coverage(CoverageOp::FilterNext { filter }, vec![self.cg(), keep]);
+        let mut loop_body = Vec::with_capacity(dim_vars.len() + 2);
+        for (component, var_name, pt_ty) in dim_vars {
+            loop_body.push(assign(
+                &var_name,
+                coverage(
+                    CoverageOp::FilterItem {
+                        filter,
+                        component,
+                        width: pt_ty.width,
+                        signed: pt_ty.signed,
+                        four_state: pt_ty.four_state,
+                    },
+                    vec![self.cg()],
+                ),
+            ));
+        }
+        loop_body.push(Stmt::If {
+            condition,
+            then_body: vec![assign(&keep, Expr::Literal("1'b1".into()))],
+            else_body: vec![assign(&keep, Expr::Literal("1'b0".into()))],
+        });
+        loop_body.push(assign(&more, next(Expr::Ident(keep.clone()))));
+        self.cross_answer.extend([
+            assign(&more, next(Expr::Literal("1'b0".into()))),
+            Stmt::Loop {
+                kind: LoopKind::While,
+                init: Vec::new(),
+                condition: Some(Expr::Ident(more)),
+                step: Vec::new(),
+                body: loop_body,
+            },
+        ]);
+        Ok(filter)
+    }
+
+    /// Infer the per-component `(width, signed)` types of a cross set expression
+    /// (preserving element signedness/width for 19.5.7 resolution warnings).
+    fn cross_set_field_types(
+        &self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        root: ExprId,
+        cross: &Crossing<'_>,
+    ) -> Converted<Vec<heap::ValueType>> {
+        let native = self.site.tree.declarations();
+        let default_types = || {
+            cross
+                .points
+                .iter()
+                .map(|&pt| {
+                    let ty = &cross.points_of[pt as usize].ty;
+                    heap::ValueType {
+                        width: ty.width,
+                        signed: ty.signed,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut expr = expression_binding::ungroup(root, native);
+        if let ExprKind::Conditional {
+            then_expression,
+            else_expression,
+            ..
+        } = &native.expression(expr).kind
+        {
+            let then_inner = expression_binding::ungroup(*then_expression, native);
+            let else_inner = expression_binding::ungroup(*else_expression, native);
+            expr = if matches!(
+                native.expression(then_inner).kind,
+                ExprKind::Pattern { target: None, .. }
+            ) {
+                else_inner
+            } else {
+                then_inner
+            };
+        }
+        let struct_types =
+            |record: &unpacked_structs::UnpackedStruct| -> Option<Vec<heap::ValueType>> {
+                let leaves = record.leaves();
+                if leaves.len() != cross.points.len() {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(leaves.len());
+                for leaf in &leaves {
+                    if !leaf.r#type.unpacked_ranges.is_empty()
+                        || leaf.r#type.container().is_some()
+                        || leaf.r#type.unpacked_struct().is_some()
+                        || leaf.r#type.is_chandle()
+                        || matches!(
+                            leaf.r#type.kind,
+                            TypeKind::String
+                                | TypeKind::Real
+                                | TypeKind::Shortreal
+                                | TypeKind::Event
+                        )
+                    {
+                        return None;
+                    }
+                    let width = u32::try_from(leaf.width).ok().filter(|&w| w != 0)?;
+                    out.push(heap::ValueType {
+                        width,
+                        signed: leaf.r#type.is_signed,
+                    });
+                }
+                Some(out)
+            };
+        if let Some(container) =
+            containers::native_type(expr, native, &builder.tree, builder.session, &builder.dims)?
+            && let Some(record) = container.element_struct(&builder.session.types)
+            && let Some(types) = struct_types(record)
+        {
+            return Ok(types);
+        }
+        if let Some(name) = expression_binding::native_name(&builder.tree, expr, native)
+            && let Some(shape) = builder.dims.get(&name).cloned()
+            && shape.unpacked.len() == 1
+            && let Some(record) = shape.unpacked_struct_in(&builder.session.types)
+            && let Some(types) = struct_types(record)
+        {
+            return Ok(types);
+        }
+        Ok(default_types())
+    }
+
+    /// Lower a cross set expression (IEEE 1800-2023 19.6.1.3, 19.6.1.4) into
+    /// `k` parallel `self.sets` slots pushed in lockstep at construction time.
+    fn cross_set(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        root: ExprId,
+        matches: Option<&MatchCount>,
+        cross: &Crossing<'_>,
+        place: &str,
+    ) -> Converted<heap::Select> {
+        let matches = self.cross_matches(builder, matches, place)?;
+        let set_types = self.cross_set_field_types(builder, root, cross)?;
+        let mut sets = Vec::with_capacity(set_types.len());
+        for &ty in &set_types {
+            let idx = self.sets.len() as u32;
+            self.sets.push(ty);
+            sets.push(idx);
+        }
+        let mut pushes = Vec::new();
+        self.emit_cross_set_pushes(builder, root, &sets, &set_types, cross, place, &mut pushes)?;
+        self.hand_over.extend(pushes);
+        self.warns = true;
+        Ok(heap::Select::CrossSet { sets, matches })
+    }
+
+    /// Emit statements pushing every tuple of cross set expression `root` into
+    /// the parallel `sets` (with element types `set_types`).
+    #[allow(clippy::too_many_arguments)]
+    fn emit_cross_set_pushes(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        root: ExprId,
+        sets: &[u32],
+        set_types: &[heap::ValueType],
+        cross: &Crossing<'_>,
+        place: &str,
+        out: &mut Vec<Stmt>,
+    ) -> Converted<()> {
+        let native = self.site.tree.declarations();
+        let expr = expression_binding::ungroup(root, native);
+        let not_compatible = || {
+            invalid(format!(
+                "the cross set expression of {place} is not assignment compatible with CrossQueueType (IEEE 1800-2023 19.6.1.4)"
+            ))
+        };
+        let push_component = |this: &Self,
+                              builder: &mut BodyBuilder<'_, '_, '_>,
+                              dim: usize,
+                              mut val: Expr,
+                              src_ty: Option<heap::ValueType>,
+                              out: &mut Vec<Stmt>| {
+            let dst = set_types[dim];
+            if src_ty.is_some_and(|src| src.width != dst.width || src.signed != dst.signed) {
+                let tmp = builder.declare(
+                    &format!("$ccast{}_{}", sets[dim], out.len()),
+                    packed_type(dst.width, dst.signed, true),
+                );
+                out.push(assign(&tmp, val));
+                val = Expr::Ident(tmp);
+            }
+            out.push(Stmt::Eval(coverage(
+                CoverageOp::SetPush {
+                    set: sets[dim],
+                    width: dst.width,
+                    signed: dst.signed,
+                },
+                vec![this.cg(), val],
+            )));
+        };
+        let validate_struct =
+            |record: &unpacked_structs::UnpackedStruct| -> Converted<Vec<unpacked_structs::Leaf>> {
+                let leaves = record.leaves();
+                if leaves.len() != cross.points.len() {
+                    return Err(not_compatible());
+                }
+                for leaf in &leaves {
+                    if !leaf.r#type.unpacked_ranges.is_empty()
+                        || leaf.r#type.container().is_some()
+                        || leaf.r#type.unpacked_struct().is_some()
+                        || leaf.r#type.is_chandle()
+                        || matches!(
+                            leaf.r#type.kind,
+                            TypeKind::String
+                                | TypeKind::Real
+                                | TypeKind::Shortreal
+                                | TypeKind::Event
+                        )
+                    {
+                        return Err(not_compatible());
+                    }
+                }
+                Ok(leaves)
+            };
+        match &native.expression(expr).kind {
+            ExprKind::Conditional {
+                condition,
+                then_expression,
+                else_expression,
+            } => {
+                self.check_operand(builder, *condition, place, false)?;
+                let mut cond = builder.covergroup_value(*condition, None)?;
+                self.check_calls(builder, &cond, place)?;
+                if let Some(lit) = builder.covergroup_constant(&cond) {
+                    let branch =
+                        if matches!(crate::typecheck::integral_literal_truth(&lit), Some(true)) {
+                            *then_expression
+                        } else {
+                            *else_expression
+                        };
+                    return self.emit_cross_set_pushes(
+                        builder, branch, sets, set_types, cross, place, out,
+                    );
+                }
+                builder.rename_expr(&mut cond);
+                let mut then_body = Vec::new();
+                let mut else_body = Vec::new();
+                self.emit_cross_set_pushes(
+                    builder,
+                    *then_expression,
+                    sets,
+                    set_types,
+                    cross,
+                    place,
+                    &mut then_body,
+                )?;
+                self.emit_cross_set_pushes(
+                    builder,
+                    *else_expression,
+                    sets,
+                    set_types,
+                    cross,
+                    place,
+                    &mut else_body,
+                )?;
+                out.push(Stmt::If {
+                    condition: cond,
+                    then_body,
+                    else_body,
+                });
+                return Ok(());
+            }
+            ExprKind::Pattern { items, .. } => {
+                let elements = self
+                    .pattern_elements(builder, expr, items, place)?
+                    .ok_or_else(not_compatible)?;
+                let cross_val_struct = cross
+                    .env
+                    .val_type
+                    .unpacked_struct()
+                    .expect("CrossValType is unpacked struct");
+                for elem in elements {
+                    let elem = expression_binding::ungroup(elem, native);
+                    if let ExprKind::Pattern {
+                        items: tuple_items, ..
+                    } = &native.expression(elem).kind
+                    {
+                        let comps: Vec<ExprId> = if let Some(pos) =
+                            self.pattern_elements(builder, elem, tuple_items, place)?
+                        {
+                            if pos.len() != cross.points.len() {
+                                return Err(not_compatible());
+                            }
+                            pos
+                        } else {
+                            // Keyed struct pattern `'{a: 1, b: 2}` or `'{default: 0}`.
+                            let members = cross_val_struct.members();
+                            let mut by_member: Vec<Option<ExprId>> = vec![None; members.len()];
+                            let mut default_expr: Option<ExprId> = None;
+                            for item in tuple_items {
+                                let Some(key) = item.key else {
+                                    return Err(not_compatible());
+                                };
+                                let ExprKind::Name(key_name) = &native.expression(key).kind else {
+                                    return Err(not_compatible());
+                                };
+                                let key_str = instances::normalize_identifier(&key_name.spelling);
+                                if key_str == "default" {
+                                    default_expr = Some(item.value);
+                                } else if let Some(idx) =
+                                    members.iter().position(|m| m.name == key_str)
+                                {
+                                    by_member[idx] = Some(item.value);
+                                } else {
+                                    return Err(not_compatible());
+                                }
+                            }
+                            let mut resolved = Vec::with_capacity(members.len());
+                            for slot in by_member {
+                                resolved.push(slot.or(default_expr).ok_or_else(not_compatible)?);
+                            }
+                            resolved
+                        };
+                        for (d, comp_id) in comps.into_iter().enumerate() {
+                            self.check_operand(builder, comp_id, place, false)?;
+                            let target_ty = &cross.items[cross.points[d] as usize];
+                            let mut val = builder.covergroup_value(comp_id, Some(target_ty))?;
+                            self.check_calls(builder, &val, place)?;
+                            builder.rename_expr(&mut val);
+                            let pt_ty = &cross.points_of[cross.points[d] as usize].ty;
+                            push_component(
+                                self,
+                                builder,
+                                d,
+                                val,
+                                Some(heap::ValueType {
+                                    width: pt_ty.width,
+                                    signed: pt_ty.signed,
+                                }),
+                                out,
+                            );
+                        }
+                    } else {
+                        // A scalar `CrossValType` (or compatible unpacked struct) expression.
+                        self.check_operand(builder, elem, place, false)?;
+                        let elem_sem = expression_types::type_of(
+                            &builder.tree,
+                            builder.session,
+                            elem,
+                            native,
+                            &builder.dims,
+                        )
+                        .map_err(|_| not_compatible())?;
+                        let record = builder
+                            .session
+                            .types
+                            .unpacked_struct(elem_sem)
+                            .cloned()
+                            .ok_or_else(not_compatible)?;
+                        let leaves = validate_struct(&record)?;
+                        let mut val = builder.covergroup_value(elem, Some(&cross.env.val_type))?;
+                        self.check_calls(builder, &val, place)?;
+                        builder.rename_expr(&mut val);
+                        let flat = builder.declare(
+                            &format!("$cval{}_{}", sets[0], out.len()),
+                            packed_type(record.width() as u32, false, true),
+                        );
+                        out.push(assign(&flat, val));
+                        for (d, leaf) in leaves.iter().enumerate() {
+                            let sliced = Expr::Select {
+                                expr: Box::new(Expr::Ident(flat.clone())),
+                                msb: ConstExpr::Literal((leaf.offset + leaf.width - 1).to_string()),
+                                lsb: ConstExpr::Literal(leaf.offset.to_string()),
+                                signed: leaf.r#type.is_signed,
+                            };
+                            push_component(
+                                self,
+                                builder,
+                                d,
+                                sliced,
+                                Some(heap::ValueType {
+                                    width: leaf.width as u32,
+                                    signed: leaf.r#type.is_signed,
+                                }),
+                                out,
+                            );
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        // Container (queue / dynamic array / function returning CrossQueueType).
+        if let Some(container) =
+            containers::native_type(expr, native, &builder.tree, builder.session, &builder.dims)?
+        {
+            if matches!(container.layout.kind, ContainerKind::Associative { .. }) {
+                return Err(invalid(format!(
+                    "the cross set expression of {place} is an associative array (IEEE 1800-2023 19.6.1.4)"
+                )));
+            }
+            let record_struct = container
+                .element_struct(&builder.session.types)
+                .cloned()
+                .ok_or_else(not_compatible)?;
+            let leaves = validate_struct(&record_struct)?;
+            self.check_operand(builder, expr, place, false)?;
+            let mut value = builder.covergroup_value(expr, None)?;
+            self.check_calls(builder, &value, place)?;
+            builder.rename_expr(&mut value);
+            let serial = out.len();
+            let array = builder.declare(
+                &format!("$cset{}_{serial}", sets[0]),
+                containers::of((*container).clone()),
+            );
+            let at = builder.declare(&format!("$celem{}_{serial}", sets[0]), int_type());
+            out.push(assign(&array, value));
+            let layout = container.layout.clone();
+            let binary = |left: Expr, op: BinaryOp, right: Expr| Expr::Binary {
+                left: Box::new(left),
+                op,
+                right: Box::new(right),
+            };
+            let mut loop_body = Vec::new();
+            if let Some(record) = &container.record {
+                for (d, field) in record.fields.iter().take(cross.points.len()).enumerate() {
+                    let elem = containers::call(
+                        ContainerOp::Get,
+                        layout.clone(),
+                        vec![Expr::Ident(array.clone()), Expr::Ident(at.clone())],
+                    );
+                    let field_val = classes::object_call(ObjectOp::Load(*field), vec![elem]);
+                    push_component(
+                        self,
+                        builder,
+                        d,
+                        field_val,
+                        Some(heap::ValueType {
+                            width: field.width,
+                            signed: field.signed,
+                        }),
+                        &mut loop_body,
+                    );
+                }
+            } else {
+                let flat_expr = containers::element_read(
+                    &container,
+                    &builder.session.types,
+                    containers::call(
+                        ContainerOp::Get,
+                        layout.clone(),
+                        vec![Expr::Ident(array.clone()), Expr::Ident(at.clone())],
+                    ),
+                );
+                let flat_local = builder.declare(
+                    &format!("$cflat{}_{serial}", sets[0]),
+                    packed_type(record_struct.width() as u32, false, true),
+                );
+                loop_body.push(assign(&flat_local, flat_expr));
+                for (d, leaf) in leaves.iter().enumerate() {
+                    let sliced = Expr::Select {
+                        expr: Box::new(Expr::Ident(flat_local.clone())),
+                        msb: ConstExpr::Literal((leaf.offset + leaf.width - 1).to_string()),
+                        lsb: ConstExpr::Literal(leaf.offset.to_string()),
+                        signed: leaf.r#type.is_signed,
+                    };
+                    push_component(
+                        self,
+                        builder,
+                        d,
+                        sliced,
+                        Some(heap::ValueType {
+                            width: leaf.width as u32,
+                            signed: leaf.r#type.is_signed,
+                        }),
+                        &mut loop_body,
+                    );
+                }
+            }
+            out.push(Stmt::Loop {
+                kind: LoopKind::For,
+                init: vec![assign(&at, Expr::Literal("0".into()))],
+                condition: Some(binary(
+                    Expr::Ident(at.clone()),
+                    BinaryOp::Lt,
+                    containers::call(ContainerOp::Size, layout, vec![Expr::Ident(array)]),
+                )),
+                step: vec![assign(
+                    &at,
+                    binary(
+                        Expr::Ident(at.clone()),
+                        BinaryOp::Add,
+                        Expr::Literal("1".into()),
+                    ),
+                )],
+                body: loop_body,
+            });
+            return Ok(());
+        }
+        // 1D fixed-size unpacked array of unpacked struct.
+        let array = expression_binding::native_name(&builder.tree, expr, native)
+            .ok_or_else(not_compatible)?;
+        let shape = builder
+            .dims
+            .get(&array)
+            .cloned()
+            .ok_or_else(not_compatible)?;
+        if shape.unpacked.len() != 1 || shape.container().is_some() {
+            return Err(not_compatible());
+        }
+        let record_struct = shape
+            .unpacked_struct_in(&builder.session.types)
+            .cloned()
+            .ok_or_else(not_compatible)?;
+        let leaves = validate_struct(&record_struct)?;
+        self.check_operand(builder, expr, place, false)?;
+        let count = eval_ast_const_expr(
+            &builder.tree.functions,
+            &shape.unpacked[0].width,
+            &builder.dims.const_env,
+        )
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or_else(not_compatible)?;
+        if count > heap::MAX_BINS_PER_ITEM {
+            return Err(unsupported(format!(
+                "covergroup cross set expression of a fixed-size unpacked array with more than {} elements (IEEE 1800-2023 19.6.1.4)",
+                heap::MAX_BINS_PER_ITEM
+            )));
+        }
+        let stride = record_struct.width();
+        let mut arr_ident = Expr::Ident(array);
+        builder.rename_expr(&mut arr_ident);
+        for position in 0..count {
+            let base = position * stride;
+            for (d, leaf) in leaves.iter().enumerate() {
+                let lsb = base + leaf.offset;
+                let msb = lsb + leaf.width - 1;
+                let sliced = Expr::Select {
+                    expr: Box::new(arr_ident.clone()),
+                    msb: ConstExpr::Literal(msb.to_string()),
+                    lsb: ConstExpr::Literal(lsb.to_string()),
+                    signed: leaf.r#type.is_signed,
+                };
+                push_component(
+                    self,
+                    builder,
+                    d,
+                    sliced,
+                    Some(heap::ValueType {
+                        width: leaf.width as u32,
+                        signed: leaf.r#type.is_signed,
+                    }),
+                    out,
+                );
+            }
+        }
+        Ok(())
     }
 
     /// What the wildcard values of `values` of bin declaration `bins` of
@@ -1732,14 +3108,19 @@ impl Construction<'_> {
     }
 }
 
-/// A cross as `N::$new` compiles its bins: its name, what it crosses, by
-/// index among the coverpoints of the type, which `layout` numbers, and
-/// those coverpoints.
+/// A cross as `N::$new` compiles its bins: its name, optional label, what it
+/// crosses, by index among the coverpoints of the type, which `layout`
+/// numbers, those coverpoints, their SV types, and the cross's synthesized
+/// types/functions.
 struct Crossing<'x> {
+    index: usize,
     name: String,
+    label: Option<String>,
     points: &'x [u32],
     layout: &'x Layout<'x>,
     points_of: &'x [heap::PointDescriptor],
+    items: &'x [Type],
+    env: &'x CrossEnv,
 }
 
 /// Whether `name` is declared as a constant in the scope of `dims`: a
@@ -1954,6 +3335,7 @@ pub(super) fn body(
     builder: &mut BodyBuilder<'_, '_, '_>,
     handle: &Type,
     sampled: Sampled,
+    cross_envs: &[CrossEnv],
 ) -> Converted<(String, Vec<Stmt>, heap::TypeDescriptor)> {
     let model = site.model;
     let Sampled {
@@ -1974,115 +3356,247 @@ pub(super) fn body(
         sets: Vec::new(),
         filters: Vec::new(),
         answer: Vec::new(),
+        cross_answer: Vec::new(),
         keyed: Vec::new(),
         warns: false,
         type_options: Vec::new(),
+        active_class: None,
+        active_literals: None,
     };
+    let mut hidden_args = Vec::new();
+    if site.class.is_some() {
+        let mut this_expr = Expr::Ident(classes::THIS.to_owned());
+        builder.rename_expr(&mut this_expr);
+        hidden_args.push(this_expr);
+    }
+    for formal in &model.new_formals {
+        if formal.direction.is_reference() {
+            continue;
+        }
+        let mut formal_expr = Expr::Ident(formal.name.clone());
+        builder.rename_expr(&mut formal_expr);
+        hidden_args.push(formal_expr);
+    }
     let native = site.tree.declarations();
-    let layout = Layout::of(native, site.declaration());
+    let layout = Layout::of_with_hidden(
+        native,
+        site.declaration(),
+        &model.hidden_points,
+        &model.cross_bindings,
+    );
     let mut crosses = Vec::new();
     let mut point = 0;
-    for item in &site.declaration().items {
-        match item {
-            CoverageItem::Option(option) => {
-                construction.option(builder, 0, option, Level::Covergroup)?;
+    for (item_idx, item) in site.declaration().items.iter().enumerate() {
+        let owner = site.item_owner(item_idx);
+        site.with_owner_scope(builder, owner, |scoped, builder| {
+            let switched = scoped.class.map(|c| c.name.as_str())
+                != site.class.map(|c| c.name.as_str());
+            if switched {
+                construction.active_class = scoped.class.cloned();
+                construction.active_literals = Some(scoped.literals.clone());
             }
-            CoverageItem::Coverpoint(coverpoint) => {
-                let mut declaration = 0;
-                for item in &coverpoint.items {
-                    match item {
-                        CoverpointItem::Option(option) => {
-                            construction.option(
-                                builder,
-                                point as u32 + 1,
-                                option,
-                                Level::Coverpoint,
-                            )?;
+            let eval_item_start = construction.evaluate.len();
+            let hand_item_start = construction.hand_over.len();
+            let ans_item_start = construction.answer.len();
+            let cross_ans_item_start = construction.cross_answer.len();
+            let item_result: Converted<()> = match item {
+                CoverageItem::Option(option) => {
+                    construction.option(builder, 0, option, Level::Covergroup)
+                }
+                CoverageItem::Coverpoint(coverpoint) => {
+                    let mut declaration = 0;
+                    let res = (|| -> Converted<()> {
+                        for item in &coverpoint.items {
+                            match item {
+                                CoverpointItem::Option(option) => {
+                                    construction.option(
+                                        builder,
+                                        point as u32 + 1,
+                                        option,
+                                        Level::Coverpoint,
+                                    )?;
+                                }
+                                CoverpointItem::Bins(bins) => {
+                                    let bin = construction.bins(
+                                        builder,
+                                        bins,
+                                        &points[point],
+                                        &items[point],
+                                        bits[point][declaration],
+                                    )?;
+                                    points[point].bins.push(bin);
+                                    declaration += 1;
+                                }
+                            }
                         }
-                        CoverpointItem::Bins(bins) => {
-                            let bin = construction.bins(
-                                builder,
-                                bins,
-                                &points[point],
-                                &items[point],
-                                bits[point][declaration],
-                            )?;
-                            points[point].bins.push(bin);
-                            declaration += 1;
+                        if removal_beside_patterns(&points[point]) {
+                            return Err(unsupported(format!(
+                                "covergroup ignored or illegal transition beside a wildcard transition value of more than {} ranges of values (IEEE 1800-2023 19.5.4, 19.5.5, 19.5.6)",
+                                heap::MAX_WILDCARD_EXPANSION
+                            )));
                         }
+                        Ok(())
+                    })();
+                    point += 1;
+                    res
+                }
+                CoverageItem::Cross(cross) => {
+                    let index = crosses.len();
+                    let item = (points.len() + 1 + index) as u32;
+                    let bits = &cross_bits[index];
+                    let env = &cross_envs[index];
+                    let crossing = Crossing {
+                        index,
+                        name: covergroups::cross_name(cross, index + 1),
+                        label: cross
+                            .label
+                            .as_ref()
+                            .map(|label| instances::normalize_identifier(&label.spelling)),
+                        points: &layout.crosses[index].1,
+                        layout: &layout,
+                        points_of: &points,
+                        items: &items,
+                        env,
+                    };
+                    // Expose `CrossValType`, `CrossQueueType`, and cross-body
+                    // functions for this cross only, restoring outer tables after.
+                    let saved_aliases = builder.dims.type_aliases.clone();
+                    let saved_builder_aliases = builder.type_aliases.clone();
+                    let saved_returns = builder.dims.function_return_types.clone();
+                    let saved_shapes = builder.dims.subroutine_param_shapes.clone();
+                    let saved_dirs = builder.dims.subroutine_directions.clone();
+                    let saved_names = builder.dims.subroutine_param_names.clone();
+                    builder
+                        .dims
+                        .type_aliases
+                        .insert("CrossValType".to_owned(), env.val_type.clone());
+                    builder
+                        .dims
+                        .type_aliases
+                        .insert("CrossQueueType".to_owned(), env.queue_type.clone());
+                    builder
+                        .type_aliases
+                        .insert("CrossValType".to_owned(), env.val_type.clone());
+                    builder
+                        .type_aliases
+                        .insert("CrossQueueType".to_owned(), env.queue_type.clone());
+                    for (fn_name, info) in &env.functions {
+                        builder
+                            .dims
+                            .function_return_types
+                            .insert(fn_name.clone(), info.return_meta.clone());
+                        Arc::make_mut(&mut builder.dims.subroutine_param_shapes)
+                            .insert(fn_name.clone(), Arc::clone(&info.param_shapes));
+                        Arc::make_mut(&mut builder.dims.subroutine_directions)
+                            .insert(fn_name.clone(), info.directions.clone());
+                        Arc::make_mut(&mut builder.dims.subroutine_param_names)
+                            .insert(fn_name.clone(), info.param_names.clone());
                     }
+                    let eval_start = construction.evaluate.len();
+                    let hand_start = construction.hand_over.len();
+                    let ans_start = construction.cross_answer.len();
+                    let mut descriptor =
+                        heap::CrossDescriptor::new(crossing.name.clone(), crossing.points.to_vec());
+                    descriptor.iff = bits.iff;
+                    descriptor.predicates = bits.count;
+                    let mut declaration = 0;
+                    let cross_result = (|| -> Converted<()> {
+                        for item_of in &cross.body_items {
+                            match item_of {
+                                celox_sv_syntax::CrossItem::Option(option) => {
+                                    construction.option(builder, item, option, Level::Cross)?;
+                                }
+                                celox_sv_syntax::CrossItem::Bins(bins) => {
+                                    let bin = construction.cross_bins(
+                                        builder,
+                                        bins,
+                                        &crossing,
+                                        bits.bins[declaration],
+                                    )?;
+                                    descriptor.bins.push(bin);
+                                    declaration += 1;
+                                }
+                                celox_sv_syntax::CrossItem::Function(_) => {}
+                            }
+                        }
+                        Ok(())
+                    })();
+                    builder.dims.type_aliases = saved_aliases;
+                    builder.type_aliases = saved_builder_aliases;
+                    builder.dims.function_return_types = saved_returns;
+                    builder.dims.subroutine_param_shapes = saved_shapes;
+                    builder.dims.subroutine_directions = saved_dirs;
+                    builder.dims.subroutine_param_names = saved_names;
+                    cross_result.map(|()| {
+                        for stmt in &mut construction.evaluate[eval_start..] {
+                            rewrite_cross_calls_stmt(stmt, &env.functions, &hidden_args);
+                        }
+                        for stmt in &mut construction.hand_over[hand_start..] {
+                            rewrite_cross_calls_stmt(stmt, &env.functions, &hidden_args);
+                        }
+                        for stmt in &mut construction.cross_answer[ans_start..] {
+                            rewrite_cross_calls_stmt(stmt, &env.functions, &hidden_args);
+                        }
+                        crosses.push(descriptor);
+                    })
                 }
-                if removal_beside_patterns(&points[point]) {
-                    return Err(unsupported(format!(
-                        "covergroup ignored or illegal transition beside a wildcard transition value of more than {} ranges of values (IEEE 1800-2023 19.5.4, 19.5.5, 19.5.6)",
-                        heap::MAX_WILDCARD_EXPANSION
-                    )));
-                }
-                point += 1;
+            };
+            if switched {
+                construction.active_class = None;
+                construction.active_literals = None;
             }
-            CoverageItem::Cross(cross) => {
-                let index = crosses.len();
-                let item = (points.len() + 1 + index) as u32;
-                let bits = &cross_bits[index];
-                let crossing = Crossing {
-                    name: covergroups::cross_name(cross, index + 1),
-                    points: &layout.crosses[index].1,
-                    layout: &layout,
-                    points_of: &points,
-                };
-                let mut descriptor =
-                    heap::CrossDescriptor::new(crossing.name.clone(), crossing.points.to_vec());
-                descriptor.iff = bits.iff;
-                descriptor.predicates = bits.count;
-                let mut declaration = 0;
-                for item_of in &cross.body_items {
-                    match item_of {
-                        celox_sv_syntax::CrossItem::Option(option) => {
-                            construction.option(builder, item, option, Level::Cross)?;
-                        }
-                        celox_sv_syntax::CrossItem::Bins(bins) => {
-                            let bin = construction.cross_bins(
-                                builder,
-                                bins,
-                                &crossing,
-                                bits.bins[declaration],
-                            )?;
-                            descriptor.bins.push(bin);
-                            declaration += 1;
-                        }
-                        // The declaration rejected it.
-                        celox_sv_syntax::CrossItem::Function(_) => {
-                            return Err(unsupported(
-                                "covergroup function declared in a cross body (IEEE 1800-2023 19.6, 19.6.1.4)",
-                            ));
-                        }
-                    }
-                }
-                crosses.push(descriptor);
-            }
-        }
+            item_result?;
+            scoped.substitute_owner_stmts(builder, &mut construction.evaluate[eval_item_start..]);
+            scoped.substitute_owner_stmts(builder, &mut construction.hand_over[hand_item_start..]);
+            scoped.substitute_owner_stmts(builder, &mut construction.answer[ans_item_start..]);
+            scoped.substitute_owner_stmts(
+                builder,
+                &mut construction.cross_answer[cross_ans_item_start..],
+            );
+            Ok(())
+        })?;
     }
     let Construction {
         inputs,
         evaluate,
         hand_over,
-        options,
+        mut options,
         sets,
         filters,
         answer,
+        cross_answer,
         warns,
         type_options,
         ..
     } = construction;
+    // Hidden overridden base coverpoints retained for surviving base crosses
+    // must not contribute to coverage (IEEE 1800-2023 19.4.1): force weight=0.
+    for &hidden in &model.hidden_points {
+        options.push(heap::OptionInit {
+            item: hidden as u32 + 1,
+            option: heap::OptionId::Weight,
+            value: heap::OptionValue::Operand(heap::Operand::Constant(heap::Constant {
+                ty: heap::ValueType {
+                    width: 32,
+                    signed: true,
+                },
+                value: BigUint::ZERO,
+                mask: BigUint::ZERO,
+            })),
+        });
+    }
     let cg = Expr::Ident(instance.clone());
-    // The string and class handle arguments are properties of the object.
-    let handles = stored
-        .iter()
-        .filter_map(|(_, stored)| match stored {
-            Stored::Handle(field) => Some((field.offset, field.handle?)),
-            Stored::Slot { .. } => None,
-        })
-        .collect::<Vec<_>>();
+    // The string, real, and class handle arguments are properties of the object.
+    // An embedded covergroup also stores its owning object handle at offset 0 so
+    // methods invoked on arbitrary expressions can retrieve `this` (19.4).
+    let mut handles = Vec::new();
+    if site.class.is_some() {
+        handles.push((0, crate::system_functions::HandleProperty::Object));
+    }
+    handles.extend(stored.iter().filter_map(|(_, stored)| match stored {
+        Stored::Handle(field) => Some((field.offset, field.handle?)),
+        Stored::Slot { .. } => None,
+    }));
     let size = stored
         .iter()
         .filter_map(|(_, stored)| match stored {
@@ -2090,7 +3604,8 @@ pub(super) fn body(
             Stored::Slot { .. } => None,
         })
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(if site.class.is_some() { 8 } else { 0 });
     let mut body = evaluate;
     body.push(assign(
         &instance,
@@ -2107,10 +3622,19 @@ pub(super) fn body(
             }],
         ),
     ));
+    if site.class.is_some() {
+        let mut this_expr = Expr::Ident(classes::THIS.to_owned());
+        builder.rename_expr(&mut this_expr);
+        body.push(Stmt::Eval(classes::object_call(
+            ObjectOp::Store(covergroups::owner_field()),
+            vec![cg.clone(), this_expr],
+        )));
+    }
     let (keep, formals) = keep_formals(site, builder, &stored, &cg)?;
     body.extend(keep);
     body.extend(hand_over);
     body.extend(answer);
+    body.extend(cross_answer);
     body.extend(build(site, builder, &cg, warns));
     let mut descriptor = heap::TypeDescriptor::new(&model.display);
     descriptor.embedded = model.owner.is_some();
@@ -2123,6 +3647,11 @@ pub(super) fn body(
     descriptor.crosses = crosses;
     for (item, option, value) in type_options {
         type_option(&mut descriptor, item, option, value);
+    }
+    for &hidden in &model.hidden_points {
+        if let Some(point) = descriptor.points.get_mut(hidden) {
+            point.type_options.weight = 0;
+        }
     }
     Ok((instance, body, descriptor))
 }

@@ -109,7 +109,8 @@ impl Comb<'_, '_> {
             sv::ir::Stmt::DisableFork => Ok(store),
             sv::ir::Stmt::Fork { .. }
             | sv::ir::Stmt::WaitFork
-            | sv::ir::Stmt::AssertionRegion { .. } => {
+            | sv::ir::Stmt::AssertionRegion { .. }
+            | sv::ir::Stmt::Postponed(_) => {
                 Err(unsupported("fork control outside a timed process"))
             }
             sv::ir::Stmt::Assign {

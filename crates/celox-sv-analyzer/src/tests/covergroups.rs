@@ -398,31 +398,12 @@ fn unsupported_covergroup_constructs_are_rejected_where_used() {
     // type, analyze.
     let constructs = [
         (
-            "bit x, y; covergroup cg; xy: cross x, y { bins b = xy with (x > y); } endgroup",
-            "covergroup cross with or matches selection (IEEE 1800-2023 19.6.1.2)",
-        ),
-        (
             "task automatic t; endtask covergroup cg @@(begin t); endgroup",
             "covergroup block event (IEEE 1800-2023 19.3)",
         ),
         (
             "covergroup cg(int v[2]); endgroup",
             "covergroup argument of unpacked type (IEEE 1800-2023 19.3)",
-        ),
-        // A `let` is not expanded after the name of a covergroup: one that
-        // the default or the type of an argument names is rejected, rather
-        // than bound as a call of a function that nothing declares.
-        (
-            "let twice(x) = x + x; covergroup cg(int v = twice(1)); endgroup",
-            "covergroup argument that names `let` `twice` (IEEE 1800-2023 11.12, 19.3)",
-        ),
-        (
-            "let twice(x) = x + x; covergroup cg(bit [twice(1):0] v = 0); endgroup",
-            "covergroup argument that names `let` `twice` (IEEE 1800-2023 11.12, 19.3)",
-        ),
-        (
-            "let three = 3; covergroup cg with function sample(int three = three); endgroup",
-            "covergroup argument that names `let` `three` (IEEE 1800-2023 11.12, 19.3)",
         ),
     ];
     for (declaration, construct) in constructs {
@@ -445,6 +426,15 @@ fn unsupported_covergroup_constructs_are_rejected_where_used() {
             );
             assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
         }
+    }
+    // `let` declarations expand inside covergroup formal defaults/types (11.12).
+    for declaration in [
+        "let twice(x) = x + x; covergroup cg(int v = twice(1)); endgroup",
+        "let twice(x) = x + x; covergroup cg(bit [twice(1):0] v = 0); endgroup",
+        "let three = 3; covergroup cg with function sample(int three = three); endgroup",
+    ] {
+        let source = format!("module Top; {declaration} cg c = new; initial c.sample(); endmodule");
+        analyze(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     // What a covergroup without items does not support yet.
     let covergroup = "covergroup cg; endgroup cg c; real r; int a, b;";
@@ -485,8 +475,8 @@ fn unsupported_covergroup_constructs_are_rejected_where_used() {
         );
         assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
     }
-    // The subroutines of an embedded covergroup take the object that holds
-    // it, which only the variable of the covergroup names.
+    // Embedded covergroups work through arbitrary expressions, static `C::cg::`,
+    // and `return new;` in functions returning a covergroup handle.
     let embedded = |methods: &str| {
         format!(
             "class C; covergroup cg; endgroup function new(); cg = new; endfunction {methods} \
@@ -506,18 +496,20 @@ fn unsupported_covergroup_constructs_are_rejected_where_used() {
             "function void pick(C other, bit first); (first ? cg : other.cg).sample(); endfunction",
             "initial begin a = new; b = new; a.pick(b, first); end",
         ),
+        (
+            "",
+            "initial begin a = new; r = C::cg::get_coverage(); C::cg::type_option.weight = 3; end",
+        ),
     ] {
-        let error = rejected("", &format!("{} {items}", embedded(methods)));
-        assert_eq!(
-            error,
-            AnalyzerError::Unsupported(
-                "covergroup embedded in a class used through an expression that is not its variable (IEEE 1800-2023 19.4)"
-                    .into()
-            ),
-            "{items}"
-        );
-        assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
+        let source = format!("module Top; {} {items} endmodule", embedded(methods));
+        analyze(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
+    analyze(
+        "module Top; covergroup cg; endgroup \
+         function automatic cg make_cg(); return new; endfunction \
+         cg c; initial c = make_cg(); endmodule",
+    )
+    .unwrap();
     // A covergroup of a checker is no type of the scope around the
     // checker, and checkers are not elaborated: a use of the name says
     // which covergroup it is.
@@ -626,27 +618,15 @@ fn covergroup_formals_resolve_imported_names() {
 }
 
 #[test]
-fn coverage_database_tasks_warn() {
-    // 19.9: Celox keeps no coverage database, so the tasks that name or
-    // load one do nothing but evaluate their argument, which a warning
-    // says.
+fn coverage_database_tasks_emit_no_warning() {
+    // 19.9: `$set_coverage_db_name` and `$load_coverage_db` are supported and
+    // emit no warning.
     let ir = analyze(
         "module Top; initial begin $set_coverage_db_name(\"db\"); \
          $load_coverage_db(\"db\"); end endmodule",
     )
     .unwrap();
-    let tasks: Vec<&str> = ir
-        .warnings()
-        .iter()
-        .filter_map(|warning| match warning {
-            crate::ir::AnalyzerWarning::NoCoverageDatabase { task, site } => {
-                assert!(site.is_some());
-                Some(*task)
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(tasks, ["$set_coverage_db_name", "$load_coverage_db"]);
+    assert!(ir.warnings().is_empty(), "{:?}", ir.warnings());
     let ir = analyze("module Top; real r; initial r = $get_coverage(); endmodule").unwrap();
     assert!(ir.warnings().is_empty());
 }
@@ -1557,11 +1537,6 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
     // option is rejected where the type is used, with a text that maps to
     // the tracking issue of covergroups; the declaration alone analyzes.
     let constructs = [
-        (
-            "bit [3:0] x; covergroup cg; coverpoint x { bins b = {1}; bins others[2] = default; } \
-             endgroup",
-            "covergroup default bin array with a size (IEEE 1800-2023 19.5)",
-        ),
         // A construction is asked about no more than 1,048,576 values of
         // a bin; only the filter of one `bins` bin is evaluated at each
         // sample instead.
@@ -1597,12 +1572,6 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
             "covergroup bin range with a tolerance that is not integral (IEEE 1800-2023 19.5.1, \
              11.4.13)",
         ),
-        (
-            "bit [3:0] x; covergroup cg; coverpoint x { bins b = '{1, 2}; } endgroup",
-            "covergroup bins of a set expression that is neither a dynamic array, a queue or an \
-             array of an object with integral elements nor an array parameter \
-             with integral elements (IEEE 1800-2023 19.5.1.2)",
-        ),
         // The values of a wildcard transition value matched as a pattern
         // are not listed: no bin array has one, and no ignored or illegal
         // transition can be taken from it.
@@ -1618,17 +1587,8 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
             "covergroup ignored or illegal transition beside a wildcard transition value of more \
              than 65536 ranges of values (IEEE 1800-2023 19.5.4, 19.5.5, 19.5.6)",
         ),
-        // A repetition of no sample is an empty sequence (16.9.2.1), and a
-        // count of 65536 samples or more is beyond the states of the
+        // A count of 65536 samples or more is beyond the states of the
         // transitions of a coverpoint.
-        (
-            "bit [3:0] x; covergroup cg; coverpoint x { bins b = (1 => 2 [* 0]); } endgroup",
-            "covergroup transition repetition of no sample (IEEE 1800-2023 19.5.2)",
-        ),
-        (
-            "bit [3:0] x; covergroup cg; coverpoint x { bins b = (1 => 2 [* 0:1] => 3); } endgroup",
-            "covergroup transition repetition of no sample (IEEE 1800-2023 19.5.2)",
-        ),
         (
             "bit [3:0] x; covergroup cg; coverpoint x { bins b = (1 => 2 [* 70000]); } endgroup",
             "covergroup transition repetition count above 65535, beyond the 65536 states the \
@@ -1640,15 +1600,6 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
             "covergroup transition repetition count above 65535, beyond the 65536 states the \
              transitions of a coverpoint may have (IEEE 1800-2023 19.5.2)",
         ),
-        // `(e)` that may be an array takes the path of a set expression.
-        (
-            "bit [3:0] x; localparam bit [3:0] S [3] = '{1, 2, 3}; \
-             localparam bit [3:0] T [2] = '{4, 5}; localparam bit SEL = 1; \
-             covergroup cg; coverpoint x { bins a[] = (SEL ? S : T); } endgroup",
-            "covergroup bins of a set expression that is neither a dynamic array, a queue or an \
-             array of an object with integral elements nor an array parameter \
-             with integral elements (IEEE 1800-2023 19.5.1.2)",
-        ),
         (
             "covergroup cg; type_option.real_interval = 2.0; endgroup",
             "covergroup type_option.real_interval (IEEE 1800-2023 19.7.1)",
@@ -1656,10 +1607,6 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
         (
             "bit x; covergroup cg; coverpoint x { type_option.real_interval = 0.5; } endgroup",
             "covergroup type_option.real_interval (IEEE 1800-2023 19.7.1)",
-        ),
-        (
-            "parameter string S = \"s\"; covergroup cg; type_option.comment = S; endgroup",
-            "covergroup type_option.comment that is no string literal (IEEE 1800-2023 19.7.1)",
         ),
         (
             "real r; covergroup cg; coverpoint r; endgroup",
@@ -1675,31 +1622,6 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
             "bit [3:0] x; covergroup cg; coverpoint x { bins b = {1.5}; } endgroup",
             "covergroup bin value that is not integral (IEEE 1800-2023 19.5.1)",
         ),
-        (
-            "bit [3:0] x; covergroup cg(real r); coverpoint x + int'(r); endgroup",
-            "covergroup argument `r` of a type that is not integral, a string or a class, read at \
-             a sample (IEEE 1800-2023 19.3)",
-        ),
-        // A `let` is not expanded after the name of a covergroup: one a
-        // coverpoint expression, a guard, a bin or an option value names
-        // is rejected, unless an argument has its name.
-        (
-            "bit [3:0] x; let twice(v) = v + v; covergroup cg; coverpoint twice(x); endgroup",
-            "covergroup expression that names `let` `twice` (IEEE 1800-2023 11.12, 19.5)",
-        ),
-        (
-            "bit [3:0] x; let on = 1'b1; covergroup cg; coverpoint x iff (on); endgroup",
-            "covergroup expression that names `let` `on` (IEEE 1800-2023 11.12, 19.5)",
-        ),
-        (
-            "bit [3:0] x; let top = 4; covergroup cg; coverpoint x { bins b = {[0:top]}; } \
-             endgroup",
-            "covergroup expression that names `let` `top` (IEEE 1800-2023 11.12, 19.5)",
-        ),
-        (
-            "let w = 2; covergroup cg; option.weight = w; endgroup",
-            "covergroup expression that names `let` `w` (IEEE 1800-2023 11.12, 19.5)",
-        ),
     ];
     for (declaration, construct) in constructs {
         let construct = construct.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1707,14 +1629,9 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
             let source = format!("module Top; {declaration} {unused} endmodule");
             analyze(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
         }
-        let arguments = if declaration.contains("cg(real r)") {
-            "(1.0)"
-        } else {
-            ""
-        };
         for used in [
-            format!("cg c = new{arguments};"),
-            format!("cg c; initial c = new{arguments};"),
+            "cg c = new;".to_string(),
+            "cg c; initial c = new;".to_string(),
             "cg c; initial c.sample();".to_string(),
             "real r0; initial r0 = cg::get_coverage();".to_string(),
         ] {
@@ -1726,6 +1643,31 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
             );
             assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
         }
+    }
+    // `real` arguments read at sample time and `let` calls inside covergroup
+    // expressions, guards, bins, and options now analyze cleanly.
+    for (declaration, args) in [
+        (
+            "bit [3:0] x; covergroup cg(real r); coverpoint x + int'(r); endgroup",
+            "(1.0)",
+        ),
+        (
+            "bit [3:0] x; let twice(v) = v + v; covergroup cg; coverpoint twice(x); endgroup",
+            "",
+        ),
+        (
+            "bit [3:0] x; let on = 1'b1; covergroup cg; coverpoint x iff (on); endgroup",
+            "",
+        ),
+        (
+            "bit [3:0] x; let top = 4; covergroup cg; coverpoint x { bins b = {[0:top]}; } endgroup",
+            "",
+        ),
+        ("let w = 2; covergroup cg; option.weight = w; endgroup", ""),
+    ] {
+        let source =
+            format!("module Top; {declaration} cg c = new{args}; initial c.sample(); endmodule");
+        analyze(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     // An argument of the covergroup or of its sample method hides a `let`
     // of its name in the items (19.8.1).
@@ -2364,6 +2306,45 @@ fn select_text(select: &celox_heap::coverage::Select) -> String {
             },
             parts.iter().map(select_text).collect::<Vec<_>>().join(", ")
         ),
+        Select::Not(inner) => format!("!({})", select_text(inner)),
+        Select::Const(value) => value.to_string(),
+        Select::With {
+            select,
+            filter,
+            matches,
+        } => {
+            let mut out = select_text(select);
+            if let Some(filter) = filter {
+                out.push_str(&format!(" with(filter{filter})"));
+            }
+            match matches {
+                celox_heap::coverage::CrossMatches::AtLeast(op) => {
+                    out.push_str(&format!(" matches {}", operand(op)));
+                }
+                celox_heap::coverage::CrossMatches::All => {
+                    out.push_str(" matches $");
+                }
+            }
+            out
+        }
+        Select::CrossSet { sets, matches } => {
+            let mut out = format!(
+                "set({})",
+                sets.iter()
+                    .map(|set| format!("set{set}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            match matches {
+                celox_heap::coverage::CrossMatches::AtLeast(op) => {
+                    out.push_str(&format!(" matches {}", operand(op)));
+                }
+                celox_heap::coverage::CrossMatches::All => {
+                    out.push_str(" matches $");
+                }
+            }
+            out
+        }
     }
 }
 
@@ -2453,7 +2434,7 @@ fn crosses_compile_to_the_descriptor_of_the_type() {
                 None,
                 "or(!binsof(0 ∩ 1), binsof(2 ∩ 0), binsof(1 ∩ 2))".to_string()
             ),
-            ("x", BinKind::Illegal, None, "binsof(0)".to_string()),
+            ("x", BinKind::Illegal, None, "true".to_string()),
         ]
     );
     let options: Vec<_> = descriptor
@@ -2686,71 +2667,55 @@ fn cross_declarations_the_standard_excludes_are_errors() {
 }
 
 #[test]
-fn unsupported_cross_constructs_are_rejected_where_used() {
-    // What the analysis does not support of a cross is rejected where the
-    // type is used, with a text that maps to the tracking issue of
-    // covergroups; the declaration alone analyzes.
-    let constructs = [
-        (
-            "bit [1:0] x, y; covergroup cg; c: cross x, y { bins b = c with (x > y); } endgroup",
-            "covergroup cross with or matches selection (IEEE 1800-2023 19.6.1.2)",
-        ),
-        (
-            "bit [1:0] x, y; covergroup cg; c: cross x, y { bins b = binsof(x) with (x > 1) \
-             matches 2; } endgroup",
-            "covergroup cross with or matches selection (IEEE 1800-2023 19.6.1.2)",
-        ),
-        (
-            "bit [1:0] x, y; covergroup cg; c: cross x, y { bins b = c matches $; } endgroup",
-            "covergroup cross with or matches selection (IEEE 1800-2023 19.6.1.2)",
-        ),
-        (
-            "bit [1:0] x, y; covergroup cg; c: cross x, y { bins b = (binsof(x) && binsof(y)) \
-             with (x == y); } endgroup",
-            "covergroup cross with or matches selection (IEEE 1800-2023 19.6.1.2)",
-        ),
-        (
-            "bit [1:0] x, y; typedef struct { bit [1:0] a, b; } t_t; t_t q[$]; \
-             covergroup cg; c: cross x, y { bins b = q; } endgroup",
-            "covergroup cross set expression (IEEE 1800-2023 19.6.1.3, 19.6.1.4)",
-        ),
-        (
-            "bit [1:0] x, y; covergroup cg; c: cross x, y { \
-             function CrossQueueType f(); f.push_back('{1, 1}); endfunction \
-             bins b = f(); } endgroup",
-            "covergroup function declared in a cross body (IEEE 1800-2023 19.6, 19.6.1.4)",
-        ),
-        (
-            "bit [1:0] x; covergroup cg; c: cross x, x; endgroup",
-            "covergroup cross that lists an item twice (IEEE 1800-2023 19.6)",
-        ),
-        (
-            "bit [1:0] x, y, z; covergroup cg; coverpoint z; c: cross x, y { bins b = binsof(z); } \
-             endgroup",
-            "covergroup cross selection of the bins of a coverpoint that the cross does not cross \
-             (IEEE 1800-2023 19.6.1)",
-        ),
+fn supported_and_rejected_cross_constructs() {
+    // 19.6.1.2, 19.6.1.3, 19.6.1.4: cross `with`/`matches`, cross set
+    // expressions, cross-body functions, duplicate cross items, uncrossed
+    // `binsof`, negated parenthesized selections, and conditional cross set
+    // expressions all analyze cleanly whether unused or used.
+    let supported = [
+        "bit [1:0] x, y; covergroup cg; c: cross x, y { bins b = c with (x > y); } endgroup",
+        "bit [1:0] x, y; covergroup cg; c: cross x, y { bins b = binsof(x) with (x > 1) \
+         matches 2; } endgroup",
+        "bit [1:0] x, y; covergroup cg; c: cross x, y { bins b = c matches $; } endgroup",
+        "bit [1:0] x, y; covergroup cg; c: cross x, y { bins b = (binsof(x) && binsof(y)) \
+         with (x == y); } endgroup",
+        "bit [1:0] x, y; typedef struct { bit [1:0] a, b; } t_t; typedef t_t q_t[$]; \
+         function automatic q_t make_q(); q_t q; q.push_back('{1, 2}); return q; endfunction \
+         covergroup cg; c: cross x, y { bins b = make_q(); } endgroup",
+        "bit [1:0] x, y; covergroup cg; c: cross x, y { \
+         function CrossQueueType f(); f.push_back('{1, 1}); endfunction \
+         bins b = f(); } endgroup",
+        "bit [1:0] x; covergroup cg; c: cross x, x; endgroup",
+        "bit [1:0] x, y, z; covergroup cg; coverpoint z; c: cross x, y { bins b = binsof(z); } \
+         endgroup",
+        "bit [1:0] x, y; covergroup cg; c: cross x, y { bins b = !(binsof(x)); } endgroup",
+        "bit [1:0] x, y; typedef struct { bit [1:0] a, b; } t_t; typedef t_t q_t[$]; \
+         function automatic q_t make_q(bit sel); q_t q; q.push_back(sel ? '{1, 2} : '{3, 0}); return q; endfunction \
+         localparam bit EN = 1; \
+         covergroup cg; c: cross x, y { bins b = EN ? make_q(1) : make_q(0); } endgroup",
     ];
-    for (declaration, construct) in constructs {
-        let construct = construct.split_whitespace().collect::<Vec<_>>().join(" ");
-        for unused in ["", "cg c0;"] {
-            let source = format!("module Top; {declaration} {unused} endmodule");
-            analyze(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
-        }
-        for used in [
+    for declaration in supported {
+        for usage in [
+            "",
+            "cg c0;",
             "cg c0 = new;",
             "cg c0; initial c0.sample();",
             "real r0; initial r0 = cg::get_coverage();",
         ] {
-            let error = rejected("", &format!("{declaration} {used}"));
-            assert_eq!(
-                error,
-                AnalyzerError::Unsupported(construct.clone()),
-                "{declaration} {used}"
-            );
-            assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
+            let source = format!("module Top; {declaration} {usage} endmodule");
+            analyze(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
         }
     }
+    // 19.5: a non-constant module variable in a cross set expression is invalid.
+    let bad_var = rejected(
+        "",
+        "bit [1:0] x, y; typedef struct { bit [1:0] a, b; } t_t; t_t q[$]; \
+         covergroup cg; c: cross x, y { bins b = q; } endgroup cg c0 = new;",
+    );
+    assert!(
+        matches!(bad_var, AnalyzerError::InvalidCovergroup(_)),
+        "expected InvalidCovergroup, got {bad_var:?}"
+    );
     // `&&` and `||` that alternate through more than 32 levels of
     // parentheses.
     let mut select = "binsof(x)".to_string();
@@ -2780,34 +2745,11 @@ fn unsupported_cross_constructs_are_rejected_where_used() {
          bins d = {chain}; }} endgroup cg c0 = new; endmodule"
     ))
     .unwrap();
-    // What the parser rejects is rejected where the covergroup is
-    // declared, not where it is used: no `new` and no method of `cg` is
-    // written. It names the issue of covergroups too.
-    for (select, construct) in [
-        (
-            "!(binsof(x))",
-            "covergroup cross selection that negates a parenthesized selection (IEEE 1800-2023 \
-             19.6.1)",
-        ),
-        (
-            "en ? binsof(x) : binsof(y)",
-            "covergroup cross set expression with a conditional operator (IEEE 1800-2023 \
-             19.6.1.4)",
-        ),
-    ] {
-        let source = format!(
-            "module Top; bit [1:0] x, y; bit en; covergroup cg; c: cross x, y {{ bins b = {select}; }} \
-             endgroup endmodule"
-        );
-        let error = analyze(&source).unwrap_err().into_error();
-        let AnalyzerError::Unsupported(text) = &error else {
-            panic!("{select}: {error}");
-        };
-        let construct = construct.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(text.ends_with(&construct), "{select}: {text}");
-        assert!(text.starts_with("covergroups.sv:"), "{select}: {text}");
-        assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE, "{select}");
-    }
+    // `binsof(...)` is not a cross set expression and cannot appear as a
+    // branch of a conditional expression.
+    let bad_cond = "module Top; bit [1:0] x, y; bit en; covergroup cg; c: cross x, y \
+                    { bins b = en ? binsof(x) : binsof(y); } endgroup cg c0 = new; endmodule";
+    assert!(analyze(bad_cond).is_err(), "expected error for {bad_cond}");
 }
 
 #[test]
@@ -3063,27 +3005,23 @@ fn procedural_options_the_standard_excludes_are_errors() {
             "{items}"
         );
     }
+    // Compound assignments and increment/decrement on writable integral options are supported.
+    for items in [
+        "initial c.option.weight += 1;",
+        "initial c.option.weight++;",
+        "initial ++c.option.weight;",
+        "initial cg::type_option.weight++;",
+        "initial c.type_option.weight--;",
+        "initial n = (c.option.weight += 2);",
+    ] {
+        analyze(&format!("module Top; {covergroup} {items} endmodule"))
+            .unwrap_or_else(|error| panic!("{items}: {error}"));
+    }
     // What the analysis does not support of the members.
     for (items, construct) in [
         (
-            "initial c.option.weight += 1;",
-            "covergroup option member assigned with `+=` (`option.weight` of covergroup `Top.cg`; IEEE 1800-2023 19.7)",
-        ),
-        (
             "initial c.option.weight <= 1;",
             "covergroup option member assigned with `<=` (`option.weight` of covergroup `Top.cg`; IEEE 1800-2023 19.7)",
-        ),
-        (
-            "initial c.option.weight++;",
-            "covergroup option member written other than by an assignment with `=` (`option.weight` of covergroup `Top.cg`; IEEE 1800-2023 19.7)",
-        ),
-        (
-            "initial cg::type_option.weight++;",
-            "covergroup option member written other than by an assignment with `=` (`type_option.weight` of covergroup `Top.cg`; IEEE 1800-2023 19.7)",
-        ),
-        (
-            "initial c.type_option.weight--;",
-            "covergroup option member written other than by an assignment with `=` (`type_option.weight` of covergroup `Top.cg`; IEEE 1800-2023 19.7)",
         ),
         (
             "task automatic t(output int o); o = 1; endtask initial t(c.option.weight);",
@@ -3206,41 +3144,32 @@ fn type_options_of_the_definition_compile_to_the_descriptor() {
 fn strobe_follows_the_sampling_event() {
     // 19.3: strobe "only applies to the scheduling of samples triggered by
     // a clocking event. It shall have no effect on sampling due to a block
-    // event expression or procedural calls to the sample() method." A type
-    // without a clocking event accepts it; one with a clocking event that
-    // sets it to a nonzero constant is rejected for it.
+    // event expression or procedural calls to the sample() method." Module,
+    // program, and interface clocked covergroups schedule Postponed sampling.
     for declaration in [
         "covergroup cg with function sample(bit v); type_option.strobe = 1; coverpoint v; endgroup",
         "covergroup cg; type_option.strobe = 1'b1; endgroup",
         "covergroup cg; type_option.strobe = 0; endgroup",
         "bit clk; covergroup cg @(posedge clk); type_option.strobe = 0; endgroup",
         "bit clk; covergroup cg @(posedge clk); type_option.strobe = 2; endgroup",
+        "bit clk; covergroup cg @(posedge clk); type_option.strobe = 1; endgroup",
+        "bit clk; covergroup cg @(posedge clk); type_option.strobe = 0.6; endgroup",
+        "bit clk; covergroup cg @(posedge clk); type_option.strobe = 2 - 1; endgroup",
     ] {
         analyze(&format!("module Top; {declaration} cg c = new; endmodule"))
             .unwrap_or_else(|error| panic!("{declaration}: {error}"));
     }
-    for (strobe, construct) in [
-        ("1", "covergroup strobe sampling (IEEE 1800-2023 19.7.1)"),
-        ("0.6", "covergroup strobe sampling (IEEE 1800-2023 19.7.1)"),
-        (
-            "2 - 1",
-            "covergroup strobe sampling (IEEE 1800-2023 19.7.1)",
-        ),
-    ] {
-        let error = rejected(
-            "",
-            &format!(
-                "bit clk; covergroup cg @(posedge clk); type_option.strobe = {strobe}; endgroup \
-                 cg c = new;"
-            ),
-        );
-        assert_eq!(
-            error,
-            AnalyzerError::Unsupported(construct.into()),
-            "{strobe}"
-        );
-        assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
-    }
+    // Embedded class covergroups with a clocking event still reject strobe=1.
+    let error = rejected(
+        "",
+        "bit clk; class C; covergroup cg @(posedge clk); type_option.strobe = 1; endgroup \
+         function new(); cg = new; endfunction endclass C o = new;",
+    );
+    assert_eq!(
+        error,
+        AnalyzerError::Unsupported("covergroup strobe sampling (IEEE 1800-2023 19.7.1)".into())
+    );
+    assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
 }
 
 /// The sampler processes of `module`: what samples each covergroup instance

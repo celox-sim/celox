@@ -2817,3 +2817,429 @@ fn the_report_lists_the_requested_number_of_missing_cross_bins() {
         }
     }
 }
+
+/// 19.6.1: `Select::Not` negates arbitrary select trees, `Select::Const`
+/// yields all or no products, and duplicate cross items `&[0, 0]` sample
+/// the same coverpoint at both positions.
+#[test]
+fn negated_select_const_and_duplicate_cross_items() {
+    let two = |name: &str| {
+        point(
+            name,
+            point_type(2, false),
+            vec![
+                bins("lo", vec![span(2, 0, 1)]),
+                bins("hi", vec![span(2, 2, 3)]),
+            ],
+        )
+    };
+    let mut descriptor = crossing(
+        "neg_dup",
+        vec![two("a"), two("b")],
+        vec![
+            cross(
+                "x_not",
+                &[0, 1],
+                vec![
+                    cross_bins(
+                        "not_both_lo",
+                        Select::Not(Box::new(Select::And(vec![
+                            binsof_bin(0, 0),
+                            binsof_bin(1, 0),
+                        ]))),
+                    ),
+                    cross_bins("none", Select::Const(false)),
+                ],
+            ),
+            cross(
+                "x_dup",
+                &[0, 0],
+                vec![cross_bins(
+                    "all_lo",
+                    Select::And(vec![binsof_bin(0, 0), binsof_bin(1, 0)]),
+                )],
+            ),
+        ],
+    );
+    descriptor.options = vec![option(0, OptionId::CrossNumPrintMissing, 10)];
+    let mut heap = Heap::new();
+    let key = register(&mut heap, descriptor);
+    let object = construct(&mut heap, key, &[]);
+    // `x_not`: `not_both_lo` takes <lo,hi>, <hi,lo>, <hi,hi>; only <lo,lo> remains automatic.
+    // `none` (Const(false)) selects nothing and produces 0 bins.
+    assert_eq!(
+        names(&instance_item(&heap, 0, 2)),
+        [("not_both_lo", 0), ("<lo,lo>", 0)]
+    );
+    // `x_dup`: `all_lo` takes <lo,lo>; <lo,hi>, <hi,lo>, <hi,hi> remain automatic.
+    assert_eq!(
+        names(&instance_item(&heap, 0, 3)),
+        [
+            ("all_lo", 0),
+            ("<lo,hi>", 0),
+            ("<hi,lo>", 0),
+            ("<hi,hi>", 0),
+        ]
+    );
+    sample(&mut heap, object, &[0, 0]);
+    sample(&mut heap, object, &[2, 0]);
+    sample(&mut heap, object, &[3, 3]);
+    assert_eq!(
+        names(&instance_item(&heap, 0, 2)),
+        [("not_both_lo", 2), ("<lo,lo>", 1)]
+    );
+    // Duplicate cross: sampling a=0 hits <lo,lo> (all_lo); a=2 and a=3 hit <hi,hi>.
+    // Report lists hit automatic cross bins before unhit missing ones.
+    assert_eq!(
+        names(&instance_item(&heap, 0, 3)),
+        [
+            ("all_lo", 1),
+            ("<hi,hi>", 2),
+            ("<lo,hi>", 0),
+            ("<hi,lo>", 0),
+        ]
+    );
+}
+
+/// 19.6.1.2: `Select::With` filters cross products by value-tuple predicate
+/// with `matches 1`, `matches N`, and `matches $` (with short-circuiting),
+/// and supports nested `With` and count-only `matches` without a predicate.
+#[test]
+fn cross_with_and_matches_filter_products() {
+    let two = |name: &str| {
+        point(
+            name,
+            point_type(2, false),
+            vec![
+                bins("lo", vec![span(2, 0, 1)]),
+                bins("hi", vec![span(2, 2, 3)]),
+            ],
+        )
+    };
+    let one = || {
+        point(
+            "s",
+            point_type(2, false),
+            vec![
+                bins("zero", vec![number(2, 0)]),
+                bins("big", vec![span(2, 1, 3)]),
+            ],
+        )
+    };
+    let mut descriptor = crossing(
+        "with_cg",
+        vec![two("a"), two("b"), one()],
+        vec![
+            cross(
+                "x1",
+                &[0, 1],
+                vec![cross_bins(
+                    "gt_one",
+                    Select::With {
+                        select: Box::new(Select::Const(true)),
+                        filter: Some(0),
+                        matches: CrossMatches::AtLeast(Operand::Constant(int(1))),
+                    },
+                )],
+            ),
+            cross(
+                "x2",
+                &[0, 1],
+                vec![cross_bins(
+                    "gt_two",
+                    Select::With {
+                        select: Box::new(Select::Const(true)),
+                        filter: Some(1),
+                        matches: CrossMatches::AtLeast(Operand::Constant(int(2))),
+                    },
+                )],
+            ),
+            cross(
+                "x_all",
+                &[0, 1],
+                vec![cross_bins(
+                    "gt_all",
+                    Select::With {
+                        select: Box::new(Select::Const(true)),
+                        filter: Some(2),
+                        matches: CrossMatches::All,
+                    },
+                )],
+            ),
+            cross(
+                "x_cnt",
+                &[0, 2],
+                vec![cross_bins(
+                    "at_least_3",
+                    Select::With {
+                        select: Box::new(Select::Const(true)),
+                        filter: None,
+                        matches: CrossMatches::AtLeast(Operand::Constant(int(3))),
+                    },
+                )],
+            ),
+        ],
+    );
+    let pair = vec![
+        ValueType {
+            width: 2,
+            signed: false,
+        },
+        ValueType {
+            width: 2,
+            signed: false,
+        },
+    ];
+    descriptor.filters = vec![
+        FilterDescriptor::new(pair.clone()),
+        FilterDescriptor::new(pair.clone()),
+        FilterDescriptor::new(pair),
+    ];
+    descriptor.options = vec![option(0, OptionId::CrossNumPrintMissing, 10)];
+
+    let mut heap = Heap::new();
+    let key = register(&mut heap, descriptor);
+    let object = call(&mut heap, op::NEW, 0, 0, [key, 8, CLASS.into()]) as Handle;
+    let mut eval_counts = [0usize; 3];
+    for f in 0u64..3 {
+        let mut keep = 0u64;
+        while call(&mut heap, op::FILTER_NEXT, f, 0, [object.into(), keep, 0]) != 0 {
+            let a = call(&mut heap, op::FILTER_ITEM, f, 0, [object.into(), 0, 0]);
+            let b = call(&mut heap, op::FILTER_ITEM, f, 0, [object.into(), 1, 0]);
+            keep = u64::from(a > b);
+            eval_counts[f as usize] += 1;
+        }
+    }
+    assert_eq!(call(&mut heap, op::BUILD, 0, 0, [object.into(), 0, 0]), 0);
+    assert_eq!(heap.take_fault(), None);
+
+    // Every product has 4 value tuples (total 16 tuples across 4 products).
+    // Short-circuiting means `matches 1`, `matches 2`, and `matches $` all
+    // evaluate strictly fewer than 16 tuples!
+    assert!(
+        eval_counts[0] < 16,
+        "expected short-circuit: {eval_counts:?}"
+    );
+    assert!(
+        eval_counts[1] < 16,
+        "expected short-circuit: {eval_counts:?}"
+    );
+    assert!(
+        eval_counts[2] < 16,
+        "expected short-circuit: {eval_counts:?}"
+    );
+
+    // `x1` (`a > b`, matches 1): <lo,lo> (1), <hi,lo> (4), <hi,hi> (1) selected; <lo,hi> left automatic.
+    assert_eq!(
+        names(&instance_item(&heap, 0, 3)),
+        [("gt_one", 0), ("<lo,hi>", 0)]
+    );
+    // `x2` (`a > b`, matches 2): only <hi,lo> has >= 2 matching tuples.
+    assert_eq!(
+        names(&instance_item(&heap, 0, 4)),
+        [
+            ("gt_two", 0),
+            ("<lo,lo>", 0),
+            ("<lo,hi>", 0),
+            ("<hi,hi>", 0)
+        ]
+    );
+    // `x_all` (`a > b`, matches $): only <hi,lo> has all 4 tuples satisfying a > b.
+    assert_eq!(
+        names(&instance_item(&heap, 0, 5)),
+        [
+            ("gt_all", 0),
+            ("<lo,lo>", 0),
+            ("<lo,hi>", 0),
+            ("<hi,hi>", 0)
+        ]
+    );
+    // `x_cnt` (`matches 3` without filter):
+    // <lo,zero> has 2*1=2 tuples (<3), <hi,zero> has 2 (<3),
+    // <lo,big> has 2*3=6 (>=3), <hi,big> has 2*3=6 (>=3).
+    assert_eq!(
+        names(&instance_item(&heap, 0, 6)),
+        [("at_least_3", 0), ("<lo,zero>", 0), ("<hi,zero>", 0)]
+    );
+}
+
+/// 19.6.1.3, 19.6.1.4, 19.5.7: `Select::CrossSet` resolves parallel sets of
+/// tuples into matching cross products, deduplicates repeated tuples, warns on
+/// out-of-range components, and honors `matches N` / `matches $`.
+#[test]
+fn cross_set_selects_products_deduplicates_and_warns() {
+    let two = |name: &str| {
+        point(
+            name,
+            point_type(2, false),
+            vec![
+                bins("lo", vec![span(2, 0, 1)]),
+                bins("hi", vec![span(2, 2, 3)]),
+            ],
+        )
+    };
+    let mut descriptor = crossing(
+        "set_cg",
+        vec![two("a"), two("b")],
+        vec![
+            cross(
+                "x_one",
+                &[0, 1],
+                vec![cross_bins(
+                    "s1",
+                    Select::CrossSet {
+                        sets: vec![0, 1],
+                        matches: CrossMatches::AtLeast(Operand::Constant(int(2))),
+                    },
+                )],
+            ),
+            cross(
+                "x_all",
+                &[0, 1],
+                vec![cross_bins(
+                    "s_all",
+                    Select::CrossSet {
+                        sets: vec![2, 3],
+                        matches: CrossMatches::All,
+                    },
+                )],
+            ),
+        ],
+    );
+    let ty4 = ValueType {
+        width: 4,
+        signed: false,
+    };
+    descriptor.sets = vec![ty4, ty4, ty4, ty4];
+    descriptor.options = vec![option(0, OptionId::CrossNumPrintMissing, 10)];
+
+    let mut heap = Heap::new();
+    let key = register(&mut heap, descriptor);
+    let object = call(&mut heap, op::NEW, 0, 0, [key, 8, CLASS.into()]) as Handle;
+    // Set (0, 1) for `s1` (matches 2):
+    //   (0, 0) twice -> only 1 unique tuple in <lo,lo> (must NOT satisfy matches 2!)
+    //   (2, 0) and (3, 1) -> 2 unique tuples in <hi,lo> (satisfies matches 2!)
+    //   (9, 0) -> out of 2-bit range -> 19.5.7 warning and dropped!
+    for &(a, b) in &[(0u64, 0u64), (0, 0), (2, 0), (3, 1), (9, 0)] {
+        call(&mut heap, op::SET_PUSH, 0, 0, [object.into(), a, 0]);
+        call(&mut heap, op::SET_PUSH, 1, 0, [object.into(), b, 0]);
+    }
+    // Set (2, 3) for `s_all` (matches $):
+    //   All 4 tuples of <hi,hi>: (2,2), (2,3), (3,2), (3,3), plus only 1 tuple (0,2) of <lo,hi>.
+    for &(a, b) in &[(2u64, 2u64), (2, 3), (3, 2), (3, 3), (0, 2)] {
+        call(&mut heap, op::SET_PUSH, 2, 0, [object.into(), a, 0]);
+        call(&mut heap, op::SET_PUSH, 3, 0, [object.into(), b, 0]);
+    }
+    let warnings = call(&mut heap, op::BUILD, 0, 0, [object.into(), 0, 0]);
+    assert_eq!(heap.take_fault(), None);
+    assert!(warnings >= 1, "expected 19.5.7 warning for (9, 0)");
+
+    assert_eq!(
+        names(&instance_item(&heap, 0, 2)),
+        [("s1", 0), ("<lo,lo>", 0), ("<lo,hi>", 0), ("<hi,hi>", 0)]
+    );
+    assert_eq!(
+        names(&instance_item(&heap, 0, 3)),
+        [("s_all", 0), ("<lo,lo>", 0), ("<lo,hi>", 0), ("<hi,lo>", 0)]
+    );
+    sample(&mut heap, object, &[2, 1]);
+    sample(&mut heap, object, &[3, 2]);
+    assert_eq!(
+        names(&instance_item(&heap, 0, 2)),
+        [("s1", 1), ("<hi,hi>", 1), ("<lo,lo>", 0), ("<lo,hi>", 0)]
+    );
+    assert_eq!(
+        names(&instance_item(&heap, 0, 3)),
+        [("s_all", 1), ("<hi,lo>", 1), ("<lo,lo>", 0), ("<lo,hi>", 0)]
+    );
+}
+
+#[test]
+fn cross_with_filter_supports_more_than_256_components() {
+    let ty = ValueType {
+        width: 4,
+        signed: false,
+    };
+    let n = 257usize;
+    let mut points = Vec::with_capacity(n);
+    for i in 0..n {
+        let val = if i == 256 { 1u64 } else { 0u64 };
+        points.push(point(
+            &format!("p{i}"),
+            point_type(4, false),
+            vec![bins(&format!("b{i}"), vec![number(4, val)])],
+        ));
+    }
+    let crossed: Vec<u32> = (0..n as u32).collect();
+    let mut descriptor = crossing(
+        "wide_cx",
+        points,
+        vec![cross(
+            "cx",
+            &crossed,
+            vec![
+                cross_bins(
+                    "keep_last",
+                    Select::With {
+                        select: Box::new(Select::Const(true)),
+                        filter: Some(0),
+                        matches: CrossMatches::AtLeast(Operand::Constant(int(1))),
+                    },
+                ),
+                cross_bins(
+                    "drop_first",
+                    Select::With {
+                        select: Box::new(Select::Const(true)),
+                        filter: Some(1),
+                        matches: CrossMatches::AtLeast(Operand::Constant(int(1))),
+                    },
+                ),
+            ],
+        )],
+    );
+    let components = vec![ty; n];
+    descriptor.filters = vec![
+        FilterDescriptor::new(components.clone()),
+        FilterDescriptor::new(components),
+    ];
+
+    let mut heap = Heap::new();
+    let key = register(&mut heap, descriptor);
+    let object = call(&mut heap, op::NEW, 0, 0, [key, 8, CLASS.into()]) as Handle;
+
+    // Filter 0 checks component 256 == 1 (must be true, not aliased to component 0 == 0).
+    let mut keep = 0u64;
+    let mut seen_256 = Vec::new();
+    while call(&mut heap, op::FILTER_NEXT, 0, 0, [object.into(), keep, 0]) != 0 {
+        let v0 = call(&mut heap, op::FILTER_ITEM, 0, 0, [object.into(), 0, 0]);
+        let v256 = call(&mut heap, op::FILTER_ITEM, 0, 0, [object.into(), 256, 0]);
+        seen_256.push((v0, v256));
+        keep = u64::from(v256 == 1);
+    }
+    assert_eq!(seen_256, [(0, 1)]);
+
+    // Filter 1 checks component 0 == 1 (must be false).
+    let mut keep = 0u64;
+    while call(&mut heap, op::FILTER_NEXT, 1, 0, [object.into(), keep, 0]) != 0 {
+        let v0 = call(&mut heap, op::FILTER_ITEM, 1, 0, [object.into(), 0, 0]);
+        keep = u64::from(v0 == 1);
+    }
+
+    assert_eq!(call(&mut heap, op::BUILD, 0, 0, [object.into(), 0, 0]), 0);
+    assert_eq!(heap.take_fault(), None);
+
+    // Sample all zeros except point 256 = 1 -> hits `keep_last`.
+    for i in 0..n {
+        let val = if i == 256 { 1u64 } else { 0u64 };
+        call(
+            &mut heap,
+            op::POINT,
+            (i + 1) as u64,
+            0,
+            [object.into(), val, 0],
+        );
+    }
+    call(&mut heap, op::SAMPLE_END, 0, 0, [object.into(), 0, 0]);
+    assert_eq!(heap.take_fault(), None);
+    assert_eq!(names(&instance_item(&heap, 0, n)), [("keep_last", 1)]);
+}

@@ -40,6 +40,12 @@ impl Default for TestIo {
     }
 }
 impl TestIo {
+    #[allow(dead_code)]
+    pub fn with_file(mut self, path: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
+        self.files.insert(path.into(), bytes.into());
+        self
+    }
+
     fn stream(&mut self, id: u64) -> io::Result<&mut Stream> {
         self.streams
             .get_mut(&id)

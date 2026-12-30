@@ -3566,7 +3566,8 @@ impl<'a> Frame<'a> {
             | Stmt::Force { .. }
             | Stmt::Release { .. }
             | Stmt::ForceStore { .. }
-            | Stmt::Call { .. } => return None,
+            | Stmt::Call { .. }
+            | Stmt::Postponed(_) => return None,
         }
         Some(Flow::Next)
     }

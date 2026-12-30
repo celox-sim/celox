@@ -653,12 +653,13 @@ endmodule
 }
 
 /// A repetition count that an argument of the covergroup gives is checked
-/// when `new` builds the bins: a count that is not positive ends the
-/// simulation with an error, as the other faults of a construction do,
-/// such as a bin array of no bins.
+/// when `new` builds the bins: an invalid repetition count (negative, inverted
+/// range, or zero count that collapses a transition to length 0) ends the
+/// simulation with an error, as the other faults of a construction do, such as
+/// a bin array of no bins.
 #[test]
 fn a_repetition_count_of_an_argument_fails_the_construction() {
-    let run = |bins: &str| {
+    let run = |n: i32, bins: &str| {
         let source = format!(
             "`timescale 1ns/1ns
 module Top(output int done);
@@ -666,7 +667,7 @@ module Top(output int done);
     covergroup cg(int n); coverpoint v {{ {bins} }} endgroup
     cg c;
     initial begin
-        c = new(0);
+        c = new({n});
         done = 1;
     end
 endmodule
@@ -677,28 +678,34 @@ endmodule
             .expect_err("the construction faults")
             .to_string()
     };
-    let count = run("bins t = (1 => 2 [* n]);");
-    let size = run("bins b[n] = {[0:3]};");
-    let (head, _) = count.split_once("type `Top.cg`: ").expect(&count);
+    let len0 = run(0, "bins t = (1 => 2 [* n]);");
+    let size = run(0, "bins b[n] = {[0:3]};");
+    let (head, _) = len0.split_once("type `Top.cg`: ").expect(&len0);
     assert_eq!(size.split_once("type `Top.cg`: ").expect(&size).0, head);
     assert!(
-        count.contains("type `Top.cg`: bins `t` of coverpoint `v` has the repetition count 0"),
-        "{count}"
+        len0.contains("type `Top.cg`: bins `t` of coverpoint `v` has a transition of length 0"),
+        "{len0}"
     );
-    let range = run("bins t = (1 => 2 [* 2:n]);");
+    let neg = run(-1, "bins t = (1 => 2 [* n] => 3);");
     assert!(
-        range.contains("type `Top.cg`: bins `t` of coverpoint `v` has the repetition count 0"),
+        neg.contains("type `Top.cg`: bins `t` of coverpoint `v` has the repetition count -1"),
+        "{neg}"
+    );
+    let range = run(0, "bins t = (1 => 2 [* 2:n]);");
+    assert!(
+        range.contains("type `Top.cg`: bins `t` of coverpoint `v` has the repetition range 2:0"),
         "{range}"
     );
 }
 
 /// The transitions of a coverpoint have at most
-/// `celox_heap::coverage::MAX_TRANSITION_STATES` states: the bus shape of
-/// `bus_transitions_of_parameters` with up to 1000 idle states is a bin
-/// array of 4000 sequences of more states, which the construction refuses.
+/// `celox_heap::coverage::MAX_TRANSITION_STATES` states: the compact
+/// variable-length bin array for `[*1:1000]` fits within the limit, while a
+/// coverpoint whose transition sequences genuinely exceed 65,536 states faults
+/// at construction.
 #[test]
 fn transitions_of_more_states_than_the_limit_fail_the_construction() {
-    let source = r#"`timescale 1ns/1ns
+    let compact_source = r#"`timescale 1ns/1ns
 module Top(output int done);
     localparam bit [3:0] IDLE = 0, AHB_WR = 1, AXI_WR = 2, AHB_RD = 3, AXI_RD = 4;
     bit [3:0] st;
@@ -711,11 +718,44 @@ module Top(output int done);
     cg c;
     initial begin
         c = new;
+        st = AHB_WR; c.sample();
+        st = IDLE; c.sample();
+        st = IDLE; c.sample();
+        st = AHB_RD; c.sample();
         done = 1;
     end
 endmodule
 "#;
-    let mut sim = simulation(source).four_state(false).build().unwrap();
+    let mut compact_sim = simulation(compact_source)
+        .four_state(false)
+        .build()
+        .unwrap();
+    compact_sim.run_until(1).unwrap();
+    assert_eq!(
+        compact_sim.get(compact_sim.signal("done")),
+        BigUint::from(1u32)
+    );
+
+    let too_many_source = r#"`timescale 1ns/1ns
+module Top(output int done);
+    bit [3:0] st;
+    covergroup cg;
+        coverpoint st {
+            bins a = (1 => 0 [*40000] => 2);
+            bins b = (3 => 0 [*40000] => 4);
+        }
+    endgroup
+    cg c;
+    initial begin
+        c = new;
+        done = 1;
+    end
+endmodule
+"#;
+    let mut sim = simulation(too_many_source)
+        .four_state(false)
+        .build()
+        .unwrap();
     let error = sim
         .run_until(1)
         .expect_err("the construction faults")
@@ -922,11 +962,10 @@ endmodule
     }
 }
 
-/// `option.detect_overlap` (Table 19-1) warns of value bins whose range lists
-/// overlap and does not look at transition bins: pinned as it behaves, which
-/// the reference page lists as unsupported.
+/// `option.detect_overlap` (Table 19-1) warns of both overlapping value bins
+/// and overlapping transition bin sequences.
 #[test]
-fn detect_overlap_does_not_look_at_transition_bins() {
+fn detect_overlap_reports_both_value_and_transition_bins() {
     let source = r#"`timescale 1ns/1ns
 module Top(output int done);
     bit [3:0] v, w;
@@ -945,7 +984,12 @@ endmodule
     assert_eq!(reported.len(), 1, "{reported:?}");
     assert_eq!(reported[0].0, celox::Severity::Warning);
     assert!(
-        reported[0].1.contains("coverpoint `cw`") && !reported[0].1.contains("coverpoint `cv`"),
+        reported[0].1.contains("coverpoint `cw`")
+            && reported[0].1.contains("bins `x` and `y` overlap")
+            && reported[0].1.contains("coverpoint `cv`")
+            && reported[0].1.contains("bins `a` and `b` overlap")
+            && reported[0].1.contains("bins `a` and `c` overlap")
+            && reported[0].1.contains("bins `b` and `c` overlap"),
         "{reported:?}"
     );
 }

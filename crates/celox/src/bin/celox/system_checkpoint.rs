@@ -48,12 +48,15 @@ pub(super) struct CliCheckpoint {
     core: Vec<u8>,
     waveform: celox::SourceWaveformState,
     file_effects: celox_runtime::file_io::FileIoSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    coverage_db: Option<celox::CoverageDbState>,
 }
 
 pub(super) fn capture<B: SimBackend>(
     simulation: &Simulation<B>,
     saves: &crate::StateSaves<B>,
 ) -> Result<Vec<u8>, String> {
+    let coverage_db = simulation.coverage_db_state();
     let mut state = CliCheckpoint {
         layout: saves.identify.map(|query| query(simulation)),
         format: "celox-cli-checkpoint/v4".into(),
@@ -70,6 +73,8 @@ pub(super) fn capture<B: SimBackend>(
             .file_io()
             .try_snapshot()
             .map_err(|error| error.to_string())?,
+        coverage_db: (coverage_db.path().is_some() || coverage_db.is_saved())
+            .then_some(coverage_db),
     };
     let bytes = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
     state.checksum = blake3::hash(&bytes).to_hex().to_string();
@@ -113,6 +118,7 @@ pub(super) fn install<B: SimBackend>(
         .map_err(|error| error.to_string())?;
     // Install effects before settling the restored core can issue another effect.
     simulation.replace_file_io(effects);
+    simulation.restore_coverage_db_state(state.coverage_db.unwrap_or_default());
     simulation
         .restore(&core)
         .map_err(|error| error.to_string())?;
@@ -523,4 +529,69 @@ fn restore_keeps_consumed_saves_cycle_count_and_edge_baseline() {
             assert_eq!(state.schedule.unwrap().time, 11, "{name}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn system_checkpoint_preserves_coverage_db_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("auto_saved.ccdb");
+    let db_lit = db_path.to_string_lossy().replace('\\', "/");
+    let source = format!(
+        r#"`timescale 1ns/1ns
+module Top(output int done);
+    bit x;
+    covergroup cg;
+        cp: coverpoint x {{ bins zero = {{0}}; bins one = {{1}}; }}
+    endgroup
+    cg c = new;
+    initial begin
+        #1;
+        $set_coverage_db_name("{db_lit}");
+        x = 0;
+        c.sample();
+        #4;
+        #2;
+        x = 1;
+        c.sample();
+        #3;
+        done = 1;
+        $finish;
+    end
+endmodule
+"#
+    );
+    let build = |deferred| {
+        Simulation::from_sv_sources(vec![(source.as_str(), Path::new("cov.sv"))], "Top")
+            .defer_initialization(deferred)
+            .file_system(|| Box::<crate::checkpoint_fs::CheckpointFs>::default())
+            .build_interpreter()
+            .unwrap()
+    };
+    let mut original = build(false);
+    original.run_until(5).unwrap();
+    assert_eq!(original.coverage_db_name(), Some(db_path.as_path()));
+    assert!(!db_path.exists());
+
+    let checkpoint = dir.path().join("cov.checkpoint");
+    let saves = crate::StateSaves::default();
+    std::fs::write(&checkpoint, capture(&original, &saves).unwrap()).unwrap();
+
+    let mut restored = build(true);
+    assert_eq!(restored.coverage_db_name(), None);
+    restore(&mut restored, &checkpoint).unwrap();
+    assert_eq!(restored.coverage_db_name(), Some(db_path.as_path()));
+    restored.run_until(20).unwrap();
+    restored.finish_outputs().unwrap();
+
+    assert!(
+        db_path.exists(),
+        "resumed simulation must auto-save coverage DB"
+    );
+    let db = celox::CoverageDatabase::read_file(&db_path).unwrap();
+    assert!(
+        (db.overall_coverage() - 100.0).abs() < 1e-9,
+        "expected 100% combined pre/post-checkpoint coverage, got {}",
+        db.overall_coverage()
+    );
 }

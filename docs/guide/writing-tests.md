@@ -227,21 +227,32 @@ for (const event of sim.drainRuntimeEvents()) {
 
 ### Coverage {#coverage}
 
-`coverage()` returns the covergroup coverage of the simulation (IEEE 1800-2023
-clause 19) as of the last completed step: every covergroup type that has an
-instance, with its coverpoints and crosses, their bins and hits, for the type
-and for each instance. The report is a `CoverageReport` object, parsed from
-the JSON of the Rust `Simulation::coverage()`. Each call builds it;
-reading it changes nothing and advances no time. A design without
-covergroups, any Veryl design included, reports `{ coverage: 100,
-covergroups: [] }`. Hit and sample counts are JavaScript numbers, exact up to
+Both `Simulation` and `Simulator` expose covergroup coverage (IEEE 1800-2023
+clause 19) through `coverage()` and the persistent coverage database (clause
+19.9) through `coverageDatabase()`, `saveCoverageDb(path)`,
+`loadCoverageDb(path)`, and `loadCoverageDatabase(db)` (`Simulation` also
+exposes `setCoverageDbName(path)`). `coverage()` returns the report as of the
+last completed step: every covergroup type that has an instance, with its
+coverpoints and crosses, their bins and hits, for the type and for each
+instance. The report is a `CoverageReport` object, parsed from the JSON of the
+Rust `Simulation::coverage()` / `Simulator::coverage()`. Each call builds it;
+reading it changes nothing and advances no time. A design without covergroups,
+any Veryl design included, reports `{ coverage: 100, covergroups: [] }`. Hit
+and sample counts are JavaScript numbers, exact up to
 `Number.MAX_SAFE_INTEGER`.
 
 Covergroups are SystemVerilog: list the `.sv` source in the module
 definition. A hit of an `illegal_bins` bin is an `"error"` report that
-`drainRuntimeEvents()` returns, and its hit is in the report too.
+`Simulation.drainRuntimeEvents()` returns, and its hit is in the report too.
 
 ```typescript
+import {
+  Simulation,
+  coverageDatabaseToReport,
+  diffCoverageDatabases,
+  mergeCoverageDatabases,
+} from "@celox-sim/celox";
+
 const Top: ModuleDefinition<Record<string, never>> = {
   __celox_module: true,
   name: "Top",
@@ -260,15 +271,21 @@ for (const group of report.covergroups) {
     }
   }
 }
+
+// Export, persist, merge, and diff portable coverage databases (19.9):
+const db = sim.coverageDatabase();
+sim.saveCoverageDb("./run1.ccdb");
+const merged = mergeCoverageDatabases([db, otherDb]);
+const mergedReport = coverageDatabaseToReport(merged);
+const diff = diffCoverageDatabases(db, merged);
 ```
 
-Only `Simulation` reports coverage; the event-based `Simulator` has no
-`coverage()`. A `Simulator` runs no process, so a design that constructs a
-covergroup in a declaration initializer (`cg c = new;`) or an `initial` block
-fails to build as one. The one construction it runs, in a clocked procedure
-(`always @(posedge clk) if (c == null) c = new;`), would report its illegal
-bin hits as runtime events, which the `Simulator` handle does not drain.
-Covergroups are not available in the browser (WASI) build.
+A `Simulator` runs no process, so a design that constructs a covergroup in a
+declaration initializer (`cg c = new;`) or an `initial` block still requires
+`Simulation`; under `Simulator`, construct covergroups in a clocked procedure
+(`always @(posedge clk) if (c == null) c = new;`), noting that `Simulator` does
+not drain runtime events for `illegal_bins` reports. Covergroups are not
+available in the browser (WASI) build.
 
 ## Simulator Options
 

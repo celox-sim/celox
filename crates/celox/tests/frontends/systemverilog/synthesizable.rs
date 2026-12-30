@@ -106,8 +106,8 @@ fn unsupported_constructs_name_their_tracking_issue() {
         // Every construct of a covergroup that is not supported names the
         // issue of clause 19.
         (
-            "module Top(input logic clk, a, b); covergroup cg; \
-             x: cross a, b { bins w = binsof(a) with (a > 0); } endgroup cg c; \
+            "module Top(input logic clk, a); function void f(); endfunction \
+             covergroup cg @@(begin f); coverpoint a; endgroup cg c; \
              always @(posedge clk) begin if (c == null) c = new; c.sample(); end endmodule",
             4294,
         ),

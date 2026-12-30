@@ -7,6 +7,7 @@ use super::*;
 /// that are complete, and the operands of the `&&` chain being read.
 struct SelectFrame {
     start: usize,
+    negated: bool,
     ors: Vec<SelectId>,
     ands: Vec<SelectId>,
 }
@@ -662,15 +663,8 @@ impl Parser<'_> {
                 intersect,
             }
         } else if self.peek() == "!" {
-            // A.2.11 negates a select condition only.
-            return Err(if self.nth(1) == "(" {
-                self.unsupported(
-                    "covergroup cross selection that negates a parenthesized selection (IEEE \
-                     1800-2023 19.6.1)",
-                )
-            } else {
-                self.error("`!` negates a `binsof` condition only (IEEE 1800-2023 A.2.11)")
-            });
+            // A.2.11 negates a select condition (or parenthesized selection handled by `select_expression`).
+            return Err(self.error("`!` negates a `binsof` condition only (IEEE 1800-2023 A.2.11)"));
         } else {
             // `&&` and `||` join select expressions, so the expression
             // takes the operators that bind tighter.
@@ -683,13 +677,13 @@ impl Parser<'_> {
     }
 
     /// Whether select expression `id` is also an expression: operands that
-    /// are expressions, joined by `&&`, `||` and parentheses.
+    /// are expressions, joined by `&&`, `||`, `!`, and parentheses.
     fn select_is_expression(&self, id: SelectId) -> bool {
         let mut pending = vec![id];
         while let Some(id) = pending.pop() {
             match &self.coverage_selects[id.0].kind {
                 SelectKind::Expression { matches: None, .. } => {}
-                SelectKind::Group(inner) => pending.push(*inner),
+                SelectKind::Group(inner) | SelectKind::Not(inner) => pending.push(*inner),
                 SelectKind::And { left, right } | SelectKind::Or { left, right } => {
                     pending.extend([*left, *right])
                 }
@@ -699,28 +693,181 @@ impl Parser<'_> {
         true
     }
 
+    /// Convert a select expression for which [`Self::select_is_expression`]
+    /// holds into an equivalent expression node.
+    fn select_to_expression(&mut self, root: SelectId) -> ExprId {
+        enum Step {
+            Visit(SelectId),
+            Group(TokenRange),
+            Not(TokenRange),
+            Binary(TokenRange, &'static str),
+        }
+        let mut steps = vec![Step::Visit(root)];
+        let mut values: Vec<ExprId> = Vec::new();
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Visit(id) => {
+                    let node = self.coverage_selects[id.0].clone();
+                    match node.kind {
+                        SelectKind::Expression { value, .. } => values.push(value),
+                        SelectKind::Group(inner) => {
+                            steps.push(Step::Group(node.tokens));
+                            steps.push(Step::Visit(inner));
+                        }
+                        SelectKind::Not(inner) => {
+                            steps.push(Step::Not(node.tokens));
+                            steps.push(Step::Visit(inner));
+                        }
+                        SelectKind::And { left, right } => {
+                            steps.push(Step::Binary(node.tokens, "&&"));
+                            steps.push(Step::Visit(right));
+                            steps.push(Step::Visit(left));
+                        }
+                        SelectKind::Or { left, right } => {
+                            steps.push(Step::Binary(node.tokens, "||"));
+                            steps.push(Step::Visit(right));
+                            steps.push(Step::Visit(left));
+                        }
+                        SelectKind::Binsof { .. } | SelectKind::With { .. } => {
+                            unreachable!("select_is_expression checked before conversion")
+                        }
+                    }
+                }
+                Step::Group(tokens) => {
+                    let inner = values.pop().expect("group operand");
+                    let id = ExprId(self.expressions.len());
+                    self.expressions.push(Expr {
+                        kind: ExprKind::Group(inner),
+                        tokens,
+                    });
+                    values.push(id);
+                }
+                Step::Not(tokens) => {
+                    let inner = values.pop().expect("not operand");
+                    let group = ExprId(self.expressions.len());
+                    self.expressions.push(Expr {
+                        kind: ExprKind::Group(inner),
+                        tokens: self.expressions[inner.0].tokens,
+                    });
+                    let id = ExprId(self.expressions.len());
+                    self.expressions.push(Expr {
+                        kind: ExprKind::Unary {
+                            operator: "!".to_string(),
+                            expression: group,
+                            postfix: false,
+                        },
+                        tokens,
+                    });
+                    values.push(id);
+                }
+                Step::Binary(tokens, operator) => {
+                    let right = values.pop().expect("rhs operand");
+                    let left = values.pop().expect("lhs operand");
+                    let id = ExprId(self.expressions.len());
+                    self.expressions.push(Expr {
+                        kind: ExprKind::Binary {
+                            left,
+                            operator: operator.to_string(),
+                            right,
+                        },
+                        tokens,
+                    });
+                    values.push(id);
+                }
+            }
+        }
+        values.pop().expect("converted expression")
+    }
+
+    /// Parse the `? then : else` tail of a conditional cross set expression
+    /// (19.6.1.4), handling right-associative chains `c1 ? s1 : c2 ? s2 : s3`.
+    fn conditional_select(
+        &mut self,
+        mut condition: ExprId,
+        mut start_tok: usize,
+    ) -> Result<SelectId> {
+        let mut pending: Vec<(usize, ExprId, ExprId)> = Vec::new();
+        loop {
+            self.expect("?")?;
+            let then_expression = self.expression(0)?;
+            self.expect(":")?;
+            let else_start_tok = self.indices.get(self.at).copied().unwrap_or(start_tok);
+            let else_expression = self.expression_in(ExpressionContext::Select, 5)?;
+            if self.peek() == "?" {
+                pending.push((start_tok, condition, then_expression));
+                condition = else_expression;
+                start_tok = else_start_tok;
+                continue;
+            }
+            let end = self.indices[self.at - 1] + 1;
+            let mut expr = ExprId(self.expressions.len());
+            self.expressions.push(Expr {
+                kind: ExprKind::Conditional {
+                    condition,
+                    then_expression,
+                    else_expression,
+                },
+                tokens: TokenRange {
+                    start: start_tok,
+                    end,
+                },
+            });
+            while let Some((outer_start, outer_cond, outer_then)) = pending.pop() {
+                let id = ExprId(self.expressions.len());
+                self.expressions.push(Expr {
+                    kind: ExprKind::Conditional {
+                        condition: outer_cond,
+                        then_expression: outer_then,
+                        else_expression: expr,
+                    },
+                    tokens: TokenRange {
+                        start: outer_start,
+                        end,
+                    },
+                });
+                expr = id;
+            }
+            let matches = self.select_matches()?;
+            let tokens = TokenRange {
+                start: self.expressions[expr.0].tokens.start,
+                end: self.indices[self.at - 1] + 1,
+            };
+            return Ok(self.select_node(
+                tokens,
+                SelectKind::Expression {
+                    value: expr,
+                    matches,
+                },
+            ));
+        }
+    }
+
     /// A `select_expression` (19.6.1, Syntax 19-4): `||` binds weaker than
     /// `&&`, which binds weaker than a postfix `with`; both fold to the
     /// left. Its groups nest on an explicit stack.
     fn select_expression(&mut self) -> Result<SelectId> {
         let mut frames = vec![SelectFrame {
             start: self.at,
+            negated: false,
             ors: Vec::new(),
             ands: Vec::new(),
         }];
         loop {
-            while self.peek() == "(" {
+            while self.peek() == "(" || (self.peek() == "!" && self.nth(1) == "(") {
                 if frames.len() >= 1_000_000 {
                     return Err(self.unsupported(
                         "native select-expression stack exceeds one million entries",
                     ));
                 }
+                let start = self.at;
+                let negated = self.eat("!");
+                self.at += 1;
                 frames.push(SelectFrame {
-                    start: self.at,
+                    start,
+                    negated,
                     ors: Vec::new(),
                     ands: Vec::new(),
                 });
-                self.at += 1;
             }
             let mut operand = self.select_operand()?;
             // The postfix forms of the operand, then what joins it to the
@@ -760,10 +907,29 @@ impl Parser<'_> {
                 // has been read as a select expression: `c ? s : t`, `(c)
                 // ? s : t`, `(c && d) ? s : t`.
                 if self.peek() == "?" && self.select_is_expression(operand) {
-                    return Err(self.unsupported(
-                        "covergroup cross set expression with a conditional operator (IEEE \
-                         1800-2023 19.6.1.4)",
-                    ));
+                    let whole_frame = {
+                        let frame = frames.last().expect("a select frame");
+                        frame.ors.iter().all(|&id| self.select_is_expression(id))
+                            && frame.ands.iter().all(|&id| self.select_is_expression(id))
+                    };
+                    let cond_select = if whole_frame {
+                        let frame = frames.last_mut().expect("a select frame");
+                        let mut ors = std::mem::take(&mut frame.ors);
+                        let ands = std::mem::take(&mut frame.ands);
+                        ors.push(self.select_fold(ands, and));
+                        self.select_fold(ors, |left, right| SelectKind::Or { left, right })
+                    } else {
+                        frames
+                            .last_mut()
+                            .expect("a select frame")
+                            .ands
+                            .pop()
+                            .expect("just pushed operand")
+                    };
+                    let start_tok = self.coverage_selects[cond_select.0].tokens.start;
+                    let condition = self.select_to_expression(cond_select);
+                    operand = self.conditional_select(condition, start_tok)?;
+                    continue;
                 }
                 // Anything else ends the expression, or inside a group
                 // has to close it.
@@ -773,6 +939,7 @@ impl Parser<'_> {
                 }
                 let SelectFrame {
                     start,
+                    negated,
                     mut ors,
                     ands,
                 } = frames.pop().expect("a select frame");
@@ -783,7 +950,14 @@ impl Parser<'_> {
                 }
                 self.at += 1;
                 let tokens = self.range(start);
-                operand = self.select_node(tokens, SelectKind::Group(folded));
+                operand = self.select_node(
+                    tokens,
+                    if negated {
+                        SelectKind::Not(folded)
+                    } else {
+                        SelectKind::Group(folded)
+                    },
+                );
             }
         }
     }

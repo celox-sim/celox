@@ -169,6 +169,10 @@ impl Context<'_> {
             } => Coverage::Read {
                 filter: matches!(operation, FilterItem { .. }),
                 slot: *slot,
+                component: match operation {
+                    FilterItem { component, .. } => *component,
+                    _ => 0,
+                },
                 width: *width as usize,
                 four_state: *four_state && self.four_state,
             },

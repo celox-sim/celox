@@ -1140,7 +1140,7 @@ pub(super) fn operand(
     let (id, read) = slot(plan, value, "operand")?;
     plan.variables[id].metadata.value_kind = kind;
     if let Some(frame) = process.frame.as_mut() {
-        if tasks::private(context) {
+        if context.in_postponed || tasks::private(context) {
             frame.private.push(id);
             return Some((id, read));
         }

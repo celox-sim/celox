@@ -1949,6 +1949,34 @@ fn lay_out_shared_class(
         .unwrap_or_default();
     for &id in &declaration.covergroups {
         let names = covergroups::embedded_names(tree, session, id, name);
+        if matches!(
+            native.covergroup(id).kind,
+            celox_sv_syntax::CovergroupKind::Extends
+        ) {
+            let ident = covergroups::identifier(native, id);
+            let Some(base_pos) = embedded.iter().rposition(|m| m.identifier == ident) else {
+                return Err(AnalyzerError::InvalidCovergroup(format!(
+                    "class `{name}` has no inherited embedded covergroup `{ident}` to extend (IEEE 1800-2023 19.4.1)"
+                )));
+            };
+            let base_model = embedded[base_pos].clone();
+            let model = covergroups::build_extended(
+                tree,
+                session,
+                id,
+                &base_model,
+                names,
+                name.to_owned(),
+                &context,
+            )?;
+            let ty = handle(&mut session.types, &model.name);
+            if let Some(prop) = properties.iter_mut().rev().find(|p| p.name == ident) {
+                prop.owner = name.to_owned();
+                prop.r#type = ty;
+            }
+            embedded[base_pos] = Arc::new(model);
+            continue;
+        }
         let model = covergroups::build(tree, session, id, names, Some(name.to_owned()), &context)?;
         let ty = handle(&mut session.types, &model.name);
         let mut field = field(&tree.functions, &ty, env, size)?;

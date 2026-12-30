@@ -117,6 +117,27 @@ celox run tb.sv --top tb --dpi-lib model.so
 celox run tb.sv --top tb --coverage-report coverage.json
 ```
 
+`--coverage-db FILE` は、SystemVerilog の実行が終わったときに移植可能な JSON カバレッジ
+データベース（IEEE 1800-2023 19.9）を `FILE` に書き出します。衝突チェックや開始前失敗時の
+振る舞いは `--coverage-report` と同じです。`--load-coverage-db FILE`（複数指定可）は、
+実行開始前に保存済みデータベースを読み込み、型単位のカバレッジを `$get_coverage()`、
+`cg::get_coverage()`、および実行終了時に書き出すデータベースへマージします。どちらも
+Veryl の実行では拒否されます。
+
+保存したカバレッジデータベースは `celox coverage` サブコマンドでオフライン処理できます。
+
+- `celox coverage merge FILE... -o OUT` — 複数のデータベースを 1 つにマージして `OUT` に保存します。
+- `celox coverage report FILE... [--json] [--details] [--filter PATTERN] [--min-coverage PERCENT] [-o OUT]` — テキストまたは JSON で集計結果を表示し（複数ファイルはマージ）、全体カバレッジが `--min-coverage` 未満なら非ゼロで終了します。
+- `celox coverage diff BASE HEAD [--json] [-o OUT]` — 2 つのデータベース間の全体・covergroup 別・ビン別のカバレッジ差分を表示します。
+
+```sh
+celox run tb.sv --top tb --coverage-db run1.ccdb
+celox run tb.sv --top tb --load-coverage-db run1.ccdb --coverage-db run2.ccdb
+celox coverage merge run1.ccdb run2.ccdb -o merged.ccdb
+celox coverage report merged.ccdb --details --min-coverage 80
+celox coverage diff run1.ccdb merged.ccdb
+```
+
 両言語とも `--backend native|tiered|interpreter|cranelift|wasm` で実行方式を選べます。
 既定は `tiered` です。`--compile-only`、ネイティブイメージ、ビルドキャッシュ、IR ダンプを
 指定した場合は `native` が既定になります。

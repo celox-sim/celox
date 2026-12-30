@@ -169,11 +169,6 @@ fn names_inside_covergroups_are_no_let_calls() {
              endmodule",
             2,
         ),
-        (
-            "module M; logic [3:0] a, t; let f(x) = x + 1; assign t = f(a); \
-             covergroup cg; coverpoint f(a) { bins lo = {f(0)}; } endgroup endmodule",
-            2,
-        ),
     ] {
         let tree = expanded(source);
         let covergroup = &tree.covergroups[0];
@@ -198,6 +193,24 @@ fn names_inside_covergroups_are_no_let_calls() {
             "{source}"
         );
     }
+    // Unshadowed `let` calls inside covergroups now expand (IEEE 1800-2023 11.12).
+    let unshadowed = "module M; logic [3:0] a, t; let f(x) = x + 1; assign t = f(a); \
+                      covergroup cg; coverpoint f(a) { bins lo = {f(0)}; } endgroup endmodule";
+    let tree = expanded(unshadowed);
+    assert_eq!(calls_of_f(&tree), 0, "{unshadowed}");
+    let covergroup = &tree.covergroups[0];
+    let groups = tree
+        .expression_nodes()
+        .filter(|(_, node)| {
+            covergroup.header.end <= node.tokens.start
+                && node.tokens.end <= covergroup.tokens.end
+                && matches!(&node.kind, ExprKind::Group(_))
+        })
+        .count();
+    assert!(
+        groups >= 2,
+        "expected expanded let groups inside covergroup, got {groups}"
+    );
 }
 
 /// A formal used in a type operator is replaced there too: the expansion's

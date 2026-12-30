@@ -684,6 +684,7 @@ pub enum Coverage {
     Read {
         filter: bool,
         slot: u32,
+        component: u32,
         width: usize,
         four_state: bool,
     },
