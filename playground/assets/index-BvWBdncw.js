@@ -932,13 +932,13 @@ export { createChildDut, createDut, readFourState } from "./dut.js";
 /** @internal */
 export type { HierarchyNode, RawNapiAddon, RawNapiSimulationHandle, RawNapiSimulatorHandle, } from "./napi-helpers.js";
 /** @internal */
-export { buildNapiOpts, buildPortsFromLayout, clearJitCache, createSimulationBridge, createSimulatorBridge, loadNativeAddon, parseHierarchyLayout, parseNapiLayout, parseSignalPath, wrapDirectSimulationHandle, wrapDirectSimulatorHandle, } from "./napi-helpers.js";
+export { buildNapiOpts, buildPortsFromLayout, clearJitCache, coverageDatabaseToReport, createSimulationBridge, createSimulatorBridge, diffCoverageDatabases, loadNativeAddon, mergeCoverageDatabases, parseHierarchyLayout, parseNapiLayout, parseSignalPath, wrapDirectSimulationHandle, wrapDirectSimulatorHandle, } from "./napi-helpers.js";
 export { Simulation } from "./simulation.js";
 export { Simulator } from "./simulator.js";
 export type { InjectedTbComponent, RunTestOptions, TbComponentContext, TbComponentDefinition, TbComponentEffects, TbFourStateValue, TbMethodArgument, TbMethodDefinition, TbMethodResult, TbOutputValue, TbParameter, TbPort, } from "./testbench.js";
 export { defineTbComponent, runTest, runTestFromProject, runTestWithFrontendArtifact, } from "./testbench.js";
 /** @internal */
-export type { AssertionSite, BinReport, ClockEdge, CoverageReport, CovergroupInstanceReport, CovergroupReport, CoverItemReport, CreateResult, EventHandle, FourStateSignalValue, FourStateValue, FrontendSimulatorHandle, LoopBreak, ModuleDefinition, NativeCheckpoint, NativeFrontendSimulatorHandle, NativeHandle, NativeSimulationCheckpoint, NativeSimulationHandle, NativeSimulatorHandle, ParamOverride, PortInfo, Report, RuntimeEvent, Severity, SignalLayout, SimulatorOptions, SourceFile, TrueLoopSpec, WasmFrontendSimulatorHandle, } from "./types.js";
+export type { AssertionSite, BinReport, ClockEdge, CoverageDatabase, CoverageDbBin, CoverageDbCrossDim, CoverageDbCrossShape, CoverageDbDiff, CoverageDbGroup, CoverageDbGroupDiff, CoverageDbInstance, CoverageDbItem, CoverageDbItemDiff, CoverageDbRun, CoverageReport, CovergroupInstanceReport, CovergroupReport, CoverItemReport, CreateResult, EventHandle, FourStateSignalValue, FourStateValue, FrontendSimulatorHandle, LoopBreak, ModuleDefinition, NativeCheckpoint, NativeFrontendSimulatorHandle, NativeHandle, NativeSimulationCheckpoint, NativeSimulationHandle, NativeSimulatorHandle, ParamOverride, PortInfo, Report, RuntimeEvent, Severity, SignalLayout, SimulatorOptions, SourceFile, TrueLoopSpec, WasmFrontendSimulatorHandle, } from "./types.js";
 export { FourState, isFourStateValue, SimulationTimeoutError, X, Z, } from "./types.js";
 /** @internal */
 export type { RawWasmSimulatorHandle, WasmBridgeResult, } from "./wasm-bridge.js";
@@ -962,7 +962,7 @@ export { createSimulationBridge, createSimulatorBridge, type RawNapiAddon, type 
  */
 import type { NativeCreateSimulationFn } from "./simulation.js";
 import type { NativeCreateFn } from "./simulator.js";
-import type { FrontendSimulatorHandle, NativeFrontendSimulatorHandle, NativeSimulationCheckpoint, NativeSimulationHandle, NativeSimulatorHandle, PortInfo, RuntimeEvent, SignalLayout, SimulatorOptions } from "./types.js";
+import type { CoverageDatabase, CoverageDbDiff, CoverageReport, FrontendSimulatorHandle, NativeFrontendSimulatorHandle, NativeSimulationCheckpoint, NativeSimulationHandle, NativeSimulatorHandle, PortInfo, RuntimeEvent, SignalLayout, SimulatorOptions } from "./types.js";
 export type RawNapiSimulatorHandle = FrontendSimulatorHandle;
 export interface RawNapiSimulationHandle extends StringHeapAccess {
     readonly layoutJson: string;
@@ -1000,6 +1000,16 @@ export interface RawNapiSimulationHandle extends StringHeapAccess {
     setFailOn?(severity: string | null): void;
     /** The coverage report as JSON (\`celox::CoverageReport\`). */
     coverageJson?(): string;
+    /** The coverage database as JSON (\`celox::CoverageDatabase\`). */
+    coverageDbJson?(): string;
+    /** Save the coverage database to \`path\`. */
+    saveCoverageDb?(path: string): void;
+    /** Load and merge a coverage database from \`path\`. */
+    loadCoverageDb?(path: string): void;
+    /** Load and merge a coverage database from JSON. */
+    loadCoverageDbJson?(json: string): void;
+    /** Configure the auto-saved coverage database path. */
+    setCoverageDbName?(path: string): void;
     dispose(): void;
 }
 /** A runtime event as the addon returns it: absent fields are null. */
@@ -1151,6 +1161,9 @@ export interface RawNapiAddon {
     genTs(projectPath: string, components?: NapiInjectedManifest[]): string;
     genTsFromSource(sources: NapiSourceFile[], components?: NapiInjectedManifest[]): string;
     clearJitCache(): void;
+    mergeCoverageDbsJson?(jsons: string[]): string;
+    coverageDbToReportJson?(json: string): string;
+    diffCoverageDbsJson?(baseJson: string, headJson: string): string;
     runTest(sources: NapiSourceFile[], top: string, options?: NapiOptions, components?: NapiInjectedComponent[]): NapiTestResult;
     runTestWithFrontendArtifact(artifactJson: string, sources: NapiSourceFile[], top: string, options?: NapiOptions, components?: NapiInjectedComponent[]): NapiTestResult;
     runTestFromProject(projectPath: string, top: string, options?: NapiOptions, components?: NapiInjectedComponent[]): NapiTestResult;
@@ -1284,6 +1297,12 @@ export declare function createSimulationBridge(addon: RawNapiAddon): NativeCreat
  * may be stale (e.g. during HMR or between benchmark iterations).
  */
 export declare function clearJitCache(addon: RawNapiAddon): void;
+/** Merge multiple {@link CoverageDatabase} objects into one using the native addon. */
+export declare function mergeCoverageDatabases(dbs: ReadonlyArray<CoverageDatabase>, addon?: RawNapiAddon): CoverageDatabase;
+/** Convert a {@link CoverageDatabase} into a {@link CoverageReport} using the native addon. */
+export declare function coverageDatabaseToReport(db: CoverageDatabase, addon?: RawNapiAddon): CoverageReport;
+/** Compare two {@link CoverageDatabase} objects (\`base\` -> \`head\`) using the native addon. */
+export declare function diffCoverageDatabases(base: CoverageDatabase, head: CoverageDatabase, addon?: RawNapiAddon): CoverageDbDiff;
 //# sourceMappingURL=napi-helpers.d.ts.map`,"../../celox/dist/simulation.d.ts":`/**
  * Time-based Simulation.
  *
@@ -1291,7 +1310,7 @@ export declare function clearJitCache(addon: RawNapiAddon): void;
  * for clock-driven simulation with automatic scheduling.
  */
 import { SimulationCheckpoint } from "./checkpoint.js";
-import type { CoverageReport, CreateResult, FourStateValue, ModuleDefinition, NativeSimulationHandle, RuntimeEvent, Severity, SimulatorOptions, SourceFile } from "./types.js";
+import type { CoverageDatabase, CoverageReport, CreateResult, FourStateValue, ModuleDefinition, NativeSimulationHandle, RuntimeEvent, Severity, SimulatorOptions, SourceFile } from "./types.js";
 /**
  * Placeholder for the NAPI binding's \`createSimulation()\`.
  * Stream B will provide the real implementation.
@@ -1422,6 +1441,28 @@ export declare class Simulation<P = Record<string, unknown>> {
      */
     coverage(): CoverageReport;
     /**
+     * Export the portable, mergeable covergroup coverage database
+     * (\`celox::CoverageDatabase\`, IEEE 1800-2023 19.9).
+     */
+    coverageDatabase(): CoverageDatabase;
+    /** Save the coverage database to \`path\` as pretty-printed JSON. */
+    saveCoverageDb(path: string): void;
+    /**
+     * Load a coverage database from \`path\` and merge its type-level coverage
+     * into this simulation (IEEE 1800-2023 19.9).
+     */
+    loadCoverageDb(path: string): void;
+    /**
+     * Merge an in-memory coverage database into this simulation's type-level
+     * coverage (IEEE 1800-2023 19.9).
+     */
+    loadCoverageDatabase(db: CoverageDatabase): void;
+    /**
+     * Configure the coverage database path saved automatically when the
+     * simulation finishes, as \`$set_coverage_db_name\` does (IEEE 1800-2023 19.9).
+     */
+    setCoverageDbName(path: string): void;
+    /**
      * Make \`runUntil()\`, \`step()\` and the waits throw after the time step of
      * the first report of at least \`severity\`, such as \`"error"\` for
      * \`$error\` and failed assertions. While it is set, each report keeps the
@@ -1549,7 +1590,7 @@ export declare class Simulation<P = Record<string, unknown>> {
  * for manually controlling clock edges via \`tick()\`.
  */
 import { SimulatorCheckpoint } from "./checkpoint.js";
-import type { ClockEdge, CreateResult, EventHandle, FourStateValue, FrontendSimulatorHandle, ModuleDefinition, NativeSimulatorHandle, SimulatorOptions, SourceFile } from "./types.js";
+import type { ClockEdge, CoverageDatabase, CoverageReport, CreateResult, EventHandle, FourStateValue, FrontendSimulatorHandle, ModuleDefinition, NativeSimulatorHandle, SimulatorOptions, SourceFile } from "./types.js";
 /**
  * Placeholder for the NAPI binding's \`createSimulator()\`.
  * Stream B will provide the real implementation; until then tests can
@@ -1741,6 +1782,27 @@ export declare class Simulator<P = Record<string, unknown>> {
      * design is missing from the file or has another width.
      */
     loadState(bytes: Uint8Array): void;
+    /**
+     * Return the covergroup coverage of the simulator (IEEE 1800-2023 clause 19).
+     */
+    coverage(): CoverageReport;
+    /**
+     * Export the portable, mergeable covergroup coverage database
+     * (\`celox::CoverageDatabase\`, IEEE 1800-2023 19.9).
+     */
+    coverageDatabase(): CoverageDatabase;
+    /** Save the coverage database to \`path\` as pretty-printed JSON. */
+    saveCoverageDb(path: string): void;
+    /**
+     * Load a coverage database from \`path\` and merge its type-level coverage
+     * into this simulator (IEEE 1800-2023 19.9).
+     */
+    loadCoverageDb(path: string): void;
+    /**
+     * Merge an in-memory coverage database into this simulator's type-level
+     * coverage (IEEE 1800-2023 19.9).
+     */
+    loadCoverageDatabase(db: CoverageDatabase): void;
     /** Release native resources. */
     dispose(): void;
     private ensureAlive;
@@ -1951,6 +2013,16 @@ export interface NativeFrontendSimulatorHandle extends FrontendSimulatorHandleMe
     loadState?(bytes: Uint8Array): void;
     /** Continue the waveform in a new VCD file. */
     switchVcd?(path: string): void;
+    /** The covergroup coverage report as JSON (\`celox::CoverageReport\`). */
+    coverageJson?(): string;
+    /** The coverage database as JSON (\`celox::CoverageDatabase\`). */
+    coverageDbJson?(): string;
+    /** Save the coverage database to \`path\` as pretty-printed JSON. */
+    saveCoverageDb?(path: string): void;
+    /** Load a coverage database from \`path\` and merge its type-level coverage. */
+    loadCoverageDb?(path: string): void;
+    /** Load a coverage database from JSON and merge its type-level coverage. */
+    loadCoverageDbJson?(json: string): void;
     initialMemoryBytes?: never;
     combWasmBytes?: never;
     eventWasmBytes?: never;
@@ -2026,6 +2098,16 @@ export interface NativeSimulatorHandle extends StringHeapAccess {
     loadState?(bytes: Uint8Array): void;
     /** Continue the waveform in a new VCD file. */
     switchVcd?(path: string): void;
+    /** The covergroup coverage of the simulator. */
+    coverage?(): CoverageReport;
+    /** Export the portable, mergeable coverage database. */
+    coverageDatabase?(): CoverageDatabase;
+    /** Save the coverage database to \`path\`. */
+    saveCoverageDb?(path: string): void;
+    /** Load and merge a coverage database from \`path\`. */
+    loadCoverageDb?(path: string): void;
+    /** Load and merge an in-memory coverage database. */
+    loadCoverageDatabase?(db: CoverageDatabase): void;
 }
 /**
  * Opaque handle returned by NAPI for time-based simulation.
@@ -2174,6 +2256,101 @@ export interface BinReport {
     /** Whether the bin has the \`atLeast\` hits its item needs. */
     covered: boolean;
 }
+/** Metadata for one simulation run recorded in a {@link CoverageDatabase}. */
+export interface CoverageDbRun {
+    name?: string;
+    toolVersion?: string;
+}
+/** Portable, mergeable covergroup coverage database (IEEE 1800-2023 19.9). */
+export interface CoverageDatabase {
+    formatVersion: number;
+    runs?: CoverageDbRun[];
+    covergroups: CoverageDbGroup[];
+}
+/** One covergroup type stored in a {@link CoverageDatabase}. */
+export interface CoverageDbGroup {
+    name: string;
+    /** Lossless 64-bit type key encoded as a decimal string (\`"0"\` matches by name). */
+    key?: string | number;
+    comment?: string;
+    weight?: number;
+    goal?: number;
+    mergeInstances?: boolean;
+    /** Whether type-level scoring uses merged \`items\` (e.g. after \`$load_coverage_db\`). */
+    mergedTypeScoring?: boolean;
+    samples?: number;
+    items: CoverageDbItem[];
+    instances?: CoverageDbInstance[];
+}
+/** Per-instance coverage stored in a {@link CoverageDbGroup}. */
+export interface CoverageDbInstance {
+    name: string;
+    comment?: string;
+    weight?: number;
+    goal?: number;
+    atLeast?: number;
+    perInstance?: boolean;
+    getInstCoverage?: boolean;
+    samples?: number;
+    items: CoverageDbItem[];
+}
+/** One crossed coverpoint axis in a {@link CoverageDbCrossShape}. */
+export interface CoverageDbCrossDim {
+    bins: string[];
+    classes?: number[];
+    classCount?: number;
+}
+/** Portable cross shape used to compute exact unions of automatic cross bins across runs. */
+export interface CoverageDbCrossShape {
+    dims: CoverageDbCrossDim[];
+    automaticRuns?: [number, number][];
+}
+/** One coverpoint or cross stored in a {@link CoverageDatabase}. */
+export interface CoverageDbItem {
+    name: string;
+    kind: "coverpoint" | "cross";
+    id?: number;
+    coverpoints?: string[];
+    comment?: string;
+    weight?: number;
+    goal?: number;
+    atLeast?: number;
+    bins: CoverageDbBin[];
+    autoBins?: CoverageDbBin[];
+    autoBinTotal?: number;
+    autoShapes?: CoverageDbCrossShape[];
+}
+/** One bin and its cumulative hit count in a {@link CoverageDatabase}. */
+export interface CoverageDbBin {
+    name: string;
+    kind: "bins" | "default" | "ignore" | "illegal";
+    hits: number;
+}
+/** Structural diff between two coverage databases. */
+export interface CoverageDbDiff {
+    baseCoverage: number;
+    headCoverage: number;
+    delta: number;
+    covergroups: CoverageDbGroupDiff[];
+}
+/** Diff of a single covergroup between two coverage databases. */
+export interface CoverageDbGroupDiff {
+    name: string;
+    baseCoverage: number | null;
+    headCoverage: number | null;
+    delta: number;
+    items: CoverageDbItemDiff[];
+}
+/** Diff of a single coverpoint or cross between two coverage databases. */
+export interface CoverageDbItemDiff {
+    name: string;
+    kind: "coverpoint" | "cross";
+    baseCoverage: number | null;
+    headCoverage: number | null;
+    delta: number;
+    newlyCovered: string[];
+    newlyUncovered: string[];
+}
 export interface NativeSimulationHandle extends StringHeapAccess {
     addClock(eventId: number, period: number, initialDelay: number): void;
     schedule(eventId: number, time: number, value: number): void;
@@ -2220,6 +2397,16 @@ export interface NativeSimulationHandle extends StringHeapAccess {
     setFailOn?(severity: Severity | null): void;
     /** The covergroup coverage as of the last completed step. */
     coverage?(): CoverageReport;
+    /** Export the portable, mergeable coverage database. */
+    coverageDatabase?(): CoverageDatabase;
+    /** Save the coverage database to \`path\`. */
+    saveCoverageDb?(path: string): void;
+    /** Load and merge a coverage database from \`path\`. */
+    loadCoverageDb?(path: string): void;
+    /** Load and merge an in-memory coverage database. */
+    loadCoverageDatabase?(db: CoverageDatabase): void;
+    /** Set the path saved automatically on simulation finish. */
+    setCoverageDbName?(path: string): void;
 }
 /**
  * Union of both handle types for code that is handle-agnostic.
