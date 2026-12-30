@@ -1,4 +1,5 @@
 //! Generating the scheduler unit of a [`Plan`]: the loop over the time slots.
+mod fast_loop;
 mod kernels;
 mod slot_end;
 mod slot_start;
@@ -136,6 +137,19 @@ impl Plan<'_> {
                         event.clock && event.signal == clock
                     })
             })
+    }
+
+    /// Read `Heap::attention` (`has_fault() || should_collect()`) directly
+    /// from memory via the state header's heap pointer so designs without
+    /// deferred assertions incur no host call.
+    pub(super) fn emit_heap_attention(g: &mut Generator<'_>) -> RegisterId {
+        use celox_sir::native_memory::NativeMemoryOp as Memory;
+        let heap_offset = g.constant(celox_state_layout::STATE_HEADER_HEAP_ADDR_OFFSET as u64, 64);
+        let heap_ptr = g.native_load(Memory::ReadState, vec![heap_offset]);
+        let attention_offset = g.constant(celox_heap::Heap::ATTENTION_OFFSET as u64, 64);
+        let attention = g.native_load(Memory::ReadIndirect, vec![heap_ptr, attention_offset]);
+        let zero = g.constant(0, 64);
+        g.binary(1, attention, BinaryOp::Ne, zero)
     }
 
     /// Generate the scheduler unit and the activation counters it increments
@@ -450,22 +464,10 @@ impl Plan<'_> {
         self.assertion_regions(&mut g, &cx, pick);
         // The slot's deferred assertion reports mature, and the heap may
         // want the host (`native_slot_end_mode`).
-        let heap_returns = match super::native_slot_end_mode(&program.runtime) {
+        let heap_mode = super::native_slot_end_mode(&program.runtime);
+        let heap_returns = match heap_mode {
             super::NativeSlotEnd::None => None,
-            super::NativeSlotEnd::HeapOnly => {
-                // Read `Heap::attention` (`has_fault() || should_collect()`)
-                // directly from memory via the state header's heap pointer so
-                // designs without deferred assertions incur no host call.
-                use celox_sir::native_memory::NativeMemoryOp as Memory;
-                let heap_offset =
-                    g.constant(celox_state_layout::STATE_HEADER_HEAP_ADDR_OFFSET as u64, 64);
-                let heap_ptr = g.native_load(Memory::ReadState, vec![heap_offset]);
-                let attention_offset = g.constant(celox_heap::Heap::ATTENTION_OFFSET as u64, 64);
-                let attention =
-                    g.native_load(Memory::ReadIndirect, vec![heap_ptr, attention_offset]);
-                let zero = g.constant(0, 64);
-                Some(g.binary(1, attention, BinaryOp::Ne, zero))
-            }
+            super::NativeSlotEnd::HeapOnly => Some(Self::emit_heap_attention(&mut g)),
             super::NativeSlotEnd::ServiceCall => self.service_function.map(|service| {
                 let context = g.load_at(
                     slots.defer_limit_settle,
@@ -509,16 +511,43 @@ impl Plan<'_> {
         }
         // A run that returns there has not judged its next slot.
         let unjudged = g.b.new_block();
+        let fast_loop = match self
+            .single_delay_clock_fast_loop_config(&g, &cx, &nbas, &guards, updates, heap_mode)
+        {
+            Ok(cfg) => Some(cfg),
+            Err(why) => {
+                tracing::debug!(reason = why, "scheduler fast loop skipped");
+                None
+            }
+        };
+        let next_iter = if fast_loop.is_some() {
+            g.b.new_block()
+        } else {
+            header
+        };
         g.b.seal_block(SIRTerminator::Branch {
             cond: returns,
             true_block: (unjudged, Vec::new()),
-            false_block: (header, Vec::new()),
+            false_block: (next_iter, Vec::new()),
         });
         g.b.switch_to_block(unjudged);
         let unknown = g.constant(celox_design::SCHEDULER_NEXT_UNJUDGED, SCHEDULER_TIME_WIDTH);
         g.store(slots.next, SCHEDULER_TIME_WIDTH, unknown);
         g.b.seal_block(SIRTerminator::Jump(stopped, Vec::new()));
-        tag(&mut g, "slot end");
+        if let Some(cfg) = fast_loop {
+            tag(&mut g, "slot end");
+            self.emit_single_delay_clock_fast_loop(
+                &mut g,
+                &cx,
+                cfg,
+                next_iter,
+                unjudged,
+                finish_exit,
+            );
+            tag(&mut g, "fast loop");
+        } else {
+            tag(&mut g, "slot end");
+        }
         let reuse_eager = self.can_reuse_eager(&g, &cx);
         g.emit_settle(
             &program.sir.updates.observe,
