@@ -1,19 +1,13 @@
 //! Sample a conditional scalar bank and drain its pending writes in NBA.
 use super::*;
 
-pub(super) fn bind(
-    raw: &SLTNodeArena<SourceVarId>,
-    arena: &mut SLTNodeArena<SourceVarId>,
-    form: &NextState,
+pub(super) fn bind_in_arena(
+    form: &mut NextState,
     enables: Vec<(SourceVarId, NodeId, NodeId)>,
     pm: &mut procedural::ProcModule<'_>,
-) -> Option<NextState> {
-    let mut copier = Reinterner::new(raw);
-    let mut form = form.map(|id| *id, |node| copier.copy(arena, node)).ok()?;
+) {
     let mut by_condition = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (target, cond, data) in enables {
-        let cond = copier.copy(arena, cond).ok()?;
-        let data = copier.copy(arena, data).ok()?;
         by_condition.entry(cond).or_default().push((target, data));
     }
     // One sampled flag and one publication branch serve the whole bank.
@@ -28,6 +22,8 @@ pub(super) fn bind(
                         slot,
                         condition,
                         data,
+                        reeval_pending: None,
+                        cross_event_pending: None,
                     },
                 );
             }
@@ -36,7 +32,6 @@ pub(super) fn bind(
     for root in &mut form.roots {
         root.enable = enabled.remove(&root.target);
     }
-    Some(form)
 }
 
 pub(super) fn publication(

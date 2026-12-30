@@ -246,7 +246,7 @@ pub fn schedule_with_hierarchy(
         trace_opts,
         &mut trace,
     )?;
-    let variables = variable_shapes(&design);
+    let mut variables = variable_shapes(&design);
     let measure_graphs = tracing::enabled!(target: "celox::next_state", tracing::Level::INFO);
     let actions = if event_factory.is_some() {
         build_event_actions(
@@ -264,11 +264,11 @@ pub fn schedule_with_hierarchy(
         write_domains,
         shared_calculations,
     } = logic.lower_events(
-        &design,
+        &mut design,
         &mut units,
         &instance_values,
-        &split_commits,
-        &variables,
+        &mut split_commits,
+        &mut variables,
         parallel,
         four_state,
         &actions,
