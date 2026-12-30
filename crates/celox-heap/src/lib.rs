@@ -117,7 +117,7 @@ pub struct Heap {
     /// equality still compares the contents. A deserialized heap fills it
     /// again from the containers.
     #[serde(skip)]
-    container_lookup: HashMap<u64, Vec<Handle>>,
+    container_lookup: HashMap<u64, containers::LookupSlot>,
     /// Whether [`Self::container_lookup`] holds the containers.
     #[serde(skip)]
     container_lookup_built: bool,
@@ -137,7 +137,7 @@ pub struct Heap {
     /// it stored, until the SET_MASK of that index that completes it: a
     /// store that leaves its element as it was gives back that container.
     #[serde(skip)]
-    last_set: Option<(Handle, Handle, u64)>,
+    last_set: Option<containers::LastSet>,
     /// Structure records by their contents, see [`ops::OBJECT_FINISH_RECORD`].
     #[serde(default)]
     record_lookup: HashMap<objects::RecordContents, Handle>,
@@ -502,10 +502,8 @@ impl Heap {
         self.store_results.retain(|(source, _, _, _), result| {
             objects.contains(source) && objects.contains(result)
         });
-        self.container_lookup.retain(|_, handles| {
-            handles.retain(|handle| objects.contains(handle));
-            !handles.is_empty()
-        });
+        self.container_lookup
+            .retain(|_, slot| slot.retain_live(|handle| objects.contains(&handle)));
         self.record_lookup
             .retain(|_, handle| objects.contains(handle));
         // No buffer outlives the kernel that built it.
