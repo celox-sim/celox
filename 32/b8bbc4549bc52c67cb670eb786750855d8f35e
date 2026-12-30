@@ -1,0 +1,1 @@
+Insert newly created pages into IntMap::page_order in insert_int_if_changed to preserve the page_order invariant introduced in #7499
