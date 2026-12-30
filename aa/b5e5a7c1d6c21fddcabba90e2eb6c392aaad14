@@ -1,0 +1,6 @@
+Revision history for #7558:
+
+rev 2 (content) 2026-12-30 17:04 UTC — Preserve ToTwoState on unknown residuals and preserve/deduplicate shared OR DAGs in decision/one_hot (reviews 5100757396, 5100757409)
+rev 1 (initial) 2026-12-30 17:04 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7558,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"8a03c5b101d6108074c9f20cfb3ccb468423c65a","timestamp_iso":"2026-12-30T17:04:23Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"8a03c5b101d6108074c9f20cfb3ccb468423c65a","new_sha":"a9aac7e4bf67f24f0ba69317d3f937c86e5530e5","timestamp_iso":"2026-12-30T17:04:23Z","reason":"Preserve ToTwoState on unknown residuals and preserve/deduplicate shared OR DAGs in decision/one_hot (reviews 5100757396, 5100757409)","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/8a03c5b101d6108074c9f20cfb3ccb468423c65a...a9aac7e4bf67f24f0ba69317d3f937c86e5530e5"}]} -->
