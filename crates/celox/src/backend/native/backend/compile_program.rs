@@ -151,22 +151,22 @@ fn settle_callee_slots(
     slots
 }
 
-/// Match scheduler callees that represent a parallel-capable event's
-/// `Transition` (`eval_apply_ff`) directly to that event's compiled FF task,
-/// so the compiled scheduler calls it via `NATIVE_KERNEL_CALL_TAG` and the
-/// native backend can dispatch it through its parallel lane pool.
+/// Match scheduler callees that represent an event's `Transition`
+/// (`eval_apply_ff`), `Sample` (`eval_only_ff`), or `Publish` (`apply_ff`)
+/// directly to that event's compiled FF task, avoiding compiling and emitting
+/// a second copy of the same machine code (and enabling parallel lane
+/// dispatch for `Transition` tasks when parallel lanes are active).
 fn event_callee_slots(
     sir: &LaidOutProgram,
     task_bindings: &NativeTaskBindings,
     settle_callees: &[Option<usize>],
+    speculative_callees: bool,
+    capture_trace: bool,
 ) -> (Vec<Option<usize>>, Vec<usize>) {
     let callees = &sir.scheduler_callees;
     let mut slots = vec![None; callees.len()];
     let mut task_ids: Vec<usize> = Vec::new();
-    let Some(parallel) = &sir.sir.parallel else {
-        return (slots, task_ids);
-    };
-    if callees.is_empty() || parallel.events.is_empty() {
+    if callees.is_empty() || sir.sir.updates.events.is_empty() {
         return (slots, task_ids);
     }
     let mut called_by_callee = vec![false; callees.len()];
@@ -180,51 +180,95 @@ fn event_callee_slots(
             }
         }
     }
-    let mut events: Vec<_> = parallel.events.keys().copied().collect();
-    events.sort_unstable();
-    for event in events {
-        let Some(&task_id) = task_bindings.get(&("eval_apply_ff", event)) else {
-            continue;
-        };
-        let Some(units) = sir
-            .sir
-            .updates
-            .at(&event, celox_sir::UpdateEntry::Transition)
-        else {
-            continue;
-        };
-        if units.is_empty() {
-            continue;
+    let shape = |unit: &ExecutionUnit<RegionedAbsoluteAddr>| {
+        (
+            unit.entry_block_id,
+            unit.blocks.len(),
+            unit.register_map.len(),
+        )
+    };
+    let mut candidates: HashMap<_, Vec<usize>> = HashMap::default();
+    for (i, callee) in callees.iter().enumerate() {
+        if settle_callees[i].is_none() && !called_by_callee[i] {
+            candidates.entry(shape(callee)).or_default().push(i);
         }
-        let merged_holder;
-        let expected: &ExecutionUnit<RegionedAbsoluteAddr> = if units.len() == 1 {
-            &units[0]
-        } else {
-            let refs: Vec<_> = units.iter().collect();
-            merged_holder = celox_sir::merge_sir_eu_refs(&refs).0;
-            &merged_holder
-        };
-        let mut stripped = None;
-        for (i, callee) in callees.iter().enumerate() {
-            if settle_callees[i].is_some() || slots[i].is_some() || called_by_callee[i] {
+    }
+    if candidates.is_empty() {
+        return (slots, task_ids);
+    }
+    // Under speculative 2-state specialization, keep non-Transition callees as
+    // independent `SchedulerCallee` dispatch targets; otherwise share every
+    // event entry (`Transition`, `Sample`, `Publish`).
+    let entries: &[(celox_sir::UpdateEntry, &str)] = if speculative_callees {
+        &[(celox_sir::UpdateEntry::Transition, "eval_apply_ff")]
+    } else {
+        &[
+            (celox_sir::UpdateEntry::Transition, "eval_apply_ff"),
+            (celox_sir::UpdateEntry::Sample, "eval_only_ff"),
+            (celox_sir::UpdateEntry::Publish, "apply_ff"),
+        ]
+    };
+    let mut events: Vec<_> = if speculative_callees {
+        sir.sir
+            .parallel
+            .as_ref()
+            .map(|p| p.events.keys().copied().collect())
+            .unwrap_or_default()
+    } else {
+        sir.sir.updates.events.keys().copied().collect()
+    };
+    events.sort_unstable();
+    let mut seen_tasks = HashSet::default();
+    for event in events {
+        for &(entry, label) in entries {
+            let Some(&task_id) = task_bindings.get(&(label, event)) else {
+                continue;
+            };
+            if !seen_tasks.insert(task_id) {
                 continue;
             }
-            if callee == expected
-                || callee
-                    == stripped
-                        .get_or_insert_with(|| crate::settle::without_shadow_commits(expected))
-                        .as_ref()
-            {
-                let slot_index = match task_ids.iter().position(|&id| id == task_id) {
-                    Some(index) => index,
-                    None => {
-                        let index = task_ids.len();
-                        task_ids.push(task_id);
-                        index
-                    }
-                };
-                slots[i] = Some(slot_index);
+            let Some(units) = sir.sir.updates.at(&event, entry) else {
+                continue;
+            };
+            if units.is_empty() {
+                continue;
             }
+            let merged_holder;
+            let expected: &ExecutionUnit<RegionedAbsoluteAddr> = if units.len() == 1 {
+                &units[0]
+            } else {
+                let refs: Vec<_> = units.iter().collect();
+                merged_holder = celox_sir::merge_sir_eu_refs(&refs).0;
+                &merged_holder
+            };
+            let Some(indices) = candidates.get_mut(&shape(expected)) else {
+                continue;
+            };
+            let mut stripped = None;
+            indices.retain(|&i| {
+                let callee = &callees[i];
+                let matches = callee == expected
+                    || (!capture_trace
+                        && callee
+                            == stripped
+                                .get_or_insert_with(|| {
+                                    crate::settle::without_shadow_commits(expected)
+                                })
+                                .as_ref());
+                if matches {
+                    let slot_index = match task_ids.iter().position(|&id| id == task_id) {
+                        Some(index) => index,
+                        None => {
+                            let index = task_ids.len();
+                            task_ids.push(task_id);
+                            index
+                        }
+                    };
+                    slots[i] = Some(slot_index);
+                    return false;
+                }
+                true
+            });
         }
     }
     (slots, task_ids)
@@ -289,6 +333,8 @@ pub(super) fn compile_program_with_outlining_threshold(
     // settle calls the settle's own code instead: the whole settle, or its
     // chunk when the settle compiles in chunks.
     let callee_base = extern_count + sir.sir.functions.len();
+    let speculative_callees =
+        !capture_trace && super::super::speculative_2s::supports_speculative_2s(sir, options);
     let settle_callees = settle_callee_slots(
         &sir.sir.updates.observe,
         &sir.scheduler_callees,
@@ -296,8 +342,13 @@ pub(super) fn compile_program_with_outlining_threshold(
         sir.sir.parallel.is_some(),
     );
     let settle_called = settle_callees.iter().any(Option::is_some);
-    let (event_callees, event_callee_tasks) =
-        event_callee_slots(sir, &task_bindings, &settle_callees);
+    let (event_callees, event_callee_tasks) = event_callee_slots(
+        sir,
+        &task_bindings,
+        &settle_callees,
+        speculative_callees,
+        capture_trace,
+    );
     let event_called = !event_callee_tasks.is_empty();
     let shared_callees: Vec<bool> = settle_callees
         .iter()
@@ -360,8 +411,6 @@ pub(super) fn compile_program_with_outlining_threshold(
         })
         .collect::<Vec<_>>();
     let event_callee_slot_base = next_split_slot;
-    let speculative_callees =
-        !capture_trace && super::super::speculative_2s::supports_speculative_2s(sir, options);
     let pure_rtl_callees: Vec<bool> = sir
         .scheduler_callees
         .iter()
@@ -1147,6 +1196,25 @@ fn compile_ff_task(
         limit,
     }) = split
     else {
+        if !capture_trace {
+            let stripped: Vec<_> = task
+                .units
+                .iter()
+                .map(|unit| crate::settle::without_shadow_commits(unit))
+                .collect();
+            let refs: Vec<_> = stripped.iter().map(|unit| unit.as_ref()).collect();
+            return compile_unit_refs(
+                &refs,
+                layout,
+                four_state,
+                task.label,
+                task.merge_kind,
+                x86_options,
+                false,
+                diagnostics,
+                cancel,
+            );
+        }
         return compile_unit_refs(
             &task.units,
             layout,
@@ -1165,8 +1233,9 @@ fn compile_ff_task(
     let label = format!("{}_chunk", task.label);
     let mut compiled = Vec::with_capacity(count);
     for unit in units {
+        let unit = crate::settle::without_shadow_commits(&unit);
         compiled.push(compile_unit_refs_inspected(
-            &[&unit],
+            &[unit.as_ref()],
             layout,
             four_state,
             &label,
