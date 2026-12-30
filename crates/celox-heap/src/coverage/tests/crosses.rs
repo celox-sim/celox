@@ -835,6 +835,7 @@ fn unshared() -> TypeDescriptor {
     let mut filter = FilterDescriptor::new(vec![ValueType {
         width: ty.width,
         signed: ty.signed,
+        real: None,
     }]);
     filter.shared = false;
     descriptor.filters = vec![filter];
@@ -1831,6 +1832,7 @@ fn intersect_sees_values_with_x_or_z_and_wildcard_patterns() {
         ty: ValueType {
             width: 4,
             signed: false,
+            real: None,
         },
         value: BigUint::from(0b1100u8),
         mask: BigUint::from(0b0100u8),
@@ -1850,6 +1852,7 @@ fn intersect_sees_values_with_x_or_z_and_wildcard_patterns() {
         ty: ValueType {
             width: 20,
             signed: false,
+            real: None,
         },
         value: BigUint::from(1u8),
         mask: BigUint::from((1u32 << 20) - 2),
@@ -1858,6 +1861,7 @@ fn intersect_sees_values_with_x_or_z_and_wildcard_patterns() {
         ty: ValueType {
             width: 20,
             signed: false,
+            real: None,
         },
         value: BigUint::from(1u32 << 19 | 1),
         mask: BigUint::from((1u32 << 19) - 2),
@@ -1986,6 +1990,7 @@ fn intersect_finds_the_values_of_a_wildcard_pattern() {
             ty: ValueType {
                 width: 20,
                 signed: false,
+                real: None,
             },
             value: BigUint::from(given),
             mask: BigUint::from(((1u32 << 20) - 1) & !CARE),
@@ -2089,6 +2094,7 @@ fn crosses_have_the_options_of_a_cross() {
         weight: 3,
         goal: 80,
         comment: "crossed".into(),
+        real_interval: None,
     };
     descriptor.options = vec![
         option(0, OptionId::AtLeast, 2),
@@ -2617,6 +2623,7 @@ fn sorted_by_samples(pattern: bool, value: u64) -> TypeDescriptor {
             ty: ValueType {
                 width: 20,
                 signed: false,
+                real: None,
             },
             value: BigUint::from(1u8),
             mask: BigUint::from((1u32 << 20) - 2),
@@ -2984,10 +2991,12 @@ fn cross_with_and_matches_filter_products() {
         ValueType {
             width: 2,
             signed: false,
+            real: None,
         },
         ValueType {
             width: 2,
             signed: false,
+            real: None,
         },
     ];
     descriptor.filters = vec![
@@ -3109,6 +3118,7 @@ fn cross_set_selects_products_deduplicates_and_warns() {
     let ty4 = ValueType {
         width: 4,
         signed: false,
+        real: None,
     };
     descriptor.sets = vec![ty4, ty4, ty4, ty4];
     descriptor.options = vec![option(0, OptionId::CrossNumPrintMissing, 10)];
@@ -3159,6 +3169,7 @@ fn cross_with_filter_supports_more_than_256_components() {
     let ty = ValueType {
         width: 4,
         signed: false,
+        real: None,
     };
     let n = 257usize;
     let mut points = Vec::with_capacity(n);

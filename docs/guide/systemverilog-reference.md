@@ -296,10 +296,10 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations (19.3, 19.4)** | Cross-file `covergroup extends` (derived and base classes must be in the same compilation unit), declarations in checkers or loop generate blocks, or construction/sampling through module type parameters. Interface covergroups cannot be used from outside the interface, through class properties, or by subroutines called through virtual interfaces. Classes declared in an interface cannot embed or use its covergroups. An interface instantiated in or bound into another interface cannot construct or sample its own covergroups. |
-| **Coverpoints (19.5)** | Real coverpoints, enums with X/Z enumerators, and clockvars read through an interface instance. |
-| **Bins (19.5)** | Constant transition repetition counts above 65,535. Ignored or illegal transitions cannot coexist with wildcard transitions spanning more than 65,536 ranges. Bin arrays and filtered bins have the same wildcard range limit. A `with` filter on bin arrays, `ignore_bins`, or `illegal_bins` cannot enumerate more than 1,048,576 constant values. No nonintegral values or tolerance operands, or set expressions other than constant/class/fixed-size 1D integral arrays, integral dynamic arrays, queues, assignment patterns (`'{...}`), and conditional (`? :`) expressions over them. |
+| **Coverpoints (19.5)** | Enums with X/Z enumerators, and clockvars read through an interface instance. |
+| **Bins (19.5)** | Constant transition repetition counts above 65,535. Ignored or illegal transitions cannot coexist with wildcard transitions spanning more than 65,536 ranges. Bin arrays and filtered bins have the same wildcard range limit. A `with` filter on bin arrays, `ignore_bins`, or `illegal_bins` cannot enumerate more than 1,048,576 constant values. Set expressions are limited to constant/class/fixed-size 1D integral or real arrays, integral or real dynamic arrays and queues, assignment patterns (`'{...}`), and conditional (`? :`) expressions over them. |
 | **Crosses (19.6)** | `&&` and `\|\|` that alternate through more than 32 levels of parentheses; an `intersect` list that meets values only a sample sorts into bins (see [Coverage](#coverage)) |
-| **Options (19.7, 19.7.1)** | `type_option.real_interval` (real coverpoints are not supported); `type_option.strobe` read in a procedure; `type_option.strobe = 1` on spawned covergroup samplers (embedded class covergroups, package/compilation-unit clocked covergroups, or dynamically constructed clocked instances); a member assigned with `<=` or read in the select of a place that an increment or a compound assignment writes (`arr[c.cp.option.weight]++`); `option` or `type_option` used as a whole structure |
+| **Options (19.7, 19.7.1)** | `type_option.strobe` read in a procedure; `type_option.strobe = 1` on spawned covergroup samplers (embedded class covergroups, package/compilation-unit clocked covergroups, or dynamically constructed clocked instances); a member assigned with `<=` or read in the select of a place that an increment or a compound assignment writes (`arr[c.cp.option.weight]++`); `option` or `type_option` used as a whole structure |
 | **Sampling (19.3, 19.8.1)** | Clocked instances cannot be constructed from package or compilation-unit initializers. Class-embedded, package and compilation-unit clocked instances cannot be constructed from `always_comb`, `always_latch`, `always_ff`, continuous assignments or `final`, including through calls. Interface clocked instances cannot be constructed by functions called through interface ports. No embedded-group events or `iff` on value members reached through handle properties, events naming group arguments, block events, clocked sampling under [`Simulator`](#celox-execution-model), or `sample()` in sequence match items. |
 | **Arguments (19.3, 19.8.1)** | Group `ref` arguments require a module, interface or program declaration initializer, including in generate blocks. The instance variable cannot be reassigned or sampled through an alias. A `ref` actual must be explicit and integral or a fixed integral array. Hierarchical names, nonstatic class properties, members other than those of unpacked struct variables, variable indices and dynamic-container elements are unsupported. No unpacked input arguments. Inputs read at sample time must be integral, `real`, `shortreal`, strings, or class handles. |
 | **Construction (19.3, 19.4)** | `new` with a covergroup handle as a shallow copy (8.12); an embedded covergroup assigned through another handle of the class (`other.cg = new;`) in the `new` method (outside that method the assignment is the error 19.4 makes it) |
@@ -878,19 +878,37 @@ A run that does not start writes none and leaves any existing file as it was.
   none, and `ignore_bins` and `illegal_bins` take from it without regard to
   the expression.
 - **Set expressions** (19.5.1.2). The elements of an array parameter
-  (`localparam int S [3] = '{1, 4, 6};`, also of a package) are the values
-  of the bin as if it listed them, and the build warns of those the
-  coverpoint type has not. The elements of a dynamic array, a queue, a 1D
-  fixed-size unpacked integral array, an assignment pattern (`'{...}`), or a
-  conditional expression (`SEL ? S : T`) over them (including ones returned
-  by functions or constant arrays of an enclosing class) are evaluated when
-  an instance is constructed, which then warns. The first element is the
-  first value: `bins b[2] = S` of four elements has the first two in
-  `b[0]`.
-- **Tolerance ranges** (11.4.13) take integral operands; the tolerance of
-  `[A +%- B]` is `A * B / 100` as integers divide, towards zero, which is
-  what the standard's conversion of `A*B/100.0` gives for the values a
-  `real` holds exactly.
+  (`localparam int S [3] = '{1, 4, 6};`, also of a package or of `real`/
+  `shortreal` elements) are the values of the bin as if it listed them, and
+  the build warns of those the coverpoint type has not. The elements of a
+  dynamic array, a queue, a 1D fixed-size unpacked integral or real array, an
+  assignment pattern (`'{...}`), or a conditional expression (`SEL ? S : T`)
+  over them (including ones returned by functions or constant arrays of an
+  enclosing class) are evaluated when an instance is constructed, which then
+  warns. The first element is the first value: `bins b[2] = S` of four
+  elements has the first two in `b[0]`.
+- **Tolerance ranges** (11.4.13) accept integral, `real`, and `shortreal`
+  operands. The bounds take the type of `A` and are ordered `[low:high]`.
+  When `A` is integral, both `[A +/- B]` and `[A +%- B]` truncate the
+  tolerance towards zero before computing `A - tol` and `A + tol`. When `A`
+  is `real` or `shortreal`, the tolerance and bounds are evaluated in
+  floating point.
+- **Real coverpoints** (19.5, 19.5.1, 19.7.1). Coverpoints of type `real`,
+  `shortreal`, and `realtime` support scalar bins, unsized bin arrays
+  (`bins b[]`, split into half-open `[lo:hi)` intervals using
+  `type_option.real_interval`, with the last bin closed `[lo:hi]`), fixed-size
+  bin arrays (`bins b[N]`, partitioned evenly across the total span or across
+  discrete values), open `$` bounds, scalar `default` bins, `ignore_bins`,
+  `illegal_bins`, `option.detect_overlap`, and crossing declared real
+  coverpoints (including `binsof(...) intersect {...}` and `CrossValType` /
+  `CrossQueueType`). `type_option.real_interval` defaults to `1.0`, must be a
+  positive finite constant `real`, is inherited from the covergroup by
+  coverpoints unless overridden, and can be read procedurally. `-0.0` matches
+  `+0.0`, and `NaN` matches no explicit bin (falling through to a scalar
+  `default` bin if present). Per IEEE 1800-2023, real coverpoints must
+  declare at least one explicit `bins` construct and disallow `default` bin
+  arrays, `with` expressions, transition bins, `default sequence`, `wildcard`
+  bins, and implicit real coverpoints in `cross`.
 - **Transition bins** (19.5.2). A transition bin counts a sample at
   which the values its coverpoint was sampled with last match one of its
   sequences, at most once a sample and also where matches overlap; every

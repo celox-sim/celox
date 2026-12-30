@@ -121,7 +121,7 @@ impl Leaf {
         Some(bits(record, self.width))
     }
 
-    fn real_precision(&self) -> Option<TypeKind> {
+    pub(in crate::ast) fn real_precision(&self) -> Option<TypeKind> {
         match self.r#type.kind {
             kind @ (TypeKind::Real | TypeKind::Shortreal) if self.r#type.container().is_none() => {
                 Some(kind)

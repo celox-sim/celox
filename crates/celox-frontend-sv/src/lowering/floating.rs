@@ -97,8 +97,11 @@ pub(super) fn precision_with(
                 op: sv::ir::ContainerOp::RefValue,
                 layout,
             } if layout.real => Some(if layout.width == 32 { FP::F32 } else { FP::F64 }),
-            // A coverage of a covergroup (19.8, 19.9).
-            sv::ir::ObjectOp::Coverage(op) if op.is_real() => Some(FP::F64),
+            // A coverage result, real_interval option, or real filter item (19.5, 19.7.1, 19.8, 19.9).
+            sv::ir::ObjectOp::Coverage(op) => op.float_kind().map(|kind| match kind {
+                celox_heap::coverage::RealKind::Real => FP::F64,
+                celox_heap::coverage::RealKind::Shortreal => FP::F32,
+            }),
             _ => None,
         },
         E::Unary {
