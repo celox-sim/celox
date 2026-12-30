@@ -126,6 +126,16 @@ impl StateGraph {
             four_state,
             source_actions,
         )?;
+        if parallel.unobserved_nets != celox_design::DeadStorePolicy::Off {
+            propagate_constants_into_events(
+                design,
+                self,
+                units,
+                initial,
+                split_commits,
+                four_state,
+            )?;
+        }
         for (&event, plan) in &self.evaluations {
             if (!parallel.enabled() && graph_clocks.contains(&event)) || measure_graphs {
                 let form = self.transitions.entry(event).or_default();

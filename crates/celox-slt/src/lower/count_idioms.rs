@@ -398,7 +398,15 @@ fn collect_slt_additive_bits<A: Hash + Eq + Clone>(
                 terms.push(term);
                 cursor = *lhs;
             }
-            _ => return None,
+            (Some(lhs_term), Some(rhs_term)) => {
+                // `0 + {0, bit0}` simplifies to `{0, bit0}` under two-state
+                // algebraic folding, leaving `bit0 + bit1` at the base of the
+                // additive chain.
+                terms.push(rhs_term);
+                terms.push(lhs_term);
+                break;
+            }
+            (None, None) => return None,
         }
     }
     Some((terms, None))
