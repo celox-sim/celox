@@ -3875,7 +3875,7 @@ module Top(input logic clk, output logic [4:0] zeros, output logic [7:0] copy,
     end
     assign zeros = {a == 8'd37, b == 8'd0, c == 8'd0, d == 8'd0, e == 8'd0};
     assign copy = b ^ 8'h55;
-    assign other = f == 8'd17 || f == 8'd43;
+    assign other = f == 8'd17 || f == 8'd43 || f == 8'd51 || f == 8'd61 || f == 8'd71;
     assign partial = (c[3:0] == 4'd0);
     initial forever begin @(d); n++; end
     always @(posedge e[0]) n++;
@@ -3893,12 +3893,53 @@ endmodule"#;
     let homes = crate::settle::predicates::homes(&program);
     let home = |name| program.layout().offsets[&program.get_addr(&[], &[name]).unwrap()];
     assert_eq!(
-        homes.get(&home("a")).map(|p| (p.width, p.value)),
-        Some((8, 37))
+        homes.get(&home("a")).map(|p| (p.width, p.tests.as_slice())),
+        Some((8, &[(crate::settle::predicates::PredicateOp::Eq, 37)][..]))
     );
     for name in ["b", "c", "d", "e", "f"] {
         assert!(!homes.contains_key(&home(name)), "{name}");
     }
+}
+
+#[test]
+fn wide_counter_order_predicates_project_multiple_thresholds() {
+    let source = r#"module Top(input logic clk, output logic rst_l, output logic porst_l, output logic narrow_hi);
+    bit [31:0] cycle_cnt;
+    bit [7:0] small_cnt;
+    always_ff @(posedge clk) begin
+        cycle_cnt <= cycle_cnt + 32'd1;
+        small_cnt <= small_cnt + 8'd1;
+    end
+    assign rst_l = cycle_cnt > 32'd5;
+    assign porst_l = cycle_cnt > 32'd2;
+    assign narrow_hi = small_cnt > 8'd3;
+endmodule"#;
+    let (program, ..) = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("counter-predicates.sv"))],
+        "Top",
+    )
+    .emit_triggers()
+    .settle_partition(crate::SettlePartition::Always)
+    .four_state(false)
+    .opt_level(crate::OptLevel::O2)
+    .into_laid_out_program(crate::MemoryLayoutMode::Packed, false, false)
+    .unwrap();
+    let homes = crate::settle::predicates::homes(&program);
+    let home = |name| program.layout().offsets[&program.get_addr(&[], &[name]).unwrap()];
+    assert_eq!(
+        homes
+            .get(&home("cycle_cnt"))
+            .map(|p| (p.width, p.tests.as_slice())),
+        Some((
+            32,
+            &[
+                (crate::settle::predicates::PredicateOp::LeU, 2),
+                (crate::settle::predicates::PredicateOp::LeU, 5),
+            ][..],
+        ))
+    );
+    // Narrow registers stay out of order predicates so word-packed commits remain intact.
+    assert!(!homes.contains_key(&home("small_cnt")));
 }
 
 /// A simulation compiles a native function unit at its first call, with
