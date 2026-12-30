@@ -1,0 +1,1 @@
+Fix Codex P2 review: preserve ToTwoState wrappers on individual conjuncts when operand is not proved known two-state
