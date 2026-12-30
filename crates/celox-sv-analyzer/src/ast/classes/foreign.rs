@@ -169,6 +169,8 @@ pub(in crate::ast) struct OwnerFacts {
     const_env: ConstEnv,
     type_aliases: TypeAliases,
     functions: const_functions::ConstantFunctions,
+    parameter_literals: SharedMap<Expr>,
+    constant_types: ConstantTypes,
 }
 
 impl std::fmt::Debug for OwnerFacts {
@@ -566,6 +568,20 @@ pub(in crate::ast) fn record_facts(session: &mut Session, name: &str, symbols: &
     if !session.foreign.owns(name) || !session.foreign_arguments.is_empty() {
         return;
     }
+    let parameter_literals: SharedMap<Expr> = symbols
+        .parameter_values
+        .iter()
+        .filter(|(name, value)| {
+            !symbols.const_env.contains_key(*name) && matches!(value, Expr::Literal(_))
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect::<HashMap<_, _>>()
+        .into();
+    let constant_types: ConstantTypes = symbols
+        .constant_types
+        .iter()
+        .map(|(name, ty)| (name.clone(), ty.clone()))
+        .collect();
     let facts = OwnerFacts {
         classes: session.classes.clone(),
         class_declaration_scopes: session.class_declaration_scopes.clone(),
@@ -574,6 +590,8 @@ pub(in crate::ast) fn record_facts(session: &mut Session, name: &str, symbols: &
         const_env: symbols.const_env.clone(),
         type_aliases: symbols.type_aliases.clone(),
         functions: symbols.constant_functions.clone(),
+        parameter_literals,
+        constant_types,
     };
     session.foreign.facts.insert(name.into(), Arc::new(facts));
 }
@@ -679,6 +697,8 @@ fn declare(
             foreign: std::mem::take(&mut session.foreign),
             types: std::mem::take(&mut session.types),
             virtual_interfaces: session.virtual_interfaces.clone(),
+            scope_parameter_literals: facts.parameter_literals.clone(),
+            scope_constant_types: facts.constant_types.clone(),
             ..Session::default()
         };
         let declared = declarations_of(&context, &mut scope, &owner, &request, &facts);
@@ -713,6 +733,8 @@ fn declare(
             const_env: facts.const_env.clone(),
             type_aliases: facts.type_aliases.clone(),
             functions: facts.functions.clone(),
+            parameter_literals: facts.parameter_literals.clone(),
+            constant_types: facts.constant_types.clone(),
         }),
     );
     // The scope that asked sees the classes in the rest of its pass.
@@ -1022,6 +1044,8 @@ fn specialize_from_facts(
         virtual_interfaces: session.virtual_interfaces.clone(),
         virtual_interface_calls: session.virtual_interface_calls.clone(),
         next_call_site: session.next_call_site,
+        scope_parameter_literals: facts.parameter_literals.clone(),
+        scope_constant_types: facts.constant_types.clone(),
         ..Session::default()
     };
     let mut leaving = HashSet::default();

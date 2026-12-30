@@ -36,6 +36,25 @@ pub(super) fn type_aliases_from_scope_with_env(
     )
 }
 
+/// Like [`type_aliases_from_scope_with_env`], deferring class specializations
+/// and class-scoped typedefs whose enclosing constants are still being bound.
+pub(super) fn type_aliases_from_scope_with_env_deferred(
+    syntax_tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    const_env: &ConstEnv,
+) -> Converted<TypeAliases> {
+    type_aliases_in_scope(
+        syntax_tree,
+        session,
+        const_env,
+        &TypeAliases::default(),
+        true,
+        None,
+        true,
+        None,
+    )
+}
+
 /// Resolve a selected body while retaining its enclosing lexical type
 /// bindings. `generate_scope` is the path of the elaborated generate scope
 /// of the body, if it is one, whose typedefs are its own (see
@@ -55,7 +74,7 @@ pub(super) fn type_aliases_from_body_with_env(
         inherited,
         false,
         Some(items),
-        false,
+        true,
         generate_scope,
     )
 }
@@ -79,6 +98,28 @@ pub(super) fn type_aliases_of_generate_scope(
         false,
         Some(items),
         false,
+        Some(path),
+    )
+}
+
+/// Like [`type_aliases_of_generate_scope`], deferring class specializations
+/// that reference parameters of the same generate block until they are bound.
+pub(super) fn type_aliases_of_generate_scope_deferred(
+    syntax_tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    items: &[celox_sv_syntax::BodyItemId],
+    const_env: &ConstEnv,
+    inherited: &TypeAliases,
+    path: &str,
+) -> Converted<TypeAliases> {
+    type_aliases_in_scope(
+        syntax_tree,
+        session,
+        const_env,
+        inherited,
+        false,
+        Some(items),
+        true,
         Some(path),
     )
 }

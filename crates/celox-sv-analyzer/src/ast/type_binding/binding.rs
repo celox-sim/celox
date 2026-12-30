@@ -283,10 +283,21 @@ fn bind_in_mode(
                                 class_scope_named(class, tree, session, context, mode, name)?
                             {
                                 let member = normalize_identifier(&member.name.spelling);
-                                let ty = super::super::classes::specializations::member_type(
+                                let Some(ty) = super::super::classes::specializations::member_type(
                                     tree, session, &class, &member,
-                                )
-                                .ok_or_else(|| member_type_error(tree, session, &class, &member))?;
+                                ) else {
+                                    let error = member_type_error(tree, session, &class, &member);
+                                    if matches!(
+                                        mode,
+                                        BindingMode::Alias {
+                                            defer_defaults: true
+                                        }
+                                    ) && error.is_unsupported()
+                                    {
+                                        return Ok(None);
+                                    }
+                                    return Err(error);
+                                };
                                 values.push(types::enclose_aliased_packed_type(ty, ranges));
                                 continue;
                             }
@@ -297,10 +308,21 @@ fn bind_in_mode(
                             && let Some(class) = class_scope(scope, tree, session, context, mode)?
                         {
                             let member = normalize_identifier(&member.name.spelling);
-                            let ty = super::super::classes::specializations::member_type(
+                            let Some(ty) = super::super::classes::specializations::member_type(
                                 tree, session, &class, &member,
-                            )
-                            .ok_or_else(|| member_type_error(tree, session, &class, &member))?;
+                            ) else {
+                                let error = member_type_error(tree, session, &class, &member);
+                                if matches!(
+                                    mode,
+                                    BindingMode::Alias {
+                                        defer_defaults: true
+                                    }
+                                ) && error.is_unsupported()
+                                {
+                                    return Ok(None);
+                                }
+                                return Err(error);
+                            };
                             values.push(types::enclose_aliased_packed_type(ty, ranges));
                             continue;
                         }

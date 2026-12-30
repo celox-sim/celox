@@ -2616,3 +2616,37 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq local_ok 1)
   (assert_eq child_ok 1))
+
+; IEEE 1800-2023 6.20.2, 26.3: imported four-state constants retain their width
+; and type metadata when deriving downstream parameters.
+(case imported_four_state_constants_preserve_derived_parameter_widths
+  (four_state)
+  (source "imported_x_widths.sv" #"
+    package p1;
+      localparam logic [3:0] IMPORTED_X = 4'b00x0;
+      localparam logic [3:0] IMPORTED_Z = 4'b0z00;
+    endpackage
+    package p2;
+      import p1::*;
+      localparam E2 = IMPORTED_X && 0;
+      localparam B4_2 = IMPORTED_X & 4'b0000;
+    endpackage
+    module Top(output bit ok);
+      import p1::*;
+      import p2::*;
+      localparam E = IMPORTED_X && 0;
+      localparam G = IMPORTED_X && 1;
+      localparam B4 = IMPORTED_X & 4'b0000;
+      localparam Q = p1::IMPORTED_Z && 0;
+      initial begin
+        ok = ($bits(E) == 1) && (E === 1'b0)
+          && ($bits(G) == 1) && (G === 1'bx)
+          && ($bits(B4) == 4) && (B4 === 4'b0000)
+          && ($bits(Q) == 1) && (Q === 1'b0)
+          && ($bits(E2) == 1) && (E2 === 1'b0)
+          && ($bits(B4_2) == 4) && (B4_2 === 4'b0000);
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq ok 1))

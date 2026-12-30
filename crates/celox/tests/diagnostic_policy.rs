@@ -126,7 +126,7 @@ mod sv {
             .err()
             .unwrap();
         assert!(
-            error.to_string().contains("user constant function call"),
+            error.to_string().contains("`missing` is not declared"),
             "{error}"
         );
         assert!(error.warnings().is_empty(), "{error}");

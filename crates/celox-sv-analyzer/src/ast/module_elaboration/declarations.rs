@@ -52,11 +52,13 @@ impl ScopeElaboration<'_> {
         // The static properties of each class specialization are variables
         // of the module (IEEE 1800-2023 8.9, 8.25). A class declaration
         // that names no visible type is an error also when nothing uses it.
-        if let Some(error) = classes::specializations::collect(
-            syntax_tree,
-            session,
-            &PackedDimensions::new(HashMap::default(), &self.const_env, &self.type_aliases),
-        ) {
+        let mut specialization_context =
+            PackedDimensions::new(HashMap::default(), &self.const_env, &self.type_aliases);
+        specialization_context.parameter_values = self.parameter_literals.clone();
+        specialization_context.constant_types = self.constant_types();
+        if let Some(error) =
+            classes::specializations::collect(syntax_tree, session, &specialization_context)
+        {
             return Err(error);
         }
         self.signals =

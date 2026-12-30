@@ -2241,7 +2241,7 @@ pub(super) fn extend_const_env_with_imported_parameters(
     env: &mut ConstEnv,
     parameters: &[Parameter],
     imported: &HashMap<String, Expr>,
-) {
+) -> HashMap<String, Expr> {
     let mut parameter_types = parameter_types_from_const_env(env);
     let mut literals = HashMap::default();
     let own: HashSet<&str> = parameters.iter().map(Parameter::name).collect();
@@ -2269,6 +2269,7 @@ pub(super) fn extend_const_env_with_imported_parameters(
             parameter,
         );
     }
+    literals
 }
 
 /// `value` with each name of an imported constant wider than the numeric
@@ -3203,6 +3204,7 @@ fn parameter_value_env_filtered(
 ) -> HashMap<String, Expr> {
     let mut values = HashMap::default();
     let mut parameter_types = HashMap::default();
+    let own: HashSet<&str> = parameters.iter().map(Parameter::name).collect();
     for parameter in parameters {
         if let Some(kind) = parameter.floating {
             if let Some(value) = parameter
@@ -3227,8 +3229,17 @@ fn parameter_value_env_filtered(
             }
             continue;
         }
+        // Earlier parameters of this scope live in `parameter_types`; constants
+        // imported from packages (including four-state literals absent from the
+        // numeric map) carry their width/sign markers in `const_env` (6.20.2).
         let inferred_type = parameter.value().and_then(|value| {
-            infer_parameter_value_type(value, parameter.has_declared_type, &parameter_types)
+            infer_parameter_value_type_with(value, parameter.has_declared_type, &|name| {
+                parameter_types.get(name).copied().or_else(|| {
+                    (!own.contains(name))
+                        .then(|| dimensions::parameter_type_from_const_env(const_env, name))
+                        .flatten()
+                })
+            })
         });
         let width = parameter
             .declared_width
@@ -3248,7 +3259,10 @@ fn parameter_value_env_filtered(
         PARAMETER_VALUE_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
 
         let mut value = if let Some(value) = const_env.get(parameter.name()).copied() {
-            if let Some(width) = width {
+            let resolved = width
+                .map(|width| ExprType { width, signed })
+                .or_else(|| dimensions::parameter_type_from_const_env(const_env, parameter.name()));
+            if let Some(ExprType { width, signed }) = resolved {
                 Expr::Literal(format_typed_parameter_literal(value, width, signed))
             } else if value.is_negative() {
                 let width = (128 - (!value as u128).leading_zeros() as usize + 1).max(32);
@@ -3264,7 +3278,14 @@ fn parameter_value_env_filtered(
                 Expr::Literal(value.to_string())
             }
         } else if let Some(value) = parameter.value().cloned() {
-            let value = substitute_typed_parameter_literals(value, const_env, &parameter_types);
+            let value =
+                substitute_typed_parameter_literals_with_lookup(value, const_env, &|name| {
+                    parameter_types.get(name).copied().or_else(|| {
+                        (!own.contains(name))
+                            .then(|| dimensions::parameter_type_from_const_env(const_env, name))
+                            .flatten()
+                    })
+                });
             let value = replace_oob_const_selects_with_unknown(tree, value, const_env);
             let value = substitute_expr_constants_with_parameter_literals(
                 tree,

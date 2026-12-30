@@ -1556,6 +1556,7 @@ fn lay_out_shared_class(
     // parameters in its body, which hide a type or constant of that name in
     // the tables it is laid out in, such as one of a class whose method
     // names it (IEEE 1800-2023 8.13, 8.25).
+    let mut unspecialized_hidden = Vec::new();
     if specializations::lookup(session, name).is_none() {
         let native = tree.declarations();
         for &id in &declaration.type_aliases {
@@ -1563,6 +1564,7 @@ fn lay_out_shared_class(
             if scope_aliases.contains_key(&own) {
                 scope_aliases.remove(&own);
             }
+            unspecialized_hidden.push(own);
         }
         for &id in &declaration.parameters {
             for parameter in &native.parameter_declaration(id).parameters {
@@ -1574,6 +1576,7 @@ fn lay_out_shared_class(
                 } else if scope_env.contains_key(&own) {
                     scope_env.remove(&own);
                 }
+                unspecialized_hidden.push(own);
             }
         }
     }
@@ -1582,9 +1585,11 @@ fn lay_out_shared_class(
     let outer = PackedDimensions {
         const_env: env.clone(),
         type_aliases: aliases.clone(),
+        parameter_values: session.scope_parameter_literals.clone(),
+        constant_types: session.scope_constant_types.clone(),
         ..PackedDimensions::default()
     };
-    let context = PackedDimensions {
+    let mut context = PackedDimensions {
         const_env: scope_env.clone(),
         type_aliases: scope_aliases.clone(),
         class_base: Some(specializations::class_base(session, name, &outer)),
@@ -1593,6 +1598,11 @@ fn lay_out_shared_class(
             .map(|specialization| specialization.type_declarations.clone()),
         ..PackedDimensions::default()
     };
+    specializations::populate_class_constants(session, name, &mut context);
+    for own in &unspecialized_hidden {
+        context.constant_types.remove(own);
+        context.parameter_values.remove(own);
+    }
     let (env, aliases) = (&*scope_env, &*scope_aliases);
     let native = tree.declarations();
     // The specialization of an interface class named the interface classes
@@ -1614,7 +1624,7 @@ fn lay_out_shared_class(
         None => declaration
             .interfaces
             .iter()
-            .map(|&interface| interface_name(tree, session, interface, env, aliases))
+            .map(|&interface| interface_name(tree, session, interface, &context))
             .collect::<Converted<Vec<_>>>()?,
     };
     if declaration.interface {
@@ -1868,6 +1878,13 @@ fn lay_out_shared_class(
                 continue;
             }
             if property.qualifiers.is_static {
+                if (!ty.packed_ranges.is_empty() || !ty.unpacked_ranges.is_empty())
+                    && casts::expr_type_from_type(&tree.functions, &ty, env).is_none()
+                    && let Some(undeclared) =
+                        undeclared_package_type_ident(tree, declaration, &ty, env, &context)
+                {
+                    return Err(undeclared);
+                }
                 let rand = property.qualifiers.rand;
                 let variable_name = Class::subroutine_name(name, &property_name);
                 statics.retain(|known| known.mode_of.is_some() || known.name != property_name);
@@ -1899,7 +1916,16 @@ fn lay_out_shared_class(
                     });
                     // The slot is laid out as an instance property of the
                     // type is, and named by no member (see `StaticSlot`).
-                    let mut field = field(&tree.functions, &ty, env, size)?;
+                    let mut field = field(&tree.functions, &ty, env, size).map_err(|err| {
+                        if err.is_unsupported()
+                            && let Some(undeclared) =
+                                undeclared_package_type_ident(tree, declaration, &ty, env, &context)
+                        {
+                            undeclared
+                        } else {
+                            err
+                        }
+                    })?;
                     size = field.offset + field.storage();
                     field.key = crate::system_functions::ChangeKey::Property(property_key(
                         name,
@@ -1919,7 +1945,21 @@ fn lay_out_shared_class(
             let layout_type = storage
                 .as_ref()
                 .map_or_else(|| ty.clone(), |storage| containers::of((**storage).clone()));
-            let mut field = field(&tree.functions, &layout_type, env, size)?;
+            let mut field = field(&tree.functions, &layout_type, env, size).map_err(|err| {
+                if err.is_unsupported()
+                    && let Some(undeclared) = undeclared_package_type_ident(
+                        tree,
+                        declaration,
+                        &layout_type,
+                        env,
+                        &context,
+                    )
+                {
+                    undeclared
+                } else {
+                    err
+                }
+            })?;
             size = field.offset + field.storage();
             field.key = crate::system_functions::ChangeKey::Property(property_key(&owner, &name));
             properties.push(Property {
@@ -2252,11 +2292,10 @@ fn interface_name(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     interface: celox_sv_syntax::TypeId,
-    env: &ConstEnv,
-    aliases: &TypeAliases,
+    context: &PackedDimensions,
 ) -> Converted<String> {
     let native = tree.declarations();
-    let name = type_binding::procedural_type(interface, native, tree, session, env, aliases)?
+    let name = type_binding::binding::bind_in(interface, native, tree, session, context)?
         .and_then(|ty| ty.class_in(&session.types).map(|class| class.to_string()))
         .ok_or_else(|| unsupported("implemented interface class type"))?;
     // An interface class of another scope is known by its layout.
@@ -2538,6 +2577,115 @@ pub(super) fn field(
         nullable: false,
         real: matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal),
         key: crate::system_functions::ChangeKey::None,
+    })
+}
+
+/// Report an undeclared identifier or constant function in the bounds of a
+/// class property declared in a package (IEEE 1800-2023 26.2 forbids packages
+/// from referencing `$unit` items) rather than falling back to `Unsupported`.
+fn undeclared_package_type_ident(
+    tree: &AnalysisContext<'_>,
+    declaration: &celox_sv_syntax::ClassDeclaration,
+    ty: &Type,
+    env: &ConstEnv,
+    context: &PackedDimensions,
+) -> Option<AnalyzerError> {
+    let unit = tree
+        .root_unit()
+        .ok()
+        .filter(|unit| unit.kind == celox_sv_syntax::UnitKind::Package)?;
+    let scope_names = imports::scope_names(tree).ok()?;
+    let imported = scope::imported(tree);
+    let package_name = instances::normalize_identifier(&unit.name.spelling);
+    let native = tree.declarations();
+    let class_params: HashSet<String> = declaration
+        .parameter_ports
+        .into_iter()
+        .chain(declaration.parameters.iter().copied())
+        .flat_map(|id| native.parameter_declaration(id).parameters.iter())
+        .map(|param| instances::normalize_identifier(&param.name.spelling))
+        .collect();
+    let mut idents = Vec::new();
+    let mut calls = Vec::new();
+    fn collect_calls(expr: &ConstExpr, out: &mut Vec<String>) {
+        match expr {
+            ConstExpr::Function {
+                callee: Callee::Subroutine(name),
+                args,
+                ..
+            } => {
+                out.push(name.clone());
+                for arg in args {
+                    collect_calls(arg, out);
+                }
+            }
+            ConstExpr::Function { args, .. } => {
+                for arg in args {
+                    collect_calls(arg, out);
+                }
+            }
+            ConstExpr::Unary { expr, .. } | ConstExpr::Resize { expr, .. } => {
+                collect_calls(expr, out);
+            }
+            ConstExpr::Binary { left, right, .. } => {
+                collect_calls(left, out);
+                collect_calls(right, out);
+            }
+            ConstExpr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                collect_calls(condition, out);
+                collect_calls(then_expr, out);
+                collect_calls(else_expr, out);
+            }
+            ConstExpr::Select { expr, bit } => {
+                collect_calls(expr, out);
+                collect_calls(bit, out);
+            }
+            ConstExpr::SelectRange { expr, msb, lsb, .. } => {
+                collect_calls(expr, out);
+                collect_calls(msb, out);
+                collect_calls(lsb, out);
+            }
+            ConstExpr::Ident(_) | ConstExpr::Literal(_) => {}
+        }
+    }
+    for range in &ty.packed_ranges {
+        parameters::const_expr_identifiers(range.left(), &mut idents);
+        parameters::const_expr_identifiers(range.right(), &mut idents);
+        collect_calls(range.left(), &mut calls);
+        collect_calls(range.right(), &mut calls);
+    }
+    for range in &ty.unpacked_ranges {
+        parameters::const_expr_identifiers(range.left(), &mut idents);
+        parameters::const_expr_identifiers(range.right(), &mut idents);
+        collect_calls(range.left(), &mut calls);
+        collect_calls(range.right(), &mut calls);
+    }
+    if let Some(missing) = calls.into_iter().find(|name| {
+        !const_functions::is_constant_function(&tree.functions, name)
+            && !scope_names.contains(name)
+            && !imported.aliases.contains_key(name)
+            && !imported.subroutine_directions.contains_key(name)
+    }) {
+        return Some(AnalyzerError::UndeclaredIdentifier {
+            name: missing,
+            context: format!("constant function call in package `{package_name}`"),
+        });
+    }
+    let missing = idents.into_iter().find(|ident| {
+        !env.contains_key(ident)
+            && !context.parameter_values.contains_key(ident)
+            && !context.array_parameter_values.contains_key(ident)
+            && !class_params.contains(ident)
+            && !scope_names.contains(ident)
+            && !imported.aliases.contains_key(ident)
+    })?;
+    Some(AnalyzerError::UndeclaredIdentifier {
+        name: missing,
+        context: format!("class property type in package `{package_name}`"),
     })
 }
 
