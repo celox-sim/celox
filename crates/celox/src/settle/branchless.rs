@@ -23,9 +23,16 @@ use crate::ir::{
 };
 use celox_sir::{BinaryOp, BlockId, SIRTerminator, SIRValue};
 
-/// Maximum number of flag/dirty OR-stores to emit branchlessly for one
-/// diamond before keeping the conditional branch.
+/// Maximum number of flag OR-stores to emit branchlessly for a settle or
+/// inner wide-run diamond (`dirty_bits == 0`) before keeping the branch.
 const MAX_BRANCHLESS_PIECES: usize = 6;
+
+/// Maximum number of flag + `scheduler_dirty` OR-stores to emit branchlessly
+/// for an outer FF or process diamond (`dirty_bits != 0`). External register
+/// commits are idle ~85–95% of cycles, so only single-piece flag + dirty
+/// diamonds pay off unconditionally; wider fanouts keep their well-predicted
+/// branch while still coalescing adjacent flag stores.
+const MAX_DIRTY_BRANCHLESS_PIECES: usize = 2;
 
 /// If-convert small constant flag-mark diamonds across every sequential unit
 /// of `program` (settle, FF events, processes, and scheduler callees).
@@ -54,6 +61,7 @@ pub(crate) fn if_convert_flag_marks(program: &mut LaidOutProgram) {
             flags,
             scheduler_dirty,
             MAX_BRANCHLESS_PIECES,
+            MAX_DIRTY_BRANCHLESS_PIECES,
         ));
     }
     for unit in program
@@ -68,6 +76,7 @@ pub(crate) fn if_convert_flag_marks(program: &mut LaidOutProgram) {
             flags,
             scheduler_dirty,
             MAX_BRANCHLESS_PIECES,
+            MAX_DIRTY_BRANCHLESS_PIECES,
         ));
     }
     for unit in &mut program.sir.processes {
@@ -76,6 +85,7 @@ pub(crate) fn if_convert_flag_marks(program: &mut LaidOutProgram) {
             flags,
             scheduler_dirty,
             MAX_BRANCHLESS_PIECES,
+            MAX_DIRTY_BRANCHLESS_PIECES,
         ));
     }
     for unit in &mut program.scheduler_callees {
@@ -84,6 +94,7 @@ pub(crate) fn if_convert_flag_marks(program: &mut LaidOutProgram) {
             flags,
             scheduler_dirty,
             MAX_BRANCHLESS_PIECES,
+            MAX_DIRTY_BRANCHLESS_PIECES,
         ));
     }
     if stats.diamonds > 0 || stats.outer_guards > 0 {
@@ -394,7 +405,8 @@ fn if_convert_unit(
     unit: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     flags: RegionedAbsoluteAddr,
     scheduler_dirty: Option<RegionedAbsoluteAddr>,
-    max_pieces: usize,
+    max_clean_pieces: usize,
+    max_dirty_pieces: usize,
 ) -> Stats {
     let mut stats = Stats::default();
     if unit.blocks.len() < 3 {
@@ -445,7 +457,12 @@ fn if_convert_unit(
             };
             let pieces = pack_flag_pieces(&payload.flag_bytes);
             let op_count = pieces.len() + usize::from(payload.dirty_bits != 0);
-            if op_count > max_pieces {
+            let limit = if payload.dirty_bits != 0 {
+                max_dirty_pieces
+            } else {
+                max_clean_pieces
+            };
+            if op_count > limit {
                 // Keep the conditional branch for wide fanout, but coalesce
                 // adjacent single-byte flag stores into 2/4/8-byte runs to
                 // cut code size and I-cache footprint.
@@ -658,7 +675,7 @@ fn if_convert_unit(
     // whose `dispatch` body was completely if-converted in Pass 1 into pure
     // idempotent `OrStore`s controlled by `c0, c1, ...`.
     if stats.diamonds > 0 {
-        collapse_outer_or_guards(unit, flags, scheduler_dirty, max_pieces, &mut stats);
+        collapse_outer_or_guards(unit, flags, scheduler_dirty, max_clean_pieces, &mut stats);
         celox_sir_opt::optimizer::remove_dead_sir_definitions(unit);
     }
 
@@ -965,7 +982,13 @@ mod tests {
             blocks,
             register_map,
         };
-        let stats = if_convert_unit(&mut unit, flags, Some(dirty), MAX_BRANCHLESS_PIECES);
+        let stats = if_convert_unit(
+            &mut unit,
+            flags,
+            Some(dirty),
+            MAX_BRANCHLESS_PIECES,
+            MAX_DIRTY_BRANCHLESS_PIECES,
+        );
         assert_eq!(stats.diamonds, 2);
         // All 5 blocks collapse into a single straight-line block!
         assert_eq!(unit.blocks.len(), 1);
@@ -1068,7 +1091,13 @@ mod tests {
             blocks,
             register_map,
         };
-        let stats = if_convert_unit(&mut unit, flags, None, MAX_BRANCHLESS_PIECES);
+        let stats = if_convert_unit(
+            &mut unit,
+            flags,
+            None,
+            MAX_BRANCHLESS_PIECES,
+            MAX_DIRTY_BRANCHLESS_PIECES,
+        );
         assert_eq!(stats.diamonds, 2);
         assert_eq!(stats.outer_guards, 1);
         assert_eq!(unit.blocks.len(), 1);
@@ -1114,13 +1143,96 @@ mod tests {
             blocks,
             register_map,
         };
-        let stats = if_convert_unit(&mut unit, flags, None, MAX_BRANCHLESS_PIECES);
+        let stats = if_convert_unit(
+            &mut unit,
+            flags,
+            None,
+            MAX_BRANCHLESS_PIECES,
+            MAX_DIRTY_BRANCHLESS_PIECES,
+        );
         assert_eq!(stats.diamonds, 0);
         assert_eq!(unit.blocks.len(), 3);
         assert!(unit.blocks[&clear].instructions.iter().any(|i| matches!(
             i,
             SIRInstruction::Store(a, SIROffset::Static(0), 8, ..) if *a == flags
         )));
+        unit.verify_result().expect("valid SIR");
+    }
+
+    #[test]
+    fn keeps_multi_piece_dirty_diamond_branched_and_coalesced() {
+        let flags = addr(1);
+        let dirty = addr(2);
+        let sig = addr(3);
+
+        let mut b = SIRBuilder::new();
+        let one = b.alloc_bit(8, false);
+        b.emit(SIRInstruction::Imm(one, SIRValue::new(1u64)));
+        let a = b.alloc_bit(32, false);
+        let c = b.alloc_bit(32, false);
+        b.emit(SIRInstruction::Load(a, sig, SIROffset::Static(0), 32));
+        b.emit(SIRInstruction::Load(c, sig, SIROffset::Static(32), 32));
+        let cond = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Binary(cond, a, BinaryOp::NeCase, c));
+        let mark = b.new_block();
+        let end = b.new_block();
+        b.seal_block(SIRTerminator::Branch {
+            cond,
+            true_block: (mark, vec![]),
+            false_block: (end, vec![]),
+        });
+
+        b.switch_to_block(mark);
+        b.emit(SIRInstruction::Store(
+            dirty,
+            SIROffset::Static(0),
+            8,
+            one,
+            vec![],
+            vec![],
+        ));
+        // Two disjoint pieces (bytes 4..=5 and byte 10) + dirty = 3 > MAX_DIRTY_BRANCHLESS_PIECES.
+        for byte in [4, 5, 10] {
+            b.emit(SIRInstruction::Store(
+                flags,
+                SIROffset::Static(byte * 8),
+                8,
+                one,
+                vec![],
+                vec![],
+            ));
+        }
+        b.seal_block(SIRTerminator::Jump(end, vec![]));
+
+        b.switch_to_block(end);
+        b.seal_block(SIRTerminator::Return);
+
+        let (blocks, register_map, _) = b.drain();
+        let mut unit = ExecutionUnit {
+            entry_block_id: BlockId(0),
+            blocks,
+            register_map,
+        };
+        let stats = if_convert_unit(
+            &mut unit,
+            flags,
+            Some(dirty),
+            MAX_BRANCHLESS_PIECES,
+            MAX_DIRTY_BRANCHLESS_PIECES,
+        );
+        assert_eq!(stats.diamonds, 0);
+        assert_eq!(unit.blocks.len(), 3);
+        let flag_stores: Vec<_> = unit.blocks[&mark]
+            .instructions
+            .iter()
+            .filter_map(|i| match i {
+                SIRInstruction::Store(a, SIROffset::Static(off), w, ..) if *a == flags => {
+                    Some((*off, *w))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flag_stores, vec![(32, 16), (80, 8)]);
         unit.verify_result().expect("valid SIR");
     }
 }
