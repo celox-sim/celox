@@ -17,6 +17,8 @@ pub(super) struct FfGraph {
     pub schedule: EdgeSchedule,
     active_targets: HashMap<TriggerSet<SourceVarId>, HashSet<SourceVarId>>,
     pub pending: HashMap<TriggerSet<SourceVarId>, NextState>,
+    pending_enables: HashMap<TriggerSet<SourceVarId>, Vec<(SourceVarId, NodeId, NodeId)>>,
+    pending_blocks: HashMap<TriggerSet<SourceVarId>, Vec<(usize, usize)>>,
 }
 
 impl FfGraph {
@@ -80,27 +82,59 @@ impl FfGraph {
         {
             return None;
         }
-        let form = enables::bind(&raw, &mut self.arena, &form, enables, pm)?;
+        let mut copier = Reinterner::new(&raw);
+        let form = form
+            .map(|id| *id, |node| copier.copy(&mut self.arena, node))
+            .ok()?;
+        let mut copied_enables = Vec::with_capacity(enables.len());
+        for (target, cond, data) in enables {
+            let cond = copier.copy(&mut self.arena, cond).ok()?;
+            let data = copier.copy(&mut self.arena, data).ok()?;
+            copied_enables.push((target, cond, data));
+        }
         self.active_targets
             .entry(trigger.clone())
             .or_default()
             .extend(blocking);
         let batch = self.pending.entry(trigger.clone()).or_default();
+        self.pending_blocks
+            .entry(trigger.clone())
+            .or_default()
+            .push((form.roots.len(), form.ports.len()));
         batch.roots.extend(form.roots.iter().cloned());
         batch.ports.extend(form.ports.iter().cloned());
-        self.forms.forms.push((trigger.clone(), form));
+        self.pending_enables
+            .entry(trigger.clone())
+            .or_default()
+            .extend(copied_enables);
         Some(())
     }
 
     pub fn flush(
         &mut self,
-        pm: &procedural::ProcModule<'_>,
+        pm: &mut procedural::ProcModule<'_>,
         trigger: &TriggerSet<SourceVarId>,
         bodies: &mut ff_processes::EventBodies,
         active: &mut HashMap<TriggerSet<SourceVarId>, ExecutionUnit<RegionedVarAddr>>,
         nba: &mut HashMap<TriggerSet<SourceVarId>, ExecutionUnit<RegionedVarAddr>>,
     ) {
-        if let Some(form) = self.pending.remove(trigger) {
+        let pending_enables = self.pending_enables.remove(trigger).unwrap_or_default();
+        let pending_blocks = self.pending_blocks.remove(trigger).unwrap_or_default();
+        if let Some(mut form) = self.pending.remove(trigger) {
+            let blocking = self.active_targets.remove(trigger).unwrap_or_default();
+            if !pending_enables.is_empty() {
+                let mut counts: HashMap<SourceVarId, usize> = HashMap::default();
+                for root in &form.roots {
+                    *counts.entry(root.target).or_default() += 1;
+                }
+                let filtered: Vec<_> = pending_enables
+                    .into_iter()
+                    .filter(|(target, _, _)| {
+                        counts.get(target).copied() == Some(1) && !blocking.contains(target)
+                    })
+                    .collect();
+                enables::bind_in_arena(&mut form, filtered, pm);
+            }
             let segments = self.schedule.batches.entry(trigger.clone()).or_default();
             if let Some(unit) = bodies.get_mut(trigger).and_then(|body| body.sample.take()) {
                 segments.push(EdgeBatch::Procedure(unit));
@@ -127,9 +161,26 @@ impl FfGraph {
             let publish =
                 |targets: &[VarAtomBase<_>]| enables::publication(targets, &enables, &memories, pm);
             let commit = publish(&targets);
+            // Keep per-`always_ff` granularity in `self.forms.forms` so direct
+            // `eval_apply` transitions retain per-block `if (en)` fast paths
+            // while still exposing every bound enable node to `dataflow::optimize`.
+            let mut r_off = 0;
+            let mut p_off = 0;
+            for (r_len, p_len) in pending_blocks {
+                self.forms.forms.push((
+                    trigger.clone(),
+                    NextState {
+                        roots: form.roots[r_off..r_off + r_len].to_vec(),
+                        ports: form.ports[p_off..p_off + p_len].to_vec(),
+                    },
+                ));
+                r_off += r_len;
+                p_off += p_len;
+            }
+            debug_assert_eq!(r_off, form.roots.len());
+            debug_assert_eq!(p_off, form.ports.len());
             segments.push(EdgeBatch::Graph(form));
             ff_processes::append_event_body(bodies, trigger, None, commit.clone());
-            let blocking = self.active_targets.remove(trigger).unwrap_or_default();
             if blocking.is_empty() {
                 active
                     .entry(trigger.clone())
@@ -880,5 +931,120 @@ endmodule"#;
                 "observed={observed}"
             );
         }
+    }
+
+    #[test]
+    fn cross_instance_fpga_wrapper_flops_bank_and_factor_reset_and_clken() {
+        let source = r#"
+module rvdff #(parameter WIDTH = 1) (
+    input logic [WIDTH-1:0] din,
+    input logic clk,
+    input logic rst_l,
+    output logic [WIDTH-1:0] dout
+);
+    always_ff @(posedge clk or negedge rst_l) begin
+        if (rst_l == 0)
+            dout[WIDTH-1:0] <= 0;
+        else
+            dout[WIDTH-1:0] <= din[WIDTH-1:0];
+    end
+endmodule
+
+module rvdffs #(parameter WIDTH = 1) (
+    input logic [WIDTH-1:0] din,
+    input logic en,
+    input logic clk,
+    input logic rst_l,
+    output logic [WIDTH-1:0] dout
+);
+    rvdff #(WIDTH) dffs (.din((en) ? din[WIDTH-1:0] : dout[WIDTH-1:0]), .*);
+endmodule
+
+module rvdff_fpga #(parameter WIDTH = 1) (
+    input logic [WIDTH-1:0] din,
+    input logic clk,
+    input logic clken,
+    input logic rawclk,
+    input logic rst_l,
+    output logic [WIDTH-1:0] dout
+);
+    rvdffs #(WIDTH) dffs (.clk(rawclk), .en(clken), .*);
+endmodule
+
+module rvdffs_fpga #(parameter WIDTH = 1) (
+    input logic [WIDTH-1:0] din,
+    input logic en,
+    input logic clk,
+    input logic clken,
+    input logic rawclk,
+    input logic rst_l,
+    output logic [WIDTH-1:0] dout
+);
+    rvdffs #(WIDTH) dffs (.clk(rawclk), .en(clken & en), .*);
+endmodule
+
+module Sub(
+    input logic clk, rst_l, clken, en1, en2,
+    input logic [31:0] d0, d1, d2, d3,
+    output logic [31:0] q0, q1, q2, q3
+);
+    rvdff_fpga  #(32) f0 (.din(d0), .dout(q0), .clken(clken), .rawclk(clk), .*);
+    rvdff_fpga  #(32) f1 (.din(d1), .dout(q1), .clken(clken), .rawclk(clk), .*);
+    rvdffs_fpga #(32) f2 (.din(d2), .dout(q2), .en(en1), .clken(clken), .rawclk(clk), .*);
+    rvdffs_fpga #(32) f3 (.din(d3), .dout(q3), .en(en2), .clken(clken), .rawclk(clk), .*);
+endmodule
+
+module Top(
+    input bit clk, clk2, rst_l, in_clken, in_en1, in_en2,
+    input bit [31:0] in_d,
+    output bit [31:0] q0, q1, q2, q3,
+    output bit seen
+);
+    logic clken, en1, en2;
+    logic [31:0] d0, d1, d2, d3;
+    always_ff @(posedge clk) begin
+        clken <= in_clken;
+        en1 <= in_en1;
+        en2 <= in_en2;
+        d0 <= in_d + 32'd1;
+        d1 <= in_d + 32'd2;
+        d2 <= in_d + 32'd3;
+        d3 <= in_d + 32'd4;
+    end
+    logic sub_clken, sub_en1, sub_en2;
+    assign sub_clken = clken & en2;
+    assign sub_en1 = en1;
+    assign sub_en2 = en2;
+    Sub u(.clk(clk), .rst_l(rst_l), .clken(sub_clken), .en1(sub_en1), .en2(sub_en2),
+          .d0(d0), .d1(d1), .d2(d2), .d3(d3), .q0(q0), .q1(q1), .q2(q2), .q3(q3));
+    always_ff @(posedge clk2) seen <= ^q0 ^ ^q1 ^ ^q2 ^ ^q3;
+endmodule
+"#;
+        let sir = schedule(source, true, DeadStorePolicy::PreserveTopPorts);
+        let mut guarded_commits = 0usize;
+        for (_, units) in sir.updates.groups(celox_sir::UpdateEntry::Publish) {
+            for unit in units {
+                for block in unit.blocks.values() {
+                    if let SIRTerminator::Branch {
+                        true_block: (write, _),
+                        ..
+                    } = &block.terminator
+                    {
+                        guarded_commits += unit.blocks[write]
+                            .instructions
+                            .iter()
+                            .filter(|i| matches!(i, SIRInstruction::Commit(_, _, _, 32, _)))
+                            .count();
+                    }
+                }
+            }
+        }
+        // All 4 wrapper flops (both `rvdff_fpga` sharing `sub_clken` and both
+        // singleton `rvdffs_fpga` with distinct `en1`/`en2` coarsened into
+        // `sub_clken`) must be banked on both `clk` and `rst_l` (8 guarded commits).
+        assert_eq!(
+            guarded_commits, 8,
+            "expected all 4 wrapper flops banked on clk + rst_l, got {guarded_commits}"
+        );
     }
 }
