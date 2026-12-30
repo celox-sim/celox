@@ -12,6 +12,7 @@
 //! - nets read at a run-time index;
 //! - nets read as signed values.
 
+mod enables;
 mod samples;
 
 use super::dependencies::SamplePlacement;
@@ -50,11 +51,11 @@ impl StateGraph {
     /// staged evaluation for simultaneous edges.
     pub(super) fn lower_events(
         &mut self,
-        design: &Design,
+        design: &mut Design,
         units: &mut Units,
         initial: &[crate::symbolic::artifact::InstanceValue],
-        split_commits: &SplitCommits,
-        shapes: &HashMap<AbsoluteAddr, (usize, bool)>,
+        split_commits: &mut SplitCommits,
+        shapes: &mut HashMap<AbsoluteAddr, (usize, bool)>,
         parallel: &ParallelScheduleOptions,
         four_state: bool,
         source_actions: &HashMap<AbsoluteAddr, Vec<EventAction>>,
@@ -113,6 +114,17 @@ impl StateGraph {
             &active_writes,
             parallel,
             four_state,
+        )?;
+        self.bind_connected_enables(
+            design,
+            units,
+            initial,
+            split_commits,
+            shapes,
+            &active_writes,
+            parallel,
+            four_state,
+            source_actions,
         )?;
         for (&event, plan) in &self.evaluations {
             if (!parallel.enabled() && graph_clocks.contains(&event)) || measure_graphs {

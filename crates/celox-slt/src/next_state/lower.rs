@@ -383,51 +383,23 @@ fn lower_edge<A: Copy + Eq + Hash + Debug + Display, B: Copy + Eq + Hash + Debug
             .filter(|r| r.enable.is_some())
             .zip(guard_nodes.as_chunks::<2>().0)
         {
-            let slot = root.enable.as_ref().unwrap().slot;
+            let enable = root.enable.as_ref().unwrap();
+            let slot = enable.slot;
             let index = *indices.entry(slot).or_insert_with(|| {
-                banks.push((slot, condition, Vec::new()));
+                banks.push(DeferredBank {
+                    slot,
+                    condition,
+                    reeval_pending: enable.reeval_pending,
+                    cross_event_pending: enable.cross_event_pending,
+                    roots: Vec::new(),
+                });
                 banks.len() - 1
             });
-            banks[index].2.push((root, data));
+            debug_assert_eq!(banks[index].reeval_pending, enable.reeval_pending);
+            debug_assert_eq!(banks[index].cross_event_pending, enable.cross_event_pending);
+            banks[index].roots.push((root, data));
         }
-        for (slot, condition, roots) in banks {
-            let guard = lowerer.lower(&mut b, condition, &mapped, &mut lowered);
-            let guard = b.normalize_branch_condition(guard);
-            let write = b.new_block();
-            let next = b.new_block();
-            b.seal_block(SIRTerminator::Branch {
-                cond: guard,
-                true_block: (write, vec![]),
-                false_block: (next, vec![]),
-            });
-            b.switch_to_block(write);
-            b.emit(SIRInstruction::Store(
-                address(slot, WORKING_REGION),
-                SIROffset::Static(0),
-                1,
-                guard,
-                vec![],
-                vec![],
-            ));
-            let mut local = Vec::new();
-            for (root, data) in roots {
-                let value = lowerer.lower(&mut b, data, &mapped, &mut lowered);
-                let value =
-                    lowerer.cast_reg_width(&mut b, value, root.access.msb - root.access.lsb + 1);
-                b.emit(root_store(
-                    &b,
-                    root,
-                    address(root.target, WORKING_REGION),
-                    value,
-                )?);
-                local.extend(lowerer.take_scheduled_region_insertions());
-            }
-            for node in local {
-                lowered.remove(&node);
-            }
-            b.seal_block(SIRTerminator::Jump(next, vec![]));
-            b.switch_to_block(next);
-        }
+        emit_deferred_banks(banks, &mapped, &mut lowerer, &mut b, &mut lowered, &address)?;
     }
     for (i, (port, &[index, value, guard])) in form
         .ports
@@ -630,6 +602,575 @@ fn root_store<A, B: Copy + Eq + Hash + Debug + Display>(
         Vec::new(),
         Vec::new(),
     ))
+}
+
+struct DeferredBank<'a, A> {
+    slot: A,
+    condition: NodeId,
+    reeval_pending: Option<A>,
+    cross_event_pending: Option<A>,
+    roots: Vec<(&'a ValueRoot<A>, NodeId)>,
+}
+
+fn strip_ident_node<B: Hash + Eq + Clone>(arena: &SLTNodeArena<B>, mut node: NodeId) -> NodeId {
+    loop {
+        match arena.get(node) {
+            SLTNode::Unary(celox_design::UnaryOp::Ident | celox_design::UnaryOp::ToTwoState, n) => {
+                node = *n
+            }
+            _ => return node,
+        }
+    }
+}
+
+/// If `bank.condition` is `rst | inner` (in either operand order) and every
+/// root's `data` is `Mux(rst, rst_val, active_val)` (or inverted), return
+/// `(rst_cond, inner_en, rst_roots, active_roots)`.
+#[allow(clippy::type_complexity)]
+fn match_outer_reset<'a, A, B: Hash + Eq + Clone>(
+    arena: &SLTNodeArena<B>,
+    bank: &DeferredBank<'a, A>,
+) -> Option<(
+    NodeId,
+    NodeId,
+    Vec<(&'a ValueRoot<A>, NodeId)>,
+    Vec<(&'a ValueRoot<A>, NodeId)>,
+)> {
+    let cond = strip_ident_node(arena, bank.condition);
+    let SLTNode::Binary(lhs, celox_design::BinaryOp::Or | celox_design::BinaryOp::LogicOr, rhs) =
+        *arena.get(cond)
+    else {
+        return None;
+    };
+    for (direct, inner) in [(lhs, rhs), (rhs, lhs)] {
+        let direct_s = strip_ident_node(arena, direct);
+        let negated_inner = match *arena.get(direct_s) {
+            SLTNode::Unary(celox_design::UnaryOp::LogicNot, inner_c) => {
+                Some(strip_ident_node(arena, inner_c))
+            }
+            _ => None,
+        };
+        let mut rst_roots = Vec::with_capacity(bank.roots.len());
+        let mut active_roots = Vec::with_capacity(bank.roots.len());
+        let mut all_match = true;
+        for &(root, data) in &bank.roots {
+            let data_s = strip_ident_node(arena, data);
+            if let SLTNode::Mux {
+                cond: mcond,
+                then_expr,
+                else_expr,
+            } = *arena.get(data_s)
+            {
+                let mcond_s = strip_ident_node(arena, mcond);
+                if mcond_s == direct_s {
+                    rst_roots.push((root, then_expr));
+                    active_roots.push((root, else_expr));
+                } else if negated_inner == Some(mcond_s) {
+                    rst_roots.push((root, else_expr));
+                    active_roots.push((root, then_expr));
+                } else {
+                    all_match = false;
+                    break;
+                }
+            } else {
+                all_match = false;
+                break;
+            }
+        }
+        if all_match {
+            return Some((
+                direct_s,
+                strip_ident_node(arena, inner),
+                rst_roots,
+                active_roots,
+            ));
+        }
+    }
+    None
+}
+
+fn collect_conjuncts<B: Hash + Eq + Clone>(
+    arena: &SLTNodeArena<B>,
+    node: NodeId,
+    visited: &mut HashSet<NodeId>,
+    out: &mut Vec<NodeId>,
+) {
+    let node = strip_ident_node(arena, node);
+    if !visited.insert(node) {
+        return;
+    }
+    match *arena.get(node) {
+        SLTNode::Binary(lhs, celox_design::BinaryOp::LogicAnd, rhs) => {
+            collect_conjuncts(arena, lhs, visited, out);
+            collect_conjuncts(arena, rhs, visited, out);
+        }
+        SLTNode::Binary(lhs, celox_design::BinaryOp::And, rhs)
+            if arena.node_width(lhs) == Some(1) && arena.node_width(rhs) == Some(1) =>
+        {
+            collect_conjuncts(arena, lhs, visited, out);
+            collect_conjuncts(arena, rhs, visited, out);
+        }
+        _ => {
+            out.push(node);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_bank_stores<A: Copy + PartialEq, B: Copy + Eq + Hash + Debug + Display>(
+    slot: A,
+    reeval_pending: Option<A>,
+    cross_event_pending: Option<A>,
+    slot_val: RegisterId,
+    roots: &[(&ValueRoot<A>, NodeId)],
+    mapped: &SLTNodeArena<B>,
+    lowerer: &mut SLTToSIRLowerer,
+    b: &mut SIRBuilder<B>,
+    lowered: &mut HashMap<NodeId, RegisterId>,
+    address: &impl Fn(A, u32) -> B,
+    local: &mut Vec<NodeId>,
+) -> Result<(), String> {
+    b.emit(SIRInstruction::Store(
+        address(slot, WORKING_REGION),
+        SIROffset::Static(0),
+        1,
+        slot_val,
+        vec![],
+        vec![],
+    ));
+    if let Some(pending) = reeval_pending
+        && pending != slot
+    {
+        b.emit(SIRInstruction::Store(
+            address(pending, WORKING_REGION),
+            SIROffset::Static(0),
+            1,
+            slot_val,
+            vec![],
+            vec![],
+        ));
+    }
+    if let Some(shared) = cross_event_pending
+        && shared != slot
+        && Some(shared) != reeval_pending
+    {
+        b.emit(SIRInstruction::Store(
+            address(shared, WORKING_REGION),
+            SIROffset::Static(0),
+            1,
+            slot_val,
+            vec![],
+            vec![],
+        ));
+    }
+    for &(root, data) in roots {
+        let value = lowerer.lower(b, data, mapped, lowered);
+        let value = lowerer.cast_reg_width(b, value, root.access.msb - root.access.lsb + 1);
+        b.emit(root_store(
+            b,
+            root,
+            address(root.target, WORKING_REGION),
+            value,
+        )?);
+        local.extend(lowerer.take_scheduled_region_insertions());
+    }
+    Ok(())
+}
+
+/// Lower a list of deferred banks while factoring out shared clock-enable
+/// conjuncts (`clken & local_en`) so an inactive clock gate skips every
+/// bank under it with one branch.
+#[allow(clippy::type_complexity)]
+fn emit_conjunct_factored_banks<A: Copy + PartialEq, B: Copy + Eq + Hash + Debug + Display>(
+    banks: Vec<(
+        A,
+        Option<A>,
+        Option<A>,
+        Vec<NodeId>,
+        Vec<(&ValueRoot<A>, NodeId)>,
+    )>,
+    mapped: &SLTNodeArena<B>,
+    lowerer: &mut SLTToSIRLowerer,
+    b: &mut SIRBuilder<B>,
+    lowered: &mut HashMap<NodeId, RegisterId>,
+    address: &impl Fn(A, u32) -> B,
+    outer_local: &mut Vec<NodeId>,
+) -> Result<(), String> {
+    let mut remaining = banks;
+    while !remaining.is_empty() {
+        // Count how many remaining banks share each conjunct.
+        let mut counts: HashMap<NodeId, usize> = HashMap::default();
+        for (_, _, _, conds, _) in &remaining {
+            for &c in conds {
+                *counts.entry(c).or_default() += 1;
+            }
+        }
+        let best = counts
+            .into_iter()
+            .filter(|&(_, count)| count >= 2)
+            .max_by_key(|&(c, count)| (count, std::cmp::Reverse(c.0)));
+        let Some((shared_cond, _)) = best else {
+            break;
+        };
+        let (mut grouped, rest): (Vec<_>, Vec<_>) = remaining
+            .into_iter()
+            .partition(|(_, _, _, conds, _)| conds.contains(&shared_cond));
+        remaining = rest;
+
+        let guard = lowerer.lower(b, shared_cond, mapped, lowered);
+        outer_local.extend(lowerer.take_scheduled_region_insertions());
+        let guard = b.normalize_branch_condition(guard);
+        let active = b.new_block();
+        let done = b.new_block();
+        b.seal_block(SIRTerminator::Branch {
+            cond: guard,
+            true_block: (active, vec![]),
+            false_block: (done, vec![]),
+        });
+        b.switch_to_block(active);
+        let mut arm_local = Vec::new();
+        let mut nested = Vec::new();
+        for (slot, pending, cross_pending, mut conds, roots) in grouped.drain(..) {
+            conds.retain(|&c| c != shared_cond);
+            if conds.is_empty() {
+                emit_bank_stores(
+                    slot,
+                    pending,
+                    cross_pending,
+                    guard,
+                    &roots,
+                    mapped,
+                    lowerer,
+                    b,
+                    lowered,
+                    address,
+                    &mut arm_local,
+                )?;
+            } else {
+                nested.push((slot, pending, cross_pending, conds, roots));
+            }
+        }
+        if !nested.is_empty() {
+            emit_conjunct_factored_banks(
+                nested,
+                mapped,
+                lowerer,
+                b,
+                lowered,
+                address,
+                &mut arm_local,
+            )?;
+        }
+        for node in arm_local {
+            lowered.remove(&node);
+        }
+        b.seal_block(SIRTerminator::Jump(done, vec![]));
+        b.switch_to_block(done);
+    }
+
+    for (slot, pending, cross_pending, conds, roots) in remaining {
+        let mut guard = None;
+        for c in conds {
+            let v = lowerer.lower(b, c, mapped, lowered);
+            outer_local.extend(lowerer.take_scheduled_region_insertions());
+            let bit = b.normalize_branch_condition(v);
+            guard = Some(match guard {
+                None => bit,
+                Some(prev) => {
+                    let combined = b.alloc_bit(1, false);
+                    b.emit(SIRInstruction::Binary(
+                        combined,
+                        prev,
+                        celox_design::BinaryOp::And,
+                        bit,
+                    ));
+                    combined
+                }
+            });
+        }
+        if let Some(guard) = guard {
+            let write = b.new_block();
+            let next = b.new_block();
+            b.seal_block(SIRTerminator::Branch {
+                cond: guard,
+                true_block: (write, vec![]),
+                false_block: (next, vec![]),
+            });
+            b.switch_to_block(write);
+            let mut arm_local = Vec::new();
+            emit_bank_stores(
+                slot,
+                pending,
+                cross_pending,
+                guard,
+                &roots,
+                mapped,
+                lowerer,
+                b,
+                lowered,
+                address,
+                &mut arm_local,
+            )?;
+            for node in arm_local {
+                lowered.remove(&node);
+            }
+            b.seal_block(SIRTerminator::Jump(next, vec![]));
+            b.switch_to_block(next);
+        } else {
+            let one = b.alloc_bit(1, false);
+            b.emit(SIRInstruction::Imm(one, celox_sir::SIRValue::new(1u64)));
+            emit_bank_stores(
+                slot,
+                pending,
+                cross_pending,
+                one,
+                &roots,
+                mapped,
+                lowerer,
+                b,
+                lowered,
+                address,
+                outer_local,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Lower deferred write-enable banks, factoring shared outer reset conditions
+/// (`rst | en` with `Mux(rst, rst_val, active_val)`) and shared clock-enable
+/// conjuncts (`clken & en`).
+fn emit_deferred_banks<A: Copy + Eq + Hash, B: Copy + Eq + Hash + Debug + Display>(
+    banks: Vec<DeferredBank<'_, A>>,
+    mapped: &SLTNodeArena<B>,
+    lowerer: &mut SLTToSIRLowerer,
+    b: &mut SIRBuilder<B>,
+    lowered: &mut HashMap<NodeId, RegisterId>,
+    address: &impl Fn(A, u32) -> B,
+) -> Result<(), String> {
+    if banks.is_empty() {
+        return Ok(());
+    }
+    // Discard any prior insertion log so arm-local rollbacks stay scoped.
+    let _ = lowerer.take_scheduled_region_insertions();
+
+    // When a domain with explicit-feedback banks evaluates more than once
+    // before NBA publication (or when another event in a shared-target
+    // component already staged a write before NBA publication), stage current
+    // stable values into working storage before re-evaluating so a subsequent
+    // hold edge (`en == 0`) still publishes its sampled hold value instead of
+    // leaving the earlier evaluation's working value intact.
+    #[allow(clippy::type_complexity)]
+    let mut pending_groups: Vec<(A, bool, Vec<(A, Vec<&ValueRoot<A>>)>)> = Vec::new();
+    let mut pending_indices: HashMap<(A, bool), usize> = HashMap::default();
+    for bank in &banks {
+        let guard = match (bank.cross_event_pending, bank.reeval_pending) {
+            (Some(shared), _) => Some((shared, true)),
+            (None, Some(local)) => Some((local, false)),
+            (None, None) => None,
+        };
+        if let Some((pending, stage_unconditionally)) = guard {
+            let idx = *pending_indices
+                .entry((pending, stage_unconditionally))
+                .or_insert_with(|| {
+                    pending_groups.push((pending, stage_unconditionally, Vec::new()));
+                    pending_groups.len() - 1
+                });
+            pending_groups[idx].2.push((
+                bank.slot,
+                bank.roots.iter().map(|&(root, _)| root).collect(),
+            ));
+        }
+    }
+    for (pending_slot, stage_unconditionally, group) in pending_groups {
+        let p_addr = address(pending_slot, WORKING_REGION);
+        let p_val = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Load(p_val, p_addr, SIROffset::Static(0), 1));
+        let reeval_bb = b.new_block();
+        let fast_bb = b.new_block();
+        b.seal_block(SIRTerminator::Branch {
+            cond: p_val,
+            true_block: (reeval_bb, vec![]),
+            false_block: (fast_bb, vec![]),
+        });
+        b.switch_to_block(reeval_bb);
+        for (slot, roots) in group {
+            if stage_unconditionally {
+                for root in roots {
+                    b.emit(SIRInstruction::Commit(
+                        address(root.target, STABLE_REGION),
+                        address(root.target, WORKING_REGION),
+                        SIROffset::Static(root.access.lsb),
+                        root.access.msb - root.access.lsb + 1,
+                        Vec::new(),
+                    ));
+                }
+            } else {
+                let s_addr = address(slot, WORKING_REGION);
+                let s_val = b.alloc_bit(1, false);
+                b.emit(SIRInstruction::Load(s_val, s_addr, SIROffset::Static(0), 1));
+                let hold_bb = b.new_block();
+                let next_bb = b.new_block();
+                b.seal_block(SIRTerminator::Branch {
+                    cond: s_val,
+                    true_block: (hold_bb, vec![]),
+                    false_block: (next_bb, vec![]),
+                });
+                b.switch_to_block(hold_bb);
+                for root in roots {
+                    b.emit(SIRInstruction::Commit(
+                        address(root.target, STABLE_REGION),
+                        address(root.target, WORKING_REGION),
+                        SIROffset::Static(root.access.lsb),
+                        root.access.msb - root.access.lsb + 1,
+                        Vec::new(),
+                    ));
+                }
+                b.seal_block(SIRTerminator::Jump(next_bb, vec![]));
+                b.switch_to_block(next_bb);
+            }
+        }
+        b.seal_block(SIRTerminator::Jump(fast_bb, vec![]));
+        b.switch_to_block(fast_bb);
+    }
+
+    let mut parsed = Vec::with_capacity(banks.len());
+    let mut reset_counts: HashMap<NodeId, usize> = HashMap::default();
+    for bank in banks {
+        let matched = match_outer_reset(mapped, &bank);
+        if let Some((rst, ..)) = &matched {
+            *reset_counts.entry(*rst).or_default() += 1;
+        }
+        parsed.push((bank, matched));
+    }
+
+    // Group banks sharing an outer reset disjunct (`>= 2` banks) in
+    // descending group-size order.
+    let mut shared_resets: Vec<(NodeId, usize)> = reset_counts
+        .into_iter()
+        .filter(|&(_, count)| count >= 2)
+        .collect();
+    shared_resets.sort_by_key(|&(rst, count)| (std::cmp::Reverse(count), rst.0));
+
+    let mut ungrouped = Vec::new();
+    let mut by_reset: HashMap<NodeId, Vec<_>> = HashMap::default();
+    for (bank, matched) in parsed {
+        if let Some((rst, inner_en, rst_roots, active_roots)) = matched
+            && shared_resets.iter().any(|&(r, _)| r == rst)
+        {
+            by_reset.entry(rst).or_default().push((
+                bank.slot,
+                bank.reeval_pending,
+                bank.cross_event_pending,
+                inner_en,
+                rst_roots,
+                active_roots,
+            ));
+        } else {
+            ungrouped.push(bank);
+        }
+    }
+
+    for (rst_cond, _) in shared_resets {
+        let Some(group) = by_reset.remove(&rst_cond) else {
+            continue;
+        };
+        let rst_guard = lowerer.lower(b, rst_cond, mapped, lowered);
+        let _ = lowerer.take_scheduled_region_insertions();
+        let rst_guard = b.normalize_branch_condition(rst_guard);
+        let reset_bb = b.new_block();
+        let active_bb = b.new_block();
+        let done_bb = b.new_block();
+        b.seal_block(SIRTerminator::Branch {
+            cond: rst_guard,
+            true_block: (reset_bb, vec![]),
+            false_block: (active_bb, vec![]),
+        });
+
+        // Reset arm: every bank in the group writes its reset value.
+        b.switch_to_block(reset_bb);
+        let mut rst_local = Vec::new();
+        for (slot, pending, cross_pending, _, rst_roots, _) in &group {
+            emit_bank_stores(
+                *slot,
+                *pending,
+                *cross_pending,
+                rst_guard,
+                rst_roots,
+                mapped,
+                lowerer,
+                b,
+                lowered,
+                address,
+                &mut rst_local,
+            )?;
+        }
+        for node in rst_local {
+            lowered.remove(&node);
+        }
+        b.seal_block(SIRTerminator::Jump(done_bb, vec![]));
+
+        // Active arm (`rst_cond == 0`): test only each bank's inner enable,
+        // factoring shared clock-enable conjuncts.
+        b.switch_to_block(active_bb);
+        let mut active_local = Vec::new();
+        let active_banks: Vec<_> = group
+            .into_iter()
+            .map(
+                |(slot, pending, cross_pending, inner_en, _, active_roots)| {
+                    let mut visited = HashSet::default();
+                    let mut conds = Vec::new();
+                    collect_conjuncts(mapped, inner_en, &mut visited, &mut conds);
+                    (slot, pending, cross_pending, conds, active_roots)
+                },
+            )
+            .collect();
+        emit_conjunct_factored_banks(
+            active_banks,
+            mapped,
+            lowerer,
+            b,
+            lowered,
+            address,
+            &mut active_local,
+        )?;
+        for node in active_local {
+            lowered.remove(&node);
+        }
+        b.seal_block(SIRTerminator::Jump(done_bb, vec![]));
+        b.switch_to_block(done_bb);
+    }
+
+    if !ungrouped.is_empty() {
+        let mut top_local = Vec::new();
+        let other_banks: Vec<_> = ungrouped
+            .into_iter()
+            .map(|bank| {
+                let mut visited = HashSet::default();
+                let mut conds = Vec::new();
+                collect_conjuncts(mapped, bank.condition, &mut visited, &mut conds);
+                (
+                    bank.slot,
+                    bank.reeval_pending,
+                    bank.cross_event_pending,
+                    conds,
+                    bank.roots,
+                )
+            })
+            .collect();
+        emit_conjunct_factored_banks(
+            other_banks,
+            mapped,
+            lowerer,
+            b,
+            lowered,
+            address,
+            &mut top_local,
+        )?;
+        // Top-level insertions remain valid for subsequent ports in the same block.
+        let _ = top_local;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -837,5 +1378,171 @@ mod tests {
             |w| Some(NodeId(guards[w.index])),
         );
         assert_eq!(order.map(|w| w.index), [0, 2, 1, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn deferred_banks_factor_shared_reset_and_clock_enable() {
+        use super::super::WriteEnable;
+        use celox_design::BinaryOp;
+
+        let mut dag = SLTNodeArena::new();
+        let rst = input(&mut dag, 0, 1);
+        let clken = input(&mut dag, 1, 1);
+        let en_a = input(&mut dag, 2, 1);
+        let en_b = input(&mut dag, 3, 1);
+        let din_a = input(&mut dag, 4, 32);
+        let din_b = input(&mut dag, 5, 32);
+        let zero = dag
+            .alloc(SLTNode::Constant(
+                Default::default(),
+                Default::default(),
+                32,
+                false,
+            ))
+            .unwrap();
+
+        let clken_a = dag
+            .alloc(SLTNode::Binary(clken, BinaryOp::And, en_a))
+            .unwrap();
+        let clken_b = dag
+            .alloc(SLTNode::Binary(clken, BinaryOp::And, en_b))
+            .unwrap();
+        let cond_a = dag
+            .alloc(SLTNode::Binary(rst, BinaryOp::LogicOr, clken_a))
+            .unwrap();
+        let cond_b = dag
+            .alloc(SLTNode::Binary(rst, BinaryOp::LogicOr, clken_b))
+            .unwrap();
+        let data_a = dag
+            .alloc(SLTNode::Mux {
+                cond: rst,
+                then_expr: zero,
+                else_expr: din_a,
+            })
+            .unwrap();
+        let data_b = dag
+            .alloc(SLTNode::Mux {
+                cond: rst,
+                then_expr: zero,
+                else_expr: din_b,
+            })
+            .unwrap();
+
+        let form = NextStateForm {
+            roots: vec![
+                ValueRoot {
+                    target: 10,
+                    access: BitAccess::new(0, 31),
+                    value: data_a,
+                    enable: Some(WriteEnable {
+                        slot: 100,
+                        condition: cond_a,
+                        data: data_a,
+                        reeval_pending: None,
+                        cross_event_pending: None,
+                    }),
+                },
+                ValueRoot {
+                    target: 11,
+                    access: BitAccess::new(0, 31),
+                    value: data_b,
+                    enable: Some(WriteEnable {
+                        slot: 101,
+                        condition: cond_b,
+                        data: data_b,
+                        reeval_pending: None,
+                        cross_event_pending: None,
+                    }),
+                },
+            ],
+            ports: Vec::new(),
+        };
+        let address = |id, region| region * 1000 + id;
+        let unit = lower_transition(
+            &dag,
+            &form,
+            Publication::Deferred,
+            false,
+            address,
+            &HashMap::default(),
+        )
+        .unwrap();
+        unit.verify();
+        // Reset muxes must be eliminated by the shared outer reset branch, and
+        // `rst` and `clken` must each be loaded only once across both banks.
+        assert!(unit.blocks.values().all(|b| {
+            !b.instructions
+                .iter()
+                .any(|i| matches!(i, SIRInstruction::Mux(..)))
+        }));
+        let load_count = |var: u32| {
+            unit.blocks
+                .values()
+                .flat_map(|b| &b.instructions)
+                .filter(|i| matches!(i, SIRInstruction::Load(_, addr, ..) if *addr == address(var, STABLE_REGION)))
+                .count()
+        };
+        assert_eq!(load_count(0), 1, "shared reset must load once");
+        assert_eq!(load_count(1), 1, "shared clken must load once");
+    }
+
+    #[test]
+    fn deferred_banks_reeval_pending_stages_hold_values_and_dedups_dag_conjuncts() {
+        use super::super::WriteEnable;
+        use celox_design::BinaryOp;
+
+        let mut dag = SLTNodeArena::new();
+        let mut cond = input(&mut dag, 0, 1);
+        // Build a 35-level shared `t = t && t` DAG (2^35 tree paths, 36 nodes).
+        for _ in 0..35 {
+            cond = dag
+                .alloc(SLTNode::Binary(cond, BinaryOp::LogicAnd, cond))
+                .unwrap();
+        }
+        let din = input(&mut dag, 1, 64);
+        let form = NextStateForm {
+            roots: vec![ValueRoot {
+                target: 10,
+                access: BitAccess::new(0, 63),
+                value: din,
+                enable: Some(WriteEnable {
+                    slot: 100,
+                    condition: cond,
+                    data: din,
+                    reeval_pending: Some(200),
+                    cross_event_pending: None,
+                }),
+            }],
+            ports: Vec::new(),
+        };
+        let address = |id, region| region * 1000 + id;
+        let unit = lower_transition(
+            &dag,
+            &form,
+            Publication::Deferred,
+            false,
+            address,
+            &HashMap::default(),
+        )
+        .unwrap();
+        unit.verify();
+        // Must load the shared pending flag and emit a STABLE -> WORKING commit
+        // for the re-evaluation hold path, plus store 1 into pending on write.
+        let has_pending_load = unit.blocks.values().flat_map(|b| &b.instructions).any(|i| {
+            matches!(i, SIRInstruction::Load(_, addr, ..) if *addr == address(200, WORKING_REGION))
+        });
+        let has_pending_store = unit.blocks.values().flat_map(|b| &b.instructions).any(|i| {
+            matches!(i, SIRInstruction::Store(addr, ..) if *addr == address(200, WORKING_REGION))
+        });
+        let has_hold_commit = unit.blocks.values().flat_map(|b| &b.instructions).any(|i| {
+            matches!(
+                i,
+                SIRInstruction::Commit(src, dst, SIROffset::Static(0), 64, _)
+                    if *src == address(10, STABLE_REGION) && *dst == address(10, WORKING_REGION)
+            )
+        });
+        assert!(has_pending_load);
+        assert!(has_pending_store);
+        assert!(has_hold_commit);
     }
 }
