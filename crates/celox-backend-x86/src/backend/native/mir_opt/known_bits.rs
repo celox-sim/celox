@@ -319,6 +319,16 @@ fn instruction_bits(inst: &MInst, facts: &[KnownBits]) -> KnownBits {
             })
         }
         MInst::Popcnt { .. } => KnownBits::default().truncate(0x7f),
+        MInst::Pext { mask, .. } => {
+            let max_bits = (!bits(*mask).zero).count_ones();
+            let keep = if max_bits == 0 {
+                0
+            } else {
+                u64::MAX >> (64 - max_bits)
+            };
+            KnownBits::default().truncate(keep)
+        }
+        MInst::Pdep { mask, .. } => KnownBits::default().truncate(!bits(*mask).zero),
         MInst::BsrOr { zero_value, .. } => {
             KnownBits::default().truncate(0x3f | u64::from(*zero_value))
         }

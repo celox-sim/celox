@@ -238,6 +238,276 @@ fn folds_exact_byte_enable_spread_to_pdep() {
 }
 
 #[test]
+fn folds_swar_stride_pack_to_pext_and_absorbs_shift() {
+    for (lanes, stride, pre_shift) in [
+        (16usize, 2usize, 0u8),
+        (15, 2, 0),
+        (16, 2, 1),
+        (8, 2, 0),
+        (5, 3, 0),
+    ] {
+        let mut insts = vec![MInst::Load {
+            dst: VReg(0),
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        }];
+        let mut next = 1u32;
+        let mut cur = VReg(0);
+        if pre_shift > 0 {
+            let shifted = VReg(next);
+            next += 1;
+            insts.push(MInst::ShrImm {
+                dst: shifted,
+                src: cur,
+                imm: pre_shift,
+            });
+            cur = shifted;
+        }
+        let mut g = 1usize;
+        while g < lanes {
+            let active = (0..lanes).fold(0u64, |acc, i| {
+                acc | (1u64 << ((i / g) * g * stride + i % g))
+            });
+            let masked = VReg(next);
+            next += 1;
+            insts.push(MInst::AndImm {
+                dst: masked,
+                src: cur,
+                imm: active,
+            });
+            let shifted = VReg(next);
+            next += 1;
+            insts.push(MInst::ShrImm {
+                dst: shifted,
+                src: masked,
+                imm: (g * (stride - 1)) as u8,
+            });
+            let combined = VReg(next);
+            next += 1;
+            insts.push(MInst::Or {
+                dst: combined,
+                lhs: masked,
+                rhs: shifted,
+            });
+            cur = combined;
+            g *= 2;
+        }
+        let dst = VReg(next);
+        next += 1;
+        insts.push(MInst::AndImm {
+            dst,
+            src: cur,
+            imm: (1u64 << lanes) - 1,
+        });
+        insts.push(MInst::Store {
+            base: BaseReg::SimState,
+            offset: 8,
+            src: dst,
+            size: OpSize::S64,
+        });
+        insts.push(MInst::Return);
+
+        let mut func = make_func(insts, next);
+        fold_swar_stride_pack_to_pext(&mut func);
+
+        let expected_mask =
+            (0..lanes).fold(0u64, |acc, i| acc | (1u64 << (i * stride))) << pre_shift;
+        let pext = func.blocks[0].insts.iter().find_map(|inst| match *inst {
+            MInst::Pext { dst: d, src, mask } if d == dst => Some((src, mask)),
+            _ => None,
+        });
+        let (src, mask_vreg) =
+            pext.unwrap_or_else(|| panic!("expected Pext for lanes={lanes} stride={stride}"));
+        assert_eq!(src, VReg(0));
+        let mask_val = func.blocks[0].insts.iter().find_map(|inst| match *inst {
+            MInst::LoadImm { dst, value } if dst == mask_vreg => Some(value),
+            _ => None,
+        });
+        assert_eq!(mask_val, Some(expected_mask));
+    }
+}
+
+#[test]
+fn swar_stride_pack_rejects_mismatched_stage_mask() {
+    let insts = vec![
+        MInst::Load {
+            dst: VReg(0),
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        },
+        MInst::AndImm {
+            dst: VReg(1),
+            src: VReg(0),
+            imm: 0x5555_5554, // bit 0 missing
+        },
+        MInst::ShrImm {
+            dst: VReg(2),
+            src: VReg(1),
+            imm: 1,
+        },
+        MInst::Or {
+            dst: VReg(3),
+            lhs: VReg(1),
+            rhs: VReg(2),
+        },
+        MInst::AndImm {
+            dst: VReg(4),
+            src: VReg(3),
+            imm: 0x0000_0033,
+        },
+        MInst::ShrImm {
+            dst: VReg(5),
+            src: VReg(4),
+            imm: 2,
+        },
+        MInst::Or {
+            dst: VReg(6),
+            lhs: VReg(4),
+            rhs: VReg(5),
+        },
+        MInst::AndImm {
+            dst: VReg(7),
+            src: VReg(6),
+            imm: 0xf,
+        },
+        MInst::Store {
+            base: BaseReg::SimState,
+            offset: 8,
+            src: VReg(7),
+            size: OpSize::S64,
+        },
+        MInst::Return,
+    ];
+    let mut func = make_func(insts, 8);
+    fold_swar_stride_pack_to_pext(&mut func);
+    assert!(
+        !func.blocks[0]
+            .insts
+            .iter()
+            .any(|inst| matches!(inst, MInst::Pext { .. })),
+        "mismatched mask must not fold to Pext"
+    );
+}
+
+#[test]
+fn folds_unmasked_swar_stride_pack_feeding_narrow_store_and_rejects_wide_store() {
+    let build = |store_size: OpSize| {
+        let lanes = 16usize;
+        let stride = 2usize;
+        let mut insts = vec![MInst::Load {
+            dst: VReg(0),
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        }];
+        let mut next = 1u32;
+        let mut cur = VReg(0);
+        let mut g = 1usize;
+        while g < lanes {
+            let active = (0..lanes).fold(0u64, |acc, i| {
+                acc | (1u64 << ((i / g) * g * stride + i % g))
+            });
+            let masked = VReg(next);
+            next += 1;
+            insts.push(MInst::AndImm {
+                dst: masked,
+                src: cur,
+                imm: active,
+            });
+            let shifted = VReg(next);
+            next += 1;
+            insts.push(MInst::ShrImm {
+                dst: shifted,
+                src: masked,
+                imm: (g * (stride - 1)) as u8,
+            });
+            let combined = VReg(next);
+            next += 1;
+            insts.push(MInst::Or {
+                dst: combined,
+                lhs: masked,
+                rhs: shifted,
+            });
+            cur = combined;
+            g *= 2;
+        }
+        insts.push(MInst::Store {
+            base: BaseReg::SimState,
+            offset: 8,
+            src: cur,
+            size: store_size,
+        });
+        insts.push(MInst::Return);
+        (make_func(insts, next), cur)
+    };
+
+    let (mut narrow_func, narrow_dst) = build(OpSize::S16);
+    fold_swar_stride_pack_to_pext(&mut narrow_func);
+    assert!(
+        narrow_func.blocks[0].insts.iter().any(
+            |inst| matches!(*inst, MInst::Pext { dst, src: VReg(0), .. } if dst == narrow_dst)
+        ),
+        "16-bit store only observes low 16 bits and should fold to Pext"
+    );
+
+    let (mut wide_func, _) = build(OpSize::S32);
+    fold_swar_stride_pack_to_pext(&mut wide_func);
+    assert!(
+        !wide_func.blocks[0]
+            .insts
+            .iter()
+            .any(|inst| matches!(inst, MInst::Pext { .. })),
+        "32-bit store observes stale upper bits of the unmasked SWAR result and must not fold"
+    );
+}
+
+#[test]
+fn pext_and_pdep_known_bits_eliminate_redundant_masks() {
+    let mut func = make_func(
+        vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 0,
+                size: OpSize::S64,
+            },
+            MInst::LoadImm {
+                dst: VReg(1),
+                value: 0x5555_5555,
+            },
+            MInst::Pext {
+                dst: VReg(2),
+                src: VReg(0),
+                mask: VReg(1),
+            },
+            MInst::AndImm {
+                dst: VReg(3),
+                src: VReg(2),
+                imm: 0xffff,
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 8,
+                src: VReg(3),
+                size: OpSize::S64,
+            },
+            MInst::Return,
+        ],
+        4,
+    );
+    redundant_mask_eliminate(&mut func);
+    assert!(
+        !func.blocks[0]
+            .insts
+            .iter()
+            .any(|inst| matches!(inst, MInst::AndImm { .. })),
+        "0xffff mask after 16-bit PEXT mask should be eliminated"
+    );
+}
+
+#[test]
 fn folds_chunk_extract_chain_to_pext() {
     if !crate::native::features::X86Features::detect().bmi2() {
         return;
