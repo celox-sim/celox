@@ -1,6 +1,11 @@
 //! Host-side execution of IEEE 1800-2023 21.7.1 VCD tasks.
 pub(crate) mod ports;
 use crate::ir::SignalSlot;
+#[allow(unused_imports)]
+pub(super) use crate::simulator::vcd::{
+    DumpComponent, DumpTarget, decode_dump_target, dump_target_matches, generated_dump_components,
+    instance_dump_components,
+};
 use crate::{Simulator, backend::SimBackend};
 use celox_design::HostRequestSite;
 use celox_runtime::Halt;
@@ -26,27 +31,11 @@ impl<B: SimBackend> Simulator<B> {
         &self,
         site: &HostRequestSite<A>,
     ) -> Option<&crate::ir::RuntimeInstance> {
-        let design = &self.program.design;
-        // Direct processes share storage on the root. Their lexical instance
-        // (including any indices) is carried by the relocated request.
-        if let Some(celox_design::FormatScope::Absolute(scope)) = &site.scope {
-            let root = design.root_instance()?;
-            if *scope == root.module_name {
-                return Some(root);
-            }
-            let path = scope.strip_prefix(&root.module_name)?.strip_prefix('.')?;
-            return design
-                .instances()
-                .find(|i| i.display_path.join(".") == path);
-        }
-        let slots = self
-            .program
-            .runtime_schema
-            .processes
-            .get(site.process.index())?;
-        design
-            .instances()
-            .find(|i| i.state_addresses().contains(&slots.resume))
+        crate::simulator::vcd::request_owner(
+            &self.program.design,
+            &self.program.runtime_schema,
+            site,
+        )
     }
 
     pub(crate) fn request_filename(
@@ -54,22 +43,7 @@ impl<B: SimBackend> Simulator<B> {
         arg: &celox_design::HostRequestValue<SignalSlot>,
         value: &num_bigint::BigUint,
     ) -> Result<String, String> {
-        let bytes = if arg.value_kind == celox_design::ValueKind::StrRef {
-            self.backend
-                .heap()
-                .string(value.to_u32().ok_or("invalid string handle")?)
-                .to_vec()
-        } else {
-            value
-                .to_bytes_be()
-                .into_iter()
-                .skip_while(|b| *b == 0)
-                .collect()
-        };
-        if bytes.contains(&0) {
-            return Err("filename contains a NUL byte".into());
-        }
-        String::from_utf8(bytes).map_err(|_| "filename is not UTF-8".into())
+        crate::simulator::vcd::request_filename(&self.backend, arg, value)
     }
 
     fn vcd_request(
@@ -111,150 +85,36 @@ impl<B: SimBackend> Simulator<B> {
                         "all $dumpvars calls must execute at the same simulation time".into(),
                     );
                 }
-                let levels = args
-                    .first()
-                    .map(|value| {
-                        value
-                            .to_usize()
-                            .ok_or("$dumpvars levels exceeds host range".to_string())
-                    })
-                    .transpose()?
-                    .unwrap_or(0);
-                let owner = self
-                    .request_owner(site)
-                    .ok_or("$dumpvars process has no owning instance")?;
-                let top_name = self
-                    .program
-                    .design
-                    .instances()
-                    .find(|instance| instance.path.0.is_empty())
-                    .map(|instance| instance.module_name.clone())
-                    .unwrap_or_else(|| "top".into());
-                // The root of several top-level modules is no scope: each top
-                // is a scope of its own (IEEE 1800-2023 23.3.1).
-                let hidden_root = self.program.design.hidden_root;
-                let tops: Vec<_> = if hidden_root {
-                    self.program
-                        .design
-                        .instances()
-                        .filter(|instance| instance.path.0.len() == 1)
-                        .map(|instance| DumpComponent::name(instance.path.0[0].0.clone()))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let top = DumpComponent::name(top_name.clone());
-                let owner_components = instance_dump_components(owner, &top);
-                let targets = if site.strings.is_empty() {
-                    vec![DumpTarget {
-                        package: false,
-                        components: if args.is_empty() {
-                            vec![top.clone()]
-                        } else {
-                            owner_components.clone()
-                        },
-                    }]
-                } else {
-                    site.strings
-                        .iter()
-                        .map(|name| decode_dump_target(name, &top, &tops, &owner_components))
-                        .collect::<Result<Vec<_>, _>>()?
-                };
-                let mut descs = Vec::new();
-                for instance in self.program.design.instances() {
-                    let package = self.program.design.is_package_instance(instance.id);
-                    let path = instance.display_path.join(".");
-                    if hidden_root && !package && path.is_empty() {
-                        continue;
-                    }
-                    let scope = if package || hidden_root {
-                        path.clone()
-                    } else if path.is_empty() {
-                        top_name.clone()
-                    } else {
-                        format!("{top_name}.{path}")
-                    };
-                    let scope_components = if package {
-                        vec![DumpComponent::name(
-                            path.strip_suffix("::").unwrap_or(&path).to_string(),
-                        )]
-                    } else {
-                        instance_dump_components(instance, &top)
-                    };
-                    for (path, address) in instance.ordered_paths() {
-                        let name = path.join(".");
-                        let variable_components = path
-                            .iter()
-                            .flat_map(|part| generated_dump_components(part))
-                            .collect::<Vec<_>>();
-                        let selected = if package && args.is_empty() && site.strings.is_empty() {
-                            true
-                        } else {
-                            dump_target_matches(
-                                &scope_components,
-                                &variable_components,
-                                package,
-                                &targets,
-                                levels,
-                            )
-                        };
-                        if !selected {
-                            continue;
-                        }
-                        let signal = self.backend.resolve_signal(address);
-                        let Some(width) = self.waveform_width(address, signal.width) else {
-                            continue;
-                        };
-                        if signal
-                            .array_layout
-                            .is_some_and(|array| array.element_stride * 8 != array.element_width)
-                        {
-                            return Err("$dumpvars requires packed array storage".into());
-                        }
-                        descs.push(crate::VcdSignalDesc {
-                            scope: scope.clone(),
-                            name,
-                            offset: signal.offset,
-                            width,
-                            is_4state: self.backend.layout().four_state && signal.is_4state,
-                        });
-                    }
-                }
+                let selection = crate::simulator::vcd::select_dumpvars_descs(
+                    &self.program.design,
+                    &self.program.runtime_schema,
+                    &self.backend,
+                    site,
+                    &args,
+                )?;
                 let mut external = Vec::new();
                 for (index, mut desc) in self.components.trace_descriptors().into_iter().enumerate()
                 {
-                    if !hidden_root
-                        && desc.scope != top_name
-                        && !desc.scope.starts_with(&format!("{top_name}."))
+                    if !selection.hidden_root
+                        && desc.scope != selection.top_name
+                        && !desc.scope.starts_with(&format!("{}.", selection.top_name))
                     {
-                        desc.scope = format!("{top_name}.{}", desc.scope);
+                        desc.scope = format!("{}.{}", selection.top_name, desc.scope);
                     }
                     if dump_target_matches(
                         &generated_dump_components(&desc.scope),
                         &generated_dump_components(&desc.name),
                         false,
-                        &targets,
-                        levels,
+                        &selection.targets,
+                        selection.levels,
                     ) {
                         external.push((index, desc));
                     }
                 }
-                // A module instance whose levels hold no variable selects
-                // nothing, which is no error (IEEE 1800-2023 21.7.1.2); a
-                // name of nothing dumpable is.
-                let names_instances = || {
-                    targets.iter().all(|target| {
-                        !target.package
-                            && self.program.design.instances().any(|instance| {
-                                !self.program.design.is_package_instance(instance.id)
-                                    && instance_dump_components(instance, &top) == target.components
-                            })
-                    })
-                };
-                if descs.is_empty() && external.is_empty() && !names_instances() {
+                if selection.descs.is_empty() && external.is_empty() && !selection.names_instances {
                     return Err("$dumpvars selection matches no dumpable variables".into());
                 }
-                for desc in descs {
+                for desc in selection.descs {
                     if !self
                         .sv_vcd
                         .selections
@@ -382,178 +242,6 @@ impl<B: SimBackend> Simulator<B> {
         self.sv_vcd.pending = false;
         Ok(())
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct DumpComponent {
-    pub(super) name: String,
-    pub(super) indices: Vec<i128>,
-}
-
-impl DumpComponent {
-    pub(super) fn name(name: String) -> Self {
-        Self {
-            name,
-            indices: Vec::new(),
-        }
-    }
-}
-
-pub(super) struct DumpTarget {
-    pub(super) package: bool,
-    pub(super) components: Vec<DumpComponent>,
-}
-
-// Generated hierarchy names may combine scopes (g[0].u). Escaped authored
-// names remain one component, including any punctuation in their spelling.
-fn generated_dump_components(text: &str) -> Vec<DumpComponent> {
-    let mut components = Vec::new();
-    let mut rest = text;
-    while !rest.is_empty() {
-        if rest.starts_with('\\') {
-            components.push(DumpComponent::name(rest.to_string()));
-            break;
-        }
-        let end = rest.find(['.', '[']).unwrap_or(rest.len());
-        if end == 0 {
-            return vec![DumpComponent::name(text.to_string())];
-        }
-        let mut component = DumpComponent::name(rest[..end].to_string());
-        rest = &rest[end..];
-        while let Some(indexed) = rest.strip_prefix('[') {
-            let Some(end) = indexed.find(']') else {
-                return vec![DumpComponent::name(text.to_string())];
-            };
-            let Ok(index) = indexed[..end].parse::<i128>() else {
-                return vec![DumpComponent::name(text.to_string())];
-            };
-            component.indices.push(index);
-            rest = &indexed[end + 1..];
-        }
-        components.push(component);
-        if let Some(next) = rest.strip_prefix('.') {
-            rest = next;
-        } else if !rest.is_empty() {
-            return vec![DumpComponent::name(text.to_string())];
-        }
-    }
-    components
-}
-
-pub(super) fn instance_dump_components(
-    instance: &crate::ir::RuntimeInstance,
-    top: &DumpComponent,
-) -> Vec<DumpComponent> {
-    let mut components = vec![top.clone()];
-    for ((name, _), display) in instance.path.0.iter().zip(&instance.display_path) {
-        let mut part = generated_dump_components(name);
-        // The authored name and its indexed display name are separate in
-        // metadata, so an escaped literal bracket cannot become an index.
-        if let Some(suffix) = display
-            .strip_prefix(name)
-            .filter(|suffix| !suffix.is_empty())
-        {
-            let indexed = generated_dump_components(&format!("instance{suffix}"));
-            if let (Some(last), Some(indices)) = (part.last_mut(), indexed.first()) {
-                last.indices.extend_from_slice(&indices.indices);
-            }
-        }
-        components.extend(part);
-    }
-    components
-}
-
-/// The target of a `$dumpvars` argument `text` in the scope `owner`, below
-/// the root `top`; `tops` are the top-level modules a hidden root of several
-/// holds, which absolute names and names that start at a top begin with.
-pub(super) fn decode_dump_target(
-    text: &str,
-    top: &DumpComponent,
-    tops: &[DumpComponent],
-    owner: &[DumpComponent],
-) -> Result<DumpTarget, String> {
-    let mut fields = text.split('\0');
-    let (kind, mut components) = if fields.next() == Some("celox.dump.path.v1") {
-        let kind = fields.next().ok_or("invalid $dumpvars path metadata")?;
-        let mut components: Vec<DumpComponent> = Vec::new();
-        while let Some(tag) = fields.next() {
-            let value = fields.next().ok_or("invalid $dumpvars path metadata")?;
-            match tag {
-                "name" => components.push(DumpComponent::name(value.to_string())),
-                "index" => components
-                    .last_mut()
-                    .ok_or("invalid $dumpvars index metadata")?
-                    .indices
-                    .push(
-                        value
-                            .parse()
-                            .map_err(|_| "invalid $dumpvars index metadata")?,
-                    ),
-                _ => return Err("invalid $dumpvars path metadata".into()),
-            }
-        }
-        (kind, components)
-    } else {
-        // Existing plain site metadata remains readable by this runtime.
-        if let Some(absolute) = text.strip_prefix("$root.") {
-            ("absolute", generated_dump_components(absolute))
-        } else if let Some((package, variable)) = text.split_once("::") {
-            let mut components = vec![DumpComponent::name(package.to_string())];
-            components.extend(generated_dump_components(variable));
-            ("package", components)
-        } else {
-            ("relative", generated_dump_components(text))
-        }
-    };
-    if !matches!(kind, "relative" | "local" | "absolute" | "package") {
-        return Err("invalid $dumpvars path kind metadata".into());
-    }
-    if components.is_empty() {
-        return Err("$dumpvars selection is empty".into());
-    }
-    if !tops.is_empty()
-        && (kind == "absolute"
-            || kind == "relative" && components.first().is_some_and(|first| tops.contains(first)))
-    {
-        components.insert(0, top.clone());
-    } else if kind == "local" || (kind == "relative" && components.first() != Some(top)) {
-        let mut qualified = owner.to_vec();
-        qualified.extend(components);
-        components = qualified;
-    }
-    Ok(DumpTarget {
-        package: kind == "package",
-        components,
-    })
-}
-
-fn dump_target_matches(
-    scope: &[DumpComponent],
-    variable: &[DumpComponent],
-    package: bool,
-    targets: &[DumpTarget],
-    levels: usize,
-) -> bool {
-    let full = scope.iter().chain(variable).cloned().collect::<Vec<_>>();
-    targets.iter().any(|target| {
-        if target.package != package {
-            return false;
-        }
-        if full == target.components {
-            return true;
-        }
-        if package {
-            return false;
-        }
-        if scope.starts_with(&target.components) {
-            return levels == 0 || scope.len() - target.components.len() < levels;
-        }
-        // A named generate scope may own variables without a child module.
-        let variable_scope = &full[..full.len().saturating_sub(1)];
-        target.components.len() > scope.len()
-            && variable_scope.starts_with(&target.components)
-            && (levels == 0 || variable_scope.len() - target.components.len() < levels)
-    })
 }
 
 #[cfg(test)]

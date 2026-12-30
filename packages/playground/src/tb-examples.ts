@@ -143,6 +143,9 @@ module Counter (
     input  logic       en,
     output logic [7:0] count
 );
+    timeunit 1ns;
+    timeprecision 1ns;
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             count <= 8'd0;

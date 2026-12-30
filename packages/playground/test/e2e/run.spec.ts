@@ -196,3 +196,38 @@ describe("edited testbench", () => {
 	);
 	browserErrors.assertEmpty();
 });
+
+test("timed SystemVerilog testbenches populate the Waveform tab", async ({
+	page,
+}) => {
+	test.setTimeout(45_000);
+	const browserErrors = await openPlayground(page);
+
+	// Pure SV timed testbench opens Waveform tab with trace selector and badge
+	await page.evaluate(() => {
+		window.__CELOX_PLAYGROUND_TEST_API__!.loadExample("sv_tb_standalone");
+	});
+	await runAndExpectPass(page, 1);
+	await expect(page.locator("#waveform-panel")).toHaveClass(/active/);
+	await expect(page.locator("#wv-badge")).toHaveText("1");
+	expect(await page.locator("#wv-trace-select option").count()).toBe(1);
+	expect(await page.locator("#console").textContent()).toContain("[vcd]");
+
+	// --no-vcd disables automatic VCD recording for direct SV runs
+	await page.locator("#run-args").fill("--no-vcd");
+	await runAndExpectPass(page, 1);
+	await expect(page.locator("#wv-badge")).not.toHaveClass(/visible/);
+	expect(await page.locator("#wv-trace-select option").count()).toBe(0);
+	await page.locator("#run-args").fill("");
+
+	// Hybrid Vitest + TimedTestbench.run also populates Waveform tab
+	await page.evaluate(() => {
+		window.__CELOX_PLAYGROUND_TEST_API__!.loadExample("sv_tb_veryl");
+	});
+	await runAndExpectPass(page, 1);
+	await expect(page.locator("#waveform-panel")).toHaveClass(/active/);
+	await expect(page.locator("#wv-badge")).toHaveText("1");
+	expect(await page.locator("#wv-trace-select option").count()).toBe(1);
+
+	browserErrors.assertEmpty();
+});

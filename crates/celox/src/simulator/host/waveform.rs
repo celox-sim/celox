@@ -160,14 +160,7 @@ impl<B: SimBackend> Simulator<B> {
         address: &crate::AbsoluteAddr,
         width: usize,
     ) -> Option<usize> {
-        let Some(metadata) = self.program.design.state_objects.get(address) else {
-            return Some(width);
-        };
-        match metadata.value_kind {
-            celox_design::ValueKind::Bits => Some(width),
-            celox_design::ValueKind::StrRef if metadata.array_dims.is_empty() => Some(0),
-            _ => None,
-        }
+        crate::simulator::vcd::waveform_width(&self.program.design, address, width)
     }
 
     /// Build VCD signal descriptors for all instances.
