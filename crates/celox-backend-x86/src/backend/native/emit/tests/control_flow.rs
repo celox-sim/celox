@@ -907,4 +907,317 @@ fn bit_test_and_test_imm_branch_predicates_fold_and_execute() {
         })
     ));
     func.verify();
+
+    // BitNot + AndImm32(1) and XorImm32(1) + AndImm32(1) -> inverted BitTest(bit=0).
+    for use_xor in [false, true] {
+        let mut regs = VRegAllocator::new();
+        let [word, inv, masked] = std::array::from_fn(|_| regs.alloc());
+        let mut func = MFunction::new(regs, vec![SpillDesc::transient(); 3]);
+        let mut entry = MBlock::new(BlockId(0));
+        entry.push(MInst::Load {
+            dst: word,
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S8,
+        });
+        if use_xor {
+            entry.push(MInst::XorImm32 {
+                dst: inv,
+                src: word,
+                imm: 1,
+            });
+        } else {
+            entry.push(MInst::BitNot {
+                dst: inv,
+                src: word,
+            });
+        }
+        entry.push(MInst::AndImm32 {
+            dst: masked,
+            src: inv,
+            imm: 1,
+        });
+        entry.push(MInst::Branch {
+            cond: masked,
+            true_bb: BlockId(1),
+            false_bb: BlockId(2),
+        });
+        let mut yes = MBlock::new(BlockId(1));
+        yes.push(MInst::StoreImm {
+            base: BaseReg::SimState,
+            offset: 8,
+            size: OpSize::S8,
+            imm: 1,
+        });
+        yes.push(MInst::Return);
+        let mut no = MBlock::new(BlockId(2));
+        no.push(MInst::StoreImm {
+            base: BaseReg::SimState,
+            offset: 8,
+            size: OpSize::S8,
+            imm: 2,
+        });
+        no.push(MInst::Return);
+        func.blocks = vec![entry, yes, no];
+
+        assert_eq!(fold_register_branch_predicates(&mut func), 1);
+        assert!(matches!(
+            func.blocks[0].terminator(),
+            Some(MInst::BranchPred {
+                predicate: BranchPredicate::BitTest {
+                    bit: 0,
+                    non_zero: false,
+                    ..
+                },
+                ..
+            })
+        ));
+        func.verify();
+
+        let alloc = regalloc::run_regalloc(&mut func).unwrap();
+        let code = emit(&func, &alloc.assignment, alloc.spill_frame_size).unwrap();
+        let jit = JitCode::new(&code.code).unwrap();
+        for sample in [0u8, 1, 2, 3, 0xfe, 0xff] {
+            let mut state = vec![0u8; (code.required_state_size as usize).max(16)];
+            state[0] = sample;
+            assert_eq!(unsafe { jit.call(&mut state) }, 0);
+            let expected = if (sample & 1) == 0 { 1u8 } else { 2u8 };
+            assert_eq!(state[8], expected);
+        }
+    }
+}
+
+#[test]
+fn compact_immediate_encodings_s32_load_folds_and_shift_mask_folds_execute() {
+    use iced_x86::{Code, Decoder, DecoderOptions};
+
+    // 1. Shortened negative i32 LoadImm (Mov_rm64_imm32, 7B) + EAX/RAX imm8 ALU.
+    let mut regs = VRegAllocator::new();
+    let [c_neg, v_in, v_and, v_or, v_xor, v_sum, v_mix] = std::array::from_fn(|_| regs.alloc());
+    let mut func = MFunction::new(regs, vec![SpillDesc::transient(); 7]);
+    let mut entry = MBlock::new(BlockId(0));
+    entry.push(MInst::LoadImm {
+        dst: c_neg,
+        value: 0xffff_ffff_ffff_ff00,
+    });
+    entry.push(MInst::Load {
+        dst: v_in,
+        base: BaseReg::SimState,
+        offset: 0,
+        size: OpSize::S32,
+    });
+    entry.push(MInst::AndImm32 {
+        dst: v_and,
+        src: v_in,
+        imm: 7,
+    });
+    entry.push(MInst::OrImm {
+        dst: v_or,
+        src: v_and,
+        imm: 0x10,
+    });
+    entry.push(MInst::XorImm32 {
+        dst: v_xor,
+        src: v_or,
+        imm: 1,
+    });
+    entry.push(MInst::AddImm {
+        dst: v_sum,
+        src: v_xor,
+        imm: 5,
+    });
+    entry.push(MInst::Xor {
+        dst: v_mix,
+        lhs: v_sum,
+        rhs: c_neg,
+    });
+    entry.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 16,
+        src: v_mix,
+        size: OpSize::S64,
+    });
+    entry.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 24,
+        src: v_sum,
+        size: OpSize::S64,
+    });
+    entry.push(MInst::Return);
+    func.blocks = vec![entry];
+    func.verify();
+
+    let alloc = regalloc::run_regalloc(&mut func).unwrap();
+    let code = emit(&func, &alloc.assignment, alloc.spill_frame_size).unwrap();
+    let mut decoder = Decoder::new(64, &code.code, DecoderOptions::NONE);
+    let mut saw_mov_rm64_imm32 = false;
+    while decoder.can_decode() {
+        let ins = decoder.decode();
+        assert_ne!(
+            ins.code(),
+            Code::Mov_r64_imm64,
+            "negative i32 LoadImm must shorten to Mov_rm64_imm32"
+        );
+        if ins.code() == Code::Mov_rm64_imm32 && ins.op0_kind() == iced_x86::OpKind::Register {
+            saw_mov_rm64_imm32 = true;
+            assert_eq!(ins.len(), 7);
+        }
+        assert!(
+            !matches!(
+                ins.code(),
+                Code::Add_EAX_imm32
+                    | Code::Sub_EAX_imm32
+                    | Code::And_EAX_imm32
+                    | Code::Or_EAX_imm32
+                    | Code::Xor_EAX_imm32
+                    | Code::Cmp_EAX_imm32
+                    | Code::Add_RAX_imm32
+                    | Code::Sub_RAX_imm32
+                    | Code::And_RAX_imm32
+                    | Code::Or_RAX_imm32
+                    | Code::Xor_RAX_imm32
+                    | Code::Cmp_RAX_imm32
+            ),
+            "small i8 immediate on EAX/RAX must shorten to imm8 form: {ins}"
+        );
+    }
+    assert!(saw_mov_rm64_imm32);
+
+    let jit = JitCode::new(&code.code).unwrap();
+    let mut state = vec![0u8; (code.required_state_size as usize).max(32)];
+    state[0..4].copy_from_slice(&0x1234_567au32.to_le_bytes());
+    state[4..8].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+    assert_eq!(unsafe { jit.call(&mut state) }, 0);
+    let expected_sum = (((0x1234_567au64 & 7) | 0x10) ^ 1) + 5;
+    assert_eq!(
+        u64::from_le_bytes(state[16..24].try_into().unwrap()),
+        expected_sum ^ 0xffff_ffff_ffff_ff00
+    );
+    assert_eq!(
+        u64::from_le_bytes(state[24..32].try_into().unwrap()),
+        expected_sum
+    );
+
+    // 2. OpSize::S32 load folding into Add32 preserves zero-extension to 64 bits.
+    let mut regs = VRegAllocator::new();
+    let [a, b, sum] = std::array::from_fn(|_| regs.alloc());
+    let mut func = MFunction::new(regs, vec![SpillDesc::transient(); 3]);
+    let mut entry = MBlock::new(BlockId(0));
+    entry.push(MInst::Load {
+        dst: a,
+        base: BaseReg::SimState,
+        offset: 0,
+        size: OpSize::S64,
+    });
+    entry.push(MInst::Load {
+        dst: b,
+        base: BaseReg::SimState,
+        offset: 8,
+        size: OpSize::S32,
+    });
+    entry.push(MInst::Add32 {
+        dst: sum,
+        lhs: a,
+        rhs: b,
+    });
+    entry.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 16,
+        src: sum,
+        size: OpSize::S64,
+    });
+    entry.push(MInst::Return);
+    func.blocks = vec![entry];
+    let alloc = regalloc::run_regalloc(&mut func).unwrap();
+    let code = emit(&func, &alloc.assignment, alloc.spill_frame_size).unwrap();
+    let jit = JitCode::new(&code.code).unwrap();
+    let mut state = vec![0u8; (code.required_state_size as usize).max(32)];
+    state[0..8].copy_from_slice(&0xffff_ffff_ffff_fff0u64.to_le_bytes());
+    state[8..12].copy_from_slice(&0x20u32.to_le_bytes());
+    state[12..16].copy_from_slice(&0xdead_beefu32.to_le_bytes());
+    assert_eq!(unsafe { jit.call(&mut state) }, 0);
+    assert_eq!(
+        u64::from_le_bytes(state[16..24].try_into().unwrap()),
+        0x10u64
+    );
+
+    // 3. Shift-mask-shift and `(x & m1) | (x & m2)` fold in mir_opt::optimize.
+    let mut regs = VRegAllocator::new();
+    let [x, s1, m1, r1, a1, a2, o1] = std::array::from_fn(|_| regs.alloc());
+    let mut func = MFunction::new(regs, vec![SpillDesc::transient(); 7]);
+    let mut entry = MBlock::new(BlockId(0));
+    entry.push(MInst::Load {
+        dst: x,
+        base: BaseReg::SimState,
+        offset: 0,
+        size: OpSize::S64,
+    });
+    entry.push(MInst::ShrImm {
+        dst: s1,
+        src: x,
+        imm: 4,
+    });
+    entry.push(MInst::AndImm32 {
+        dst: m1,
+        src: s1,
+        imm: 0xff,
+    });
+    entry.push(MInst::ShlImm {
+        dst: r1,
+        src: m1,
+        imm: 4,
+    });
+    entry.push(MInst::AndImm32 {
+        dst: a1,
+        src: x,
+        imm: 0x0f,
+    });
+    entry.push(MInst::AndImm32 {
+        dst: a2,
+        src: x,
+        imm: 0xf0,
+    });
+    entry.push(MInst::Or {
+        dst: o1,
+        lhs: a1,
+        rhs: a2,
+    });
+    entry.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 8,
+        src: r1,
+        size: OpSize::S64,
+    });
+    entry.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 16,
+        src: o1,
+        size: OpSize::S64,
+    });
+    entry.push(MInst::Return);
+    func.blocks = vec![entry];
+    crate::mir_opt::optimize(&mut func);
+    func.verify();
+    assert!(
+        !func.blocks[0].insts.iter().any(|i| matches!(
+            i,
+            MInst::ShrImm { .. } | MInst::ShlImm { .. } | MInst::Or { .. }
+        )),
+        "shift-mask-shift and same-source masked OR should fold: {:?}",
+        func.blocks[0].insts
+    );
+    let alloc = regalloc::run_regalloc(&mut func).unwrap();
+    let code = emit(&func, &alloc.assignment, alloc.spill_frame_size).unwrap();
+    let jit = JitCode::new(&code.code).unwrap();
+    let mut state = vec![0u8; (code.required_state_size as usize).max(32)];
+    state[0..8].copy_from_slice(&0x1234_5678_9abc_def5u64.to_le_bytes());
+    assert_eq!(unsafe { jit.call(&mut state) }, 0);
+    assert_eq!(
+        u64::from_le_bytes(state[8..16].try_into().unwrap()),
+        0x0ef0u64
+    );
+    assert_eq!(
+        u64::from_le_bytes(state[16..24].try_into().unwrap()),
+        0x00f5u64
+    );
 }

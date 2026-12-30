@@ -1271,22 +1271,43 @@ fn fold_branch_predicates(func: &mut MFunction, class: BranchPredicateClass) -> 
                     }
                     MInst::AndImm32 { src, imm: 1, .. } => {
                         if use_counts[src.0 as usize] == 1
-                            && let Some(shr_idx) = block.insts[..def_idx]
+                            && let Some(prev_idx) = block.insts[..def_idx]
                                 .iter()
                                 .rposition(|inst| inst.def() == Some(src))
-                            && let MInst::ShrImm {
-                                src: base,
-                                imm: shift,
-                                ..
-                            } = block.insts[shr_idx]
-                            && shift < 64
                         {
-                            extra_remove = Some(shr_idx);
-                            Some(BranchPredicate::BitTest {
-                                lhs: base,
-                                bit: shift,
-                                non_zero,
-                            })
+                            match block.insts[prev_idx] {
+                                MInst::ShrImm {
+                                    src: base,
+                                    imm: shift,
+                                    ..
+                                } if shift < 64 => {
+                                    extra_remove = Some(prev_idx);
+                                    Some(BranchPredicate::BitTest {
+                                        lhs: base,
+                                        bit: shift,
+                                        non_zero,
+                                    })
+                                }
+                                MInst::BitNot { src: base, .. }
+                                | MInst::XorImm32 {
+                                    src: base, imm: 1, ..
+                                }
+                                | MInst::XorImm {
+                                    src: base, imm: 1, ..
+                                } => {
+                                    extra_remove = Some(prev_idx);
+                                    Some(BranchPredicate::BitTest {
+                                        lhs: base,
+                                        bit: 0,
+                                        non_zero: !non_zero,
+                                    })
+                                }
+                                _ => Some(BranchPredicate::BitTest {
+                                    lhs: src,
+                                    bit: 0,
+                                    non_zero,
+                                }),
+                            }
                         } else {
                             Some(BranchPredicate::BitTest {
                                 lhs: src,

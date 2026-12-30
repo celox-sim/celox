@@ -85,12 +85,13 @@ impl JitCode {
         symbols: &[JitSymbol],
         perf_map: bool,
     ) -> Result<Self, std::io::Error> {
-        // Align the code itself, not just interior pages, so the hot entry
-        // region of a large image can use transparent huge pages too. The
-        // unused prefix/suffix stays reserved but is never touched.
+        // Align medium and large JIT images (>= 256 KiB) to a 2 MiB huge-page
+        // boundary so designs in the 256 KiB–2 MiB range (e.g. RISC-V cores)
+        // also benefit from transparent huge pages, avoiding iTLB misses and
+        // 4 KiB page-coloring collisions without bloating tiny test images.
         let code_len = code.len().max(1);
         #[cfg(target_os = "linux")]
-        let alignment = if code_len >= 2 * 1024 * 1024 {
+        let alignment = if code_len >= 256 * 1024 {
             2 * 1024 * 1024
         } else {
             1

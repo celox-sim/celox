@@ -1853,19 +1853,68 @@ fn emit_planned_with_callees(
     })
 }
 
-/// Re-encode `mov` between AL/AX/EAX/RAX and an absolute address with a
-/// ModRM/SIB 32-bit displacement.
+/// Re-encode oversized `iced_x86` encodings into compact equivalent forms
+/// without changing instruction count or order (preserving all labels):
 ///
-/// The code assembler selects the `moffs` form for these registers, whose
-/// 64-bit address is two bytes longer. Segment-based state access makes
-/// every state operand absolute, so the longer form would otherwise appear in
-/// a large share of all loads and stores and inflate the instruction-cache
-/// footprint. Instruction order and count are unchanged, so labels, which
-/// name instruction indices, stay valid.
+/// 1. `mov` between AL/AX/EAX/RAX and an absolute address (`moffs`) -> ModRM/SIB
+///    32-bit displacement (-2 bytes on segment-based state accesses).
+/// 2. `movabs r64, imm64` whose immediate fits in sign-extended `i32` ->
+///    `mov r/m64, imm32` (7 bytes vs 10 bytes).
+/// 3. `EAX`/`RAX` 5-byte/6-byte `imm32` ALU/CMP forms (`add`/`sub`/`and`/`or`/
+///    `xor`/`cmp`) whose immediate fits in sign-extended `i8` -> 3-byte/4-byte
+///    `rm32, imm8` / `rm64, imm8` forms (-2 bytes each).
 fn shorten_absolute_moves(asm: &mut EmitAssembler) -> Result<(), iced_x86::IcedError> {
     use iced_x86::{Code, Instruction, MemoryOperand, Register};
     for instruction in asm.take_instructions() {
-        let (code, load) = match instruction.code() {
+        let code = instruction.code();
+        if code == Code::Mov_r64_imm64 {
+            if let Ok(imm32) = i32::try_from(instruction.immediate64() as i64) {
+                let mut shortened =
+                    Instruction::with2(Code::Mov_rm64_imm32, instruction.op0_register(), imm32)?;
+                shortened.set_ip(instruction.ip());
+                asm.add_instruction(shortened)?;
+                continue;
+            }
+            asm.add_instruction(instruction)?;
+            continue;
+        }
+        let short_imm8 = match code {
+            Code::Add_EAX_imm32 => Some((Code::Add_rm32_imm8, instruction.immediate32() as i32)),
+            Code::Sub_EAX_imm32 => Some((Code::Sub_rm32_imm8, instruction.immediate32() as i32)),
+            Code::And_EAX_imm32 => Some((Code::And_rm32_imm8, instruction.immediate32() as i32)),
+            Code::Or_EAX_imm32 => Some((Code::Or_rm32_imm8, instruction.immediate32() as i32)),
+            Code::Xor_EAX_imm32 => Some((Code::Xor_rm32_imm8, instruction.immediate32() as i32)),
+            Code::Cmp_EAX_imm32 => Some((Code::Cmp_rm32_imm8, instruction.immediate32() as i32)),
+            Code::Add_RAX_imm32 => {
+                Some((Code::Add_rm64_imm8, instruction.immediate32to64() as i32))
+            }
+            Code::Sub_RAX_imm32 => {
+                Some((Code::Sub_rm64_imm8, instruction.immediate32to64() as i32))
+            }
+            Code::And_RAX_imm32 => {
+                Some((Code::And_rm64_imm8, instruction.immediate32to64() as i32))
+            }
+            Code::Or_RAX_imm32 => Some((Code::Or_rm64_imm8, instruction.immediate32to64() as i32)),
+            Code::Xor_RAX_imm32 => {
+                Some((Code::Xor_rm64_imm8, instruction.immediate32to64() as i32))
+            }
+            Code::Cmp_RAX_imm32 => {
+                Some((Code::Cmp_rm64_imm8, instruction.immediate32to64() as i32))
+            }
+            _ => None,
+        };
+        if let Some((short_code, imm32)) = short_imm8 {
+            if i8::try_from(imm32).is_ok() {
+                let mut shortened =
+                    Instruction::with2(short_code, instruction.op0_register(), imm32)?;
+                shortened.set_ip(instruction.ip());
+                asm.add_instruction(shortened)?;
+                continue;
+            }
+            asm.add_instruction(instruction)?;
+            continue;
+        }
+        let (code, load) = match code {
             Code::Mov_AL_moffs8 => (Code::Mov_r8_rm8, true),
             Code::Mov_AX_moffs16 => (Code::Mov_r16_rm16, true),
             Code::Mov_EAX_moffs32 => (Code::Mov_r32_rm32, true),
