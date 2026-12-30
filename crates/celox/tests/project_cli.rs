@@ -1554,3 +1554,279 @@ fn dpi_library_calls_an_exported_function_in_its_import_scope() {
     success(&output);
     assert_eq!(output.stdout, b"round trip 42\n");
 }
+
+#[test]
+fn run_infers_sole_top_module_for_sv_and_veryl_and_rejects_ambiguity() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+
+    // 1. Single SystemVerilog module without --top.
+    fs::write(
+        root.join("single.sv"),
+        r#"
+        module SingleTop;
+            initial begin
+                $display("inferred single sv");
+                $finish;
+            end
+        endmodule
+        "#,
+    )
+    .unwrap();
+    let output = invoke(root, &["run", "single.sv"]);
+    success(&output);
+    assert_eq!(output.stdout, b"inferred single sv\n");
+
+    // 2. Multi-file SV hierarchy: Tb instantiates Dut, so Tb is the sole top.
+    fs::write(
+        root.join("dut.sv"),
+        r#"
+        module Dut(input logic [7:0] a, output logic [7:0] y);
+            assign y = a + 8'd1;
+        endmodule
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("tb.sv"),
+        r#"
+        module Tb;
+            logic [7:0] a, y;
+            Dut u_dut(.a(a), .y(y));
+            initial begin
+                a = 8'd41;
+                #1;
+                $display("y=%0d", y);
+                $finish;
+            end
+        endmodule
+        "#,
+    )
+    .unwrap();
+    let output = invoke(root, &["run", "dut.sv", "tb.sv"]);
+    success(&output);
+    assert_eq!(output.stdout, b"y=42\n");
+
+    // 3. Ambiguous multi-top SV sources list every candidate.
+    fs::write(
+        root.join("ambiguous.sv"),
+        r#"
+        module Alpha;
+            initial $finish;
+        endmodule
+        module Beta;
+            initial $finish;
+        endmodule
+        "#,
+    )
+    .unwrap();
+    let output = invoke(root, &["run", "ambiguous.sv"]);
+    rejected(
+        &output,
+        "multiple top-level SystemVerilog modules found (Alpha, Beta)",
+    );
+    rejected(&output, "provide --top MODULE");
+
+    // 4. SV source with no modules fails clearly.
+    fs::write(root.join("pkg_only.sv"), "package P; endpackage\n").unwrap();
+    rejected(
+        &invoke(root, &["run", "pkg_only.sv"]),
+        "no top-level SystemVerilog module found",
+    );
+
+    // 5. Standalone Veryl testbench with hierarchy and $tb::clock_gen without --top.
+    fs::write(
+        root.join("single.veryl"),
+        r#"
+        module Child (
+            a: input logic<8>,
+            y: output logic<8>,
+        ) {
+            assign y = a + 8'd1;
+        }
+
+        #[test(SingleVerylTop)]
+        module SingleVerylTop {
+            inst clk: $tb::clock_gen;
+            var a: logic<8>;
+            var y: logic<8>;
+            inst u_child: Child (
+                a: a,
+                y: y,
+            );
+            initial {
+                a = 8'd41;
+                clk.next(1);
+                $display("inferred single veryl y=%0d", y);
+                $finish();
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    let output = invoke(root, &["run", "single.veryl"]);
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("inferred single veryl y=42"),
+        "expected Veryl display output in stderr: {stderr}"
+    );
+
+    // 6. celox vpi build also infers the sole top module without --top.
+    let vpi_out = root.join("dut-sim");
+    let output = invoke(
+        root,
+        &["vpi", "build", "dut.sv", "-o", vpi_out.to_str().unwrap()],
+    );
+    success(&output);
+    assert!(vpi_out.is_file());
+}
+
+#[test]
+fn run_infers_veryl_top_across_project_sources_and_preserves_namespaces() {
+    // 1. Passing a non-top Veryl file inside a Veryl.toml project discovers
+    //    sibling sources and infers the real sole root (Tb, not Child).
+    let proj = tempfile::tempdir().unwrap();
+    let proj = proj.path();
+    fs::create_dir_all(proj.join("src")).unwrap();
+    fs::write(
+        proj.join("Veryl.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[build]\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        proj.join("src/child.veryl"),
+        r#"
+        module Child (
+            a: input logic<8>,
+            y: output logic<8>,
+        ) {
+            assign y = a + 8'd1;
+        }
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        proj.join("src/tb.veryl"),
+        r#"
+        #[test(Tb)]
+        module Tb {
+            inst clk: $tb::clock_gen;
+            var a: logic<8>;
+            var y: logic<8>;
+            inst u_child: Child (
+                a: a,
+                y: y,
+            );
+            initial {
+                a = 8'd41;
+                clk.next(1);
+                $display("project_tb y=%0d", y);
+                $finish();
+            }
+        }
+        "#,
+    )
+    .unwrap();
+
+    let output = invoke(proj, &["run", "src/child.veryl"]);
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("project_tb y=42"),
+        "expected sibling testbench Tb to be inferred and run: {stderr}"
+    );
+
+    // 2. Project and dependency modules sharing a bare name stay distinct:
+    //    instantiating `lib::Child` must not mark application `Child` as instantiated.
+    let ns = tempfile::tempdir().unwrap();
+    let ns = ns.path();
+    fs::create_dir_all(ns.join("src")).unwrap();
+    fs::create_dir_all(ns.join("lib/src")).unwrap();
+    fs::write(
+        ns.join("Veryl.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[build]\nsources = [\"src\"]\n\n[dependencies]\nlib = { path = \"lib\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        ns.join("Veryl.lock"),
+        "version = 1\n\n[[projects]]\nname = \"lib\"\nsource = \"lib\"\ndependencies = []\n\n[projects.properties]\n",
+    )
+    .unwrap();
+    fs::write(
+        ns.join("lib/Veryl.toml"),
+        "[project]\nname = \"lib\"\nversion = \"0.1.0\"\n\n[build]\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        ns.join("lib/src/child.veryl"),
+        r#"
+        pub module Child (
+            a: input logic<8>,
+            y: output logic<8>,
+        ) {
+            assign y = a + 8'd2;
+        }
+
+        pub module UnusedLibModule (
+            a: input logic<8>,
+            y: output logic<8>,
+        ) {
+            assign y = a;
+        }
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        ns.join("src/child.veryl"),
+        r#"
+        module Child (
+            a: input logic<8>,
+            y: output logic<8>,
+        ) {
+            assign y = a + 8'd1;
+        }
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        ns.join("src/tb.veryl"),
+        r#"
+        #[test(Tb)]
+        module Tb {
+            inst clk: $tb::clock_gen;
+            var a: logic<8>;
+            var y: logic<8>;
+            inst u_child: lib::Child (
+                a: a,
+                y: y,
+            );
+            initial {
+                a = 8'd40;
+                clk.next(1);
+                $display("dep_tb y=%0d", y);
+                $finish();
+            }
+        }
+        "#,
+    )
+    .unwrap();
+
+    // Both application roots (Child and Tb) are uninstantiated -> must report ambiguity.
+    let output = invoke(ns, &["run", "src/tb.veryl"]);
+    rejected(
+        &output,
+        "multiple top-level Veryl modules found (Child, Tb)",
+    );
+
+    // Removing the uninstantiated application Child leaves Tb as the sole application root,
+    // even though the dependency still declares UnusedLibModule.
+    fs::remove_file(ns.join("src/child.veryl")).unwrap();
+    let output = invoke(ns, &["run", "src/tb.veryl"]);
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("dep_tb y=42"),
+        "expected Tb to run using lib::Child: {stderr}"
+    );
+}
