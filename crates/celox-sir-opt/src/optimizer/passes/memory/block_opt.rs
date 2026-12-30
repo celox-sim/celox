@@ -203,6 +203,39 @@ impl<A: Clone + PartialEq + Eq + std::hash::Hash> AccessIndex<A> {
             None => out.extend(accesses.fixed.values().flatten().map(|&(index, _)| index)),
         }
     }
+    /// Remove any recorded accesses of `addr` that are completely covered by a
+    /// write to `(off, width)`. Every aliasing earlier access has already been
+    /// ordered before this write, and any future access aliasing a covered
+    /// earlier access will also alias this write, so the removed entries can
+    /// only contribute transitively redundant edges.
+    fn prune_covered(&mut self, addr: &A, off: Option<usize>, width: usize) {
+        let Some(off) = off else {
+            self.objects.remove(addr);
+            return;
+        };
+        if width == 0 {
+            return;
+        }
+        let Some(accesses) = self.objects.get_mut(addr) else {
+            return;
+        };
+        let last = off.saturating_add(width - 1);
+        let mut empty_starts = Vec::new();
+        for (&start, entries) in accesses.fixed.range_mut(off..=last) {
+            let max_covered_width = width - (start - off);
+            entries
+                .retain(|&(_, access_width)| access_width == 0 || access_width > max_covered_width);
+            if entries.is_empty() {
+                empty_starts.push(start);
+            }
+        }
+        for start in empty_starts {
+            accesses.fixed.remove(&start);
+        }
+        if accesses.fixed.is_empty() {
+            accesses.max_width = 0;
+        }
+    }
 }
 
 fn schedule_block_interleaved<A: Clone + PartialEq + Eq + std::hash::Hash>(
@@ -214,14 +247,14 @@ fn schedule_block_interleaved<A: Clone + PartialEq + Eq + std::hash::Hash>(
         return window.to_vec();
     }
 
-    // Build def-use information
-    let mut defs: Vec<Option<RegisterId>> = Vec::with_capacity(n);
-    let mut uses: Vec<Vec<RegisterId>> = Vec::with_capacity(n);
+    // Build flat def-use information in two contiguous vectors rather than
+    // one heap allocation per instruction.
+    let mut use_offsets: Vec<usize> = Vec::with_capacity(n + 1);
+    let mut use_regs: Vec<RegisterId> = Vec::with_capacity(n * 2);
+    use_offsets.push(0);
     for inst in window {
-        defs.push(def_reg(inst));
-        let mut u = Vec::new();
-        collect_used_regs(inst, &mut u);
-        uses.push(u);
+        collect_used_regs(inst, &mut use_regs);
+        use_offsets.push(use_regs.len());
     }
 
     // Build dependency graph using def-use chains: O(n * avg_uses) instead of O(n²)
@@ -240,52 +273,43 @@ fn schedule_block_interleaved<A: Clone + PartialEq + Eq + std::hash::Hash>(
     };
 
     // Track memory accesses by address, and within an address by static
-    // offset, so that a window of thousands of static accesses of one object
+    // offset, so that a window of thousands of accesses of one object
     // (a memory initialization, the partition flags of a settle) finds only
-    // the accesses that can alias each one instead of every earlier access of
-    // the object.
+    // the minimal un-superseded earlier accesses that can alias each one.
     let mut mem_writes: AccessIndex<A> = AccessIndex::default();
     let mut mem_reads: AccessIndex<A> = AccessIndex::default();
-
-    // Pre-extract memory access info to avoid redundant pattern matching
-    let mem_infos: Vec<Option<(A, Option<usize>, usize, bool)>> = window
-        .iter()
-        .map(|inst| {
-            mem_access_info(inst)
-                .map(|(addr, off, width, is_write)| (addr.clone(), off, width, is_write))
-        })
-        .collect();
 
     let mut aliasing = Vec::new();
     for j in 0..n {
         // Data dependencies: for each register used by j, add edge from its def
-        for reg in &uses[j] {
+        for reg in &use_regs[use_offsets[j]..use_offsets[j + 1]] {
             if let Some(&def_idx) = def_map.get(reg) {
                 add_edge(def_idx, j, &mut succs, &mut indeg);
             }
         }
-        if let Some(d) = defs[j] {
+        if let Some(d) = def_reg(&window[j]) {
             def_map.insert(d, j);
         }
 
         // Memory dependencies — only check entries with the same address
-        if let Some((addr, off, width, j_write)) = &mem_infos[j] {
+        if let Some((addr, off, width, j_write)) = mem_access_info(&window[j]) {
             // Every earlier write of an aliasing range orders a read (RAW) or
             // a write (WAW); every earlier read orders a write (WAR). An
             // instruction is a read or a write, so no source repeats.
             aliasing.clear();
-            mem_writes.aliasing(addr, *off, *width, &mut aliasing);
-            if *j_write {
-                mem_reads.aliasing(addr, *off, *width, &mut aliasing);
+            mem_writes.aliasing(addr, off, width, &mut aliasing);
+            if j_write {
+                mem_reads.aliasing(addr, off, width, &mut aliasing);
             }
-            aliasing.sort_unstable();
             for &prev in &aliasing {
                 add_edge(prev, j, &mut succs, &mut indeg);
             }
-            if *j_write {
-                mem_writes.insert(addr.clone(), *off, *width, j);
+            if j_write {
+                mem_writes.prune_covered(addr, off, width);
+                mem_reads.prune_covered(addr, off, width);
+                mem_writes.insert(addr.clone(), off, width, j);
             } else {
-                mem_reads.insert(addr.clone(), *off, *width, j);
+                mem_reads.insert(addr.clone(), off, width, j);
             }
         }
     }
@@ -325,7 +349,7 @@ fn schedule_block_interleaved<A: Clone + PartialEq + Eq + std::hash::Hash>(
             inflight_loads.insert(dst);
         }
 
-        for r in &uses[pick] {
+        for r in &use_regs[use_offsets[pick]..use_offsets[pick + 1]] {
             inflight_loads.remove(r);
         }
 
