@@ -611,6 +611,97 @@ pub struct EmitResult {
     pub block_offsets: Vec<(BlockId, u64)>,
     /// Host feature bits actually required by instructions in this function.
     pub required_image_features: u8,
+    /// 16-byte-aligned offset of the internal region entry point when a host
+    /// C-ABI trampoline precedes a region-entry body (or `Some(0)` when the
+    /// entry at offset 0 is already valid for both host and region calls).
+    pub region_entry_offset: Option<usize>,
+}
+
+/// Prepend a 16-byte-aligned C-ABI host entry trampoline in front of a
+/// `region_entry` function body. Host callers enter offset `0` (saving callee-
+/// saved GPRs into `xmm9..14`, installing the state base, aligning `RSP`, and
+/// calling the region entry), while compiled schedulers call
+/// `region_entry_offset` directly via `NATIVE_REGION_CALL_TAG` without
+/// touching `GS`/`FS` or saving XMMs.
+pub(super) fn prepend_host_entry_trampoline(
+    mut body: EmitResult,
+    state_base: StateBaseStrategy,
+) -> Result<EmitResult, EmitError> {
+    let assemble = |pad: usize| -> Result<(Vec<u8>, u64), IcedError> {
+        let mut asm = CodeAssembler::new(64)?;
+        let mut region_label = asm.create_label();
+        match state_base {
+            StateBaseStrategy::Fs => {
+                asm.rdfsbase(rax)?;
+                asm.movq(xmm15, rax)?;
+            }
+            StateBaseStrategy::Gs => {
+                asm.rdgsbase(rax)?;
+                asm.movq(xmm15, rax)?;
+            }
+            StateBaseStrategy::R15 => {}
+        }
+        for (index, &reg) in CALLEE_SAVED.iter().enumerate() {
+            asm.movq(saved_gpr_xmm(index), preg_to_reg64(reg))?;
+        }
+        match state_base {
+            StateBaseStrategy::Fs => asm.wrfsbase(rdi)?,
+            StateBaseStrategy::Gs => asm.wrgsbase(rdi)?,
+            StateBaseStrategy::R15 => asm.mov(r15, rdi)?,
+        }
+        // Host enters with RSP = 8 (mod 16); subtracting 8 aligns RSP to 0
+        // (mod 16) before `call`, so the region body sees RSP = 8 (mod 16),
+        // matching `emit_region_call`.
+        asm.sub(rsp, 8)?;
+        asm.call(region_label)?;
+        asm.add(rsp, 8)?;
+        for (index, &reg) in CALLEE_SAVED.iter().enumerate().rev() {
+            asm.movq(preg_to_reg64(reg), saved_gpr_xmm(index))?;
+        }
+        match state_base {
+            StateBaseStrategy::Fs => {
+                asm.movq(r11, xmm15)?;
+                asm.wrfsbase(r11)?;
+            }
+            StateBaseStrategy::Gs => {
+                asm.movq(r11, xmm15)?;
+                asm.wrgsbase(r11)?;
+            }
+            StateBaseStrategy::R15 => {}
+        }
+        asm.ret()?;
+        if pad > 0 {
+            asm.db(&vec![0xCCu8; pad])?;
+        }
+        asm.set_label(&mut region_label)?;
+        asm.zero_bytes()?;
+        let assembled =
+            asm.assemble_options(0, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?;
+        let ip = assembled.label_ip(&region_label)?;
+        Ok((assembled.inner.code_buffer, ip))
+    };
+
+    let (raw, raw_ip) = assemble(0)?;
+    let raw_len = raw.len();
+    debug_assert_eq!(raw_ip as usize, raw_len);
+    let region_start = raw_len.next_multiple_of(16);
+    let (mut prefix, region_ip) = if region_start == raw_len {
+        (raw, raw_ip)
+    } else {
+        assemble(region_start - raw_len)?
+    };
+    debug_assert_eq!(prefix.len(), region_start);
+    debug_assert_eq!(region_ip as usize, region_start);
+
+    prefix.reserve(body.code.len());
+    prefix.extend_from_slice(&body.code);
+    for (_, offset) in &mut body.block_offsets {
+        *offset += region_start as u64;
+    }
+    body.code = prefix;
+    body.text_size += region_start;
+    body.region_entry_offset = Some(region_start);
+    Ok(body)
 }
 
 /// Exact intermediate forms captured while emitting one native function.
@@ -1850,6 +1941,7 @@ fn emit_planned_with_callees(
         },
         block_offsets,
         required_image_features,
+        region_entry_offset: None,
     })
 }
 

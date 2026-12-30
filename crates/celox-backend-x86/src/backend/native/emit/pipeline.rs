@@ -75,6 +75,7 @@ pub struct AllocatedFunction {
     image_size: usize,
     scratch: Option<std::ops::Range<usize>>,
     tick_loop: bool,
+    dual_entry: bool,
     check_runtime_events: bool,
     timing: bool,
     total_start: Option<std::time::Instant>,
@@ -442,6 +443,7 @@ fn allocate_prepared_eu_inner(
         image_size: layout.merged_total_size,
         scratch: layout.embedded_scratch(),
         tick_loop: label == "eval_comb_apply_ff" && options.native_tick_loop,
+        dual_entry: false,
         check_runtime_events,
         timing,
         total_start,
@@ -464,11 +466,25 @@ impl AllocatedFunction {
     pub fn into_region(mut self) -> Self {
         assert!(!self.tick_loop && self.function.frame_window.is_none());
         self.function.region_entry = true;
+        self.dual_entry = false;
+        self
+    }
+
+    /// Emit a 16-byte-aligned C-ABI host entry trampoline at offset 0 in front
+    /// of a `region_entry` body at `EmitResult::region_entry_offset`.
+    pub fn into_dual_entry(mut self) -> Self {
+        assert!(!self.tick_loop && self.function.frame_window.is_none());
+        self.function.region_entry = true;
+        self.dual_entry = true;
         self
     }
 
     pub(super) fn region_entry(&self) -> bool {
         self.function.region_entry
+    }
+
+    pub(super) fn dual_entry(&self) -> bool {
+        self.dual_entry
     }
 
     pub(super) fn tick_loop(&self) -> bool {
@@ -561,14 +577,21 @@ impl AllocatedFunction {
                 self.check_runtime_events,
             )?
         } else {
-            emit_with_plan(
+            let mut emitted = emit_with_plan(
                 &self.function,
                 &self.allocation.assignment,
                 self.allocation.spill_frame_size,
                 state_size,
                 callee_ends,
                 &self.destruction,
-            )?
+            )?;
+            if self.dual_entry {
+                emitted = super::prepend_host_entry_trampoline(
+                    emitted,
+                    self.function.target_features.state_base(),
+                )?;
+            }
+            emitted
         };
         if let Some(trace) = trace {
             trace.disassembly = disassemble_with_block_offsets(
