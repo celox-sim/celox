@@ -90,6 +90,43 @@ impl TypeDescriptor {
         }
     }
 
+    /// 0-based occurrence index of item `item` (`0..points.len()` for
+    /// coverpoints, `points.len()..items()` for crosses) among items with the
+    /// same `(name, kind)`.
+    pub(crate) fn item_occurrence(&self, item: usize) -> u32 {
+        if item < self.points.len() {
+            let name = &self.points[item].name;
+            self.points[..item]
+                .iter()
+                .filter(|p| p.name == *name)
+                .count() as u32
+        } else {
+            let cross = item - self.points.len();
+            let name = &self.crosses[cross].name;
+            self.crosses[..cross]
+                .iter()
+                .filter(|c| c.name == *name)
+                .count() as u32
+        }
+    }
+
+    /// Disambiguating database ID for item `item`: `Some(occurrence)` when
+    /// multiple items share `(name, kind)` (such as an overridden coverpoint
+    /// retained for a surviving base cross in `covergroup extends`), or `None`
+    /// when unique.
+    pub(crate) fn item_db_id(&self, item: usize) -> Option<u32> {
+        if item < self.points.len() {
+            let name = &self.points[item].name;
+            let total = self.points.iter().filter(|p| p.name == *name).count();
+            (total > 1).then(|| self.item_occurrence(item))
+        } else {
+            let cross = item - self.points.len();
+            let name = &self.crosses[cross].name;
+            let total = self.crosses.iter().filter(|c| c.name == *name).count();
+            (total > 1).then(|| self.item_occurrence(item))
+        }
+    }
+
     fn validate_operand(&self, operand: &Operand) -> Result<(), String> {
         match operand {
             Operand::Constant(constant) if constant.ty.width == 0 => {

@@ -251,9 +251,13 @@ fn cross_of_type(
     let declared = &descriptor.crosses[cross];
     let item = descriptor.points.len() + cross;
     let options = &entry.options.items[item];
-    let loaded_item = registry
-        .loaded_for(entry)
-        .and_then(|g| g.find_item(&declared.name, CoverItemKind::Cross));
+    let loaded_item = registry.loaded_for(entry).and_then(|g| {
+        g.find_item(
+            &declared.name,
+            CoverItemKind::Cross,
+            descriptor.item_occurrence(item),
+        )
+    });
     let at_least = match loaded_item {
         Some(loaded) if entry.instances.is_empty() => loaded.at_least,
         Some(loaded) => compute::merged_at_least(registry, entry, item).max(loaded.at_least),
@@ -525,7 +529,7 @@ pub(super) fn report(registry: &Registry, found: &mut u64) -> CoverageReport {
         keyed_reports.push((
             loaded.name.clone(),
             loaded.key,
-            super::database::group_to_report(loaded),
+            super::database::loaded_group_to_report(loaded),
         ));
     }
     keyed_reports.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
@@ -553,8 +557,13 @@ fn covergroup(
         .enumerate()
         .map(|(index, point)| {
             let options = &entry.options.items[index];
-            let loaded_item =
-                loaded_group.and_then(|g| g.find_item(&point.name, CoverItemKind::Coverpoint));
+            let loaded_item = loaded_group.and_then(|g| {
+                g.find_item(
+                    &point.name,
+                    CoverItemKind::Coverpoint,
+                    descriptor.item_occurrence(index),
+                )
+            });
             let at_least = match loaded_item {
                 Some(loaded) if entry.instances.is_empty() => loaded.at_least,
                 Some(loaded) => {

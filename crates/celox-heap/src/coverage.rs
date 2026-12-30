@@ -1126,7 +1126,8 @@ impl Registry {
     /// Merge a coverage database into the simulation's loaded type-level
     /// coverage (IEEE 1800-2023 19.9). Live covergroup instances are untouched.
     fn load_database(&mut self, db: CoverageDatabase) {
-        for group in db.covergroups {
+        for mut group in db.covergroups {
+            group.merged_type_scoring = true;
             if let Some(index) = database::match_group_index(&self.loaded, &group.name, group.key) {
                 self.loaded[index].merge_from(&group);
             } else {

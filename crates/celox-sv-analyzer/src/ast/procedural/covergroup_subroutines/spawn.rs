@@ -51,9 +51,14 @@ pub(super) fn body(
     // declares it, or in the class of an embedded one, where a property
     // it names is one of `this`. The branch is a detached child, which
     // waits as an `initial` does.
-    let body = std::mem::replace(&mut builder.body, system_functions::Body::Initial);
-    let wait = builder.timing_control_statements(event);
-    builder.body = body;
+    let wait = site.with_owner_scope(builder, model.header_owner.as_deref(), |scoped, builder| {
+        let body = std::mem::replace(&mut builder.body, system_functions::Body::Initial);
+        let result = builder.timing_control_statements(event);
+        builder.body = body;
+        let mut stmts = result?;
+        scoped.substitute_owner_stmts(builder, &mut stmts);
+        Ok(stmts)
+    });
     // What the analysis does not support of the event is rejected as a
     // covergroup construct, which the tracking issue of covergroups keys on.
     let mut sampler = wait.map_err(|error| {

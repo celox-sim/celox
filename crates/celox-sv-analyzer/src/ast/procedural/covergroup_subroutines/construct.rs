@@ -53,6 +53,10 @@ struct Construction<'x> {
     warns: bool,
     /// The `type_option` assignments of the definition, by item (19.7.1).
     type_options: Vec<(u32, heap::TypeOptionId, TypeValue)>,
+    /// Active declaring class override while binding an inherited `covergroup extends` item.
+    active_class: Option<classes::Class>,
+    /// Active parameter literals override while binding an inherited `covergroup extends` item.
+    active_literals: Option<HashMap<String, Expr>>,
 }
 
 /// The constant value of a `type_option` member (19.7.1).
@@ -90,6 +94,14 @@ struct Declared<'x> {
 }
 
 impl Construction<'_> {
+    fn scope_class(&self) -> Option<&classes::Class> {
+        self.active_class.as_ref().or(self.site.class)
+    }
+
+    fn scope_literals(&self) -> &HashMap<String, Expr> {
+        self.active_literals.as_ref().unwrap_or(self.site.literals)
+    }
+
     fn cg(&self) -> Expr {
         Expr::Ident(self.instance.clone())
     }
@@ -154,7 +166,7 @@ impl Construction<'_> {
             builder.session,
             bound,
             &builder.dims.const_env,
-            self.site.literals,
+            self.scope_literals(),
         );
         let Some(literal) = builder.covergroup_constant(&substituted) else {
             return Ok(None);
@@ -497,7 +509,7 @@ impl Construction<'_> {
             // 8.19), or a static member of it. A member of unpacked
             // structure type is not told apart from a constant either:
             // its members are properties of their own.
-            if let Some(class) = self.site.class
+            if let Some(class) = self.scope_class()
                 && (builder.dims.class_static_members.contains(&name)
                     || builder.dims.get(&name).is_none()
                         && (class
@@ -645,7 +657,7 @@ impl Construction<'_> {
                             }
                     ) && builder.covergroup_constant(&value).is_none()
                 }),
-            (".", Some("this" | "super")) => self.site.class.is_some_and(|class| {
+            (".", Some("this" | "super")) => self.scope_class().is_some_and(|class| {
                 class
                     .property(&member)
                     .is_some_and(|property| !property.constant)
@@ -1008,7 +1020,7 @@ impl Construction<'_> {
         while let Some(id) = pending.pop() {
             let kind = &native.expression(id).kind;
             if let ExprKind::Name(name) = kind
-                && let Some(class) = self.site.class
+                && let Some(class) = self.scope_class()
                 && class
                     .method(&instances::normalize_identifier(&name.spelling))
                     .is_some_and(|method| !method.qualifiers.is_static)
@@ -3341,6 +3353,8 @@ pub(super) fn body(
         keyed: Vec::new(),
         warns: false,
         type_options: Vec::new(),
+        active_class: None,
+        active_literals: None,
     };
     let mut hidden_args = Vec::new();
     if site.class.is_some() {
@@ -3365,144 +3379,175 @@ pub(super) fn body(
     );
     let mut crosses = Vec::new();
     let mut point = 0;
-    for item in &site.declaration().items {
-        match item {
-            CoverageItem::Option(option) => {
-                construction.option(builder, 0, option, Level::Covergroup)?;
+    for (item_idx, item) in site.declaration().items.iter().enumerate() {
+        let owner = site.item_owner(item_idx);
+        site.with_owner_scope(builder, owner, |scoped, builder| {
+            let switched = scoped.class.map(|c| c.name.as_str())
+                != site.class.map(|c| c.name.as_str());
+            if switched {
+                construction.active_class = scoped.class.cloned();
+                construction.active_literals = Some(scoped.literals.clone());
             }
-            CoverageItem::Coverpoint(coverpoint) => {
-                let mut declaration = 0;
-                for item in &coverpoint.items {
-                    match item {
-                        CoverpointItem::Option(option) => {
-                            construction.option(
-                                builder,
-                                point as u32 + 1,
-                                option,
-                                Level::Coverpoint,
-                            )?;
-                        }
-                        CoverpointItem::Bins(bins) => {
-                            let bin = construction.bins(
-                                builder,
-                                bins,
-                                &points[point],
-                                &items[point],
-                                bits[point][declaration],
-                            )?;
-                            points[point].bins.push(bin);
-                            declaration += 1;
-                        }
-                    }
+            let eval_item_start = construction.evaluate.len();
+            let hand_item_start = construction.hand_over.len();
+            let ans_item_start = construction.answer.len();
+            let cross_ans_item_start = construction.cross_answer.len();
+            let item_result: Converted<()> = match item {
+                CoverageItem::Option(option) => {
+                    construction.option(builder, 0, option, Level::Covergroup)
                 }
-                if removal_beside_patterns(&points[point]) {
-                    return Err(unsupported(format!(
-                        "covergroup ignored or illegal transition beside a wildcard transition value of more than {} ranges of values (IEEE 1800-2023 19.5.4, 19.5.5, 19.5.6)",
-                        heap::MAX_WILDCARD_EXPANSION
-                    )));
+                CoverageItem::Coverpoint(coverpoint) => {
+                    let mut declaration = 0;
+                    let res = (|| -> Converted<()> {
+                        for item in &coverpoint.items {
+                            match item {
+                                CoverpointItem::Option(option) => {
+                                    construction.option(
+                                        builder,
+                                        point as u32 + 1,
+                                        option,
+                                        Level::Coverpoint,
+                                    )?;
+                                }
+                                CoverpointItem::Bins(bins) => {
+                                    let bin = construction.bins(
+                                        builder,
+                                        bins,
+                                        &points[point],
+                                        &items[point],
+                                        bits[point][declaration],
+                                    )?;
+                                    points[point].bins.push(bin);
+                                    declaration += 1;
+                                }
+                            }
+                        }
+                        if removal_beside_patterns(&points[point]) {
+                            return Err(unsupported(format!(
+                                "covergroup ignored or illegal transition beside a wildcard transition value of more than {} ranges of values (IEEE 1800-2023 19.5.4, 19.5.5, 19.5.6)",
+                                heap::MAX_WILDCARD_EXPANSION
+                            )));
+                        }
+                        Ok(())
+                    })();
+                    point += 1;
+                    res
                 }
-                point += 1;
-            }
-            CoverageItem::Cross(cross) => {
-                let index = crosses.len();
-                let item = (points.len() + 1 + index) as u32;
-                let bits = &cross_bits[index];
-                let env = &cross_envs[index];
-                let crossing = Crossing {
-                    index,
-                    name: covergroups::cross_name(cross, index + 1),
-                    label: cross
-                        .label
-                        .as_ref()
-                        .map(|label| instances::normalize_identifier(&label.spelling)),
-                    points: &layout.crosses[index].1,
-                    layout: &layout,
-                    points_of: &points,
-                    items: &items,
-                    env,
-                };
-                // Expose `CrossValType`, `CrossQueueType`, and cross-body
-                // functions for this cross only, restoring outer tables after.
-                let saved_aliases = builder.dims.type_aliases.clone();
-                let saved_builder_aliases = builder.type_aliases.clone();
-                let saved_returns = builder.dims.function_return_types.clone();
-                let saved_shapes = builder.dims.subroutine_param_shapes.clone();
-                let saved_dirs = builder.dims.subroutine_directions.clone();
-                let saved_names = builder.dims.subroutine_param_names.clone();
-                builder
-                    .dims
-                    .type_aliases
-                    .insert("CrossValType".to_owned(), env.val_type.clone());
-                builder
-                    .dims
-                    .type_aliases
-                    .insert("CrossQueueType".to_owned(), env.queue_type.clone());
-                builder
-                    .type_aliases
-                    .insert("CrossValType".to_owned(), env.val_type.clone());
-                builder
-                    .type_aliases
-                    .insert("CrossQueueType".to_owned(), env.queue_type.clone());
-                for (fn_name, info) in &env.functions {
+                CoverageItem::Cross(cross) => {
+                    let index = crosses.len();
+                    let item = (points.len() + 1 + index) as u32;
+                    let bits = &cross_bits[index];
+                    let env = &cross_envs[index];
+                    let crossing = Crossing {
+                        index,
+                        name: covergroups::cross_name(cross, index + 1),
+                        label: cross
+                            .label
+                            .as_ref()
+                            .map(|label| instances::normalize_identifier(&label.spelling)),
+                        points: &layout.crosses[index].1,
+                        layout: &layout,
+                        points_of: &points,
+                        items: &items,
+                        env,
+                    };
+                    // Expose `CrossValType`, `CrossQueueType`, and cross-body
+                    // functions for this cross only, restoring outer tables after.
+                    let saved_aliases = builder.dims.type_aliases.clone();
+                    let saved_builder_aliases = builder.type_aliases.clone();
+                    let saved_returns = builder.dims.function_return_types.clone();
+                    let saved_shapes = builder.dims.subroutine_param_shapes.clone();
+                    let saved_dirs = builder.dims.subroutine_directions.clone();
+                    let saved_names = builder.dims.subroutine_param_names.clone();
                     builder
                         .dims
-                        .function_return_types
-                        .insert(fn_name.clone(), info.return_meta.clone());
-                    Arc::make_mut(&mut builder.dims.subroutine_param_shapes)
-                        .insert(fn_name.clone(), Arc::clone(&info.param_shapes));
-                    Arc::make_mut(&mut builder.dims.subroutine_directions)
-                        .insert(fn_name.clone(), info.directions.clone());
-                    Arc::make_mut(&mut builder.dims.subroutine_param_names)
-                        .insert(fn_name.clone(), info.param_names.clone());
-                }
-                let eval_start = construction.evaluate.len();
-                let hand_start = construction.hand_over.len();
-                let ans_start = construction.cross_answer.len();
-                let mut descriptor =
-                    heap::CrossDescriptor::new(crossing.name.clone(), crossing.points.to_vec());
-                descriptor.iff = bits.iff;
-                descriptor.predicates = bits.count;
-                let mut declaration = 0;
-                let cross_result = (|| -> Converted<()> {
-                    for item_of in &cross.body_items {
-                        match item_of {
-                            celox_sv_syntax::CrossItem::Option(option) => {
-                                construction.option(builder, item, option, Level::Cross)?;
-                            }
-                            celox_sv_syntax::CrossItem::Bins(bins) => {
-                                let bin = construction.cross_bins(
-                                    builder,
-                                    bins,
-                                    &crossing,
-                                    bits.bins[declaration],
-                                )?;
-                                descriptor.bins.push(bin);
-                                declaration += 1;
-                            }
-                            celox_sv_syntax::CrossItem::Function(_) => {}
-                        }
+                        .type_aliases
+                        .insert("CrossValType".to_owned(), env.val_type.clone());
+                    builder
+                        .dims
+                        .type_aliases
+                        .insert("CrossQueueType".to_owned(), env.queue_type.clone());
+                    builder
+                        .type_aliases
+                        .insert("CrossValType".to_owned(), env.val_type.clone());
+                    builder
+                        .type_aliases
+                        .insert("CrossQueueType".to_owned(), env.queue_type.clone());
+                    for (fn_name, info) in &env.functions {
+                        builder
+                            .dims
+                            .function_return_types
+                            .insert(fn_name.clone(), info.return_meta.clone());
+                        Arc::make_mut(&mut builder.dims.subroutine_param_shapes)
+                            .insert(fn_name.clone(), Arc::clone(&info.param_shapes));
+                        Arc::make_mut(&mut builder.dims.subroutine_directions)
+                            .insert(fn_name.clone(), info.directions.clone());
+                        Arc::make_mut(&mut builder.dims.subroutine_param_names)
+                            .insert(fn_name.clone(), info.param_names.clone());
                     }
-                    Ok(())
-                })();
-                builder.dims.type_aliases = saved_aliases;
-                builder.type_aliases = saved_builder_aliases;
-                builder.dims.function_return_types = saved_returns;
-                builder.dims.subroutine_param_shapes = saved_shapes;
-                builder.dims.subroutine_directions = saved_dirs;
-                builder.dims.subroutine_param_names = saved_names;
-                cross_result?;
-                for stmt in &mut construction.evaluate[eval_start..] {
-                    rewrite_cross_calls_stmt(stmt, &env.functions, &hidden_args);
+                    let eval_start = construction.evaluate.len();
+                    let hand_start = construction.hand_over.len();
+                    let ans_start = construction.cross_answer.len();
+                    let mut descriptor =
+                        heap::CrossDescriptor::new(crossing.name.clone(), crossing.points.to_vec());
+                    descriptor.iff = bits.iff;
+                    descriptor.predicates = bits.count;
+                    let mut declaration = 0;
+                    let cross_result = (|| -> Converted<()> {
+                        for item_of in &cross.body_items {
+                            match item_of {
+                                celox_sv_syntax::CrossItem::Option(option) => {
+                                    construction.option(builder, item, option, Level::Cross)?;
+                                }
+                                celox_sv_syntax::CrossItem::Bins(bins) => {
+                                    let bin = construction.cross_bins(
+                                        builder,
+                                        bins,
+                                        &crossing,
+                                        bits.bins[declaration],
+                                    )?;
+                                    descriptor.bins.push(bin);
+                                    declaration += 1;
+                                }
+                                celox_sv_syntax::CrossItem::Function(_) => {}
+                            }
+                        }
+                        Ok(())
+                    })();
+                    builder.dims.type_aliases = saved_aliases;
+                    builder.type_aliases = saved_builder_aliases;
+                    builder.dims.function_return_types = saved_returns;
+                    builder.dims.subroutine_param_shapes = saved_shapes;
+                    builder.dims.subroutine_directions = saved_dirs;
+                    builder.dims.subroutine_param_names = saved_names;
+                    cross_result.map(|()| {
+                        for stmt in &mut construction.evaluate[eval_start..] {
+                            rewrite_cross_calls_stmt(stmt, &env.functions, &hidden_args);
+                        }
+                        for stmt in &mut construction.hand_over[hand_start..] {
+                            rewrite_cross_calls_stmt(stmt, &env.functions, &hidden_args);
+                        }
+                        for stmt in &mut construction.cross_answer[ans_start..] {
+                            rewrite_cross_calls_stmt(stmt, &env.functions, &hidden_args);
+                        }
+                        crosses.push(descriptor);
+                    })
                 }
-                for stmt in &mut construction.hand_over[hand_start..] {
-                    rewrite_cross_calls_stmt(stmt, &env.functions, &hidden_args);
-                }
-                for stmt in &mut construction.cross_answer[ans_start..] {
-                    rewrite_cross_calls_stmt(stmt, &env.functions, &hidden_args);
-                }
-                crosses.push(descriptor);
+            };
+            if switched {
+                construction.active_class = None;
+                construction.active_literals = None;
             }
-        }
+            item_result?;
+            scoped.substitute_owner_stmts(builder, &mut construction.evaluate[eval_item_start..]);
+            scoped.substitute_owner_stmts(builder, &mut construction.hand_over[hand_item_start..]);
+            scoped.substitute_owner_stmts(builder, &mut construction.answer[ans_item_start..]);
+            scoped.substitute_owner_stmts(
+                builder,
+                &mut construction.cross_answer[cross_ans_item_start..],
+            );
+            Ok(())
+        })?;
     }
     let Construction {
         inputs,

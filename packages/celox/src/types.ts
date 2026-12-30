@@ -468,6 +468,7 @@ export interface CoverageDbCrossShape {
 export interface CoverageDbItem {
 	name: string;
 	kind: "coverpoint" | "cross";
+	id?: number;
 	coverpoints?: string[];
 	comment?: string;
 	weight?: number;

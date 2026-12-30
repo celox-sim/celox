@@ -143,6 +143,7 @@ pub(super) mod loaded_serde {
     struct PersistedItem {
         name: String,
         kind: CoverItemKind,
+        id: Option<u32>,
         coverpoints: Vec<String>,
         comment: String,
         weight: i32,
@@ -244,6 +245,7 @@ pub(super) mod loaded_serde {
             Self {
                 name: i.name.clone(),
                 kind: i.kind,
+                id: i.id,
                 coverpoints: i.coverpoints.clone(),
                 comment: i.comment.clone(),
                 weight: i.weight,
@@ -262,6 +264,7 @@ pub(super) mod loaded_serde {
             Self {
                 name: i.name,
                 kind: i.kind,
+                id: i.id,
                 coverpoints: i.coverpoints,
                 comment: i.comment,
                 weight: i.weight,
@@ -556,6 +559,11 @@ impl CoverageDbCrossShape {
 pub struct CoverageDbItem {
     pub name: String,
     pub kind: CoverItemKind,
+    /// Disambiguating occurrence index when multiple items in the covergroup
+    /// share `(name, kind)` (for example, an overridden coverpoint retained for
+    /// a surviving base cross in `covergroup extends`). Omitted when unique.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u32>,
     /// Crossed coverpoint names; empty for coverpoints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coverpoints: Vec<String>,
@@ -798,14 +806,54 @@ impl CoverageDatabase {
     }
 }
 
+fn effective_item_ids(items: &[CoverageDbItem]) -> Vec<u32> {
+    let mut explicit: FxHashMap<(&str, CoverItemKind), Vec<u32>> = FxHashMap::default();
+    for item in items {
+        if let Some(id) = item.id {
+            explicit
+                .entry((item.name.as_str(), item.kind))
+                .or_default()
+                .push(id);
+        }
+    }
+    let mut next_auto: FxHashMap<(&str, CoverItemKind), u32> = FxHashMap::default();
+    items
+        .iter()
+        .map(|item| {
+            if let Some(id) = item.id {
+                return id;
+            }
+            let key = (item.name.as_str(), item.kind);
+            let used = explicit.get(&key);
+            let counter = next_auto.entry(key).or_insert(0);
+            while used.is_some_and(|ids| ids.contains(counter)) {
+                *counter += 1;
+            }
+            let id = *counter;
+            *counter += 1;
+            id
+        })
+        .collect()
+}
+
 fn diff_items(base: &[CoverItemReport], head: &[CoverItemReport]) -> Vec<CoverageDbItemDiff> {
     let mut diffs = Vec::new();
     let mut head_matched = vec![false; head.len()];
+    let mut base_occ: FxHashMap<(&str, CoverItemKind), usize> = FxHashMap::default();
     for b in base {
-        if let Some(idx) = head
-            .iter()
-            .position(|h| h.name == b.name && h.kind == b.kind)
-        {
+        let occ = base_occ.entry((b.name.as_str(), b.kind)).or_insert(0);
+        let target_occ = *occ;
+        *occ += 1;
+        let mut seen = 0usize;
+        if let Some(idx) = head.iter().position(|h| {
+            if h.name == b.name && h.kind == b.kind {
+                let matched = seen == target_occ;
+                seen += 1;
+                matched
+            } else {
+                false
+            }
+        }) {
             head_matched[idx] = true;
             let h = &head[idx];
             let (newly_covered, newly_uncovered) = diff_bins(&b.bins, &h.bins);
@@ -919,10 +967,18 @@ impl CoverageDbGroup {
         }
     }
 
-    pub(super) fn find_item(&self, name: &str, kind: CoverItemKind) -> Option<&CoverageDbItem> {
+    pub(super) fn find_item(
+        &self,
+        name: &str,
+        kind: CoverItemKind,
+        occurrence: u32,
+    ) -> Option<&CoverageDbItem> {
+        let ids = effective_item_ids(&self.items);
         self.items
             .iter()
-            .find(|item| item.name == name && item.kind == kind)
+            .zip(ids)
+            .find(|(item, id)| item.name == name && item.kind == kind && *id == occurrence)
+            .map(|(item, _)| item)
     }
 }
 
@@ -981,6 +1037,9 @@ pub(super) fn united_cross_auto_with_loaded(
 
 impl CoverageDbItem {
     pub fn merge_from(&mut self, other: &Self) {
+        if self.id.is_none() && other.id.is_some() {
+            self.id = other.id;
+        }
         if self.comment.is_empty() && !other.comment.is_empty() {
             self.comment = other.comment.clone();
         }
@@ -1008,14 +1067,18 @@ impl CoverageDbItem {
 }
 
 fn merge_items(dst: &mut Vec<CoverageDbItem>, src: &[CoverageDbItem]) {
-    for item in src {
-        if let Some(existing) = dst
-            .iter_mut()
-            .find(|d| d.name == item.name && d.kind == item.kind)
+    let mut dst_ids = effective_item_ids(dst);
+    let src_ids = effective_item_ids(src);
+    for (item, src_id) in src.iter().zip(src_ids) {
+        if let Some(pos) = dst
+            .iter()
+            .zip(&dst_ids)
+            .position(|(d, &dst_id)| d.name == item.name && d.kind == item.kind && dst_id == src_id)
         {
-            existing.merge_from(item);
+            dst[pos].merge_from(item);
         } else {
             dst.push(item.clone());
+            dst_ids.push(src_id);
         }
     }
 }
@@ -1198,40 +1261,73 @@ fn item_to_report(item: &CoverageDbItem, score: Score) -> CoverItemReport {
 
 /// Convert a standalone [`CoverageDbGroup`] to a [`CovergroupReport`].
 pub(super) fn group_to_report(group: &CoverageDbGroup) -> CovergroupReport {
-    let group_score = group_report_score(group);
-    let item_scores: Vec<Score> =
-        if group.merge_instances || group.merged_type_scoring || group.instances.is_empty() {
-            group
-                .items
-                .iter()
-                .map(|item| item_score(item, None))
-                .collect()
-        } else {
-            group
-                .items
-                .iter()
-                .map(|item| {
-                    let mut parts = Parts::default();
-                    let mut avg = compute::average_scores(
-                        group.instances.iter().filter_map(|inst| {
+    group_to_report_inner(group, false)
+}
+
+/// Convert a loaded [`CoverageDbGroup`] to a [`CovergroupReport`], applying
+/// merged type-level scoring (IEEE 1800-2023 19.9) so unmatched loaded groups
+/// agree with `$get_coverage()` and exported databases.
+pub(super) fn loaded_group_to_report(group: &CoverageDbGroup) -> CovergroupReport {
+    group_to_report_inner(group, true)
+}
+
+fn group_to_report_inner(group: &CoverageDbGroup, force_merged_type: bool) -> CovergroupReport {
+    let group_score = if force_merged_type {
+        group_merged_score(group)
+    } else {
+        group_report_score(group)
+    };
+    let group_item_ids = effective_item_ids(&group.items);
+    let inst_item_ids: Vec<Vec<u32>> = group
+        .instances
+        .iter()
+        .map(|inst| effective_item_ids(&inst.items))
+        .collect();
+    let item_scores: Vec<Score> = if force_merged_type
+        || group.merge_instances
+        || group.merged_type_scoring
+        || group.instances.is_empty()
+    {
+        group
+            .items
+            .iter()
+            .map(|item| item_score(item, None))
+            .collect()
+    } else {
+        group
+            .items
+            .iter()
+            .zip(&group_item_ids)
+            .map(|(item, &item_id)| {
+                let mut parts = Parts::default();
+                let mut avg = compute::average_scores(
+                    group
+                        .instances
+                        .iter()
+                        .zip(&inst_item_ids)
+                        .filter_map(|(inst, ids)| {
                             let inst_item = inst
                                 .items
                                 .iter()
-                                .find(|i| i.name == item.name && i.kind == item.kind)?;
+                                .zip(ids)
+                                .find(|(i, id)| {
+                                    i.name == item.name && i.kind == item.kind && **id == item_id
+                                })
+                                .map(|(i, _)| i)?;
                             let s = item_score(inst_item, None);
                             parts.covered = parts.covered.saturating_add(s.parts.covered);
                             parts.total = parts.total.saturating_add(s.parts.total);
                             Some((s, inst_item.weight))
                         }),
-                        item.weight,
-                    );
-                    if avg.contributes {
-                        avg.parts = parts;
-                    }
-                    avg
-                })
-                .collect()
-        };
+                    item.weight,
+                );
+                if avg.contributes {
+                    avg.parts = parts;
+                }
+                avg
+            })
+            .collect()
+    };
     let items: Vec<CoverItemReport> = group
         .items
         .iter()
@@ -1241,7 +1337,8 @@ pub(super) fn group_to_report(group: &CoverageDbGroup) -> CovergroupReport {
     let instances = group
         .instances
         .iter()
-        .map(|inst| {
+        .zip(&inst_item_ids)
+        .map(|(inst, ids)| {
             let takes_type = group.merge_instances && !inst.get_inst_coverage;
             let (inst_score, _) = if takes_type {
                 (group_score, group_score.parts)
@@ -1251,13 +1348,17 @@ pub(super) fn group_to_report(group: &CoverageDbGroup) -> CovergroupReport {
             let inst_items = inst
                 .items
                 .iter()
-                .map(|item| {
+                .zip(ids)
+                .map(|(item, &inst_id)| {
                     let s = if takes_type {
                         group
                             .items
                             .iter()
+                            .zip(&group_item_ids)
                             .zip(&item_scores)
-                            .find(|(gi, _)| gi.name == item.name && gi.kind == item.kind)
+                            .find(|((gi, gi_id), _)| {
+                                gi.name == item.name && gi.kind == item.kind && **gi_id == inst_id
+                            })
                             .map(|(_, &s)| s)
                             .unwrap_or_else(|| item_score(item, None))
                     } else {
@@ -1330,6 +1431,7 @@ fn extract_instance_item_point(
     CoverageDbItem {
         name: point.name.clone(),
         kind: CoverItemKind::Coverpoint,
+        id: descriptor.item_db_id(point_index),
         coverpoints: Vec::new(),
         comment: text(&point_options.comment),
         weight: point_options.weight,
@@ -1390,6 +1492,7 @@ fn extract_instance_item_cross(
     CoverageDbItem {
         name: declared.name.clone(),
         kind: CoverItemKind::Cross,
+        id: descriptor.item_db_id(item_index),
         coverpoints: declared
             .points
             .iter()
@@ -1439,6 +1542,7 @@ fn extract_type(registry: &Registry, entry: &TypeEntry, unions: &[u128]) -> Cove
         items.push(CoverageDbItem {
             name: point.name.clone(),
             kind: CoverItemKind::Coverpoint,
+            id: descriptor.item_db_id(point_index),
             coverpoints: Vec::new(),
             comment: text(&options.comment),
             weight: options.weight,
@@ -1489,6 +1593,7 @@ fn extract_type(registry: &Registry, entry: &TypeEntry, unions: &[u128]) -> Cove
         items.push(CoverageDbItem {
             name: declared.name.clone(),
             kind: CoverItemKind::Cross,
+            id: descriptor.item_db_id(item_index),
             coverpoints: declared
                 .points
                 .iter()
@@ -1556,12 +1661,13 @@ fn extract_type(registry: &Registry, entry: &TypeEntry, unions: &[u128]) -> Cove
         if !entry.instances.is_empty() {
             merged.merge_from(&group);
         }
-        for live_item in &group.items {
-            if let Some(item) = merged
-                .items
-                .iter_mut()
-                .find(|i| i.name == live_item.name && i.kind == live_item.kind)
-            {
+        let merged_ids = effective_item_ids(&merged.items);
+        let live_ids = effective_item_ids(&group.items);
+        for (live_item, live_id) in group.items.iter().zip(live_ids) {
+            if let Some(pos) = merged.items.iter().zip(&merged_ids).position(|(i, &mid)| {
+                i.name == live_item.name && i.kind == live_item.kind && mid == live_id
+            }) {
+                let item = &mut merged.items[pos];
                 item.weight = live_item.weight;
                 item.goal = live_item.goal;
                 if !live_item.comment.is_empty() {
@@ -2109,5 +2215,140 @@ mod tests {
         assert_eq!(merged_rep.covergroups[0].instances.len(), 2);
         assert!((merged_rep.covergroups[0].instances[0].coverage - 50.0).abs() < 1e-9);
         assert!((merged_rep.covergroups[0].instances[1].coverage - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn overridden_coverpoints_with_same_name_stay_distinct_in_db_merge_load_and_report() {
+        // Simulates `covergroup extends` where base `cp` (1 bin `{0}`, weight 0 hidden)
+        // is retained alongside overriding `cp` (2 bins `{0}` and `{1}`, weight 1).
+        let mut desc = TypeDescriptor::new("D.cg");
+        let mut base_cp = PointDescriptor::new("cp", pt(2));
+        base_cp.type_options.weight = 0;
+        base_cp
+            .bins
+            .push(BinDescriptor::new("b0", BinValues::ranges(vec![val(0)])));
+        let mut derived_cp = PointDescriptor::new("cp", pt(2));
+        derived_cp
+            .bins
+            .push(BinDescriptor::new("d0", BinValues::ranges(vec![val(0)])));
+        derived_cp
+            .bins
+            .push(BinDescriptor::new("d1", BinValues::ranges(vec![val(1)])));
+        desc.points.push(base_cp);
+        desc.points.push(derived_cp);
+        let key = type_key("$covergroup::D::cg_override_cp");
+        let desc = Arc::new(desc);
+
+        // Run 1: hits 0 on both points -> base cp = 100% (1/1), derived cp = 50% (1/2).
+        let mut h1 = Heap::default();
+        h1.register_cover_type(key, Arc::clone(&desc));
+        let c1 = h1.new_cover_instance(key, 0, 100);
+        assert_eq!(h1.cover_build(c1), 0);
+        h1.set_cover_option(c1, 1, crate::coverage::OptionId::Weight, 0);
+        h1.cover_point(1, 0, 0, 0);
+        h1.cover_point(2, 0, 0, 0);
+        assert_eq!(h1.cover_sample_end(c1), 0);
+
+        let db1 = CoverageDatabase::from_json(&h1.coverage_database().to_json().unwrap()).unwrap();
+        assert_eq!(db1.covergroups[0].items.len(), 2);
+        assert_eq!(db1.covergroups[0].items[0].id, Some(0));
+        assert_eq!(db1.covergroups[0].items[1].id, Some(1));
+        let rep1 = db1.to_report();
+        assert!((rep1.covergroups[0].items[0].coverage - 100.0).abs() < 1e-9);
+        assert!((rep1.covergroups[0].items[1].coverage - 50.0).abs() < 1e-9);
+        assert!((rep1.covergroups[0].coverage - 50.0).abs() < 1e-9);
+
+        // Load db1 into a fresh simulator with no new samples: derived `cp` (item 2)
+        // must score 50% from its own loaded bins, not 100% from hidden base `cp`.
+        let mut h2 = Heap::default();
+        h2.load_coverage_database(db1.clone());
+        h2.register_cover_type(key, Arc::clone(&desc));
+        let (base_cov, base_c, base_t) = h2.type_coverage(key, 1);
+        let (derived_cov, derived_c, derived_t) = h2.type_coverage(key, 2);
+        assert_eq!((base_c, base_t), (1, 1));
+        assert!((base_cov - 100.0).abs() < 1e-9);
+        assert_eq!((derived_c, derived_t), (1, 2));
+        assert!((derived_cov - 50.0).abs() < 1e-9);
+        let live_rep = h2.coverage_report();
+        assert!((live_rep.covergroups[0].items[0].coverage - 100.0).abs() < 1e-9);
+        assert!((live_rep.covergroups[0].items[1].coverage - 50.0).abs() < 1e-9);
+        assert!((live_rep.covergroups[0].coverage - 50.0).abs() < 1e-9);
+
+        // Run 2 hits `1` on derived `cp` (covering `d1`): offline merge reaches 100%
+        // on derived `cp` without conflating base `b0` with derived `d0`/`d1`.
+        let mut h_r2 = Heap::default();
+        h_r2.register_cover_type(key, Arc::clone(&desc));
+        let c_r2 = h_r2.new_cover_instance(key, 0, 100);
+        assert_eq!(h_r2.cover_build(c_r2), 0);
+        h_r2.set_cover_option(c_r2, 1, crate::coverage::OptionId::Weight, 0);
+        h_r2.cover_point(1, 0, 1, 0);
+        h_r2.cover_point(2, 0, 1, 0);
+        assert_eq!(h_r2.cover_sample_end(c_r2), 0);
+        let db2 = h_r2.coverage_database();
+
+        let merged = CoverageDatabase::merge_all([&db1, &db2]);
+        assert_eq!(merged.covergroups[0].items.len(), 2);
+        let merged_rep = merged.to_report();
+        assert_eq!(merged_rep.covergroups[0].items[0].bins.len(), 1);
+        assert_eq!(merged_rep.covergroups[0].items[1].bins.len(), 2);
+        assert!((merged_rep.covergroups[0].items[1].coverage - 100.0).abs() < 1e-9);
+        let diff = db1.diff(&merged);
+        assert_eq!(diff.covergroups[0].items.len(), 2);
+        assert!(diff.covergroups[0].items[0].newly_covered.is_empty());
+        assert_eq!(diff.covergroups[0].items[1].newly_covered, vec!["d1"]);
+    }
+
+    #[test]
+    fn unmatched_loaded_group_report_matches_overall_and_exported_score() {
+        use crate::coverage::OptionId;
+
+        let mut desc = TypeDescriptor::new("Other.cg_unmatched");
+        let mut p = PointDescriptor::new("cp", pt(2));
+        p.bins.push(BinDescriptor::new(
+            "lo",
+            BinValues::ranges(vec![val(0), val(1)]),
+        ));
+        p.bins.push(BinDescriptor::new(
+            "hi",
+            BinValues::ranges(vec![val(2), val(3)]),
+        ));
+        desc.points.push(p);
+        let key = type_key("$covergroup::Other::cg_unmatched");
+        let desc = Arc::new(desc);
+
+        // Source run: merge_instances = false, two instances covering opposite halves -> 50%.
+        let mut src = Heap::default();
+        src.register_cover_type(key, Arc::clone(&desc));
+        let c1 = src.new_cover_instance(key, 0, 100);
+        assert_eq!(src.cover_build(c1), 0);
+        let n1 = src.intern(b"i1");
+        src.set_cover_option(c1, 0, OptionId::Name, u64::from(n1));
+        src.cover_point(1, 0, 0, 0);
+        assert_eq!(src.cover_sample_end(c1), 0);
+
+        let c2 = src.new_cover_instance(key, 0, 100);
+        assert_eq!(src.cover_build(c2), 0);
+        let n2 = src.intern(b"i2");
+        src.set_cover_option(c2, 0, OptionId::Name, u64::from(n2));
+        src.cover_point(1, 0, 2, 0);
+        assert_eq!(src.cover_sample_end(c2), 0);
+        let db = src.coverage_database();
+        assert!(!db.covergroups[0].merge_instances);
+        assert!((db.overall_coverage() - 50.0).abs() < 1e-9);
+
+        // Load into a fresh heap that does NOT register `Other.cg_unmatched`:
+        // loaded coverage contributes merged type-level scoring (100%) consistently
+        // across overall_coverage(), coverage_report(), and exported database.
+        let mut dst = Heap::default();
+        dst.load_coverage_database(db);
+        let live_rep = dst.coverage_report();
+        let exported_rep = dst.coverage_database().to_report();
+        assert!((dst.overall_coverage() - 100.0).abs() < 1e-9);
+        assert!((live_rep.coverage - 100.0).abs() < 1e-9);
+        assert!((live_rep.covergroups[0].coverage - 100.0).abs() < 1e-9);
+        assert!((live_rep.covergroups[0].items[0].coverage - 100.0).abs() < 1e-9);
+        assert!((live_rep.covergroups[0].instances[0].coverage - 50.0).abs() < 1e-9);
+        assert!((live_rep.covergroups[0].instances[1].coverage - 50.0).abs() < 1e-9);
+        assert_eq!(exported_rep, live_rep);
     }
 }

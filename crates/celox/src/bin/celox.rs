@@ -812,11 +812,11 @@ fn run_sv(
             )?
             let compile_elapsed = compile_start.elapsed();
             report_warnings(simulation.warnings())?;
-            for db in preloaded_coverage_dbs {
-                simulation.load_coverage_database(db);
-            }
             let mut execute_counts = None;
             let (result, execute_elapsed) = if let Some(port) = arguments.cdsp {
+                for db in preloaded_coverage_dbs {
+                    simulation.load_coverage_database(db);
+                }
                 // A port that cannot be opened ends the command before the run.
                 let listener = cdsp::listen(port)?;
                 let start = std::time::Instant::now();
@@ -827,6 +827,9 @@ fn run_sv(
                 let progress = checkpoint
                     .map(|saved| system_checkpoint::install(&mut simulation, saved))
                     .transpose()?;
+                for db in preloaded_coverage_dbs {
+                    simulation.load_coverage_database(db);
+                }
                 let mut saves = StateSaves::new(
                     &simulation,
                     arguments.design.signal_root(),

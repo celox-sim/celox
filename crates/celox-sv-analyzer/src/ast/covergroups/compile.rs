@@ -304,17 +304,6 @@ pub(in crate::ast) fn point_name(
     }
 }
 
-/// The coverpoints of `declaration` in declaration order: coverpoint `k` is
-/// item `k + 1` of the type.
-pub(in crate::ast) fn coverpoints(
-    declaration: &CovergroupDeclaration,
-) -> impl Iterator<Item = &Coverpoint> {
-    declaration.items.iter().filter_map(|item| match item {
-        CoverageItem::Coverpoint(coverpoint) => Some(coverpoint),
-        _ => None,
-    })
-}
-
 /// The crosses of `declaration` in declaration order.
 pub(in crate::ast) fn crosses(declaration: &CovergroupDeclaration) -> impl Iterator<Item = &Cross> {
     declaration.items.iter().filter_map(|item| match item {
@@ -351,14 +340,20 @@ pub(in crate::ast) fn cross_name(cross: &Cross, position: usize) -> String {
 /// follow them.
 pub(in crate::ast) struct Layout<'x> {
     pub declared: Vec<&'x Coverpoint>,
+    /// Index into `declaration.items` of each declared coverpoint.
+    pub declared_item_indices: Vec<usize>,
     /// The variable of each implicit coverpoint, which is its name, with the
     /// cross item that first names it.
     pub implicit: Vec<(String, ExprId)>,
+    /// Index into `declaration.items` of the cross that introduced each implicit coverpoint.
+    pub implicit_item_indices: Vec<usize>,
     /// The names of the coverpoints, declared and implicit: those that
     /// reports alone show are `None` (19.5).
     pub names: Vec<Option<String>>,
     /// The crosses with the coverpoints of their items, by index.
     pub crosses: Vec<(&'x Cross, Vec<u32>)>,
+    /// Index into `declaration.items` of each cross.
+    pub cross_item_indices: Vec<usize>,
     /// Overridden base coverpoints kept only for surviving base crosses (19.4.1).
     pub hidden_points: Vec<usize>,
     /// Per-cross coverpoint bindings inherited from earlier declarations in a
@@ -381,7 +376,14 @@ impl<'x> Layout<'x> {
         hidden_points: &[usize],
         cross_bindings: &[std::collections::BTreeMap<String, usize>],
     ) -> Self {
-        let declared: Vec<&Coverpoint> = coverpoints(declaration).collect();
+        let mut declared = Vec::new();
+        let mut declared_item_indices = Vec::new();
+        for (item_idx, item) in declaration.items.iter().enumerate() {
+            if let CoverageItem::Coverpoint(cp) = item {
+                declared.push(cp);
+                declared_item_indices.push(item_idx);
+            }
+        }
         let mut names: Vec<Option<String>> = declared
             .iter()
             .enumerate()
@@ -391,8 +393,14 @@ impl<'x> Layout<'x> {
             })
             .collect();
         let mut implicit = Vec::new();
+        let mut implicit_item_indices = Vec::new();
         let mut crossed = Vec::new();
-        for (cross_idx, cross) in crosses(declaration).enumerate() {
+        let mut cross_item_indices = Vec::new();
+        let mut cross_idx = 0usize;
+        for (decl_item_idx, decl_item) in declaration.items.iter().enumerate() {
+            let CoverageItem::Cross(cross) = decl_item else {
+                continue;
+            };
             let mut points = Vec::new();
             let bound = cross_bindings.get(cross_idx);
             for &item in &cross.items {
@@ -410,18 +418,24 @@ impl<'x> Layout<'x> {
                     None => {
                         names.push(Some(name.clone()));
                         implicit.push((name, item));
+                        implicit_item_indices.push(decl_item_idx);
                         names.len() - 1
                     }
                 };
                 points.push(index as u32);
             }
             crossed.push((cross, points));
+            cross_item_indices.push(decl_item_idx);
+            cross_idx += 1;
         }
         Self {
             declared,
+            declared_item_indices,
             implicit,
+            implicit_item_indices,
             names,
             crosses: crossed,
+            cross_item_indices,
             hidden_points: hidden_points.to_vec(),
             cross_bindings: cross_bindings.to_vec(),
         }
@@ -814,12 +828,16 @@ pub(super) fn merge_extended(
     base: &CovergroupDeclaration,
     base_hidden: &[usize],
     base_cross_bindings: &[std::collections::BTreeMap<String, usize>],
+    base_owner: &str,
+    base_item_owners: &[String],
     ext: &CovergroupDeclaration,
+    ext_owner: &str,
     display: &str,
 ) -> Converted<(
     CovergroupDeclaration,
     Vec<usize>,
     Vec<std::collections::BTreeMap<String, usize>>,
+    Vec<String>,
 )> {
     // Validate `ext` doesn't duplicate options or item names within itself.
     let mut ext_options: HashSet<(bool, String)> = HashSet::default();
@@ -923,13 +941,18 @@ pub(super) fn merge_extended(
     }
 
     let mut merged_items = Vec::new();
+    let mut merged_item_owners = Vec::new();
     let mut hidden_points = Vec::new();
     let mut pt_remap: HashMap<usize, usize> = HashMap::default();
     let mut kept_cross_old_bindings = Vec::new();
     let mut base_point_idx = 0usize;
     let mut merged_point_idx = 0usize;
     let mut base_cross_idx = 0usize;
-    for item in &base.items {
+    for (base_item_idx, item) in base.items.iter().enumerate() {
+        let item_owner = base_item_owners
+            .get(base_item_idx)
+            .map(String::as_str)
+            .unwrap_or(base_owner);
         match item {
             CoverageItem::Option(option) => {
                 let key = (
@@ -938,6 +961,7 @@ pub(super) fn merge_extended(
                 );
                 if !ext_options.contains(&key) {
                     merged_items.push(item.clone());
+                    merged_item_owners.push(item_owner.to_owned());
                 }
             }
             CoverageItem::Coverpoint(cp) => {
@@ -949,11 +973,13 @@ pub(super) fn merge_extended(
                         hidden_points.push(merged_point_idx);
                         pt_remap.insert(base_point_idx, merged_point_idx);
                         merged_items.push(item.clone());
+                        merged_item_owners.push(item_owner.to_owned());
                         merged_point_idx += 1;
                     }
                 } else {
                     pt_remap.insert(base_point_idx, merged_point_idx);
                     merged_items.push(item.clone());
+                    merged_item_owners.push(item_owner.to_owned());
                     merged_point_idx += 1;
                 }
                 base_point_idx += 1;
@@ -966,6 +992,7 @@ pub(super) fn merge_extended(
                 });
                 if !overridden {
                     merged_items.push(item.clone());
+                    merged_item_owners.push(item_owner.to_owned());
                     kept_cross_old_bindings
                         .push(surviving_cross_bindings.remove(&idx).unwrap_or_default());
                 }
@@ -983,7 +1010,10 @@ pub(super) fn merge_extended(
                     .collect()
             })
             .collect();
-    merged_items.extend(ext.items.iter().cloned());
+    for item in &ext.items {
+        merged_items.push(item.clone());
+        merged_item_owners.push(ext_owner.to_owned());
+    }
 
     let merged = CovergroupDeclaration {
         name: ext.name.clone(),
@@ -993,7 +1023,12 @@ pub(super) fn merge_extended(
         header: ext.header,
         tokens: ext.tokens,
     };
-    Ok((merged, hidden_points, merged_cross_bindings))
+    Ok((
+        merged,
+        hidden_points,
+        merged_cross_bindings,
+        merged_item_owners,
+    ))
 }
 
 /// What the items of covergroup `declaration`, shown as `display`, are to

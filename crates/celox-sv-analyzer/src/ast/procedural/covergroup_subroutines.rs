@@ -94,6 +94,17 @@ struct Parts {
     result: Option<Type>,
 }
 
+/// Outer enclosing scope tables captured before entering a derived class's
+/// specialization, so inherited `covergroup extends` items can resolve their
+/// declaring base class's lexical scope (IEEE 1800-2023 19.4.1).
+#[derive(Clone, Copy)]
+pub(super) struct OuterScope<'x> {
+    pub declaration_env: &'x ConstEnv,
+    pub type_aliases: &'x TypeAliases,
+    pub item_dimensions: &'x PackedDimensions,
+    pub literals: &'x HashMap<String, Expr>,
+}
+
 /// Where the subroutines of a covergroup type are made: the scope that
 /// declares it.
 struct Site<'x> {
@@ -102,6 +113,7 @@ struct Site<'x> {
     declaration_env: &'x ConstEnv,
     item_dimensions: &'x PackedDimensions,
     literals: &'x HashMap<String, Expr>,
+    outer: OuterScope<'x>,
     item: &'x generate::Item,
     /// The class of an embedded covergroup.
     class: Option<&'x classes::Class>,
@@ -110,6 +122,133 @@ struct Site<'x> {
 impl Site<'_> {
     fn declaration(&self) -> &CovergroupDeclaration {
         self.model.declaration(self.tree.declarations())
+    }
+
+    /// The declaring class of item `item_idx` in `self.declaration().items`,
+    /// when this is an extended embedded covergroup (`covergroup extends`).
+    fn item_owner(&self, item_idx: usize) -> Option<&str> {
+        self.model.item_owners.get(item_idx).map(String::as_str)
+    }
+
+    /// Run `f` with `builder` and `Site` switched to the lexical class scope
+    /// of `owner` when `owner` differs from `self.class`. Restores `builder`'s
+    /// scope tables unconditionally on exit.
+    fn with_owner_scope<R>(
+        &self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        owner: Option<&str>,
+        f: impl FnOnce(&Site<'_>, &mut BodyBuilder<'_, '_, '_>) -> Converted<R>,
+    ) -> Converted<R> {
+        let Some(owner_name) = owner else {
+            return f(self, builder);
+        };
+        let Some(current) = self.class else {
+            return f(self, builder);
+        };
+        if current.name == owner_name {
+            return f(self, builder);
+        }
+        let (owner_env, owner_aliases) = classes::specializations::scope(
+            builder.session,
+            owner_name,
+            self.outer.declaration_env,
+            self.outer.type_aliases,
+        );
+        let (owner_dims, owner_literals) = classes::specializations::body_scope(
+            builder.session,
+            owner_name,
+            self.outer.item_dimensions,
+            self.outer.literals,
+        );
+        let owner_class = classes::class(
+            self.tree,
+            builder.session,
+            owner_name,
+            &owner_env,
+            &owner_aliases,
+        )?;
+        let this_unique = builder.names.lookup(classes::THIS).map(str::to_owned);
+        let locator_locals = builder.dims.locator_locals.take();
+        let mut saved_dims = std::mem::replace(&mut builder.dims, owner_dims.clone());
+        builder.dims.locator_locals = locator_locals;
+        let saved_type_aliases = std::mem::replace(
+            &mut builder.type_aliases,
+            (*owner_dims.type_aliases).clone(),
+        );
+        let saved_names = std::mem::replace(
+            &mut builder.names,
+            Names {
+                scopes: vec![Scope {
+                    entries: Vec::new(),
+                    shadowed_types: Vec::new(),
+                }],
+                local_constants: HashMap::default(),
+            },
+        );
+        builder.push_scope();
+        builder.enter_class_scope(&owner_class);
+        if let Some(this_unique) = this_unique {
+            let owner_handle = classes::handle(&mut builder.session.types, owner_name);
+            builder.bind_as(classes::THIS, &owner_handle, &this_unique);
+        }
+        for scope in saved_names.scopes.iter().skip(2) {
+            builder.push_scope();
+            for entry in &scope.entries {
+                if let Some(unique) = &entry.unique {
+                    let packed = saved_dims
+                        .get(&entry.source)
+                        .map_or(0, |shape| shape.packed.len());
+                    let new_entry =
+                        builder.take_binding(&entry.source, Some(unique.clone()), packed);
+                    if let Some(shape) = saved_dims.get(&entry.source).cloned() {
+                        builder.dims.insert(entry.source.clone(), shape);
+                    }
+                    if let Some(&signed) = saved_dims.expression_signedness.get(&entry.source) {
+                        builder
+                            .dims
+                            .expression_signedness
+                            .insert(entry.source.clone(), signed);
+                    }
+                    builder
+                        .names
+                        .scopes
+                        .last_mut()
+                        .expect("a body always has a scope")
+                        .entries
+                        .push(new_entry);
+                }
+            }
+        }
+        let owner_site = Site {
+            declaration_env: &owner_env,
+            item_dimensions: &owner_dims,
+            literals: &owner_literals,
+            class: Some(&owner_class),
+            ..*self
+        };
+        let result = f(&owner_site, builder);
+        saved_dims.locator_locals = builder.dims.locator_locals.take();
+        builder.dims = saved_dims;
+        builder.type_aliases = saved_type_aliases;
+        builder.names = saved_names;
+        result
+    }
+
+    /// Substitute class-scoped constants in statements generated inside an
+    /// extended covergroup item before returning to the derived class scope.
+    fn substitute_owner_stmts(&self, builder: &mut BodyBuilder<'_, '_, '_>, stmts: &mut [Stmt]) {
+        if self.model.item_owners.is_empty() {
+            return;
+        }
+        for stmt in stmts {
+            substitute_stmt_constants(
+                self.tree,
+                builder.session,
+                stmt,
+                self.declaration_env,
+                self.literals,
+            );
+        }
     }
 
     /// Subroutine `parts` of the type: `body` makes its statements from its
@@ -161,27 +300,42 @@ impl Site<'_> {
         });
         // A default is bound before the formals, which could hide the
         // names it reads (IEEE 1800-2023 13.5.3).
-        let defaults = parts
-            .formals
-            .iter()
-            .map(|formal| {
-                formal
-                    .default
-                    .map(|root| {
-                        let mut value = expression_binding::bind_value(
-                            root,
-                            tree.declarations(),
-                            tree,
-                            builder.session,
-                            &builder.dims,
-                            None,
-                        )?;
-                        builder.names.rename_expr(&mut value);
-                        Ok(value)
+        let defaults = self.with_owner_scope(
+            &mut builder,
+            self.model.header_owner.as_deref(),
+            |scoped, builder| {
+                parts
+                    .formals
+                    .iter()
+                    .map(|formal| {
+                        formal
+                            .default
+                            .map(|root| {
+                                let mut value = expression_binding::bind_value(
+                                    root,
+                                    tree.declarations(),
+                                    tree,
+                                    builder.session,
+                                    &builder.dims,
+                                    None,
+                                )?;
+                                builder.names.rename_expr(&mut value);
+                                if !scoped.model.item_owners.is_empty() {
+                                    value = substitute_expr_constants_with_parameter_literals(
+                                        tree,
+                                        builder.session,
+                                        value,
+                                        scoped.declaration_env,
+                                        scoped.literals,
+                                    );
+                                }
+                                Ok(value)
+                            })
+                            .transpose()
                     })
-                    .transpose()
-            })
-            .collect::<Converted<Vec<_>>>()?;
+                    .collect::<Converted<Vec<_>>>()
+            },
+        )?;
         builder.push_scope();
         for (formal, default) in parts.formals.into_iter().zip(defaults) {
             let name = builder.declare(&formal.name, formal.r#type.clone());
@@ -217,9 +371,14 @@ impl Site<'_> {
             sensitivity_body: Vec::new(),
             class_member: false,
         };
+        let (post_env, post_literals) = if self.model.item_owners.is_empty() {
+            (declaration_env, literals)
+        } else {
+            (self.outer.declaration_env, self.outer.literals)
+        };
         for stmt in &mut subroutine.body {
             qualify_stmt(item, stmt);
-            substitute_stmt_constants(tree, builder.session, stmt, declaration_env, literals);
+            substitute_stmt_constants(tree, builder.session, stmt, post_env, post_literals);
         }
         for param in &mut subroutine.params {
             if let Some(default) = &mut param.default {
@@ -229,7 +388,7 @@ impl Site<'_> {
                     builder.session,
                     default.clone(),
                     &item.env,
-                    literals,
+                    post_literals,
                 );
             }
         }
@@ -1043,199 +1202,258 @@ fn prepare_crosses(
     let mut envs = Vec::new();
     let mut lowered = Vec::new();
     let mut cross_index = 0usize;
-    for item in &site.declaration().items {
+    for (item_idx, item) in site.declaration().items.iter().enumerate() {
         let celox_sv_syntax::CoverageItem::Cross(cross) = item else {
             continue;
         };
         let cross_points = &layout.crosses[cross_index].1;
-        let mut used_names = HashSet::default();
-        let fields: Vec<(String, Type, Option<Expr>)> = cross_points
-            .iter()
-            .enumerate()
-            .map(|(pos, &pt)| {
-                let base = sampled.points[pt as usize].name.clone();
-                let field_name = if used_names.insert(base.clone()) {
-                    base
-                } else {
-                    format!("${pos}")
+        let owner = site.item_owner(item_idx);
+        let (env, subs) = match (owner, site.class) {
+            (Some(owner_name), Some(current)) if current.name != owner_name => {
+                let (owner_env, owner_aliases) = classes::specializations::scope(
+                    session,
+                    owner_name,
+                    site.outer.declaration_env,
+                    site.outer.type_aliases,
+                );
+                let (owner_dims, owner_literals) = classes::specializations::body_scope(
+                    session,
+                    owner_name,
+                    site.outer.item_dimensions,
+                    site.outer.literals,
+                );
+                let owner_class =
+                    classes::class(site.tree, session, owner_name, &owner_env, &owner_aliases)?;
+                let owner_object = Some(classes::handle(&mut session.types, owner_name));
+                let owner_site = Site {
+                    declaration_env: &owner_env,
+                    item_dimensions: &owner_dims,
+                    literals: &owner_literals,
+                    class: Some(&owner_class),
+                    ..*site
                 };
-                (field_name, sampled.items[pt as usize].clone(), None)
-            })
-            .collect();
-        let owner: Arc<str> =
-            format!("{}::$cross{cross_index}::CrossValType", site.model.name).into();
-        let mut val_type = unpacked_structs::native_type(
-            &site.tree.functions,
-            owner,
-            None,
-            fields,
-            site.declaration_env,
-        )
-        .ok_or_else(|| {
-            unsupported(
-                "covergroup CrossValType for these coverpoint types (IEEE 1800-2023 19.6.1.3)",
-            )
-        })?;
-        semantic_types::bind_declared(
-            &mut session.types,
-            &site.tree.functions,
-            &mut val_type,
-            site.declaration_env,
-        );
-        let queue_type =
-            containers::queue_of(val_type.clone(), site.tree, session, site.item_dimensions)?;
-
-        let mut cross_aliases = site.item_dimensions.type_aliases.clone();
-        cross_aliases.insert("CrossValType".to_owned(), val_type.clone());
-        cross_aliases.insert("CrossQueueType".to_owned(), queue_type.clone());
-
-        let mut functions: HashMap<String, CrossFunction> = HashMap::default();
-        let mut parsed: Vec<(
-            &celox_sv_syntax::Subroutine,
-            String,
-            String,
-            Vec<(String, ParamDirection, Type, Option<ExprId>)>,
-            Option<Type>,
-        )> = Vec::new();
-        for body_item in &cross.body_items {
-            let CrossItem::Function(func) = body_item else {
-                continue;
-            };
-            let fn_name = instances::normalize_identifier(&func.name.spelling);
-            let mangled = format!("{}::$cross{cross_index}::{fn_name}", site.model.name);
-            let params = subroutines::subroutine_param_declarations(
-                func,
-                site.tree,
-                session,
-                &site.item_dimensions.const_env,
-                &cross_aliases,
-            )?;
-            let mut formal_names = HashSet::default();
-            if let Some((dup, ..)) = params
-                .iter()
-                .find(|(n, ..)| !formal_names.insert(n.as_str()))
-            {
-                return Err(unsupported(format!("duplicate function argument `{dup}`")));
+                prepare_one_cross(
+                    &owner_site,
+                    session,
+                    state,
+                    sampled,
+                    &owner_object,
+                    cross,
+                    cross_index,
+                    cross_points,
+                )?
             }
-            let return_type = match func.return_type {
-                Some(id)
-                    if matches!(
-                        native.data_type(id).kind,
-                        celox_sv_syntax::DataTypeKind::Implicit
-                    ) =>
-                {
-                    Some(type_binding::implicit_subroutine_type(
-                        id,
-                        site.tree,
-                        session,
-                        &site.item_dimensions.const_env,
-                        &cross_aliases,
-                    )?)
-                }
-                Some(id) => type_binding::procedural_type(
+            _ => prepare_one_cross(
+                site,
+                session,
+                state,
+                sampled,
+                object,
+                cross,
+                cross_index,
+                cross_points,
+            )?,
+        };
+        envs.push(env);
+        lowered.extend(subs);
+        cross_index += 1;
+    }
+    Ok((envs, lowered))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_one_cross(
+    site: &Site<'_>,
+    session: &mut Session,
+    state: &mut BodyState<'_>,
+    sampled: &Sampled,
+    object: &Option<Type>,
+    cross: &celox_sv_syntax::Cross,
+    cross_index: usize,
+    cross_points: &[u32],
+) -> Converted<(CrossEnv, Vec<Subroutine>)> {
+    let native = site.tree.declarations();
+    let mut lowered = Vec::new();
+    let mut used_names = HashSet::default();
+    let fields: Vec<(String, Type, Option<Expr>)> = cross_points
+        .iter()
+        .enumerate()
+        .map(|(pos, &pt)| {
+            let base = sampled.points[pt as usize].name.clone();
+            let field_name = if used_names.insert(base.clone()) {
+                base
+            } else {
+                format!("${pos}")
+            };
+            (field_name, sampled.items[pt as usize].clone(), None)
+        })
+        .collect();
+    let owner: Arc<str> = format!("{}::$cross{cross_index}::CrossValType", site.model.name).into();
+    let mut val_type = unpacked_structs::native_type(
+        &site.tree.functions,
+        owner,
+        None,
+        fields,
+        site.declaration_env,
+    )
+    .ok_or_else(|| {
+        unsupported("covergroup CrossValType for these coverpoint types (IEEE 1800-2023 19.6.1.3)")
+    })?;
+    semantic_types::bind_declared(
+        &mut session.types,
+        &site.tree.functions,
+        &mut val_type,
+        site.declaration_env,
+    );
+    let queue_type =
+        containers::queue_of(val_type.clone(), site.tree, session, site.item_dimensions)?;
+
+    let mut cross_aliases = site.item_dimensions.type_aliases.clone();
+    cross_aliases.insert("CrossValType".to_owned(), val_type.clone());
+    cross_aliases.insert("CrossQueueType".to_owned(), queue_type.clone());
+
+    let mut functions: HashMap<String, CrossFunction> = HashMap::default();
+    let mut parsed: Vec<(
+        &celox_sv_syntax::Subroutine,
+        String,
+        String,
+        Vec<(String, ParamDirection, Type, Option<ExprId>)>,
+        Option<Type>,
+    )> = Vec::new();
+    for body_item in &cross.body_items {
+        let CrossItem::Function(func) = body_item else {
+            continue;
+        };
+        let fn_name = instances::normalize_identifier(&func.name.spelling);
+        let mangled = format!("{}::$cross{cross_index}::{fn_name}", site.model.name);
+        let params = subroutines::subroutine_param_declarations(
+            func,
+            site.tree,
+            session,
+            &site.item_dimensions.const_env,
+            &cross_aliases,
+        )?;
+        let mut formal_names = HashSet::default();
+        if let Some((dup, ..)) = params
+            .iter()
+            .find(|(n, ..)| !formal_names.insert(n.as_str()))
+        {
+            return Err(unsupported(format!("duplicate function argument `{dup}`")));
+        }
+        let return_type = match func.return_type {
+            Some(id)
+                if matches!(
+                    native.data_type(id).kind,
+                    celox_sv_syntax::DataTypeKind::Implicit
+                ) =>
+            {
+                Some(type_binding::implicit_subroutine_type(
                     id,
-                    native,
                     site.tree,
                     session,
                     &site.item_dimensions.const_env,
                     &cross_aliases,
-                )?,
-                None => None,
-            };
-            let cross_ctx = PackedDimensions::new(
-                HashMap::default(),
-                &site.item_dimensions.const_env,
-                &cross_aliases,
-            );
-            let return_type = return_type
-                .map(|ty| {
-                    unpacked_structs::record_array_storage(
-                        ty,
-                        site.tree,
-                        &session.types,
-                        &cross_ctx,
-                    )
-                })
-                .transpose()?;
-            let arguments = params
-                .iter()
-                .map(|(n, direction, _, default)| FunctionArgumentMetadata {
-                    name: n.clone(),
-                    direction: *direction,
-                    has_default: default.is_some(),
-                })
-                .collect();
-            let return_meta = FunctionReturnMetadata::from_type(
+                )?)
+            }
+            Some(id) => type_binding::procedural_type(
+                id,
+                native,
                 site.tree,
                 session,
-                return_type.as_ref(),
-                arguments,
-                &cross_ctx,
-            );
-            let param_shapes = Arc::new(
-                params
-                    .iter()
-                    .map(|(_, _, ty, _)| dimensions_from_type(ty))
-                    .collect::<Vec<_>>(),
-            );
-            let directions = params.iter().map(|(_, dir, _, _)| *dir).collect::<Vec<_>>();
-            let param_names = params
+                &site.item_dimensions.const_env,
+                &cross_aliases,
+            )?,
+            None => None,
+        };
+        let cross_ctx = PackedDimensions::new(
+            HashMap::default(),
+            &site.item_dimensions.const_env,
+            &cross_aliases,
+        );
+        let return_type = return_type
+            .map(|ty| {
+                unpacked_structs::record_array_storage(ty, site.tree, &session.types, &cross_ctx)
+            })
+            .transpose()?;
+        let arguments = params
+            .iter()
+            .map(|(n, direction, _, default)| FunctionArgumentMetadata {
+                name: n.clone(),
+                direction: *direction,
+                has_default: default.is_some(),
+            })
+            .collect();
+        let return_meta = FunctionReturnMetadata::from_type(
+            site.tree,
+            session,
+            return_type.as_ref(),
+            arguments,
+            &cross_ctx,
+        );
+        let param_shapes = Arc::new(
+            params
                 .iter()
-                .map(|(n, _, _, _)| n.clone())
-                .collect::<Vec<_>>();
-            functions.insert(
-                fn_name.clone(),
-                CrossFunction {
-                    mangled: mangled.clone(),
-                    return_meta,
-                    param_shapes,
-                    directions,
-                    param_names,
-                },
-            );
-            parsed.push((func, fn_name, mangled, params, return_type));
-        }
+                .map(|(_, _, ty, _)| dimensions_from_type(ty))
+                .collect::<Vec<_>>(),
+        );
+        let directions = params.iter().map(|(_, dir, _, _)| *dir).collect::<Vec<_>>();
+        let param_names = params
+            .iter()
+            .map(|(n, _, _, _)| n.clone())
+            .collect::<Vec<_>>();
+        functions.insert(
+            fn_name.clone(),
+            CrossFunction {
+                mangled: mangled.clone(),
+                return_meta,
+                param_shapes,
+                directions,
+                param_names,
+            },
+        );
+        parsed.push((func, fn_name, mangled, params, return_type));
+    }
 
-        if !parsed.is_empty() {
-            let mut cross_dims = site.item_dimensions.clone();
-            cross_dims.type_aliases = cross_aliases.clone();
-            for (fn_name, info) in &functions {
-                cross_dims
-                    .function_return_types
-                    .insert(fn_name.clone(), info.return_meta.clone());
-                Arc::make_mut(&mut cross_dims.subroutine_param_shapes)
-                    .insert(fn_name.clone(), Arc::clone(&info.param_shapes));
-                Arc::make_mut(&mut cross_dims.subroutine_directions)
-                    .insert(fn_name.clone(), info.directions.clone());
-                Arc::make_mut(&mut cross_dims.subroutine_param_names)
-                    .insert(fn_name.clone(), info.param_names.clone());
-            }
-            for (func, fn_name, mangled, params, return_type) in parsed {
-                let sub = lower_cross_function(
-                    site,
-                    session,
-                    state,
-                    &cross_dims,
-                    &functions,
-                    object,
-                    func,
-                    &fn_name,
-                    &mangled,
-                    params,
-                    return_type,
-                )?;
-                lowered.push(sub);
-            }
+    if !parsed.is_empty() {
+        let mut cross_dims = site.item_dimensions.clone();
+        cross_dims.type_aliases = cross_aliases.clone();
+        for (fn_name, info) in &functions {
+            cross_dims
+                .function_return_types
+                .insert(fn_name.clone(), info.return_meta.clone());
+            Arc::make_mut(&mut cross_dims.subroutine_param_shapes)
+                .insert(fn_name.clone(), Arc::clone(&info.param_shapes));
+            Arc::make_mut(&mut cross_dims.subroutine_directions)
+                .insert(fn_name.clone(), info.directions.clone());
+            Arc::make_mut(&mut cross_dims.subroutine_param_names)
+                .insert(fn_name.clone(), info.param_names.clone());
         }
+        for (func, fn_name, mangled, params, return_type) in parsed {
+            let sub = lower_cross_function(
+                site,
+                session,
+                state,
+                &cross_dims,
+                &functions,
+                object,
+                func,
+                &fn_name,
+                &mangled,
+                params,
+                return_type,
+            )?;
+            lowered.push(sub);
+        }
+    }
 
-        envs.push(CrossEnv {
+    Ok((
+        CrossEnv {
             val_type,
             queue_type,
             functions,
-        });
-        cross_index += 1;
-    }
-    Ok((envs, lowered))
+        },
+        lowered,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1500,6 +1718,7 @@ pub(super) fn lower(
     declaration_env: &ConstEnv,
     item_dimensions: &PackedDimensions,
     literals: &HashMap<String, Expr>,
+    outer: Option<OuterScope<'_>>,
     state: &mut BodyState<'_>,
     item: &generate::Item,
     class: Option<&classes::Class>,
@@ -1510,12 +1729,19 @@ pub(super) fn lower(
         return Ok(Vec::new());
     }
     covergroups::name_subroutines(session, model);
+    let outer = outer.unwrap_or(OuterScope {
+        declaration_env,
+        type_aliases: &item_dimensions.type_aliases,
+        item_dimensions,
+        literals,
+    });
     let site = Site {
         model,
         tree,
         declaration_env,
         item_dimensions,
         literals,
+        outer,
         item,
         class,
     };
@@ -1767,6 +1993,7 @@ pub(in crate::ast) fn scope_subroutines(
             &item.env,
             item_dimensions,
             literals,
+            None,
             state,
             item,
             None,

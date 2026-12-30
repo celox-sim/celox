@@ -10528,4 +10528,161 @@ endmodule
         assert_eq!(sim.get(sim.signal("e2_dx")), BigUint::from(50u32));
         assert_eq!(sim.get(sim.signal("e2_ex")), BigUint::from(75u32));
     }
+
+    /// 19.4.1: inherited coverpoint expressions, guards, bin bounds, local/static
+    /// class members, and `this.` accesses must retain their declaring base class's
+    /// lexical bindings when a derived class hides members with the same names.
+    fn covergroup_extends_preserves_lexical_class_bindings(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int b_v_cov, output int b_this_cov, output int b_sec_cov,
+           output int b_st_cov, output int d_v_cov, output int done);
+    class B;
+        localparam int K = 1;
+        bit [3:0] v = 4'd1;
+        local bit [3:0] secret = 4'd2;
+        static bit [3:0] st = 4'd3;
+        bit en = 1'b1;
+
+        covergroup cg;
+            cp_bv: coverpoint v iff (en) { bins target = {K}; }
+            cp_bthis: coverpoint this.v { bins target = {K}; }
+            cp_bsec: coverpoint secret { bins target = {4'd2}; }
+            cp_bst: coverpoint st { bins target = {4'd3}; }
+        endgroup
+
+        function new();
+            cg = new;
+        endfunction
+    endclass
+
+    class D extends B;
+        localparam int K = 9;
+        bit [3:0] v = 4'd9;   // hides B::v
+        static bit [3:0] st = 4'd7; // hides B::st
+        bit en = 1'b0;        // hides B::en (would disable cp_bv if rebound to D::en!)
+
+        covergroup extends cg;
+            cp_dv: coverpoint v iff (!en) { bins target = {K}; }
+        endgroup
+
+        function new();
+            super.new();
+        endfunction
+    endclass
+
+    D d;
+    initial begin
+        d = new;
+        d.cg.sample();
+        b_v_cov = int'(d.cg.cp_bv.get_inst_coverage());
+        b_this_cov = int'(d.cg.cp_bthis.get_inst_coverage());
+        b_sec_cov = int'(d.cg.cp_bsec.get_inst_coverage());
+        b_st_cov = int'(d.cg.cp_bst.get_inst_coverage());
+        d_v_cov = int'(d.cg.cp_dv.get_inst_coverage());
+        done = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("b_v_cov")), BigUint::from(100u32));
+        assert_eq!(sim.get(sim.signal("b_this_cov")), BigUint::from(100u32));
+        assert_eq!(sim.get(sim.signal("b_sec_cov")), BigUint::from(100u32));
+        assert_eq!(sim.get(sim.signal("b_st_cov")), BigUint::from(100u32));
+        assert_eq!(sim.get(sim.signal("d_v_cov")), BigUint::from(100u32));
+    }
+
+    /// 19.4.1 + 19.9: saving and loading a coverage database for an extended
+    /// covergroup that overrides a coverpoint referenced by a base cross must keep
+    /// the hidden base coverpoint and derived coverpoint distinct.
+    fn covergroup_extends_overridden_coverpoint_db_roundtrip(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("ext_override.ccdb");
+            let db_lit = db_path.to_string_lossy().replace('\\', "/");
+            let source = format!(
+                r#"`timescale 1ns/1ns
+module Top(output int cov_run1, output int done);
+    class B;
+        bit [1:0] a, b;
+        covergroup cg;
+            cp: coverpoint a {{ bins b0 = {{0}}; }}
+            cw: coverpoint b {{ bins w0 = {{0}}; }}
+            bx: cross cp, cw;
+        endgroup
+        function new(); cg = new; endfunction
+    endclass
+    class D extends B;
+        covergroup extends cg;
+            cp: coverpoint a {{
+                bins d0 = {{0}};
+                bins d1 = {{1}};
+            }}
+        endgroup
+        function new(); super.new(); endfunction
+    endclass
+    D d;
+    initial begin
+        $set_coverage_db_name("{db_lit}");
+        d = new;
+        d.a = 0; d.b = 0; d.cg.sample();
+        // Base cp is 100% (1/1, hidden weight 0), derived cp is 50% (1/2).
+        cov_run1 = int'(d.cg.cp.get_coverage());
+        done = 1;
+        $finish;
+    end
+endmodule
+"#
+            );
+        }
+        @build simulation(&source).four_state(false);
+        sim.run_until(5).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("cov_run1")), BigUint::from(50u32));
+
+        // Reload the exported DB into a fresh simulation and confirm derived `cp`
+        // still reports 50% (not 100% from hidden base `cp`).
+        let source_load = format!(
+            r#"`timescale 1ns/1ns
+module Top(output int cov_loaded, output int done);
+    class B;
+        bit [1:0] a, b;
+        covergroup cg;
+            cp: coverpoint a {{ bins b0 = {{0}}; }}
+            cw: coverpoint b {{ bins w0 = {{0}}; }}
+            bx: cross cp, cw;
+        endgroup
+        function new(); cg = new; endfunction
+    endclass
+    class D extends B;
+        covergroup extends cg;
+            cp: coverpoint a {{
+                bins d0 = {{0}};
+                bins d1 = {{1}};
+            }}
+        endgroup
+        function new(); super.new(); endfunction
+    endclass
+    D d;
+    initial begin
+        $load_coverage_db("{db_lit}");
+        d = new;
+        cov_loaded = int'(d.cg.cp.get_coverage());
+        done = 1;
+        $finish;
+    end
+endmodule
+"#
+        );
+        let mut sim2 = simulation(&source_load)
+            .four_state(false)
+            .build_interpreter()
+            .unwrap();
+        sim2.run_until(5).unwrap();
+        assert_eq!(sim2.get(sim2.signal("done")), BigUint::from(1u32));
+        assert_eq!(sim2.get(sim2.signal("cov_loaded")), BigUint::from(50u32));
+    }
 }

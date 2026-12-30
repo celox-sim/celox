@@ -683,11 +683,20 @@ pub(super) fn body(
         &model.cross_bindings,
     );
     let mut typed_points = Vec::new();
+    let mut point_owners: Vec<Option<&str>> = Vec::new();
     for (index, coverpoint) in layout.declared.iter().enumerate() {
-        typed_points.push(typed(site, builder, coverpoint, index + 1)?);
+        let owner = site.item_owner(layout.declared_item_indices[index]);
+        point_owners.push(owner);
+        typed_points.push(site.with_owner_scope(builder, owner, |scoped, builder| {
+            typed(scoped, builder, coverpoint, index + 1)
+        })?);
     }
-    for (name, expression) in &layout.implicit {
-        typed_points.push(implicit(site, builder, name, *expression)?);
+    for (imp_idx, (name, expression)) in layout.implicit.iter().enumerate() {
+        let owner = site.item_owner(layout.implicit_item_indices[imp_idx]);
+        point_owners.push(owner);
+        typed_points.push(site.with_owner_scope(builder, owner, |scoped, builder| {
+            implicit(scoped, builder, name, *expression)
+        })?);
     }
     // A `with` filter that a sample evaluates reads the arguments too.
     let mut read = HashSet::default();
@@ -708,8 +717,13 @@ pub(super) fn body(
     stored_formals(site, builder, &cg, &read, &mut kept, &mut loads)?;
     let mut sampling = loads;
     let mut points = Vec::new();
-    for (index, typed) in typed_points.iter().enumerate() {
-        points.push(point(builder, typed, index + 1, &mut sampling)?);
+    for (index, (typed, &owner)) in typed_points.iter().zip(&point_owners).enumerate() {
+        points.push(site.with_owner_scope(builder, owner, |scoped, builder| {
+            let start = sampling.len();
+            let pt = point(builder, typed, index + 1, &mut sampling)?;
+            scoped.substitute_owner_stmts(builder, &mut sampling[start..]);
+            Ok(pt)
+        })?);
     }
     // The guards of the crosses and of their bins, after the coverpoints
     // (19.6). Those of the bins are evaluated where that of the cross
@@ -730,33 +744,39 @@ pub(super) fn body(
                     predicate
                 })
                 .collect::<Vec<_>>();
-            let mut guarded = Vec::new();
-            let declared_bins = cross.body_items.iter().filter_map(|item| match item {
-                CrossItem::Bins(bins) => Some(bins),
-                _ => None,
-            });
-            for (bins, bit) in declared_bins.zip(&bits.bins) {
-                if let (Some(iff), Some(bit)) = (bins.iff, bit) {
-                    let condition = builder.native_value(iff)?;
-                    guarded.push(holds(&predicates[*bit as usize], condition));
+            let cross_owner = site.item_owner(layout.cross_item_indices[index]);
+            site.with_owner_scope(builder, cross_owner, |scoped, builder| {
+                let start = sampling.len();
+                let mut guarded = Vec::new();
+                let declared_bins = cross.body_items.iter().filter_map(|item| match item {
+                    CrossItem::Bins(bins) => Some(bins),
+                    _ => None,
+                });
+                for (bins, bit) in declared_bins.zip(&bits.bins) {
+                    if let (Some(iff), Some(bit)) = (bins.iff, bit) {
+                        let condition = builder.native_value(iff)?;
+                        guarded.push(holds(&predicates[*bit as usize], condition));
+                    }
                 }
-            }
-            match (cross.iff, bits.iff) {
-                (Some(iff), Some(bit)) => {
-                    let condition = builder.native_value(iff)?;
-                    let mut then_body = vec![assign(
-                        &predicates[bit as usize],
-                        Expr::Literal("1'b1".into()),
-                    )];
-                    then_body.extend(guarded);
-                    sampling.push(Stmt::If {
-                        condition,
-                        then_body,
-                        else_body: Vec::new(),
-                    });
+                match (cross.iff, bits.iff) {
+                    (Some(iff), Some(bit)) => {
+                        let condition = builder.native_value(iff)?;
+                        let mut then_body = vec![assign(
+                            &predicates[bit as usize],
+                            Expr::Literal("1'b1".into()),
+                        )];
+                        then_body.extend(guarded);
+                        sampling.push(Stmt::If {
+                            condition,
+                            then_body,
+                            else_body: Vec::new(),
+                        });
+                    }
+                    _ => sampling.extend(guarded),
                 }
-                _ => sampling.extend(guarded),
-            }
+                scoped.substitute_owner_stmts(builder, &mut sampling[start..]);
+                Ok(())
+            })?;
             let mut parts = predicates
                 .iter()
                 .map(|predicate| Expr::Ident(predicate.clone()))

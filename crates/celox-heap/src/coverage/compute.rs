@@ -722,10 +722,11 @@ fn merged_cross_with_loaded(
 fn item_of_type(registry: &Registry, entry: &TypeEntry, item: usize, unions: &[u128]) -> Score {
     if let Some(loaded) = registry.loaded_for(entry) {
         let weight = entry.options.items[item].weight;
+        let occurrence = entry.descriptor.item_occurrence(item);
         return match item.checked_sub(entry.descriptor.points.len()) {
             None => {
                 let name = &entry.descriptor.points[item].name;
-                match loaded.find_item(name, super::CoverItemKind::Coverpoint) {
+                match loaded.find_item(name, super::CoverItemKind::Coverpoint, occurrence) {
                     Some(loaded_item) => score(
                         merged_point_with_loaded(registry, entry, item, loaded_item),
                         weight,
@@ -735,7 +736,7 @@ fn item_of_type(registry: &Registry, entry: &TypeEntry, item: usize, unions: &[u
             }
             Some(cross) => {
                 let name = &entry.descriptor.crosses[cross].name;
-                match loaded.find_item(name, super::CoverItemKind::Cross) {
+                match loaded.find_item(name, super::CoverItemKind::Cross, occurrence) {
                     Some(loaded_item) => {
                         merged_cross_with_loaded(registry, entry, cross, item, unions, loaded_item)
                             .score(weight)

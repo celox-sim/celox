@@ -82,6 +82,13 @@ pub(in crate::ast) struct Covergroup {
     /// Per-cross coverpoint bindings inherited from earlier declarations in a
     /// `covergroup extends` chain (IEEE 1800-2023 19.4.1).
     pub cross_bindings: Vec<std::collections::BTreeMap<String, usize>>,
+    /// Declaring class name for each item in `merged.items` (1-to-1 parallel),
+    /// so inherited expressions bind in their declaring class's lexical scope
+    /// (IEEE 1800-2023 19.4.1). Empty for non-extended covergroups.
+    pub item_owners: Vec<String>,
+    /// Declaring class of the root covergroup header (`new` formals, `sample`
+    /// formals, and clocking event) when extended via `covergroup extends`.
+    pub header_owner: Option<String>,
     /// Pointer identity of the `Declarations` arena that `declaration`/`merged`
     /// index, used to guard cross-file `covergroup extends`.
     pub arena_id: usize,
@@ -461,6 +468,8 @@ pub(in crate::ast) fn build(
         merged: None,
         hidden_points: Vec::new(),
         cross_bindings: Vec::new(),
+        item_owners: Vec::new(),
+        header_owner: None,
         arena_id,
         rejection: None,
     };
@@ -655,12 +664,13 @@ pub(in crate::ast) fn build_extended(
     let arena_id = std::ptr::from_ref(native) as usize;
     let interface = classes::enclosing_unit(native, ext.tokens)
         .is_some_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Interface);
+    let header_owner = base.header_owner.clone().or_else(|| base.owner.clone());
     let mut model = Covergroup {
         name: names.class,
         display: names.display,
         identifier: identifier(native, id),
         declaration: base.declaration,
-        owner: Some(owner),
+        owner: Some(owner.clone()),
         new_formals: base.new_formals.clone(),
         sample_formals: base.sample_formals.clone(),
         items: Vec::new(),
@@ -670,6 +680,8 @@ pub(in crate::ast) fn build_extended(
         merged: None,
         hidden_points: Vec::new(),
         cross_bindings: Vec::new(),
+        item_owners: Vec::new(),
+        header_owner,
         arena_id,
         rejection: base.rejection.clone(),
     };
@@ -685,15 +697,31 @@ pub(in crate::ast) fn build_extended(
         return Ok(model);
     }
     let base_decl = base.declaration(native);
-    let (merged, hidden_points, cross_bindings) = compile::merge_extended(
+    let base_owner = base.owner.as_deref().unwrap_or(&owner);
+    let (merged, hidden_points, cross_bindings, item_owners) = compile::merge_extended(
         native,
         base_decl,
         &base.hidden_points,
         &base.cross_bindings,
+        base_owner,
+        &base.item_owners,
         ext,
+        &owner,
         &model.display,
     )?;
-    model.strobe = strobes(tree, session, &merged, context);
+    let ext_sets_strobe = ext.items.iter().any(|item| {
+        matches!(
+            item,
+            celox_sv_syntax::CoverageItem::Option(option)
+                if option.type_option
+                    && instances::normalize_identifier(&option.member.spelling) == "strobe"
+        )
+    });
+    model.strobe = if ext_sets_strobe {
+        strobes(tree, session, ext, context)
+    } else {
+        base.strobe
+    };
     if model.event.is_some() && model.strobe {
         model.rejection.get_or_insert(unsupported(
             "covergroup strobe sampling (IEEE 1800-2023 19.7.1)",
@@ -740,6 +768,7 @@ pub(in crate::ast) fn build_extended(
     model.merged = Some(Arc::new(merged));
     model.hidden_points = hidden_points;
     model.cross_bindings = cross_bindings;
+    model.item_owners = item_owners;
     Ok(model)
 }
 
