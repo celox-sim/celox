@@ -56,9 +56,9 @@ celox run counter.sv --unlimited --report
 Useful next flags:
 
 ```sh
-celox run counter.sv --four-state                  # preserve X and Z values
-celox run counter.sv --fst waves.fst               # record FST waveforms
-celox run counter.sv --cdsp 12345                  # stream live waveforms to Surfer
+celox run counter.sv --unlimited --four-state      # preserve X and Z values
+celox run counter.sv --unlimited --fst waves.fst   # record FST waveforms
+celox run counter.sv --unlimited --cdsp 12345      # stream live waveforms to Surfer
 celox run dut.sv tb.sv                             # multi-file design (infers Tb as sole top)
 celox run test/Top.veryl                           # run a Veryl #[test] module
 ```

@@ -157,9 +157,9 @@ can finish on the direct interpreter.
 Common flags:
 
 ```sh
-celox run counter.sv --four-state                  # preserve X and Z values
-celox run counter.sv --fst waves.fst               # record compressed FST waveforms
-celox run counter.sv --cdsp 12345                  # stream live waveforms to Surfer
+celox run counter.sv --unlimited --four-state      # preserve X and Z values
+celox run counter.sv --unlimited --fst waves.fst   # record compressed FST waveforms
+celox run counter.sv --unlimited --cdsp 12345      # stream live waveforms to Surfer
 celox run tb.sv --coverage-report coverage.json    # export covergroup coverage as JSON
 ```
 

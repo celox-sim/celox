@@ -56,9 +56,9 @@ celox run counter.sv --unlimited --report
 よく使うオプション：
 
 ```sh
-celox run counter.sv --four-state                  # X / Z を保持する 4 値実行
-celox run counter.sv --fst waves.fst               # 圧縮された FST 波形を記録
-celox run counter.sv --cdsp 12345                  # Surfer へライブ波形をストリーミング
+celox run counter.sv --unlimited --four-state      # X / Z を保持する 4 値実行
+celox run counter.sv --unlimited --fst waves.fst   # 圧縮された FST 波形を記録
+celox run counter.sv --unlimited --cdsp 12345      # Surfer へライブ波形をストリーミング
 celox run dut.sv tb.sv                             # 複数ファイル（Tb を自動推論）
 celox run test/Top.veryl                           # Veryl の #[test] モジュールを実行
 ```
