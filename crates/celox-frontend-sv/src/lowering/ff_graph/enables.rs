@@ -23,7 +23,8 @@ pub(super) fn bind_in_arena(
                         condition,
                         data,
                         reeval_pending: None,
-                        cross_event_pending: None,
+                        event_pending_write: None,
+                        cross_event_checks: Vec::new(),
                     },
                 );
             }

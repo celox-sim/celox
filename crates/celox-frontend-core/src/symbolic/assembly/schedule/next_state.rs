@@ -143,6 +143,7 @@ impl StateGraph {
             &design.unpacked_element_widths,
             &mut units.updates,
             &graph_clocks,
+            &units.runtime_event_sites,
             four_state,
         )?;
         if measure_graphs {

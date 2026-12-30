@@ -1349,18 +1349,50 @@ fn relocate_event_evaluations(
     Ok(())
 }
 
+/// Non-halting display/report runtime events format register operands and
+/// never read or write `WORKING_REGION` or halt control flow, so pure graph
+/// samples can safely delay past them.
+pub(super) fn blocks_sample_delay(
+    inst: &SIRInstruction<RegionedAbsoluteAddr>,
+    runtime_event_sites: &[celox_design::RuntimeEventSite],
+) -> bool {
+    if inst.may_fail() {
+        return true;
+    }
+    if !inst.is_host_interaction() {
+        return false;
+    }
+    match inst {
+        SIRInstruction::RuntimeEvent { site_id, .. } => !runtime_event_sites
+            .get(*site_id as usize)
+            .is_some_and(|site| {
+                matches!(
+                    site.kind,
+                    celox_design::RuntimeEventKind::Display
+                        | celox_design::RuntimeEventKind::Write
+                        | celox_design::RuntimeEventKind::Report(
+                            celox_design::Severity::Info
+                                | celox_design::Severity::Warning
+                                | celox_design::Severity::Error
+                        )
+                )
+            }),
+        _ => true,
+    }
+}
+
 /// Graphs can share a sampling pass across a procedure when delaying their
 /// staging until after the procedure preserves every read and write.
 fn can_delay_samples(
     procedure: &ExecutionUnit<RegionedAbsoluteAddr>,
     reads: &HashSet<RegionedAbsoluteAddr>,
     writes: &HashSet<RegionedAbsoluteAddr>,
+    runtime_event_sites: &[celox_design::RuntimeEventSite],
 ) -> bool {
     procedure.blocks.values().all(|block| {
         !matches!(block.terminator, SIRTerminator::Error(_))
             && block.instructions.iter().all(|inst| {
-                !inst.may_fail()
-                    && !inst.is_host_interaction()
+                !blocks_sample_delay(inst, runtime_event_sites)
                     && inst.state_writes().objects().is_some_and(|mut addresses| {
                         addresses.all(|addr| !reads.contains(addr) && !writes.contains(addr))
                     })
@@ -1380,6 +1412,7 @@ fn take_conflicting_samples(
     arena: &SLTNodeArena<AbsoluteAddr>,
     procedure: &ExecutionUnit<RegionedAbsoluteAddr>,
     movable: bool,
+    runtime_event_sites: &[celox_design::RuntimeEventSite],
 ) -> NextStateForm<AbsoluteAddr> {
     let mut changed = HashSet::default();
     let mut touched = HashSet::default();
@@ -1388,7 +1421,7 @@ fn take_conflicting_samples(
             return std::mem::take(form);
         }
         for inst in &block.instructions {
-            if inst.may_fail() || inst.is_host_interaction() {
+            if blocks_sample_delay(inst, runtime_event_sites) {
                 return std::mem::take(form);
             }
             let (Some(reads), Some(writes)) =
@@ -1474,6 +1507,7 @@ pub(super) fn lower_event_evaluations(
     elements: &HashMap<AbsoluteAddr, usize>,
     updates: &mut ScheduledUpdates,
     direct_events: &HashSet<AbsoluteAddr>,
+    runtime_event_sites: &[celox_design::RuntimeEventSite],
     four_state: bool,
 ) -> Result<(), ParserError> {
     let lower = |form: &NextStateForm<_>, publication| {
@@ -1541,9 +1575,16 @@ pub(super) fn lower_event_evaluations(
                 }
                 EdgeEvaluation::Procedure(unit) => {
                     if !writes.is_empty()
-                        && (!movable || !can_delay_samples(&unit, &reads, &writes))
+                        && (!movable
+                            || !can_delay_samples(&unit, &reads, &writes, runtime_event_sites))
                     {
-                        let early = take_conflicting_samples(&mut pending, arena, &unit, movable);
+                        let early = take_conflicting_samples(
+                            &mut pending,
+                            arena,
+                            &unit,
+                            movable,
+                            runtime_event_sites,
+                        );
                         if !early.roots.is_empty() || !early.ports.is_empty() {
                             units.push(lower(&early, Publication::Deferred)?);
                         }
