@@ -11,6 +11,16 @@ pub(in crate::backend::native) struct CompiledNativeFunction {
     /// The backing allocation may extend much further to hold indexed RAMs.
     pub(in crate::backend::native) arena_end: usize,
     pub(in crate::backend::native) required_native_features: u8,
+    /// 16-byte-aligned offset of the internal region entry inside `code`, when
+    /// compiled with a dual host/region entry.
+    pub(in crate::backend::native) region_entry_offset: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::backend::native) enum NativeEntryMode {
+    Host,
+    Region,
+    Dual,
 }
 
 #[cfg_attr(
@@ -279,6 +289,35 @@ pub(super) fn prepare_merged_sir(
     Ok(sir_eu)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compile_units_with_entry(
+    units: &[crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>],
+    layout: &MemoryLayout,
+    four_state: bool,
+    label: &str,
+    x86_options: &crate::backend::X86BackendOptions,
+    capture_trace: bool,
+    diagnostics: &crate::optimizer::SirDiagnostics,
+    cancel: Option<&CompileCancel>,
+    entry_mode: NativeEntryMode,
+) -> Result<CompiledNativeFunction, SimulatorError> {
+    let units = units.iter().collect::<Vec<_>>();
+    compile_unit_refs_with_entry(
+        &units,
+        layout,
+        four_state,
+        label,
+        NativeMergeKind::Complete,
+        x86_options,
+        capture_trace,
+        diagnostics,
+        cancel,
+        entry_mode,
+        None,
+        &mut |_| {},
+    )
+}
+
 pub(super) fn compile_units(
     units: &[crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>],
     layout: &MemoryLayout,
@@ -289,17 +328,16 @@ pub(super) fn compile_units(
     diagnostics: &crate::optimizer::SirDiagnostics,
     cancel: Option<&CompileCancel>,
 ) -> Result<CompiledNativeFunction, SimulatorError> {
-    let units = units.iter().collect::<Vec<_>>();
-    compile_unit_refs(
-        &units,
+    compile_units_with_entry(
+        units,
         layout,
         four_state,
         label,
-        NativeMergeKind::Complete,
         x86_options,
         capture_trace,
         diagnostics,
         cancel,
+        NativeEntryMode::Host,
     )
 }
 
@@ -348,10 +386,47 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
     scheduler_calls: Option<&[u32]>,
     inspect_prepared: &mut dyn FnMut(&crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>),
 ) -> Result<CompiledNativeFunction, SimulatorError> {
+    let entry_mode = if region_entry {
+        NativeEntryMode::Region
+    } else {
+        NativeEntryMode::Host
+    };
+    compile_unit_refs_with_entry(
+        units,
+        layout,
+        four_state,
+        label,
+        merge_kind,
+        x86_options,
+        capture_trace,
+        diagnostics,
+        cancel,
+        entry_mode,
+        scheduler_calls,
+        inspect_prepared,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::backend::native) fn compile_unit_refs_with_entry(
+    units: &[&crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>],
+    layout: &MemoryLayout,
+    four_state: bool,
+    label: &str,
+    merge_kind: NativeMergeKind,
+    x86_options: &crate::backend::X86BackendOptions,
+    capture_trace: bool,
+    diagnostics: &crate::optimizer::SirDiagnostics,
+    cancel: Option<&CompileCancel>,
+    entry_mode: NativeEntryMode,
+    scheduler_calls: Option<&[u32]>,
+    inspect_prepared: &mut dyn FnMut(&crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>),
+) -> Result<CompiledNativeFunction, SimulatorError> {
     if cancelled(cancel) {
         return Err(cancelled_error());
     }
-    debug_assert!(!region_entry || (NATIVE_REGIONS && !units.is_empty()));
+    debug_assert!(entry_mode != NativeEntryMode::Region || (NATIVE_REGIONS && !units.is_empty()));
+    debug_assert!(entry_mode != NativeEntryMode::Dual || NATIVE_REGIONS);
     let timing = x86_options.diagnostics.phase_timing;
     if units.is_empty() {
         // Empty function: just return 0
@@ -362,11 +437,19 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
         let (empty_result, empty_mir) = {
             let mut empty_func =
                 super::super::mir::MFunction::new(super::super::mir::VRegAllocator::new(), vec![]);
+            if entry_mode == NativeEntryMode::Dual {
+                // `xor eax, eax; ret` touches neither callee-saved registers nor
+                // the segment base, so offset 0 serves both host and region calls.
+                empty_func.set_region_entry(true);
+            }
             let mut block = super::super::mir::MBlock::new(super::super::mir::BlockId(0));
             block.push(super::super::mir::MInst::Return);
             empty_func.push_block(block);
-            let empty_result = emit::emit(&empty_func, &regalloc::AssignmentMap::default(), 0)
+            let mut empty_result = emit::emit(&empty_func, &regalloc::AssignmentMap::default(), 0)
                 .map_err(|source| codegen_err(CodegenError::NativeEmission { source }))?;
+            if entry_mode == NativeEntryMode::Dual {
+                empty_result.region_entry_offset = Some(0);
+            }
             let empty_mir = empty_func.to_string();
             (empty_result, empty_mir)
         };
@@ -418,6 +501,16 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
                 all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
             ))]
             required_native_features: 0,
+            #[cfg(any(
+                feature = "x86_64-codegen",
+                all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+            ))]
+            region_entry_offset: empty_result.region_entry_offset,
+            #[cfg(any(
+                feature = "arm64-codegen",
+                all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+            ))]
+            region_entry_offset: None,
         });
     }
 
@@ -533,9 +626,16 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
                 codegen_err(CodegenError::NativePipeline { source })
             }
         })?;
-        if region_entry {
-            fast_alloc = fast_alloc.into_region();
-            slow_alloc = slow_alloc.into_region();
+        match entry_mode {
+            NativeEntryMode::Host => {}
+            NativeEntryMode::Region => {
+                fast_alloc = fast_alloc.into_region();
+                slow_alloc = slow_alloc.into_region();
+            }
+            NativeEntryMode::Dual => {
+                fast_alloc = fast_alloc.into_dual_entry();
+                slow_alloc = slow_alloc.into_dual_entry();
+            }
         }
         emit::emit_dual_path_image(
             fast_alloc,
@@ -563,10 +663,10 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
             || cancelled(cancel),
         )
         .and_then(|allocated| {
-            let allocated = if region_entry {
-                allocated.into_region()
-            } else {
-                allocated
+            let allocated = match entry_mode {
+                NativeEntryMode::Host => allocated,
+                NativeEntryMode::Region => allocated.into_region(),
+                NativeEntryMode::Dual => allocated.into_dual_entry(),
             };
             allocated.emit_for_image(x86_options.arena_base, trace.as_mut(), || cancelled(cancel))
         })
@@ -636,6 +736,16 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
             all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
         ))]
         required_native_features: 0,
+        #[cfg(any(
+            feature = "x86_64-codegen",
+            all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+        ))]
+        region_entry_offset: emit_result.region_entry_offset,
+        #[cfg(any(
+            feature = "arm64-codegen",
+            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+        ))]
+        region_entry_offset: None,
     })
 }
 
@@ -730,11 +840,25 @@ pub(in crate::backend::native) fn append_native_code(
         }
     }
 
-    entries.push(NativeCodeEntry {
-        name,
-        offset,
-        size: end - offset,
-    });
+    if let Some(region_offset) = compiled.region_entry_offset.filter(|&off| off > 0) {
+        debug_assert!(region_offset.is_multiple_of(NATIVE_CODE_ENTRY_ALIGNMENT));
+        entries.push(NativeCodeEntry {
+            name: name.clone(),
+            offset,
+            size: region_offset,
+        });
+        entries.push(NativeCodeEntry {
+            name: format!("{name}.region"),
+            offset: offset + region_offset,
+            size: end - (offset + region_offset),
+        });
+    } else {
+        entries.push(NativeCodeEntry {
+            name,
+            offset,
+            size: end - offset,
+        });
+    }
     Ok(offset)
 }
 

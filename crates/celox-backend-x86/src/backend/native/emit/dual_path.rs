@@ -120,11 +120,20 @@ pub fn emit_dual_path_image(
     is_cancelled: impl Fn() -> bool,
 ) -> Result<ImageEmission, ChainedEmitError> {
     let region_entry = fast.region_entry();
+    let dual_entry = fast.dual_entry();
     debug_assert_eq!(region_entry, slow.region_entry());
+    debug_assert_eq!(dual_entry, slow.dual_entry());
     debug_assert_eq!(fast.tick_loop(), slow.tick_loop());
     debug_assert!(!fast.tick_loop() || guard.flag_gates.is_empty());
     let state_base = fast.target_features().state_base();
     let stub_base = StubBase::for_entry(region_entry, state_base);
+    // Emit fast and slow as plain regions when wrapping the whole dual-path
+    // image in one shared host C-ABI trampoline below.
+    let (fast, slow) = if dual_entry {
+        (fast.into_region(), slow.into_region())
+    } else {
+        (fast, slow)
+    };
 
     let fast_emitted = fast.emit_for_image(arena_base, None, &is_cancelled)?;
     let slow_emitted = slow.emit_for_image(arena_base, trace, &is_cancelled)?;
@@ -208,15 +217,21 @@ pub fn emit_dual_path_image(
     let required_image_features =
         fast_emitted.native.required_image_features | slow_emitted.native.required_image_features;
 
+    let mut native = EmitResult {
+        code,
+        text_size: slow_start + slow_emitted.native.text_size,
+        frame_size,
+        required_state_size: native_required_state_size,
+        block_offsets,
+        required_image_features,
+        region_entry_offset: None,
+    };
+    if dual_entry {
+        native = super::prepend_host_entry_trampoline(native, state_base)?;
+    }
+
     Ok(ImageEmission {
         required_state_size,
-        native: EmitResult {
-            code,
-            text_size: slow_start + slow_emitted.native.text_size,
-            frame_size,
-            required_state_size: native_required_state_size,
-            block_offsets,
-            required_image_features,
-        },
+        native,
     })
 }

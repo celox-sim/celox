@@ -234,6 +234,65 @@ fn image_without_clock_alias_exports_uses_full_settle() {
     );
 }
 
+#[test]
+fn dual_entry_image_roundtrips_and_runs_both_host_and_scheduler() {
+    let source = r#"`timescale 1ns/1ns
+        module Top;
+            logic clk = 1'b0;
+            logic [31:0] cnt = 32'd0;
+            logic [31:0] acc = 32'd1;
+            logic [31:0] comb;
+            always_comb begin
+                comb = cnt + acc;
+                for (int i = 0; i < 64; i++) begin
+                    comb = {comb[30:0], comb[31]} ^ (comb + 32'(i) + 32'd1);
+                end
+            end
+            always #5 clk = ~clk;
+            always_ff @(posedge clk) begin
+                cnt <= cnt + 32'd1;
+                acc <= comb;
+            end
+        endmodule
+    "#;
+    let image =
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("top.sv"))], "Top")
+            .four_state(false)
+            .settle_partition(crate::SettlePartition::Always)
+            .scheduler_mode(crate::SchedulerMode::Compiled)
+            .compile_native()
+            .unwrap()
+            .into_program_image();
+    #[cfg(target_arch = "x86_64")]
+    assert!(
+        image
+            .code_entries
+            .iter()
+            .any(|entry| entry.name.ends_with(".region")),
+        "expected dual-entry region export in {:?}",
+        image
+            .code_entries
+            .iter()
+            .map(|entry| &entry.name)
+            .collect::<Vec<_>>()
+    );
+    let bytes = image.to_container_bytes().unwrap();
+    let loaded = NativeProgramImage::from_container_bytes(&bytes).unwrap();
+    let mut sim = crate::Simulation::from_sv_sources(Vec::new(), "Top")
+        .scheduler_mode(crate::SchedulerMode::Compiled)
+        .build_native_from_image(loaded)
+        .unwrap();
+    let cnt = sim.signal("cnt");
+    let acc = sim.signal("acc");
+    let comb = sim.signal("comb");
+    sim.eval_comb().unwrap();
+    let comb0 = sim.get(comb);
+    assert_ne!(comb0, 0u32.into());
+    sim.run_until(50).unwrap();
+    assert_eq!(sim.get(cnt), 5u32.into());
+    assert_ne!(sim.get(acc), 1u32.into());
+}
+
 /// A unit of `blocks` blocks loading `value`, with its maps filled in
 /// forward or reverse order.
 fn unit(blocks: usize, value: u8, width: usize, reverse: bool) -> NativeUnit {
