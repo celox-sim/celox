@@ -1,0 +1,1 @@
+Fix WASM build (gate settle::branchless on feature host-runtime) and Codex review (reject flag-clearing zero stores)
