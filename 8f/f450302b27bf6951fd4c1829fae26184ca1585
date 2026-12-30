@@ -1,1 +1,6 @@
-Update ff_branch_mir insta snapshot for BitTest branch predicate folding
+Revision history for #7529:
+
+rev 2 (content) 2026-12-30 13:25 UTC — Update ff_branch_mir insta snapshot for BitTest branch predicate folding
+rev 1 (initial) 2026-12-30 13:25 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7529,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"0e93b6e085895926c529c47d83e9ee2fbf5f1f63","timestamp_iso":"2026-12-30T13:25:42Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"0e93b6e085895926c529c47d83e9ee2fbf5f1f63","new_sha":"8ff450302b27bf6951fd4c1829fae26184ca1585","timestamp_iso":"2026-12-30T13:25:42Z","reason":"Update ff_branch_mir insta snapshot for BitTest branch predicate folding","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/0e93b6e085895926c529c47d83e9ee2fbf5f1f63...8ff450302b27bf6951fd4c1829fae26184ca1585"}]} -->
