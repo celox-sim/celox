@@ -695,6 +695,72 @@ endmodule"#;
     }
 }
 
+/// An untaken opaque host call (such as a guarded `std::randomize` on
+/// `negedge clk`) must not mark `slots.dirty` and trigger an empty settle,
+/// while a taken opaque host call must still mark `slots.dirty` and update
+/// combinational readers.
+#[test]
+fn untaken_opaque_call_does_not_dirty_settle() {
+    let untaken = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0;
+  bit rand_en = 0;
+  int unsigned n = 0, x = 0, ws = 0;
+  always #5 clk = ~clk;
+  wire [31:0] y = ({x[24:0], x[31:25]} + (n ^ x) + ws);
+  always_ff @(posedge clk) begin
+    n <= n + 1;
+    x <= y;
+  end
+  always @(negedge clk) begin
+    if (rand_en) begin
+      int ok;
+      ok = std::randomize(ws);
+    end
+  end
+  initial begin
+    #2000;
+    $finish;
+  end
+endmodule"#;
+    let taken = r#"`timescale 1ns/1ns
+module top;
+  bit clk = 0;
+  bit rand_en = 1;
+  int unsigned n = 0, x = 0, ws = 0;
+  always #5 clk = ~clk;
+  wire [31:0] y = ({x[24:0], x[31:25]} + (n ^ x) + ws);
+  always_ff @(posedge clk) begin
+    n <= n + 1;
+    x <= y;
+  end
+  always @(negedge clk) begin
+    if (rand_en) begin
+      int ok;
+      ok = std::randomize(ws) with { ws == 32'h5a5a_0001; };
+    end
+  end
+  initial begin
+    #200;
+    $finish;
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        let (profile, _) = run_profiled(untaken, four_state, 2500);
+        let dirty = profile
+            .count(ActivationKind::Settle, "dirty", "")
+            .unwrap_or(0);
+        // 200 rising edges dirty the settle; the 200 falling edges with
+        // `rand_en == 0` must not add another 200 settles.
+        assert!(
+            dirty <= 215,
+            "four_state={four_state}: expected ~1 dirty settle/cycle (<=215), got {dirty} ({profile:?})"
+        );
+        verify_differential(untaken, four_state, &[12, 35, 2500]);
+        verify_differential(taken, four_state, &[12, 35, 250]);
+    }
+}
+
 /// A guarded `$finish` on a rising-edge domain (Issue #6964) must keep
 /// non-terminating edges on `eval_apply` while taking split `eval_only` (and
 /// skipping `apply`) on the actual terminating edge so NBAs stay unpublished.
