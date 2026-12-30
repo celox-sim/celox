@@ -1,1 +1,6 @@
-Update native_mir insta snapshots for 32-bit memory-operand folding, compact encodings, and inverted bit-branch folding
+Revision history for #7532:
+
+rev 2 (content) 2026-12-30 13:25 UTC — Update native_mir insta snapshots for 32-bit memory-operand folding, compact encodings, and inverted bit-branch folding
+rev 1 (initial) 2026-12-30 13:25 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7532,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"9c112fffc1895e510cfdaefaa95b7ca20d30363e","timestamp_iso":"2026-12-30T13:25:42Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"9c112fffc1895e510cfdaefaa95b7ca20d30363e","new_sha":"0ee64043c1d294dbcf25ba684755b501e5a65bd9","timestamp_iso":"2026-12-30T13:25:42Z","reason":"Update native_mir insta snapshots for 32-bit memory-operand folding, compact encodings, and inverted bit-branch folding","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/9c112fffc1895e510cfdaefaa95b7ca20d30363e...0ee64043c1d294dbcf25ba684755b501e5a65bd9"}]} -->
