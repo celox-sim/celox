@@ -228,3 +228,61 @@ export function extractExampleParam(
 	}
 	return null;
 }
+
+export function resolveSharedRunTarget(
+	target: string | undefined,
+	availableOptions: readonly string[],
+): string {
+	if (target && availableOptions.includes(target)) {
+		return target;
+	}
+	return "*";
+}
+
+export interface ShareLoadController {
+	begin(): () => boolean;
+	invalidate(): void;
+	loadHash(
+		hash: string,
+		callbacks: {
+			onApply: (state: PlaygroundShareState) => void;
+			onInvalid?: () => void;
+		},
+		decode?: (hash: string) => Promise<PlaygroundShareState | null>,
+	): Promise<boolean>;
+}
+
+export function createShareLoadController(): ShareLoadController {
+	let generation = 0;
+
+	const begin = () => {
+		const token = ++generation;
+		return () => token === generation;
+	};
+
+	const invalidate = () => {
+		generation++;
+	};
+
+	return {
+		begin,
+		invalidate,
+		async loadHash(hash, callbacks, decode = decodeShareHash) {
+			if (!hash.startsWith(SHARE_HASH_PREFIX)) {
+				invalidate();
+				return false;
+			}
+			const isCurrent = begin();
+			const shared = await decode(hash);
+			if (!isCurrent()) {
+				return false;
+			}
+			if (shared) {
+				callbacks.onApply(shared);
+				return true;
+			}
+			callbacks.onInvalid?.();
+			return false;
+		},
+	};
+}

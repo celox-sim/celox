@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+	createShareLoadController,
 	decodeShareHash,
 	encodeShareHash,
 	extractExampleParam,
 	isSafeWorkspacePath,
 	type PlaygroundShareState,
+	resolveSharedRunTarget,
 	SHARE_HASH_PREFIX,
 } from "../src/share.js";
 
@@ -77,5 +79,80 @@ describe("playground URL sharing", () => {
 		);
 		expect(extractExampleParam("?example=unknown", available)).toBeNull();
 		expect(extractExampleParam("", available)).toBeNull();
+	});
+
+	it("resets run target to '*' when shared state omits it or names an unavailable test", () => {
+		const options = ["*", "test/adder.test.ts", "test/extra.test.ts"];
+		expect(resolveSharedRunTarget(undefined, options)).toBe("*");
+		expect(resolveSharedRunTarget("", options)).toBe("*");
+		expect(resolveSharedRunTarget("test/missing.test.ts", options)).toBe("*");
+		expect(resolveSharedRunTarget("test/extra.test.ts", options)).toBe(
+			"test/extra.test.ts",
+		);
+	});
+
+	it("discards an earlier compressed share when a newer share finishes first", async () => {
+		const stateA: PlaygroundShareState = {
+			v: 1,
+			files: {
+				"src/A.sv": `// ${"A".repeat(400)}\nmodule A; endmodule\n`,
+			},
+			active: "src/A.sv",
+		};
+		const stateB: PlaygroundShareState = {
+			v: 1,
+			files: { "src/B.sv": "module B; endmodule\n" },
+			active: "src/B.sv",
+		};
+		const compressedA = await encodeShareHash(stateA);
+		expect(compressedA.startsWith("#share=z.")).toBe(true);
+		const uncompressedB = `#share=u.${Buffer.from(JSON.stringify(stateB), "utf8").toString("base64url")}`;
+
+		const controller = createShareLoadController();
+		const applied: PlaygroundShareState[] = [];
+		const invalidCalls: number[] = [];
+
+		const loadA = controller.loadHash(compressedA, {
+			onApply: (s) => applied.push(s),
+			onInvalid: () => invalidCalls.push(1),
+		});
+		const loadB = controller.loadHash(uncompressedB, {
+			onApply: (s) => applied.push(s),
+			onInvalid: () => invalidCalls.push(2),
+		});
+
+		const [resA, resB] = await Promise.all([loadA, loadB]);
+		expect(resA).toBe(false);
+		expect(resB).toBe(true);
+		expect(applied).toEqual([stateB]);
+		expect(invalidCalls).toEqual([]);
+	});
+
+	it("cancels pending share loads when invalidated by example selection or non-share navigation", async () => {
+		const stateA: PlaygroundShareState = {
+			v: 1,
+			files: {
+				"src/A.sv": `// ${"A".repeat(400)}\nmodule A; endmodule\n`,
+			},
+		};
+		const compressedA = await encodeShareHash(stateA);
+		const controller = createShareLoadController();
+		const applied: PlaygroundShareState[] = [];
+
+		const pending1 = controller.loadHash(compressedA, {
+			onApply: (s) => applied.push(s),
+		});
+		controller.invalidate();
+		expect(await pending1).toBe(false);
+		expect(applied).toEqual([]);
+
+		const pending2 = controller.loadHash(compressedA, {
+			onApply: (s) => applied.push(s),
+		});
+		expect(
+			await controller.loadHash("", { onApply: (s) => applied.push(s) }),
+		).toBe(false);
+		expect(await pending2).toBe(false);
+		expect(applied).toEqual([]);
 	});
 });

@@ -18,10 +18,11 @@ import {
 	type PlaygroundDumpSink,
 } from "./playground-simulator.js";
 import {
-	decodeShareHash,
+	createShareLoadController,
 	encodeShareHash,
 	extractExampleParam,
 	type PlaygroundShareState,
+	resolveSharedRunTarget,
 	SHARE_HASH_PREFIX,
 } from "./share.js";
 import { SV_EXAMPLES } from "./sv-examples.js";
@@ -1959,9 +1960,12 @@ async function run() {
 
 // ── Events ──────────────────────────────────────────────
 
+const shareLoads = createShareLoadController();
+
 function loadExample(name: string) {
 	const svExample = SV_EXAMPLES[name];
 	if (svExample) {
+		shareLoads.invalidate();
 		removeAllFiles();
 		createFile("Veryl.toml", DEFAULT_VERYL_TOML);
 		createFile("celox.toml", DEFAULT_CELOX_TOML);
@@ -1974,6 +1978,7 @@ function loadExample(name: string) {
 
 	const ex = EXAMPLES[name];
 	if (!ex) return;
+	shareLoads.invalidate();
 
 	// Derive module name from the Veryl source
 	const moduleName =
@@ -2099,12 +2104,10 @@ function applySharedState(state: PlaygroundShareState) {
 	} else {
 		renderTabs();
 	}
-	if (
-		state.target &&
-		[...runTargetEl.options].some((opt) => opt.value === state.target)
-	) {
-		runTargetEl.value = state.target;
-	}
+	runTargetEl.value = resolveSharedRunTarget(
+		state.target,
+		[...runTargetEl.options].map((opt) => opt.value),
+	);
 	runArgsEl.value = state.args ?? "";
 	examplesEl.value = "";
 	onHdlChange();
@@ -2114,7 +2117,9 @@ let shareResetTimer: number | null = null;
 
 async function shareWorkspace() {
 	try {
+		const isCurrent = shareLoads.begin();
 		const hash = await encodeShareHash(collectShareState());
+		if (!isCurrent()) return;
 		const url = `${window.location.origin}${window.location.pathname}${hash}`;
 		window.history.replaceState(null, "", hash);
 		let copied = false;
@@ -2147,16 +2152,15 @@ async function shareWorkspace() {
 }
 
 async function loadSharedFromHash(hash: string) {
-	if (!hash.startsWith(SHARE_HASH_PREFIX)) return;
-	const shared = await decodeShareHash(hash);
-	if (shared) {
-		applySharedState(shared);
-	} else {
-		appendConsole(
-			"Ignoring invalid or truncated share link in URL.",
-			"log-error",
-		);
-	}
+	await shareLoads.loadHash(hash, {
+		onApply: applySharedState,
+		onInvalid: () => {
+			appendConsole(
+				"Ignoring invalid or truncated share link in URL.",
+				"log-error",
+			);
+		},
+	});
 }
 
 const availableExamples = new Set([
