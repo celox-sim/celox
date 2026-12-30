@@ -1,0 +1,1 @@
+Traverse ForFoldGroup entry_guard and state children before rebuilding in const_inline (review 5099883533)
