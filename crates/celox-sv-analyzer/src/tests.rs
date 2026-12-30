@@ -11054,4 +11054,56 @@ endmodule
     );
 }
 
+#[test]
+fn static_constant_function_inherits_imported_base_parameters() {
+    let source = r#"
+package q;
+    class Base;
+        localparam int X = 2;
+    endclass
+endpackage
+package p_plain;
+    import q::*;
+    localparam int X = 5;
+    class D extends Base;
+        static function int f(); return X; endfunction
+    endclass
+endpackage
+package p_self;
+    import q::*;
+    localparam int X = 5;
+    class D extends Base;
+        static function int f(); return p_self::X * 10 + X; endfunction
+    endclass
+endpackage
+module Top;
+    localparam int A = p_plain::D::f();
+    localparam int B = p_self::D::f();
+    typedef logic [A-1:0] a_t;
+    typedef logic [B-1:0] b_t;
+    a_t a;
+    b_t b;
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("static_const_fn_inherited_base.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let left_bound = |name: &str| {
+        module
+            .signals()
+            .iter()
+            .find(|signal| signal.name() == name)
+            .unwrap_or_else(|| panic!("missing signal {name}"))
+            .r#type()
+            .packed_ranges()[0]
+            .left()
+            .clone()
+    };
+    assert_eq!(left_bound("a"), crate::ir::ConstExpr::Literal("1".into()));
+    assert_eq!(left_bound("b"), crate::ir::ConstExpr::Literal("51".into()));
+}
+
 mod constant_expressions;

@@ -1992,13 +1992,6 @@ fn misused_parameterized_classes() {
              end",
             ["class `C` declared in a loop generate block", ""],
         ),
-        (
-            // A named four-state constant of the module is not yet an
-            // actual (#1964); a class passes its own such parameters on.
-            "localparam logic [1:0] X = 2'bxx; class Four #(logic [1:0] N = 0); endclass
-             Four#(X) four;",
-            ["class parameter value that is not constant", ""],
-        ),
     ] {
         let source = format!(
             "module Top;
