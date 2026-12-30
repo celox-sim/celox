@@ -1,0 +1,1 @@
+Address 3 Codex findings: partition banks across procedures, avoid 64-bit concat shift overflow, preserve LogicAnd for multi-bit residuals
