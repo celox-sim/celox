@@ -277,6 +277,47 @@ fn resolve_real_value(kind: RealKind, b: &Constant, resolved: &mut Resolved) {
     }
 }
 
+/// Normalize two x/z-free integral range bounds to their common type (IEEE
+/// 1800-2023 11.8.1, 19.5.7). Returns `None` when the normalized range is empty
+/// (`low > high`).
+fn normalize_integral_bounds(
+    low: &Constant,
+    high: &Constant,
+    shown: impl Fn() -> String,
+    resolved: &mut Resolved,
+) -> Option<(BigInt, BigInt, bool)> {
+    let value = |bound: &Constant| numeric(&planes(bound).0, bound.ty.width, bound.ty.signed);
+    // The common type of the bounds (11.8.1): a bound is extended
+    // by its sign only where both are signed.
+    let signed = low.ty.signed && high.ty.signed;
+    let common = |bound: &Constant| {
+        if signed {
+            value(bound)
+        } else {
+            BigInt::from(planes(bound).0)
+        }
+    };
+    // A negative bound that is not read as its value warns, as a
+    // negative value does on an unsigned coverpoint (19.5.7 b) 1),
+    // whatever the range then holds.
+    for bound in [low, high] {
+        let (written, read) = (value(bound), common(bound));
+        if written != read {
+            resolved.warnings.push(format!(
+                "bound {written} of range {} is read as {read} beside an unsigned bound \
+                 {CLAUSE}",
+                shown()
+            ));
+        }
+    }
+    let (low, high) = (common(low), common(high));
+    if low > high {
+        // An empty range (11.4.13).
+        return None;
+    }
+    Some((low, high, signed))
+}
+
 fn resolve_real_range(
     kind: RealKind,
     low: Option<&Constant>,
@@ -286,25 +327,44 @@ fn resolve_real_range(
     let shown = || format!("[{}:{}]", show_bound(low), show_bound(high));
     let mut lo_f = f64::NEG_INFINITY;
     let mut hi_f = f64::INFINITY;
-    if let Some(bound) = low {
-        let Some(v) = constant_to_f64(bound) else {
+    if let (Some(lo_c), Some(hi_c)) = (low, high)
+        && lo_c.ty.real.is_none()
+        && hi_c.ty.real.is_none()
+    {
+        if planes(lo_c).1.bits() != 0 || planes(hi_c).1.bits() != 0 {
             resolved.warnings.push(format!(
                 "range {} has x or z bits in a bound and does not take part {CLAUSE}",
                 shown()
             ));
             return;
-        };
-        lo_f = v;
-    }
-    if let Some(bound) = high {
-        let Some(v) = constant_to_f64(bound) else {
-            resolved.warnings.push(format!(
-                "range {} has x or z bits in a bound and does not take part {CLAUSE}",
-                shown()
-            ));
+        }
+        let Some((lo_int, hi_int, _)) = normalize_integral_bounds(lo_c, hi_c, shown, resolved)
+        else {
             return;
         };
-        hi_f = v;
+        lo_f = bigint_to_f64(&lo_int);
+        hi_f = bigint_to_f64(&hi_int);
+    } else {
+        if let Some(bound) = low {
+            let Some(v) = constant_to_f64(bound) else {
+                resolved.warnings.push(format!(
+                    "range {} has x or z bits in a bound and does not take part {CLAUSE}",
+                    shown()
+                ));
+                return;
+            };
+            lo_f = v;
+        }
+        if let Some(bound) = high {
+            let Some(v) = constant_to_f64(bound) else {
+                resolved.warnings.push(format!(
+                    "range {} has x or z bits in a bound and does not take part {CLAUSE}",
+                    shown()
+                ));
+                return;
+            };
+            hi_f = v;
+        }
     }
     if lo_f.is_nan() || hi_f.is_nan() {
         resolved.warnings.push(format!(
@@ -317,33 +377,35 @@ fn resolve_real_range(
         // An empty range (11.4.13).
         return;
     }
-    if kind == RealKind::Shortreal {
-        let max = f64::from(f32::MAX);
-        let min = -max;
-        let finite_lo = low.is_some() && lo_f.is_finite();
-        let finite_hi = high.is_some() && hi_f.is_finite();
-        if (finite_lo && lo_f > max) || (finite_hi && hi_f < min) {
-            resolved.warnings.push(format!(
-                "range {} holds no value of the coverpoint type and does not take part {CLAUSE}",
-                shown()
-            ));
-            return;
-        }
-        let mut clipped = false;
-        if finite_lo && lo_f < min {
-            lo_f = min;
-            clipped = true;
-        }
-        if finite_hi && hi_f > max {
-            hi_f = max;
-            clipped = true;
-        }
-        if clipped {
-            resolved.warnings.push(format!(
-                "range {} is limited to the values of the coverpoint type {CLAUSE}",
-                shown()
-            ));
-        }
+    let integral_lo = low.is_some_and(|b| b.ty.real.is_none());
+    let integral_hi = high.is_some_and(|b| b.ty.real.is_none());
+    let (min, max) = match kind {
+        RealKind::Real => (-f64::MAX, f64::MAX),
+        RealKind::Shortreal => (-f64::from(f32::MAX), f64::from(f32::MAX)),
+    };
+    let finite_or_int_lo = low.is_some() && (lo_f.is_finite() || integral_lo);
+    let finite_or_int_hi = high.is_some() && (hi_f.is_finite() || integral_hi);
+    if (finite_or_int_lo && lo_f > max) || (finite_or_int_hi && hi_f < min) {
+        resolved.warnings.push(format!(
+            "range {} holds no value of the coverpoint type and does not take part {CLAUSE}",
+            shown()
+        ));
+        return;
+    }
+    let mut clipped = false;
+    if finite_or_int_lo && lo_f < min {
+        lo_f = min;
+        clipped = true;
+    }
+    if finite_or_int_hi && hi_f > max {
+        hi_f = max;
+        clipped = true;
+    }
+    if clipped {
+        resolved.warnings.push(format!(
+            "range {} is limited to the values of the coverpoint type {CLAUSE}",
+            shown()
+        ));
     }
     let Some(mut k_lo) = float_key(kind, lo_f) else {
         return;
@@ -657,34 +719,10 @@ fn resolve_range(
             }
         }
         (Some(low), Some(high)) => {
-            // The common type of the bounds (11.8.1): a bound is extended
-            // by its sign only where both are signed.
-            let signed = low.ty.signed && high.ty.signed;
-            let common = |bound: &Constant| {
-                if signed {
-                    value(bound)
-                } else {
-                    BigInt::from(planes(bound).0)
-                }
-            };
-            // A negative bound that is not read as its value warns, as a
-            // negative value does on an unsigned coverpoint (19.5.7 b) 1),
-            // whatever the range then holds.
-            for bound in [low, high] {
-                let (written, read) = (value(bound), common(bound));
-                if written != read {
-                    resolved.warnings.push(format!(
-                        "bound {written} of range {} is read as {read} beside an unsigned bound \
-                         {CLAUSE}",
-                        shown()
-                    ));
-                }
-            }
-            let (low, high) = (common(low), common(high));
-            if low > high {
-                // An empty range (11.4.13).
+            let Some((low, high, signed)) = normalize_integral_bounds(low, high, shown, resolved)
+            else {
                 return;
-            }
+            };
             let (first, last) = passing(ty, signed);
             let (from, to) = (low.clone().max(first), high.clone().min(last));
             if from > to {

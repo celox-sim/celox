@@ -587,3 +587,57 @@ fn descriptor_json_omits_defaults_and_postcard_round_trips() {
     assert_eq!(inst_counts(&mut restored, iobj, 1), (1, 1));
     assert_eq!(inst_counts(&mut restored, robj, 1), (1, 4));
 }
+
+#[test]
+fn real_coverpoint_normalizes_mixed_sign_integral_range_bounds() {
+    let mut heap = Heap::new();
+    // `illegal_bins bad = {[32'sd-1 : 32'd1]}` has a common unsigned type,
+    // so `-1` is read as `4294967295` and the range is empty (11.8.1, 19.5.7).
+    // Sampling `0.0` must hit `valid` without triggering `bad`.
+    let mut bad = bins(
+        "bad",
+        vec![range(
+            constant(32, true, 0xffff_ffff),
+            constant(32, false, 1),
+        )],
+    );
+    bad.kind = BinKind::Illegal;
+    // `bins narrow = {[4'sd-1 : 8'd20]}` reads `4'sd-1` as `15` beside an
+    // unsigned bound, producing `[15.0 : 20.0]` rather than `[-1.0 : 20.0]`.
+    let narrow = bins(
+        "narrow",
+        vec![range(constant(4, true, 0xf), constant(8, false, 20))],
+    );
+    // Mixed integral/real `[32'sd-1 : 1.0]` promotes to real, keeping `-1.0`.
+    let mixed_real = bins(
+        "mixed_real",
+        vec![range(constant(32, true, 0xffff_ffff), real_const(1.0))],
+    );
+    let cp = point(
+        "r",
+        real_point_type(RealKind::Real),
+        vec![bad, narrow, mixed_real],
+    );
+    let key = register(&mut heap, group("g_mixed_int_bounds", vec![cp]));
+    let (obj, warnings) = construct_with_warnings(&mut heap, key, &[]);
+    assert_eq!(
+        warnings, 2,
+        "expected warnings for both signed bounds beside unsigned bounds"
+    );
+    // `narrow` and `mixed_real` are coverable (`bad` is empty illegal_bins).
+    assert_eq!(inst_counts(&mut heap, obj, 1), (0, 2));
+
+    // Sampling 0.0 hits `mixed_real` (not `narrow`, and does NOT fault on `bad`).
+    sample(&mut heap, obj, &[0.0_f64.to_bits()]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (1, 2));
+    assert_close(inst_coverage(&mut heap, obj, 1), 50.0);
+
+    // Sampling 10.0 hits neither `narrow` ([15.0:20.0]) nor `mixed_real` ([-1.0:1.0]).
+    sample(&mut heap, obj, &[10.0_f64.to_bits()]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (1, 2));
+
+    // Sampling 16.0 hits `narrow` ([15.0:20.0]).
+    sample(&mut heap, obj, &[16.0_f64.to_bits()]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (2, 2));
+    assert_close(inst_coverage(&mut heap, obj, 1), 100.0);
+}
