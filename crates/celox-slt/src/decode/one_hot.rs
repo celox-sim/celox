@@ -51,7 +51,7 @@ fn is_all_ones_const<A: Clone + Eq + Hash>(
 
 /// Unwrap 1-bit identity/reduction wrappers, preserving `ToTwoState` whenever
 /// its operand may carry unknown bits (e.g. feeding a dynamic `==?` pattern).
-fn safe_boolean_child<A: Clone + Eq + Hash>(
+pub(super) fn safe_boolean_child<A: Clone + Eq + Hash>(
     arena: &SLTNodeArena<A>,
     node: NodeId,
 ) -> Option<NodeId> {
@@ -311,6 +311,252 @@ fn and_all<A: Clone + Eq + Hash>(
     Ok(nodes[0])
 }
 
+/// Collect known two-state 1-bit guard predicates `g` such that whenever `g`
+/// is 0, `node` (or bit `bit_slice` of `node`) evaluates to 0.
+fn extract_zero_guards<A: Clone + Eq + Hash>(
+    arena: &SLTNodeArena<A>,
+    mut node: NodeId,
+    bit_slice: Option<usize>,
+    depth: usize,
+) -> Vec<NodeId> {
+    if depth == 0 {
+        return Vec::new();
+    }
+    loop {
+        match *arena.get(node) {
+            SLTNode::Unary(UnaryOp::Ident, inner) => node = inner,
+            SLTNode::Unary(UnaryOp::ToTwoState, inner) if known_selector(arena, inner) => {
+                node = inner
+            }
+            SLTNode::Unary(UnaryOp::Or, inner)
+                if bit_slice.is_none() && arena.node_width(inner) == Some(1) =>
+            {
+                node = inner
+            }
+            SLTNode::Slice { expr, access }
+                if access.lsb == 0 && arena.node_width(expr) == Some(access.msb + 1) =>
+            {
+                node = expr
+            }
+            _ => break,
+        }
+    }
+    if let Some(bit) = bit_slice {
+        match arena.get(node) {
+            SLTNode::Slice { expr, access } => {
+                return extract_zero_guards(arena, *expr, Some(access.lsb + bit), depth - 1);
+            }
+            SLTNode::Concat(parts) => {
+                // Parts are MSB-first; walk from LSB to find the part owning `bit`.
+                let mut offset = 0usize;
+                for &(part, w) in parts.iter().rev() {
+                    if bit < offset + w {
+                        let inner_bit = (w > 1).then_some(bit - offset);
+                        return extract_zero_guards(arena, part, inner_bit, depth - 1);
+                    }
+                    offset += w;
+                }
+                return Vec::new();
+            }
+            SLTNode::Mux {
+                cond,
+                then_expr,
+                else_expr,
+            } if arena.node_width(*cond) == Some(1) => {
+                let cond = *cond;
+                let then_expr = *then_expr;
+                let else_expr = *else_expr;
+                if is_zero_const(arena, else_expr) {
+                    let mut out = extract_zero_guards(arena, then_expr, Some(bit), depth - 1);
+                    out.extend(extract_zero_guards(arena, cond, None, depth - 1));
+                    return out;
+                }
+                let mut lhs = extract_zero_guards(arena, then_expr, Some(bit), depth - 1);
+                if lhs.is_empty() {
+                    return lhs;
+                }
+                let rhs = extract_zero_guards(arena, else_expr, Some(bit), depth - 1);
+                lhs.retain(|g| rhs.contains(g));
+                return lhs;
+            }
+            SLTNode::Binary(lhs, BinaryOp::And, rhs) => {
+                let (lhs, rhs) = (*lhs, *rhs);
+                let mut out = extract_zero_guards(arena, lhs, Some(bit), depth - 1);
+                out.extend(extract_zero_guards(arena, rhs, Some(bit), depth - 1));
+                return out;
+            }
+            _ => return Vec::new(),
+        }
+    }
+
+    let Some(width) = arena.node_width(node) else {
+        return Vec::new();
+    };
+    if width == 1 {
+        let mut out = Vec::new();
+        if known_selector(arena, node) {
+            out.push(node);
+        }
+        match *arena.get(node) {
+            SLTNode::Binary(lhs, BinaryOp::And | BinaryOp::LogicAnd, rhs)
+                if arena.node_width(lhs) == Some(1) && arena.node_width(rhs) == Some(1) =>
+            {
+                out.extend(extract_zero_guards(arena, lhs, None, depth - 1));
+                out.extend(extract_zero_guards(arena, rhs, None, depth - 1));
+            }
+            SLTNode::Slice { expr, access } if access.lsb == access.msb => {
+                out.extend(extract_zero_guards(
+                    arena,
+                    expr,
+                    Some(access.lsb),
+                    depth - 1,
+                ));
+            }
+            SLTNode::Mux {
+                cond,
+                then_expr,
+                else_expr,
+            } if arena.node_width(cond) == Some(1) => {
+                if is_zero_const(arena, else_expr) {
+                    out.extend(extract_zero_guards(arena, cond, None, depth - 1));
+                    out.extend(extract_zero_guards(arena, then_expr, None, depth - 1));
+                } else {
+                    let mut a = extract_zero_guards(arena, then_expr, None, depth - 1);
+                    if !a.is_empty() {
+                        let b = extract_zero_guards(arena, else_expr, None, depth - 1);
+                        a.retain(|g| b.contains(g));
+                        out.extend(a);
+                    }
+                }
+            }
+            _ => {}
+        }
+        return out;
+    }
+
+    match *arena.get(node) {
+        SLTNode::Binary(lhs, BinaryOp::And, rhs)
+            if arena.node_width(lhs) == Some(width) && arena.node_width(rhs) == Some(width) =>
+        {
+            let mut out = Vec::new();
+            if let Some((bit, true)) = replicated_mask_bit(arena, lhs, width) {
+                out.extend(extract_zero_guards(arena, bit, None, depth - 1));
+            } else {
+                out.extend(extract_zero_guards(arena, lhs, None, depth - 1));
+            }
+            if let Some((bit, true)) = replicated_mask_bit(arena, rhs, width) {
+                out.extend(extract_zero_guards(arena, bit, None, depth - 1));
+            } else {
+                out.extend(extract_zero_guards(arena, rhs, None, depth - 1));
+            }
+            out
+        }
+        SLTNode::Mux {
+            cond,
+            then_expr,
+            else_expr,
+        } if arena.node_width(cond) == Some(1)
+            && arena.node_width(then_expr) == Some(width)
+            && arena.node_width(else_expr) == Some(width) =>
+        {
+            if is_zero_const(arena, else_expr) {
+                let mut out = extract_zero_guards(arena, cond, None, depth - 1);
+                out.extend(extract_zero_guards(arena, then_expr, None, depth - 1));
+                out
+            } else {
+                let mut a = extract_zero_guards(arena, then_expr, None, depth - 1);
+                if a.is_empty() {
+                    return a;
+                }
+                let b = extract_zero_guards(arena, else_expr, None, depth - 1);
+                a.retain(|g| b.contains(g));
+                a
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// If every leaf of a non-trivial, Z-free masked-OR tree shares a common cheap
+/// known two-state 1-bit guard `g`, wrap the tree as `Mux(g, root, 0)` so
+/// `SLTToSIRLowerer` / `pass_branchify_mux` can skip the entire tree when `g`
+/// is false (e.g. an idle bitmanip/ALU datapath gated by `ex_result_active`).
+pub(super) fn factor_common_guard<A: Clone + Eq + Hash>(
+    arena: &mut SLTNodeArena<A>,
+    root: NodeId,
+    uses: &HashMap<NodeId, usize>,
+) -> Result<Option<NodeId>, SLTNodeFactsError> {
+    let Some(width) = arena.node_width(root) else {
+        return Ok(None);
+    };
+    if width == 0 {
+        return Ok(None);
+    }
+    let mut leaves = Vec::new();
+    let mut seen = HashSet::default();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        if node != root && uses.get(&node).copied().unwrap_or(0) > 1 && is_or_node(arena, node) {
+            leaves.push(node);
+            continue;
+        }
+        let s = strip_wrappers(arena, node);
+        if node != root && uses.get(&s).copied().unwrap_or(0) > 1 && is_or_node(arena, s) {
+            leaves.push(node);
+            continue;
+        }
+        if let SLTNode::Binary(lhs, BinaryOp::Or, rhs) = *arena.get(s)
+            && arena.node_width(lhs) == Some(width)
+            && arena.node_width(rhs) == Some(width)
+        {
+            stack.push(rhs);
+            stack.push(lhs);
+        } else if !is_zero_const(arena, s) {
+            leaves.push(node);
+        }
+    }
+    // Only guard multi-bit masked-OR datapath muxes (e.g. an idle 32-bit
+    // execution unit gated by `ex_result_active`), leaving narrow 1-bit
+    // predicates branchless to avoid branch mispredictions.
+    if width <= 1 || leaves.len() < 4 || !subtree_nontrivial_at_least(arena, root, 48) {
+        return Ok(None);
+    }
+    let mut common = extract_zero_guards(arena, leaves[0], None, 8);
+    common.sort_unstable_by_key(|n| n.0);
+    common.dedup();
+    if common.is_empty() {
+        return Ok(None);
+    }
+    for &leaf in &leaves[1..] {
+        let leaf_guards = extract_zero_guards(arena, leaf, None, 8);
+        common.retain(|g| leaf_guards.contains(g));
+        if common.is_empty() {
+            return Ok(None);
+        }
+    }
+    // Prefer the simplest scalar/slice guard so the branch test is cheap.
+    let guard = common
+        .into_iter()
+        .filter(|&g| is_cheap_guard(arena, g))
+        .min_by_key(|&g| (guard_cost_rank(arena, g), g.0));
+    let Some(guard) = guard else {
+        return Ok(None);
+    };
+    let zero = arena.alloc(SLTNode::Constant(0u8.into(), 0u8.into(), width, false))?;
+    let mux = arena.alloc(SLTNode::Mux {
+        cond: guard,
+        then_expr: root,
+        else_expr: zero,
+    })?;
+    if canon::signed_register(arena, mux) || bound_signed(mux, arena) != bound_signed(root, arena) {
+        return Ok(None);
+    }
+    Ok(Some(mux))
+}
+
 /// True if `node` is a top-level `Or` root of a multi-term OR tree (not an
 /// interior single-use child of an enclosing `Or`).
 pub(super) fn is_or_node<A: Clone + Eq + Hash>(arena: &SLTNodeArena<A>, node: NodeId) -> bool {
@@ -334,8 +580,12 @@ pub(super) fn reduce<A: Clone + Eq + Hash>(
 
     // Flatten the OR tree without descending into shared interior OR nodes.
     let mut leaves = Vec::new();
+    let mut seen = HashSet::default();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
         if node != root && uses.get(&node).copied().unwrap_or(0) > 1 && is_or_node(arena, node) {
             leaves.push(node);
             continue;

@@ -61,6 +61,24 @@ pub(super) fn exact_label<A: Clone + Eq + Hash>(
     matches!(arena.get(test.0), SLTNode::Input { index, .. } if index.is_empty()).then_some(test)
 }
 
+/// Like [`exact_label`], also accepting a bit-slice of a scalar input (such as
+/// `ex_bop[11:0] == 12'h340`) when the slice lies within the input's width.
+pub(super) fn exact_label_or_slice<A: Clone + Eq + Hash>(
+    arena: &SLTNodeArena<A>,
+    predicate: NodeId,
+) -> Option<(NodeId, BinaryOp, u64)> {
+    let test = literal_comparison(arena, predicate)?;
+    let ok = match arena.get(test.0) {
+        SLTNode::Input { index, .. } => index.is_empty(),
+        SLTNode::Slice { expr, access } => {
+            matches!(arena.get(*expr), SLTNode::Input { index, .. } if index.is_empty())
+                && access.msb < crate::get_width(*expr, arena)
+        }
+        _ => false,
+    };
+    ok.then_some(test)
+}
+
 fn literal_comparison<A: Clone + Eq + Hash>(
     arena: &SLTNodeArena<A>,
     mut predicate: NodeId,
@@ -348,6 +366,88 @@ fn reduce_chain<A: Clone + Eq + Hash>(
     .then_some(result))
 }
 
+/// Rank candidate branch guards so simple inputs/slices win over compound tests.
+pub(super) fn guard_cost_rank<A: Clone + Eq + Hash>(arena: &SLTNodeArena<A>, node: NodeId) -> u8 {
+    match arena.get(node) {
+        SLTNode::Input { index, .. } if index.is_empty() => 0,
+        SLTNode::Slice { expr, .. } if matches!(arena.get(*expr), SLTNode::Input { index, .. } if index.is_empty()) => {
+            1
+        }
+        SLTNode::Unary(
+            UnaryOp::Ident | UnaryOp::ToTwoState | UnaryOp::BitNot | UnaryOp::LogicNot,
+            inner,
+        ) => guard_cost_rank(arena, *inner).saturating_add(1),
+        _ => 4,
+    }
+}
+
+/// True if `node` is a cheap known two-state 1-bit guard suitable as a branch
+/// condition (a scalar input, slice of an input, negation, or small conjunction
+/// / constant comparison over cheap operands).
+pub(super) fn is_cheap_guard<A: Clone + Eq + Hash>(arena: &SLTNodeArena<A>, node: NodeId) -> bool {
+    fn check<A: Clone + Eq + Hash>(arena: &SLTNodeArena<A>, node: NodeId, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        match arena.get(node) {
+            SLTNode::Input { index, .. } => index.is_empty(),
+            SLTNode::Constant(_, mask, ..) => mask.is_zero(),
+            SLTNode::Slice { expr, access } => {
+                access.msb < crate::get_width(*expr, arena) && check(arena, *expr, depth - 1)
+            }
+            SLTNode::Unary(
+                UnaryOp::Ident
+                | UnaryOp::ToTwoState
+                | UnaryOp::BitNot
+                | UnaryOp::LogicNot
+                | UnaryOp::Or,
+                inner,
+            ) => check(arena, *inner, depth - 1),
+            SLTNode::Binary(
+                lhs,
+                BinaryOp::And
+                | BinaryOp::LogicAnd
+                | BinaryOp::Eq
+                | BinaryOp::EqCase
+                | BinaryOp::Ne
+                | BinaryOp::NeCase,
+                rhs,
+            ) => check(arena, *lhs, depth - 1) && check(arena, *rhs, depth - 1),
+            _ => false,
+        }
+    }
+    arena.node_width(node) == Some(1) && known_selector(arena, node) && check(arena, node, 4)
+}
+
+/// Bounded check for whether `root`'s DAG contains at least `min_nodes` unique
+/// non-trivial (non-constant, non-scalar-input) SLT nodes.
+pub(super) fn subtree_nontrivial_at_least<A: Clone + Eq + Hash>(
+    arena: &SLTNodeArena<A>,
+    root: NodeId,
+    min_nodes: usize,
+) -> bool {
+    let mut seen = HashSet::default();
+    let mut stack = vec![root];
+    let mut count = 0usize;
+    while let Some(node) = stack.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        match arena.get(node) {
+            SLTNode::Constant(..) => continue,
+            SLTNode::Input { index, .. } if index.is_empty() => continue,
+            _ => {
+                count += 1;
+                if count >= min_nodes {
+                    return true;
+                }
+                stack.extend(canon::operands(arena.get(node)));
+            }
+        }
+    }
+    false
+}
+
 /// Rewrite `{W{cond}} & decoded_mux` (or `cond & decoded_mux` for 1-bit) into
 /// `Mux(cond, decoded_mux, 0)` so `SLTToSIRLowerer` can emit a single branch
 /// around the decoded switch/mux tree when `cond` is false.
@@ -434,12 +534,12 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
         {
             disjunctions.insert(disjunction);
         }
-        if let SLTNode::Binary(lhs, BinaryOp::Or, rhs) = *arena.get(n) {
+        if let SLTNode::Binary(lhs, BinaryOp::Or | BinaryOp::LogicOr, rhs) = *arena.get(n) {
             or_nodes.insert(n);
-            if one_hot::is_or_node(arena, lhs) {
+            if one_hot::is_or_node(arena, lhs) || decision::disjunction(arena, lhs).is_some() {
                 interior_or.insert(lhs);
             }
-            if one_hot::is_or_node(arena, rhs) {
+            if one_hot::is_or_node(arena, rhs) || decision::disjunction(arena, rhs).is_some() {
                 interior_or.insert(rhs);
             }
         }
@@ -461,6 +561,12 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
         .into_iter()
         .filter(|n| !interior_or.contains(n) || uses[n] > 1)
         .collect();
+    // Any maximal 1-bit OR root is also a candidate for decision compaction.
+    for &n in &one_hot_roots {
+        if arena.node_width(n) == Some(1) {
+            disjunctions.insert(n);
+        }
+    }
     if interior.is_empty() && disjunctions.is_empty() && one_hot_roots.is_empty() {
         return Ok(());
     }
@@ -499,11 +605,7 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
             maybe_unknown.insert(node);
         }
         let mapped = |id: &NodeId| changed.get(id).copied().unwrap_or(*id);
-        let mut replacement = if disjunctions.contains(&node) {
-            decision::reduce(arena, node, &uses)?
-        } else {
-            None
-        };
+        let mut replacement = None;
         if !impure.contains(&node)
             && !interior.contains(&node)
             && let Some(head) = rows.get(&node)
@@ -522,6 +624,15 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
         {
             replacement = Some(arena.alloc(expr)?);
         }
+        if !impure.contains(&node) && disjunctions.contains(&node) {
+            let candidate = replacement.unwrap_or(node);
+            if let Some(rewritten) = decision::reduce(arena, candidate, &uses)?
+                && !canon::signed_register(arena, rewritten)
+                && bound_signed(rewritten, arena) == bound_signed(node, arena)
+            {
+                replacement = Some(rewritten);
+            }
+        }
         if !impure.contains(&node) && one_hot_roots.contains(&node) {
             let candidate = replacement.unwrap_or(node);
             if let Some(rewritten) = one_hot::reduce(arena, candidate, &uses)? {
@@ -529,6 +640,11 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
                 if matches!(arena.get(rewritten), SLTNode::Mux { .. }) {
                     decoded_muxes.insert(rewritten);
                 }
+            } else if !maybe_unknown.contains(&node)
+                && let Some(guarded) = one_hot::factor_common_guard(arena, candidate, &uses)?
+            {
+                replacement = Some(guarded);
+                decoded_muxes.insert(guarded);
             }
         }
         if !impure.contains(&node)
@@ -569,6 +685,8 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
         if let Some(result) = replacement
             && result != node
         {
+            let orig_uses = uses.get(&node).copied().unwrap_or(1);
+            *uses.entry(result).or_default() += orig_uses;
             changed.insert(node, result);
         }
     }
