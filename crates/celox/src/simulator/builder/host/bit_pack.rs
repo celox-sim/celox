@@ -371,6 +371,11 @@ fn straight(u: &Unit, sites: &[Pos], target: Addr, local: &mut HashSet<R>) -> bo
 
 fn producers(p: &OptimizedSir) -> Writers {
     let updates = &p.sir.updates;
+    // Without retained-state metadata we cannot prove a single-store
+    // combinational scalar is non-latching across settles.
+    let Some(retained) = updates.retained.as_ref() else {
+        return Writers::default();
+    };
     let mut writers = Writers::default();
     for (j, u) in updates.observe.iter().enumerate() {
         for (pos, i) in instructions(u) {
@@ -411,7 +416,7 @@ fn producers(p: &OptimizedSir) -> Writers {
             writers.remove(a);
         }
     }
-    for a in updates.retained.iter().flatten() {
+    for a in retained {
         writers.remove(a);
     }
     for (a, b) in p.layout_requirements.state_aliases() {
@@ -428,6 +433,12 @@ pub(super) fn run(p: &mut OptimizedSir) {
         return;
     }
     let writers = producers(p);
+    let aliased: HashSet<_> = p
+        .layout_requirements
+        .state_aliases()
+        .iter()
+        .flat_map(|(&a, &b)| [a, b])
+        .collect();
     let mut count = 0;
     let updates = &mut p.sir.updates;
 
@@ -462,6 +473,7 @@ pub(super) fn run(p: &mut OptimizedSir) {
                 let width = items.len();
                 if !(4..=64).contains(&width)
                     || invalid.contains(&target)
+                    || aliased.contains(&target.absolute_addr())
                     || !p
                         .runtime
                         .design
@@ -725,5 +737,151 @@ mod tests {
         assert!(check(addrs.clone(), &writers).is_none());
         writers.remove(&addr);
         assert!(check(addrs, &writers).is_none());
+    }
+
+    const PACKABLE_MODULE: &str = r#"
+module Top (
+    clk: input clock,
+    a: input logic<4>,
+    b: input logic<4>,
+    q: output logic<4>,
+) {
+    var d0: logic;
+    var d1: logic;
+    var d2: logic;
+    var d3: logic;
+    assign d0 = a[0] ^ b[0];
+    assign d1 = a[1] ^ b[1];
+    assign d2 = a[2] ^ b[2];
+    assign d3 = a[3] ^ b[3];
+    always_ff (clk) {
+        q = {d3, d2, d1, d0};
+    }
+}
+"#;
+
+    #[test]
+    fn native_bit_pack_requires_retained_metadata_and_unaliased_target() {
+        let (laid_out, _, _, _, _) = crate::Simulator::builder(PACKABLE_MODULE, "Top")
+            .four_state(false)
+            .into_laid_out_program(crate::MemoryLayoutMode::ElementStrided, false, false)
+            .unwrap();
+        let a_addr =
+            Addr::from_absolute_addr(STABLE_REGION, laid_out.get_addr(&[], &["a"]).unwrap());
+        let b_addr =
+            Addr::from_absolute_addr(STABLE_REGION, laid_out.get_addr(&[], &["b"]).unwrap());
+        let q = laid_out.get_addr(&[], &["q"]).unwrap();
+        let q_work = Addr::from_absolute_addr(WORKING_REGION, q);
+        let d_addrs: Vec<_> = ["d0", "d1", "d2", "d3"]
+            .into_iter()
+            .map(|name| {
+                Addr::from_absolute_addr(STABLE_REGION, laid_out.get_addr(&[], &[name]).unwrap())
+            })
+            .collect();
+
+        // Synthesize a clean 4-bit scalar producer in `observe` and 4 adjacent
+        // 1-bit WORKING_REGION stores to `q` in `Transition`.
+        let mut obs = unit();
+        {
+            let id = obs.entry_block_id;
+            let mut c = Code::new(&mut obs);
+            let ra = c.reg(4);
+            let rb = c.reg(4);
+            c.out.push(I::Load(ra, a_addr, Static(0), 4));
+            c.out.push(I::Load(rb, b_addr, Static(0), 4));
+            for (i, &d) in d_addrs.iter().enumerate() {
+                let sa = c.reg(1);
+                let sb = c.reg(1);
+                let xr = c.reg(1);
+                c.out.push(I::Slice(sa, ra, i, 1));
+                c.out.push(I::Slice(sb, rb, i, 1));
+                c.out.push(I::Binary(xr, sa, B::Xor, sb));
+                c.out.push(I::Store(d, Static(0), 1, xr, vec![], vec![]));
+            }
+            let instructions = std::mem::take(&mut c.out);
+            obs.blocks.insert(
+                id,
+                BasicBlock {
+                    id,
+                    params: vec![],
+                    instructions,
+                    terminator: T::Return,
+                },
+            );
+        }
+        let mut ff = unit();
+        {
+            let id = ff.entry_block_id;
+            let mut c = Code::new(&mut ff);
+            for (i, &d) in d_addrs.iter().enumerate() {
+                let r = c.reg(1);
+                c.out.push(I::Load(r, d, Static(0), 1));
+                c.out
+                    .push(I::Store(q_work, Static(i), 1, r, vec![], vec![]));
+            }
+            let instructions = std::mem::take(&mut c.out);
+            ff.blocks.insert(
+                id,
+                BasicBlock {
+                    id,
+                    params: vec![],
+                    instructions,
+                    terminator: T::Return,
+                },
+            );
+        }
+
+        let mut base = OptimizedSir {
+            sir: laid_out.sir,
+            runtime: laid_out.runtime,
+            layout_requirements: Default::default(),
+        };
+        base.sir.updates.observe = vec![obs];
+        base.sir.updates.retained = Some(vec![]);
+        for (_, units) in UpdateEntry::Transition.groups_mut(&mut base.sir.updates.events) {
+            *units = vec![ff.clone()];
+        }
+        let working_q_stores = |p: &OptimizedSir| -> Vec<usize> {
+            p.sir
+                .updates
+                .groups(UpdateEntry::Transition)
+                .flat_map(|(_, units)| units)
+                .flat_map(instructions)
+                .filter_map(|(_, inst)| match inst {
+                    I::Store(a, _, width, ..)
+                        if a.region == WORKING_REGION && a.absolute_addr() == q =>
+                    {
+                        Some(*width)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Baseline: retained metadata present and target unaliased -> packs into one 4-bit store.
+        assert!(!producers(&base).is_empty());
+        let mut packed = base.clone();
+        run(&mut packed);
+        assert_eq!(working_q_stores(&packed), vec![4]);
+
+        // Missing retained metadata -> `producers()` refuses all candidates.
+        let mut without_retained = base.clone();
+        without_retained.sir.updates.retained = None;
+        assert!(producers(&without_retained).is_empty());
+        run(&mut without_retained);
+        assert_eq!(working_q_stores(&without_retained), vec![1, 1, 1, 1]);
+
+        // Target participates in a state alias -> `run()` refuses to pack it.
+        let mut aliased = base;
+        let alias = crate::AbsoluteAddr {
+            instance_id: q.instance_id,
+            var_id: StateObjectId(u32::MAX),
+        };
+        aliased
+            .layout_requirements
+            .state_aliases_mut()
+            .insert(alias, q);
+        run(&mut aliased);
+        assert_eq!(working_q_stores(&aliased), vec![1, 1, 1, 1]);
     }
 }
