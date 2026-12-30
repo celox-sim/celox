@@ -259,6 +259,337 @@ fn shifted_source(result: VReg, expected_shift: u8, defs: &HashMap<VReg, &MInst>
     }
 }
 
+/// Fold the SWAR strided bit-compaction loop emitted by `word_pack` into BMI2
+/// `PEXT`.
+///
+/// For `lanes` bits spaced `stride` apart (`stride >= 2`,
+/// `(lanes - 1) * stride < 64`), `word_pack` emits `ceil(log2(lanes))` stages:
+///
+/// ```text
+/// for g in 1, 2, 4, ... (< lanes):
+///     v = v & active(g, lanes, stride)
+///     v = v | (v >> (g * (stride - 1)))
+/// dst = v & ((1 << lanes) - 1)
+/// ```
+///
+/// On BMI2 this entire sequence is bit-for-bit identical to
+/// `pext(src, active(1, lanes, stride))` for every 64-bit input.
+pub(super) fn fold_swar_stride_pack_to_pext(func: &mut MFunction) {
+    let defs = func
+        .blocks
+        .iter()
+        .flat_map(|block| &block.insts)
+        .filter_map(|instruction| {
+            instruction
+                .def()
+                .map(|definition| (definition, instruction))
+        })
+        .collect::<HashMap<_, _>>();
+
+    let mut uses: HashMap<VReg, Vec<(usize, Option<usize>)>> = HashMap::default();
+    for (block_index, block) in func.blocks.iter().enumerate() {
+        for (inst_index, inst) in block.insts.iter().enumerate() {
+            for r in inst.uses() {
+                uses.entry(r)
+                    .or_default()
+                    .push((block_index, Some(inst_index)));
+            }
+        }
+        for phi in &block.phis {
+            for &(_, r) in &phi.sources {
+                uses.entry(r).or_default().push((block_index, None));
+            }
+        }
+    }
+
+    let mut replacements = Vec::new();
+    let mut folded_unmasked: HashSet<VReg> = HashSet::default();
+    for (block_index, block) in func.blocks.iter().enumerate() {
+        for (inst_index, instruction) in block.insts.iter().enumerate() {
+            let Some(dst) = instruction.def() else {
+                continue;
+            };
+            let matched = if let Some((src, pext_mask, cur)) = match_swar_stride_pack(dst, &defs) {
+                (!folded_unmasked.contains(&cur)).then_some((src, pext_mask))
+            } else if let Some((src, pext_mask, lanes)) =
+                match_swar_stride_pack_unmasked(dst, &defs)
+                && only_demands_low_bits(dst, lanes, func, &defs, &uses, 0)
+            {
+                let low_mask = (1u64 << lanes) - 1;
+                let single_exact_mask = uses.get(&dst).is_some_and(|u| {
+                    matches!(
+                        u.as_slice(),
+                        &[(ub, Some(ui))]
+                            if func.blocks[ub].insts[ui]
+                                .def()
+                                .and_then(|d| and_with_any_imm(d, &defs))
+                                == Some((dst, low_mask))
+                    )
+                });
+                if single_exact_mask {
+                    None
+                } else {
+                    folded_unmasked.insert(dst);
+                    Some((src, pext_mask))
+                }
+            } else {
+                None
+            };
+            let Some((mut src, mut pext_mask)) = matched else {
+                continue;
+            };
+            // Absorb a single right-shift feeding the pack when shifting the
+            // mask left preserves every bit: `pext(x >> s, m) == pext(x, m << s)`.
+            if let Some((orig, s)) = shr_any_imm(src, &defs)
+                && s < 64
+                && pext_mask.leading_zeros() >= u32::from(s)
+            {
+                src = orig;
+                pext_mask <<= s;
+            }
+            let mask_vreg = func.vregs.alloc();
+            while func.spill_descs.len() <= mask_vreg.0 as usize {
+                func.spill_descs.push(SpillDesc::remat(pext_mask));
+            }
+            replacements.push((
+                block_index,
+                inst_index,
+                vec![
+                    MInst::LoadImm {
+                        dst: mask_vreg,
+                        value: pext_mask,
+                    },
+                    MInst::Pext {
+                        dst,
+                        src,
+                        mask: mask_vreg,
+                    },
+                ],
+            ));
+        }
+    }
+    drop(defs);
+    for (block, idx, new_insts) in replacements.into_iter().rev() {
+        func.blocks[block].insts.splice(idx..=idx, new_insts);
+    }
+}
+
+fn match_swar_stride_pack(result: VReg, defs: &HashMap<VReg, &MInst>) -> Option<(VReg, u64, VReg)> {
+    let (cur, low_mask) = and_with_any_imm(result, defs)?;
+    if low_mask == 0 || (low_mask & (low_mask.wrapping_add(1))) != 0 {
+        return None;
+    }
+    let lanes = low_mask.count_ones() as usize;
+    let (src, pext_mask, matched_lanes) = match_swar_stride_pack_unmasked(cur, defs)?;
+    (matched_lanes == lanes).then_some((src, pext_mask, cur))
+}
+
+fn match_swar_stride_pack_unmasked(
+    result: VReg,
+    defs: &HashMap<VReg, &MInst>,
+) -> Option<(VReg, u64, usize)> {
+    let (masked_last, last_dist) = or_with_shr_self_any(result, defs)?;
+    let (_, last_active) = and_with_any_imm(masked_last, defs)?;
+    let last_g = last_active.trailing_ones() as usize;
+    let lanes = last_active.count_ones() as usize;
+    if !(4..=32).contains(&lanes)
+        || !last_g.is_power_of_two()
+        || last_g >= lanes
+        || lanes > last_g * 2
+    {
+        return None;
+    }
+    let last_dist_usize = usize::from(last_dist);
+    if last_dist_usize == 0 || !last_dist_usize.is_multiple_of(last_g) {
+        return None;
+    }
+    let stride = last_dist_usize / last_g + 1;
+    if stride < 2 || (lanes - 1).checked_mul(stride).is_none_or(|hi| hi >= 64) {
+        return None;
+    }
+
+    let mut cur = result;
+    let mut g = last_g;
+    let pext_mask = loop {
+        let active = (0..lanes).fold(0u64, |acc, i| {
+            acc | (1u64 << ((i / g) * g * stride + i % g))
+        });
+        let dist = u8::try_from(g * (stride - 1)).ok()?;
+        let allow_32 = active <= u64::from(u32::MAX);
+        let masked = or_with_shr_self_exact(cur, dist, allow_32, defs)?;
+        let (prev, mask_imm) = and_with_any_imm(masked, defs)?;
+        if mask_imm != active {
+            return None;
+        }
+        cur = prev;
+        if g == 1 {
+            break active;
+        }
+        g /= 2;
+    };
+    Some((cur, pext_mask, lanes))
+}
+
+/// Whether every use of `reg` only observes bits `0..lanes`, so zeroing any
+/// stale upper bits `>= lanes` preserves program semantics.
+fn only_demands_low_bits(
+    reg: VReg,
+    lanes: usize,
+    func: &MFunction,
+    defs: &HashMap<VReg, &MInst>,
+    uses: &HashMap<VReg, Vec<(usize, Option<usize>)>>,
+    depth: usize,
+) -> bool {
+    if depth >= 4 || lanes == 0 || lanes >= 64 {
+        return false;
+    }
+    let Some(reg_uses) = uses.get(&reg) else {
+        return false;
+    };
+    if reg_uses.is_empty() {
+        return false;
+    }
+    let high_mask = !((1u64 << lanes) - 1);
+    for &(block_index, inst_opt) in reg_uses {
+        let Some(inst_index) = inst_opt else {
+            return false;
+        };
+        let inst = &func.blocks[block_index].insts[inst_index];
+        match *inst {
+            MInst::Store { src, size, .. } if src == reg => {
+                let bits = match size {
+                    OpSize::S8 => 8,
+                    OpSize::S16 => 16,
+                    OpSize::S32 => 32,
+                    OpSize::S64 => 64,
+                };
+                if bits > lanes {
+                    return false;
+                }
+            }
+            MInst::AndImm { src, imm, .. } if src == reg => {
+                if imm & high_mask != 0 {
+                    return false;
+                }
+            }
+            MInst::AndImm32 { src, imm, .. } if src == reg => {
+                if u64::from(imm) & high_mask != 0 {
+                    return false;
+                }
+            }
+            MInst::And { dst: _, lhs, rhs } | MInst::And32 { dst: _, lhs, rhs } => {
+                let other = if lhs == reg && rhs != reg {
+                    rhs
+                } else if rhs == reg && lhs != reg {
+                    lhs
+                } else {
+                    return false;
+                };
+                let Some(MInst::LoadImm { value, .. }) = defs.get(&other) else {
+                    return false;
+                };
+                if value & high_mask != 0 {
+                    return false;
+                }
+            }
+            MInst::Mov { dst, src } if src == reg => {
+                if !only_demands_low_bits(dst, lanes, func, defs, uses, depth + 1) {
+                    return false;
+                }
+            }
+            MInst::ShrImm { dst, src, imm } if src == reg && usize::from(imm) < lanes => {
+                if !only_demands_low_bits(
+                    dst,
+                    lanes - usize::from(imm),
+                    func,
+                    defs,
+                    uses,
+                    depth + 1,
+                ) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn and_with_any_imm(result: VReg, defs: &HashMap<VReg, &MInst>) -> Option<(VReg, u64)> {
+    match defs.get(&result)? {
+        MInst::AndImm { src, imm, .. } => Some((*src, *imm)),
+        MInst::AndImm32 { src, imm, .. } => Some((*src, u64::from(*imm))),
+        MInst::And { lhs, rhs, .. } => {
+            if let Some(MInst::LoadImm { value, .. }) = defs.get(rhs) {
+                Some((*lhs, *value))
+            } else if let Some(MInst::LoadImm { value, .. }) = defs.get(lhs) {
+                Some((*rhs, *value))
+            } else {
+                None
+            }
+        }
+        MInst::And32 { lhs, rhs, .. } => {
+            if let Some(MInst::LoadImm { value, .. }) = defs.get(rhs)
+                && *value <= u64::from(u32::MAX)
+            {
+                Some((*lhs, *value))
+            } else if let Some(MInst::LoadImm { value, .. }) = defs.get(lhs)
+                && *value <= u64::from(u32::MAX)
+            {
+                Some((*rhs, *value))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn shr_any_imm(result: VReg, defs: &HashMap<VReg, &MInst>) -> Option<(VReg, u8)> {
+    match defs.get(&result)? {
+        MInst::ShrImm { src, imm, .. } => Some((*src, *imm)),
+        MInst::Shr { lhs, rhs, .. } => {
+            let Some(MInst::LoadImm { value, .. }) = defs.get(rhs) else {
+                return None;
+            };
+            let shift = u8::try_from(*value).ok()?;
+            (shift < 64).then_some((*lhs, shift))
+        }
+        _ => None,
+    }
+}
+
+fn or_with_shr_self_any(result: VReg, defs: &HashMap<VReg, &MInst>) -> Option<(VReg, u8)> {
+    let (lhs, rhs) = match defs.get(&result)? {
+        MInst::Or { lhs, rhs, .. } | MInst::Or32 { lhs, rhs, .. } => (*lhs, *rhs),
+        _ => return None,
+    };
+    if let Some((src, shift)) = shr_any_imm(rhs, defs)
+        && src == lhs
+    {
+        return Some((lhs, shift));
+    }
+    if let Some((src, shift)) = shr_any_imm(lhs, defs)
+        && src == rhs
+    {
+        return Some((rhs, shift));
+    }
+    None
+}
+
+fn or_with_shr_self_exact(
+    result: VReg,
+    expected_shift: u8,
+    allow_32: bool,
+    defs: &HashMap<VReg, &MInst>,
+) -> Option<VReg> {
+    if !allow_32 && matches!(defs.get(&result), Some(MInst::Or32 { .. })) {
+        return None;
+    }
+    let (src, shift) = or_with_shr_self_any(result, defs)?;
+    (shift == expected_shift).then_some(src)
+}
+
 /// Fold a bit-deposit OR chain into BMI2 PDEP.
 ///
 /// Pattern:

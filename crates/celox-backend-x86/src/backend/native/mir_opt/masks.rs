@@ -464,6 +464,15 @@ fn compute_possible_one_bits(inst: &MInst, mut bits: impl FnMut(VReg) -> u64) ->
         MInst::ShlImm { src, imm, .. } => bits(*src).checked_shl(u32::from(*imm)).unwrap_or(0),
         MInst::Cmp { .. } | MInst::CmpImm { .. } => 1,
         MInst::Popcnt { .. } => 0x7f,
+        MInst::Pext { mask, .. } => {
+            let max_bits = bits(*mask).count_ones();
+            if max_bits == 0 {
+                0
+            } else {
+                u64::MAX >> (64 - max_bits)
+            }
+        }
+        MInst::Pdep { mask, .. } => bits(*mask),
         // Bit-scan destinations are unspecified for a zero input. This pass has
         // no path-sensitive nonzero fact, so every output bit remains possible.
         MInst::Bsf { .. } | MInst::Bsr { .. } => u64::MAX,
