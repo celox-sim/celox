@@ -416,9 +416,9 @@ endmodule
                 assert!(unsafe { restored.checkpoint_from_bytes(&corrupt) }.is_err());
                 // The version is the first payload field, a one-byte varint.
                 // Recompute the checksum after substituting the prior format.
-                assert_eq!(bytes[24], 28);
+                assert_eq!(bytes[24], 29);
                 let mut older = bytes.clone();
-                older[24] = 27;
+                older[24] = 28;
                 let hash = older[24..]
                     .iter()
                     .fold(0xcbf29ce484222325u64, |hash, byte| {
@@ -1050,6 +1050,67 @@ endmodule
     let expected_db = run2.coverage_database();
 
     // Restoring from binary checkpoint bytes must preserve loaded coverage cleanly.
+    let mut restored = build();
+    // SAFETY: unchanged bytes from the same build's checkpoint encoder.
+    let decoded = unsafe { restored.checkpoint_from_bytes(&bytes) }.unwrap();
+    restored.restore(&decoded).unwrap();
+    assert_eq!(restored.time(), 8);
+    restored.run_until(25).unwrap();
+    assert_eq!(restored.coverage(), expected_cov);
+    assert_eq!(restored.coverage_database(), expected_db);
+}
+
+#[test]
+fn real_coverpoints_and_real_interval_survive_binary_checkpoint() {
+    let source = r#"`timescale 1ns/1ns
+module Top;
+    real r;
+    shortreal sr;
+    bit [1:0] k;
+    covergroup cg;
+        type_option.real_interval = 0.5;
+        cp_r: coverpoint r {
+            bins lo[] = {[0.0:1.0]};
+            bins hi = {[2.0:3.0]};
+        }
+        cp_sr: coverpoint sr {
+            type_option.real_interval = 0.25;
+            bins s[] = {[0.0:0.5]};
+        }
+        cp_k: coverpoint k {
+            bins z = {0};
+            bins o = {1};
+        }
+        cx: cross cp_r, cp_k;
+    endgroup
+    cg g;
+    initial begin
+        g = new();
+        #5;
+        r = 0.25; sr = 0.1; k = 2'd0; g.sample();
+        #10;
+        r = 0.75; sr = 0.4; k = 2'd1; g.sample();
+        #5;
+    end
+endmodule
+"#;
+    let build = || {
+        Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("real_cov_cp.sv"))],
+            "Top",
+        )
+        .build_interpreter()
+        .unwrap()
+    };
+
+    let mut run = build();
+    run.run_until(8).unwrap();
+    let checkpoint = run.checkpoint().unwrap();
+    let bytes = checkpoint.to_bytes().unwrap();
+    run.run_until(25).unwrap();
+    let expected_cov = run.coverage();
+    let expected_db = run.coverage_database();
+
     let mut restored = build();
     // SAFETY: unchanged bytes from the same build's checkpoint encoder.
     let decoded = unsafe { restored.checkpoint_from_bytes(&bytes) }.unwrap();

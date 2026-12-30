@@ -85,6 +85,42 @@ impl Ff<'_, '_> {
         Ok(words)
     }
 
+    /// Evaluate `expr` as IEEE-754 bits at `precision`, zero-extended to 64 bits.
+    fn coverage_real_word(
+        &mut self,
+        expr: &sv::ir::Expr,
+        precision: celox_sir::FloatPrecision,
+    ) -> Result<RegisterId, sv::AnalyzerError> {
+        let expr = self.hoist(expr)?;
+        let from = self.m.expr_float_precision(&expr);
+        let signed = self.expr_signed(&expr);
+        let mut arena = SLTNodeArena::new();
+        let node = self.expr_slt(&expr, None, &mut arena)?;
+        let width = precision.width();
+        let node = floating::convert(
+            &mut arena,
+            node,
+            from,
+            Some(precision),
+            width,
+            if from.is_none() { signed } else { true },
+            true,
+        )
+        .ok_or_else(|| unsupported("real coverage operand conversion"))?;
+        let raw = self.lower_slt(&arena, node)?;
+        let known = self.b.alloc_bit(width, false);
+        self.b
+            .emit(SIRInstruction::Unary(known, UnaryOp::ToTwoState, raw));
+        if width == 64 {
+            Ok(known)
+        } else {
+            let wide = self.b.alloc_bit(64, false);
+            self.b
+                .emit(SIRInstruction::Unary(wide, UnaryOp::Ident, known));
+            Ok(wide)
+        }
+    }
+
     /// A coverage operation that hands the heap a value of the design or
     /// reads one back (see [`CoverageOp`]): the values of a construction
     /// and of a sample, the arguments an instance keeps, the value a
@@ -108,6 +144,7 @@ impl Ff<'_, '_> {
                 index: slot,
                 width,
                 signed,
+                ..
             }
             | CoverageOp::FormalSet {
                 slot,
@@ -118,11 +155,13 @@ impl Ff<'_, '_> {
                 item: slot,
                 width,
                 signed,
+                ..
             }
             | CoverageOp::SetPush {
                 set: slot,
                 width,
                 signed,
+                ..
             } => {
                 let sub = match op {
                     CoverageOp::Input { .. } => op::INPUT,
@@ -130,15 +169,32 @@ impl Ff<'_, '_> {
                     CoverageOp::SetPush { .. } => op::SET_PUSH,
                     _ => op::POINT,
                 };
-                let words = self.coverage_words(arg(1)?, *width as usize, *signed)?;
-                let object = self.handle(arg(0)?)?;
-                for (word, (value, mask)) in words.into_iter().enumerate() {
-                    self.coverage_helper_call(
-                        sub,
-                        u64::from(*slot),
-                        word as u64,
-                        &[object, value, mask],
-                    );
+                let float = match op {
+                    CoverageOp::Input { float, .. }
+                    | CoverageOp::Point { float, .. }
+                    | CoverageOp::SetPush { float, .. } => *float,
+                    _ => None,
+                };
+                if let Some(kind) = float {
+                    let precision = match kind {
+                        coverage::RealKind::Real => celox_sir::FloatPrecision::F64,
+                        coverage::RealKind::Shortreal => celox_sir::FloatPrecision::F32,
+                    };
+                    let value = self.coverage_real_word(arg(1)?, precision)?;
+                    let mask = self.constant64(0);
+                    let object = self.handle(arg(0)?)?;
+                    self.coverage_helper_call(sub, u64::from(*slot), 0, &[object, value, mask]);
+                } else {
+                    let words = self.coverage_words(arg(1)?, *width as usize, *signed)?;
+                    let object = self.handle(arg(0)?)?;
+                    for (word, (value, mask)) in words.into_iter().enumerate() {
+                        self.coverage_helper_call(
+                            sub,
+                            u64::from(*slot),
+                            word as u64,
+                            &[object, value, mask],
+                        );
+                    }
                 }
                 Ok(done)
             }
@@ -271,6 +327,15 @@ impl Ff<'_, '_> {
                     value
                 };
                 let (temp, name) = self.m.temp("coverage", width, *signed, four_state);
+                if let CoverageOp::FilterItem {
+                    float: Some(kind), ..
+                } = op
+                {
+                    self.m.variables.get_mut(&temp).unwrap().float = Some(match kind {
+                        coverage::RealKind::Real => celox_sir::FloatPrecision::F64,
+                        coverage::RealKind::Shortreal => celox_sir::FloatPrecision::F32,
+                    });
+                }
                 self.store(temp, SIROffset::Static(0), width, value);
                 Ok(sv::ir::Expr::Ident(name))
             }
@@ -313,8 +378,8 @@ impl Ff<'_, '_> {
     }
 
     /// The value `expr` assigns to an option member of `kind` (IEEE
-    /// 1800-2023 19.10): the bits of an `int` or a `bit`, with 0 for an x
-    /// or z bit as the member holds it, or the handle of a `string`.
+    /// 1800-2023 19.10): the bits of an `int`, `bit`, or `real`, with 0
+    /// for an x or z bit as the member holds it, or the handle of a `string`.
     fn coverage_option_value(
         &mut self,
         expr: &sv::ir::Expr,
@@ -324,6 +389,9 @@ impl Ff<'_, '_> {
             coverage::OptionKind::Text => self.handle(expr),
             coverage::OptionKind::Int => self.integer_of_width(expr, 32, true),
             coverage::OptionKind::Bit => self.integer_of_width(expr, 1, false),
+            coverage::OptionKind::Real => {
+                self.coverage_real_word(expr, celox_sir::FloatPrecision::F64)
+            }
         }
     }
 
@@ -536,9 +604,12 @@ impl Ff<'_, '_> {
         if op.returns_string() {
             variable.value_kind = celox_design::ValueKind::StrRef;
         }
-        // A coverage is a `real`, whose bits the helper returns.
-        if op.is_real() {
-            variable.float = Some(celox_sir::FloatPrecision::F64);
+        // A coverage result or `type_option.real_interval` is a `real`, whose bits the helper returns.
+        if let Some(kind) = op.float_kind() {
+            variable.float = Some(match kind {
+                coverage::RealKind::Real => celox_sir::FloatPrecision::F64,
+                coverage::RealKind::Shortreal => celox_sir::FloatPrecision::F32,
+            });
         }
         self.store(temp, SIROffset::Static(0), width, value);
         Ok(sv::ir::Expr::Ident(name))

@@ -254,6 +254,12 @@ impl CrossInputs<'_> {
                             shape.matcher.holding_exact(&value, &mask, &mut mark);
                             false
                         }
+                        ResolvedItem::RealRange { low, high } => shape.matcher.holding(
+                            point.ty.width,
+                            &BigUint::from(low),
+                            &BigUint::from(high),
+                            &mut mark,
+                        ),
                     };
                     for &bin in &marked {
                         holding[bin as usize] = true;
@@ -422,11 +428,19 @@ impl CrossInputs<'_> {
             };
             let mut pos_vals = Vec::with_capacity(dim.bins.len());
             for &bin in &dim.bins {
-                if shape.bins[bin as usize].class == BinClass::Transition {
-                    pos_vals.push(trans_map.as_ref().unwrap()[bin as usize].clone());
+                let vals = if shape.bins[bin as usize].class == BinClass::Transition {
+                    trans_map.as_ref().unwrap()[bin as usize].clone()
                 } else {
-                    pos_vals.push(val_map[bin as usize].clone());
+                    val_map[bin as usize].clone()
+                };
+                if point.ty.real.is_some() && vals.ranges.iter().any(|(low, high)| low < high) {
+                    return Err(format!(
+                        "covergroup cross selection of {subject} cannot enumerate continuous real \
+                         intervals of coverpoint `{}` (IEEE 1800-2023 19.6.1.2)",
+                        point.name
+                    ));
                 }
+                pos_vals.push(vals);
             }
             out.push(pos_vals);
         }
@@ -500,6 +514,9 @@ impl CrossInputs<'_> {
                     }
                     Some(ResolvedItem::Exact { value, mask }) => {
                         tuple.push(TupleVal::Exact(value, mask));
+                    }
+                    Some(ResolvedItem::RealRange { low, .. }) => {
+                        tuple.push(TupleVal::Known(BigUint::from(low)));
                     }
                     None => {
                         valid = false;

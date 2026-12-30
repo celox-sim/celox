@@ -767,8 +767,8 @@ fn module_scope_construction_requires_simulation() {
 /// declares a variable of the type builds.
 #[test]
 fn unsupported_package_covergroup_reports_where_used() {
-    let package = "package p;\n    bit [3:0] a;\n    covergroup pcg(int x); coverpoint x; \
-         coverpoint a { bins w = {[4 +/- 0.5]}; } endgroup\nendpackage\n";
+    let package = "package p;\n    typedef enum logic [1:0] { A, B = 2'b1x } e_t;\n    e_t a;\n    \
+         covergroup pcg(int x); coverpoint x; coverpoint a; endgroup\nendpackage\n";
     let build = |body: &str| {
         let source = format!("`timescale 1ns/1ns\n{package}module Top;\n{body}\nendmodule\n");
         celox::Simulation::from_sv_sources(
@@ -789,7 +789,9 @@ fn unsupported_package_covergroup_reports_where_used() {
     ] {
         let error = build(body).expect_err(body);
         assert!(
-            error.contains("covergroup bin range with a tolerance that is not integral"),
+            error.contains(
+                "covergroup coverpoint of an enumeration whose members have no known values"
+            ),
             "{body}: {error}"
         );
     }
@@ -10878,5 +10880,379 @@ endmodule\n"
         assert_eq!(sim.get(sim.signal("cov_keep")), BigUint::from(100u32));
         assert_eq!(sim.get(sim.signal("cov_num")), BigUint::from(1u32));
         assert_eq!(sim.get(sim.signal("cov_den")), BigUint::from(1u32));
+    }
+
+    /// IEEE 1800-2023 19.5.1 `cg_real_value` example: real coverpoints,
+    /// `type_option.real_interval` default (`1.0`), inheritance and override,
+    /// `parameter real` tolerance ranges (`+/-`, `+%-`), half-open `[lo:hi)`
+    /// splitting boundaries, scalar `default` bin, cross with real coverpoints,
+    /// and procedural readback of `type_option.real_interval`.
+    fn covergroup_real_lrm_19_5_1_example(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(
+    output int a_cov_1, output int a_tot,
+    output int b_cov_1, output int b_tot,
+    output int x_cov_1, output int x_tot,
+    output int a_cov_2, output int b_cov_2,
+    output int a_cov_3, output int b_cov_3,
+    output int a_cov_4, output int b_cov_4,
+    output logic [63:0] ri_cg_bits,
+    output logic [63:0] ri_a_bits,
+    output logic [63:0] ri_b_bits,
+    output logic [63:0] ri_static_bits,
+    output int done
+);
+    parameter real ZSTATE = -100.0;
+    parameter real XSTATE = 100.0;
+    real a, b;
+
+    covergroup cg_real_value;
+        cvp_a: coverpoint a {
+            bins a1[] = {[0.75:0.85]};
+            bins a2 = {[ZSTATE +/- 0.1]};
+            bins a3[] = {[1.0:5.0]};
+            bins a4[] = {[1.0:2.0]};
+            bins a5 = {[XSTATE +%- 1.0]};
+            bins a6 = default;
+        }
+        cvp_b: coverpoint b {
+            type_option.real_interval = 0.01;
+            bins b1[] = {[0.75:0.85]};
+            bins b2[] = {[0.902:0.935]};
+            bins b3[] = {0.902, 0.935};
+            bins b4[] = {[0.902:0.935], 0.945};
+            bins b5[4] = {[0.0:1.0]};
+        }
+        ab_cross: cross cvp_a, cvp_b;
+    endgroup
+
+    cg_real_value cg;
+    int t;
+    real dummy;
+
+    initial begin
+        cg = new;
+        ri_cg_bits = $realtobits(cg.type_option.real_interval);
+        ri_a_bits = $realtobits(cg.cvp_a.type_option.real_interval);
+        ri_b_bits = $realtobits(cg.cvp_b.type_option.real_interval);
+        ri_static_bits = $realtobits(cg_real_value::cvp_b::type_option.real_interval);
+
+        // Sample 1: a=1.5 hits a3[0] and a4[0]; b=0.75 hits b1[0] and b5[3].
+        a = 1.5; b = 0.75; cg.sample();
+        dummy = cg.cvp_a.get_inst_coverage(a_cov_1, a_tot);
+        dummy = cg.cvp_b.get_inst_coverage(b_cov_1, b_tot);
+        dummy = cg.ab_cross.get_inst_coverage(x_cov_1, x_tot);
+
+        // Sample 2: boundary test: a=2.0 hits a3[1] (not a3[0]) + a4[0];
+        // b=0.76 hits b1[1] (not b1[0]) + b5[3].
+        a = 2.0; b = 0.76; cg.sample();
+        dummy = cg.cvp_a.get_inst_coverage(a_cov_2, t);
+        dummy = cg.cvp_b.get_inst_coverage(b_cov_2, t);
+
+        // Sample 3: a=-100.05 hits a2 ([ZSTATE +/- 0.1]); b=0.85 hits b1[9].
+        a = -100.05; b = 0.85; cg.sample();
+        dummy = cg.cvp_a.get_inst_coverage(a_cov_3, t);
+        dummy = cg.cvp_b.get_inst_coverage(b_cov_3, t);
+
+        // Sample 4: a=100.5 hits a5 ([XSTATE +%- 1.0]); b=0.902 hits b2[0], b3[0], b4[0].
+        a = 100.5; b = 0.902; cg.sample();
+        dummy = cg.cvp_a.get_inst_coverage(a_cov_4, t);
+        dummy = cg.cvp_b.get_inst_coverage(b_cov_4, t);
+
+        // Sample 5: unmatched value goes to scalar default bin `a6` (no effect on counts).
+        a = -999.0; b = -999.0; cg.sample();
+        done = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("a_tot")), BigUint::from(8u32));
+        assert_eq!(sim.get(sim.signal("b_tot")), BigUint::from(25u32));
+        assert_eq!(sim.get(sim.signal("x_tot")), BigUint::from(200u32));
+        assert_eq!(sim.get(sim.signal("a_cov_1")), BigUint::from(2u32));
+        assert_eq!(sim.get(sim.signal("b_cov_1")), BigUint::from(2u32));
+        assert_eq!(sim.get(sim.signal("x_cov_1")), BigUint::from(4u32));
+        assert_eq!(sim.get(sim.signal("a_cov_2")), BigUint::from(3u32));
+        assert_eq!(sim.get(sim.signal("b_cov_2")), BigUint::from(3u32));
+        assert_eq!(sim.get(sim.signal("a_cov_3")), BigUint::from(4u32));
+        assert_eq!(sim.get(sim.signal("b_cov_3")), BigUint::from(4u32));
+        assert_eq!(sim.get(sim.signal("a_cov_4")), BigUint::from(5u32));
+        assert_eq!(sim.get(sim.signal("b_cov_4")), BigUint::from(7u32));
+        assert_eq!(
+            sim.get(sim.signal("ri_cg_bits")),
+            BigUint::from(1.0_f64.to_bits())
+        );
+        assert_eq!(
+            sim.get(sim.signal("ri_a_bits")),
+            BigUint::from(1.0_f64.to_bits())
+        );
+        assert_eq!(
+            sim.get(sim.signal("ri_b_bits")),
+            BigUint::from(0.01_f64.to_bits())
+        );
+        assert_eq!(
+            sim.get(sim.signal("ri_static_bits")),
+            BigUint::from(0.01_f64.to_bits())
+        );
+    }
+
+    /// 19.5 / 19.5.1 / 19.5.1.2 / 19.5.5 / 19.7.1: `shortreal` and `realtime`
+    /// coverpoints, `-0.0 == +0.0`, `NaN` routed to scalar `default`, open `$`
+    /// bounds and `±inf`, dynamic `new` bounds/tolerances/sets (`real[]`,
+    /// `real[$]`, assignment pattern, conditional set), `ignore_bins` interval
+    /// subtraction, and covergroup `type_option.real_interval` inheritance.
+    fn covergroup_real_shortreal_realtime_nan_sets_and_ignore(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(
+    output int sr_cov, output int sr_tot,
+    output int rt_cov, output int rt_tot,
+    output int dyn_cov, output int dyn_tot,
+    output int set_cov, output int set_tot,
+    output logic [63:0] inh_ri_bits,
+    output int done
+);
+    typedef real real_da_t[];
+    typedef real real_q_t[$];
+
+    function automatic real_da_t make_da();
+        real_da_t d;
+        d = new[2];
+        d[0] = 3.5;
+        d[1] = 4.5;
+        return d;
+    endfunction
+
+    function automatic real_q_t make_q();
+        real_q_t q;
+        q.push_back(6.0);
+        q.push_back(7.0);
+        q.push_back(8.0);
+        q.push_back(9.0);
+        return q;
+    endfunction
+
+    shortreal sr;
+    realtime rt;
+    real rv;
+
+    covergroup cg(real lo, real hi, real tol, bit pick_da);
+        type_option.real_interval = 0.5;
+        cp_sr: coverpoint sr {
+            bins zero = {0.0};
+            bins unit = {[0.0:1.0]};
+            bins low_open = {[$:-10.0]};
+            bins high_open = {[10.0:$]};
+            ignore_bins mid = {[0.25:0.75]};
+            bins fallback = default;
+        }
+        cp_rt: coverpoint rt {
+            bins slots[] = {[0.0:2.0]};
+        }
+        cp_dyn: coverpoint rv {
+            bins band = {[lo:hi]};
+            bins tol_abs = {[lo +/- tol]};
+            bins tol_rel = {[hi +%- tol]};
+        }
+        cp_set: coverpoint rv {
+            bins from_da[] = make_da();
+            bins from_q[2] = make_q();
+            bins from_pat[] = '{11.25, 12.5};
+            bins from_cond[] = pick_da ? make_da() : make_q();
+        }
+    endgroup
+
+    cg c;
+    real zero_r, one_r, dummy;
+
+    initial begin
+        zero_r = 0.0;
+        one_r = 1.0;
+        c = new(10.0, 20.0, 5.0, 1'b1);
+        inh_ri_bits = $realtobits(c.cp_rt.type_option.real_interval);
+
+        // -0.0 hits `zero` and `unit`; NaN must not hit any explicit bin;
+        // 0.5 is ignored by `mid`; ±inf hit open bounds.
+        sr = -0.0; rt = 0.25; rv = 12.0; c.sample();
+        sr = shortreal'(zero_r / zero_r); rt = 0.75; rv = 19.5; c.sample();
+        sr = 0.5; rt = 1.25; rv = 3.5; c.sample();
+        sr = shortreal'(-one_r / zero_r); rt = 1.75; rv = 6.0; c.sample();
+        sr = shortreal'(one_r / zero_r); rt = 2.0; rv = 9.0; c.sample();
+        rv = 11.25; c.sample();
+
+        dummy = c.cp_sr.get_inst_coverage(sr_cov, sr_tot);
+        dummy = c.cp_rt.get_inst_coverage(rt_cov, rt_tot);
+        dummy = c.cp_dyn.get_inst_coverage(dyn_cov, dyn_tot);
+        dummy = c.cp_set.get_inst_coverage(set_cov, set_tot);
+        done = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        // cp_sr: zero, unit, low_open, high_open = 4 (all hit; fallback is default)
+        assert_eq!(sim.get(sim.signal("sr_tot")), BigUint::from(4u32));
+        assert_eq!(sim.get(sim.signal("sr_cov")), BigUint::from(4u32));
+        // cp_rt inherits real_interval = 0.5 -> [0:2] splits into 4 bins, all hit.
+        assert_eq!(sim.get(sim.signal("rt_tot")), BigUint::from(4u32));
+        assert_eq!(sim.get(sim.signal("rt_cov")), BigUint::from(4u32));
+        assert_eq!(
+            sim.get(sim.signal("inh_ri_bits")),
+            BigUint::from(0.5_f64.to_bits())
+        );
+        // cp_dyn: band [10:20] (hit by 12.0), tol_abs [5:15] (hit by 12.0),
+        // tol_rel [19:21] (hit by 19.5) -> 3/3.
+        assert_eq!(sim.get(sim.signal("dyn_tot")), BigUint::from(3u32));
+        assert_eq!(sim.get(sim.signal("dyn_cov")), BigUint::from(3u32));
+        // cp_set: from_da (2: 3.5 hit, 4.5 miss), from_q (2: both hit),
+        // from_pat (2: 11.25 hit, 12.5 miss), from_cond (2: 3.5 hit, 4.5 miss) -> 5/8.
+        assert_eq!(sim.get(sim.signal("set_tot")), BigUint::from(8u32));
+        assert_eq!(sim.get(sim.signal("set_cov")), BigUint::from(5u32));
+    }
+
+    /// IEEE 1800-2023 11.4.13 / 19.5.1: real tolerance operands on integral
+    /// coverpoints truncate towards zero for both constant and dynamic bounds.
+    fn covergroup_real_tolerance_on_integral_coverpoint(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(
+    output int c_miss, output int c_hit, output int c_tot,
+    output int d_miss, output int d_hit, output int d_tot,
+    output int done
+);
+    int v;
+    covergroup cg(real tol_abs, real tol_pct);
+        cp_const: coverpoint v {
+            bins half = {[4 +/- 0.5]};      // trunc(0.5)=0 -> [4:4]
+            bins trunc = {[10 +/- 1.9]};    // trunc(1.9)=1 -> [9:11]
+            bins pct = {[100 +%- 2.9]};     // trunc(2.9)=2 -> [98:102]
+            bins neg = {[-7 +%- 25.0]};     // trunc(-1.75)=-1 -> [-8:-6]
+        }
+        cp_dyn: coverpoint v {
+            bins d_abs = {[20 +/- tol_abs]}; // tol_abs=1.9 -> trunc=1 -> [19:21]
+            bins d_pct = {[100 +%- tol_pct]}; // tol_pct=2.9 -> trunc=2 -> [98:102]
+        }
+    endgroup
+
+    cg c;
+    int t;
+    real dummy;
+
+    initial begin
+        c = new(1.9, 2.9);
+        // Values just outside truncated bounds (would hit if rounded!) must miss.
+        v = 3;   c.sample(); // outside [4:4]
+        v = 5;   c.sample(); // outside [4:4]
+        v = 8;   c.sample(); // outside [9:11]
+        v = 12;  c.sample(); // outside [9:11]
+        v = 97;  c.sample(); // outside [98:102]
+        v = 103; c.sample(); // outside [98:102]
+        v = -9;  c.sample(); // outside [-8:-6]
+        v = -5;  c.sample(); // outside [-8:-6]
+        v = 18;  c.sample(); // outside [19:21]
+        v = 22;  c.sample(); // outside [19:21]
+        dummy = c.cp_const.get_inst_coverage(c_miss, c_tot);
+        dummy = c.cp_dyn.get_inst_coverage(d_miss, d_tot);
+
+        // Values on exact truncated edges must hit.
+        v = 4;   c.sample();
+        v = 9;   c.sample();
+        v = 98;  c.sample();
+        v = -8;  c.sample();
+        v = 21;  c.sample();
+        dummy = c.cp_const.get_inst_coverage(c_hit, t);
+        dummy = c.cp_dyn.get_inst_coverage(d_hit, t);
+        done = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("c_miss")), BigUint::from(0u32));
+        assert_eq!(sim.get(sim.signal("c_hit")), BigUint::from(4u32));
+        assert_eq!(sim.get(sim.signal("c_tot")), BigUint::from(4u32));
+        assert_eq!(sim.get(sim.signal("d_miss")), BigUint::from(0u32));
+        assert_eq!(sim.get(sim.signal("d_hit")), BigUint::from(2u32));
+        assert_eq!(sim.get(sim.signal("d_tot")), BigUint::from(2u32));
+    }
+
+    /// 19.6 / 19.9: cross with declared real coverpoint, `binsof(r) intersect`,
+    /// `CrossValType`/`CrossQueueType` with real field, and coverage database
+    /// save/load merging across runs.
+    fn covergroup_real_cross_and_database_merge(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("real_cov.ccdb");
+            let db_str = db_path.to_str().unwrap().replace('\\', "/");
+
+            let common = r#"
+    real r;
+    bit [1:0] k;
+    covergroup cg;
+        cp_r: coverpoint r {
+            type_option.real_interval = 1.0;
+            bins lo[] = {[0.0:2.0]};
+            bins hi = {[5.0:6.0]};
+        }
+        cp_k: coverpoint k {
+            bins zero = {0};
+            bins one = {1};
+        }
+        cx: cross cp_r, cp_k {
+            ignore_bins skip_hi = binsof(cp_r) intersect {[5.0:6.0]};
+            bins custom = '{'{0.5, 0}};
+        }
+    endgroup
+"#;
+            let run1_src = format!(
+                "`timescale 1ns/1ns\nmodule Top(output int done);\n{common}\
+    cg c = new;\n\
+    initial begin\n\
+        $set_coverage_db_name(\"{db_str}\");\n\
+        r = 0.5; k = 0; c.sample();\n\
+        r = 1.5; k = 1; c.sample();\n\
+        done = 1;\n\
+        $finish;\n\
+    end\n\
+endmodule\n"
+            );
+            let mut sim1 = simulation(&run1_src).four_state(false).build().unwrap();
+            sim1.run_until(10).unwrap();
+            assert!(sim1.is_finished());
+            assert!(db_path.exists());
+
+            let run2_src = format!(
+                "`timescale 1ns/1ns\nmodule Top(output int cx_cov, output int cx_tot, output int inst_cov, output int done);\n{common}\
+    cg c;\n\
+    int t;\n\
+    real dummy;\n\
+    initial begin\n\
+        $load_coverage_db(\"{db_str}\");\n\
+        c = new;\n\
+        r = 0.5; k = 1; c.sample();\n\
+        r = 1.5; k = 0; c.sample();\n\
+        dummy = c.cx.get_inst_coverage(inst_cov, t);\n\
+        dummy = c.cx.get_coverage(cx_cov, cx_tot);\n\
+        done = 1;\n\
+    end\n\
+endmodule\n"
+            );
+        }
+        @build simulation(&run2_src).four_state(false);
+        sim.run_until(10).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u32));
+        // cx has 4 tuples after skipping hi: `custom` takes (lo[0], zero), leaving 3 auto bins -> 4 total.
+        // Run 2 alone hits 2/4; merged with Run 1 hits 4/4!
+        assert_eq!(sim.get(sim.signal("inst_cov")), BigUint::from(2u32));
+        assert_eq!(sim.get(sim.signal("cx_cov")), BigUint::from(4u32));
+        assert_eq!(sim.get(sim.signal("cx_tot")), BigUint::from(4u32));
     }
 }

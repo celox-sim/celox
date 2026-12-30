@@ -1727,6 +1727,7 @@ mod tests {
             signed: false,
             four_state: false,
             members: Vec::new(),
+            real: None,
         }
     }
 
@@ -1735,6 +1736,7 @@ mod tests {
             ty: ValueType {
                 width: 32,
                 signed: false,
+                real: None,
             },
             value: BigUint::from(v),
             mask: BigUint::ZERO,
@@ -1992,10 +1994,12 @@ mod tests {
             desc.inputs.push(InputDescriptor::Integral(ValueType {
                 width: 32,
                 signed: false,
+                real: None,
             }));
             desc.inputs.push(InputDescriptor::Integral(ValueType {
                 width: 32,
                 signed: false,
+                real: None,
             }));
             for name in ["a", "b", "c"] {
                 let mut p = PointDescriptor::new(name, pt(4));

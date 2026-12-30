@@ -40,7 +40,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // expanded constraint expression variants).
 // Version 27 encodes associative arrays with a paged integer-key variant.
 // Version 28 keeps loaded coverage database entries in the heap's coverage registry.
-const VERSION: u32 = 28;
+// Version 29 adds real coverpoint descriptors, real bin ranges, and type_option.real_interval.
+const VERSION: u32 = 29;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

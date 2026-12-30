@@ -13,11 +13,13 @@ use serde::{Deserialize, Serialize};
 use super::cross::{CrossInputs, CrossShape};
 use super::descriptor::{
     BinArray, BinDescriptor, BinFilter, BinKind, BinValues, Bound, Constant, Operand,
-    PointDescriptor, PointType, RangeDescriptor, TransitionStep, TypeDescriptor, ValueType,
+    PointDescriptor, PointType, RangeDescriptor, RealKind, TransitionStep, TypeDescriptor,
+    ValueType,
 };
 use super::transitions::{self, TransitionBuilder, TransitionShape};
 use super::value::{
-    Exact, Interval, KeyValue, Matched, Matcher, Partition, Values, Wild, bias, numeric, ones,
+    Exact, Interval, KeyValue, Matched, Matcher, Partition, Values, Wild, bias, bigint_to_f64,
+    decode_real_bits, f64_trunc_to_bigint, float_key, float_of_key, format_real, numeric, ones,
     value_of_key,
 };
 use super::{MAX_BINS_PER_ITEM, MAX_WILDCARD_EXPANSION};
@@ -46,11 +48,14 @@ pub struct Resolved {
 /// Values of a coverpoint that a bin holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedItem {
-    /// The values `low..=high` of the coverpoint type.
+    /// The values `low..=high` of an integral coverpoint type.
     Range { low: BigInt, high: BigInt },
     /// One value with x or z bits, as the bits of its two planes in the
     /// width of the coverpoint: only an equal value is in the bin (19.5.4).
     Exact { value: BigUint, mask: BigUint },
+    /// The order-preserving keys `low..=high` of a real/shortreal coverpoint
+    /// type (see `value::float_key`).
+    RealRange { low: u64, high: u64 },
 }
 
 const CLAUSE: &str = "(IEEE 1800-2023 19.5.7)";
@@ -176,9 +181,31 @@ fn push_cast(
     }
 }
 
+/// Decode a `Constant` as an `f64` (returns `None` only when an integral
+/// constant has x or z bits).
+fn constant_to_f64(constant: &Constant) -> Option<f64> {
+    if let Some(kind) = constant.ty.real {
+        let bits = constant.value.iter_u64_digits().next().unwrap_or(0);
+        return Some(decode_real_bits(kind, bits));
+    }
+    let (value, mask) = planes(constant);
+    if mask.bits() != 0 {
+        return None;
+    }
+    Some(bigint_to_f64(&numeric(
+        &value,
+        constant.ty.width,
+        constant.ty.signed,
+    )))
+}
+
 /// `constant` as source code writes it: a number, or its bits where some
 /// are x or z.
 pub(crate) fn show(constant: &Constant) -> String {
+    if let Some(kind) = constant.ty.real {
+        let bits = constant.value.iter_u64_digits().next().unwrap_or(0);
+        return format_real(decode_real_bits(kind, bits));
+    }
     let (value, mask) = planes(constant);
     if mask.bits() == 0 {
         return numeric(&value, constant.ty.width, constant.ty.signed).to_string();
@@ -205,7 +232,246 @@ fn show_bound(bound: Option<&Constant>) -> String {
     bound.map_or_else(|| "$".to_string(), show)
 }
 
+fn resolve_real_value(kind: RealKind, b: &Constant, resolved: &mut Resolved) {
+    let Some(v) = constant_to_f64(b) else {
+        resolved.warnings.push(format!(
+            "value {} has x or z bits and does not take part {CLAUSE}",
+            show(b)
+        ));
+        return;
+    };
+    if v.is_nan() {
+        resolved.warnings.push(format!(
+            "value {} is not a value of the coverpoint type and does not take part {CLAUSE}",
+            show(b)
+        ));
+        return;
+    }
+    if b.ty.real.is_none() && !v.is_finite() {
+        resolved.warnings.push(format!(
+            "value {} is not a value of the coverpoint type and does not take part {CLAUSE}",
+            show(b)
+        ));
+        return;
+    }
+    if kind == RealKind::Shortreal && v.is_finite() && !(v as f32).is_finite() {
+        resolved.warnings.push(format!(
+            "value {} is not a value of the coverpoint type and does not take part {CLAUSE}",
+            show(b)
+        ));
+        return;
+    }
+    if let Some(key) = float_key(kind, v) {
+        resolved.items.push(ResolvedItem::RealRange {
+            low: key,
+            high: key,
+        });
+    }
+}
+
+fn resolve_real_range(
+    kind: RealKind,
+    low: Option<&Constant>,
+    high: Option<&Constant>,
+    resolved: &mut Resolved,
+) {
+    let shown = || format!("[{}:{}]", show_bound(low), show_bound(high));
+    let mut lo_f = f64::NEG_INFINITY;
+    let mut hi_f = f64::INFINITY;
+    if let Some(bound) = low {
+        let Some(v) = constant_to_f64(bound) else {
+            resolved.warnings.push(format!(
+                "range {} has x or z bits in a bound and does not take part {CLAUSE}",
+                shown()
+            ));
+            return;
+        };
+        lo_f = v;
+    }
+    if let Some(bound) = high {
+        let Some(v) = constant_to_f64(bound) else {
+            resolved.warnings.push(format!(
+                "range {} has x or z bits in a bound and does not take part {CLAUSE}",
+                shown()
+            ));
+            return;
+        };
+        hi_f = v;
+    }
+    if lo_f.is_nan() || hi_f.is_nan() {
+        resolved.warnings.push(format!(
+            "range {} holds no value of the coverpoint type and does not take part {CLAUSE}",
+            shown()
+        ));
+        return;
+    }
+    if lo_f > hi_f {
+        // An empty range (11.4.13).
+        return;
+    }
+    if kind == RealKind::Shortreal {
+        let max = f64::from(f32::MAX);
+        let min = -max;
+        let finite_lo = low.is_some() && lo_f.is_finite();
+        let finite_hi = high.is_some() && hi_f.is_finite();
+        if (finite_lo && lo_f > max) || (finite_hi && hi_f < min) {
+            resolved.warnings.push(format!(
+                "range {} holds no value of the coverpoint type and does not take part {CLAUSE}",
+                shown()
+            ));
+            return;
+        }
+        let mut clipped = false;
+        if finite_lo && lo_f < min {
+            lo_f = min;
+            clipped = true;
+        }
+        if finite_hi && hi_f > max {
+            hi_f = max;
+            clipped = true;
+        }
+        if clipped {
+            resolved.warnings.push(format!(
+                "range {} is limited to the values of the coverpoint type {CLAUSE}",
+                shown()
+            ));
+        }
+    }
+    let Some(k_lo) = float_key(kind, lo_f) else {
+        return;
+    };
+    let Some(k_hi) = float_key(kind, hi_f) else {
+        return;
+    };
+    if k_lo <= k_hi {
+        resolved.items.push(ResolvedItem::RealRange {
+            low: k_lo,
+            high: k_hi,
+        });
+    }
+}
+
+fn resolve_real_value_on_integral(ty: &PointType, b: &Constant, resolved: &mut Resolved) {
+    let Some(v) = constant_to_f64(b) else {
+        return;
+    };
+    if !v.is_finite() || v.fract() != 0.0 {
+        resolved.warnings.push(format!(
+            "value {} is not a value of the coverpoint type and does not take part {CLAUSE}",
+            show(b)
+        ));
+        return;
+    }
+    let Some(int_val) = f64_trunc_to_bigint(v) else {
+        return;
+    };
+    let (type_low, type_high) = type_range(ty);
+    if int_val < type_low || int_val > type_high {
+        resolved.warnings.push(format!(
+            "value {} is not a value of the coverpoint type and does not take part {CLAUSE}",
+            show(b)
+        ));
+        return;
+    }
+    resolved.items.push(ResolvedItem::Range {
+        low: int_val.clone(),
+        high: int_val,
+    });
+}
+
+fn resolve_real_range_on_integral(
+    ty: &PointType,
+    low: Option<&Constant>,
+    high: Option<&Constant>,
+    resolved: &mut Resolved,
+) {
+    let shown = || format!("[{}:{}]", show_bound(low), show_bound(high));
+    let mut lo_f = f64::NEG_INFINITY;
+    let mut hi_f = f64::INFINITY;
+    if let Some(bound) = low {
+        let Some(v) = constant_to_f64(bound) else {
+            resolved.warnings.push(format!(
+                "range {} has x or z bits in a bound and does not take part {CLAUSE}",
+                shown()
+            ));
+            return;
+        };
+        lo_f = v;
+    }
+    if let Some(bound) = high {
+        let Some(v) = constant_to_f64(bound) else {
+            resolved.warnings.push(format!(
+                "range {} has x or z bits in a bound and does not take part {CLAUSE}",
+                shown()
+            ));
+            return;
+        };
+        hi_f = v;
+    }
+    if lo_f.is_nan() || hi_f.is_nan() {
+        resolved.warnings.push(format!(
+            "range {} holds no value of the coverpoint type and does not take part {CLAUSE}",
+            shown()
+        ));
+        return;
+    }
+    if lo_f > hi_f {
+        // An empty range (11.4.13).
+        return;
+    }
+    let (type_low, type_high) = type_range(ty);
+    let int_lo = if lo_f == f64::NEG_INFINITY {
+        type_low.clone()
+    } else if lo_f == f64::INFINITY {
+        resolved.warnings.push(format!(
+            "range {} holds no value of the coverpoint type and does not take part {CLAUSE}",
+            shown()
+        ));
+        return;
+    } else {
+        f64_trunc_to_bigint(lo_f.ceil()).expect("finite ceil converts to BigInt")
+    };
+    let int_hi = if hi_f == f64::INFINITY {
+        type_high.clone()
+    } else if hi_f == f64::NEG_INFINITY {
+        resolved.warnings.push(format!(
+            "range {} holds no value of the coverpoint type and does not take part {CLAUSE}",
+            shown()
+        ));
+        return;
+    } else {
+        f64_trunc_to_bigint(hi_f.floor()).expect("finite floor converts to BigInt")
+    };
+    let from = int_lo.clone().max(type_low.clone());
+    let to = int_hi.clone().min(type_high.clone());
+    if from > to {
+        resolved.warnings.push(format!(
+            "range {} holds no value of the coverpoint type and does not take part {CLAUSE}",
+            shown()
+        ));
+        return;
+    }
+    if (low.is_some() && int_lo < type_low) || (high.is_some() && int_hi > type_high) {
+        resolved.warnings.push(format!(
+            "range {} is limited to the values of the coverpoint type {CLAUSE}",
+            shown()
+        ));
+    }
+    resolved.items.push(ResolvedItem::Range {
+        low: from,
+        high: to,
+    });
+}
+
 fn resolve_value(ty: &PointType, b: &Constant, resolved: &mut Resolved) {
+    if let Some(kind) = ty.real {
+        resolve_real_value(kind, b, resolved);
+        return;
+    }
+    if b.ty.real.is_some() {
+        resolve_real_value_on_integral(ty, b, resolved);
+        return;
+    }
     let (value, mask) = planes(b);
     if mask.bits() != 0 {
         if !ty.four_state {
@@ -280,6 +546,18 @@ fn resolve_range(
     high: Option<&Constant>,
     resolved: &mut Resolved,
 ) {
+    if let Some(kind) = ty.real {
+        resolve_real_range(kind, low, high, resolved);
+        return;
+    }
+    if [low, high]
+        .into_iter()
+        .flatten()
+        .any(|bound| bound.ty.real.is_some())
+    {
+        resolve_real_range_on_integral(ty, low, high, resolved);
+        return;
+    }
     let shown = || format!("[{}:{}]", show_bound(low), show_bound(high));
     if [low, high]
         .into_iter()
@@ -522,6 +800,14 @@ pub(crate) enum NameTag {
     /// `name[value]`: the bin of this value in an array of a bin for each
     /// value (19.5.1).
     Value(ValueKey),
+    /// `name[low:high]` or `name[low:high)`: a subinterval bin of a real
+    /// coverpoint open array `bins name[]` split by `type_option.real_interval`
+    /// (19.5.1, 19.7.1). `low` and `high` are order-preserving real keys.
+    RealRange {
+        low: u64,
+        high: u64,
+        closed_high: bool,
+    },
     /// `name[index]`: the bin of this index in an array of a fixed number
     /// of bins.
     Index(u32),
@@ -549,6 +835,16 @@ impl ValueKey {
             Self::Unknown { value, mask } => show_planes(&value.key(), &mask.key(), width),
         }
     }
+
+    /// The value as source code writes it in coverpoint type `ty`.
+    pub(crate) fn show_typed(&self, ty: &PointType) -> String {
+        if let Some(kind) = ty.real
+            && let Self::Known(KeyValue::Narrow(key)) = self
+        {
+            return format_real(float_of_key(kind, *key));
+        }
+        self.show(ty.width, ty.signed)
+    }
 }
 
 /// The name of bin `id` of coverpoint `point` (19.11.3).
@@ -574,11 +870,18 @@ pub(crate) fn bin_name(point: &PointDescriptor, id: &BinId) -> String {
             .members
             .get(*index as usize)
             .map_or_else(String::new, |(name, _)| format!("auto[{name}]")),
-        NameTag::Value(value) => format!(
-            "{}[{}]",
-            declared(),
-            value.show(point.ty.width, point.ty.signed)
-        ),
+        NameTag::Value(value) => format!("{}[{}]", declared(), value.show_typed(&point.ty)),
+        NameTag::RealRange {
+            low,
+            high,
+            closed_high,
+        } => {
+            let kind = point.ty.real.unwrap_or(RealKind::Real);
+            let lo = format_real(float_of_key(kind, *low));
+            let hi = format_real(float_of_key(kind, *high));
+            let close = if *closed_high { ']' } else { ')' };
+            format!("{}[{lo}:{hi}{close}", declared())
+        }
         NameTag::Index(index) => format!("{}[{index}]", declared()),
         NameTag::Sequence(values) => format!(
             "{}[{}]",
@@ -825,6 +1128,10 @@ fn resolve_into(
         match item {
             ResolvedItem::Range { low, high } => push_range(items, key(ty, &low), key(ty, &high)),
             ResolvedItem::Exact { value, mask } => items.push(Item::Exact { value, mask }),
+            ResolvedItem::RealRange { low, high } => items.push(Item::Range {
+                low: BigUint::from(low),
+                high: BigUint::from(high),
+            }),
         }
     }
 }
@@ -1138,6 +1445,57 @@ impl Seen {
         fresh
     }
 
+    /// Real-coverpoint counterpart of [`Self::fresh`]: returns each uncovered
+    /// key interval `(low, high, closed_high)` in order, where `closed_high` is
+    /// `false` when the right end was clipped by an already-seen range starting
+    /// at `high + 1`.
+    pub(crate) fn fresh_real(&mut self, low: u64, high: u64) -> Vec<(u64, u64, bool)> {
+        let low_big = BigUint::from(low);
+        let high_big = BigUint::from(high);
+        let mut meeting: Vec<(BigUint, BigUint)> = Vec::new();
+        if let Some((start, end)) = self.ranges.range(..&low_big).next_back()
+            && end >= &low_big
+        {
+            meeting.push((start.clone(), end.clone()));
+        }
+        meeting.extend(
+            self.ranges
+                .range(&low_big..=&high_big)
+                .map(|(start, end)| (start.clone(), end.clone())),
+        );
+        let mut fresh = Vec::new();
+        let mut at = Some(low);
+        for (start, end) in &meeting {
+            let Some(from) = at.take() else {
+                break;
+            };
+            let start_u = u64::try_from(start).unwrap_or(u64::MAX);
+            let end_u = u64::try_from(end).unwrap_or(u64::MAX);
+            if start_u > from {
+                fresh.push((from, start_u - 1, false));
+            }
+            if end_u < high {
+                at = Some(end_u + 1);
+            }
+        }
+        if let Some(from) = at {
+            fresh.push((from, high, true));
+        }
+        let start = meeting
+            .first()
+            .map_or(&low_big, |(start, _)| start.min(&low_big))
+            .clone();
+        let end = meeting
+            .last()
+            .map_or(&high_big, |(_, end)| end.max(&high_big))
+            .clone();
+        for (start, _) in &meeting {
+            self.ranges.remove(start);
+        }
+        self.ranges.insert(start, end);
+        fresh
+    }
+
     fn holds(&self, key: &BigUint) -> bool {
         self.ranges
             .range(..=key)
@@ -1166,8 +1524,15 @@ pub(crate) fn build_points(
     let mut arrays = 0u32;
     let mut warnings = Vec::new();
     for (point, options) in descriptor.points.iter().zip(construction.options) {
+        let real_interval = f64::from_bits(
+            point
+                .type_options
+                .real_interval
+                .unwrap_or(descriptor.type_options.real_interval),
+        );
         let mut builder = PointBuilder {
             point,
+            real_interval,
             bins: Vec::new(),
             values: Values::default(),
             defaults: Vec::new(),
@@ -1309,6 +1674,7 @@ pub(crate) fn build(
 
 struct PointBuilder<'a> {
     point: &'a PointDescriptor,
+    real_interval: f64,
     bins: Vec<BinShape>,
     values: Values,
     defaults: Vec<DefaultEntry>,
@@ -1621,6 +1987,9 @@ impl PointBuilder<'_> {
                 subject: subject.clone(),
                 text,
             }));
+        if let Some(kind) = point.ty.real {
+            return self.declared_real(decl, bin, kind, &subject, items, construction);
+        }
         let keeps = match &bin.values {
             BinValues::Ranges {
                 filter: Some(BinFilter::Enumerate(filter)),
@@ -1821,6 +2190,280 @@ impl PointBuilder<'_> {
                             }
                         }
                         Item::Wild { .. } => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Real-coverpoint counterpart of [`Self::declared`] (IEEE 1800-2023
+    /// 19.5.1, 19.7.1): scalar bins collect exact points and closed real
+    /// intervals; open arrays `bins b[]` split each uncovered finite real
+    /// interval into subintervals of width `type_option.real_interval`
+    /// (`[lo, lo+d)` ... `[..., hi]`); fixed arrays `bins b[N]` partition total
+    /// finite span into `N` equal intervals (or distribute discrete values if
+    /// all items are single points).
+    fn declared_real(
+        &mut self,
+        decl: u32,
+        bin: &BinDescriptor,
+        kind: RealKind,
+        subject: &str,
+        items: Vec<Item>,
+        construction: &Construction<'_>,
+    ) -> Result<(), String> {
+        let point = self.point;
+        let eps = match kind {
+            RealKind::Real => 64.0 * f64::EPSILON,
+            RealKind::Shortreal => 64.0 * f64::from(f32::EPSILON),
+        };
+        match &bin.array {
+            BinArray::Scalar => {
+                let id = BinId {
+                    decl,
+                    tag: NameTag::Scalar,
+                };
+                let index = self.bin(id, BinClass::Value, Some(bin))?;
+                self.hold(index, items);
+            }
+            BinArray::Open => {
+                let interval = self.real_interval;
+                let mut seen = Seen::default();
+                let mut segments: Vec<(u64, u64, bool)> = Vec::new();
+                for item in &items {
+                    if let Item::Range { low, high } = item {
+                        let lo = u64::try_from(low).unwrap_or(0);
+                        let hi = u64::try_from(high).unwrap_or(u64::MAX);
+                        segments.extend(seen.fresh_real(lo, hi));
+                    }
+                }
+                for (lo_key, hi_key, closed_high) in segments {
+                    if lo_key == hi_key {
+                        let id = BinId {
+                            decl,
+                            tag: NameTag::Value(ValueKey::Known(KeyValue::Narrow(lo_key))),
+                        };
+                        let index = self.bin(id, BinClass::Value, Some(bin))?;
+                        self.values.intervals.push(Interval {
+                            low: BigUint::from(lo_key),
+                            high: BigUint::from(lo_key),
+                            bin: index,
+                        });
+                        continue;
+                    }
+                    let lo_val = float_of_key(kind, lo_key);
+                    let upper_key = if closed_high { hi_key } else { hi_key + 1 };
+                    let upper_val = float_of_key(kind, upper_key);
+                    if !lo_val.is_finite() || !upper_val.is_finite() {
+                        return Err(format!(
+                            "coverpoint `{}` has more than {MAX_BINS_PER_ITEM} bins",
+                            point.name
+                        ));
+                    }
+                    let span = upper_val - lo_val;
+                    let raw = span / interval;
+                    if !raw.is_finite() {
+                        return Err(format!(
+                            "coverpoint `{}` has more than {MAX_BINS_PER_ITEM} bins",
+                            point.name
+                        ));
+                    }
+                    let nearest = raw.round();
+                    let n_f = if nearest >= 1.0 && (raw - nearest).abs() <= nearest * eps {
+                        nearest
+                    } else {
+                        raw.ceil().max(1.0)
+                    };
+                    let remaining = MAX_BINS_PER_ITEM.saturating_sub(self.bins.len());
+                    if n_f > remaining as f64 {
+                        return Err(format!(
+                            "coverpoint `{}` has more than {MAX_BINS_PER_ITEM} bins",
+                            point.name
+                        ));
+                    }
+                    let n = n_f as usize;
+                    let mut cur_lo = lo_key;
+                    for i in 0..n {
+                        if i + 1 < n {
+                            let end_val = lo_val + ((i + 1) as f64) * interval;
+                            let mut end_key =
+                                float_key(kind, end_val).unwrap_or(hi_key).min(hi_key);
+                            if end_key <= cur_lo {
+                                end_key = (cur_lo + 1).min(hi_key);
+                            }
+                            let id = BinId {
+                                decl,
+                                tag: NameTag::RealRange {
+                                    low: cur_lo,
+                                    high: end_key,
+                                    closed_high: false,
+                                },
+                            };
+                            let index = self.bin(id, BinClass::Value, Some(bin))?;
+                            if cur_lo < end_key {
+                                self.values.intervals.push(Interval {
+                                    low: BigUint::from(cur_lo),
+                                    high: BigUint::from(end_key - 1),
+                                    bin: index,
+                                });
+                            }
+                            cur_lo = end_key;
+                        } else {
+                            let id = BinId {
+                                decl,
+                                tag: NameTag::RealRange {
+                                    low: cur_lo,
+                                    high: upper_key,
+                                    closed_high,
+                                },
+                            };
+                            let index = self.bin(id, BinClass::Value, Some(bin))?;
+                            if cur_lo <= hi_key {
+                                self.values.intervals.push(Interval {
+                                    low: BigUint::from(cur_lo),
+                                    high: BigUint::from(hi_key),
+                                    bin: index,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            BinArray::Fixed(count) => {
+                let count = operand_value(count, construction.inputs)?;
+                let size = array_size(count).map_err(|reason| format!("{subject} {reason}"))?;
+                let segs: Vec<(u64, u64)> = items
+                    .iter()
+                    .filter_map(|item| match item {
+                        Item::Range { low, high } => Some((
+                            u64::try_from(low).unwrap_or(0),
+                            u64::try_from(high).unwrap_or(u64::MAX),
+                        )),
+                        _ => None,
+                    })
+                    .collect();
+                let all_single = segs.iter().all(|(lo, hi)| lo == hi);
+                if all_single {
+                    let total = segs.len();
+                    let per = (total / size as usize).max(1);
+                    let mut at = 0usize;
+                    for index in 0..size {
+                        let id = BinId {
+                            decl,
+                            tag: NameTag::Index(index),
+                        };
+                        let bin_index = self.bin(id, BinClass::Value, Some(bin))?;
+                        let take = if index + 1 == size {
+                            total.saturating_sub(at)
+                        } else {
+                            per.min(total.saturating_sub(at))
+                        };
+                        for &(lo, hi) in &segs[at..at + take] {
+                            self.values.intervals.push(Interval {
+                                low: BigUint::from(lo),
+                                high: BigUint::from(hi),
+                                bin: bin_index,
+                            });
+                        }
+                        at += take;
+                    }
+                    return Ok(());
+                }
+                let mut total_span = 0.0f64;
+                for &(lo, hi) in &segs {
+                    let lo_val = float_of_key(kind, lo);
+                    let hi_val = float_of_key(kind, hi);
+                    if !lo_val.is_finite() || !hi_val.is_finite() {
+                        return Err(format!(
+                            "{subject} has an unbounded real range in a fixed-size bin array"
+                        ));
+                    }
+                    total_span += hi_val - lo_val;
+                    if !total_span.is_finite() {
+                        return Err(format!(
+                            "{subject} has a real range span that overflows finite real arithmetic"
+                        ));
+                    }
+                }
+                let mut cur_seg = 0usize;
+                let mut cur_lo_key = segs[0].0;
+                let mut cur_lo_val = float_of_key(kind, cur_lo_key);
+                let mut consumed = 0.0f64;
+                let advance = |cur_seg: &mut usize, cur_lo_key: &mut u64, cur_lo_val: &mut f64| {
+                    *cur_seg += 1;
+                    if *cur_seg < segs.len() {
+                        *cur_lo_key = segs[*cur_seg].0;
+                        *cur_lo_val = float_of_key(kind, *cur_lo_key);
+                    }
+                };
+                for index in 0..size {
+                    let id = BinId {
+                        decl,
+                        tag: NameTag::Index(index),
+                    };
+                    let bin_index = self.bin(id, BinClass::Value, Some(bin))?;
+                    if index + 1 == size {
+                        while cur_seg < segs.len() {
+                            let seg_hi_key = segs[cur_seg].1;
+                            if cur_lo_key <= seg_hi_key {
+                                self.values.intervals.push(Interval {
+                                    low: BigUint::from(cur_lo_key),
+                                    high: BigUint::from(seg_hi_key),
+                                    bin: bin_index,
+                                });
+                            }
+                            advance(&mut cur_seg, &mut cur_lo_key, &mut cur_lo_val);
+                        }
+                        continue;
+                    }
+                    let goal = ((index + 1) as f64) * total_span / f64::from(size);
+                    while cur_seg < segs.len() {
+                        let seg_hi_key = segs[cur_seg].1;
+                        if cur_lo_key == seg_hi_key {
+                            self.values.intervals.push(Interval {
+                                low: BigUint::from(cur_lo_key),
+                                high: BigUint::from(seg_hi_key),
+                                bin: bin_index,
+                            });
+                            advance(&mut cur_seg, &mut cur_lo_key, &mut cur_lo_val);
+                            continue;
+                        }
+                        let seg_hi_val = float_of_key(kind, seg_hi_key);
+                        let avail = seg_hi_val - cur_lo_val;
+                        let need = goal - consumed;
+                        if need <= 0.0 {
+                            break;
+                        }
+                        if avail <= need + total_span * eps {
+                            self.values.intervals.push(Interval {
+                                low: BigUint::from(cur_lo_key),
+                                high: BigUint::from(seg_hi_key),
+                                bin: bin_index,
+                            });
+                            consumed += avail;
+                            advance(&mut cur_seg, &mut cur_lo_key, &mut cur_lo_val);
+                            if avail >= need - total_span * eps {
+                                break;
+                            }
+                        } else {
+                            let cut_val = cur_lo_val + need;
+                            let mut cut_key = float_key(kind, cut_val)
+                                .unwrap_or(seg_hi_key)
+                                .min(seg_hi_key);
+                            if cut_key <= cur_lo_key {
+                                cut_key = (cur_lo_key + 1).min(seg_hi_key);
+                            }
+                            self.values.intervals.push(Interval {
+                                low: BigUint::from(cur_lo_key),
+                                high: BigUint::from(cut_key - 1),
+                                bin: bin_index,
+                            });
+                            cur_lo_key = cut_key;
+                            cur_lo_val = float_of_key(kind, cut_key);
+                            consumed = goal;
+                            break;
+                        }
                     }
                 }
             }

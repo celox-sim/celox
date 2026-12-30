@@ -10,6 +10,7 @@ use crate::{HandleKind, Root};
 
 mod bin_kinds;
 mod crosses;
+mod real;
 mod transitions;
 
 const CLASS: u32 = 77;
@@ -24,6 +25,7 @@ fn point_type(width: u32, signed: bool) -> PointType {
         signed,
         four_state: false,
         members: Vec::new(),
+        real: None,
     }
 }
 
@@ -31,7 +33,11 @@ fn point_type(width: u32, signed: bool) -> PointType {
 fn constant(width: u32, signed: bool, value: i128) -> Constant {
     let bits = BigUint::from(value as u128) & ((BigUint::from(1u8) << width) - 1u8);
     Constant {
-        ty: ValueType { width, signed },
+        ty: ValueType {
+            width,
+            signed,
+            real: None,
+        },
         value: bits,
         mask: BigUint::ZERO,
     }
@@ -102,6 +108,7 @@ fn int_inputs(count: usize) -> Vec<InputDescriptor> {
         InputDescriptor::Integral(ValueType {
             width: 32,
             signed: true,
+            real: None,
         });
         count
     ]
@@ -244,6 +251,7 @@ fn ranges(resolved: &Resolved) -> Vec<(i64, i64)> {
                 (i64::try_from(low).unwrap(), i64::try_from(high).unwrap())
             }
             ResolvedItem::Exact { .. } => panic!("a value with x or z bits"),
+            ResolvedItem::RealRange { .. } => panic!("a real range"),
         })
         .collect()
 }
@@ -629,10 +637,12 @@ fn formals_round_trip_in_both_planes() {
         ValueType {
             width: 5,
             signed: true,
+            real: None,
         },
         ValueType {
             width: 100,
             signed: false,
+            real: None,
         },
     ];
     let key = register(&mut heap, descriptor);
@@ -920,6 +930,7 @@ fn an_enumerator_with_x_or_z_has_no_bin_to_cover() {
                     ty: ValueType {
                         width: 4,
                         signed: false,
+                        real: None,
                     },
                     value: BigUint::from(0b1111u8),
                     mask: BigUint::from(0b1111u8),
@@ -1691,6 +1702,7 @@ fn wide_and_signed_coverpoints() {
         ty: ValueType {
             width: 100,
             signed: false,
+            real: None,
         },
         value: value.clone(),
         mask: BigUint::ZERO,
@@ -1788,6 +1800,7 @@ fn values_with_x_or_z_match_only_themselves() {
         ty: ValueType {
             width: 4,
             signed: false,
+            real: None,
         },
         value: BigUint::from(0b1100u8),
         mask: BigUint::from(0b0101u8),
@@ -1807,6 +1820,7 @@ fn values_with_x_or_z_match_only_themselves() {
         ty: ValueType {
             width: 5,
             signed: false,
+            real: None,
         },
         ..pattern.clone()
     };
@@ -1885,6 +1899,7 @@ fn values_with_x_or_z_match_only_themselves() {
         ty: ValueType {
             width: 2,
             signed: true,
+            real: None,
         },
         value: BigUint::from(0b10u8),
         mask: BigUint::from(0b10u8),
@@ -1907,6 +1922,7 @@ fn values_with_x_or_z_match_only_themselves() {
         ty: ValueType {
             width: 6,
             signed: false,
+            real: None,
         },
         value: BigUint::from(0b10_1100u8),
         mask: BigUint::from(0b00_0001u8),

@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use num_bigint::{BigInt, BigUint};
 use serde::{Deserialize, Serialize};
 
+use super::descriptor::RealKind;
+
 /// A key of a coverpoint value.
 pub(crate) trait Key: Clone + Ord + std::fmt::Debug {
     /// The key of bits `bits`, which fit the key type.
@@ -96,6 +98,161 @@ pub(crate) fn numeric(bits: &BigUint, width: u32, signed: bool) -> BigInt {
 /// The value of key `key` of a type of `width` bits.
 pub(crate) fn value_of_key(key: &BigUint, width: u32, signed: bool) -> BigInt {
     BigInt::from(key.clone()) - BigInt::from(bias(width, signed))
+}
+
+/// Order-preserving bijection from non-NaN IEEE-754 `f64` (with `-0.0`
+/// canonicalized to `+0.0`) onto contiguous `u64` keys with no gap between
+/// negative and non-negative values (`key(-min_subnormal) + 1 == key(+0.0)`).
+pub(crate) fn real_key(v: f64) -> Option<u64> {
+    if v.is_nan() {
+        return None;
+    }
+    let v = if v == 0.0 { 0.0 } else { v };
+    let bits = v.to_bits();
+    Some(if bits >> 63 == 0 {
+        bits | (1u64 << 63)
+    } else {
+        bits.wrapping_neg()
+    })
+}
+
+/// Inverse of [`real_key`].
+pub(crate) fn real_of_key(key: u64) -> f64 {
+    if key >= (1u64 << 63) {
+        f64::from_bits(key & !(1u64 << 63))
+    } else {
+        f64::from_bits(key.wrapping_neg())
+    }
+}
+
+/// Order-preserving bijection from non-NaN IEEE-754 `f32` (with `-0.0`
+/// canonicalized to `+0.0`) onto contiguous `u32` keys.
+pub(crate) fn shortreal_key(v: f32) -> Option<u32> {
+    if v.is_nan() {
+        return None;
+    }
+    let v = if v == 0.0 { 0.0 } else { v };
+    let bits = v.to_bits();
+    Some(if bits >> 31 == 0 {
+        bits | (1u32 << 31)
+    } else {
+        bits.wrapping_neg()
+    })
+}
+
+/// Inverse of [`shortreal_key`].
+pub(crate) fn shortreal_of_key(key: u32) -> f32 {
+    if key >= (1u32 << 31) {
+        f32::from_bits(key & !(1u32 << 31))
+    } else {
+        f32::from_bits(key.wrapping_neg())
+    }
+}
+
+/// Order-preserving key of `v` in real precision `kind`, or `None` for `NaN`.
+pub(crate) fn float_key(kind: RealKind, v: f64) -> Option<u64> {
+    match kind {
+        RealKind::Real => real_key(v),
+        RealKind::Shortreal => shortreal_key(v as f32).map(u64::from),
+    }
+}
+
+/// Value of order-preserving key `key` in real precision `kind`.
+pub(crate) fn float_of_key(kind: RealKind, key: u64) -> f64 {
+    match kind {
+        RealKind::Real => real_of_key(key),
+        RealKind::Shortreal => f64::from(shortreal_of_key(key as u32)),
+    }
+}
+
+/// Convert an order-preserving real key (`ResolvedItem::RealRange`) back into
+/// raw IEEE-754 payload bits (64-bit for `Real`, zero-extended 32-bit for
+/// `Shortreal`).
+pub fn real_key_to_bits(kind: RealKind, key: u64) -> u64 {
+    encode_real_bits(kind, float_of_key(kind, key))
+}
+
+/// Decode raw IEEE-754 payload bits for `kind` into `f64`.
+pub(crate) fn decode_real_bits(kind: RealKind, bits: u64) -> f64 {
+    match kind {
+        RealKind::Real => f64::from_bits(bits),
+        RealKind::Shortreal => f64::from(f32::from_bits(bits as u32)),
+    }
+}
+
+/// Encode `v` into raw IEEE-754 payload bits for `kind` (zero-extended in `u64`).
+pub(crate) fn encode_real_bits(kind: RealKind, v: f64) -> u64 {
+    match kind {
+        RealKind::Real => {
+            let v = if v == 0.0 { 0.0 } else { v };
+            v.to_bits()
+        }
+        RealKind::Shortreal => {
+            let f = v as f32;
+            let f = if f == 0.0 { 0.0 } else { f };
+            u64::from(f.to_bits())
+        }
+    }
+}
+
+/// Format a real value concisely for bin names and diagnostic messages.
+pub(crate) fn format_real(v: f64) -> String {
+    if v.is_nan() {
+        return "nan".to_string();
+    }
+    if v == 0.0 {
+        return "0".to_string();
+    }
+    if v.is_infinite() {
+        return if v.is_sign_negative() {
+            "-inf".to_string()
+        } else {
+            "inf".to_string()
+        };
+    }
+    format!("{v}")
+}
+
+/// Convert an arbitrary-width `BigInt` to its nearest IEEE-754 `f64`.
+pub(crate) fn bigint_to_f64(value: &BigInt) -> f64 {
+    if let Ok(n) = i64::try_from(value) {
+        return n as f64;
+    }
+    if let Ok(n) = u64::try_from(value) {
+        return n as f64;
+    }
+    value
+        .to_string()
+        .parse::<f64>()
+        .unwrap_or(if value.sign() == num_bigint::Sign::Minus {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        })
+}
+
+/// Convert the truncated integer part of a finite `f64` to its exact `BigInt`.
+pub(crate) fn f64_trunc_to_bigint(v: f64) -> Option<BigInt> {
+    if !v.is_finite() {
+        return None;
+    }
+    let v = v.trunc();
+    if v == 0.0 {
+        return Some(BigInt::ZERO);
+    }
+    let bits = v.to_bits();
+    let neg = bits >> 63 != 0;
+    let exp = ((bits >> 52) & 0x7FF) as i32 - 1023;
+    let mantissa = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+    let mag = if exp >= 52 {
+        BigUint::from(mantissa) << (exp - 52) as usize
+    } else if exp >= 0 {
+        BigUint::from(mantissa >> (52 - exp))
+    } else {
+        BigUint::ZERO
+    };
+    let signed = BigInt::from(mag);
+    Some(if neg { -signed } else { signed })
 }
 
 /// A key as a bin identity holds it: one word where it fits one. The order
@@ -401,14 +558,18 @@ impl BinKeyValues {
     pub(crate) fn planes(
         &self,
         mut index: BigUint,
-        width: u32,
-        signed: bool,
+        ty: super::descriptor::ValueType,
     ) -> (BigUint, BigUint) {
         for (low, high) in &self.ranges {
             let len = high - low + 1u8;
             if index < len {
                 let key = low + index;
-                return (key ^ bias(width, signed), BigUint::ZERO);
+                if let Some(kind) = ty.real {
+                    let k = u64::from_bits(&key);
+                    let bits = encode_real_bits(kind, float_of_key(kind, k));
+                    return (BigUint::from(bits), BigUint::ZERO);
+                }
+                return (key ^ bias(ty.width, ty.signed), BigUint::ZERO);
             }
             index -= len;
         }

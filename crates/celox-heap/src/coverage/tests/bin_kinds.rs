@@ -73,6 +73,7 @@ fn pattern(digits: &str) -> Constant {
         ty: ValueType {
             width: digits.chars().filter(|&digit| digit != '_').count() as u32,
             signed: false,
+            real: None,
         },
         value,
         mask,
@@ -89,6 +90,7 @@ fn item_filter(ty: &PointType) -> FilterDescriptor {
     FilterDescriptor::new(vec![ValueType {
         width: ty.width,
         signed: ty.signed,
+        real: None,
     }])
 }
 
@@ -1289,6 +1291,7 @@ fn filters_are_asked_in_the_type_of_the_coverpoint() {
         ty: ValueType {
             width: 100,
             signed: false,
+            real: None,
         },
         value: (BigUint::from(5u8) << 64) | BigUint::from(9u8),
         mask: BigUint::ZERO,
@@ -2182,6 +2185,7 @@ fn the_instances_of_a_type_unite_the_bins_of_a_default_array() {
         ty: ValueType {
             width: 100,
             signed: false,
+            real: None,
         },
         value: (BigUint::from(1u8) << 99) | BigUint::from(low),
         mask: BigUint::ZERO,
@@ -2536,6 +2540,7 @@ fn set_example() -> TypeDescriptor {
     let int_type = ValueType {
         width: 32,
         signed: true,
+        real: None,
     };
     let mut descriptor = group(
         "s",
@@ -2636,10 +2641,12 @@ fn set_elements_have_the_planes_and_words_of_their_type() {
     let element = ValueType {
         width: 100,
         signed: false,
+        real: None,
     };
     let nibble = ValueType {
         width: 4,
         signed: false,
+        real: None,
     };
     let mut descriptor = group(
         "g",
@@ -2889,6 +2896,7 @@ fn descriptors_with_bins_they_may_not_have_are_not_registered() {
             descriptor.sets = vec![ValueType {
                 width: 0,
                 signed: false,
+                real: None,
             }]
         },
         "a set of elements of no bits",

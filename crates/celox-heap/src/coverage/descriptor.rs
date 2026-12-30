@@ -127,13 +127,37 @@ impl TypeDescriptor {
         }
     }
 
+    fn validate_value_type(ty: ValueType, what: &str) -> Result<(), String> {
+        if let Some(kind) = ty.real {
+            if ty.width != kind.width() || ty.signed {
+                return Err(format!(
+                    "a real {what} of width {} and signed {}",
+                    ty.width, ty.signed
+                ));
+            }
+        } else if ty.width == 0 {
+            return Err(format!("{what} of no bits"));
+        }
+        Ok(())
+    }
+
+    fn validate_real_interval(bits: u64, subject: &str) -> Result<(), String> {
+        let value = f64::from_bits(bits);
+        if !value.is_finite() || value <= 0.0 {
+            return Err(format!(
+                "{subject} has non-positive or non-finite type_option.real_interval"
+            ));
+        }
+        Ok(())
+    }
+
     fn validate_operand(&self, operand: &Operand) -> Result<(), String> {
         match operand {
-            Operand::Constant(constant) if constant.ty.width == 0 => {
-                Err("a constant of no bits".to_string())
-            }
-            Operand::Constant(_) => Ok(()),
+            Operand::Constant(constant) => Self::validate_value_type(constant.ty, "a constant"),
             Operand::Input(index) => match self.inputs.get(*index as usize) {
+                Some(InputDescriptor::Integral(ty)) if ty.real.is_some() => {
+                    Self::validate_value_type(*ty, "input")
+                }
                 Some(InputDescriptor::Integral(ty)) if ty.width != 0 => Ok(()),
                 _ => Err(format!("input {index} is not an integral input")),
             },
@@ -241,6 +265,12 @@ impl TypeDescriptor {
         if cross.type_options.weight < 0 {
             return Err(format!("a negative type weight of `{}`", cross.name));
         }
+        if cross.type_options.real_interval.is_some() {
+            return Err(format!(
+                "cross `{}` has type_option.real_interval",
+                cross.name
+            ));
+        }
         let predicate = |bit: u32| {
             if bit < cross.predicates {
                 Ok(())
@@ -254,13 +284,7 @@ impl TypeDescriptor {
         let expected_components: Vec<ValueType> = cross
             .points
             .iter()
-            .map(|&point| {
-                let point = &self.points[point as usize];
-                ValueType {
-                    width: point.ty.width,
-                    signed: point.ty.signed,
-                }
-            })
+            .map(|&point| self.points[point as usize].ty.value_type())
             .collect();
         for bin in &cross.bins {
             let wrong = |what: &str| {
@@ -377,23 +401,41 @@ impl TypeDescriptor {
     /// causes: the operations index by what this accepts.
     pub(crate) fn validate(&self) -> Result<(), String> {
         let operand = |operand: &Operand| self.validate_operand(operand);
-        if self.formals.iter().any(|formal| formal.width == 0) {
-            return Err("a formal of no bits".into());
+        for formal in &self.formals {
+            Self::validate_value_type(*formal, "a formal")?;
         }
-        if self.sets.iter().any(|set| set.width == 0) {
-            return Err("a set of elements of no bits".into());
+        for set in &self.sets {
+            Self::validate_value_type(*set, "a set of elements")?;
         }
         if self.type_options.weight < 0 {
             return Err("a negative type weight".into());
         }
+        Self::validate_real_interval(self.type_options.real_interval, "covergroup")?;
         // The bin that asks each filter.
         let mut asked = vec![false; self.filters.len()];
         for point in &self.points {
-            if point.ty.width == 0 {
+            if let Some(kind) = point.ty.real {
+                if point.ty.width != kind.width()
+                    || point.ty.signed
+                    || point.ty.four_state
+                    || !point.ty.members.is_empty()
+                {
+                    return Err(format!("invalid real coverpoint type `{}`", point.name));
+                }
+                if point.automatic() {
+                    return Err(format!(
+                        "real coverpoint `{}` must declare at least one explicit `bins`",
+                        point.name
+                    ));
+                }
+            } else if point.ty.width == 0 {
                 return Err(format!("coverpoint `{}` of no bits", point.name));
             }
             if point.type_options.weight < 0 {
                 return Err(format!("a negative type weight of `{}`", point.name));
+            }
+            if let Some(bits) = point.type_options.real_interval {
+                Self::validate_real_interval(bits, &format!("coverpoint `{}`", point.name))?;
             }
             let predicate = |bit: u32| {
                 if bit < point.predicates {
@@ -412,6 +454,9 @@ impl TypeDescriptor {
                         bin.name, point.name
                     ))
                 };
+                if point.ty.real.is_some() && bin.wildcard {
+                    return wrong("is a wildcard bin on a real coverpoint");
+                }
                 if let Some(bit) = bin.iff {
                     predicate(bit)?;
                 }
@@ -421,6 +466,9 @@ impl TypeDescriptor {
                 match &bin.values {
                     BinValues::Ranges { ranges, filter } => {
                         self.validate_ranges(ranges)?;
+                        if point.ty.real.is_some() && filter.is_some() {
+                            return wrong("has a `with` filter on a real coverpoint");
+                        }
                         match filter {
                             None => {}
                             Some(BinFilter::Predicate(bit)) => {
@@ -435,10 +483,7 @@ impl TypeDescriptor {
                                 let Some(filter) = self.filters.get(*index as usize) else {
                                     return wrong(&format!("has filter {index}, which is none"));
                                 };
-                                let item = ValueType {
-                                    width: point.ty.width,
-                                    signed: point.ty.signed,
-                                };
+                                let item = point.ty.value_type();
                                 if filter.components != [item] {
                                     return wrong(&format!(
                                         "has filter {index}, which is not of its values"
@@ -465,12 +510,21 @@ impl TypeDescriptor {
                         if bin.wildcard {
                             return wrong("is a wildcard `default` bin");
                         }
+                        if point.ty.real.is_some() && bin.array != BinArray::Scalar {
+                            return wrong("is a `default` bin array on a real coverpoint");
+                        }
                     }
                     BinValues::Transitions(sequences) => {
+                        if point.ty.real.is_some() {
+                            return wrong("is a transition bin on a real coverpoint");
+                        }
                         self.validate_transitions(bin, sequences)
                             .or_else(|what| wrong(&what))?;
                     }
                     BinValues::DefaultSequence => {
+                        if point.ty.real.is_some() {
+                            return wrong("is a `default sequence` bin on a real coverpoint");
+                        }
                         // "A default sequence specification shall not accept
                         // multiple transition bins" (19.5.2), and a default
                         // bin cannot be ignored (19.5).
@@ -530,7 +584,8 @@ impl TypeDescriptor {
 /// A value a construction hands over.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum InputDescriptor {
-    /// An integral value of this type, in 64-bit words of its two planes.
+    /// An integral or real value of this type, in 64-bit words of its two
+    /// planes (for real values, raw IEEE-754 payload bits with mask 0).
     Integral(ValueType),
     /// A string, whose bytes the instance copies: the value of an option,
     /// or else a value that the `with` filters of the type read, which
@@ -538,11 +593,65 @@ pub enum InputDescriptor {
     String,
 }
 
-/// The width in bits and the signedness of an integral value.
+/// The floating-point precision of a real coverpoint or bin operand
+/// (IEEE 1800-2023 19.5, 6.12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RealKind {
+    /// `real` / `realtime` (IEEE-754 binary64, 64 bits).
+    Real,
+    /// `shortreal` (IEEE-754 binary32, 32 bits).
+    Shortreal,
+}
+
+impl RealKind {
+    /// Bit width of the IEEE-754 payload.
+    pub const fn width(self) -> u32 {
+        match self {
+            Self::Real => 64,
+            Self::Shortreal => 32,
+        }
+    }
+}
+
+/// The width in bits, signedness, and optional floating-point precision of a
+/// numeric value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ValueType {
     pub width: u32,
     pub signed: bool,
+    /// Floating-point precision when this value is `real`/`realtime` or
+    /// `shortreal`, or `None` for integral values.
+    #[serde(default)]
+    pub real: Option<RealKind>,
+}
+
+impl ValueType {
+    /// An integral type of `width` bits and signedness `signed`.
+    pub const fn integral(width: u32, signed: bool) -> Self {
+        Self {
+            width,
+            signed,
+            real: None,
+        }
+    }
+
+    /// The `real` / `realtime` (IEEE-754 binary64) type.
+    pub const fn real() -> Self {
+        Self {
+            width: 64,
+            signed: false,
+            real: Some(RealKind::Real),
+        }
+    }
+
+    /// The `shortreal` (IEEE-754 binary32) type.
+    pub const fn shortreal() -> Self {
+        Self {
+            width: 32,
+            signed: false,
+            real: Some(RealKind::Shortreal),
+        }
+    }
 }
 
 /// A value of a definition that a construction needs.
@@ -550,12 +659,14 @@ pub struct ValueType {
 pub enum Operand {
     /// A value known at elaboration.
     Constant(Constant),
-    /// The integral input of this index.
+    /// The integral or real input of this index.
     Input(u32),
 }
 
-/// An integral value with its type. A bit that is set in `mask` is x where
-/// `value` has it set and z where not, the encoding of state memory.
+/// An integral or real value with its type. For integral values, a bit that is
+/// set in `mask` is x where `value` has it set and z where not, the encoding
+/// of state memory. For real values, `value` holds the raw IEEE-754 payload
+/// bits (64-bit for `real`, 32-bit for `shortreal`) and `mask` is 0.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Constant {
     pub ty: ValueType,
@@ -613,6 +724,21 @@ pub struct PointType {
     /// The enumerators of an enumeration with their values: its automatic
     /// bins are one for each (19.5.3). Empty for any other type.
     pub members: Vec<(String, Constant)>,
+    /// Floating-point precision for a `real`/`realtime`/`shortreal` coverpoint
+    /// (19.5), or `None` for integral coverpoints.
+    #[serde(default)]
+    pub real: Option<RealKind>,
+}
+
+impl PointType {
+    /// The [`ValueType`] of a value of this coverpoint type.
+    pub const fn value_type(&self) -> ValueType {
+        ValueType {
+            width: self.width,
+            signed: self.signed,
+            real: self.real,
+        }
+    }
 }
 
 /// A bin declaration of a coverpoint (19.5.1).
@@ -987,6 +1113,9 @@ pub struct GroupTypeOptions {
     pub comment: String,
     pub merge_instances: bool,
     pub distribute_first: bool,
+    /// `type_option.real_interval` (IEEE 1800-2023 Table 19-3, 19.7.1),
+    /// stored as canonical IEEE-754 binary64 bits. Defaults to `1.0`.
+    pub real_interval: u64,
 }
 
 impl Default for GroupTypeOptions {
@@ -997,6 +1126,7 @@ impl Default for GroupTypeOptions {
             comment: String::new(),
             merge_instances: false,
             distribute_first: false,
+            real_interval: 1.0_f64.to_bits(),
         }
     }
 }
@@ -1007,6 +1137,10 @@ pub struct ItemTypeOptions {
     pub weight: i32,
     pub goal: i32,
     pub comment: String,
+    /// `type_option.real_interval` for a coverpoint (IEEE 1800-2023 Table 19-4,
+    /// 19.7.1), stored as canonical IEEE-754 binary64 bits. `None` inherits the
+    /// covergroup's `type_option.real_interval` (crosses have none).
+    pub real_interval: Option<u64>,
 }
 
 impl Default for ItemTypeOptions {
@@ -1015,6 +1149,7 @@ impl Default for ItemTypeOptions {
             weight: 1,
             goal: 100,
             comment: String::new(),
+            real_interval: None,
         }
     }
 }
@@ -1035,6 +1170,8 @@ pub enum OptionKind {
     Bit,
     /// A `string`, as the handle of a heap string.
     Text,
+    /// A `real`, as raw IEEE-754 binary64 bits.
+    Real,
 }
 
 /// A member of `option` (19.7, Table 19-1).
@@ -1162,15 +1299,17 @@ pub enum TypeOptionId {
     Comment,
     MergeInstances,
     DistributeFirst,
+    RealInterval,
 }
 
 impl TypeOptionId {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Weight,
         Self::Goal,
         Self::Comment,
         Self::MergeInstances,
         Self::DistributeFirst,
+        Self::RealInterval,
     ];
 
     /// The number of the member in an operation code.
@@ -1181,6 +1320,7 @@ impl TypeOptionId {
             Self::Comment => 2,
             Self::MergeInstances => 3,
             Self::DistributeFirst => 4,
+            Self::RealInterval => 5,
         }
     }
 
@@ -1197,6 +1337,7 @@ impl TypeOptionId {
             Self::Comment => "comment",
             Self::MergeInstances => "merge_instances",
             Self::DistributeFirst => "distribute_first",
+            Self::RealInterval => "real_interval",
         }
     }
 
@@ -1206,6 +1347,7 @@ impl TypeOptionId {
             Self::Comment => OptionKind::Text,
             Self::Weight | Self::Goal => OptionKind::Int,
             Self::MergeInstances | Self::DistributeFirst => OptionKind::Bit,
+            Self::RealInterval => OptionKind::Real,
         }
     }
 }

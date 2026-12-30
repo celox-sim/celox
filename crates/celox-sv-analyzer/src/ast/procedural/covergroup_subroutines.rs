@@ -566,31 +566,52 @@ impl BodyBuilder<'_, '_, '_> {
 }
 
 impl BodyBuilder<'_, '_, '_> {
-    /// The type of operand `root` of a bin, which is integral (19.5.1).
+    /// The type of operand `root` of a bin, which is integral or real (19.5.1).
     fn covergroup_operand_type(&mut self, root: ExprId) -> Converted<heap::ValueType> {
         let native = self.syntax().declarations();
         let ty = expression_types::type_of(&self.tree, self.session, root, native, &self.dims)?;
         let packed = match self.session.types.data(ty) {
             semantic_types::TyData::Packed(packed) => packed.clone(),
+            semantic_types::TyData::Real => return Ok(heap::ValueType::real()),
+            semantic_types::TyData::Shortreal => return Ok(heap::ValueType::shortreal()),
             _ => {
                 return Err(unsupported(
-                    "covergroup bin value that is not integral (IEEE 1800-2023 19.5.1)",
+                    "covergroup bin value that is not integral or real (IEEE 1800-2023 19.5.1)",
                 ));
             }
         };
-        Ok(heap::ValueType {
-            width: u32::try_from(packed.bits())
+        Ok(heap::ValueType::integral(
+            u32::try_from(packed.bits())
                 .ok()
                 .filter(|width| *width != 0)
                 .ok_or_else(|| unsupported("covergroup bin value of this many bits"))?,
-            signed: packed.signed,
-        })
+            packed.signed,
+        ))
+    }
+
+    /// Native expression `root` evaluated as a constant `f64`, or `None` when
+    /// it depends on a covergroup formal/local or is not a constant expression.
+    fn covergroup_real_constant(&mut self, root: ExprId) -> Option<f64> {
+        let native = self.syntax().declarations();
+        let names = covergroups::variable_names(native, root);
+        if names
+            .iter()
+            .any(|(name, _)| self.names.lookup(name).is_some())
+        {
+            return None;
+        }
+        let bound = constant_binding::bind(root, &self.tree, self.session, &self.dims).ok()??;
+        crate::typecheck::eval_const_real_expr(&bound, &*self.dims.const_env)
     }
 
     /// Operand `root` of a bin as a constant of its type, where the body
     /// binds it to one.
     fn covergroup_operand_constant(&mut self, root: ExprId) -> Option<heap::Constant> {
         let ty = self.covergroup_operand_type(root).ok()?;
+        if let Some(kind) = ty.real {
+            let v = self.covergroup_real_constant(root)?;
+            return Some(real_constant_value(kind, v));
+        }
         let value = self.covergroup_value(root, None).ok()?;
         let literal = self.covergroup_constant(&value)?;
         Some(constant(literal, Some(ty)))
@@ -607,6 +628,95 @@ impl BodyBuilder<'_, '_, '_> {
     ) -> Option<(heap::Constant, heap::Constant)> {
         let ty = self.covergroup_operand_type(center).ok()?;
         let tolerance_type = self.covergroup_operand_type(tolerance).ok()?;
+        if let Some(kind) = ty.real {
+            let c = self.covergroup_real_constant(center)?;
+            let t = if tolerance_type.real.is_some() {
+                self.covergroup_real_constant(tolerance)?
+            } else {
+                let expr = self.covergroup_value(tolerance, None).ok()?;
+                let lit = self.covergroup_constant(&expr)?;
+                if lit.mask.bits() != 0 {
+                    return None;
+                }
+                bigint_to_f64(&integral_constant_bigint(&constant(
+                    lit,
+                    Some(tolerance_type),
+                )))
+            };
+            let (below, above) = match kind {
+                heap::RealKind::Real => {
+                    let delta = if relative { c * t / 100.0 } else { t };
+                    (c - delta, c + delta)
+                }
+                heap::RealKind::Shortreal => {
+                    let cf = c as f32;
+                    let tf = if relative {
+                        (f64::from(cf) * t / 100.0) as f32
+                    } else {
+                        t as f32
+                    };
+                    (f64::from(cf - tf), f64::from(cf + tf))
+                }
+            };
+            if below.is_nan() || above.is_nan() {
+                let nan = real_constant_value(kind, f64::NAN);
+                return Some((nan.clone(), nan));
+            }
+            let (lo, hi) = if below <= above {
+                (below, above)
+            } else {
+                (above, below)
+            };
+            return Some((real_constant_value(kind, lo), real_constant_value(kind, hi)));
+        }
+        if tolerance_type.real.is_some() {
+            let center_expr = self.covergroup_value(center, None).ok()?;
+            let center_lit = self.covergroup_constant(&center_expr)?;
+            let t = self.covergroup_real_constant(tolerance)?;
+            if center_lit.mask.bits() != 0 {
+                let c = constant(center_lit, Some(ty));
+                return Some((c.clone(), c));
+            }
+            let center_const = constant(center_lit, Some(ty));
+            let c_big = integral_constant_bigint(&center_const);
+            let delta_f = if relative {
+                bigint_to_f64(&c_big) * t / 100.0
+            } else {
+                t
+            };
+            let Some(delta_big) = f64_trunc_to_bigint(delta_f) else {
+                let nan = real_constant_value(heap::RealKind::Real, f64::NAN);
+                return Some((nan.clone(), nan));
+            };
+            let wrap = |value: num_bigint::BigInt| -> num_bigint::BigInt {
+                let modulus = num_bigint::BigInt::from(1u8) << ty.width;
+                let mut wrapped = ((value % &modulus) + &modulus) % &modulus;
+                if ty.signed && ty.width != 0 {
+                    let sign = num_bigint::BigInt::from(1u8) << (ty.width - 1);
+                    if wrapped >= sign {
+                        wrapped -= modulus;
+                    }
+                }
+                wrapped
+            };
+            let below = wrap(&c_big - &delta_big);
+            let above = wrap(&c_big + &delta_big);
+            let (lo, hi) = if below <= above {
+                (below, above)
+            } else {
+                (above, below)
+            };
+            let to_const = |value: num_bigint::BigInt| -> heap::Constant {
+                let modulus = num_bigint::BigInt::from(1u8) << ty.width;
+                let bits = ((value % &modulus) + &modulus) % &modulus;
+                heap::Constant {
+                    ty,
+                    value: bits.magnitude().clone(),
+                    mask: BigUint::ZERO,
+                }
+            };
+            return Some((to_const(lo), to_const(hi)));
+        }
         let center = self.covergroup_value(center, None).ok()?;
         let tolerance = self.covergroup_value(tolerance, None).ok()?;
         let tolerance = tolerance_value(&center, ty, tolerance, tolerance_type, relative);
@@ -657,6 +767,95 @@ impl BodyBuilder<'_, '_, '_> {
     }
 }
 
+/// The SV variable type corresponding to a [`heap::ValueType`].
+fn value_local_type(ty: heap::ValueType) -> Type {
+    match ty.real {
+        Some(heap::RealKind::Real) => {
+            type_binding::builtin_type("real", None).expect("builtin real type")
+        }
+        Some(heap::RealKind::Shortreal) => {
+            type_binding::builtin_type("shortreal", None).expect("builtin shortreal type")
+        }
+        None => packed_type(ty.width, ty.signed, true),
+    }
+}
+
+/// Encode `value` into a [`heap::Constant`] of floating-point precision `kind`.
+fn real_constant_value(kind: heap::RealKind, value: f64) -> heap::Constant {
+    let bits = match kind {
+        heap::RealKind::Real => {
+            let v = if value == 0.0 { 0.0 } else { value };
+            v.to_bits()
+        }
+        heap::RealKind::Shortreal => {
+            let f = value as f32;
+            let f = if f == 0.0 { 0.0 } else { f };
+            u64::from(f.to_bits())
+        }
+    };
+    heap::Constant {
+        ty: match kind {
+            heap::RealKind::Real => heap::ValueType::real(),
+            heap::RealKind::Shortreal => heap::ValueType::shortreal(),
+        },
+        value: BigUint::from(bits),
+        mask: BigUint::ZERO,
+    }
+}
+
+/// Signed numeric value of a 2-state integral [`heap::Constant`].
+fn integral_constant_bigint(constant: &heap::Constant) -> num_bigint::BigInt {
+    let width = u64::from(constant.ty.width);
+    let value = num_bigint::BigInt::from(constant.value.clone());
+    if constant.ty.signed && width != 0 && constant.value.bit(width - 1) {
+        value - (num_bigint::BigInt::from(1u8) << width)
+    } else {
+        value
+    }
+}
+
+/// Convert an arbitrary-width `BigInt` to its nearest IEEE-754 `f64`.
+fn bigint_to_f64(value: &num_bigint::BigInt) -> f64 {
+    if let Ok(n) = i64::try_from(value) {
+        return n as f64;
+    }
+    if let Ok(n) = u64::try_from(value) {
+        return n as f64;
+    }
+    value
+        .to_string()
+        .parse::<f64>()
+        .unwrap_or(if value.sign() == num_bigint::Sign::Minus {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        })
+}
+
+/// Convert the truncated integer part of a finite `f64` to its exact `BigInt`.
+fn f64_trunc_to_bigint(v: f64) -> Option<num_bigint::BigInt> {
+    if !v.is_finite() {
+        return None;
+    }
+    let v = v.trunc();
+    if v == 0.0 {
+        return Some(num_bigint::BigInt::ZERO);
+    }
+    let bits = v.to_bits();
+    let neg = bits >> 63 != 0;
+    let exp = ((bits >> 52) & 0x7FF) as i32 - 1023;
+    let mantissa = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+    let mag = if exp >= 52 {
+        BigUint::from(mantissa) << (exp - 52) as usize
+    } else if exp >= 0 {
+        BigUint::from(mantissa >> (52 - exp))
+    } else {
+        BigUint::ZERO
+    };
+    let signed = num_bigint::BigInt::from(mag);
+    Some(if neg { -signed } else { signed })
+}
+
 /// `value` of type `from` as a value of type `to`: extended by its own
 /// signedness, or cut, to the width of `to`, as a cast to that type does
 /// (6.24.1).
@@ -690,10 +889,7 @@ fn tolerance_value(
     if !relative {
         return cast(tolerance, tolerance_type, ty);
     }
-    let wide = heap::ValueType {
-        width: (ty.width + tolerance_type.width + 2).max(16),
-        signed: true,
-    };
+    let wide = heap::ValueType::integral((ty.width + tolerance_type.width + 2).max(16), true);
     let binary = |left: Expr, op: BinaryOp, right: Expr| Expr::Binary {
         left: Box::new(left),
         op,
@@ -837,7 +1033,8 @@ fn filtered_at_each_sample(
     bins: &Bins,
     ty: &heap::PointType,
 ) -> bool {
-    covergroups::filter(bins).is_some()
+    ty.real.is_none()
+        && covergroups::filter(bins).is_some()
         && bins.kind == BinsKind::Bins
         && bins.array.is_none()
         && !candidates(site, builder, bins, ty).enumerable()
@@ -886,10 +1083,7 @@ fn constant(
     literal: crate::typecheck::IntegralLiteral,
     ty: Option<heap::ValueType>,
 ) -> heap::Constant {
-    let own = heap::ValueType {
-        width: literal.width as u32,
-        signed: literal.signed,
-    };
+    let own = heap::ValueType::integral(literal.width as u32, literal.signed);
     let ty = ty.unwrap_or(own);
     let ones = |width: u32| (BigUint::from(1u8) << width) - 1u8;
     let resize = |plane: &BigUint| {

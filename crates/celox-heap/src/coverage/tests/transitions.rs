@@ -792,6 +792,7 @@ fn wildcard_and_x_transitions() {
             ty: ValueType {
                 width: digits.len() as u32,
                 signed: false,
+                real: None,
             },
             value,
             mask,
@@ -1403,6 +1404,7 @@ fn an_ignored_transition_beside_a_wildcard_pattern_fails_the_build() {
         ty: ValueType {
             width,
             signed: false,
+            real: None,
         },
         value: mask.clone(),
         mask,
@@ -1913,6 +1915,7 @@ fn every_value(width: u32, four_state: bool, left_out: Option<(u64, u64)>) -> Ve
                 ty: ValueType {
                     width,
                     signed: false,
+                    real: None,
                 },
                 value: BigUint::from(value),
                 mask: BigUint::from(mask),

@@ -754,6 +754,7 @@ fn option_type(kind: OptionType) -> Type {
         OptionType::Int => procedural::int_type(),
         OptionType::Bit => classes::unsigned_type(1),
         OptionType::Text => procedural::randomization::string_type(),
+        OptionType::Real => type_binding::builtin_type("real", None).expect("builtin real type"),
     }
 }
 
