@@ -1,20 +1,81 @@
 # Getting Started
 
+Choose the workflow that fits your project:
+
+- **CLI (SystemVerilog & Veryl)** — run HDL testbenches directly from source, record waveforms, or drive cocotb (no Node.js required).
+- **TypeScript & Vitest (Veryl)** — import `.veryl` modules as strongly typed objects in Vitest.
+
 ::: tip Try without installing
-Want to try Celox before setting up a project? The [Celox Playground](https://celox-sim.github.io/celox/playground/) runs entirely in the browser.
+The [Celox Playground](https://celox-sim.github.io/celox/playground/) runs both **Veryl** and **SystemVerilog** in the browser with a built-in VCD waveform viewer and shareable links — try [SV: Counter (Waveform)](https://celox-sim.github.io/celox/playground/?example=sv_counter_vcd).
 :::
 
-## Prerequisites
+## Option 1: CLI Quick Start (SystemVerilog & Veryl)
+
+### Install `celox`
+
+Install prebuilt binaries on Linux or macOS (x86-64 / AArch64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/celox-sim/celox/master/scripts/install.sh | sh
+```
+
+Alternative installation methods:
+
+- **Prebuilt via Cargo**: `cargo binstall celox`
+- **From source**: `cargo install celox --locked`
+- **Windows / manual download**: archives on [GitHub Releases](https://github.com/celox-sim/celox/releases/latest)
+- **GitHub Actions**: [`celox-sim/install-celox@v1`](https://github.com/celox-sim/install-celox)
+
+Both `celox` and `veryl-celox` are installed, so Veryl 0.20.3+ also supports `veryl celox run ...`.
+
+### Run your first SystemVerilog testbench
+
+Save the following as `counter.sv`:
+
+```systemverilog
+module Counter;
+  bit clk;
+  int unsigned cycles;
+  always #1 clk = !clk;
+  always @(posedge clk) begin
+    cycles++;
+    if (cycles == 1_000_000) begin
+      $display("Completed %0d cycles", cycles);
+      $finish;
+    end
+  end
+endmodule
+```
+
+Run it directly from source — when there is a single uninstantiated top-level module, `--top` is inferred automatically:
+
+```sh
+celox run counter.sv --unlimited --report
+```
+
+Useful next flags:
+
+```sh
+celox run counter.sv --unlimited --four-state      # preserve X and Z values
+celox run counter.sv --unlimited --fst waves.fst   # record FST waveforms
+celox run counter.sv --unlimited --cdsp 12345      # stream live waveforms to Surfer
+celox run dut.sv tb.sv                             # multi-file design (infers Tb as sole top)
+celox run test/Top.veryl                           # run a Veryl #[test] module
+```
+
+For multi-file `celox.toml` manifests, `-f` file lists, DPI-C, checkpoints, and cocotb VPI builds, see the [Celox CLI and cocotb guide](./cocotb.md).
+
+---
+
+## Option 2: TypeScript & Vitest (Veryl)
+
+### Prerequisites
 
 - [Node.js](https://nodejs.org/) (v18+)
 - A package manager ([npm](https://docs.npmjs.com/), [pnpm](https://pnpm.io/), [yarn](https://yarnpkg.com/), etc.)
-- [Rust](https://www.rust-lang.org/tools/install) toolchain -- required when a prebuilt native addon is not available for your platform
+- [Rust](https://www.rust-lang.org/tools/install) toolchain -- only required when a prebuilt native addon is not available for your platform
 
-::: tip Starter Template
-A ready-to-use project template is available at [`celox-template`](https://github.com/celox-sim/celox-template). Click **Use this template** on GitHub or clone the repository, then run `npm install && npm test` to get started immediately.
-:::
-
-## Project Setup
+### Project Setup
 
 Create a new project directory and initialize it:
 
@@ -51,7 +112,7 @@ my-celox-project/
     └── adder.test.ts     # TypeScript testbenches
 ```
 
-### Veryl.toml
+#### Veryl.toml
 
 Create a `Veryl.toml` at the project root:
 
@@ -66,7 +127,7 @@ reset_type = "async_low"
 sources    = ["src"]
 ```
 
-### vitest.config.ts
+#### vitest.config.ts
 
 ```typescript
 import { defineConfig } from "vitest/config";
@@ -77,7 +138,7 @@ export default defineConfig({
 });
 ```
 
-### tsconfig.json
+#### tsconfig.json
 
 ```json
 {
@@ -95,7 +156,7 @@ export default defineConfig({
 }
 ```
 
-## Write a Veryl Module
+### Write a Veryl Module
 
 Create `src/Adder.veryl`:
 
@@ -113,7 +174,7 @@ module Adder (
 }
 ```
 
-## Write a Test
+### Write a Test
 
 Create `test/adder.test.ts`:
 
@@ -139,7 +200,7 @@ describe("Adder", () => {
 
 The Vite plugin automatically analyzes your `.veryl` files and generates TypeScript sidecars in `.celox/`, so imports like `import { Adder } from "../src/Adder.veryl"` are fully typed. Signal values are generally handled as `bigint`.
 
-## Run Tests
+### Run Tests
 
 Add a test script to `package.json`:
 
@@ -160,7 +221,8 @@ npm test
 
 ## Next Steps
 
-- [Playground](https://celox-sim.github.io/celox/playground/) -- Try Celox in the browser.
-- [Writing Tests](./writing-tests.md) -- Event-based and time-based simulation patterns.
-- [Vite Plugin](./vite-plugin.md) -- How `.veryl` imports and type generation work.
-- [Introduction](./introduction.md) -- Architecture overview.
+- [Celox CLI and cocotb](./cocotb.md) -- CLI execution, `celox.toml`, DPI-C, checkpoints, and VPI cocotb builds.
+- [SystemVerilog Support](./systemverilog.md) -- IEEE 1800-2023 conformance, Rust API, and mixed Veryl/SV hierarchies.
+- [Writing Tests](./writing-tests.md) -- Event-based and time-based TypeScript simulation patterns.
+- [Waveform Output (VCD and FST)](./vcd.md) -- Recording waveforms and live Surfer streaming (`--cdsp`).
+- [Playground](https://celox-sim.github.io/celox/playground/) -- Try Veryl and SystemVerilog in the browser.
