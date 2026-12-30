@@ -1,5 +1,6 @@
 //! Reduce priority mux chains over mutually exclusive two-state selector values.
 mod decision;
+mod lut_popcount;
 mod one_hot;
 mod slice_eq;
 mod state_table;
@@ -526,6 +527,7 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
     let mut and_nodes = HashSet::default();
     let mut interior_and = HashSet::default();
     let mut reduce_and_nodes = HashSet::default();
+    let mut pop4_concat_nodes = HashSet::default();
     while let Some(n) = pending.pop() {
         let uses = uses.entry(n).or_default();
         *uses += 1;
@@ -571,6 +573,13 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
         {
             reduce_and_nodes.insert(n);
         }
+        if let SLTNode::Concat(parts) = arena.get(n)
+            && parts
+                .windows(3)
+                .any(|w| w[0].1 == 1 && w[1].1 == 1 && w[2].1 == 1)
+        {
+            pop4_concat_nodes.insert(n);
+        }
         if let Some(r) = row(arena, n) {
             rows.insert(n, r);
         }
@@ -605,6 +614,7 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
         && disjunctions.is_empty()
         && one_hot_roots.is_empty()
         && slice_eq_roots.is_empty()
+        && pop4_concat_nodes.is_empty()
     {
         return Ok(());
     }
@@ -674,6 +684,18 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
                 replacement = Some(coalesced);
             }
         }
+        let mut known_from_lut_popcount = false;
+        if !impure.contains(&node) && pop4_concat_nodes.contains(&node) {
+            let candidate = replacement.unwrap_or(node);
+            if let Some(folded) = lut_popcount::reduce(arena, candidate, &maybe_unknown)?
+                && !canon::signed_register(arena, folded)
+                && bound_signed(folded, arena) == bound_signed(node, arena)
+            {
+                known_from_lut_popcount =
+                    matches!(arena.get(folded), SLTNode::Unary(UnaryOp::PopCount, _));
+                replacement = Some(folded);
+            }
+        }
         if !impure.contains(&node) && disjunctions.contains(&node) {
             let candidate = replacement.unwrap_or(node);
             if let Some(rewritten) = decision::reduce(arena, candidate, &uses)?
@@ -737,6 +759,9 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
         {
             let orig_uses = uses.get(&node).copied().unwrap_or(1);
             *uses.entry(result).or_default() += orig_uses;
+            if maybe_unknown.contains(&node) && !known_from_lut_popcount {
+                maybe_unknown.insert(result);
+            }
             changed.insert(node, result);
         }
     }

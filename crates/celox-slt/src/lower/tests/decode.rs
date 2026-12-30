@@ -1908,3 +1908,173 @@ fn reduce_two_state_decodes_coalesces_contiguous_slice_equalities() {
     reduce_two_state_decodes(&mut arena7, [&mut deep]).unwrap();
     assert_eq!(deep, orig_deep);
 }
+
+#[test]
+fn reduce_two_state_decodes_folds_four_bit_lut_popcount_and_preserves_unknowns() {
+    // 1. Padded 4-state sentinel LUT `{1'bx, 16'h7ee8, 1'bx} >> (1 + zext(n))`
+    //    matches `UnaryOp::PopCount(n)` on all 16 inputs.
+    let mut arena = SLTNodeArena::new();
+    let word = input(&mut arena, 0, 8);
+    let nib0 = arena
+        .alloc(SLTNode::Slice {
+            expr: word,
+            access: BitAccess::new(0, 3),
+        })
+        .unwrap();
+    let nib1 = arena
+        .alloc(SLTNode::Slice {
+            expr: word,
+            access: BitAccess::new(4, 7),
+        })
+        .unwrap();
+    let x1 = arena
+        .alloc(SLTNode::Constant(0u8.into(), 1u8.into(), 1, false))
+        .unwrap();
+    let lut16 = constant(&mut arena, 0x7ee8, 16);
+    let padded_lut = arena
+        .alloc(SLTNode::Concat(vec![(x1, 1), (lut16, 16), (x1, 1)]))
+        .unwrap();
+    let z60 = constant(&mut arena, 0, 60);
+    let one64 = constant(&mut arena, 1, 64);
+
+    let make_pop4 = |arena: &mut SLTNodeArena<u32>, nib: NodeId, direct: bool| {
+        let b2 = arena.alloc(SLTNode::Unary(UnaryOp::And, nib)).unwrap();
+        let b0 = arena.alloc(SLTNode::Unary(UnaryOp::Xor, nib)).unwrap();
+        let shifted = if direct {
+            arena
+                .alloc(SLTNode::Binary(lut16, BinaryOp::Shr, nib))
+                .unwrap()
+        } else {
+            let zext = arena
+                .alloc(SLTNode::Concat(vec![(z60, 60), (nib, 4)]))
+                .unwrap();
+            let idx = arena
+                .alloc(SLTNode::Binary(one64, BinaryOp::Add, zext))
+                .unwrap();
+            arena
+                .alloc(SLTNode::Binary(padded_lut, BinaryOp::Shr, idx))
+                .unwrap()
+        };
+        let b1 = arena
+            .alloc(SLTNode::Slice {
+                expr: shifted,
+                access: BitAccess::new(0, 0),
+            })
+            .unwrap();
+        arena
+            .alloc(SLTNode::Concat(vec![(b2, 1), (b1, 1), (b0, 1)]))
+            .unwrap()
+    };
+
+    let mut pop0 = make_pop4(&mut arena, nib0, false);
+    let mut pop1 = make_pop4(&mut arena, nib1, true);
+    reduce_two_state_decodes(&mut arena, [&mut pop0, &mut pop1]).unwrap();
+    assert_eq!(arena.get(pop0), &SLTNode::Unary(UnaryOp::PopCount, nib0));
+    assert_eq!(arena.get(pop1), &SLTNode::Unary(UnaryOp::PopCount, nib1));
+
+    // Verify all 16 nibble values lower and execute to exact popcount.
+    let mut builder = SIRBuilder::new();
+    let r0 = SLTToSIRLowerer::new(false).lower(&mut builder, pop0, &arena, &mut Default::default());
+    let unit = finish_lowering(builder);
+    for n in 0u64..16 {
+        let memory: crate::HashMap<u32, TestSIRValue> = [(
+            0,
+            TestSIRValue {
+                payload: n.into(),
+                mask: 0u8.into(),
+            },
+        )]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            execute_fold_group_sir_with_memory(&unit, &memory)[&r0].payload,
+            BigUint::from(n.count_ones()),
+            "n={n:#x}"
+        );
+    }
+
+    // 2. Nibble containing X must NOT fold (4-state unknowns must survive).
+    let mut arena2 = SLTNodeArena::new();
+    let lo3 = input(&mut arena2, 1, 3);
+    let unk1 = arena2
+        .alloc(SLTNode::Constant(0u8.into(), 1u8.into(), 1, false))
+        .unwrap();
+    let unk_nib = arena2
+        .alloc(SLTNode::Concat(vec![(unk1, 1), (lo3, 3)]))
+        .unwrap();
+    let lut = constant(&mut arena2, 0x7ee8, 16);
+    let b2 = arena2.alloc(SLTNode::Unary(UnaryOp::And, unk_nib)).unwrap();
+    let b0 = arena2.alloc(SLTNode::Unary(UnaryOp::Xor, unk_nib)).unwrap();
+    let sh = arena2
+        .alloc(SLTNode::Binary(lut, BinaryOp::Shr, unk_nib))
+        .unwrap();
+    let b1 = arena2
+        .alloc(SLTNode::Slice {
+            expr: sh,
+            access: BitAccess::new(0, 0),
+        })
+        .unwrap();
+    let mut unk_root = arena2
+        .alloc(SLTNode::Concat(vec![(b2, 1), (b1, 1), (b0, 1)]))
+        .unwrap();
+    let orig_unk = unk_root;
+    reduce_two_state_decodes(&mut arena2, [&mut unk_root]).unwrap();
+    assert_eq!(unk_root, orig_unk);
+
+    // 3. Wrong LUT constant (off by 1 bit) must NOT fold.
+    let mut arena3 = SLTNodeArena::new();
+    let n3 = input(&mut arena3, 2, 4);
+    let bad_lut = constant(&mut arena3, 0x7ee9, 16);
+    let b2 = arena3.alloc(SLTNode::Unary(UnaryOp::And, n3)).unwrap();
+    let b0 = arena3.alloc(SLTNode::Unary(UnaryOp::Xor, n3)).unwrap();
+    let sh = arena3
+        .alloc(SLTNode::Binary(bad_lut, BinaryOp::Shr, n3))
+        .unwrap();
+    let b1 = arena3
+        .alloc(SLTNode::Slice {
+            expr: sh,
+            access: BitAccess::new(0, 0),
+        })
+        .unwrap();
+    let mut bad_root = arena3
+        .alloc(SLTNode::Concat(vec![(b2, 1), (b1, 1), (b0, 1)]))
+        .unwrap();
+    let orig_bad = bad_root;
+    reduce_two_state_decodes(&mut arena3, [&mut bad_root]).unwrap();
+    assert_eq!(bad_root, orig_bad);
+
+    // 4. Signed 4-bit nibble compared against wider signed `32'sd15` sign-extends
+    //    `4'hf` to `-1 != 15`, so it must NOT be treated as `&nibble`.
+    let mut arena4 = SLTNodeArena::new();
+    let snib = arena4
+        .alloc(SLTNode::Input {
+            variable: 3,
+            signed: true,
+            index: vec![],
+            access: BitAccess::new(0, 3),
+        })
+        .unwrap();
+    let wide_s15 = arena4
+        .alloc(SLTNode::Constant(15u8.into(), 0u8.into(), 32, true))
+        .unwrap();
+    let lut4 = constant(&mut arena4, 0x7ee8, 16);
+    let b2 = arena4
+        .alloc(SLTNode::Binary(snib, BinaryOp::Eq, wide_s15))
+        .unwrap();
+    let b0 = arena4.alloc(SLTNode::Unary(UnaryOp::Xor, snib)).unwrap();
+    let sh = arena4
+        .alloc(SLTNode::Binary(lut4, BinaryOp::Shr, snib))
+        .unwrap();
+    let b1 = arena4
+        .alloc(SLTNode::Slice {
+            expr: sh,
+            access: BitAccess::new(0, 0),
+        })
+        .unwrap();
+    let mut signed_root = arena4
+        .alloc(SLTNode::Concat(vec![(b2, 1), (b1, 1), (b0, 1)]))
+        .unwrap();
+    let orig_signed = signed_root;
+    reduce_two_state_decodes(&mut arena4, [&mut signed_root]).unwrap();
+    assert_eq!(signed_root, orig_signed);
+}
