@@ -1901,34 +1901,71 @@ impl Construction<'_> {
                 let mut details = Vec::new();
                 for elem in elements {
                     let op = if let Some(pat_ty) = pattern_elem_ty
-                        && let Some(kind) = pat_ty.real
                         && builder.covergroup_operand_type(elem).ok() != Some(pat_ty)
                     {
                         self.check_operand(builder, elem, place, false)?;
                         let orig_ty = builder.covergroup_operand_type(elem)?;
                         let value = builder.covergroup_value(elem, None)?;
                         self.check_calls(builder, &value, place)?;
-                        let folded = if orig_ty.real.is_some() {
-                            builder.covergroup_real_constant(elem)
+                        if let Some(kind) = pat_ty.real {
+                            let folded = if orig_ty.real.is_some() {
+                                builder.covergroup_real_constant(elem)
+                            } else {
+                                builder
+                                    .covergroup_constant(&value)
+                                    .filter(|lit| lit.mask.bits() == 0)
+                                    .map(|lit| {
+                                        bigint_to_f64(&integral_constant_bigint(&constant(
+                                            lit,
+                                            Some(orig_ty),
+                                        )))
+                                    })
+                            };
+                            match folded {
+                                Some(real) => {
+                                    heap::Operand::Constant(real_constant_value(kind, real))
+                                }
+                                None => heap::Operand::Input(self.integral_input(
+                                    builder,
+                                    value,
+                                    pat_ty,
+                                    value_local_type(pat_ty),
+                                )),
+                            }
                         } else {
-                            builder
-                                .covergroup_constant(&value)
-                                .filter(|lit| lit.mask.bits() == 0)
-                                .map(|lit| {
-                                    bigint_to_f64(&integral_constant_bigint(&constant(
-                                        lit,
-                                        Some(orig_ty),
-                                    )))
+                            let folded = if orig_ty.real.is_some() {
+                                builder.covergroup_real_constant(elem).map(|real| {
+                                    let bits = if !real.is_finite() {
+                                        BigUint::ZERO
+                                    } else if let Some(int_val) = f64_trunc_to_bigint(real.round())
+                                    {
+                                        let modulus = num_bigint::BigInt::from(1u8) << pat_ty.width;
+                                        (((int_val % &modulus) + &modulus) % &modulus)
+                                            .magnitude()
+                                            .clone()
+                                    } else {
+                                        BigUint::ZERO
+                                    };
+                                    heap::Constant {
+                                        ty: pat_ty,
+                                        value: bits,
+                                        mask: BigUint::ZERO,
+                                    }
                                 })
-                        };
-                        match folded {
-                            Some(real) => heap::Operand::Constant(real_constant_value(kind, real)),
-                            None => heap::Operand::Input(self.integral_input(
-                                builder,
-                                value,
-                                pat_ty,
-                                value_local_type(pat_ty),
-                            )),
+                            } else {
+                                builder
+                                    .covergroup_constant(&value)
+                                    .map(|lit| constant(lit, Some(pat_ty)))
+                            };
+                            match folded {
+                                Some(c) => heap::Operand::Constant(c),
+                                None => heap::Operand::Input(self.integral_input(
+                                    builder,
+                                    value,
+                                    pat_ty,
+                                    value_local_type(pat_ty),
+                                )),
+                            }
                         }
                     } else {
                         self.operand(builder, elem, place)?

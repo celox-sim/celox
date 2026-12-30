@@ -5540,11 +5540,15 @@ fn typed_shortreal_pattern_sets_preserve_element_type() {
 
     let source = r#"module Top;
     typedef shortreal vals_t[1];
+    typedef int ivals_t[1];
+    typedef bit [3:0] nib_t[1];
     real r;
     covergroup cg(bit pick);
         coverpoint r {
             bins direct = vals_t'{0.1};
             bins chosen = pick ? vals_t'{0.1} : vals_t'{0.2};
+            bins int_from_real = ivals_t'{0.5};
+            bins int_trunc = nib_t'{8'd17};
         }
     endgroup
     cg c;
@@ -5574,5 +5578,33 @@ endmodule"#;
             assert_eq!(desc.sets[*idx as usize].width, 32);
         }
         other => panic!("expected Set, got {other:?}"),
+    }
+
+    // Integral typed pattern `ivals_t'{0.5}` rounds 0.5 to integer 1 (IEEE 1800-2023 6.12.1).
+    match &desc.points[0].bins[2].values {
+        BinValues::Ranges { ranges, .. } => match ranges.as_slice() {
+            [RangeDescriptor::Value(Operand::Constant(c))] => {
+                assert_eq!(c.ty.real, None);
+                assert_eq!(c.ty.width, 32);
+                assert!(c.ty.signed);
+                assert_eq!(c.value, num_bigint::BigUint::from(1u32));
+            }
+            other => panic!("expected single int constant 1, got {other:?}"),
+        },
+        other => panic!("expected Ranges, got {other:?}"),
+    }
+
+    // Integral typed pattern `nib_t'{8'd17}` truncates 17 to 4-bit 1.
+    match &desc.points[0].bins[3].values {
+        BinValues::Ranges { ranges, .. } => match ranges.as_slice() {
+            [RangeDescriptor::Value(Operand::Constant(c))] => {
+                assert_eq!(c.ty.real, None);
+                assert_eq!(c.ty.width, 4);
+                assert!(!c.ty.signed);
+                assert_eq!(c.value, num_bigint::BigUint::from(1u32));
+            }
+            other => panic!("expected single 4-bit constant 1, got {other:?}"),
+        },
+        other => panic!("expected Ranges, got {other:?}"),
     }
 }

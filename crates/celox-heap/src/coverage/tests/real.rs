@@ -770,3 +770,29 @@ fn cross_with_filter_ignores_unrelated_continuous_real_bins() {
         "unexpected fault: {fault:?}"
     );
 }
+
+#[test]
+fn real_open_array_preserves_remainder_hidden_by_span_rounding() {
+    let mut heap = Heap::new();
+    // `1.0e-17 - (-1.0)` rounds to `1.0` in binary64, yet `[-1.0 : 1.0e-17]`
+    // with `real_interval = 1.0` needs two bins: `[-1:0)` and `[0:1.0e-17]`.
+    let cp = point(
+        "r",
+        real_point_type(RealKind::Real),
+        vec![open_bins(
+            "b",
+            vec![range(real_const(-1.0), real_const(1.0e-17))],
+        )],
+    );
+    let key = register(&mut heap, group("g_rounded_span", vec![cp]));
+    let obj = construct(&mut heap, key, &[]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (0, 2));
+
+    sample(&mut heap, obj, &[(-1.0_f64).to_bits()]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (1, 2));
+    assert_close(inst_coverage(&mut heap, obj, 1), 50.0);
+
+    sample(&mut heap, obj, &[1.0e-17_f64.to_bits()]);
+    assert_eq!(inst_counts(&mut heap, obj, 1), (2, 2));
+    assert_close(inst_coverage(&mut heap, obj, 1), 100.0);
+}

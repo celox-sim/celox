@@ -2338,7 +2338,7 @@ impl PointBuilder<'_> {
                     let reaches_end = nearest >= 1.0
                         && float_key(kind, lo_val + nearest * interval)
                             .is_some_and(|k| k >= upper_key);
-                    let n_f = if reaches_end {
+                    let mut n_f = if reaches_end {
                         nearest
                     } else {
                         raw.ceil().max(1.0)
@@ -2349,6 +2349,15 @@ impl PointBuilder<'_> {
                             "coverpoint `{}` has more than {MAX_BINS_PER_ITEM} bins",
                             point.name
                         ));
+                    }
+                    while float_key(kind, lo_val + n_f * interval).is_some_and(|k| k < upper_key) {
+                        n_f += 1.0;
+                        if n_f > remaining as f64 {
+                            return Err(format!(
+                                "coverpoint `{}` has more than {MAX_BINS_PER_ITEM} bins",
+                                point.name
+                            ));
+                        }
                     }
                     let n = n_f as usize;
                     let mut cur_lo = lo_key;
