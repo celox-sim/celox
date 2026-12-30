@@ -615,7 +615,7 @@ impl RealKind {
 
 /// The width in bits, signedness, and optional floating-point precision of a
 /// numeric value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct ValueType {
     pub width: u32,
     pub signed: bool,
@@ -623,6 +623,20 @@ pub struct ValueType {
     /// `shortreal`, or `None` for integral values.
     #[serde(default)]
     pub real: Option<RealKind>,
+}
+
+impl Serialize for ValueType {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let omit_real = serializer.is_human_readable() && self.real.is_none();
+        let mut state = serializer.serialize_struct("ValueType", if omit_real { 2 } else { 3 })?;
+        state.serialize_field("width", &self.width)?;
+        state.serialize_field("signed", &self.signed)?;
+        if !omit_real {
+            state.serialize_field("real", &self.real)?;
+        }
+        state.end()
+    }
 }
 
 impl ValueType {
@@ -715,7 +729,7 @@ impl PointDescriptor {
 }
 
 /// The effective type of a coverpoint expression (19.5.7).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct PointType {
     pub width: u32,
     pub signed: bool,
@@ -728,6 +742,22 @@ pub struct PointType {
     /// (19.5), or `None` for integral coverpoints.
     #[serde(default)]
     pub real: Option<RealKind>,
+}
+
+impl Serialize for PointType {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let omit_real = serializer.is_human_readable() && self.real.is_none();
+        let mut state = serializer.serialize_struct("PointType", if omit_real { 4 } else { 5 })?;
+        state.serialize_field("width", &self.width)?;
+        state.serialize_field("signed", &self.signed)?;
+        state.serialize_field("four_state", &self.four_state)?;
+        state.serialize_field("members", &self.members)?;
+        if !omit_real {
+            state.serialize_field("real", &self.real)?;
+        }
+        state.end()
+    }
 }
 
 impl PointType {
@@ -1105,8 +1135,12 @@ pub enum OptionValue {
     String(String),
 }
 
+const fn default_real_interval() -> u64 {
+    1.0_f64.to_bits()
+}
+
 /// The type options of a covergroup (19.7.1, Table 19-3).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct GroupTypeOptions {
     pub weight: i32,
     pub goal: i32,
@@ -1115,7 +1149,27 @@ pub struct GroupTypeOptions {
     pub distribute_first: bool,
     /// `type_option.real_interval` (IEEE 1800-2023 Table 19-3, 19.7.1),
     /// stored as canonical IEEE-754 binary64 bits. Defaults to `1.0`.
+    #[serde(default = "default_real_interval")]
     pub real_interval: u64,
+}
+
+impl Serialize for GroupTypeOptions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let omit_real_interval =
+            serializer.is_human_readable() && self.real_interval == default_real_interval();
+        let mut state = serializer
+            .serialize_struct("GroupTypeOptions", if omit_real_interval { 5 } else { 6 })?;
+        state.serialize_field("weight", &self.weight)?;
+        state.serialize_field("goal", &self.goal)?;
+        state.serialize_field("comment", &self.comment)?;
+        state.serialize_field("merge_instances", &self.merge_instances)?;
+        state.serialize_field("distribute_first", &self.distribute_first)?;
+        if !omit_real_interval {
+            state.serialize_field("real_interval", &self.real_interval)?;
+        }
+        state.end()
+    }
 }
 
 impl Default for GroupTypeOptions {
@@ -1126,13 +1180,13 @@ impl Default for GroupTypeOptions {
             comment: String::new(),
             merge_instances: false,
             distribute_first: false,
-            real_interval: 1.0_f64.to_bits(),
+            real_interval: default_real_interval(),
         }
     }
 }
 
 /// The type options of a coverpoint or cross (19.7.1, Table 19-4).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct ItemTypeOptions {
     pub weight: i32,
     pub goal: i32,
@@ -1140,7 +1194,24 @@ pub struct ItemTypeOptions {
     /// `type_option.real_interval` for a coverpoint (IEEE 1800-2023 Table 19-4,
     /// 19.7.1), stored as canonical IEEE-754 binary64 bits. `None` inherits the
     /// covergroup's `type_option.real_interval` (crosses have none).
+    #[serde(default)]
     pub real_interval: Option<u64>,
+}
+
+impl Serialize for ItemTypeOptions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let omit_real_interval = serializer.is_human_readable() && self.real_interval.is_none();
+        let mut state = serializer
+            .serialize_struct("ItemTypeOptions", if omit_real_interval { 3 } else { 4 })?;
+        state.serialize_field("weight", &self.weight)?;
+        state.serialize_field("goal", &self.goal)?;
+        state.serialize_field("comment", &self.comment)?;
+        if !omit_real_interval {
+            state.serialize_field("real_interval", &self.real_interval)?;
+        }
+        state.end()
+    }
 }
 
 impl Default for ItemTypeOptions {

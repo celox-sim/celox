@@ -532,3 +532,58 @@ fn shortreal_narrowing_rejects_altered_singletons_and_empty_subnormal_ranges() {
     assert_eq!(inst_counts(&mut heap, obj, 1), (1, 1));
     assert_close(inst_coverage(&mut heap, obj, 1), 100.0);
 }
+
+#[test]
+fn descriptor_json_omits_defaults_and_postcard_round_trips() {
+    let integral_cp = point(
+        "iv",
+        point_type(8, false),
+        vec![bins("one", vec![value(constant(8, false, 1))])],
+    );
+    let integral_desc = group("g_integral", vec![integral_cp]);
+    let integral_json = serde_json::to_string(&integral_desc).unwrap();
+    assert!(
+        !integral_json.contains("\"real\""),
+        "integral descriptor JSON should omit default `real`: {integral_json}"
+    );
+    assert!(
+        !integral_json.contains("\"real_interval\""),
+        "integral descriptor JSON should omit default `real_interval`: {integral_json}"
+    );
+    assert_eq!(
+        serde_json::from_str::<TypeDescriptor>(&integral_json).unwrap(),
+        integral_desc
+    );
+
+    let mut real_cp = point(
+        "rv",
+        real_point_type(RealKind::Shortreal),
+        vec![open_bins(
+            "r",
+            vec![range(real_const(0.0), real_const(1.0))],
+        )],
+    );
+    real_cp.type_options.real_interval = Some(0.25_f64.to_bits());
+    let mut real_desc = group("g_real", vec![real_cp]);
+    real_desc.type_options.real_interval = 0.5_f64.to_bits();
+    let real_json = serde_json::to_string(&real_desc).unwrap();
+    assert!(real_json.contains("\"real\":\"Shortreal\""));
+    assert!(real_json.contains("\"real_interval\""));
+    assert_eq!(
+        serde_json::from_str::<TypeDescriptor>(&real_json).unwrap(),
+        real_desc
+    );
+
+    let mut heap = Heap::new();
+    let ikey = register(&mut heap, integral_desc);
+    let rkey = register(&mut heap, real_desc);
+    let iobj = construct(&mut heap, ikey, &[]);
+    let robj = construct(&mut heap, rkey, &[]);
+    sample(&mut heap, iobj, &[1]);
+    sample(&mut heap, robj, &[u64::from(0.5_f32.to_bits())]);
+
+    let bytes = postcard::to_allocvec(&heap).unwrap();
+    let mut restored: Heap = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(inst_counts(&mut restored, iobj, 1), (1, 1));
+    assert_eq!(inst_counts(&mut restored, robj, 1), (1, 4));
+}
