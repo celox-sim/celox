@@ -12,6 +12,7 @@ type PlaygroundTestApi = {
 	getTypeScriptDiagnostics: (
 		path: string,
 	) => Promise<PlaygroundTestMarker[]>;
+	getTypeScriptFilePaths: () => string[];
 	getStatusText: () => string;
 };
 

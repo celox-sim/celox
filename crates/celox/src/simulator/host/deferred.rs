@@ -45,26 +45,15 @@ impl SlotEnd {
     }
 }
 
-/// Host identities are deliberately outside core checkpoints. A restored
-/// activation slot must not flush reports left by a different execution.
-#[derive(Clone, Default)]
-pub(in crate::simulator) struct DeferredOwnerContext {
-    pub(super) ordinary: u64,
-    pub(super) current: Option<u64>,
-    pub(super) processes: crate::HashMap<usize, u64>,
-}
-
-impl DeferredOwnerContext {
-    pub(super) fn owner(&self) -> u64 {
-        self.current.unwrap_or(self.ordinary)
-    }
-}
+pub(in crate::simulator) use super::super::deferred_queues::{
+    DeferredOwnerContext, DeferredQueues,
+};
 
 /// Host-owned continuation of the backend ring and postponed work.
 /// Records remain unformatted until the eventual consumer supplies context.
 #[derive(Clone, Default)]
-pub(super) struct PendingRuntimeEvents {
-    pub(super) events: std::collections::VecDeque<RawRuntimeEvent>,
+pub(in crate::simulator) struct PendingRuntimeEvents {
+    pub(in crate::simulator) events: std::collections::VecDeque<RawRuntimeEvent>,
     pub(super) missed: u64,
     pub(super) deferred: DeferredQueues,
     pub(super) deferred_owners: DeferredOwnerContext,
@@ -73,49 +62,12 @@ pub(super) struct PendingRuntimeEvents {
     pub(super) monitors: MonitorState,
 }
 
-#[derive(Clone)]
-pub(super) struct DeferredReport {
-    /// The flush-point site whose queue holds it, or [`PROCESS_QUEUE`].
-    pub(super) queue: u32,
-    pub(super) owner: u64,
-    pub(super) region: celox_design::AssertionDeferral,
-    pub(super) event: RawRuntimeEvent,
-}
-
-/// The queue of the action of a function unit: that of the process the
-/// unit runs in, whichever its flush-point site (see
-/// [`celox_design::DeferredSite::ProcessAction`]).
-pub(super) const PROCESS_QUEUE: u32 = u32::MAX;
-
-#[derive(Clone)]
-pub(super) struct DeferredLoss {
-    pub(super) region: celox_design::AssertionDeferral,
-    pub(super) count: u64,
-}
-
-/// The actions of deferred assertions that wait in the queue of their
-/// process until they mature (IEEE 1800-2023 16.4.1).
-#[derive(Clone, Default)]
-pub(super) struct DeferredQueues {
-    /// How the events of each site are deferred, and whether the site is
-    /// fatal, by site id. Empty without deferred assertions.
-    pub(super) sites: Vec<Option<(celox_design::DeferredSite, bool)>>,
-    /// Waiting actions in issue order, with their queue and region.
-    pub(super) waiting: Vec<DeferredReport>,
-    /// Events lost to the ring since the last maturity, in a design with
-    /// fatal deferred actions: they may have held one. Cancellation must
-    /// discard only losses belonging to that execution, too.
-    pub(super) missed: crate::HashMap<u64, DeferredLoss>,
-}
-
 impl PendingRuntimeEvents {
     pub(super) fn resolve_deferred_handles(&mut self, heap: &celox_heap::Heap) {
         // The raw drain can enqueue unresolved string arguments, but it
         // cannot mature them. Resolve before the owning thread changes
         // heap state or publishes the actions.
-        for report in &mut self.deferred.waiting {
-            report.event.resolve_handles(heap);
-        }
+        self.deferred.resolve_handles(heap);
     }
 
     pub(super) fn new_deferred_owner(&mut self) -> u64 {
@@ -152,7 +104,7 @@ impl PendingRuntimeEvents {
         };
     }
 
-    pub(super) fn extend(
+    pub(in crate::simulator) fn extend(
         &mut self,
         events: impl IntoIterator<Item = RawRuntimeEvent>,
         capacity: usize,
@@ -166,92 +118,14 @@ impl PendingRuntimeEvents {
     /// which waits, or a flush point, which discards the actions waiting
     /// in its queue (16.4.2).
     pub(super) fn push(&mut self, event: RawRuntimeEvent, capacity: usize) {
-        if let RawRuntimeEvent::Event { site_id, .. } = &event
-            && let Some(Some((deferred, _))) = self.deferred.sites.get(*site_id)
-        {
-            let site = *site_id as u32;
-            match *deferred {
-                celox_design::DeferredSite::FlushPoint => self.flush(site),
-                celox_design::DeferredSite::ProcessFlushPoint => self.flush_process(),
-                celox_design::DeferredSite::Action { queue, region } => {
-                    self.deferred.waiting.push(DeferredReport {
-                        queue,
-                        owner: self.deferred_owners.owner(),
-                        region,
-                        event,
-                    });
-                }
-                celox_design::DeferredSite::ProcessAction { region } => {
-                    self.deferred.waiting.push(DeferredReport {
-                        queue: PROCESS_QUEUE,
-                        owner: self.deferred_owners.owner(),
-                        region,
-                        event,
-                    });
-                }
-            }
-            return;
+        if let Some(ready) = self.deferred.intercept(event, &self.deferred_owners) {
+            self.push_ready(ready, capacity);
         }
-        if let RawRuntimeEvent::Missed { count } = event
-            && self
-                .deferred
-                .sites
-                .iter()
-                .flatten()
-                .any(|&(_, fatal)| fatal)
-        {
-            // Lost records have no site identity. Fail conservatively in
-            // the earliest region that could have contained a fatal action.
-            let region = if self.deferred.sites.iter().flatten().any(|(site, fatal)| {
-                *fatal
-                    && matches!(
-                        site,
-                        celox_design::DeferredSite::Action {
-                            region: celox_design::AssertionDeferral::Observed,
-                            ..
-                        } | celox_design::DeferredSite::ProcessAction {
-                            region: celox_design::AssertionDeferral::Observed,
-                        }
-                    )
-            }) {
-                celox_design::AssertionDeferral::Observed
-            } else {
-                celox_design::AssertionDeferral::Final
-            };
-            self.deferred
-                .missed
-                .entry(self.deferred_owners.owner())
-                .or_insert(DeferredLoss { region, count: 0 })
-                .count += count;
-        }
-        self.push_ready(event, capacity);
     }
 
     /// Discard the actions waiting in queue `queue`.
     pub(super) fn flush(&mut self, queue: u32) {
-        let owner = self.deferred_owners.owner();
-        // The actions of the units the process ran wait in its queue too.
-        self.deferred.waiting.retain(|report| {
-            report.owner != owner || (report.queue != queue && report.queue != PROCESS_QUEUE)
-        });
-        // A dynamic execution has exactly its process's queue. The
-        // ordinary context may mix unrelated comb/FF queues, so losses
-        // there must remain conservatively fatal until maturity.
-        if self.deferred_owners.current.is_some() {
-            self.deferred.missed.remove(&owner);
-        }
-    }
-
-    /// A flush point of the process running now, whatever its queue: a
-    /// function unit's, which serves every process (16.4.2). Only a
-    /// dynamic execution has one process.
-    pub(super) fn flush_process(&mut self) {
-        if self.deferred_owners.current.is_none() {
-            return;
-        }
-        let owner = self.deferred_owners.owner();
-        self.deferred.waiting.retain(|report| report.owner != owner);
-        self.deferred.missed.remove(&owner);
+        self.deferred.flush(queue, &self.deferred_owners);
     }
 
     /// Mature one region. Matured actions leave the process queue and
@@ -261,31 +135,10 @@ impl PendingRuntimeEvents {
         region: celox_design::AssertionDeferral,
         capacity: usize,
     ) -> Option<RawRuntimeEvent> {
-        let waiting = std::mem::take(&mut self.deferred.waiting);
-        let mut missed = 0;
-        self.deferred.missed.retain(|_, loss| {
-            if loss.region == region {
-                missed += loss.count;
-                false
-            } else {
-                true
-            }
-        });
-        let fatal = (missed > 0).then_some(RawRuntimeEvent::Missed { count: missed });
-        for report in waiting {
-            if report.region != region {
-                self.deferred.waiting.push(report);
-                continue;
-            }
-            self.push_ready(report.event.clone(), capacity);
-            if let RawRuntimeEvent::Event { site_id, .. } = &report.event
-                && let Some(Some((_, true))) = self.deferred.sites.get(*site_id)
-            {
-                // No further actions run after a known fatal action.
-                self.deferred.waiting.clear();
-                self.deferred.missed.clear();
-                return fatal.or(Some(report.event));
-            }
+        let mut ready_out = Vec::new();
+        let fatal = self.deferred.mature(region, |event| ready_out.push(event));
+        for event in ready_out {
+            self.push_ready(event, capacity);
         }
         fatal
     }
@@ -307,7 +160,7 @@ impl PendingRuntimeEvents {
         }
     }
 
-    pub(super) fn drain(&mut self) -> Vec<RawRuntimeEvent> {
+    pub(in crate::simulator) fn drain(&mut self) -> Vec<RawRuntimeEvent> {
         let mut events = Vec::with_capacity(self.events.len() + usize::from(self.missed > 0));
         if self.missed > 0 {
             events.push(RawRuntimeEvent::Missed {

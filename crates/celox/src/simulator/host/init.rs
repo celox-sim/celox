@@ -124,74 +124,11 @@ impl<B: SimBackend> Simulator<B> {
         site: &celox_design::HostRequestSite<SignalSlot>,
         _timestamp: u64,
     ) -> Result<(), celox_runtime::Halt> {
-        let query_signal = site.args[0].id;
-        let (query_value, query_mask) = self.backend.get_four_state(query_signal);
-        if query_mask != BigUint::default() {
-            return Err(celox_runtime::Halt::Error(
-                crate::RuntimeErrorCode::Runtime {
-                    message: "plusargs query contains X or Z bits".into(),
-                    signals: Vec::new(),
-                },
-            ));
-        }
-        let packed;
-        let query = if site.args[0].value_kind == celox_design::ValueKind::StrRef {
-            let handle = query_value.to_u32_digits().first().copied().unwrap_or(0);
-            self.backend.heap().string(handle)
-        } else {
-            packed = query_value.to_bytes_be();
-            &packed
-        };
-        // A query variable ignores leading nulls (IEEE 1800-2023 21.6).
-        let query = query
-            .iter()
-            .position(|byte| *byte != 0)
-            .map_or(&[][..], |start| &query[start..]);
-        let matched = if site.operation == 0 {
-            self.plusargs.test(query)
-        } else if site.results[1].value_kind == celox_design::ValueKind::StrRef {
-            let text = self.plusargs.text(query).map_err(|message| {
-                celox_runtime::Halt::Error(crate::RuntimeErrorCode::Runtime {
-                    message,
-                    signals: Vec::new(),
-                })
-            })?;
-            match text {
-                Some(text) => {
-                    let text = text.to_vec();
-                    let handle = self.backend.heap_mut().intern(&text);
-                    self.backend.set(site.results[1].id, handle);
-                    true
-                }
-                None => false,
-            }
-        } else {
-            let target = site.results[1].id;
-            match self
-                .plusargs
-                .numeric_value(query, target.width, site.results[1].float_precision)
-                .map_err(|message| {
-                    celox_runtime::Halt::Error(crate::RuntimeErrorCode::Runtime {
-                        message,
-                        signals: Vec::new(),
-                    })
-                })? {
-                Some((value, mask)) => {
-                    if self.backend.layout().four_state && target.is_4state {
-                        self.backend.set_four_state(target, value, mask);
-                    } else {
-                        let width_mask = (BigUint::from(1u8) << target.width) - BigUint::from(1u8);
-                        self.backend
-                            .set_wide(target, value & (&width_mask ^ (mask & &width_mask)));
-                    }
-                    true
-                }
-                None => false,
-            }
-        };
-        self.backend
-            .set_wide(site.results[0].id, BigUint::from(u8::from(matched)));
-        Ok(())
+        crate::simulator::pure_requests::run_plusargs_request(
+            &mut self.backend,
+            &self.plusargs,
+            site,
+        )
     }
 
     pub(crate) fn apply_testbench_memory_writes(
