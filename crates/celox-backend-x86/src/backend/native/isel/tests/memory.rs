@@ -1912,3 +1912,89 @@ fn padded_element_captures_observe_only_logical_value_and_mask_changes() {
         }
     }
 }
+
+#[test]
+fn whole_packed_non_power_of_two_commit_copies_bytes_without_rmw() {
+    let mut var_a = VarId::default();
+    let src_abs = AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: var_a,
+    };
+    var_a.0 += 1;
+    let dst_abs = AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: var_a,
+    };
+    let src = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, src_abs);
+    let dst = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, dst_abs);
+
+    let unit = ExecutionUnit {
+        entry_block_id: SirBlockId(0),
+        blocks: [(
+            SirBlockId(0),
+            BasicBlock {
+                id: SirBlockId(0),
+                params: vec![],
+                instructions: vec![SIRInstruction::Commit(
+                    src,
+                    dst,
+                    SIROffset::Static(0),
+                    22,
+                    vec![],
+                )],
+                terminator: SIRTerminator::Return,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        register_map: Default::default(),
+    };
+    unit.verify();
+
+    let mut layout = empty_layout();
+    layout.offsets = [(src_abs, 0), (dst_abs, 4)].into_iter().collect();
+    layout.widths = [(src_abs, 22), (dst_abs, 22)].into_iter().collect();
+    layout.is_4states = [(src_abs, false), (dst_abs, false)].into_iter().collect();
+    layout.total_size = 8;
+    layout.working_base_offset = 8;
+    layout.sparse_base_offset = 8;
+    layout.merged_total_size = 8;
+    layout.triggered_bits_offset = 8;
+    layout.scratch_base_offset = 8;
+
+    let function = lower_execution_unit(&unit, &layout, false);
+    function.verify();
+    let insts: Vec<_> = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.insts)
+        .collect();
+    // 22-bit (3-byte) whole packed object copies via S16 + S8 with zero RMW masks.
+    assert_eq!(
+        insts
+            .iter()
+            .filter(|i| matches!(i, MInst::Load { .. }))
+            .count(),
+        2,
+        "expected S16 + S8 loads only, got: {insts:?}"
+    );
+    assert_eq!(
+        insts
+            .iter()
+            .filter(|i| matches!(i, MInst::Store { .. }))
+            .count(),
+        2,
+        "expected S16 + S8 stores only, got: {insts:?}"
+    );
+    assert!(
+        insts
+            .iter()
+            .all(|i| !matches!(i, MInst::AndImm32 { .. } | MInst::Or { .. })),
+        "unexpected RMW masking on whole packed commit: {insts:?}"
+    );
+
+    let jit = compile_element_store(function);
+    let mut state = [0xaa, 0xbb, 0x2c, 0xee, 0x11, 0x22, 0x33, 0xdd];
+    assert_eq!(unsafe { jit.call(&mut state) }, 0);
+    assert_eq!(state, [0xaa, 0xbb, 0x2c, 0xee, 0xaa, 0xbb, 0x2c, 0xdd]);
+}
