@@ -1290,7 +1290,9 @@ pub(crate) fn parse_mixed(
         celox_frontend_veryl::external_signatures_named(ir, config, |module| names.module(module))?;
     let mut native_modules = crate::HashMap::default();
     for (index, component) in ir.components.iter().enumerate() {
-        if let veryl_analyzer::ir::Component::Module(module) = component {
+        if let veryl_analyzer::ir::Component::Module(module) = component
+            && celox_frontend_veryl::has_concrete_signature(module)
+        {
             native_modules.insert(names.module(module), index);
         }
     }

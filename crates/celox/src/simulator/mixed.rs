@@ -1011,6 +1011,7 @@ pub(super) fn sv_declaration_contracts(
     for component in &ir.components {
         if let Component::Module(module) = component
             && referenced.contains(&names.module(module))
+            && celox_frontend_veryl::has_concrete_signature(module)
         {
             for (ty, _) in module.port_types.values() {
                 if let TypeKind::Modport(signature, _) = &ty.kind {
@@ -1104,11 +1105,7 @@ pub(super) fn sv_declaration_contracts(
         if !referenced.contains(&emitted) || authored.contains_key(&emitted) {
             continue;
         }
-        if module
-            .variables
-            .values()
-            .any(|variable| variable.r#type.is_unknown())
-        {
+        if !celox_frontend_veryl::has_concrete_signature(module) {
             continue;
         }
         let Some(symbol) = symbols
