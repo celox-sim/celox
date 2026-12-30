@@ -3,12 +3,71 @@ use super::*;
 use crate::ast::scope::ScopeSymbols;
 use specializations::BoundArguments;
 
+/// The key under which `Registry` stores package or compilation-unit scope `name`.
+pub(in crate::ast) fn owner_key(name: &str, tree: &SyntaxTree) -> String {
+    if name == packages::UNIT {
+        packages::unit_owner(tree.compilation_path())
+    } else {
+        name.to_owned()
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Owner {
     package_order: usize,
     tree: Arc<SyntaxTree>,
     imports: ScopeSymbols,
     timescales: Arc<timescales::Timescales>,
+    /// Package name, or [`packages::UNIT`] for a compilation unit.
+    scope_name: String,
+    /// State module / package-variable owner name (`$unit`, `$unit[N]`, or the package name).
+    state_owner: String,
+    /// `@<16-hex>` suffix identifying classes of this compilation unit, `None` for packages.
+    unit_hash: Option<String>,
+}
+
+impl Owner {
+    fn is_unit(&self) -> bool {
+        self.scope_name == packages::UNIT
+    }
+
+    fn owns_class(&self, class: &str) -> bool {
+        if let Some(suffix) = &self.unit_hash {
+            class.starts_with("$unit::")
+                && (class.ends_with(suffix) || class.contains(&format!("{suffix}#(")))
+        } else {
+            class.starts_with(&format!("{}::", self.scope_name))
+        }
+    }
+
+    fn owns_subroutine(&self, name: &str) -> bool {
+        if let Some(suffix) = &self.unit_hash {
+            name.starts_with("$unit::")
+                && (name.contains(suffix) || !name["$unit::".len()..].contains("::"))
+        } else {
+            name.starts_with(&format!("{}::", self.scope_name))
+        }
+    }
+
+    fn rewrite_unit_state(
+        &self,
+        symbols: &mut ScopeSymbols,
+        state: &mut Option<crate::ir::Module>,
+    ) {
+        if self.state_owner == self.scope_name {
+            return;
+        }
+        for signal in &mut symbols.state_signals {
+            if let Some((package, _)) = &mut signal.package_variable
+                && package == &self.scope_name
+            {
+                package.clone_from(&self.state_owner);
+            }
+        }
+        if let Some(module) = state {
+            module.set_unit_owner(self.state_owner.clone());
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -210,8 +269,66 @@ impl Registry {
                 tree: Arc::new(tree.clone()),
                 imports: imports.clone(),
                 timescales,
+                scope_name: name.to_owned(),
+                state_owner: name.to_owned(),
+                unit_hash: None,
             }),
         );
+    }
+    pub fn register_unit(
+        &mut self,
+        tree: &SyntaxTree,
+        imports: &ScopeSymbols,
+        timescales: Arc<timescales::Timescales>,
+    ) {
+        let key = packages::unit_owner(tree.compilation_path());
+        if self.owners.contains_key(&key) {
+            return;
+        }
+        let mut has_template = false;
+        for declaration in &tree.declarations().classes {
+            if declaration.parameter_ports.is_some()
+                && enclosing_unit(tree.declarations(), declaration.tokens).is_none()
+            {
+                has_template = true;
+                let item = instances::normalize_identifier(&declaration.name.spelling);
+                self.templates.insert(
+                    packages::unit_item_identity(tree.compilation_path(), &item),
+                    key.clone(),
+                );
+            }
+        }
+        if !has_template {
+            return;
+        }
+        let unit_hash = key.strip_prefix(packages::UNIT).map(str::to_owned);
+        self.owners.insert(
+            key,
+            Arc::new(Owner {
+                package_order: self.owners.len(),
+                tree: Arc::new(tree.clone()),
+                imports: imports.clone(),
+                timescales,
+                scope_name: packages::UNIT.to_owned(),
+                state_owner: packages::UNIT.to_owned(),
+                unit_hash,
+            }),
+        );
+    }
+    pub fn unit_has_template_statics(&self, owner_key: &str) -> bool {
+        let Some(owner) = self.owners.get(owner_key) else {
+            return false;
+        };
+        owner.tree.declarations().classes.iter().any(|class| {
+            class.parameter_ports.is_some()
+                && enclosing_unit(owner.tree.declarations(), class.tokens).is_none()
+                && class.properties.iter().any(|p| p.qualifiers.is_static)
+        })
+    }
+    pub fn set_unit_state_owner(&mut self, owner_key: &str, state_owner: String) {
+        if let Some(owner) = self.owners.get_mut(owner_key) {
+            Arc::make_mut(owner).state_owner = state_owner;
+        }
     }
     pub fn extend(&self, tree: &AnalysisContext<'_>, symbols: &mut ScopeSymbols) {
         let local_classes = scope_declarations(tree)
@@ -226,6 +343,11 @@ impl Registry {
         };
         for (owner, extra) in self.prepared.iter().chain(self.declared.iter()) {
             if self.active.contains(owner) {
+                continue;
+            }
+            if self.owners.get(owner).is_some_and(|meta| {
+                meta.is_unit() && meta.tree.compilation_path() != tree.compilation_path()
+            }) {
                 continue;
             }
             // An owner may import a caller's static field while binding T's
@@ -363,12 +485,14 @@ pub(in crate::ast) fn request(
         .classes
         .iter()
         .find(|class| {
-            enclosing_unit(native, class.tokens).map(|unit| unit.tokens) == scope
-                && format!(
-                    "{}::{}",
-                    owner_name,
-                    instances::normalize_identifier(&class.name.spelling)
-                ) == generic
+            enclosing_unit(native, class.tokens).map(|unit| unit.tokens) == scope && {
+                let item = instances::normalize_identifier(&class.name.spelling);
+                if owner.is_unit() {
+                    packages::unit_item_identity(owner.tree.compilation_path(), &item)
+                } else {
+                    format!("{}::{item}", owner.scope_name)
+                }
+            } == generic
         })
         .ok_or_else(|| unsupported(format!("class template `{generic}`")))?;
     let Some(arguments) = specializations::bind_arguments(
@@ -468,7 +592,6 @@ pub(in crate::ast) fn record_facts(session: &mut Session, name: &str, symbols: &
 /// in and their specializations made in.
 fn owner_context<'a>(
     owner: &'a Owner,
-    name: &str,
     imported: ScopeSymbols,
     functions: const_functions::ConstantFunctions,
 ) -> Converted<AnalysisContext<'a>> {
@@ -483,7 +606,7 @@ fn owner_context<'a>(
         root_subroutines: false,
         active_interfaces: Arc::default(),
         // Inside the package, `p::x` names its own item `x`.
-        package: Some(name.into()),
+        package: Some(owner.scope_name.clone().into()),
         timescale: timescales::for_tree(owner.timescales.clone(), &owner.tree)?,
         interface_instance: None,
         interface_parent: None,
@@ -556,7 +679,7 @@ fn declare(
                 imported.classes.push(class.clone());
             }
         }
-        let context = owner_context(&owner, owner_name, imported, facts.functions.clone())?;
+        let context = owner_context(&owner, imported, facts.functions.clone())?;
         let mut scope = Session {
             classes: facts.classes.clone(),
             class_declaration_scopes: facts.class_declaration_scopes.clone(),
@@ -568,14 +691,14 @@ fn declare(
             virtual_interfaces: session.virtual_interfaces.clone(),
             ..Session::default()
         };
-        let declared = declarations_of(&context, &mut scope, owner_name, &request, &facts);
+        let declared = declarations_of(&context, &mut scope, &owner, &request, &facts);
         session.foreign = std::mem::take(&mut scope.foreign);
         session.types = std::mem::take(&mut scope.types);
         if declared.is_ok() || attempt >= 16 {
             break (declared, scope);
         }
         if argument_classes.is_none() {
-            argument_classes = Some(arguments_classes(tree, session, owner_name, &request));
+            argument_classes = Some(arguments_classes(tree, session, &owner, &request));
             if argument_classes
                 .as_ref()
                 .is_some_and(|classes| !classes.is_empty())
@@ -627,15 +750,15 @@ fn declare(
     Ok(())
 }
 
-/// The classes the arguments of `request`, a request of package
-/// `owner_name`, name that are not the package's, laid out in the scope
-/// `tree` that asks for the specialization: its own classes, and the
-/// classes and specializations of other packages, also of packages analyzed
-/// after `owner_name`, which the package does not see.
+/// The classes the arguments of `request`, a request of `owner`, name that
+/// are not the owner's, laid out in the scope `tree` that asks for the
+/// specialization: its own classes, and the classes and specializations of
+/// other packages, also of packages analyzed after `owner`, which `owner`
+/// does not see.
 fn arguments_classes(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
-    owner_name: &str,
+    owner: &Owner,
     request: &Request,
 ) -> Vec<Arc<Class>> {
     let mut classes = Vec::new();
@@ -643,10 +766,10 @@ fn arguments_classes(
         let Some(class) = ty.class_in(&session.types).map(|class| class.to_string()) else {
             continue;
         };
-        // The package makes its own; the scope that asks sees the others,
+        // The owner makes its own; the scope that asks sees the others,
         // a specialization of a class template of another package among
         // them.
-        if class.starts_with(&format!("{owner_name}::")) {
+        if owner.owns_class(&class) {
             continue;
         }
         if let Ok(layout) = super::class(
@@ -662,7 +785,7 @@ fn arguments_classes(
     classes
 }
 
-/// What [`declare`] makes in `scope`, the session of package `owner`, for
+/// What [`declare`] makes in `scope`, the session of `owner`, for
 /// `request`: the name of the specialization, the specializations made,
 /// those after the first `before` of the session, and their symbols and
 /// declarations.
@@ -670,7 +793,7 @@ fn arguments_classes(
 fn declarations_of(
     tree: &AnalysisContext<'_>,
     scope: &mut Session,
-    owner: &str,
+    owner: &Owner,
     request: &Request,
     facts: &OwnerFacts,
 ) -> Converted<(
@@ -697,21 +820,20 @@ fn declarations_of(
 }
 
 /// The declarations of the specializations of the class templates of
-/// package `owner` that `scope` made after its first `seen`, added to
+/// `owner` that `scope` made after its first `seen`, added to
 /// `symbols`: their classes, member types, static properties and the
 /// signatures of their methods. Binding the signatures may make more, such
 /// as the specialization a formal's type names, until none is new.
 fn declare_made(
     tree: &AnalysisContext<'_>,
     scope: &mut Session,
-    owner: &str,
+    owner: &Owner,
     facts: &OwnerFacts,
     mut seen: usize,
     symbols: &mut ScopeSymbols,
 ) -> Converted<Vec<(String, Arc<specializations::Specialization>)>> {
-    // The specializations of the package's own classes: making one may
+    // The specializations of the owner's own classes: making one may
     // record a class of the scope that asked, as one of its arguments.
-    let own = format!("{owner}::");
     let mut made: Vec<(String, Arc<specializations::Specialization>)> = Vec::new();
     let mut directions = (*symbols.subroutine_directions).clone();
     // Keep siblings in one signature pass. Visit their newly discovered
@@ -723,7 +845,7 @@ fn declare_made(
         for siblings in added.chunk_by(|(_, a), (_, b)| a.same_discoverer(b)).rev() {
             let batch: Vec<_> = siblings
                 .iter()
-                .filter(|(_, specialization)| specialization.generic.starts_with(&own))
+                .filter(|(_, specialization)| owner.owns_class(&specialization.generic))
                 .cloned()
                 .collect();
             if !batch.is_empty() {
@@ -749,7 +871,8 @@ fn declare_made(
                 .filter(|property| property.owner == *class)
             {
                 let mut signal = Signal::new(property.variable.clone(), property.r#type.clone());
-                signal.package_variable = Some((owner.to_owned(), property.variable.clone()));
+                signal.package_variable =
+                    Some((owner.state_owner.clone(), property.variable.clone()));
                 symbols.state_signals.push(signal);
             }
             symbols.classes.push(layout);
@@ -821,11 +944,13 @@ fn build_from_facts(session: &mut Session, name: &str, caller: &ScopeSymbols) ->
     };
     let owner = session.foreign.owners[name].clone();
     let Specialized {
-        symbols,
+        mut symbols,
         declarations,
         pending_state,
         ..
     } = made;
+    let mut no_state = None;
+    owner.rewrite_unit_state(&mut symbols, &mut no_state);
     let registry = &mut session.foreign;
     registry.declarations.extend(declarations);
     let previous = registry.prepared.insert(name.into(), Arc::new(symbols));
@@ -834,7 +959,7 @@ fn build_from_facts(session: &mut Session, name: &str, caller: &ScopeSymbols) ->
     registry.active.remove(name);
     let linked = match &pending_state {
         Some(pending) => packages::link_specializations(
-            name,
+            &owner.scope_name,
             &owner.tree,
             owner.timescales.clone(),
             &own,
@@ -845,7 +970,7 @@ fn build_from_facts(session: &mut Session, name: &str, caller: &ScopeSymbols) ->
         None => Ok(Ok(None)),
     };
     session.foreign.active.insert(name.into());
-    let state = match linked? {
+    let mut state = match linked? {
         Ok(state) => state,
         Err(link::Unlinkable(_)) => {
             let registry = &mut session.foreign;
@@ -856,10 +981,17 @@ fn build_from_facts(session: &mut Session, name: &str, caller: &ScopeSymbols) ->
             return Ok(false);
         }
     };
+    if let Some(module) = &mut state
+        && owner.state_owner != owner.scope_name
+    {
+        module.set_unit_owner(owner.state_owner.clone());
+    }
     let registry = &mut session.foreign;
     registry.complete.insert(name.into());
     if let Some(state) = state {
-        registry.states.insert(name.into(), Arc::new(state));
+        registry
+            .states
+            .insert(owner.state_owner.clone(), Arc::new(state));
     }
     registry.revision += 1;
     Ok(true)
@@ -913,7 +1045,7 @@ fn specialize_from_facts(
             functions: const_functions::ConstantFunctions::default(),
             root_subroutines: false,
             active_interfaces: Arc::default(),
-            package: Some(name.into()),
+            package: Some(owner.scope_name.clone().into()),
             timescale: timescales::for_tree(owner.timescales.clone(), &owner.tree)?,
             interface_instance: None,
             interface_parent: None,
@@ -927,8 +1059,7 @@ fn specialize_from_facts(
         // 8.25), with their declarations.
         let seen = scope.class_specializations.len();
         {
-            let context =
-                owner_context(&owner, name, owner.imports.clone(), facts.functions.clone())?;
+            let context = owner_context(&owner, owner.imports.clone(), facts.functions.clone())?;
             scope.foreign_arguments = requests;
             specializations::collect(&context, &mut scope, snapshot.packed_dimensions());
             scope.foreign_arguments.clear();
@@ -936,7 +1067,7 @@ fn specialize_from_facts(
             if let Some(error) = scope.foreign_error.take() {
                 return Err(error);
             }
-            declare_made(&context, &mut scope, name, &facts, seen, &mut signatures)?;
+            declare_made(&context, &mut scope, &owner, &facts, seen, &mut signatures)?;
             // A specialization that extends a class of a scope that asks for
             // it may inherit members the package does not know of, which
             // hide the names it qualifies with its own (8.25, 26.3): the
@@ -945,10 +1076,11 @@ fn specialize_from_facts(
             let open = match scope.foreign.open.get(name) {
                 Some(open) => open.clone(),
                 None => {
-                    let open =
-                        packages::self_qualified_names_are_plain(name, &context, |package| {
-                            owner.imports.package_scopes.contains(package)
-                        })?;
+                    let open = packages::self_qualified_names_are_plain(
+                        &owner.scope_name,
+                        &context,
+                        |package| owner.imports.package_scopes.contains(package),
+                    )?;
                     scope.foreign.open.insert(name.into(), open.clone());
                     open
                 }
@@ -967,7 +1099,7 @@ fn specialize_from_facts(
                         .filter(|class| !declared.contains(class.name.as_str()))
                         .collect();
                     known.extend(laid_out);
-                    leaving = leaving_classes(name, &known, &open)
+                    leaving = leaving_classes(&owner, &known, &open)
                         .into_iter()
                         .filter(|class| signatures.classes.iter().any(|made| made.name == *class))
                         .collect();
@@ -1008,7 +1140,7 @@ fn specialize_from_facts(
             .map(|class| class.name.clone())
             .filter(|class| !leaving.contains(class))
             .collect();
-        let mut imports = specialization_imports(&mut scope, &owner, name, caller);
+        let mut imports = specialization_imports(&mut scope, &owner, caller);
         // The inline randomizations of the package's own code are lowered
         // again over the classes the specializations add (IEEE 1800-2023
         // 18.7): their arms cover the specializations derived from the
@@ -1039,7 +1171,7 @@ fn specialize_from_facts(
         };
         specialize_with(
             &mut scope,
-            name,
+            &owner,
             caller,
             &context,
             imports,
@@ -1076,11 +1208,13 @@ fn specialize_from_facts(
 /// templates, in a session of its own that takes over the registry, the
 /// types and the call sites of `session` and gives them back.
 fn build_inner(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Converted<()> {
+    let owner = session.foreign.owners[name].clone();
     let arguments = session.foreign.requests[name]
         .iter()
         .map(|r| (r.generic.clone(), r.arguments.clone()))
         .collect();
     let mut symbols = analyze_for(session, name, caller, arguments, false)?;
+    owner.rewrite_unit_state(&mut symbols.symbols, &mut symbols.state_module);
     let registry = &mut session.foreign;
     registry.declarations.extend(symbols.declarations.drain());
     registry
@@ -1090,7 +1224,9 @@ fn build_inner(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Conv
     // this owner builds on the layouts already recorded in its facts.
     registry.complete.insert(name.into());
     if let Some(module) = symbols.state_module {
-        registry.states.insert(name.into(), Arc::new(module));
+        registry
+            .states
+            .insert(owner.state_owner.clone(), Arc::new(module));
     }
     registry.revision += 1;
     Ok(())
@@ -1173,7 +1309,7 @@ fn specialize(
         root_subroutines: false,
         active_interfaces: Arc::default(),
         // Inside the package, `p::x` names its own item `x`.
-        package: Some(name.into()),
+        package: Some(owner.scope_name.clone().into()),
         timescale: timescales::for_tree(owner.timescales.clone(), &owner.tree)?,
         interface_instance: None,
         interface_parent: None,
@@ -1182,38 +1318,42 @@ fn specialize(
         generate_scope: None,
     };
 
-    let imports = specialization_imports(session, owner, name, caller);
+    let imports = specialization_imports(session, owner, caller);
     // The classes whose specializations may extend a class of the scopes
     // that ask for them, when nothing else hides a name the package
     // qualifies with its own.
     let open = match session.foreign.open.get(name) {
         Some(open) => open.clone(),
         None => {
-            let open = packages::self_qualified_names_are_plain(name, &context, |package| {
-                owner.imports.package_scopes.contains(package)
-            })?;
+            let open =
+                packages::self_qualified_names_are_plain(&owner.scope_name, &context, |package| {
+                    owner.imports.package_scopes.contains(package)
+                })?;
             session.foreign.open.insert(name.into(), open.clone());
             open
         }
     };
     specialize_with(
-        session, name, caller, &context, imports, open, None, pending,
+        session, owner, caller, &context, imports, open, None, pending,
     )
 }
 
-/// What the specializations of package `name`'s class templates import:
-/// the package's imports, what `caller` hands over, and the interface
+/// What the specializations of `owner`'s class templates import:
+/// the owner's imports, what `caller` hands over, and the interface
 /// instances and their subroutines that virtual interfaces reach.
 fn specialization_imports(
     session: &mut Session,
     owner: &Owner,
-    name: &str,
     caller: &ScopeSymbols,
 ) -> ScopeSymbols {
     let mut imports = owner.imports.clone();
     // Preserve the owner's existing bindings when caller metadata also
     // contains imported classes or routines from that package.
-    imports.extend(&caller_view(caller, name));
+    imports.extend(&caller_view_for(
+        caller,
+        &owner.scope_name,
+        &owner.state_owner,
+    ));
     // Like every scope, a specialization may reach the interface
     // instances through virtual interfaces (IEEE 1800-2023 25.9).
     if let Some(declarations) = session.virtual_interfaces.clone() {
@@ -1243,7 +1383,7 @@ fn specialization_imports(
 #[allow(clippy::too_many_arguments)]
 fn specialize_with(
     session: &mut Session,
-    name: &str,
+    owner: &Owner,
     caller: &ScopeSymbols,
     context: &AnalysisContext<'_>,
     imports: ScopeSymbols,
@@ -1253,7 +1393,7 @@ fn specialize_with(
 ) -> Converted<Specialized> {
     let context = context.clone();
     let mut package = packages::analyze_package_or_specializations(
-        name,
+        &owner.scope_name,
         &context,
         session,
         imports.clone(),
@@ -1262,7 +1402,7 @@ fn specialize_with(
         scope,
         pending,
     )?;
-    if !open.is_some_and(|open| inherits_within(name, &package.symbols.classes, &open)) {
+    if !open.is_some_and(|open| inherits_within(owner, &package.symbols.classes, &open)) {
         let context = AnalysisContext {
             package: None,
             ..context.clone()
@@ -1275,12 +1415,12 @@ fn specialize_with(
             .classes
             .iter()
             .flat_map(|class| class.statics.iter())
-            .filter(|property| property.owner.starts_with(&format!("{name}::")))
+            .filter(|property| owner.owns_class(&property.owner))
             .map(|property| property.variable.clone())
             .collect();
         let own_items = package.symbols.clone().without(&statics);
         package = packages::analyze_package_or_specializations(
-            name,
+            &owner.scope_name,
             &context,
             session,
             imports,
@@ -1296,7 +1436,7 @@ fn specialize_with(
     let mut symbols = package.symbols;
     symbols.aliases.clear();
     symbols.declarations_only = false;
-    with_caller_locals(&mut symbols, caller, name);
+    with_caller_locals(&mut symbols, caller, owner);
     let declarations =
         specializations::export_declarations(&context, session, &symbols.class_member_types);
     Ok(Specialized {
@@ -1313,6 +1453,10 @@ fn specialize_with(
 /// members, the variables of other packages than `name`, and the
 /// qualified routines with the variables they declare.
 fn caller_view(caller: &ScopeSymbols, name: &str) -> ScopeSymbols {
+    caller_view_for(caller, name, name)
+}
+
+fn caller_view_for(caller: &ScopeSymbols, scope_name: &str, state_owner: &str) -> ScopeSymbols {
     ScopeSymbols {
         classes: caller.classes.clone(),
         class_member_types: caller.class_member_types.clone(),
@@ -1331,11 +1475,11 @@ fn caller_view(caller: &ScopeSymbols, name: &str) -> ScopeSymbols {
             .state_signals
             .iter()
             .filter(|signal| {
-                !signal.name().starts_with(&format!("{name}::"))
+                !signal.name().starts_with(&format!("{scope_name}::"))
                     && signal
                         .package_variable
                         .as_ref()
-                        .is_none_or(|(owner, _)| owner != name)
+                        .is_none_or(|(owner, _)| owner != scope_name && owner != state_owner)
             })
             .cloned()
             .collect(),
@@ -1371,17 +1515,16 @@ fn caller_view(caller: &ScopeSymbols, name: &str) -> ScopeSymbols {
     }
 }
 
-/// Add to the `symbols` of package `name`'s specializations the variables
+/// Add to the `symbols` of `owner`'s specializations the variables
 /// of the subroutines of other scopes among them, which `caller` handed over
 /// with them (see [`hand_over`]): a scope that takes these subroutines from
 /// the specializations (see [`Registry::extend`]) declares their formals and
 /// locals as variables of its own, as it does those of the package's.
-fn with_caller_locals(symbols: &mut ScopeSymbols, caller: &ScopeSymbols, name: &str) {
-    let own = format!("{name}::");
+fn with_caller_locals(symbols: &mut ScopeSymbols, caller: &ScopeSymbols, owner: &Owner) {
     let declared = symbols
         .subroutines
         .iter()
-        .filter(|subroutine| !subroutine.name.starts_with(&own))
+        .filter(|subroutine| !owner.owns_subroutine(&subroutine.name))
         .flat_map(|subroutine| declared_names(subroutine))
         .collect::<HashSet<_>>();
     if declared.is_empty() {
@@ -1402,21 +1545,25 @@ fn with_caller_locals(symbols: &mut ScopeSymbols, caller: &ScopeSymbols, name: &
 }
 
 /// Whether each of `classes` that specializes one of the classes `open` of
-/// package `name` inherits from classes of the package alone, whose members
+/// `owner` inherits from classes of the owner alone, whose members
 /// its syntax tells: through the class it extends, and for an interface
 /// class through those it extends (IEEE 1800-2023 8.26.3).
-fn inherits_within(name: &str, classes: &[Arc<Class>], open: &HashSet<String>) -> bool {
-    leaving_classes(name, classes, open).is_empty()
+fn inherits_within(owner: &Owner, classes: &[Arc<Class>], open: &HashSet<String>) -> bool {
+    leaving_classes(owner, classes, open).is_empty()
 }
 
-/// Those of `classes` that specialize one of the classes `open` of package
-/// `name` and inherit from a class that is not the package's (see
+/// Those of `classes` that specialize one of the classes `open` of
+/// `owner` and inherit from a class that is not the owner's (see
 /// [`inherits_within`]).
-fn leaving_classes(name: &str, classes: &[Arc<Class>], open: &HashSet<String>) -> HashSet<String> {
+fn leaving_classes(
+    owner: &Owner,
+    classes: &[Arc<Class>],
+    open: &HashSet<String>,
+) -> HashSet<String> {
     if open.is_empty() {
         return HashSet::default();
     }
-    let prefix = format!("{name}::");
+    let prefix = format!("{}::", owner.scope_name);
     let by_name = classes
         .iter()
         .map(|class| (class.name.as_str(), &**class))
@@ -1424,12 +1571,20 @@ fn leaving_classes(name: &str, classes: &[Arc<Class>], open: &HashSet<String>) -
     // The name of a specialization is that of its class with its
     // arguments after it; the name itself may hold any text.
     let specializes = |class: &Class| {
-        class.name.strip_prefix(&prefix).is_some_and(|generic| {
-            open.iter().any(|open| {
-                generic
-                    .strip_prefix(open.as_str())
-                    .is_some_and(|arguments| arguments.is_empty() || arguments.starts_with("#("))
-            })
+        if !owner.owns_class(&class.name) {
+            return false;
+        }
+        let Some(rest) = class.name.strip_prefix(&prefix) else {
+            return false;
+        };
+        open.iter().any(|open| {
+            let after = rest.strip_prefix(open.as_str());
+            let after = match (&owner.unit_hash, after) {
+                (Some(suffix), Some(after)) => after.strip_prefix(suffix.as_str()),
+                (None, after) => after,
+                (Some(_), None) => None,
+            };
+            after.is_some_and(|arguments| arguments.is_empty() || arguments.starts_with("#("))
         })
     };
     let mut leaving = HashSet::default();
@@ -1449,7 +1604,7 @@ fn leaving_classes(name: &str, classes: &[Arc<Class>], open: &HashSet<String>) -
             );
             for parent in parents {
                 match by_name.get(parent.as_str()) {
-                    Some(parent) if parent.name.starts_with(&prefix) => pending.push(parent),
+                    Some(parent) if owner.owns_class(&parent.name) => pending.push(parent),
                     _ => {
                         leaving.insert(start.name.clone());
                         break 'walk;
@@ -1578,11 +1733,13 @@ fn complete(session: &mut Session) -> Converted<()> {
             // A new request can also affect another package in this pass:
             // its initializer may call the requesting method transitively.
             // Revisit those states once all the method bodies are ready.
-            relink.extend(
-                names
-                    .into_iter()
-                    .filter(|name| session.foreign.states.contains_key(name)),
-            );
+            relink.extend(names.into_iter().filter(|name| {
+                session
+                    .foreign
+                    .owners
+                    .get(name)
+                    .is_some_and(|owner| session.foreign.states.contains_key(&owner.state_owner))
+            }));
             continue;
         }
         // A specialized package state is linked as its methods are built.
@@ -1943,11 +2100,14 @@ pub(in crate::ast) fn is_foreign(
     let Some(owner) = session.foreign.templates.get(generic) else {
         return false;
     };
-    tree.root_unit()
-        .ok()
-        .map(|unit| instances::normalize_identifier(&unit.name.spelling))
-        .as_deref()
-        != Some(owner.as_str())
+    let current = match tree.root_unit() {
+        Ok(unit) if unit.kind == celox_sv_syntax::UnitKind::Package => {
+            Some(instances::normalize_identifier(&unit.name.spelling))
+        }
+        Ok(_) => None,
+        Err(_) => Some(packages::unit_owner(tree.compilation_path())),
+    };
+    current.as_deref() != Some(owner.as_str())
 }
 
 /// The entries of `table` with qualified names, `scope::name`.

@@ -1131,12 +1131,22 @@ pub(super) fn resolve(
     if session.foreign.contains(name) {
         return Some(name.to_owned());
     }
-    let native = tree.declarations();
-    let scope = tree.root_unit().ok().map(|unit| unit.tokens);
-    let mut unit_class = None;
     let package_scope = tree
         .root_unit()
         .is_ok_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Package);
+    if !package_scope
+        && let Some(item) = name
+            .strip_prefix(packages::UNIT)
+            .and_then(|rest| rest.strip_prefix("::"))
+    {
+        let identity = packages::unit_item_identity(tree.compilation_path(), item);
+        if session.foreign.contains(&identity) || declaration(tree, session, &identity).is_some() {
+            return Some(identity);
+        }
+    }
+    let native = tree.declarations();
+    let scope = tree.root_unit().ok().map(|unit| unit.tokens);
+    let mut unit_class = None;
     for class in &native.classes {
         if instances::normalize_identifier(&class.name.spelling) != name {
             continue;

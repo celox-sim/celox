@@ -16,6 +16,33 @@ pub(super) fn expr_signedness_with_return_types(
     functions: &HashMap<String, Function>,
     function_return_types: &HashMap<String, FunctionReturnMetadata>,
 ) -> Option<bool> {
+    expr_signedness_inner(expr, identifiers, functions, function_return_types, None)
+}
+
+pub(super) fn expr_signedness_with_constant_functions(
+    expr: &Expr,
+    identifiers: &impl Signedness,
+    functions: &HashMap<String, Function>,
+    function_return_types: &HashMap<String, FunctionReturnMetadata>,
+    constant_functions: &const_functions::ConstantFunctions,
+    const_env: &ConstEnv,
+) -> Option<bool> {
+    expr_signedness_inner(
+        expr,
+        identifiers,
+        functions,
+        function_return_types,
+        Some((constant_functions, const_env)),
+    )
+}
+
+fn expr_signedness_inner(
+    expr: &Expr,
+    identifiers: &impl Signedness,
+    functions: &HashMap<String, Function>,
+    function_return_types: &HashMap<String, FunctionReturnMetadata>,
+    constant_functions: Option<(&const_functions::ConstantFunctions, &ConstEnv)>,
+) -> Option<bool> {
     match expr {
         Expr::Ident(name) => identifiers.signedness(name),
         Expr::Literal(literal) => typecheck::integral_literal_type_metadata(literal)
@@ -35,11 +62,12 @@ pub(super) fn expr_signedness_with_return_types(
             ) {
                 Some(false)
             } else {
-                expr_signedness_with_return_types(
+                expr_signedness_inner(
                     expr,
                     identifiers,
                     functions,
                     function_return_types,
+                    constant_functions,
                 )
             }
         }
@@ -64,24 +92,27 @@ pub(super) fn expr_signedness_with_return_types(
                 op,
                 BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar | BinaryOp::Pow
             ) {
-                expr_signedness_with_return_types(
+                expr_signedness_inner(
                     left,
                     identifiers,
                     functions,
                     function_return_types,
+                    constant_functions,
                 )
             } else {
                 Some(
-                    expr_signedness_with_return_types(
+                    expr_signedness_inner(
                         left,
                         identifiers,
                         functions,
                         function_return_types,
-                    )? && expr_signedness_with_return_types(
+                        constant_functions,
+                    )? && expr_signedness_inner(
                         right,
                         identifiers,
                         functions,
                         function_return_types,
+                        constant_functions,
                     )?,
                 )
             }
@@ -93,11 +124,12 @@ pub(super) fn expr_signedness_with_return_types(
             else_expr,
             ..
         } if matches!(&**then_expr, Expr::Literal(text) if text == crate::DIV_ZERO_UNKNOWN_LITERAL) => {
-            expr_signedness_with_return_types(
+            expr_signedness_inner(
                 else_expr,
                 identifiers,
                 functions,
                 function_return_types,
+                constant_functions,
             )
         }
         Expr::Mux {
@@ -105,16 +137,18 @@ pub(super) fn expr_signedness_with_return_types(
             else_expr,
             ..
         } => Some(
-            expr_signedness_with_return_types(
+            expr_signedness_inner(
                 then_expr,
                 identifiers,
                 functions,
                 function_return_types,
-            )? && expr_signedness_with_return_types(
+                constant_functions,
+            )? && expr_signedness_inner(
                 else_expr,
                 identifiers,
                 functions,
                 function_return_types,
+                constant_functions,
             )?,
         ),
         Expr::Inside { .. } => Some(false),
@@ -148,6 +182,12 @@ pub(super) fn expr_signedness_with_return_types(
                 function_return_types
                     .get(name)
                     .map(|metadata| metadata.signed)
+            })
+            .or_else(|| {
+                let (constant_functions, const_env) = constant_functions?;
+                constant_functions
+                    .return_type(name, const_env)
+                    .map(|ty| ty.signed)
             }),
     }
 }

@@ -512,6 +512,14 @@ pub(super) fn unit_item_identity(path: &std::path::Path, name: &str) -> String {
     format!("{UNIT}::{name}@{:016x}", hasher.finish())
 }
 
+/// The foreign-template owner key for the compilation unit of source `path`.
+pub(super) fn unit_owner(path: &std::path::Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = fxhash::FxHasher::default();
+    path.hash(&mut hasher);
+    format!("{UNIT}@{:016x}", hasher.finish())
+}
+
 /// What a module of a compilation unit sees of it (IEEE 1800-2023 3.12.1).
 #[derive(Debug, Default)]
 pub(super) struct UnitVisibility {
@@ -1337,27 +1345,32 @@ impl Packages {
         // $unit::name paths when just one file owns state.
         let multiple = analyzed_units
             .iter()
-            .filter(|(_, _, unit)| {
+            .filter(|(_, path, unit)| {
                 unit.scope
                     .as_ref()
                     .is_ok_and(|scope| scope.state_module.is_some())
+                    || session.foreign.unit_has_template_statics(&unit_owner(path))
             })
             .nth(1)
             .is_some();
         for (file, path, mut unit) in analyzed_units {
-            if multiple
-                && let Ok(scope) = &mut unit.scope
-                && let Some(state) = &mut scope.state_module
-            {
+            if multiple {
                 let owner = format!("{UNIT}[{file}]");
-                for signal in &mut scope.symbols.state_signals {
-                    if let Some((package, _)) = &mut signal.package_variable
-                        && package == UNIT
-                    {
-                        package.clone_from(&owner);
+                session
+                    .foreign
+                    .set_unit_state_owner(&unit_owner(&path), owner.clone());
+                if let Ok(scope) = &mut unit.scope
+                    && let Some(state) = &mut scope.state_module
+                {
+                    for signal in &mut scope.symbols.state_signals {
+                        if let Some((package, _)) = &mut signal.package_variable
+                            && package == UNIT
+                        {
+                            package.clone_from(&owner);
+                        }
                     }
+                    state.set_unit_owner(owner);
                 }
-                state.set_unit_owner(owner);
             }
             packages.units.insert(path, Arc::new(unit));
         }
@@ -2037,13 +2050,19 @@ fn analyze_package_scope(
         exports,
     } = imports::resolve_imports(tree, packages, None)?;
     imported.declarations_only |= session.declarations_only;
-    if own_items.is_none() && name != UNIT {
-        session.foreign.register(
-            name,
-            tree.syntax_tree,
-            &imported,
-            packages.timescales.clone(),
-        );
+    if own_items.is_none() {
+        if name == UNIT {
+            session
+                .foreign
+                .register_unit(tree.syntax_tree, &imported, packages.timescales.clone());
+        } else {
+            session.foreign.register(
+                name,
+                tree.syntax_tree,
+                &imported,
+                packages.timescales.clone(),
+            );
+        }
     }
     analyze_package_with_symbols(name, tree, session, imported, exports, own_items)
 }
@@ -2136,12 +2155,13 @@ pub(super) fn analyze_package_or_specializations(
             Arc::new(imported),
         )?,
     };
+    let owner_key = classes::foreign::owner_key(name, tree.syntax_tree);
     // What the analysis made of the package's classes, which the
     // specializations of its class templates are made from.
     if specializations.is_none()
         && let Some(symbols) = &module.symbols
     {
-        classes::foreign::record_facts(session, name, symbols);
+        classes::foreign::record_facts(session, &owner_key, symbols);
     }
     // The static locals of its subroutines are variables of the package.
     // Those of the subroutines of other packages that its code reaches are
@@ -2223,7 +2243,7 @@ pub(super) fn analyze_package_or_specializations(
     let state_module = if session.foreign_batch || specializations.is_some() || pending {
         let (module, scope) = if owns_state {
             (Some(module), None)
-        } else if session.foreign.owns(name) && specializations.is_none() {
+        } else if session.foreign.owns(&owner_key) && specializations.is_none() {
             (None, Some(module))
         } else {
             (None, None)

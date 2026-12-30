@@ -340,13 +340,25 @@ fn substitute_operands(
                 *node = fold_const_integral_expr_preserving_mask(tree, session, select, const_env);
             }
         }
-        Expr::RepeatConcat { count, .. } => bound(count),
+        Expr::RepeatConcat { count, .. } => {
+            bound(count);
+            if crate::typecheck::eval_const_expr(count, const_env).is_none()
+                && let Some(value) = eval_ast_const_expr(&tree.functions, count, const_env)
+                && value >= 0
+            {
+                *count = ConstExpr::Literal(value.to_string());
+            }
+        }
         Expr::Call { callee, args, .. } => {
             let function = callee.system();
             if let Some(function @ (SystemFunction::Signed | SystemFunction::Unsigned)) = function
                 && let [Some(arg)] = args.as_mut_slice()
                 && let Some(constant) = expr_to_const(session, arg.clone())
-                && let Some(ty) = parameters::infer_const_expr_type_in(&constant, const_env)
+                && let Some(ty) = parameters::infer_const_expr_type_with_functions(
+                    &tree.functions,
+                    &constant,
+                    const_env,
+                )
             {
                 *node = casts::integral_cast(
                     std::mem::replace(arg, Expr::Literal(String::new())),

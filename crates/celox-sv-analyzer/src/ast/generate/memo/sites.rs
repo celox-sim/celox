@@ -233,6 +233,7 @@ impl CallSites for Item {
             env: _,
             literals,
             parameter_dimensions,
+            array_shapes,
             qualified_types,
             constant_types: _, // Frozen declaration types contain no runtime call sites.
             names: _,
@@ -247,7 +248,7 @@ impl CallSites for Item {
         for value in literals.values() {
             value.call_sites(visit);
         }
-        for dimensions in parameter_dimensions.values() {
+        for dimensions in parameter_dimensions.values().chain(array_shapes.values()) {
             dimensions.call_sites(visit);
         }
         for r#type in qualified_types.values() {

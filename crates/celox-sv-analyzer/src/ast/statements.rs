@@ -263,6 +263,8 @@ pub(super) fn expr_from_lvalue(
         LValue::Object { place, guards, .. } => {
             let (select, scope) = variable_view(lhs, packed_dimensions);
             let load = place.load();
+            let normalized = selects::normalize_single_object_select(tree, select, &scope);
+            let select = normalized.as_ref().unwrap_or(select);
             let value = expr_from_selection(tree, table, load.clone(), select, &scope);
             if guards.is_empty() {
                 return value;

@@ -2634,3 +2634,35 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq result 37) (assert_eq branches 2) (assert_eq joined 23))
+
+; IEEE 1800-2023 26.3: a procedural block's wildcard import makes package
+; variables visible to block-local variable initializers (both static and
+; automatic) as well as subsequent reads and writes, while inner-block
+; shadowing restores the package binding on exit.
+(case block_wildcard_import_package_variable_initializers
+  (source "block_wildcard_pkg_var.sv" #"
+package pf;
+    int c = 10;
+endpackage
+module Top(output int out_static, output int out_auto, output int out_updated);
+    initial begin
+        import pf::*;
+        int y = c;
+        automatic int z = c + 2;
+        begin
+            int c = 99;
+            out_auto = z + (c - 99);
+        end
+        c = y + 5;
+        out_static = y;
+        out_updated = c;
+        $display("%0d %0d %0d", out_static, out_auto, out_updated);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq out_static 10)
+  (assert_eq out_auto 12)
+  (assert_eq out_updated 15)
+  (expect_output "10 12 15\n"))
+

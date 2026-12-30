@@ -1027,6 +1027,22 @@ fn method_named(
         _ => return Ok(None),
     };
     let method_name = instances::normalize_identifier(&method_name.spelling);
+    if !called
+        && matches!(
+            &native.expression(ungroup(id, native)).kind,
+            ExprKind::Name(_)
+        )
+        && !classes::builtin(&class_name)
+    {
+        let layout = class(tree, session, dimensions, &class_name)?;
+        if layout.method(&method_name).is_none()
+            && (layout.property(&method_name).is_some()
+                || layout.static_property(&method_name).is_some()
+                || dimensions.const_env.contains_key(&method_name))
+        {
+            return Ok(None);
+        }
+    }
     method_of(
         tree,
         session,
@@ -1166,6 +1182,7 @@ pub(in crate::ast) fn method_call<'a>(
             arguments,
         } => (*expression, arguments.as_slice()),
         ExprKind::Member { .. } => (id, &[][..]),
+        ExprKind::Name(name) if !name.spelling.starts_with('$') => (id, &[][..]),
         _ => return Ok(None),
     };
     Ok(call_method(tree, session, id, native, dimensions)?.map(|_| (callee, arguments)))

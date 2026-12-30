@@ -142,7 +142,9 @@ pub(in crate::ast) fn member_access(
     dims: &PackedDimensions,
     tree: &AnalysisContext<'_>,
 ) -> Converted<Option<(Vec<Expr>, Type)>> {
-    selects::bind_interface_path(tree, &mut path, dims);
+    if !selects::bind_interface_path(tree, &mut path, dims) {
+        selects::bind_generate_path(&mut path, dims);
+    }
     let Some(name) = path.first() else {
         return Ok(None);
     };

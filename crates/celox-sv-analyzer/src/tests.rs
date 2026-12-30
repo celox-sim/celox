@@ -9789,31 +9789,36 @@ fn dynamically_sized_streams_follow_the_lrm_constraints() {
 }
 
 #[test]
-fn property_select_reads_require_a_zero_based_range() {
-    // A read replaces the property's template by its value, a `[N-1:0]`
-    // vector; a write goes through a local of the property's type.
-    for (declaration, statement, accepted) in [
-        ("logic [15:0] p", "r = c.p[3:0];", true),
-        ("logic [8:1] p", "c.p[8:5] = 4'h0;", true),
-        ("logic [0:7] p", "c.p[0:1] = 2'b11;", true),
-        ("logic [8:1] p", "r = c.p[8:5];", false),
-        ("logic [0:7] p", "r = c.p[1:3];", false),
+fn property_select_reads_support_arbitrary_and_multidimensional_packed_ranges() {
+    for (declaration, statement) in [
+        ("logic [15:0] p", "r = c.p[3:0];"),
+        ("logic [8:1] p", "c.p[8:5] = 4'h0; r = c.p[8:5];"),
+        (
+            "logic [8:1] p",
+            "r = c.p[i]; r = c.p[i +: 4]; c.p[8:5] += 4'h1;",
+        ),
+        ("logic [0:7] p", "c.p[0:1] = 2'b11; r = c.p[1:3];"),
+        (
+            "logic [0:7] p",
+            "r = c.p[i]; r = c.p[i +: 4]; c.p[1:3] += 3'd1;",
+        ),
+        (
+            "bit [3:0][7:0] p",
+            "r = c.p[2]; r = c.p[2][3]; r = c.p[i][j +: 4];",
+        ),
+        ("logic [0:3][1:8] p", "r = c.p[1]; r = c.p[1][2:5];"),
     ] {
         let source = format!(
-            "module Top; class C; {declaration}; endclass C c; logic [15:0] r; \
-             initial begin c = new; {statement} end endmodule"
+            "module Top; class C; {declaration}; endclass C c; logic [15:0] r; int i, j; \
+             initial begin c = new; i = 2; j = 1; {statement} end endmodule"
         );
-        let result = analyze_source(&source, Path::new("property_select.sv"));
-        match result {
-            Ok(_) => assert!(accepted, "{declaration}: {statement} was accepted"),
-            Err(error) => assert!(
-                !accepted
-                    && matches!(error.source_error(), AnalyzerError::Unsupported(_))
-                    && error.to_string().contains("not declared [N-1:0]"),
-                "{declaration}: {statement}: {error}"
-            ),
-        }
+        analyze_source(&source, Path::new("property_select.sv"))
+            .unwrap_or_else(|error| panic!("{declaration}: {statement}: {error}"));
     }
+    // Scalar properties remain rejected for bit/part selects.
+    let scalar = "module Top; class C; logic p; endclass C c; logic r; \
+                  initial begin c = new; r = c.p[0]; end endmodule";
+    assert!(analyze_source(scalar, Path::new("property_scalar_select.sv")).is_err());
 }
 
 #[test]
@@ -10171,6 +10176,308 @@ fn drive_strengths_name_one_strength_for_each_value() {
             format!("module Top(input logic a, output wire y); assign {strength} y = a; endmodule");
         analyze_source(&source, Path::new("strength.sv")).unwrap();
     }
+}
+
+#[test]
+fn static_class_method_calls_sibling_without_parentheses_in_constant_eval() {
+    let source = r#"
+package p;
+    class K;
+        static function int helper(); return 4; endfunction
+        static function int outer(); return helper + 1; endfunction
+    endclass
+endpackage
+module Top(output int r, output int w);
+    localparam int W = p::K::helper;
+    localparam int V = p::K::outer();
+    initial begin r = V; w = W; end
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("static_method_parenless.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let rendered = format!("{:?}", module.initial_processes());
+    assert!(
+        rendered.contains("Literal(\"32'sb00000000000000000000000000000100\")")
+            && rendered.contains("Literal(\"32'sb00000000000000000000000000000101\")"),
+        "expected folded localparam values 4 and 5, got: {rendered}"
+    );
+}
+
+#[test]
+fn enum_named_constants_evaluate_constant_function_calls() {
+    let source = r#"
+package p;
+    function automatic int en(); return 6; endfunction
+endpackage
+module Top(output int o1, output logic [7:0] o2);
+    typedef enum {E0 = p::en(), E1} e_t;
+    typedef enum bit [7:0] {B0 = 8'(p::en()), B1} b_t;
+    e_t e;
+    b_t b;
+    initial begin
+        e = E0;
+        e = e.next();
+        o1 = int'(e);
+        b = B1;
+        o2 = b;
+    end
+endmodule
+"#;
+    analyze_source(source, Path::new("enum_const_fn.sv")).unwrap();
+}
+
+#[test]
+fn procedural_class_specializations_accept_constant_function_value_parameters() {
+    for body in [
+        "C#(p::cls()) c; o = C#(p::cls())::n();",
+        "o = C#(p::cls())::n();",
+        "o = $unit::C#(p::cls())::n();",
+    ] {
+        let source = format!(
+            r#"
+package p;
+    function automatic int cls(); return 5; endfunction
+endpackage
+class C #(int N = 1);
+    static int s = N + 1;
+    static function int n(); return N; endfunction
+endclass
+module Top(output int o);
+    initial begin
+        {body}
+    end
+endmodule
+"#
+        );
+        analyze_source(&source, Path::new("proc_class_const_fn.sv"))
+            .unwrap_or_else(|error| panic!("$unit {body}: {error}"));
+    }
+    let module_local = r#"
+package p;
+    function automatic int cls(); return 5; endfunction
+endpackage
+module Top(output int o);
+    class C #(int N = 1);
+        static function int n(); return N; endfunction
+    endclass
+    initial begin
+        C#(p::cls()) c;
+        o = C#(p::cls())::n();
+    end
+endmodule
+"#;
+    analyze_source(module_local, Path::new("proc_class_const_fn_local.sv")).unwrap();
+    let package_class = r#"
+package p;
+    function automatic int cls(); return 5; endfunction
+endpackage
+package q;
+    class C #(int N = 1);
+        static function int n(); return N; endfunction
+    endclass
+endpackage
+module Top(output int o);
+    import q::*;
+    initial begin
+        C#(p::cls()) c;
+        o = C#(p::cls())::n();
+    end
+endmodule
+"#;
+    analyze_source(package_class, Path::new("proc_class_const_fn_pkg.sv")).unwrap();
+}
+
+#[test]
+fn procedural_replication_count_evaluates_constant_function_calls() {
+    let source = r#"
+module Top(output int o);
+    function automatic int n(); return 2; endfunction
+    logic [7:0] b;
+    initial begin
+        b = {n(){4'h3}};
+        o = b;
+    end
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("proc_repl_const_fn.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let rendered = format!("{:?}", module.initial_processes());
+    assert!(
+        rendered.contains("RepeatConcat { count: Literal(\"2\")"),
+        "expected folded replication count in IR, got: {rendered}"
+    );
+}
+
+#[test]
+fn generate_hierarchical_names_resolve_escaped_labels_and_packed_struct_members() {
+    let source = r#"
+module Top(output int seen_x, output int seen_a, output int seen_nib, output int seen_esc_a);
+    for (genvar i = 0; i < 2; i++) begin : \g.b
+        int x;
+        struct packed {logic [7:0] a;} p;
+        initial begin
+            x = i + 10;
+            p.a = i + 20;
+        end
+    end
+    for (genvar i = 0; i < 2; i++) begin : g
+        struct packed {logic [7:0] a;} p;
+        initial p.a = i + 5;
+    end
+    initial begin
+        #1;
+        seen_x = \g.b [1].x;
+        seen_a = g[1].p.a;
+        seen_nib = g[1].p.a[3:0];
+        seen_esc_a = \g.b [1].p.a;
+        g[0].p.a = 8'h42;
+    end
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("gen_hier_packed.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let rendered = format!("{:?}", module.initial_processes());
+    assert!(rendered.contains("\\g.b [1].x"), "{rendered}");
+    assert!(rendered.contains("g[1].p"), "{rendered}");
+    assert!(rendered.contains("\\g.b [1].p"), "{rendered}");
+    assert!(rendered.contains("g[0].p"), "{rendered}");
+}
+
+#[test]
+fn generate_local_and_inherited_array_parameter_casts_fold() {
+    let struct_source = r#"
+package A;
+    typedef struct packed { logic [3:0] x; logic [3:0] y; } t;
+    parameter t P = '{x: 4'd1, y: 4'd2};
+endpackage
+module Top(output int out0, output int out1, output int out_grouped);
+    import A::*;
+    localparam t MOD_ARR [2] = '{'{x: 4'd3, y: 4'd4}, '{x: 4'd7, y: 4'd8}};
+    for (genvar i = 0; i < 2; i++) begin : g
+        localparam t ARR [2] = '{P, '{x: 4'd5, y: 4'd6}};
+        localparam int W = int'(ARR[i].x) + 1;
+        localparam int BASE = 10, WG = int'(MOD_ARR[i].x) + BASE;
+        logic [W-1:0] probe;
+        if (i == 0) begin : zero
+            assign out0 = W;
+        end else begin : one
+            assign out1 = W;
+            assign out_grouped = WG;
+        end
+    end
+endmodule
+"#;
+    let ir = analyze_source(struct_source, Path::new("gen_array_cast_struct.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let probe0 = module
+        .signals()
+        .iter()
+        .find(|signal| signal.name() == "g[0].probe")
+        .unwrap();
+    let probe1 = module
+        .signals()
+        .iter()
+        .find(|signal| signal.name() == "g[1].probe")
+        .unwrap();
+    assert_eq!(probe0.r#type().packed_ranges().len(), 1);
+    assert_eq!(probe1.r#type().packed_ranges().len(), 1);
+
+    let vector_source = r#"
+module Top(output int out0, output int out1);
+    for (genvar i = 0; i < 2; i++) begin : g
+        localparam logic [7:0] ARR [2] = '{8'h12, 8'h34};
+        localparam int W = int'(ARR[i][3:0]) + 1;
+        if (i == 0) begin : zero
+            assign out0 = W;
+        end else begin : one
+            assign out1 = W;
+        end
+    end
+endmodule
+"#;
+    analyze_source(vector_source, Path::new("gen_array_cast_vec.sv")).unwrap();
+}
+
+#[test]
+fn block_wildcard_import_binds_package_variables_in_local_initializers() {
+    let source = r#"
+package pf;
+    int c = 10;
+endpackage
+module Top(output int out_static, output int out_auto, output int out_after);
+    initial begin
+        import pf::*;
+        int y = c;
+        automatic int z = c + 1;
+        begin
+            int c = 99;
+            out_auto = z + c - 99;
+        end
+        c = y + 5;
+        out_static = y;
+        out_after = c;
+    end
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("block_import_pkg_var.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let rendered = format!("{:?}", module.initial_processes());
+    assert!(
+        rendered.contains("Ident(\"pf::c\")"),
+        "expected package-qualified signal reference, got: {rendered}"
+    );
+    assert!(
+        !rendered.contains("Ident(\"c\")"),
+        "unexpected unqualified package variable reference in IR: {rendered}"
+    );
+}
+
+#[test]
+fn nested_packed_struct_runtime_member_part_select_builds_window() {
+    let source = r#"
+typedef struct packed {
+    logic [7:0] q;
+} reg_t;
+typedef struct packed {
+    logic [7:0] other;
+    reg_t [1:0] regs;
+} state_t;
+module Top(
+    input state_t s_in,
+    input int i,
+    input int j,
+    input logic [3:0] wval,
+    output state_t s_out,
+    output logic [3:0] rval
+);
+    always_comb begin
+        s_out = s_in;
+        s_out.regs[i].q[j +: 4] = wval;
+        rval = s_in.regs[i].q[j +: 4];
+    end
+endmodule
+"#;
+    analyze_source(source, Path::new("nested_packed_struct_part_select.sv")).unwrap();
 }
 
 mod constant_expressions;
