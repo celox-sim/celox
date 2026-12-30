@@ -140,7 +140,10 @@ pub(super) fn log_mir_stats(label: &str, stage: &str, func: &crate::native::mir:
                 MInst::BranchPred { predicate, .. } => {
                     branch += 1;
                     match predicate {
-                        BranchPredicate::Compare { .. } | BranchPredicate::CompareImm { .. } => {
+                        BranchPredicate::Compare { .. }
+                        | BranchPredicate::CompareImm { .. }
+                        | BranchPredicate::BitTest { .. }
+                        | BranchPredicate::TestImm { .. } => {
                             cmp += 1;
                         }
                         BranchPredicate::MemoryNonZero { base, .. } => match base {

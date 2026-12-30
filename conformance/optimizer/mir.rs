@@ -177,6 +177,8 @@ fn execute(q: &mut Query, f: &MFunction) -> Vec<Exit> {
                         BranchPredicate::MemoryNonZero { base, offset, size } => {
                             load(&p, q, base, offset, size).nonzero()
                         }
+                        #[allow(unreachable_patterns)]
+                        other => target_predicate(&p, other),
                     },
                     _ => unreachable!(),
                 };

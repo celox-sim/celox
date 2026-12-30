@@ -687,3 +687,224 @@ fn emission_layout_pushes_cold_return_error_blocks_to_end() {
     assert_eq!(unsafe { jit.call(&mut trapped) }, -100);
     assert_eq!(trapped[1], 0);
 }
+
+#[test]
+fn bit_test_and_test_imm_branch_predicates_fold_and_execute() {
+    use crate::native::mir_opt::fold_register_branch_predicates;
+
+    for (bit, non_zero) in [
+        (0u8, true),
+        (0, false),
+        (7, true),
+        (8, true),
+        (8, false),
+        (31, true),
+        (48, true),
+        (56, false),
+        (63, true),
+        (63, false),
+    ] {
+        let mut regs = VRegAllocator::new();
+        let [word, mask, masked, cond] = std::array::from_fn(|_| regs.alloc());
+        let mut func = MFunction::new(regs, vec![SpillDesc::transient(); 4]);
+        let mut entry = MBlock::new(BlockId(0));
+        entry.push(MInst::Load {
+            dst: word,
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        });
+        entry.push(MInst::LoadImm {
+            dst: mask,
+            value: 1u64 << bit,
+        });
+        entry.push(MInst::And {
+            dst: masked,
+            lhs: word,
+            rhs: mask,
+        });
+        entry.push(MInst::CmpImm {
+            dst: cond,
+            lhs: masked,
+            imm: 0,
+            kind: if non_zero { CmpKind::Ne } else { CmpKind::Eq },
+        });
+        entry.push(MInst::Branch {
+            cond,
+            true_bb: BlockId(1),
+            false_bb: BlockId(2),
+        });
+        let mut yes = MBlock::new(BlockId(1));
+        yes.push(MInst::StoreImm {
+            base: BaseReg::SimState,
+            offset: 8,
+            size: OpSize::S8,
+            imm: 1,
+        });
+        yes.push(MInst::Return);
+        let mut no = MBlock::new(BlockId(2));
+        no.push(MInst::StoreImm {
+            base: BaseReg::SimState,
+            offset: 8,
+            size: OpSize::S8,
+            imm: 2,
+        });
+        no.push(MInst::Return);
+        func.blocks = vec![entry, yes, no];
+
+        assert_eq!(fold_register_branch_predicates(&mut func), 1);
+        assert!(matches!(
+            func.blocks[0].terminator(),
+            Some(MInst::BranchPred {
+                predicate: BranchPredicate::BitTest {
+                    bit: b,
+                    non_zero: nz,
+                    ..
+                },
+                ..
+            }) if *b == bit && *nz == non_zero
+        ));
+        func.verify();
+
+        let alloc = regalloc::run_regalloc(&mut func).unwrap();
+        let code = emit(&func, &alloc.assignment, alloc.spill_frame_size).unwrap();
+        let jit = JitCode::new(&code.code).unwrap();
+        for sample in [0u64, 1u64 << bit, !(1u64 << bit), u64::MAX] {
+            let mut state = vec![0u8; (code.required_state_size as usize).max(16)];
+            state[..8].copy_from_slice(&sample.to_le_bytes());
+            assert_eq!(unsafe { jit.call(&mut state) }, 0);
+            let bit_set = ((sample >> bit) & 1) != 0;
+            let expected = if bit_set == non_zero { 1u8 } else { 2u8 };
+            assert_eq!(
+                state[8], expected,
+                "BitTest(bit={bit}, non_zero={non_zero}) failed for {sample:#x}"
+            );
+        }
+    }
+
+    // TestImm: 8-bit mask (0x30) and 32-bit high-bit mask (0xff00_0000).
+    for (imm, non_zero) in [
+        (0x30u32, true),
+        (0x30, false),
+        (0xff00_0000, true),
+        (0xff00_0000, false),
+    ] {
+        let mut regs = VRegAllocator::new();
+        let [word, masked, cond] = std::array::from_fn(|_| regs.alloc());
+        let mut func = MFunction::new(regs, vec![SpillDesc::transient(); 3]);
+        let mut entry = MBlock::new(BlockId(0));
+        entry.push(MInst::Load {
+            dst: word,
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        });
+        entry.push(MInst::AndImm32 {
+            dst: masked,
+            src: word,
+            imm,
+        });
+        entry.push(MInst::CmpImm {
+            dst: cond,
+            lhs: masked,
+            imm: 0,
+            kind: if non_zero { CmpKind::Ne } else { CmpKind::Eq },
+        });
+        entry.push(MInst::Branch {
+            cond,
+            true_bb: BlockId(1),
+            false_bb: BlockId(2),
+        });
+        let mut yes = MBlock::new(BlockId(1));
+        yes.push(MInst::StoreImm {
+            base: BaseReg::SimState,
+            offset: 8,
+            size: OpSize::S8,
+            imm: 1,
+        });
+        yes.push(MInst::Return);
+        let mut no = MBlock::new(BlockId(2));
+        no.push(MInst::StoreImm {
+            base: BaseReg::SimState,
+            offset: 8,
+            size: OpSize::S8,
+            imm: 2,
+        });
+        no.push(MInst::Return);
+        func.blocks = vec![entry, yes, no];
+
+        assert_eq!(fold_register_branch_predicates(&mut func), 1);
+        assert!(matches!(
+            func.blocks[0].terminator(),
+            Some(MInst::BranchPred {
+                predicate: BranchPredicate::TestImm {
+                    imm: m,
+                    non_zero: nz,
+                    ..
+                },
+                ..
+            }) if *m == imm && *nz == non_zero
+        ));
+        func.verify();
+
+        let alloc = regalloc::run_regalloc(&mut func).unwrap();
+        let code = emit(&func, &alloc.assignment, alloc.spill_frame_size).unwrap();
+        let jit = JitCode::new(&code.code).unwrap();
+        for sample in [0u64, u64::from(imm), !u64::from(imm), 1u64 << 40, u64::MAX] {
+            let mut state = vec![0u8; (code.required_state_size as usize).max(16)];
+            state[..8].copy_from_slice(&sample.to_le_bytes());
+            assert_eq!(unsafe { jit.call(&mut state) }, 0);
+            let nz = (sample & u64::from(imm)) != 0;
+            let expected = if nz == non_zero { 1u8 } else { 2u8 };
+            assert_eq!(
+                state[8], expected,
+                "TestImm(imm={imm:#x}, non_zero={non_zero}) failed for {sample:#x}"
+            );
+        }
+    }
+
+    // ShrImm + AndImm32(1) -> BitTest.
+    let mut regs = VRegAllocator::new();
+    let [word, shifted, masked] = std::array::from_fn(|_| regs.alloc());
+    let mut func = MFunction::new(regs, vec![SpillDesc::transient(); 3]);
+    let mut entry = MBlock::new(BlockId(0));
+    entry.push(MInst::Load {
+        dst: word,
+        base: BaseReg::SimState,
+        offset: 0,
+        size: OpSize::S64,
+    });
+    entry.push(MInst::ShrImm {
+        dst: shifted,
+        src: word,
+        imm: 40,
+    });
+    entry.push(MInst::AndImm32 {
+        dst: masked,
+        src: shifted,
+        imm: 1,
+    });
+    entry.push(MInst::Branch {
+        cond: masked,
+        true_bb: BlockId(1),
+        false_bb: BlockId(2),
+    });
+    let mut yes = MBlock::new(BlockId(1));
+    yes.push(MInst::Return);
+    let mut no = MBlock::new(BlockId(2));
+    no.push(MInst::Return);
+    func.blocks = vec![entry, yes, no];
+    assert_eq!(fold_register_branch_predicates(&mut func), 1);
+    assert!(matches!(
+        func.blocks[0].terminator(),
+        Some(MInst::BranchPred {
+            predicate: BranchPredicate::BitTest {
+                bit: 40,
+                non_zero: true,
+                ..
+            },
+            ..
+        })
+    ));
+    func.verify();
+}

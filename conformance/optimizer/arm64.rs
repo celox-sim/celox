@@ -12,6 +12,10 @@ fn function(vregs: VRegAllocator, spills: Vec<SpillDesc>) -> MFunction {
     MFunction::for_isel(vregs, spills)
 }
 
+fn target_predicate(_: &Path, predicate: BranchPredicate) -> String {
+    panic!("unsupported AArch64 branch predicate {predicate:?}")
+}
+
 fn target_inst(_: &mut Query, path: &mut Path, inst: &MInst) -> Option<Bv> {
     let r = &path.regs;
     Some(match *inst {

@@ -180,6 +180,8 @@ fn parallel_copy_input_error(rule: &'static str, message: impl Into<String>) -> 
 pub(super) enum EmittedBranchCondition {
     NonZero,
     Compare(CmpKind),
+    CarrySet,
+    CarryClear,
 }
 
 pub(super) fn emit_branch_predicate(
@@ -205,6 +207,37 @@ pub(super) fn emit_branch_predicate(
             }
             Ok(EmittedBranchCondition::Compare(kind))
         }
+        BranchPredicate::BitTest { lhs, bit, non_zero } => {
+            let lhs = resolve(assignment, lhs);
+            if bit < 8 {
+                asm.test(preg_to_reg8(lhs), 1u32 << bit)?;
+                Ok(EmittedBranchCondition::Compare(if non_zero {
+                    CmpKind::Ne
+                } else {
+                    CmpKind::Eq
+                }))
+            } else {
+                asm.bt(preg_to_reg64(lhs), i32::from(bit))?;
+                Ok(if non_zero {
+                    EmittedBranchCondition::CarrySet
+                } else {
+                    EmittedBranchCondition::CarryClear
+                })
+            }
+        }
+        BranchPredicate::TestImm { lhs, imm, non_zero } => {
+            let lhs = resolve(assignment, lhs);
+            if imm <= u32::from(u8::MAX) {
+                asm.test(preg_to_reg8(lhs), imm)?;
+            } else {
+                asm.test(preg_to_reg32(lhs), imm)?;
+            }
+            Ok(EmittedBranchCondition::Compare(if non_zero {
+                CmpKind::Ne
+            } else {
+                CmpKind::Eq
+            }))
+        }
         BranchPredicate::MemoryNonZero { base, offset, size } => {
             let memory = mem_operand(&context, base, offset);
             match size {
@@ -229,6 +262,12 @@ fn emit_condition_jump(
         (EmittedBranchCondition::NonZero, false) => asm.je(label),
         (EmittedBranchCondition::Compare(kind), true) => emit_jcc(asm, label, kind),
         (EmittedBranchCondition::Compare(kind), false) => emit_inverse_jcc(asm, label, kind),
+        (EmittedBranchCondition::CarrySet, true) | (EmittedBranchCondition::CarryClear, false) => {
+            asm.jb(label)
+        }
+        (EmittedBranchCondition::CarrySet, false) | (EmittedBranchCondition::CarryClear, true) => {
+            asm.jae(label)
+        }
     }
 }
 

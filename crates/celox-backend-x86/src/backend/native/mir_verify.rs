@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use super::mir::{BlockId, MFunction, MInst, OpSize, SparseCommitDescriptor, VReg, X86VecReg};
+use super::mir::{
+    BlockId, BranchPredicate, MFunction, MInst, OpSize, SparseCommitDescriptor, VReg, X86VecReg,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirVerifyError {
@@ -411,6 +413,24 @@ fn verify_instruction_constraints(
             block,
             index,
             "zero-length memcpy must be eliminated before MIR",
+        )),
+        MInst::BranchPred {
+            predicate: BranchPredicate::BitTest { bit, .. },
+            ..
+        } if *bit >= 64 => Err(MirVerifyError::instruction(
+            "OPCODE.BIT_TEST_INDEX",
+            block,
+            index,
+            format!("bit-test index {bit} is out of range 0..64"),
+        )),
+        MInst::BranchPred {
+            predicate: BranchPredicate::TestImm { imm: 0, .. },
+            ..
+        } => Err(MirVerifyError::instruction(
+            "OPCODE.TEST_IMM_NON_ZERO",
+            block,
+            index,
+            "TestImm mask must be non-zero",
         )),
         MInst::MemFill { byte_len: 0, .. } => Err(MirVerifyError::instruction(
             "OPCODE.MEMFILL_NON_ZERO",
