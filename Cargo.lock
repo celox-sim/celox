@@ -742,6 +742,7 @@ dependencies = [
  "celox",
  "celox-design",
  "celox-heap",
+ "celox-runtime",
  "celox-sv-analyzer",
  "celox-ts-gen",
  "fxhash",

@@ -3,6 +3,7 @@ import type {
 	CeloxCompilerResponse,
 	CeloxSourceFile,
 	CompiledSimulator,
+	TimedTestbenchOptions,
 } from "./celox-compiler-protocol.js";
 
 type PendingRequest = {
@@ -72,6 +73,19 @@ export class CeloxCompilerClient {
 			} else {
 				this.queuedAnalysis = { sources, waiters: [waiter] };
 			}
+		});
+	}
+
+	async runTimedTestbench(
+		sources: CeloxSourceFile[],
+		top: string,
+		options?: TimedTestbenchOptions,
+	): Promise<string> {
+		return this.request<string>({
+			type: "runTimedTestbench",
+			sources,
+			top,
+			options,
 		});
 	}
 

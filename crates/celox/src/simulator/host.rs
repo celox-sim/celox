@@ -17,7 +17,6 @@ mod monitor;
 mod native_arena;
 pub(crate) mod native_io;
 mod native_nba;
-mod runtime_events;
 mod scan;
 mod signals;
 mod stochastic;
@@ -33,7 +32,6 @@ use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 pub(crate) use strobe::StrobeCall;
 
-use crate::backend::RuntimeEventBuffer;
 #[cfg(any(
     target_arch = "x86_64",
     feature = "arm64-codegen",
@@ -48,18 +46,17 @@ use crate::{
         RuntimeEventSite, RuntimeProgram, SignalRef, SignalSlot, VariableInfo,
     },
 };
-use celox_design::{AssertionSite, ReportLocation, Severity};
+use celox_design::{ReportLocation, Severity};
 use celox_runtime::backend::EventHandle as _;
-use celox_testbench::{
-    DisplayFormatArg, FieldSpec, format_sv_display_arg, format_veryl_display_arg, pad_veryl_field,
-};
+use celox_testbench::DisplayFormatArg;
 use num_bigint::BigUint;
 
+pub use super::runtime_events::RuntimeEventDrain;
+use super::runtime_events::*;
 pub use coverage_db::CoverageDbState;
 pub(in crate::simulator) use deferred::*;
 use eval::*;
 use event_drain::*;
-pub use runtime_events::*;
 pub use signals::*;
 use tick::*;
 pub use waveform::*;

@@ -63,29 +63,31 @@ test("every bundled example has no TypeScript diagnostics", async ({
 
 	for (const example of examples) {
 		await test.step(example, async () => {
-			const testFile = `test/${example}.test.ts`;
-			await page.evaluate((name) => {
+			const tsFiles = await page.evaluate((name) => {
 				const api = window.__CELOX_PLAYGROUND_TEST_API__;
 				if (!api) throw new Error("Missing playground test API");
 				api.loadExample(name);
+				return api.getTypeScriptFilePaths();
 			}, example);
 
-			// DUT types are injected after the Veryl source compiles, so poll
-			// until the diagnostics settle to an empty list.
-			await expect
-				.poll(
-					() =>
-						page.evaluate(async (path) => {
-							const api = window.__CELOX_PLAYGROUND_TEST_API__;
-							if (!api) throw new Error("Missing playground test API");
-							const diagnostics = await api.getTypeScriptDiagnostics(path);
-							return diagnostics.map(
-								(marker) => `TS${marker.code ?? "?"}: ${marker.message}`,
-							);
-						}, testFile),
-					{ timeout: 30_000 },
-				)
-				.toEqual([]);
+			for (const testFile of tsFiles) {
+				// DUT types are injected after the HDL source compiles, so poll
+				// until the diagnostics settle to an empty list.
+				await expect
+					.poll(
+						() =>
+							page.evaluate(async (path) => {
+								const api = window.__CELOX_PLAYGROUND_TEST_API__;
+								if (!api) throw new Error("Missing playground test API");
+								const diagnostics = await api.getTypeScriptDiagnostics(path);
+								return diagnostics.map(
+									(marker) => `TS${marker.code ?? "?"}: ${marker.message}`,
+								);
+							}, testFile),
+						{ timeout: 30_000 },
+					)
+					.toEqual([]);
+			}
 		});
 	}
 
