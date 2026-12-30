@@ -885,17 +885,20 @@ fn bind_in_context(
                         if is_fill(operand) || parameters::is_unbounded(operand, env) {
                             continue;
                         }
-                        let Some(bits) = parameters::infer_const_expr_type_in(operand, env)
-                            .map(|ty| ty.width)
-                            .or_else(|| {
-                                const_functions::eval_expression_literal(
-                                    &tree.functions,
-                                    &parameters::const_expr_to_expr(operand.clone()),
-                                    env,
-                                )
-                                .map(|literal| literal.width)
-                            })
-                        else {
+                        let Some(bits) = parameters::infer_const_expr_type_with_functions(
+                            &tree.functions,
+                            operand,
+                            env,
+                        )
+                        .map(|ty| ty.width)
+                        .or_else(|| {
+                            const_functions::eval_expression_literal(
+                                &tree.functions,
+                                &parameters::const_expr_to_expr(operand.clone()),
+                                env,
+                            )
+                            .map(|literal| literal.width)
+                        }) else {
                             return Ok(None);
                         };
                         width = width.max(bits);

@@ -225,6 +225,10 @@ pub(in crate::ast::expression_binding) fn path(
                                     tree,
                                     &mut name.clone(),
                                     dimensions,
+                                )
+                                && !packed_structs::bind_generate_path(
+                                    &mut name.clone(),
+                                    dimensions,
                                 ) =>
                         {
                             AnalyzerError::HierarchicalReference {
@@ -434,11 +438,14 @@ pub(super) fn selected_value(
         && property.r#type.container().is_none()
         && !property.r#type.is_unpacked_struct_in(&session.types)
     {
-        // The value has the positions of a `[N-1:0]` vector.
-        if !property.string_array_field() && !zero_based_vector(&property.r#type, tree, dimensions)
+        if !property.string_array_field()
+            && property.r#type.packed_ranges().is_empty()
+            && property.r#type.unpacked_ranges().is_empty()
+            && !matches!(property.r#type.kind(), TypeKind::Real | TypeKind::Shortreal)
+            && !property.r#type.is_chandle()
         {
             return Err(unsupported(
-                "read of a select of a class property that is not declared [N-1:0]",
+                "bit-select or part-select of a scalar class property",
             ));
         }
         let steps = value_selects::steps(root, base, native).ok_or_else(disagreement)?;
@@ -462,12 +469,9 @@ pub(super) fn selected_value(
             .is_none()
         && let Some((container, handle)) = locators::record_iterator(base, native, dimensions)
         && !container.element_is_unpacked_struct(&session.types)
+        && (!container.element.packed_ranges().is_empty()
+            || !container.element.unpacked_ranges().is_empty())
     {
-        if !zero_based_vector(&container.element, tree, dimensions) {
-            return Err(unsupported(
-                "select of an element wider than 64 bits that is not declared [N-1:0]",
-            ));
-        }
         let steps = value_selects::steps(root, base, native).ok_or_else(disagreement)?;
         return value_selects::read(
             containers::element_read(&container, &session.types, handle),
@@ -1199,8 +1203,20 @@ pub(in crate::ast::expression_binding) fn select_suffix(
             "constant select of `{name}` outside its declared range"
         )));
     }
+    // Non-strict normalized single packed dimensions (such as loaded class
+    // property values) hold 0-based bit offsets, so dynamic indexed selects
+    // must flatten through `lvalue_from_range`. Strict structure-member views
+    // also set `normalize_single` for constant/bit selects, but pass declared
+    // coordinates into `dynamic_member_select`.
+    let normalize_single = !strict
+        && indices.is_empty()
+        && context.get(&name).is_some_and(|variable| {
+            variable.unpacked.is_empty()
+                && variable.packed.len() == 1
+                && variable.packed[0].normalize_single
+        });
     match range {
-        Some((msb, lsb, true)) => Ok(LValue::Select {
+        Some((msb, lsb, true)) if !normalize_single => Ok(LValue::Select {
             name,
             msb,
             lsb,
@@ -1210,7 +1226,7 @@ pub(in crate::ast::expression_binding) fn select_suffix(
             window: None,
             is_2state: false,
         }),
-        Some((msb, lsb, false)) => {
+        Some((msb, lsb, _)) => {
             selects::lvalue_from_range(tree, name, indices, msb, lsb, !net && !strict, context)
         }
         None => selects::lvalue_from_indices(tree, name, indices, context),

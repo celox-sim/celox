@@ -2195,6 +2195,25 @@ pub(in crate::ast) fn collect(
             names.entry(alias.clone()).or_insert(name.clone());
         }
     }
+    let package_scope = tree
+        .root_unit()
+        .is_ok_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Package);
+    if !package_scope && unit.is_some() {
+        for class in &native.classes {
+            if super::enclosing_unit(native, class.tokens).is_none() {
+                let declared = super::declared_name(tree, class);
+                if session.foreign.contains(&declared) {
+                    let short = instances::normalize_identifier(&class.name.spelling);
+                    names
+                        .entry(short.clone())
+                        .or_insert_with(|| declared.clone());
+                    names
+                        .entry(format!("{}::{short}", packages::UNIT))
+                        .or_insert(declared);
+                }
+            }
+        }
+    }
     // The class scopes: each class declaration, and each out-of-block
     // method definition, which is in the scope of its class (8.24).
     let mut scopes = classes
@@ -2266,10 +2285,14 @@ pub(in crate::ast) fn collect(
                 instances::normalize_identifier(&package.name.spelling),
                 instances::normalize_identifier(&member.name.spelling)
             );
-            if session.foreign.contains(&name) {
+            if let Some(target) = names
+                .get(&name)
+                .cloned()
+                .or_else(|| session.foreign.contains(&name).then_some(name))
+            {
                 references.push((
                     enclosing(ty.tokens),
-                    name,
+                    target,
                     member.arguments.as_deref().unwrap(),
                     ty.tokens,
                 ));

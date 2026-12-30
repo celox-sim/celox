@@ -949,6 +949,62 @@ pub(super) fn packed_expr_select_offsets(
     Some((usize::try_from(msb).ok()?, usize::try_from(lsb).ok()?))
 }
 
+fn peel_common_select_offset<'a>(
+    mut msb: &'a sv::ir::ConstExpr,
+    mut lsb: &'a sv::ir::ConstExpr,
+) -> (&'a sv::ir::ConstExpr, &'a sv::ir::ConstExpr) {
+    loop {
+        match (msb, lsb) {
+            (
+                sv::ir::ConstExpr::Binary {
+                    left: ml,
+                    op: sv::ir::BinaryOp::Add,
+                    right: mr,
+                },
+                sv::ir::ConstExpr::Binary {
+                    left: ll,
+                    op: sv::ir::BinaryOp::Add,
+                    right: lr,
+                },
+            ) if ml == ll => {
+                msb = mr;
+                lsb = lr;
+            }
+            (
+                sv::ir::ConstExpr::Binary {
+                    left: ml,
+                    op: sv::ir::BinaryOp::Sub,
+                    right: mr,
+                },
+                sv::ir::ConstExpr::Binary {
+                    left: ll,
+                    op: sv::ir::BinaryOp::Sub,
+                    right: lr,
+                },
+            ) if ml == ll => {
+                msb = lr;
+                lsb = mr;
+            }
+            (
+                sv::ir::ConstExpr::Binary {
+                    left: ml,
+                    op: op_m @ (sv::ir::BinaryOp::Add | sv::ir::BinaryOp::Sub),
+                    right: mr,
+                },
+                sv::ir::ConstExpr::Binary {
+                    left: ll,
+                    op: op_l @ (sv::ir::BinaryOp::Add | sv::ir::BinaryOp::Sub),
+                    right: lr,
+                },
+            ) if op_m == op_l && mr == lr => {
+                msb = ml;
+                lsb = ll;
+            }
+            _ => return (msb, lsb),
+        }
+    }
+}
+
 /// Width of a packed select whose bounds depend on a runtime value. `None`
 /// when both bounds are constants.
 pub(super) fn runtime_select_width(
@@ -964,21 +1020,34 @@ pub(super) fn runtime_select_width(
     if constant(msb).is_some() && constant(lsb).is_some() {
         return None;
     }
-    // A bit select has width one regardless of its runtime position. Sampling
-    // both bounds evaluates the same (potentially inlined) expression twice,
-    // and the zero sample need not even be a valid index computation.
-    if msb == lsb {
+    let (peeled_msb, peeled_lsb) = peel_common_select_offset(msb, lsb);
+    if peeled_msb == peeled_lsb {
         return Some(1);
     }
-    // Flattened array accesses have the form [base + (size - 1):base].
-    // The base may contain calls or a division whose divisor vanishes
-    // when sampled at zero. Only the constant distance matters.
+    if let (Some(high), Some(low)) = (constant(peeled_msb), constant(peeled_lsb)) {
+        return usize::try_from(high.abs_diff(low)).ok()?.checked_add(1);
+    }
+    // Flattened array accesses have the form [base + (size - 1):base] or
+    // [base:base - (size - 1)]. The base may contain calls or a division whose
+    // divisor vanishes when sampled at zero. Only the constant distance matters.
     if let sv::ir::ConstExpr::Binary {
         left,
         op: sv::ir::BinaryOp::Add,
         right,
-    } = msb
-        && left.as_ref() == lsb
+    } = peeled_msb
+        && left.as_ref() == peeled_lsb
+        && let Some(distance) = constant(right)
+    {
+        return usize::try_from(distance.unsigned_abs())
+            .ok()?
+            .checked_add(1);
+    }
+    if let sv::ir::ConstExpr::Binary {
+        left,
+        op: sv::ir::BinaryOp::Sub,
+        right,
+    } = peeled_lsb
+        && left.as_ref() == peeled_msb
         && let Some(distance) = constant(right)
     {
         return usize::try_from(distance.unsigned_abs())
@@ -987,8 +1056,9 @@ pub(super) fn runtime_select_width(
     }
     // A slice of a selected row can have a nonzero offset at both
     // ends. Its common base may include calls that cannot be sampled.
-    if let Some((base, high)) = split_dynamic_array_offset(msb, constants, parameter_types)
-        && let Some((other, low)) = split_dynamic_array_offset(lsb, constants, parameter_types)
+    if let Some((base, high)) = split_dynamic_array_offset(peeled_msb, constants, parameter_types)
+        && let Some((other, low)) =
+            split_dynamic_array_offset(peeled_lsb, constants, parameter_types)
         && base == other
     {
         return usize::try_from(high.abs_diff(low)).ok()?.checked_add(1);

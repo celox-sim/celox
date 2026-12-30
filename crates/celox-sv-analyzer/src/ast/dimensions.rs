@@ -48,21 +48,18 @@ pub(super) fn bound_bits_type(
     expression: &Expr,
     dimensions: &PackedDimensions,
 ) -> Option<ExprType> {
-    bound_query_type(
+    let width = expr_static_width(tree, expression, dimensions)?;
+    let signed = expr_signedness_with_constant_functions(
         expression,
-        expr_static_width(tree, expression, dimensions)?,
-        dimensions,
+        &SizeQuerySignedness {
+            dimensions,
+            const_env: &dimensions.const_env,
+        },
+        &dimensions.functions,
+        &dimensions.function_return_types,
+        &tree.functions,
         &dimensions.const_env,
-    )
-}
-
-fn bound_query_type(
-    expression: &Expr,
-    width: usize,
-    packed_dimensions: &PackedDimensions,
-    const_env: &ConstEnv,
-) -> Option<ExprType> {
-    let signed = expression_signedness(expression, packed_dimensions, const_env)?;
+    )?;
     Some(ExprType {
         width: width.max(1),
         signed,

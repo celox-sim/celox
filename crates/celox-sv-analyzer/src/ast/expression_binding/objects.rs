@@ -1027,6 +1027,22 @@ fn method_named(
         _ => return Ok(None),
     };
     let method_name = instances::normalize_identifier(&method_name.spelling);
+    if !called
+        && matches!(
+            &native.expression(ungroup(id, native)).kind,
+            ExprKind::Name(_)
+        )
+        && !classes::builtin(&class_name)
+    {
+        let layout = class(tree, session, dimensions, &class_name)?;
+        if layout.member_hides_method(&method_name)
+            || constant_hides_method(session, &layout, &method_name)
+            || (layout.method(&method_name).is_none()
+                && dimensions.const_env.contains_key(&method_name))
+        {
+            return Ok(None);
+        }
+    }
     method_of(
         tree,
         session,
@@ -1036,6 +1052,36 @@ fn method_named(
         receiver,
         through_super,
     )
+}
+
+/// Whether a constant (`parameter`, `localparam`, or `enum` member) declared
+/// in a more derived class of `layout`'s lineage hides any inherited method
+/// named `name` (IEEE 1800-2023 8.14, 8.23).
+fn constant_hides_method(session: &Session, layout: &Class, name: &str) -> bool {
+    let method_owner = layout.method(name).map(|method| method.owner.as_str());
+    for owner in &layout.lineage {
+        if method_owner == Some(owner.as_str()) {
+            return false;
+        }
+        if classes::specializations::lookup(session, owner).is_some_and(|spec| {
+            spec.declared_env.contains_key(name) || spec.literals.contains_key(name)
+        }) {
+            return true;
+        }
+        if let Some(decl) = session.foreign.declarations(owner)
+            && (decl.env.contains_key(name) || decl.literals.contains_key(name))
+        {
+            let inherited_from_method_owner = method_owner
+                .and_then(|base| session.foreign.declarations(base))
+                .is_some_and(|base| {
+                    base.env.contains_key(name) || base.literals.contains_key(name)
+                });
+            if !inherited_from_method_owner {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The method `method_name` of class `class_name` called on `receiver`, as
@@ -1061,6 +1107,10 @@ pub(in crate::ast) fn method_of(
                 "`super.new` that is not the first statement of a constructor",
             )),
         };
+    }
+    if class.member_hides_method(method_name) || constant_hides_method(session, &class, method_name)
+    {
+        return Ok(None);
     }
     // Explicit calls to pre_randomize and post_randomize are non-virtual
     // (IEEE 1800-2023 18.6.2). A user implementation, including an inherited
@@ -1166,6 +1216,7 @@ pub(in crate::ast) fn method_call<'a>(
             arguments,
         } => (*expression, arguments.as_slice()),
         ExprKind::Member { .. } => (id, &[][..]),
+        ExprKind::Name(name) if !name.spelling.starts_with('$') => (id, &[][..]),
         _ => return Ok(None),
     };
     Ok(call_method(tree, session, id, native, dimensions)?.map(|_| (callee, arguments)))

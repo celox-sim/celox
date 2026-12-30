@@ -339,3 +339,56 @@ fn unit_import_collisions_and_commented_unit_scopes() {
     // The instance must use a.sv's W=2, not the instantiating unit's W=6.
     assert_eq!(u64::try_from(simulator.get(y)).unwrap(), 3);
 }
+
+#[test]
+fn compilation_unit_template_method_static_locals_use_independent_storage() {
+    let mut simulator = celox::Simulation::from_sv_sources(
+        vec![
+            (
+                "class C #(parameter int N = 1);
+                     static function int next();
+                         static int n = 10;
+                         n = n + N;
+                         return n;
+                     endfunction
+                 endclass
+                 module A(output int x, output int y);
+                     initial begin
+                         x = C#(2)::next();
+                         y = C#(2)::next();
+                     end
+                 endmodule",
+                std::path::Path::new("a.sv"),
+            ),
+            (
+                "class C #(parameter int N = 1);
+                     static function int next();
+                         static int n = 100;
+                         n = n + N;
+                         return n;
+                     endfunction
+                 endclass
+                 module Top(output int a1, output int a2, output int b1, output int b2);
+                     A u_a(.x(a1), .y(a2));
+                     initial begin
+                         b1 = C#(3)::next();
+                         b2 = C#(3)::next();
+                     end
+                 endmodule",
+                std::path::Path::new("b.sv"),
+            ),
+        ],
+        "Top",
+    )
+    .build()
+    .unwrap();
+    simulator.run_until(0).unwrap();
+    for (name, expected) in [("a1", 12), ("a2", 14), ("b1", 103), ("b2", 106)] {
+        let signal = simulator.signal(name);
+        assert_eq!(
+            u64::try_from(simulator.get(signal)).unwrap(),
+            expected,
+            "{name}"
+        );
+    }
+}

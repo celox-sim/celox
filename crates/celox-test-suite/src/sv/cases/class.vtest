@@ -9528,3 +9528,108 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq ok 1))
+
+; IEEE 1800-2023 13.4.3, 13.5.5: a static class method calling a zero-argument
+; sibling static method without parentheses evaluates in constant expressions.
+(case static_class_method_paren_free_call_in_constant_eval
+  (source "static_paren_free_const.sv" #"
+package p;
+    class C;
+        static function int b(); return 7; endfunction
+        static function int a(); return b + 5; endfunction
+    endclass
+endpackage
+module Top(output int out_val);
+    localparam int P = p::C::a();
+    assign out_val = P;
+endmodule
+"#)
+  (top Top) (eval) (assert_eq out_val 12))
+
+; IEEE 1800-2023 8.25, 13.4.3: procedural parameterized class specializations
+; accept value parameters computed by constant function calls across $unit,
+; package, and module-local templates.
+(case procedural_class_specialization_with_constant_function_parameter
+  (source "proc_class_const_fn.sv" #"
+package p;
+    function automatic int cls(); return 5; endfunction
+    class PkgC #(int N = 1);
+        static function int n(); return N + 10; endfunction
+    endclass
+endpackage
+class UnitC #(int N = 1);
+    static function int n(); return N; endfunction
+endclass
+module Top(output int from_unit, output int from_pkg, output int from_local);
+    class LocalC #(int N = 1);
+        static function int n(); return N * 2; endfunction
+    endclass
+    initial begin
+        UnitC#(p::cls()) u;
+        p::PkgC#(p::cls()) q;
+        LocalC#(p::cls()) l;
+        u = new;
+        q = new;
+        l = new;
+        from_unit = UnitC#(p::cls())::n();
+        from_pkg = p::PkgC#(p::cls())::n();
+        from_local = LocalC#(p::cls())::n();
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq from_unit 5)
+  (assert_eq from_pkg 15)
+  (assert_eq from_local 10))
+
+; IEEE 1800-2023 8.14, 8.23: a property or constant declared in a derived class
+; hides an inherited method of the same name (bare and member-selected), while
+; a derived method hides an inherited property and `super` reaches the base.
+(case derived_property_shadows_inherited_method_and_vice_versa
+  (source "property_method_shadowing.sv" #"
+class Base;
+    int rev = 4;
+    function int value(); return 1; endfunction
+    static function int sval(); return 2; endfunction
+    function int cval(); return 3; endfunction
+endclass
+class Derived extends Base;
+    int value = 7;
+    static int sval = 9;
+    localparam int cval = 11;
+    function int rev(); return 13; endfunction
+    function int read_bare(); return value; endfunction
+    function int read_super(); return super.value(); endfunction
+    function int read_static(); return sval; endfunction
+    function int read_const(); return cval; endfunction
+    function int call_rev(); return rev; endfunction
+endclass
+module Top(
+    output int bare_prop,
+    output int member_prop,
+    output int super_call,
+    output int static_prop,
+    output int const_param,
+    output int derived_method,
+    output int member_method
+);
+    initial begin
+        automatic Derived d = new;
+        bare_prop = d.read_bare();
+        member_prop = d.value;
+        super_call = d.read_super();
+        static_prop = d.read_static();
+        const_param = d.read_const();
+        derived_method = d.call_rev();
+        member_method = d.rev;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq bare_prop 7)
+  (assert_eq member_prop 7)
+  (assert_eq super_call 1)
+  (assert_eq static_prop 9)
+  (assert_eq const_param 11)
+  (assert_eq derived_method 13)
+  (assert_eq member_method 13))

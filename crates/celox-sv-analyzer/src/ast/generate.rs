@@ -136,6 +136,7 @@ pub(super) struct Item {
     pub env: SharedEnv,
     pub literals: SharedMap<Expr>,
     parameter_dimensions: Arc<VariablePackedDimensions>,
+    array_shapes: SharedMap<VariableDimensions>,
     qualified_types: SharedAliases,
     constant_types: SharedMap<semantic_types::ConstantType>,
     names: SharedMap<String>,
@@ -580,6 +581,19 @@ impl Item {
                     .insert(name.clone(), value.clone());
             }
         }
+        for (name, shape) in self.array_shapes.iter() {
+            if local.get(name).is_none() {
+                local.insert(name.clone(), shape.clone());
+                signedness.insert(name.clone(), shape.signed);
+            }
+            if !local.array_parameter_values.contains_key(name)
+                && let Some(text) = parameters::array_parameter_literal(name, &self.env)
+            {
+                local
+                    .array_parameter_values
+                    .insert(name.clone(), Expr::Literal(text));
+            }
+        }
         // Bind the first component of a dotted name in the nearest
         // enclosing scope (IEEE 1800-2023 23.7, 23.8). A missing member
         // of that block never restarts the search further out.
@@ -879,9 +893,61 @@ impl Scope {
         if let Some((Some(elements), shape)) =
             array_parameters::constant_elements_and_shape(parameter, tree, session, &dims)
         {
+            let members = parameters::element_member_markers(
+                &tree.functions,
+                &self.env,
+                name,
+                &shape.members,
+            );
             self.array_shapes.insert(name.to_owned(), shape);
-            self.env
-                .extend(parameters::element_markers(name, &elements));
+            self.env.extend(
+                parameters::element_markers(name, &elements)
+                    .into_iter()
+                    .chain(members),
+            );
+        }
+        Ok(())
+    }
+
+    /// Populate `array_shapes` for any enclosing module-level array parameter
+    /// referenced by a generate-local parameter initializer so constant casts
+    /// and selects can resolve its layout alongside its element constants.
+    fn ensure_inherited_array_shapes(
+        &mut self,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        module_aliases: &TypeAliases,
+        parameters: &[&celox_sv_syntax::Parameter],
+    ) -> Converted<()> {
+        let mut inherited = HashSet::default();
+        for parameter in parameters {
+            let Some(root) = parameters::ownership::default(parameter) else {
+                continue;
+            };
+            for source in native_expression_dependencies(root, tree.declarations()) {
+                if !self.array_shapes.contains_key(&source)
+                    && parameters::array_parameter_literal(&source, &self.env).is_some()
+                {
+                    inherited.insert(source);
+                }
+            }
+        }
+        if !inherited.is_empty() {
+            for array in array_parameters::array_parameters_from_scope(
+                tree,
+                session,
+                &self.env,
+                module_aliases,
+                &self.parameters,
+            )? {
+                let source = array.signal.name();
+                if inherited.contains(source) {
+                    self.array_shapes.insert(
+                        source.to_string(),
+                        procedural::dimensions_from_type(array.signal.r#type()),
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -1377,6 +1443,7 @@ impl<'a> Elaborator<'a, '_> {
             env: scope.env.clone(),
             literals: scope.literals.clone(),
             parameter_dimensions: scope.parameter_dimensions.clone(),
+            array_shapes: scope.array_shapes.clone(),
             qualified_types: scope.qualified_types.clone(),
             constant_types: scope.constant_types.clone(),
             names: scope.names.clone(),
@@ -1631,15 +1698,27 @@ impl<'a> Elaborator<'a, '_> {
                             .map(|(name, _, _, _)| name.clone())
                             .collect::<Vec<_>>(),
                     );
+                    environment.seed_arrays(scope.array_shapes.iter(), &base);
                     let mut types = parameter_types_from_const_env(&base);
                     let mut next = index;
                     loop {
                         let (name, id, _, _) = pending[next - signal_count]
                             .take()
                             .expect("ready parameter is unbound");
+                        let authored = parameters::ownership::body(id, &self.tree)?;
+                        let before_shapes = scope.array_shapes.len();
+                        scope.ensure_inherited_array_shapes(
+                            &self.tree,
+                            self.session,
+                            self.module_aliases,
+                            &authored,
+                        )?;
+                        if scope.array_shapes.len() != before_shapes {
+                            environment.seed_arrays(scope.array_shapes.iter(), &base);
+                        }
                         let inherited_count = scope.parameters.len();
                         parameters::parameters_from_native_with_environment(
-                            &parameters::ownership::body(id, &self.tree)?,
+                            &authored,
                             &self.tree,
                             self.session,
                             Arc::make_mut(&mut scope.parameters),
@@ -1690,16 +1769,36 @@ impl<'a> Elaborator<'a, '_> {
                 // The declaration may contain siblings. Temporarily append all
                 // of them for the existing lowering semantics, then keep only
                 // this scheduled parameter, without cloning the inherited prefix.
+                let authored = parameters::ownership::body(id, &self.tree)?;
+                scope.ensure_inherited_array_shapes(
+                    &self.tree,
+                    self.session,
+                    self.module_aliases,
+                    &authored,
+                )?;
+                let base = scope.env.clone();
+                let mut environment = parameters::ParameterEnvironment::new(
+                    &self.tree,
+                    self.session,
+                    &scope.parameters,
+                    &base,
+                    &authored
+                        .iter()
+                        .map(|parameter| instances::normalize_identifier(&parameter.name.spelling))
+                        .collect::<Vec<_>>(),
+                );
+                environment.seed_arrays(scope.array_shapes.iter(), &base);
                 let inherited_count = scope.parameters.len();
-                parameters::parameters_from_native(
-                    &parameters::ownership::body(id, &self.tree)?,
+                parameters::parameters_from_native_with_environment(
+                    &authored,
                     &self.tree,
                     self.session,
                     Arc::make_mut(&mut scope.parameters),
                     true,
-                    &scope.env,
+                    &base,
                     &self.aliases,
                     &HashMap::default(),
+                    &mut environment,
                 )?;
                 let Some(parameter) = Arc::make_mut(&mut scope.parameters)
                     .drain(inherited_count..)
@@ -2266,6 +2365,7 @@ fn module_constant_functions(
             env: env.clone().into(),
             literals: literals.clone().into(),
             parameter_dimensions: Arc::default(),
+            array_shapes: SharedMap::default(),
             qualified_types: SharedMap::default(),
             constant_types: SharedMap::default(),
             names: SharedMap::default(),

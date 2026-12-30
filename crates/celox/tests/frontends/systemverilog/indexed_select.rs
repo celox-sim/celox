@@ -1047,32 +1047,96 @@ fn run_time_part_selects_of_array_elements_write_only_their_element_bits() {
 }
 
 // A run-time part-select of a member of an element of a packed array that is
-// itself a member of a packed structure, `s.regs[i].q[j +: 4]`, is rejected:
-// the select would not stay within `q` (IEEE 1800-2023 11.5.1).
+// itself a member of a packed structure, `s.regs[i].q[j +: 4]`, stays within
+// `q` for both reads and writes without clobbering adjacent members
+// (IEEE 1800-2023 11.5.1).
 #[test]
-fn run_time_part_selects_of_members_of_elements_of_packed_array_members_are_rejected() {
+fn run_time_part_selects_of_members_of_elements_of_packed_array_members_stay_within_member() {
     let source = r#"
-        module Top;
+        module Top(
+            input int i,
+            input int j,
+            input logic [3:0] wval,
+            output logic [3:0] rval,
+            output logic [7:0] out_other,
+            output logic [7:0] out_reg0,
+            output logic [7:0] out_reg1
+        );
             typedef struct packed { logic [3:0] q; logic [3:0] r; } reg_t;
             typedef struct packed { logic [7:0] other; reg_t [1:0] regs; } s_t;
             s_t s;
-            int i = 1, j = 2;
-            initial s.regs[i].q[j +: 4] = 4'hf;
+            always_comb begin
+                s.other = 8'ha5;
+                s.regs[0] = 8'h36;
+                s.regs[1] = 8'h9c;
+                rval = s.regs[i].q[j +: 4];
+                s.regs[i].q[j +: 4] = wval;
+                out_other = s.other;
+                out_reg0 = s.regs[0];
+                out_reg1 = s.regs[1];
+            end
         endmodule
     "#;
-    let error =
-        match celox::Simulation::from_sv_sources(vec![(source, Path::new("nested.sv"))], "Top")
-            .build_cranelift()
-        {
-            Ok(_) => panic!("the select is rejected"),
-            Err(error) => crate::unwrap_diagnostic_lines(&error.to_string()),
-        };
-    assert!(
-        error.contains(
-            "run-time part-select of member `q` of an element of packed array member `s.regs`"
-        ),
-        "{error}"
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("nested.sv"))], "Top")
+        .four_state(true)
+        .build_cranelift()
+        .unwrap();
+    let i_sig = sim.signal("i");
+    let j_sig = sim.signal("j");
+    let wval_sig = sim.signal("wval");
+    let rval_sig = sim.signal("rval");
+    let other_sig = sim.signal("out_other");
+    let reg0_sig = sim.signal("out_reg0");
+    let reg1_sig = sim.signal("out_reg1");
+
+    // 1. i = 1, j = 2: upper half of regs[1].q (4'h9 -> upper 2 bits 2'b10)
+    //    read => {2'bxx, 2'b10}; write 4'b1101 => only q[3:2] gets 2'b01 -> q = 4'b0101 = 5.
+    //    s.other (8'ha5), regs[1].r (4'hc), and regs[0] (8'h36) stay untouched.
+    sim.modify(|io| {
+        io.set(i_sig, 1u32);
+        io.set(j_sig, 2u32);
+        io.set(wval_sig, 0b1101u8);
+    })
+    .unwrap();
+    let (rval, rmask) = sim.get_four_state(rval_sig);
+    assert_eq!(
+        (rval.to_u64_digits(), rmask.to_u64_digits()),
+        (vec![0b1110], vec![0b1100])
     );
+    assert_eq!(sim.get(other_sig), 0xa5u32.into());
+    assert_eq!(sim.get(reg0_sig), 0x36u32.into());
+    assert_eq!(sim.get(reg1_sig), 0x5cu32.into());
+
+    // 2. i = 0, j = -2: lower half of regs[0].q (4'h3 = 4'b0011 -> lower 2 bits 2'b11)
+    //    read => {2'b11, 2'bxx}; write 4'b1010 => q[1:0] gets wval[3:2] = 2'b10 -> q = 4'b0010 = 2.
+    //    regs[0].r (4'h6) must NOT be clobbered!
+    sim.modify(|io| {
+        io.set(i_sig, 0u32);
+        io.set(j_sig, (-2i32) as u32);
+        io.set(wval_sig, 0b1010u8);
+    })
+    .unwrap();
+    let (rval, rmask) = sim.get_four_state(rval_sig);
+    assert_eq!(
+        (rval.to_u64_digits(), rmask.to_u64_digits()),
+        (vec![0b1111], vec![0b0011])
+    );
+    assert_eq!(sim.get(other_sig), 0xa5u32.into());
+    assert_eq!(sim.get(reg0_sig), 0x26u32.into());
+    assert_eq!(sim.get(reg1_sig), 0x9cu32.into());
+
+    // 3. i = 2 (out of bounds): read is all X, write modifies nothing.
+    sim.modify(|io| {
+        io.set(i_sig, 2u32);
+        io.set(j_sig, 0u32);
+        io.set(wval_sig, 0xfu8);
+    })
+    .unwrap();
+    let (_, rmask) = sim.get_four_state(rval_sig);
+    assert_eq!(rmask.to_u64_digits(), vec![0b1111]);
+    assert_eq!(sim.get(other_sig), 0xa5u32.into());
+    assert_eq!(sim.get(reg0_sig), 0x36u32.into());
+    assert_eq!(sim.get(reg1_sig), 0x9cu32.into());
 }
 
 /// Selects of packed arrays of structures at run-time indices in a

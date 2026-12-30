@@ -79,6 +79,7 @@ struct ScopeEntry {
     shadowed_constants: Vec<(String, Option<i128>)>,
     shadowed_literal: Option<String>,
     shadowed_parameter_value: Option<Expr>,
+    shadowed_array_parameter_value: Option<Expr>,
     shadowed_signedness: Option<bool>,
     /// Whether the name was one of `class_static_members` before this
     /// entry bound it: restored when the scope ends; `None` when the entry
@@ -275,8 +276,8 @@ fn reused_package(
         && !lower_every_class())
     .then_some(tree.package.as_deref())
     .flatten()
-    .filter(|package| session.foreign.owns(package))
-    .map(str::to_owned)
+    .map(|package| classes::foreign::owner_key(package, tree.syntax_tree))
+    .filter(|owner| session.foreign.owns(owner))
 }
 
 /// The number the locals of the scope of `tree` are named from: after
@@ -284,7 +285,8 @@ fn reused_package(
 pub(super) fn first_local(tree: &AnalysisContext<'_>, session: &Session) -> usize {
     tree.package
         .as_deref()
-        .and_then(|package| session.foreign.lowered(package))
+        .map(|package| classes::foreign::owner_key(package, tree.syntax_tree))
+        .and_then(|owner| session.foreign.lowered(&owner))
         .map_or(0, |lowered| lowered.counter)
 }
 
@@ -996,9 +998,10 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
             {
                 layered.block_calls.insert(name.clone(), target.clone());
             }
-            // The name denotes the package's constant in the block: a
-            // parameter or an enumeration member, whose values `alias`
-            // copied under the name.
+            // The name denotes the package's constant or variable in the block:
+            // a parameter or enumeration member, whose values `alias` copied
+            // under the name, or a package state variable / constant array
+            // signal whose qualified signal already lives in the module.
             let constants: Vec<(String, i128)> = layered
                 .const_env
                 .iter()
@@ -1008,8 +1011,81 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
                 })
                 .map(|(key, value)| (key.clone(), *value))
                 .collect();
-            if !constants.is_empty() || layered.parameter_values.contains_key(name) {
-                let entry = self.take_binding(name, None, 0);
+            let signal = layered
+                .state_signals
+                .iter()
+                .chain(&layered.signals)
+                .find(|signal| signal.name == *target);
+            let aggregate = signal
+                .is_none()
+                .then(|| self.dims.get(target).cloned())
+                .flatten()
+                .filter(|shape| shape.structure_declaration().is_some());
+            if signal.is_some()
+                || aggregate.is_some()
+                || !constants.is_empty()
+                || layered.parameter_values.contains_key(name)
+            {
+                let unique = (signal.is_some() || aggregate.is_some()).then(|| target.clone());
+                let packed_count = signal.map_or(0, |signal| signal.r#type().packed_ranges.len());
+                let entry = self.take_binding(name, unique, packed_count);
+                if let Some(signal) = signal {
+                    let shape = self.dims.get(target).cloned().unwrap_or_else(|| {
+                        bound_dimensions_from_type(
+                            signal.r#type(),
+                            &self.tree.functions,
+                            &mut self.session.types,
+                            &self.dims.const_env,
+                        )
+                    });
+                    self.dims.insert(name.clone(), shape);
+                    self.dims
+                        .expression_signedness
+                        .insert(name.clone(), signal.r#type().is_signed());
+                    if let Some(value) = self.dims.array_parameter_values.get(target).cloned() {
+                        self.dims.array_parameter_values.insert(name.clone(), value);
+                    }
+                } else if let Some(shape) = aggregate {
+                    let signed = self.dims.expression_signedness.get(target).copied();
+                    let leaves = shape
+                        .structure_declaration()
+                        .map(|decl| decl.leaves())
+                        .unwrap_or_default();
+                    self.dims.insert(name.clone(), shape);
+                    if let Some(signed) = signed {
+                        self.dims.expression_signedness.insert(name.clone(), signed);
+                    }
+                    self.names
+                        .scopes
+                        .last_mut()
+                        .expect("a body always has a scope")
+                        .entries
+                        .push(entry);
+                    for leaf in leaves {
+                        let local_leaf = leaf.name(name);
+                        let target_leaf = leaf.name(target);
+                        if let Some(leaf_shape) = self.dims.get(&target_leaf).cloned() {
+                            let leaf_signed =
+                                self.dims.expression_signedness.get(&target_leaf).copied();
+                            let leaf_entry = self.take_binding(
+                                &local_leaf,
+                                Some(target_leaf),
+                                leaf_shape.packed.len(),
+                            );
+                            self.dims.insert(local_leaf.clone(), leaf_shape);
+                            if let Some(signed) = leaf_signed {
+                                self.dims.expression_signedness.insert(local_leaf, signed);
+                            }
+                            self.names
+                                .scopes
+                                .last_mut()
+                                .expect("a body always has a scope")
+                                .entries
+                                .push(leaf_entry);
+                        }
+                    }
+                    continue;
+                }
                 for (key, value) in constants {
                     self.dims.const_env.insert(key, value);
                 }
@@ -1117,6 +1193,17 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
                 }
                 None if self.dims.parameter_values.contains_key(&entry.source) => {
                     self.dims.parameter_values.remove(&entry.source);
+                }
+                None => {}
+            }
+            match entry.shadowed_array_parameter_value {
+                Some(value) => {
+                    self.dims
+                        .array_parameter_values
+                        .insert(entry.source.clone(), value);
+                }
+                None if self.dims.array_parameter_values.contains_key(&entry.source) => {
+                    self.dims.array_parameter_values.remove(&entry.source);
                 }
                 None => {}
             }
@@ -1363,6 +1450,12 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
             shadowed_literal: self.names.local_constants.remove(source),
             shadowed_parameter_value: if self.dims.parameter_values.contains_key(source) {
                 self.dims.parameter_values.remove(source)
+            } else {
+                None
+            },
+            shadowed_array_parameter_value: if self.dims.array_parameter_values.contains_key(source)
+            {
+                self.dims.array_parameter_values.remove(source)
             } else {
                 None
             },

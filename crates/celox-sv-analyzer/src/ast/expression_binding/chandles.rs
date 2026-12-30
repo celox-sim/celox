@@ -61,7 +61,10 @@ fn variable<'a>(
         return None;
     };
     // A member of a structure variable is named by one collapsed path.
-    if parts.len() > 1 && !packed_structs::bind_interface_path(tree, &mut parts, dimensions) {
+    if parts.len() > 1
+        && !packed_structs::bind_interface_path(tree, &mut parts, dimensions)
+        && !packed_structs::bind_generate_path(&mut parts, dimensions)
+    {
         return None;
     }
     match parts.as_slice() {
@@ -90,6 +93,7 @@ fn unbound_hierarchical(
     parts.len() > 1
         && dimensions.get(&parts[0]).is_none()
         && !packed_structs::bind_interface_path(tree, &mut parts, dimensions)
+        && !packed_structs::bind_generate_path(&mut parts, dimensions)
 }
 
 fn null(id: ExprId, native: &Declarations) -> bool {

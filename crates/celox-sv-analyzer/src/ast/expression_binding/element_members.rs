@@ -121,7 +121,9 @@ pub(in crate::ast) fn element_member(
     if (root.len() > 1 || dimensions.get(&name).is_none()) && !prefix.is_empty() {
         let mut path = root;
         path.extend(prefix);
-        if !packed_structs::bind_interface_path(tree, &mut path, dimensions) {
+        if !packed_structs::bind_interface_path(tree, &mut path, dimensions)
+            && !packed_structs::bind_generate_path(&mut path, dimensions)
+        {
             // A generate block declares its variable in this module. Resolve
             // its scope (including relative names) before indexing the array.
             path = vec![super::path_signal(

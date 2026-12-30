@@ -1044,3 +1044,39 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq first 42) (assert_eq second 43)
   (assert_eq outside 7))
+
+; IEEE 1800-2023 6.20.2, 6.24.1, 27.4: genvar-indexed members and packed
+; slices of generate-local and module-level array parameters fold inside casts.
+(case generate_array_parameter_casts
+  (source "gen_array_casts.sv" #"
+package A;
+    typedef struct packed { logic [3:0] x; logic [3:0] y; } t;
+    parameter t P = '{x: 4'd1, y: 4'd2};
+endpackage
+module Top(output int s0, output int s1, output int v0, output int v1, output int m1);
+    import A::*;
+    localparam t MOD_ARR [2] = '{'{x: 4'd3, y: 4'd4}, '{x: 4'd7, y: 4'd8}};
+    for (genvar i = 0; i < 2; i++) begin : g
+        localparam t SARR [2] = '{P, '{x: 4'd5, y: 4'd6}};
+        localparam logic [7:0] VARR [2] = '{8'h12, 8'h34};
+        localparam int WS = int'(SARR[i].x) + 1;
+        localparam int WV = int'(VARR[i][3:0]) + 1;
+        localparam int BASE = 10, WM = int'(MOD_ARR[i].x) + BASE;
+        if (i == 0) begin : zero
+            assign s0 = WS;
+            assign v0 = WV;
+        end else begin : one
+            assign s1 = WS;
+            assign v1 = WV;
+            assign m1 = WM;
+        end
+    end
+endmodule
+"#)
+  (top Top) (eval)
+  (assert_eq s0 2)
+  (assert_eq s1 6)
+  (assert_eq v0 3)
+  (assert_eq v1 5)
+  (assert_eq m1 17))
+

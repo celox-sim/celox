@@ -327,3 +327,40 @@ endmodule
   (assert_eq first 11)
   (assert_eq middle 12)
   (assert_eq last 23))
+
+; IEEE 1800-2023 7.4.1, 11.5.1: packed class property reads and compound
+; assignments support arbitrary single-dimension ranges (non-zero LSB,
+; ascending) and multi-dimensional packed arrays.
+(case property_selects_arbitrary_and_multidimensional_packed_ranges
+  (four_state)
+  (source "property_packed_ranges.sv" #"
+module Top(output bit done);
+    class C;
+        logic [8:1] desc_nz;
+        logic [0:7] asc;
+        bit [3:0][7:0] bytes;
+        bit [0:3][1:8] asc_2d;
+    endclass
+    C c;
+    int i;
+    initial begin
+        c = new;
+        c.desc_nz = 8'ha5;
+        c.asc = 8'hb3;
+        c.bytes = 32'h1234_5678;
+        c.asc_2d = 32'hdead_beef;
+        i = 2;
+        $display("nz %b %h %h %b", c.desc_nz[8], c.desc_nz[8:5], c.desc_nz[i +: 4], c.desc_nz[0]);
+        $display("asc %b %h %h %b", c.asc[0], c.asc[0:3], c.asc[i +: 4], c.asc[9]);
+        $display("2d %h %h %h", c.bytes[3], c.bytes[i], c.bytes[1][7:4]);
+        $display("asc2d %h %h %b", c.asc_2d[0], c.asc_2d[i], c.asc_2d[3][8]);
+        c.desc_nz[8:5] += 4'd1;
+        c.asc[0:3] += 4'd1;
+        $display("compound %h %h", c.desc_nz, c.asc);
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "nz 1 a 2 x\nasc 1 b c x\n2d 12 34 5\nasc2d de be 1\ncompound b5 c3\n"))
+
