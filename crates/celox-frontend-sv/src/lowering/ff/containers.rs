@@ -624,8 +624,12 @@ impl Ff<'_, '_> {
                 for pair in pairs.chunks(2) {
                     let (index, index_mask) = self.container_index(&pair[0], &layout, Set)?;
                     let (value, mask) = self.container_element(&pair[1], &layout)?;
-                    let set = self.heap_call(code(heap::SET), &[handle, index, value]);
-                    let set = self.heap_call(code(heap::SET_MASK), &[set, index, mask]);
+                    let set = if !self.m.four_state || layout.two_state {
+                        self.heap_call(code(heap::SET_KNOWN), &[handle, index, value])
+                    } else {
+                        let set = self.heap_call(code(heap::SET), &[handle, index, value]);
+                        self.heap_call(code(heap::SET_MASK), &[set, index, mask])
+                    };
                     let valid = self.b.alloc_bit(1, false);
                     self.b.emit(SIRInstruction::Binary(
                         valid,
@@ -679,8 +683,12 @@ impl Ff<'_, '_> {
                 for (i, arg) in args.iter().enumerate() {
                     let (value, mask) = self.container_element(arg, &layout)?;
                     let index = self.constant64(i as u64);
-                    handle = self.heap_call(code(heap::SET), &[handle, index, value]);
-                    handle = self.heap_call(code(heap::SET_MASK), &[handle, index, mask]);
+                    handle = if !self.m.four_state || layout.two_state {
+                        self.heap_call(code(heap::SET_KNOWN), &[handle, index, value])
+                    } else {
+                        let set = self.heap_call(code(heap::SET), &[handle, index, value]);
+                        self.heap_call(code(heap::SET_MASK), &[set, index, mask])
+                    };
                 }
                 handle
             }
@@ -826,8 +834,11 @@ impl Ff<'_, '_> {
                     if element_result {
                         let value = self.heap_call(code(heap::GET), &[handle, index, index_mask]);
                         let value = self.filled_element(&layout, value)?;
-                        let mask =
-                            self.heap_call(code(heap::GET_MASK), &[handle, index, index_mask]);
+                        let mask = if four_state {
+                            self.heap_call(code(heap::GET_MASK), &[handle, index, index_mask])
+                        } else {
+                            zero
+                        };
                         let result = self.container_join(value, mask, width, four_state);
                         self.store(temp, SIROffset::Static(0), width, result);
                     }
@@ -852,11 +863,18 @@ impl Ff<'_, '_> {
                                 Rsort => heap::RSORT,
                                 _ => heap::DELETE,
                             };
-                            let mut updated = this.heap_call(code(opcode), &[handle, index, value]);
-                            if matches!(op, Set | Insert | PushFront | PushBack) {
-                                updated =
-                                    this.heap_call(code(heap::SET_MASK), &[updated, index, mask]);
-                            }
+                            let mut updated = if op == Set
+                                && (!this.m.four_state || layout.two_state)
+                            {
+                                this.heap_call(code(heap::SET_KNOWN), &[handle, index, value])
+                            } else {
+                                let updated = this.heap_call(code(opcode), &[handle, index, value]);
+                                if matches!(op, Set | Insert | PushFront | PushBack) {
+                                    this.heap_call(code(heap::SET_MASK), &[updated, index, mask])
+                                } else {
+                                    updated
+                                }
+                            };
                             // REF_REFRESH can mutate a cell independently of
                             // the stored handle. With no possible aliases, keep
                             // ordinary memory writes visible as value operations
@@ -1239,7 +1257,11 @@ impl Ff<'_, '_> {
         let element = match field {
             Some(field) => self.load_field(raw, field),
             None => {
-                let mask = self.heap_call(code(heap::GET_MASK), &[handle, key, zero]);
+                let mask = if four_state {
+                    self.heap_call(code(heap::GET_MASK), &[handle, key, zero])
+                } else {
+                    zero
+                };
                 self.container_join(raw, mask, width, four_state)
             }
         };
