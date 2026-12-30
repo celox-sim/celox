@@ -1,6 +1,7 @@
 //! Reduce priority mux chains over mutually exclusive two-state selector values.
 mod decision;
 mod one_hot;
+mod slice_eq;
 mod state_table;
 use crate::{
     HashMap, HashSet, NodeId, SLTNode, SLTNodeArena, SLTNodeFactsError, canon, lower::bound_signed,
@@ -522,6 +523,9 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
     let mut disjunctions = HashSet::default();
     let mut or_nodes = HashSet::default();
     let mut interior_or = HashSet::default();
+    let mut and_nodes = HashSet::default();
+    let mut interior_and = HashSet::default();
+    let mut reduce_and_nodes = HashSet::default();
     while let Some(n) = pending.pop() {
         let uses = uses.entry(n).or_default();
         *uses += 1;
@@ -543,6 +547,30 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
                 interior_or.insert(rhs);
             }
         }
+        if let SLTNode::Binary(lhs, BinaryOp::And | BinaryOp::LogicAnd, rhs) = *arena.get(n)
+            && arena.node_width(n) == Some(1)
+            && arena.node_width(lhs) == Some(1)
+            && arena.node_width(rhs) == Some(1)
+        {
+            and_nodes.insert(n);
+            if matches!(
+                arena.get(lhs),
+                SLTNode::Binary(_, BinaryOp::And | BinaryOp::LogicAnd, _)
+            ) {
+                interior_and.insert(lhs);
+            }
+            if matches!(
+                arena.get(rhs),
+                SLTNode::Binary(_, BinaryOp::And | BinaryOp::LogicAnd, _)
+            ) {
+                interior_and.insert(rhs);
+            }
+        }
+        if let SLTNode::Unary(UnaryOp::And, inner) = *arena.get(n)
+            && matches!(arena.get(inner), SLTNode::Concat(parts) if parts.len() >= 2)
+        {
+            reduce_and_nodes.insert(n);
+        }
         if let Some(r) = row(arena, n) {
             rows.insert(n, r);
         }
@@ -561,13 +589,23 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
         .into_iter()
         .filter(|n| !interior_or.contains(n) || uses[n] > 1)
         .collect();
+    // Visit maximal 1-bit AND-tree roots (skip single-use interior AND nodes).
+    let slice_eq_roots: HashSet<_> = and_nodes
+        .into_iter()
+        .filter(|n| !interior_and.contains(n) || uses[n] > 1)
+        .chain(reduce_and_nodes)
+        .collect();
     // Any maximal 1-bit OR root is also a candidate for decision compaction.
     for &n in &one_hot_roots {
         if arena.node_width(n) == Some(1) {
             disjunctions.insert(n);
         }
     }
-    if interior.is_empty() && disjunctions.is_empty() && one_hot_roots.is_empty() {
+    if interior.is_empty()
+        && disjunctions.is_empty()
+        && one_hot_roots.is_empty()
+        && slice_eq_roots.is_empty()
+    {
         return Ok(());
     }
     // Arena operands precede their users, so replacements propagate in one pass.
@@ -623,6 +661,18 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
             && let Some(expr) = canon::map_expression(arena.get(node), mapped)
         {
             replacement = Some(arena.alloc(expr)?);
+        }
+        if !impure.contains(&node)
+            && !maybe_unknown.contains(&node)
+            && slice_eq_roots.contains(&node)
+        {
+            let candidate = replacement.unwrap_or(node);
+            if let Some(coalesced) = slice_eq::reduce(arena, candidate, &uses)?
+                && !canon::signed_register(arena, coalesced)
+                && bound_signed(coalesced, arena) == bound_signed(node, arena)
+            {
+                replacement = Some(coalesced);
+            }
         }
         if !impure.contains(&node) && disjunctions.contains(&node) {
             let candidate = replacement.unwrap_or(node);
