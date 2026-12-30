@@ -815,7 +815,7 @@ fn run_celox(
 fn native_word_pack_separates_cached_images() {
     let project = project(SOURCE);
     cached(project.path(), &[], "miss", true);
-    for (flag, status) in [("0", "hit"), ("1", "miss"), ("1", "hit")] {
+    for (flag, status) in [("1", "hit"), ("0", "miss"), ("0", "hit")] {
         let output = run_with_env(
             project.path(),
             &["--build-cache-dir", "cache"],
@@ -1181,7 +1181,7 @@ fn sv_native_image_compile_once_and_run_without_sources() {
 fn native_bit_pack_separates_cached_images() {
     let project = project(SOURCE);
     cached(project.path(), &[], "miss", true);
-    for (flag, status) in [("0", "hit"), ("1", "miss"), ("1", "hit")] {
+    for (flag, status) in [("1", "hit"), ("0", "miss"), ("0", "hit")] {
         let output = run_with_env(
             project.path(),
             &["--build-cache-dir", "cache"],
