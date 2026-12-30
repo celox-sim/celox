@@ -119,7 +119,15 @@ with `--threads`, `--prof-pgo`, and GCC C++ PGO):
 
 ## Run a million clock cycles
 
-Save this SystemVerilog testbench as `counter.sv`.
+Install a prebuilt binary on Linux or macOS (x86-64 / AArch64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/celox-sim/celox/master/scripts/install.sh | sh
+```
+
+Or install via Cargo (`cargo binstall celox` for prebuilt binaries, `cargo install celox --locked` from source), download an archive from [GitHub Releases](https://github.com/celox-sim/celox/releases/latest) (including Windows), or use [`celox-sim/install-celox@v1`](https://github.com/celox-sim/install-celox) in GitHub Actions.
+
+Save this SystemVerilog testbench as `counter.sv`:
 
 ```systemverilog
 module Counter;
@@ -137,41 +145,69 @@ endmodule
 ```
 
 ```sh
-cargo install celox --locked
-celox run counter.sv --top Counter --unlimited --report
+celox run counter.sv --unlimited --report
 ```
 
-Look for `Completed 1000000 cycles` in the output. On x86-64 and AArch64,
-`CELOX_SCHEDULER_JIT` reports `status=Promoted` when the native scheduler
-takes over. The counter keeps its value across the switch. Short tests
+When a design has a single uninstantiated top-level module, `--top` is inferred
+automatically. Look for `Completed 1000000 cycles` in the output. On x86-64 and
+AArch64, `CELOX_SCHEDULER_JIT` reports `status=Promoted` when the native
+scheduler takes over. The counter keeps its value across the switch. Short tests
 can finish on the direct interpreter.
 
+Common flags:
+
+```sh
+celox run counter.sv --four-state                  # preserve X and Z values
+celox run counter.sv --fst waves.fst               # record compressed FST waveforms
+celox run counter.sv --cdsp 12345                  # stream live waveforms to Surfer
+celox run tb.sv --coverage-report coverage.json    # export covergroup coverage as JSON
+```
+
 See the [CLI guide](https://celox-sim.github.io/celox/guide/cocotb)
-for Veryl testbenches, waveforms and execution options.
+for `celox.toml`, `-f` file lists, DPI-C, Veryl testbenches, checkpoints and cocotb.
+
+## Verified real-world workloads
+
+Celox runs unmodified upstream RTL, UVM and cocotb suites continuously in CI:
+
+| Workload | Scope | Reference |
+| --- | --- | --- |
+| **XuanTie E902 / E906 / C906** | CoreMark 10-iter & 100-iter (2-state vs Verilator, 4-state vs xezim) | [Clock progress](https://celox-sim.github.io/celox/benchmarks/clock-progress) |
+| **Heliodor RISC-V SoC** | Linux 5.15 / 6.6 / 7.1 boot (1–8 harts, Veryl) | [Heliodor benchmarks](https://celox-sim.github.io/celox/benchmarks/heliodor) |
+| **Upstream UVM** | `tvip-axi` (all 7 targets) and `antmicro/uvm-examples` in 4-state mode | [upstream-uvm](conformance/upstream-uvm/README.md) |
+| **cocotb 2.0 / 2.1 (VPI)** | 534 passing upstream tests (23 configs) + 472 `fpganinja/taxi` tests | [CLI & cocotb](https://celox-sim.github.io/celox/guide/cocotb) · [Taxi](https://celox-sim.github.io/celox/benchmarks/taxi) |
+| **IEEE 1800-2023 (`sv-tests`)** | Main, Imported and Cores suites tracked daily | [Verification dashboard](https://celox-sim.github.io/celox/verification/) |
 
 ## What you can do today
 
+- Run SystemVerilog (IEEE 1800-2023) and Veryl testbenches directly from source
+  with `celox run` or as a Veryl subcommand (`veryl celox`).
+- Enable four-state simulation (`--four-state`) to drive, propagate and inspect
+  `X` and `Z` values, or run fast two-state simulation by default.
+- Run UVM testbenches with built-in Rust constraint solving
+  ([Aplite](https://celox-sim.github.io/celox/guide/aplite)), DPI-C
+  (`--dpi-source` / `--dpi-lib`) and covergroup JSON reports (`--coverage-report`).
+- Stream live interactive waveforms to [Surfer](https://surfer-project.org/) via
+  `--cdsp`, or write VCD and FST waveform files.
+- Capture `SIGUSR1` live checkpoints (`--restore-checkpoint`) and compare
+  snapshots across runs with `celox state diff`.
+- Compile Veryl or SystemVerilog designs into native executables for cocotb tests
+  through VPI.
 - Import `.veryl` modules directly into TypeScript with generated port and
-  hierarchy types.
-- Write assertions, fixtures, and parameterized tests with Vitest.
-- Choose explicit event-based stepping or scheduled, time-based simulation.
-- Exercise multiple clock domains and combinational clock cascades.
-- Enable four-state simulation and drive or inspect `X` and `Z` values.
-- Override top-level parameters and include test-only Veryl sources.
-- Inspect child instances and emit VCD and FST waveforms.
-- Compile a Veryl design into a native executable and run cocotb tests through VPI.
-- Simulate SystemVerilog designs and timed testbenches from Rust, including
-  DPI-C imports and hierarchies that mix Veryl and SystemVerilog modules.
+  hierarchy types and test them in Vitest (event-based `Simulator` or time-based
+  `Simulation`), or mix Veryl and SystemVerilog modules in one hierarchy.
+- Try Veryl and SystemVerilog in the browser
+  [Playground](https://celox-sim.github.io/celox/playground/) with VCD waveforms
+  and shareable URLs — no installation required.
 - Build an external netlist frontend with the Rust SDK and ship its simulator as
   a native application binary or a frontend-specific N-API/WASI addon.
-- Run through the custom native backend on x86-64 and AArch64, the Cranelift
-  fallback on other native targets, or WebAssembly in the browser.
+- Run through the custom native backend on x86-64 and AArch64 (including
+  parallel `--threads N`), the Cranelift fallback on other native targets, or
+  WebAssembly in the browser.
 
-## Quick start
+## Quick start (TypeScript & Vitest)
 
-The fastest way to start is the
-[`celox-template`](https://github.com/celox-sim/celox-template). For an existing
-Veryl project, install Celox, its Vite plugin, and Vitest:
+For a Veryl + TypeScript project, install Celox, its Vite plugin, and Vitest:
 
 ```bash
 npm add -D @celox-sim/celox @celox-sim/vite-plugin vitest
@@ -294,15 +330,19 @@ and sources that created it.
 
 - [Getting Started](https://celox-sim.github.io/celox/guide/getting-started)
 - [SystemVerilog Support](https://celox-sim.github.io/celox/guide/systemverilog)
-- [Writing Tests](https://celox-sim.github.io/celox/guide/writing-tests)
+- [IEEE 1800-2023 Verification Dashboard](https://celox-sim.github.io/celox/verification/)
 - [Celox CLI and cocotb](https://celox-sim.github.io/celox/guide/cocotb)
-- [External Frontends and Rust Binaries](https://celox-sim.github.io/celox/guide/external-frontends)
+- [Writing Tests (TypeScript & Vitest)](https://celox-sim.github.io/celox/guide/writing-tests)
 - [Four-State Simulation](https://celox-sim.github.io/celox/guide/four-state)
+- [VCD, FST & Surfer Live Waveforms](https://celox-sim.github.io/celox/guide/vcd)
+- [Checkpoints & State Diff](https://celox-sim.github.io/celox/guide/checkpoints)
+- [Aplite Constraint Solver](https://celox-sim.github.io/celox/guide/aplite)
 - [Parallel Simulation](https://celox-sim.github.io/celox/guide/parallel-simulation)
 - [Parallel Execution Benchmarks](https://celox-sim.github.io/celox/benchmarks/parallel)
-- [VCD and FST Waveforms](https://celox-sim.github.io/celox/guide/vcd)
+- [External Frontends and Rust Binaries](https://celox-sim.github.io/celox/guide/external-frontends)
 - [TypeScript API](https://celox-sim.github.io/celox/api/)
 - [Simulator Internals](https://celox-sim.github.io/celox/internals/architecture)
+- [GitHub Actions Installer (`install-celox`)](https://github.com/celox-sim/install-celox)
 - [Release Policy](.github/RELEASING.md)
 
 ## Development

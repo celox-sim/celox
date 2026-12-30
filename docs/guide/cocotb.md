@@ -7,17 +7,25 @@ sources when it runs.
 
 ## Install the CLI
 
-Install the `celox` command from crates.io:
+Download prebuilt `celox` and `veryl-celox` binaries on Linux or macOS (x86-64 and AArch64):
 
 ```sh
-cargo install celox
+curl -fsSL https://raw.githubusercontent.com/celox-sim/celox/master/scripts/install.sh | sh
 ```
 
-`cargo binstall celox` downloads prebuilt binaries instead of compiling them.
-Each [GitHub Release](https://github.com/celox-sim/celox/releases) has them as
-`celox-<target>` archives for Linux, macOS and Windows. The command supports
-x86-64 and AArch64 hosts. To use the CLI of a Celox source tree instead, build
-it with `cargo build --release -p celox --bin celox`, which creates
+You can also install with Cargo:
+
+```sh
+cargo binstall celox          # prebuilt binary from GitHub Releases
+cargo install celox --locked  # build from source
+```
+
+Each [GitHub Release](https://github.com/celox-sim/celox/releases) attaches
+`celox-<target>` archives for Linux, macOS and Windows (x86-64 and AArch64) with
+`celox-sha256sums.txt`. In GitHub Actions, use
+[`celox-sim/install-celox@v1`](https://github.com/celox-sim/install-celox). To
+use the CLI of a Celox source tree instead, build it with
+`cargo build --release -p celox --bin celox`, which creates
 `target/release/celox`.
 
 The installation also provides `veryl-celox`, so that Veryl 0.20.3 or later
@@ -39,9 +47,14 @@ Use the same command for a SystemVerilog testbench and a Veryl native
 `#[test]` module:
 
 ```sh
-celox run src/types.sv src/Dut.sv test/Top.sv --top Top
-celox run test/Top.veryl --top Top
+celox run src/types.sv src/Dut.sv test/Top.sv
+celox run test/Top.veryl
 ```
+
+When `--top` is omitted (and no `top` is set in `celox.toml`), Celox infers the
+sole uninstantiated top-level module automatically. Pass `--top Top` explicitly
+when a design has multiple top-level modules or when selecting a specific module
+or SystemVerilog configuration.
 
 For SystemVerilog, pass `.sv` or `.v` sources in compilation order.
 The list can also contain `.svh`, `.vh` or `.h` headers, including a header
@@ -50,7 +63,7 @@ uses two-state simulation by default and runs until `$finish` or no scheduled
 events remain. Use `--four-state` or `four_state = true` in `celox.toml` to retain
 X/Z values. For Veryl, pass one project entry file: Celox discovers `Veryl.toml`
 and collects the project's sources and dependencies. A standalone
-Veryl file also works. Both languages default to two-state simulation. Select the native testbench module with `--top`.
+Veryl file also works. Both languages default to two-state simulation.
 Veryl uses the existing native testbench executor; a test may also complete by
 falling through its initial blocks.
 
