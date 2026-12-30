@@ -100,6 +100,40 @@ impl IntMap {
         Some(&mut Arc::make_mut(entry).elements[slot])
     }
 
+    /// Insert `(key, value)` only if it differs from the currently stored
+    /// entry. Returns `Ok(prev)` when modified, or `Err(())` when `key` was
+    /// already present with an identical `Element` (avoiding page-table and
+    /// `IntPage` clones on no-op stores).
+    #[inline]
+    pub(crate) fn insert_int_if_changed(
+        &mut self,
+        key: u64,
+        value: Element,
+    ) -> Result<Option<Element>, ()> {
+        let page_idx = key >> PAGE_SHIFT;
+        let slot = (key & PAGE_MASK) as usize;
+        let bit = 1u64 << slot;
+        if let Some(page) = self.pages.get(&page_idx)
+            && (page.present & bit) != 0
+            && page.elements[slot] == value
+        {
+            return Err(());
+        }
+        let entry = self
+            .pages
+            .entry(page_idx)
+            .or_insert_with(|| Arc::new(IntPage::empty()));
+        let page = Arc::make_mut(entry);
+        let existed = (page.present & bit) != 0;
+        let prev = existed.then_some(page.elements[slot]);
+        page.present |= bit;
+        page.elements[slot] = value;
+        if !existed {
+            self.len += 1;
+        }
+        Ok(prev)
+    }
+
     #[inline]
     pub(crate) fn insert_int(&mut self, key: u64, value: Element) -> Option<Element> {
         let page_idx = key >> PAGE_SHIFT;
@@ -563,6 +597,54 @@ pub(crate) struct LastSet {
     pub(crate) index: u64,
     pub(crate) written: Element,
     pub(crate) len: usize,
+    pub(crate) key_digest: Option<u64>,
+}
+
+/// Tracks container handles created by `SET` or `INSERT` that have not yet
+/// been finalized by `SET_MASK`. In normal execution at most one handle is
+/// unfinished at a time, so the inline `one` slot avoids hashing and allocation.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UnfinishedSet {
+    one: Option<Handle>,
+    more: crate::HashSet<Handle>,
+}
+
+impl UnfinishedSet {
+    #[inline]
+    pub(crate) fn mark(&mut self, handle: Handle) {
+        match self.one {
+            None => self.one = Some(handle),
+            Some(existing) if existing == handle => {}
+            Some(_) => {
+                self.more.insert(handle);
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn finish(&mut self, handle: Handle) {
+        if self.one == Some(handle) {
+            self.one = None;
+        } else if !self.more.is_empty() {
+            self.more.remove(&handle);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, handle: Handle) -> bool {
+        self.one == Some(handle) || (!self.more.is_empty() && self.more.contains(&handle))
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(Handle) -> bool) {
+        if let Some(h) = self.one
+            && !keep(h)
+        {
+            self.one = None;
+        }
+        if !self.more.is_empty() {
+            self.more.retain(|&h| keep(h));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -632,6 +714,13 @@ mod tests {
         assert_eq!(iter_keys.len(), (count / 2) as usize);
         assert_eq!(iter_keys[0], 0);
         assert_eq!(iter_keys[1], 130);
+
+        // insert_int_if_changed also preserves ordered traversal on new pages.
+        let fresh_key = count * 64 + 7;
+        let elem = Element { value: 99, mask: 0 };
+        assert_eq!(map.insert_int_if_changed(fresh_key, elem), Ok(None));
+        assert_eq!(map.insert_int_if_changed(fresh_key, elem), Err(()));
+        assert_eq!(map.last_int(), Some(fresh_key));
     }
 
     #[test]
