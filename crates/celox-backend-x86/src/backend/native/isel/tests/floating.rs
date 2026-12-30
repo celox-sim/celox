@@ -7,8 +7,14 @@ fn float_helpers_preserve_live_registers_and_narrow_mux_results() {
     const LIVE: usize = 24;
     const BASE: usize = 64;
     for four_state in [false, true] {
-        for strategy in [StateBaseStrategy::R15, StateBaseStrategy::Gs] {
-            if strategy == StateBaseStrategy::Gs && X86Features::detect().state_base() != strategy {
+        for strategy in [
+            StateBaseStrategy::Rbp,
+            StateBaseStrategy::Gs,
+            StateBaseStrategy::RbpGs,
+        ] {
+            if strategy.uses_segment_base()
+                && !X86Features::detect().state_base().uses_segment_base()
+            {
                 continue;
             }
             let abs = AbsoluteAddr {

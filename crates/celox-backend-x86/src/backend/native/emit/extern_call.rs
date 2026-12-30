@@ -19,7 +19,7 @@ use super::*;
 /// Where the caller's FS/GS base is kept while generated code borrows it.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CallerSegment {
-    /// The state base is R15; no segment base is borrowed.
+    /// The state base is RBP; no segment base is borrowed.
     None,
     /// The low qword of XMM15.
     Xmm15,
@@ -180,8 +180,8 @@ pub(super) fn emit_call_extern(
     }
     match strategy {
         StateBaseStrategy::Fs => asm.wrfsbase(rax)?,
-        StateBaseStrategy::Gs => asm.wrgsbase(rax)?,
-        StateBaseStrategy::R15 => {}
+        StateBaseStrategy::Gs | StateBaseStrategy::RbpGs => asm.wrgsbase(rax)?,
+        StateBaseStrategy::Rbp => {}
     }
 
     let (registers, shadow): (&[AsmRegister64], i32) =
@@ -252,8 +252,8 @@ pub(super) fn emit_call_extern(
 
     match strategy {
         StateBaseStrategy::Fs => asm.wrfsbase(rbx)?,
-        StateBaseStrategy::Gs => asm.wrgsbase(rbx)?,
-        StateBaseStrategy::R15 => {}
+        StateBaseStrategy::Gs | StateBaseStrategy::RbpGs => asm.wrgsbase(rbx)?,
+        StateBaseStrategy::Rbp => {}
     }
     for index in saved_xmms(&context, kernel.is_some()) {
         asm.movq(

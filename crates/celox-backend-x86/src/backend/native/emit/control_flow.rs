@@ -239,7 +239,7 @@ pub(super) fn emit_branch_predicate(
             }))
         }
         BranchPredicate::MemoryNonZero { base, offset, size } => {
-            let memory = mem_operand(&context, base, offset);
+            let memory = mem_operand_flag_access(&context, base, offset);
             match size {
                 OpSize::S8 => asm.cmp(byte_ptr(memory), 0)?,
                 OpSize::S16 => asm.cmp(word_ptr(memory), 0)?,

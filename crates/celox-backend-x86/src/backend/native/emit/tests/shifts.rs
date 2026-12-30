@@ -173,7 +173,7 @@ fn legacy_shift_uses_cl_after_copying_the_lhs() {
 }
 
 #[test]
-fn legacy_shift_with_rcx_destination_uses_an_r15_arena_copy() {
+fn legacy_shift_with_rcx_destination_uses_an_rbp_arena_copy() {
     let instructions = decode_shift(
         ShiftOp::Shl,
         VariableShiftEncoding::LegacyCl,
@@ -190,7 +190,7 @@ fn legacy_shift_with_rcx_destination_uses_an_r15_arena_copy() {
         vec![Mnemonic::Mov, Mnemonic::Shl, Mnemonic::Mov]
     );
     assert_eq!(instructions[0].op1_register(), Register::R8);
-    assert_eq!(instructions[1].memory_base(), Register::R15);
+    assert_eq!(instructions[1].memory_base(), Register::RBP);
     assert_eq!(instructions[1].segment_prefix(), Register::None);
     assert_eq!(instructions[1].op1_register(), Register::CL);
     assert_eq!(instructions[2].op0_register(), Register::RCX);

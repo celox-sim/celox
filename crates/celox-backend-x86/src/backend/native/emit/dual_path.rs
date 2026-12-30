@@ -48,7 +48,7 @@ pub struct DualPathGuard {
 #[derive(Clone, Copy)]
 enum StubBase {
     Rdi,
-    R15,
+    Rbp,
     Fs,
     Gs,
 }
@@ -61,7 +61,7 @@ impl StubBase {
             Self::Rdi
         } else {
             match strategy {
-                StateBaseStrategy::R15 => Self::R15,
+                StateBaseStrategy::Rbp | StateBaseStrategy::RbpGs => Self::Rbp,
                 StateBaseStrategy::Fs => Self::Fs,
                 StateBaseStrategy::Gs => Self::Gs,
             }
@@ -71,7 +71,7 @@ impl StubBase {
     fn mem(self, offset: i32) -> AsmMemoryOperand {
         match self {
             Self::Rdi => rdi + offset,
-            Self::R15 => r15 + offset,
+            Self::Rbp => rbp + offset,
             Self::Fs => ptr(offset).fs(),
             Self::Gs => ptr(offset).gs(),
         }

@@ -153,7 +153,7 @@ pub(super) fn emit_inst(
             size,
             imm,
         } => {
-            let mem = mem_operand(&context, *base, *offset);
+            let mem = mem_operand_flag_access(&context, *base, *offset);
             match size {
                 OpSize::S8 => asm.and(byte_ptr(mem), *imm as i32)?,
                 OpSize::S16 => asm.and(word_ptr(mem), *imm as i32)?,
@@ -167,7 +167,7 @@ pub(super) fn emit_inst(
             size,
             imm,
         } => {
-            let mem = mem_operand(&context, *base, *offset);
+            let mem = mem_operand_flag_access(&context, *base, *offset);
             match size {
                 OpSize::S8 => asm.or(byte_ptr(mem), *imm as i32)?,
                 OpSize::S16 => asm.or(word_ptr(mem), *imm as i32)?,
@@ -181,7 +181,7 @@ pub(super) fn emit_inst(
             size,
             src,
         } => {
-            let mem = mem_operand(&context, *base, *offset);
+            let mem = mem_operand_flag_access(&context, *base, *offset);
             let r = resolve(assignment, *src);
             match size {
                 OpSize::S8 => asm.or(byte_ptr(mem), preg_to_reg8(r))?,
