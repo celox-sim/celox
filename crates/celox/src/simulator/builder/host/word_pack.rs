@@ -409,7 +409,11 @@ pub(super) fn run(p: &mut OptimizedSir) {
     for (_, units) in UpdateEntry::Transition.groups_mut(&mut us.events) {
         count += units.iter_mut().map(rewrite).sum::<usize>();
     }
-    tracing::info!("CELOX_WORD_PACK groups={count}");
+    if count > 0 {
+        tracing::info!("CELOX_WORD_PACK groups={count}");
+    } else {
+        tracing::debug!("CELOX_WORD_PACK groups={count}");
+    }
 }
 #[cfg(test)]
 mod tests {

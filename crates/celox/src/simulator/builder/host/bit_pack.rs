@@ -593,7 +593,11 @@ pub(super) fn run(p: &mut OptimizedSir) {
             }
         }
     }
-    tracing::info!("CELOX_BIT_PACK words={count} sample_reads={loads}");
+    if count > 0 {
+        tracing::info!("CELOX_BIT_PACK words={count} sample_reads={loads}");
+    } else {
+        tracing::debug!("CELOX_BIT_PACK words={count} sample_reads={loads}");
+    }
 }
 
 #[cfg(test)]
