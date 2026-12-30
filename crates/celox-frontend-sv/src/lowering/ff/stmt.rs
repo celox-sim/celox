@@ -608,6 +608,9 @@ impl Ff<'_, '_> {
         {
             return Err(unsupported("casez or casex on a real value"));
         }
+        if let Some(falls) = self.try_exec_case_decision_tree(kind, &selector, items, default)? {
+            return Ok(falls);
+        }
         let exhaustive = default.is_none()
             && kind == sv::ir::CaseKind::Exact
             && self.m.four_state
