@@ -1479,3 +1479,104 @@ fn folds_constant_lut_matched_shift_shift_mask_shift_scatter_and_disjoint_or() {
         src: VReg(10),
     }));
 }
+
+#[test]
+fn strips_redundant_and_imm_operand_when_peer_clears_outer_bits() {
+    let mut vregs = VRegAllocator::new();
+    for _ in 0..12 {
+        vregs.alloc();
+    }
+    let mut func = MFunction::new(vregs, vec![SpillDesc::transient(); 12]);
+    let mut block = MBlock::new(BlockId(0));
+    block.insts = vec![
+        MInst::Load {
+            dst: VReg(0),
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        },
+        MInst::Load {
+            dst: VReg(1),
+            base: BaseReg::SimState,
+            offset: 8,
+            size: OpSize::S64,
+        },
+        // v2 is 1-bit, v3 = (~v1) & 1, v4 = v2 & v3 -> strips & 1 to expose BitNot for BMI1 andn.
+        MInst::AndImm32 {
+            dst: VReg(2),
+            src: VReg(0),
+            imm: 0x1,
+        },
+        MInst::BitNot {
+            dst: VReg(3),
+            src: VReg(1),
+        },
+        MInst::AndImm32 {
+            dst: VReg(4),
+            src: VReg(3),
+            imm: 0x1,
+        },
+        MInst::And32 {
+            dst: VReg(5),
+            lhs: VReg(2),
+            rhs: VReg(4),
+        },
+        // Symmetric case: lhs has wider mask (& 0xff), rhs has narrower mask (& 0x1).
+        // Only lhs's redundant & 0xff should be stripped; rhs's & 0x1 must remain.
+        MInst::AndImm32 {
+            dst: VReg(6),
+            src: VReg(0),
+            imm: 0xff,
+        },
+        MInst::AndImm32 {
+            dst: VReg(7),
+            src: VReg(1),
+            imm: 0x1,
+        },
+        MInst::And32 {
+            dst: VReg(8),
+            lhs: VReg(6),
+            rhs: VReg(7),
+        },
+        // 64-bit And where peer does NOT clear upper bits: must NOT strip.
+        MInst::AndImm {
+            dst: VReg(9),
+            src: VReg(1),
+            imm: 0x1,
+        },
+        MInst::And {
+            dst: VReg(10),
+            lhs: VReg(0),
+            rhs: VReg(9),
+        },
+        MInst::Return,
+    ];
+    func.push_block(block);
+    fold(&mut func);
+
+    let insts = &func.blocks[0].insts;
+    assert_eq!(
+        insts[5],
+        MInst::And32 {
+            dst: VReg(5),
+            lhs: VReg(2),
+            rhs: VReg(3),
+        }
+    );
+    assert_eq!(
+        insts[8],
+        MInst::And32 {
+            dst: VReg(8),
+            lhs: VReg(0),
+            rhs: VReg(7),
+        }
+    );
+    assert_eq!(
+        insts[10],
+        MInst::And {
+            dst: VReg(10),
+            lhs: VReg(0),
+            rhs: VReg(9),
+        }
+    );
+}

@@ -77,40 +77,36 @@ Bindings:
 bb0:
   v0 = load.i8 [sim + 49]
   v2 = load.i8 [sim + 50]
-  v4 = not v0
-  v1 = and.w32 v4, 0x1
-  v5 = sub v1, 1
-  v3 = and.w32 v2, v5
+  v1 = xor.w32 v0, 0x1
+  v4 = sub v1, 1
+  v3 = and.w32 v2, v4
   store.i8 [sim + 48], v3
   ret
 --- MIR after late memory folds, before allocation-owned scheduling ---
 bb0:
   v0 = load.i8 [sim + 49]
   v2 = load.i8 [sim + 50]
-  v4 = not v0
-  v1 = and.w32 v4, 0x1
-  v5 = sub v1, 1
-  v3 = and.w32 v2, v5
+  v1 = xor.w32 v0, 0x1
+  v4 = sub v1, 1
+  v3 = and.w32 v2, v4
   store.i8 [sim + 48], v3
   ret
 --- MIR after allocation-owned scheduling, before spill reconstruction ---
 bb0:
   v2 = load.i8 [sim + 50]
   v0 = load.i8 [sim + 49]
-  v4 = not v0
-  v1 = and.w32 v4, 0x1
-  v5 = sub v1, 1
-  v3 = and.w32 v2, v5
+  v1 = xor.w32 v0, 0x1
+  v4 = sub v1, 1
+  v3 = and.w32 v2, v4
   store.i8 [sim + 48], v3
   ret
 --- MIR after register allocation and post-RA peepholes ---
 bb0:
   v2 = load.i8 [sim + 50]
   v0 = load.i8 [sim + 49]
-  v4 = not v0
-  v1 = and.w32 v4, 0x1
-  v5 = sub v1, 1
-  v3 = and.w32 v2, v5
+  v1 = xor.w32 v0, 0x1
+  v4 = sub v1, 1
+  v3 = and.w32 v2, v4
   store.i8 [sim + 48], v3
   ret
 Spill frame: 0 bytes
@@ -120,7 +116,6 @@ Register assignment:
   v2 -> rax
   v3 -> rax
   v4 -> rdx
-  v5 -> rdx
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
   0x00000005  movq xmm15,rax
@@ -128,16 +123,15 @@ x86-64 disassembly of emitted function:
 bb0:
   0x0000000f  movzx eax,byte [gs:32h]
   0x00000018  movzx edx,byte [gs:31h]
-  0x00000021  not rdx
-  0x00000024  and edx,1
-  0x00000027  sub rdx,1
-  0x0000002b  and eax,edx
-  0x0000002d  mov [gs:30h],al
-  0x00000035  xor eax,eax
-  0x00000037  jmp short 0000000000000039h
-  0x00000039  movq r11,xmm15
-  0x0000003e  wrgsbase r11
-  0x00000043  ret
+  0x00000021  xor edx,1
+  0x00000024  sub rdx,1
+  0x00000028  and eax,edx
+  0x0000002a  mov [gs:30h],al
+  0x00000032  xor eax,eax
+  0x00000034  jmp short 0000000000000036h
+  0x00000036  movq r11,xmm15
+  0x0000003b  wrgsbase r11
+  0x00000040  ret
 
 === Native function eval_comb_apply_ff[0] ===
 Bindings:
@@ -146,8 +140,7 @@ Bindings:
 --- MIR after main optimization, before regalloc-owned late folds ---
 bb0:
   v0 = load.i8 [sim + 49]
-  v4 = not v0
-  v1 = and.w32 v4, 0x1
+  v1 = xor.w32 v0, 0x1
   br v1, bb1, bb2
 bb1:
   v2 = imm 0x0
@@ -162,7 +155,8 @@ bb3:
 --- MIR after late memory folds, before allocation-owned scheduling ---
 bb0:
   v0 = load.i8 [sim + 49]
-  br_pred BitTest { lhs: v0, bit: 0, non_zero: false }, bb4, bb5
+  v1 = xor.w32 v0, 0x1
+  br v1, bb4, bb5
 bb4:
   jmp bb1
 bb1:
@@ -179,7 +173,8 @@ bb3:
 --- MIR after allocation-owned scheduling, before spill reconstruction ---
 bb0:
   v0 = load.i8 [sim + 49]
-  br_pred BitTest { lhs: v0, bit: 0, non_zero: false }, bb4, bb5
+  v1 = xor.w32 v0, 0x1
+  br v1, bb4, bb5
 bb4:
   jmp bb1
 bb1:
@@ -196,7 +191,8 @@ bb3:
 --- MIR after register allocation and post-RA peepholes ---
 bb0:
   v0 = load.i8 [sim + 49]
-  br_pred BitTest { lhs: v0, bit: 0, non_zero: false }, bb1, bb2
+  v1 = xor.w32 v0, 0x1
+  br v1, bb1, bb2
 bb1:
   store_imm.i8 [sim + 48], 0x0
   jmp bb3
@@ -209,6 +205,7 @@ bb3:
 Spill frame: 0 bytes
 Register assignment:
   v0 -> rax
+  v1 -> rax
   v3 -> rax
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
@@ -222,26 +219,26 @@ x86-64 disassembly of emitted function:
   0x00000029  nop
 bb0:
   0x0000002a  movzx eax,byte [gs:31h]
-  0x00000033  test al,1
-  0x00000035  je short 000000000000004Ah
+  0x00000033  xor eax,1
+  0x00000036  jne short 000000000000004Bh
 bb2:
-  0x00000037  movzx eax,byte [gs:32h]
-  0x00000040  mov [gs:30h],al
-  0x00000048  jmp short 0000000000000053h
+  0x00000038  movzx eax,byte [gs:32h]
+  0x00000041  mov [gs:30h],al
+  0x00000049  jmp short 0000000000000054h
 bb1:
-  0x0000004a  mov byte [gs:30h],0
+  0x0000004b  mov byte [gs:30h],0
 bb3:
-  0x00000053  movq rax,xmm15
-  0x00000058  dec rax
-  0x0000005b  movq xmm15,rax
-  0x00000060  je short 0000000000000064h
-  0x00000062  jmp short 000000000000002Ah
-  0x00000064  xor eax,eax
-  0x00000066  movq r10,xmm15
-  0x0000006b  mov [gs:8],r10
-  0x00000074  mov r11,[gs:520h]
-  0x0000007d  wrgsbase r11
-  0x00000082  ret
+  0x00000054  movq rax,xmm15
+  0x00000059  dec rax
+  0x0000005c  movq xmm15,rax
+  0x00000061  je short 0000000000000065h
+  0x00000063  jmp short 000000000000002Ah
+  0x00000065  xor eax,eax
+  0x00000067  movq r10,xmm15
+  0x0000006c  mov [gs:8],r10
+  0x00000075  mov r11,[gs:520h]
+  0x0000007e  wrgsbase r11
+  0x00000083  ret
 
 === Native function eval_only_ff[0] ===
 Bindings:
@@ -251,40 +248,36 @@ Bindings:
 bb0:
   v0 = load.i8 [sim + 49]
   v2 = load.i8 [sim + 50]
-  v4 = not v0
-  v1 = and.w32 v4, 0x1
-  v5 = sub v1, 1
-  v3 = and.w32 v2, v5
+  v1 = xor.w32 v0, 0x1
+  v4 = sub v1, 1
+  v3 = and.w32 v2, v4
   store.i8 [sim + 1248], v3
   ret
 --- MIR after late memory folds, before allocation-owned scheduling ---
 bb0:
   v0 = load.i8 [sim + 49]
   v2 = load.i8 [sim + 50]
-  v4 = not v0
-  v1 = and.w32 v4, 0x1
-  v5 = sub v1, 1
-  v3 = and.w32 v2, v5
+  v1 = xor.w32 v0, 0x1
+  v4 = sub v1, 1
+  v3 = and.w32 v2, v4
   store.i8 [sim + 1248], v3
   ret
 --- MIR after allocation-owned scheduling, before spill reconstruction ---
 bb0:
   v2 = load.i8 [sim + 50]
   v0 = load.i8 [sim + 49]
-  v4 = not v0
-  v1 = and.w32 v4, 0x1
-  v5 = sub v1, 1
-  v3 = and.w32 v2, v5
+  v1 = xor.w32 v0, 0x1
+  v4 = sub v1, 1
+  v3 = and.w32 v2, v4
   store.i8 [sim + 1248], v3
   ret
 --- MIR after register allocation and post-RA peepholes ---
 bb0:
   v2 = load.i8 [sim + 50]
   v0 = load.i8 [sim + 49]
-  v4 = not v0
-  v1 = and.w32 v4, 0x1
-  v5 = sub v1, 1
-  v3 = and.w32 v2, v5
+  v1 = xor.w32 v0, 0x1
+  v4 = sub v1, 1
+  v3 = and.w32 v2, v4
   store.i8 [sim + 1248], v3
   ret
 Spill frame: 0 bytes
@@ -294,7 +287,6 @@ Register assignment:
   v2 -> rax
   v3 -> rax
   v4 -> rdx
-  v5 -> rdx
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
   0x00000005  movq xmm15,rax
@@ -302,13 +294,12 @@ x86-64 disassembly of emitted function:
 bb0:
   0x0000000f  movzx eax,byte [gs:32h]
   0x00000018  movzx edx,byte [gs:31h]
-  0x00000021  not rdx
-  0x00000024  and edx,1
-  0x00000027  sub rdx,1
-  0x0000002b  and eax,edx
-  0x0000002d  mov [gs:4E0h],al
-  0x00000035  xor eax,eax
-  0x00000037  jmp short 0000000000000039h
-  0x00000039  movq r11,xmm15
-  0x0000003e  wrgsbase r11
-  0x00000043  ret
+  0x00000021  xor edx,1
+  0x00000024  sub rdx,1
+  0x00000028  and eax,edx
+  0x0000002a  mov [gs:4E0h],al
+  0x00000032  xor eax,eax
+  0x00000034  jmp short 0000000000000036h
+  0x00000036  movq r11,xmm15
+  0x0000003b  wrgsbase r11
+  0x00000040  ret
