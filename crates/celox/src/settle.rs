@@ -1388,7 +1388,6 @@ impl<'a> Marker<'a> {
             CommitRange::of(self.layout, &instruction).and_then(|range| {
                 self.predicates
                     .get(&range.stable)
-                    .copied()
                     .filter(|p| p.width == range.width)
             })
         };
