@@ -1,1 +1,6 @@
-Update persisted_core checkpoint version test from 26 to 27 to match VERSION bump in PR #7499
+Revision history for #7519:
+
+rev 2 (rebase) 2026-12-30 06:55 UTC — Update persisted_core checkpoint version test from 26 to 27 to match VERSION bump in PR #7499
+rev 1 (initial) 2026-12-30 06:55 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7519,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"06ddaa931bf345b8726190ca17982d4f7ab62a2b","timestamp_iso":"2026-12-30T06:55:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"06ddaa931bf345b8726190ca17982d4f7ab62a2b","new_sha":"ddcd0b0a71c655bc73aabca496501c799cf461e5","timestamp_iso":"2026-12-30T06:55:45Z","reason":"Update persisted_core checkpoint version test from 26 to 27 to match VERSION bump in PR #7499","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/06ddaa931bf345b8726190ca17982d4f7ab62a2b...ddcd0b0a71c655bc73aabca496501c799cf461e5"}]} -->
