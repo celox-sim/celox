@@ -29,7 +29,7 @@ pub(crate) mod symbolic {
 
 use crate::symbolic::artifact::ExternalModule;
 pub use artifact::{VerylSimModule as SimModule, VerylSymbolicRtl};
-pub use artifact::{external_signatures, external_signatures_named};
+pub use artifact::{external_signatures, external_signatures_named, has_concrete_signature};
 pub(crate) use celox_frontend_core::{
     EventWriteHints, FrontendLookup, FrontendTrace, FrontendTraceOptions, InstancePath,
     ScheduledRtl, ScheduledRtlOutput, SourceAddr, SourceVarId, VariableInfo, VariableKind,

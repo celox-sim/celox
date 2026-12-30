@@ -36,6 +36,32 @@ pub struct VerylSymbolicRtl<'a> {
     pub inferred_latch_diagnostics: Vec<crate::FrontendDiagnostic>,
 }
 
+/// Whether a Veryl module can supply a declaration and port layout to SV.
+/// A value generic can leave a width unresolved even on a known type
+/// such as `logic<W>`. Its concrete instances link through the Veryl IR.
+pub fn has_concrete_signature(module: &veryl_analyzer::ir::Module) -> bool {
+    let signature = &module.signature;
+    if let Some(symbol) = veryl_analyzer::symbol_table::get_rc(signature.symbol)
+        && symbol.generic_parameters().iter().any(|(name, param)| {
+            param.default_value.is_none()
+                && !signature
+                    .generic_parameters
+                    .iter()
+                    .any(|(bound, _)| bound == name)
+        })
+    {
+        return false;
+    }
+    // A default such as `Pkg::N` may resolve only on an instance. Check
+    // both the declaration types and every variable projected for the body.
+    module
+        .port_types
+        .values()
+        .map(|(ty, _)| ty)
+        .chain(module.variables.values().map(|variable| &variable.r#type))
+        .all(|ty| !ty.is_unknown() && ty.total_bits().is_some())
+}
+
 /// Export source-neutral port signatures before either language's hierarchy is
 /// linked. The bodies stay in the Veryl IR and are lowered by this frontend.
 pub fn external_signatures(
@@ -98,11 +124,7 @@ pub fn external_signatures_named(
         let Component::Module(module) = component else {
             continue;
         };
-        if module
-            .variables
-            .values()
-            .any(|variable| variable.r#type.is_unknown())
-        {
+        if !has_concrete_signature(module) {
             continue;
         }
         let empty = VerylSimModule {
