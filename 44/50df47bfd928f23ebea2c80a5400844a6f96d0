@@ -1,1 +1,6 @@
-Update ff_branch_mir snapshot for not+and->xor folding from load-width bit facts
+Revision history for #7569:
+
+rev 2 (content) 2026-12-30 20:25 UTC — Update ff_branch_mir snapshot for not+and->xor folding from load-width bit facts
+rev 1 (initial) 2026-12-30 20:25 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7569,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f25a31973511dcceac2b3531f7ede046ead6eb4d","timestamp_iso":"2026-12-30T20:25:42Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f25a31973511dcceac2b3531f7ede046ead6eb4d","new_sha":"4450df47bfd928f23ebea2c80a5400844a6f96d0","timestamp_iso":"2026-12-30T20:25:42Z","reason":"Update ff_branch_mir snapshot for not+and->xor folding from load-width bit facts","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f25a31973511dcceac2b3531f7ede046ead6eb4d...4450df47bfd928f23ebea2c80a5400844a6f96d0"}]} -->
