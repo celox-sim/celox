@@ -1391,3 +1391,131 @@ fn folds_stores_of_constant_registers_into_immediate_stores() {
     );
     assert_eq!(func.verify_result(), Ok(()));
 }
+
+#[test]
+fn folds_non_adjacent_and_chained_or_stores_unless_intervening_aliasing_write() {
+    // Non-adjacent single Or + associative 2-step Or chain across unrelated
+    // memory accesses both fold into OrStore.
+    let mut func = make_func(
+        vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 100,
+                size: OpSize::S8,
+            },
+            MInst::Load {
+                dst: VReg(1),
+                base: BaseReg::SimState,
+                offset: 101,
+                size: OpSize::S8,
+            },
+            MInst::LoadImm {
+                dst: VReg(2),
+                value: 1,
+            },
+            MInst::LoadImm {
+                dst: VReg(3),
+                value: 2,
+            },
+            MInst::Or32 {
+                dst: VReg(4),
+                lhs: VReg(0),
+                rhs: VReg(2),
+            },
+            MInst::Or32 {
+                dst: VReg(5),
+                lhs: VReg(1),
+                rhs: VReg(2),
+            },
+            MInst::Or32 {
+                dst: VReg(6),
+                lhs: VReg(5),
+                rhs: VReg(3),
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 100,
+                src: VReg(4),
+                size: OpSize::S8,
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 101,
+                src: VReg(6),
+                size: OpSize::S8,
+            },
+            MInst::Return,
+        ],
+        7,
+    );
+    assert_eq!(fold_direct_immediate_stores(&mut func), 2);
+    assert_eq!(
+        func.blocks[0].insts,
+        vec![
+            MInst::LoadImm {
+                dst: VReg(2),
+                value: 1,
+            },
+            MInst::LoadImm {
+                dst: VReg(3),
+                value: 2,
+            },
+            MInst::Or32 {
+                dst: VReg(6),
+                lhs: VReg(2),
+                rhs: VReg(3),
+            },
+            MInst::OrStore {
+                base: BaseReg::SimState,
+                offset: 100,
+                size: OpSize::S8,
+                src: VReg(2),
+            },
+            MInst::OrStore {
+                base: BaseReg::SimState,
+                offset: 101,
+                size: OpSize::S8,
+                src: VReg(6),
+            },
+            MInst::Return,
+        ]
+    );
+    assert_eq!(func.verify_result(), Ok(()));
+
+    // An intervening overlapping write blocks folding.
+    let mut blocked = make_func(
+        vec![
+            MInst::Load {
+                dst: VReg(0),
+                base: BaseReg::SimState,
+                offset: 100,
+                size: OpSize::S8,
+            },
+            MInst::LoadImm {
+                dst: VReg(1),
+                value: 1,
+            },
+            MInst::StoreImm {
+                base: BaseReg::SimState,
+                offset: 100,
+                size: OpSize::S8,
+                imm: 0,
+            },
+            MInst::Or32 {
+                dst: VReg(2),
+                lhs: VReg(0),
+                rhs: VReg(1),
+            },
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 100,
+                src: VReg(2),
+                size: OpSize::S8,
+            },
+            MInst::Return,
+        ],
+        3,
+    );
+    assert_eq!(fold_direct_immediate_stores(&mut blocked), 0);
+}
