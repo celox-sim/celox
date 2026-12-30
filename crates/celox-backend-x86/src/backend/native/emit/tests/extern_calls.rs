@@ -534,6 +534,90 @@ fn region_crosses_the_host_abi_only_for_an_actual_extern() {
 }
 
 #[test]
+fn dual_entry_trampoline_runs_from_both_host_and_region_callers() {
+    const STATE_SIZE: usize = 4096;
+    const COMPLETED: usize = 2048;
+    let mut strategies = vec![StateBaseStrategy::R15];
+    if X86Features::detect().state_base() == StateBaseStrategy::Gs {
+        strategies.push(StateBaseStrategy::Gs);
+    }
+    for strategy in strategies {
+        for status in [0i64, 9] {
+            let mut region = generated_kernel(strategy, 1024, None);
+            region.region_entry = true;
+            if status != 0 {
+                *region.blocks[0].insts.last_mut().unwrap() = MInst::ReturnError { code: status };
+            }
+            let body = compile_generated(region, STATE_SIZE, &[], false);
+            let dual = super::super::prepend_host_entry_trampoline(body, strategy).unwrap();
+            let region_offset = dual.region_entry_offset.expect("dual entry offset");
+            assert!(region_offset > 0 && region_offset.is_multiple_of(16));
+            let dual_jit = JitCode::new(&dual.code).unwrap();
+
+            // 1. Direct C-ABI host call enters offset 0 (host trampoline).
+            let mut state = vec![0u64; dual.required_state_size as usize / 8 + 1];
+            let original = (1..=LIVE as u64).collect::<Vec<_>>();
+            state[1024 / 8..1024 / 8 + LIVE].copy_from_slice(&original);
+            assert_eq!(
+                unsafe { (dual_jit.fn_ptr)(state.as_mut_ptr().cast()) },
+                status,
+                "host call {strategy:?} status={status}"
+            );
+            if status == 0 {
+                assert_eq!(&state[BASE / 8 + LIVE..BASE / 8 + 2 * LIVE], &original);
+            }
+
+            // 2. Compiled region caller enters `fn_ptr + region_offset` via NATIVE_REGION_CALL_TAG.
+            let mut caller = generated_kernel(strategy, BASE, Some(0));
+            call_regions(&mut caller);
+            let marker = caller.vregs.alloc();
+            caller.spill_descs.push(SpillDesc::remat(0x51));
+            let instructions = &mut caller.blocks[0].insts;
+            let end = instructions.len() - 1;
+            instructions.splice(
+                end..end,
+                [
+                    MInst::LoadImm {
+                        dst: marker,
+                        value: 0x51,
+                    },
+                    MInst::Store {
+                        base: BaseReg::SimState,
+                        offset: COMPLETED as i32,
+                        src: marker,
+                        size: OpSize::S64,
+                    },
+                ],
+            );
+            let caller_code = compile_generated(
+                caller,
+                STATE_SIZE,
+                &[dual.required_state_size as usize],
+                false,
+            );
+            let caller_jit = JitCode::new(&caller_code.code).unwrap();
+            let table = [(dual_jit.fn_ptr as usize) + region_offset];
+            let mut state = vec![0u64; caller_code.required_state_size as usize / 8 + 1];
+            state[celox_state_layout::STATE_HEADER_EXTERN_FUNCTIONS_ADDR_OFFSET / 8] =
+                table.as_ptr() as u64;
+            state[BASE / 8..BASE / 8 + LIVE].copy_from_slice(&original);
+            for i in 0..LIVE {
+                state[1024 / 8 + i] = 500 + i as u64;
+            }
+            assert_eq!(
+                unsafe { (caller_jit.fn_ptr)(state.as_mut_ptr().cast()) },
+                status,
+                "region call {strategy:?} status={status}"
+            );
+            assert_eq!(state[COMPLETED / 8], if status == 0 { 0x51 } else { 0 });
+            if status == 0 {
+                assert_eq!(&state[BASE / 8 + LIVE..BASE / 8 + 2 * LIVE], &original);
+            }
+        }
+    }
+}
+
+#[test]
 fn generated_callee_arena_overflow_is_rejected() {
     let mut caller = generated_kernel(StateBaseStrategy::R15, BASE, Some(0));
     let allocation = regalloc::run_regalloc(&mut caller).unwrap();

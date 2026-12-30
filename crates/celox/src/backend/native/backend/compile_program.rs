@@ -335,6 +335,13 @@ pub(super) fn compile_program_with_outlining_threshold(
     let callee_base = extern_count + sir.sir.functions.len();
     let speculative_callees =
         !capture_trace && super::super::speculative_2s::supports_speculative_2s(sir, options);
+    // Single-threaded, non-speculative x86-64 builds never replace comb/event
+    // extern table slots with C-ABI trampolines, so kernels called by both the
+    // host and the compiled scheduler can expose a lightweight internal region
+    // entry behind a host C-ABI trampoline and avoid `wrgsbase`/XMM saves on
+    // every scheduler call.
+    let dual_entry_kernels =
+        NATIVE_REGIONS && !capture_trace && !speculative_callees && sir.sir.parallel.is_none();
     let settle_callees = settle_callee_slots(
         &sir.sir.updates.observe,
         &sir.scheduler_callees,
@@ -350,6 +357,7 @@ pub(super) fn compile_program_with_outlining_threshold(
         capture_trace,
     );
     let event_called = !event_callee_tasks.is_empty();
+    let event_callee_task_set: HashSet<usize> = event_callee_tasks.iter().copied().collect();
     let shared_callees: Vec<bool> = settle_callees
         .iter()
         .zip(&event_callees)
@@ -371,8 +379,9 @@ pub(super) fn compile_program_with_outlining_threshold(
         all(target_arch = "x86_64", not(feature = "arm64-codegen"))
     )) && !sir.deferred_derived_edges.is_empty()
         && comb_instructions >= outline_threshold;
+    let dual_entry_comb = dual_entry_kernels && (outline_comb || settle_called);
     let outlined_comb = if outline_comb {
-        Some(outlined_comb_caller(kernel_slots)?)
+        Some(outlined_comb_caller(kernel_slots, dual_entry_comb)?)
     } else {
         None
     };
@@ -435,10 +444,11 @@ pub(super) fn compile_program_with_outlining_threshold(
         .zip(&event_callees)
         .enumerate()
         .map(|(callee_idx, (settle, event))| match (settle, event) {
-            (Some(offset), _) => {
-                kernel_call(kernel_slots + offset, *offset != 0 && !speculative_callees)
-            }
-            (None, Some(index)) => kernel_call(event_callee_slot_base + index, false),
+            (Some(offset), _) => kernel_call(
+                kernel_slots + offset,
+                (*offset != 0 || dual_entry_comb) && !speculative_callees,
+            ),
+            (None, Some(index)) => kernel_call(event_callee_slot_base + index, dual_entry_kernels),
             (None, None) => {
                 compiled_callee_indices.push(callee_idx);
                 next_compiled += 1;
@@ -612,6 +622,11 @@ pub(super) fn compile_program_with_outlining_threshold(
     )]
     let next_task = AtomicUsize::new(0);
     let mut pooled_process_jits = None;
+    let comb_entry_mode = if dual_entry_comb {
+        NativeEntryMode::Dual
+    } else {
+        NativeEntryMode::Host
+    };
     let (comb_jit, compiled_ff_codes) = if split_comb {
         compile_split_comb(
             sir,
@@ -626,9 +641,12 @@ pub(super) fn compile_program_with_outlining_threshold(
             &task_splits,
             &split_chunks,
             speculative_callees,
+            comb_entry_mode,
+            dual_entry_kernels,
+            &event_callee_task_set,
         )?
     } else if serial {
-        let comb_jit = compile_units(
+        let comb_jit = compile_units_with_entry(
             &sir.sir.updates.observe,
             layout,
             options.four_state,
@@ -637,6 +655,7 @@ pub(super) fn compile_program_with_outlining_threshold(
             capture_trace,
             &options.optimize_options.diagnostics,
             cancel,
+            comb_entry_mode,
         )?;
         let mut compiled = HashMap::default();
         let mut previous_large = large(comb_size);
@@ -645,6 +664,11 @@ pub(super) fn compile_program_with_outlining_threshold(
                 release_pages();
             }
             previous_large = large(task_sizes[task_id]);
+            let entry_mode = if dual_entry_kernels && event_callee_task_set.contains(&task_id) {
+                NativeEntryMode::Dual
+            } else {
+                NativeEntryMode::Host
+            };
             let code = compile_ff_task(
                 task_id,
                 task,
@@ -656,6 +680,7 @@ pub(super) fn compile_program_with_outlining_threshold(
                 capture_trace,
                 &options.optimize_options.diagnostics,
                 cancel,
+                entry_mode,
             )?;
             compiled.insert(task_id, code);
         }
@@ -677,6 +702,9 @@ pub(super) fn compile_program_with_outlining_threshold(
             &mut pooled_process_jits,
             &task_splits,
             &split_chunks,
+            comb_entry_mode,
+            dual_entry_kernels,
+            &event_callee_task_set,
         )?
     };
     release_pages();
@@ -771,6 +799,8 @@ pub(super) fn compile_program_with_outlining_threshold(
         split_comb,
         settle_called,
         speculative_callees,
+        dual_entry_comb,
+        dual_entry_kernels,
         scheduler_callee_arena_ceiling,
     )
 }
@@ -1138,15 +1168,12 @@ pub(super) fn compile_function_unit(
 /// into a kernel of its own: a call of that kernel.
 fn outlined_comb_caller(
     kernel_slots: usize,
+    internal: bool,
 ) -> Result<[ExecutionUnit<RegionedAbsoluteAddr>; 1], SimulatorError> {
-    let slot = u32::try_from(kernel_slots)
-        .ok()
-        .filter(|&slot| slot < 0x1000_0000)
-        .ok_or_else(|| codegen_message("too many native extern functions"))?;
     let mut builder = celox_sir::SIRBuilder::new();
     builder.emit(SIRInstruction::ExternCall {
         dst: None,
-        func: celox_sir::extern_abi::NATIVE_KERNEL_CALL_TAG | slot,
+        func: kernel_call(kernel_slots, internal)?,
         args: Vec::new(),
     });
     builder.seal_block(SIRTerminator::Return);
@@ -1189,6 +1216,7 @@ fn compile_ff_task(
     capture_trace: bool,
     diagnostics: &crate::optimizer::SirDiagnostics,
     cancel: Option<&CompileCancel>,
+    entry_mode: NativeEntryMode,
 ) -> Result<CompiledNativeFunction, SimulatorError> {
     let Some(TaskSplit {
         first_slot,
@@ -1203,7 +1231,7 @@ fn compile_ff_task(
                 .map(|unit| crate::settle::without_shadow_commits(unit))
                 .collect();
             let refs: Vec<_> = stripped.iter().map(|unit| unit.as_ref()).collect();
-            return compile_unit_refs(
+            return compile_unit_refs_with_entry(
                 &refs,
                 layout,
                 four_state,
@@ -1213,9 +1241,12 @@ fn compile_ff_task(
                 false,
                 diagnostics,
                 cancel,
+                entry_mode,
+                None,
+                &mut |_| {},
             );
         }
-        return compile_unit_refs(
+        return compile_unit_refs_with_entry(
             &task.units,
             layout,
             four_state,
@@ -1225,6 +1256,9 @@ fn compile_ff_task(
             capture_trace,
             diagnostics,
             cancel,
+            entry_mode,
+            None,
+            &mut |_| {},
         );
     };
     let units = split_units(&task.units, limit)
@@ -1267,7 +1301,7 @@ fn compile_ff_task(
     let caller_options = x86_options
         .clone()
         .with_native_callees(compiled.iter().map(|code| code.arena_end));
-    let code = compile_unit_refs(
+    let code = compile_unit_refs_with_entry(
         &[&caller],
         layout,
         four_state,
@@ -1277,6 +1311,9 @@ fn compile_ff_task(
         false,
         diagnostics,
         cancel,
+        entry_mode,
+        None,
+        &mut |_| {},
     )?;
     chunks
         .lock()
@@ -1344,6 +1381,9 @@ fn compile_split_comb(
     task_splits: &[Option<TaskSplit>],
     split_chunks: &SplitChunks,
     speculative_callees: bool,
+    comb_entry_mode: NativeEntryMode,
+    dual_entry_kernels: bool,
+    event_callee_task_set: &HashSet<usize>,
 ) -> Result<
     (
         CompiledNativeFunction,
@@ -1375,6 +1415,11 @@ fn compile_split_comb(
             return Err(cancelled_error());
         }
         if index < ff_count {
+            let entry_mode = if dual_entry_kernels && event_callee_task_set.contains(&index) {
+                NativeEntryMode::Dual
+            } else {
+                NativeEntryMode::Host
+            };
             compile_ff_task(
                 index,
                 &compile_tasks[index],
@@ -1386,6 +1431,7 @@ fn compile_split_comb(
                 false,
                 &options.optimize_options.diagnostics,
                 cancel,
+                entry_mode,
             )
         } else {
             compile_unit_refs_inspected(
@@ -1433,7 +1479,7 @@ fn compile_split_comb(
         blocks,
         register_map,
     };
-    let root = compile_unit_refs(
+    let root = compile_unit_refs_with_entry(
         &[&comb],
         layout,
         options.four_state,
@@ -1443,6 +1489,9 @@ fn compile_split_comb(
         false,
         &options.optimize_options.diagnostics,
         cancel,
+        comb_entry_mode,
+        None,
+        &mut |_| {},
     )?;
     Ok((root, compiled))
 }
@@ -1476,6 +1525,9 @@ fn compile_comb_and_tasks_threaded(
     pooled_process_jits: &mut Option<Vec<CompiledNativeFunction>>,
     task_splits: &[Option<TaskSplit>],
     split_chunks: &SplitChunks,
+    comb_entry_mode: NativeEntryMode,
+    dual_entry_kernels: bool,
+    event_callee_task_set: &HashSet<usize>,
 ) -> Result<
     (
         CompiledNativeFunction,
@@ -1490,7 +1542,7 @@ fn compile_comb_and_tasks_threaded(
             if cancelled(cancel) {
                 return Err(cancelled_error());
             }
-            compile_units(
+            compile_units_with_entry(
                 &sir.sir.updates.observe,
                 layout,
                 four_state,
@@ -1499,6 +1551,7 @@ fn compile_comb_and_tasks_threaded(
                 capture_trace,
                 &options.optimize_options.diagnostics,
                 cancel,
+                comb_entry_mode,
             )
         });
         let task_worker_count = task_order.len().min(workers.saturating_sub(1));
@@ -1523,6 +1576,12 @@ fn compile_comb_and_tasks_threaded(
                             compiled.push((task_id, code));
                             continue;
                         }
+                        let entry_mode =
+                            if dual_entry_kernels && event_callee_task_set.contains(&task_id) {
+                                NativeEntryMode::Dual
+                            } else {
+                                NativeEntryMode::Host
+                            };
                         let code = compile_ff_task(
                             task_id,
                             &compile_tasks[task_id],
@@ -1534,6 +1593,7 @@ fn compile_comb_and_tasks_threaded(
                             capture_trace,
                             &options.optimize_options.diagnostics,
                             cancel,
+                            entry_mode,
                         )?;
                         compiled.push((task_id, code));
                     }
@@ -1731,6 +1791,8 @@ fn assemble_program_image(
     split_comb: bool,
     settle_called: bool,
     speculative_callees: bool,
+    dual_entry_comb: bool,
+    dual_entry_kernels: bool,
     scheduler_callee_arena_ceiling: usize,
 ) -> Result<(NativeProgramImage, Option<NativeCodegenTrace>), SimulatorError> {
     let codegen_trace = capture_trace.then(|| {
@@ -1858,7 +1920,12 @@ fn assemble_program_image(
     }
     if outline_comb || split_comb || settle_called {
         let kernel_slot = native_kernel_offsets.len();
-        native_kernel_offsets.push(comb_offset);
+        let comb_callee_offset = if dual_entry_comb {
+            comb_offset + comb_jit.region_entry_offset.unwrap_or(0)
+        } else {
+            comb_offset
+        };
+        native_kernel_offsets.push(comb_callee_offset);
         if !split_comb && speculative_callees {
             rtl_dispatch_slots.push((kernel_slot, RtlDispatchTarget::Comb));
         }
@@ -1941,7 +2008,12 @@ fn assemble_program_image(
     }
     let event_callee_first_slot = native_kernel_offsets.len();
     for task_id in &event_callee_tasks {
-        native_kernel_offsets.push(task_offsets[task_id]);
+        let callee_offset = if dual_entry_kernels {
+            task_offsets[task_id] + compiled_ff_codes[task_id].region_entry_offset.unwrap_or(0)
+        } else {
+            task_offsets[task_id]
+        };
+        native_kernel_offsets.push(callee_offset);
     }
     for (name, compiled) in &clock_alias_jits {
         append_native_code(

@@ -427,6 +427,7 @@ impl HotspotCode {
                 required_native_features: emitted.required_image_features,
                 #[cfg(target_arch = "aarch64")]
                 required_native_features: 0,
+                region_entry_offset: None,
             },
             caller_options.x86_options.diagnostics.perf_map,
         )?;

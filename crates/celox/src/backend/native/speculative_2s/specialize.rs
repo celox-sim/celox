@@ -2070,6 +2070,7 @@ fn emit_specialized_sir(
             all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
         ))]
         required_native_features: 0,
+        region_entry_offset: None,
     })
 }
 
