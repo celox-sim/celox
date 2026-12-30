@@ -938,6 +938,72 @@ fn settle_recovers_a_single_register_through_packed_slices() {
 }
 
 #[test]
+fn settle_coalesces_same_domain_multi_slice_lanes_sharing_inputs() {
+    let mut arena = SLTNodeArena::new();
+    let make_slice =
+        |arena: &mut SLTNodeArena<u32>, target: u32, bit: usize, shared_src: u32, lane_src: u32| {
+            let a = arena
+                .alloc(SLTNode::Input {
+                    variable: shared_src,
+                    index: Vec::new(),
+                    access: BitAccess::new(0, 0),
+                    signed: false,
+                })
+                .unwrap();
+            let b = arena
+                .alloc(SLTNode::Input {
+                    variable: lane_src,
+                    index: Vec::new(),
+                    access: BitAccess::new(bit, bit),
+                    signed: false,
+                })
+                .unwrap();
+            let expr = arena.alloc(SLTNode::Binary(a, BinaryOp::And, b)).unwrap();
+            let mut path = simple_path(arena, target, Some(shared_src));
+            path.target = LogicPathTarget::Var(VarAtomBase::new(target, bit, bit));
+            path.expr = expr;
+            path.sources = [
+                VarAtomBase::new(shared_src, 0, 0),
+                VarAtomBase::new(lane_src, bit, bit),
+            ]
+            .into_iter()
+            .collect();
+            path
+        };
+
+    // Two adjacent slices writing the same packed vector (11) from a shared
+    // clock-domain input (10) plus per-lane inputs (12, 13) coalesce within
+    // the 4x target_cost budget, while keeping an independent later partition
+    // (14) separate.
+    let s0 = make_slice(&mut arena, 11, 0, 10, 12);
+    let s1 = make_slice(&mut arena, 11, 1, 10, 13);
+    let other = simple_path(&mut arena, 14, Some(15));
+    let same_domain = partitioned_sort_with_cost(
+        vec![s0.clone(), s1.clone(), other.clone()],
+        &arena,
+        [(10, vec![1]), (12, vec![1]), (13, vec![1]), (15, vec![2])]
+            .into_iter()
+            .collect(),
+        3,
+    );
+    assert_eq!(same_domain.partitions.len(), 2);
+    assert_eq!(same_domain.partitions[0].writes, [11]);
+    assert_eq!(same_domain.partitions[1].writes, [14]);
+
+    // When the second slice depends on a different clock domain (vec![2]),
+    // the slices must NOT coalesce.
+    let diff_domain = partitioned_sort_with_cost(
+        vec![s0, s1, other],
+        &arena,
+        [(10, vec![1]), (12, vec![1]), (13, vec![2]), (15, vec![2])]
+            .into_iter()
+            .collect(),
+        3,
+    );
+    assert_eq!(diff_domain.partitions.len(), 3);
+}
+
+#[test]
 fn settle_tests_the_stored_join_before_running_its_readers() {
     let mut arena = SLTNodeArena::new();
     let mut join = simple_path(&mut arena, 11, Some(10));

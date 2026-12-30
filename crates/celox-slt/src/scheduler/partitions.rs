@@ -440,21 +440,42 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
         })
     };
     let origins = published_input_by_work(prepared, &partitioning, unpacked_element_widths);
-    // Propagate clock domains through single-driver acyclic paths. Unknown
-    // inputs and procedural or feedback outputs keep their ordinary cuts.
+    // Propagate clock domains through acyclic combinational paths, including
+    // disjoint bit-slice assignments into the same packed vector when every
+    // slice shares the same clock domain. Variables also written by an event
+    // domain (FF/external), cycles, effects, or processes keep ordinary cuts.
     let mut domains = partitioning.write_domains;
-    let mut driven = HashSet::default();
+    let mut comb_write_counts: HashMap<Addr, usize> = HashMap::default();
     let mut mixed = HashSet::default();
-    for path in input {
-        if let Some(target) = path.target.var()
-            && (!driven.insert(target.id) || domains.contains_key(&target.id))
-        {
-            mixed.insert(target.id);
+    for (id, path) in input.iter().enumerate() {
+        if let Some(target) = path.target.var() {
+            *comb_write_counts.entry(target.id).or_default() += 1;
+            if !matches!(path.target, LogicPathTarget::Var(_))
+                || domains.contains_key(&target.id)
+                || prepared.adj[id].contains(&id)
+                || !path.previous_sources.is_empty()
+                || path_has_effects(path)
+            {
+                mixed.insert(target.id);
+            }
+        }
+    }
+    for work in &prepared.scheduled_work {
+        if matches!(
+            work,
+            ScheduledWork::CombScc(_) | ScheduledWork::GuardedComb { .. }
+        ) {
+            for &id in work_paths(work) {
+                if let Some(target) = input[id].target.var() {
+                    mixed.insert(target.id);
+                }
+            }
         }
     }
     for target in &mixed {
         domains.remove(target);
     }
+    let mut multi_slice_domains: HashMap<Addr, Option<Vec<Addr>>> = HashMap::default();
     let mut path_domain = |work: &ScheduledWork| {
         let ScheduledWork::CombPath(id) = *work else {
             return None;
@@ -470,14 +491,43 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
         {
             return None;
         }
+        let total_slices = comb_write_counts.get(&target.id).copied().unwrap_or(1);
+        let is_multi_slice = total_slices > 1;
         let mut events = Vec::new();
         for source in path.sources.iter().chain(&path.address_sources) {
-            events.extend_from_slice(domains.get(&source.id)?);
+            let Some(src_events) = domains.get(&source.id).or_else(|| {
+                is_multi_slice
+                    .then(|| multi_slice_domains.get(&source.id).and_then(Option::as_ref))
+                    .flatten()
+            }) else {
+                if is_multi_slice {
+                    multi_slice_domains.insert(target.id, None);
+                }
+                return None;
+            };
+            events.extend_from_slice(src_events);
         }
         events.sort_unstable();
         events.dedup();
-        domains.insert(target.id, events.clone());
-        Some((path, target.id, events))
+        if !is_multi_slice {
+            domains.insert(target.id, events.clone());
+        } else {
+            // Keep multi-slice vectors out of whole-variable `domains` so
+            // single-driver consumers joining independent slice sources keep
+            // their partition boundary, while allowing same-domain multi-slice
+            // vector lanes to track their common clock domain across wider
+            // slice reads.
+            match multi_slice_domains.get_mut(&target.id) {
+                None => {
+                    multi_slice_domains.insert(target.id, Some(events.clone()));
+                }
+                Some(entry) if entry.as_ref() != Some(&events) => {
+                    *entry = None;
+                }
+                Some(_) => {}
+            }
+        }
+        Some((path, target.id, events, is_multi_slice))
     };
     // Values touched by this run and the domain of the path touching each.
     let mut group_values = HashMap::default();
@@ -496,14 +546,20 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
         // Keep connected paths and fanout from the same signal straight-line
         // when they are activated by the same set of events. Independent
         // registers on one busy clock can still change independently.
-        let extend = domain_path.as_ref().is_some_and(|(path, _, events)| {
-            !events.is_empty()
-                && path
+        let extend = domain_path
+            .as_ref()
+            .is_some_and(|(path, output, events, is_multi_slice)| {
+                let shares_source = path
                     .sources
                     .iter()
                     .chain(&path.address_sources)
-                    .any(|src| group_values.get(&src.id) == Some(events))
-        });
+                    .any(|src| group_values.get(&src.id) == Some(events));
+                !events.is_empty()
+                    && shares_source
+                    && (!*is_multi_slice
+                        || (cost < partitioning.target_cost.saturating_mul(4)
+                            && group_values.get(output) == Some(events)))
+            });
         if first_work.is_empty()
             || (!held[index]
                 && ((cost >= partitioning.target_cost && !extend && !inside_fanout[index])
@@ -514,7 +570,7 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
             cost = 0;
             group_values.clear();
         }
-        if let Some((path, output, events)) = domain_path {
+        if let Some((path, output, events, _)) = domain_path {
             for src in path.sources.iter().chain(&path.address_sources) {
                 group_values.insert(src.id, events.clone());
             }
