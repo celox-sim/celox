@@ -1133,12 +1133,15 @@ pub(super) fn negated_reduction_from_text(text: &str) -> Option<UnaryOp> {
     }
 }
 
-/// The constant unary operation `text` applies to `expr`: a negated
-/// reduction is the complement of the reduction (11.4.9).
+/// Build the constant unary expression that applies `text` to `expr`.
+///
+/// Negate the one-bit reduction with logical NOT in both expression
+/// forms. Bitwise NOT would widen the reduction to the surrounding
+/// context before inverting it, as in an explicit `~(|x)` (11.6).
 pub(super) fn unary_const_expr_from_text(text: &str, expr: ConstExpr) -> Option<ConstExpr> {
     if let Some(op) = negated_reduction_from_text(text) {
         return Some(ConstExpr::Unary {
-            op: UnaryOp::BitNot,
+            op: UnaryOp::LogicNot,
             expr: Box::new(ConstExpr::Unary {
                 op,
                 expr: Box::new(expr),
@@ -1155,7 +1158,7 @@ pub(super) fn unary_expr_from_text(text: &str, expr: Expr) -> Option<Expr> {
     let reduction = negated_reduction_from_text(text);
     if let Some(op) = reduction {
         return Some(Expr::Unary {
-            op: UnaryOp::BitNot,
+            op: UnaryOp::LogicNot,
             expr: Box::new(Expr::Unary {
                 op,
                 expr: Box::new(expr),

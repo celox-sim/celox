@@ -923,6 +923,12 @@ add = ["interpreter", "tiered"]
 [sv.cases."operators::multibit_logical_and_resolves_each_operand"]
 add = ["native-image", "interpreter", "tiered"]
 
+[sv.cases."operators::inverted_reduction_width"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."operators::inverted_reduction_width_four_state"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."operators::signing_functions_preserve_operand_evaluation"]
 add = ["interpreter", "tiered"]
 

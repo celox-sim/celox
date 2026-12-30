@@ -69,6 +69,70 @@
   (assert_eq eq 0)
   (assert_eq ne 1))
 
+(case inverted_reduction_width
+  (source "reductions.sv" #"
+module Top(input bit [3:0] x, output logic [3:0] nor_y, nand_y, xnor_y, alt_y,
+           output logic [3:0] sum, shifted, bitwise_y, constant_y,
+           output logic [71:0] wide_nor, output logic signed [3:0] signed_nor);
+    localparam logic [3:0] C = ~|4'b1001;
+    assign constant_y = C;
+    assign nor_y = ~|x;
+    assign wide_nor = ~|x;
+    assign signed_nor = ~|x;
+    assign nand_y = ~&x;
+    assign xnor_y = ~^x;
+    assign alt_y = ^~x;
+    assign sum = 4'd5 + (~|x);
+    assign shifted = (~|x) << 1;
+    assign bitwise_y = ~(|x);
+endmodule
+"#)
+  (top Top)
+  (modify (set x 9))
+  (assert_eq nor_y 0) (assert_eq nand_y 1) (assert_eq xnor_y 1) (assert_eq alt_y 1)
+  (assert_eq sum 5) (assert_eq shifted 0) (assert_eq bitwise_y 14) (assert_eq constant_y 0)
+  (assert_eq wide_nor 0) (assert_eq signed_nor 0)
+  (modify (set x 0))
+  (assert_eq wide_nor 1) (assert_eq signed_nor 1)
+  (assert_eq nor_y 1) (assert_eq sum 6) (assert_eq shifted 2) (assert_eq bitwise_y 15)
+  (modify (set x 15)) (assert_eq nand_y 0)
+  (modify (set x 1)) (assert_eq xnor_y 0) (assert_eq alt_y 0))
+
+(case inverted_reduction_width_four_state
+  (four_state)
+  (source "reductions.sv" #"
+module Top(input logic [3:0] x, output logic [3:0] nor_y, nand_y, xnor_y, alt_y, sum, shifted,
+           output logic [3:0] nor_x, nor_ctrl, nand_x, xnor_x);
+    localparam logic [3:0] C_NOR_X = ~|4'b000x;
+    localparam logic [3:0] C_NOR_CTRL = ~|4'b100x;
+    localparam logic [3:0] C_NAND_X = ~&4'b111x;
+    localparam logic [3:0] C_XNOR_X = ~^4'b000x;
+    assign nor_x = C_NOR_X;
+    assign nor_ctrl = C_NOR_CTRL;
+    assign nand_x = C_NAND_X;
+    assign xnor_x = C_XNOR_X;
+    assign nor_y = ~|x;
+    assign nand_y = ~&x;
+    assign xnor_y = ~^x;
+    assign alt_y = ^~x;
+    assign sum = 4'd5 + (~|x);
+    assign shifted = (~|x) << 1;
+endmodule
+"#)
+  (top Top)
+  (modify (set x 9))
+  (assert_eq nor_x (fourstate 1 1)) (assert_eq nor_ctrl 0)
+  (assert_eq nand_x (fourstate 1 1)) (assert_eq xnor_x (fourstate 1 1))
+  (assert_eq nor_y 0) (assert_eq nand_y 1) (assert_eq xnor_y 1) (assert_eq alt_y 1)
+  (assert_eq sum 5) (assert_eq shifted 0)
+  (modify (set x (fourstate 1 1)))
+  (assert_eq sum (fourstate 15 15)) (assert_eq shifted (fourstate 2 2))
+  (assert_eq nor_y (fourstate 1 1)) (assert_eq nand_y 1)
+  (assert_eq xnor_y (fourstate 1 1)) (assert_eq alt_y (fourstate 1 1))
+  (modify (set x (fourstate 14 1)))
+  (assert_eq nor_y 0) (assert_eq nand_y (fourstate 1 1))
+  (assert_eq xnor_y (fourstate 1 1)) (assert_eq alt_y (fourstate 1 1)))
+
 (case simulates_systemverilog_case_equality_operators
   (four_state)
   (source "case_equality.sv" #"
