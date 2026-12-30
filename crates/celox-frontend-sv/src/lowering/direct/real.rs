@@ -197,14 +197,18 @@ impl Context<'_> {
                         return Some(resize(self.operand(arg)?, width, false));
                     }
                     F::Itor => {
-                        let value = self.expr(arg, Some(32))?;
-                        return Some(from_integer(
-                            Expr {
-                                signed: true,
-                                ..value
-                            },
-                            p,
-                        ));
+                        let arg = self.prepare(arg, self.four_state)?;
+                        let value = if let Some(from) = self.precision(&arg) {
+                            integer(self.real_value(&arg, from)?, from, 32, true, true)
+                        } else {
+                            // Evaluate the argument self-determined, size it
+                            // with its own signedness, then interpret the
+                            // 32-bit integer formal as signed.
+                            let value = self.operand(&arg)?;
+                            let signed = value.signed;
+                            resize(resize(value, 32, signed), 32, true)
+                        };
+                        return Some(from_integer(value, p));
                     }
                     F::Realtime => {
                         let ticks = Expr {
