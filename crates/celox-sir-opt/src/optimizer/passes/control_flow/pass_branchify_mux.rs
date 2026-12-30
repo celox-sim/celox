@@ -42,7 +42,7 @@ use local_mux::{
     removable_defs_after_head_restore, writes_state_opaquely,
 };
 use path_facts::{
-    facts_on_edge, indexed_incoming_edges, known_condition_truth, predicate_key,
+    FactInterner, PrecomputedTerminator, indexed_incoming_edges, predicate_key,
     resolve_boolean_alias,
 };
 #[cfg(test)]
@@ -151,7 +151,11 @@ struct ControlledMovedInstruction {
 }
 
 struct PathFacts {
-    entry_facts: HashMap<BlockId, HashMap<PathFactKey, bool>>,
+    interner: FactInterner,
+    entry_facts: Vec<Vec<(u32, bool)>>,
+    block_indices: HashMap<BlockId, usize>,
+    terminators: Vec<PrecomputedTerminator>,
+    filtered_conditions: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -952,16 +956,45 @@ impl PathFacts {
         indexed_incoming: &[Vec<(BlockId, Option<bool>)>],
         allowed_conditions: Option<&HashSet<RegisterId>>,
     ) -> Self {
-        let mut entry_facts = HashMap::<BlockId, HashMap<PathFactKey, bool>>::default();
-        for &block_id in &graph.block_ids {
-            entry_facts.insert(block_id, HashMap::default());
+        let block_count = graph.block_ids.len();
+        let mut block_indices = HashMap::<BlockId, usize>::default();
+        block_indices.reserve(block_count);
+        for (idx, &block_id) in graph.block_ids.iter().enumerate() {
+            block_indices.insert(block_id, idx);
         }
+
+        let mut interner = FactInterner::default();
+        let mut terminators = Vec::with_capacity(block_count);
+        for &block_id in &graph.block_ids {
+            terminators.push(path_facts::precompute_terminator(
+                eu,
+                def_locations,
+                block_id,
+                allowed_conditions,
+                &mut interner,
+            ));
+        }
+
+        let incoming_idx: Vec<Vec<(usize, Option<bool>)>> = indexed_incoming
+            .iter()
+            .map(|edges| {
+                edges
+                    .iter()
+                    .filter_map(|&(pred_id, truth)| {
+                        block_indices.get(&pred_id).map(|&idx| (idx, truth))
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let mut entry_facts: Vec<Vec<(u32, bool)>> = vec![Vec::new(); block_count];
+        let mut scratch: Vec<(u32, bool)> = Vec::new();
 
         // Each queued block propagates its latest facts. Several incoming
         // changes before that visit need only one propagation, including when
         // the block is already in the initial worklist.
-        let mut worklist = VecDeque::from_iter(0..graph.block_ids.len());
-        let mut queued = vec![true; graph.block_ids.len()];
+        let mut worklist = VecDeque::from_iter(0..block_count);
+        let mut queued = vec![true; block_count];
         while let Some(predecessor) = worklist.pop_front() {
             queued[predecessor] = false;
             for &target_index in &graph.successors[predecessor] {
@@ -969,31 +1002,44 @@ impl PathFacts {
                 if target == eu.entry_block_id {
                     continue;
                 }
-                let mut intersection: Option<HashMap<PathFactKey, bool>> = None;
-                for &(edge_predecessor, edge_truth) in &indexed_incoming[target_index] {
-                    let facts = &entry_facts[&edge_predecessor];
-                    let Some(edge_facts) = facts_on_edge(
-                        eu,
-                        def_locations,
-                        edge_predecessor,
+                let mut has_intersection = false;
+                scratch.clear();
+                for &(edge_pred_idx, edge_truth) in &incoming_idx[target_index] {
+                    let Some((added_len, added)) = path_facts::edge_added_facts(
+                        &terminators[edge_pred_idx],
                         target,
                         edge_truth,
-                        facts,
-                        allowed_conditions,
                     ) else {
                         continue;
                     };
-                    if let Some(current) = intersection.as_mut() {
-                        current.retain(|register, value| edge_facts.get(register) == Some(value));
+                    let pred_facts = &entry_facts[edge_pred_idx];
+                    let added_slice = &added[..added_len];
+                    if path_facts::edge_has_contradiction(pred_facts, added_slice) {
+                        continue;
+                    }
+                    if !has_intersection {
+                        has_intersection = true;
+                        scratch.clear();
+                        scratch.extend_from_slice(pred_facts);
+                        for &(key, value) in added_slice {
+                            path_facts::insert_sorted(&mut scratch, key, value);
+                        }
                     } else {
-                        intersection = Some(edge_facts);
+                        scratch.retain(|&(key, value)| {
+                            path_facts::lookup_edge_fact(pred_facts, added_slice, key)
+                                == Some(value)
+                        });
+                    }
+                    if scratch.is_empty() {
+                        break;
                     }
                 }
-                let Some(next) = intersection else {
+                if !has_intersection {
                     continue;
-                };
-                if entry_facts[&target] != next {
-                    entry_facts.insert(target, next);
+                }
+                if entry_facts[target_index] != scratch {
+                    entry_facts[target_index].clear();
+                    entry_facts[target_index].extend_from_slice(&scratch);
                     if !queued[target_index] {
                         queued[target_index] = true;
                         worklist.push_back(target_index);
@@ -1002,28 +1048,67 @@ impl PathFacts {
             }
         }
 
-        Self { entry_facts }
+        Self {
+            interner,
+            entry_facts,
+            block_indices,
+            terminators,
+            filtered_conditions: allowed_conditions.is_some(),
+        }
     }
 
-    fn facts_on_edge(
+    fn known_condition_on_edge(
         &self,
         eu: &ExecutionUnit<RegionedAbsoluteAddr>,
         def_locations: &HashMap<RegisterId, (BlockId, usize)>,
         predecessor: BlockId,
         target: BlockId,
         edge_truth: Option<bool>,
+        condition: RegisterId,
         allowed_conditions: Option<&HashSet<RegisterId>>,
-    ) -> Option<HashMap<PathFactKey, bool>> {
-        let facts = self.entry_facts.get(&predecessor)?;
-        facts_on_edge(
-            eu,
-            def_locations,
-            predecessor,
-            target,
-            edge_truth,
-            facts,
-            allowed_conditions,
-        )
+    ) -> Option<bool> {
+        let &pred_idx = self.block_indices.get(&predecessor)?;
+        let pred_facts = &self.entry_facts[pred_idx];
+        if self.filtered_conditions == allowed_conditions.is_some() {
+            let (added_len, added) =
+                path_facts::edge_added_facts(&self.terminators[pred_idx], target, edge_truth)?;
+            let added_slice = &added[..added_len];
+            if path_facts::edge_has_contradiction(pred_facts, added_slice) {
+                return None;
+            }
+            path_facts::known_condition_truth_compact(
+                eu,
+                def_locations,
+                &self.interner,
+                pred_facts,
+                added_slice,
+                condition,
+                allowed_conditions,
+            )
+        } else {
+            // Fallback when the query uses a different allowed_conditions
+            // filter than the precomputed terminators.
+            let mut facts: HashMap<PathFactKey, bool> = pred_facts
+                .iter()
+                .map(|&(id, value)| (self.interner.get(id).clone(), value))
+                .collect();
+            let edge = path_facts::facts_on_edge_map(
+                eu,
+                def_locations,
+                predecessor,
+                target,
+                edge_truth,
+                &mut facts,
+                allowed_conditions,
+            )?;
+            path_facts::known_condition_truth_map(
+                eu,
+                def_locations,
+                edge,
+                condition,
+                allowed_conditions,
+            )
+        }
     }
 }
 

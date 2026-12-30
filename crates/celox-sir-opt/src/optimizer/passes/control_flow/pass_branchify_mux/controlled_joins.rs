@@ -290,16 +290,15 @@ fn plan_controlled_join_mux(
         // identify which occurrence controls this edge: a CFG-only walk sees
         // infeasible paths that flip the same SSA boolean later.  Derive the
         // Mux's truth value from the actual incoming edge facts instead.
-        let facts = cfg.path_facts.facts_on_edge(
+        let selected = cfg.path_facts.known_condition_on_edge(
             eu,
             def_locations,
             predecessor,
             join,
             edge_truth,
+            condition,
             allowed_conditions,
         )?;
-        let selected =
-            known_condition_truth(eu, def_locations, &facts, condition, allowed_conditions)?;
         let selected_value = if selected { true_val } else { false_val };
         for definition in controlled_value_availability(
             eu,
@@ -501,10 +500,15 @@ fn plan_path_conditioned_join_mux(
         if !seen_predecessors.insert(predecessor) || predecessor == join {
             return None;
         }
-        let facts =
-            cfg.path_facts
-                .facts_on_edge(eu, def_locations, predecessor, join, edge_truth, None)?;
-        let condition_truth = known_condition_truth(eu, def_locations, &facts, *condition, None)?;
+        let condition_truth = cfg.path_facts.known_condition_on_edge(
+            eu,
+            def_locations,
+            predecessor,
+            join,
+            edge_truth,
+            *condition,
+            None,
+        )?;
         let select_true = condition_truth ^ condition_inverted;
         let selected_value = if select_true { true_val } else { false_val };
         let def_block = def_blocks.get(&selected_value)?;
