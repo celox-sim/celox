@@ -493,6 +493,23 @@ pub(super) fn lower_class(
     let outer_type_aliases = type_aliases;
     let outer_item_dimensions = item_dimensions;
     let outer_literals = literals;
+    // Static methods lowered for constant evaluation run before
+    // `specializations::collect` (and after `declare_scopes` invalidates
+    // earlier specializations). Ensure a non-parameterized class has its
+    // specialization built so `scope`/`body_scope` inherit its bases.
+    if classes::specializations::lookup(session, name).is_none()
+        && !session.class_specializations_frozen
+        && classes::is_declared(tree, session, name)
+        && !classes::is_parameterized(tree, session, name)
+    {
+        let _ = classes::specializations::specialize_if_ready(
+            tree,
+            session,
+            name,
+            &[],
+            item_dimensions,
+        );
+    }
     // A specialization's methods see its parameters (IEEE 1800-2023 8.25).
     let (declaration_env, type_aliases) =
         classes::specializations::scope(session, name, declaration_env, type_aliases);

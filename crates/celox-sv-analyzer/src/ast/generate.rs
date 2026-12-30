@@ -2008,14 +2008,25 @@ impl<'a> Elaborator<'a, '_> {
                     }
                 }
             }
-            let mut aliases = types::type_aliases_of_generate_scope(
-                &self.tree,
-                self.session,
-                children,
-                &scope.env,
-                &self.aliases,
-                &scope.path,
-            )?;
+            let mut aliases = if block_parameters.is_empty() {
+                types::type_aliases_of_generate_scope(
+                    &self.tree,
+                    self.session,
+                    children,
+                    &scope.env,
+                    &self.aliases,
+                    &scope.path,
+                )?
+            } else {
+                types::type_aliases_of_generate_scope_deferred(
+                    &self.tree,
+                    self.session,
+                    children,
+                    &scope.env,
+                    &self.aliases,
+                    &scope.path,
+                )?
+            };
             let enums = parameters::enum_member_constants_from_items(
                 &self.tree,
                 self.session,
@@ -2032,12 +2043,15 @@ impl<'a> Elaborator<'a, '_> {
                     )));
                 }
                 forget_variable(&mut scope.env, &name);
-                let ty = aliases
-                    .get(&name)
-                    .ok_or_else(|| {
-                        unsupported(format!("unresolved generate-local typedef `{name}`"))
-                    })?
-                    .clone();
+                let Some(ty) = aliases.get(&name).cloned() else {
+                    if !block_parameters.is_empty() {
+                        deferred.push(name);
+                        continue;
+                    }
+                    return Err(unsupported(format!(
+                        "unresolved generate-local typedef `{name}`"
+                    )));
+                };
                 // Freeze definition-site dimensions before a nested block or
                 // another loop iteration shadows the names in their bounds.
                 let ty = procedural::scoped_type(ty, &scope.env);
@@ -2090,6 +2104,26 @@ impl<'a> Elaborator<'a, '_> {
         let declared_before = declared.clone();
         self.constants_and_signal_types(children, &mut scope, &mut declared)?;
         if !deferred.is_empty() {
+            let mut merged_literals = (*self.session.scope_parameter_literals).clone();
+            for name in scope.shadowed.iter().chain(scope.names.keys()) {
+                merged_literals.remove(name);
+            }
+            merged_literals.extend(scope.literals.clone());
+            let mut merged_constant_types = self.session.scope_constant_types.clone();
+            for name in scope.shadowed.iter().chain(scope.names.keys()) {
+                merged_constant_types.remove(name);
+            }
+            for (name, binding) in scope.constant_types.iter() {
+                merged_constant_types.insert(name.clone(), binding.clone());
+            }
+            let previous_literals = std::mem::replace(
+                &mut self.session.scope_parameter_literals,
+                merged_literals.into(),
+            );
+            let previous_constant_types = std::mem::replace(
+                &mut self.session.scope_constant_types,
+                merged_constant_types,
+            );
             let aliases = types::type_aliases_of_generate_scope(
                 &self.tree,
                 self.session,
@@ -2097,7 +2131,10 @@ impl<'a> Elaborator<'a, '_> {
                 &scope.env,
                 &self.aliases,
                 &scope.path,
-            )?;
+            );
+            self.session.scope_parameter_literals = previous_literals;
+            self.session.scope_constant_types = previous_constant_types;
+            let aliases = aliases?;
             let mut resolved = self.aliases.clone().into_owned();
             for name in deferred {
                 let ty = procedural::scoped_type(
@@ -2116,6 +2153,9 @@ impl<'a> Elaborator<'a, '_> {
                 }
                 let qualified = format!("{}.{}", scope.path, scope_component(&name));
                 scope.qualified_types.insert(qualified.clone(), ty.clone());
+                scope.names.insert(name.clone(), qualified.clone());
+                scope.imports.insert(name.clone(), qualified.clone());
+                Arc::make_mut(&mut scope.shadowed).insert(name.clone());
                 resolved.insert(qualified, ty.clone());
                 resolved.insert(name, ty);
             }

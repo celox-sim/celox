@@ -118,6 +118,14 @@ pub(crate) struct Session {
     /// program with its parameter values, which declares types of its own
     /// (see [`types::unit_scope`]). `None` for packages.
     pub(super) scope: Option<Arc<str>>,
+    /// Retained non-numeric parameter literals (four-state, wide, string, real)
+    /// visible in the scope currently being elaborated, for class parameter
+    /// actuals and defaults (IEEE 1800-2023 6.20.2, 8.25).
+    pub(super) scope_parameter_literals: SharedMap<Expr>,
+    /// Declaration types of scalar parameters and enumerators visible in the
+    /// scope currently being elaborated, for classifying 2-state vs 4-state
+    /// class parameter actuals (IEEE 1800-2023 6.20.2, 8.25).
+    pub(super) scope_constant_types: ConstantTypes,
     pub(super) expression_types: expression_types::Memo,
     /// The types found during the outermost type query that runs, see
     /// [`expression_types::Query`].

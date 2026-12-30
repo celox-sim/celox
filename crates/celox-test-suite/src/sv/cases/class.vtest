@@ -9633,3 +9633,274 @@ endmodule
   (assert_eq const_param 11)
   (assert_eq derived_method 13)
   (assert_eq member_method 13))
+
+; IEEE 1800-2023 6.18, 8.25: a module typedef naming a class-scoped typedef
+; whose bounds depend on module parameters or enum constants resolves after
+; those enclosing constants are bound.
+(case module_typedef_names_class_scoped_typedef_using_module_constants
+  (source "module_typedef_class_scoped.sv" #"
+module Top(output int wu, output int wue, output int wud);
+    localparam int W = 8;
+    typedef enum int { E = 12 } e_t;
+    class C #(int N = 1);
+        typedef bit [W-1:0] T;
+        typedef bit [E-1:0] TE;
+    endclass
+    class D extends C#();
+        typedef T DT;
+    endclass
+    typedef C#()::T U;
+    typedef C#()::TE UE;
+    typedef D::DT UD;
+    U u;
+    UE ue;
+    UD ud;
+    initial begin
+        wu = $bits(u);
+        wue = $bits(ue);
+        wud = $bits(ud);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq wu 8)
+  (assert_eq wue 12)
+  (assert_eq wud 8))
+
+; IEEE 1800-2023 6.20.2, 8.25: named four-state and string constants from
+; modules, packages, and generate blocks work as class parameter actuals and
+; defaults, including compound four-state expressions.
+(case class_parameter_named_four_state_and_string_actuals
+  (four_state)
+  (source "class_param_named_4state_string.sv" #"
+package p;
+    localparam logic [1:0] PX = 2'bxz;
+    localparam string PMSG = "pkg_string_longer_than_16_bytes";
+    class PC #(logic [1:0] N = PX, string S = PMSG);
+        static function logic [1:0] get_n(); return N; endfunction
+        static function string get_s(); return S; endfunction
+    endclass
+endpackage
+module Top(output bit ok);
+    localparam logic [1:0] X = 2'bxx;
+    localparam string MSG = "hello_world_longer_than_16_bytes";
+    class C #(logic [1:0] N = 0);
+        static function logic [1:0] get(); return N; endfunction
+    endclass
+    class CS #(string S = "");
+        static function string get(); return S; endfunction
+    endclass
+    class CD #(logic [1:0] N = X);
+        static function logic [1:0] get(); return N; endfunction
+    endclass
+    C#(X) h1;
+    C#(X | 2'b01) h2;
+    C#(~X) h3;
+    CS#(MSG) hs;
+    CD#() hd;
+    p::PC#() pdef;
+    p::PC#(X, MSG) pmod;
+    bit gen_ok;
+    if (1) begin : g
+        localparam logic [1:0] GX = 2'b1x;
+        typedef p::PC#(GX, MSG) Tgx;
+        initial gen_ok = (Tgx::get_n() === 2'b1x) && (Tgx::get_s() == MSG);
+    end
+    initial begin
+        #1;
+        ok = (h1.get() === 2'bxx)
+          && (h2.get() === 2'bx1)
+          && (h3.get() === 2'bxx)
+          && (hd.get() === 2'bxx)
+          && (pdef.get_n() === 2'bxz)
+          && (pmod.get_n() === 2'bxx)
+          && (hs.get() == MSG)
+          && (pdef.get_s() == p::PMSG)
+          && (pmod.get_s() == MSG)
+          && gen_ok;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq ok 1))
+
+; IEEE 1800-2023 6.20.2, 8.25: an untyped class value parameter takes the
+; two-state, four-state, or string type of its actual and distinguishes
+; specializations accordingly, while a typed formal shares one specialization.
+(case untyped_class_value_parameter_distinguishes_two_state_four_state_and_string
+  (four_state)
+  (source "class_param_untyped_state_kind.sv" #"
+package p;
+    class PC #(parameter V = 0);
+        static int s;
+        typedef type(V) v_t;
+    endclass
+endpackage
+module Top(output bit ok);
+    localparam bit [3:0] B = 4'd5;
+    localparam logic [3:0] L = 4'd5;
+    localparam string S = "ab";
+    localparam string LS = "hello_world_longer_than_16_bytes";
+    class C #(parameter V = 0);
+        static int s;
+        typedef type(V) v_t;
+    endclass
+    class T #(int N = 0);
+        static int s;
+    endclass
+    typedef C#(bit'(1)) Cb;
+    typedef C#(logic'(1)) Cl;
+    typedef C#(int'(1)) Ci;
+    typedef C#(integer'(1)) Cig;
+    typedef C#(B) Cnb;
+    typedef C#(L) Cnl;
+    typedef C#(S) Cs;
+    typedef C#("ab") Cbits;
+    typedef C#(LS) Cls;
+    typedef T#(bit'(1)) Tb;
+    typedef T#(logic'(1)) Tl;
+    Cb::v_t v_bit;
+    Cl::v_t v_logic;
+    Cnb::v_t v_nbit;
+    Cnl::v_t v_nlogic;
+    Cs::v_t v_str;
+    Cls::v_t v_lstr;
+    bit gen_ok;
+    if (1) begin : g
+        localparam bit [1:0] GB = 2'b10;
+        typedef p::PC#(GB) Tgb;
+        typedef p::PC#(2'b10) Tgl;
+        initial begin
+            Tgb::s = 7;
+            Tgl::s = 8;
+            gen_ok = (Tgb::s == 7) && (Tgl::s == 8);
+        end
+    end
+    initial begin
+        #1;
+        Cb::s = 10; Cl::s = 20;
+        Ci::s = 30; Cig::s = 40;
+        Cnb::s = 50; Cnl::s = 60;
+        Cs::s = 70; Cbits::s = 80; Cls::s = 90;
+        Tb::s = 100; Tl::s = 200;
+        v_bit = 'x; v_logic = 'x;
+        v_nbit = 'x; v_nlogic = 'x;
+        v_str = S; v_lstr = LS;
+        ok = (Cb::s == 10) && (Cl::s == 20)
+          && (Ci::s == 30) && (Cig::s == 40)
+          && (Cnb::s == 50) && (Cnl::s == 60)
+          && (Cs::s == 70) && (Cbits::s == 80) && (Cls::s == 90)
+          && (Tb::s == 200) && (Tl::s == 200)
+          && (v_bit === 1'b0) && (v_logic === 1'bx)
+          && (v_nbit === 4'b0000) && (v_nlogic === 4'bxxxx)
+          && (v_str == "ab") && (v_lstr == LS)
+          && gen_ok;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq ok 1))
+
+; IEEE 1800-2023 6.20.2, 8.25: forwarding class parameters to base classes,
+; type parameter defaults, and inherited body declarations preserves two-state,
+; four-state, and long string types and values.
+(case derived_class_preserves_forwarded_parameter_kinds_and_literals
+  (four_state)
+  (source "class_param_derived_forwarding.sv" #"
+package p;
+    class PBase #(
+        parameter V = 0,
+        logic [1:0] X = 2'b00,
+        string S = ""
+    );
+        static int s;
+        typedef type(V) v_t;
+        static function logic [1:0] get_x(); return X; endfunction
+        static function string get_s(); return S; endfunction
+    endclass
+    class PDerived #(
+        parameter V = 0,
+        logic [1:0] X = 2'b1x,
+        string S = "pkg_forwarded_string_over_16_bytes"
+    ) extends PBase#(V, X, S);
+        localparam logic [1:0] X2 = X;
+        localparam string S2 = S;
+        static function logic [1:0] get_x2(); return X2; endfunction
+        static function string get_s2(); return S2; endfunction
+    endclass
+endpackage
+module Top(output bit ok);
+    class Base #(parameter V = 0);
+        static int s;
+        typedef type(V) v_t;
+    endclass
+    class Derived #(parameter V = 0) extends Base#(V);
+    endclass
+    class DerivedBody #(parameter W = 0) extends Base#(W);
+        typedef type(V) inherited_v_t;
+        localparam V2 = V;
+        typedef type(V2) copied_v_t;
+    endclass
+    class WithDefault #(parameter V = 0, type T = Base#(V), type VT = type(V));
+        typedef T::v_t base_v_t;
+    endclass
+
+    typedef Derived#(bit'(1)) Db;
+    typedef Derived#(logic'(1)) Dl;
+    typedef DerivedBody#(bit'(1)) Dbb;
+    typedef DerivedBody#(logic'(1)) Dbl;
+    typedef WithDefault#(bit'(1)) Wdb;
+    typedef WithDefault#(logic'(1)) Wdl;
+    typedef Wdb::T WdbT;
+    typedef Wdl::T WdlT;
+    typedef p::PDerived#(bit'(1)) Pdb;
+    typedef p::PDerived#(logic'(1)) Pdl;
+
+    Db::v_t db_v;
+    Dl::v_t dl_v;
+    Dbb::inherited_v_t dbb_iv;
+    Dbl::inherited_v_t dbl_iv;
+    Dbb::copied_v_t dbb_cv;
+    Dbl::copied_v_t dbl_cv;
+    Wdb::VT wdb_vt;
+    Wdl::VT wdl_vt;
+    Wdb::base_v_t wdb_bv;
+    Wdl::base_v_t wdl_bv;
+    Pdb::v_t pdb_v;
+    Pdl::v_t pdl_v;
+
+    initial begin
+        Db::s = 11;
+        Dl::s = 22;
+        Pdb::s = 33;
+        Pdl::s = 44;
+        db_v = 'x;
+        dl_v = 'x;
+        dbb_iv = 'x;
+        dbl_iv = 'x;
+        dbb_cv = 'x;
+        dbl_cv = 'x;
+        wdb_vt = 'x;
+        wdl_vt = 'x;
+        wdb_bv = 'x;
+        wdl_bv = 'x;
+        pdb_v = 'x;
+        pdl_v = 'x;
+        ok = (Db::s == 11) && (Dl::s == 22)
+          && (Base#(bit'(1))::s == 11) && (Base#(logic'(1))::s == 22)
+          && (WdbT::s == 11) && (WdlT::s == 22)
+          && (Pdb::s == 33) && (Pdl::s == 44)
+          && (db_v === 1'b0) && (dl_v === 1'bx)
+          && (dbb_iv === 1'b0) && (dbl_iv === 1'bx)
+          && (dbb_cv === 1'b0) && (dbl_cv === 1'bx)
+          && (wdb_vt === 1'b0) && (wdl_vt === 1'bx)
+          && (wdb_bv === 1'b0) && (wdl_bv === 1'bx)
+          && (pdb_v === 1'b0) && (pdl_v === 1'bx)
+          && (Pdb::get_x() === 2'b1x) && (Pdb::get_x2() === 2'b1x)
+          && (Pdb::get_s() == "pkg_forwarded_string_over_16_bytes")
+          && (Pdb::get_s2() == "pkg_forwarded_string_over_16_bytes");
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq ok 1))

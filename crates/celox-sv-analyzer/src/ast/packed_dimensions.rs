@@ -72,6 +72,10 @@ pub(super) struct PackedDimensions {
     /// The frozen declaration types of visible enumerators and scalar
     /// parameters, independent of their numeric values.
     pub(super) constant_types: ConstantTypes,
+    /// Whether `constant_types` and `parameter_values` already incorporate the
+    /// enclosing scope and active class lineage, so an empty table reflects
+    /// shadowing rather than an uninitialized lookup context.
+    pub(super) constant_types_bound: bool,
     /// Inside a class specialization, the tables of the scope around the
     /// class, before the specialization's parameters were added.
     pub(super) class_base: Option<ClassBase>,
@@ -188,6 +192,7 @@ impl PackedDimensions {
             member_indices: empty.member_indices.clone(),
             last_indices: empty.last_indices.clone(),
             constant_types: empty.constant_types.clone(),
+            constant_types_bound: false,
             class_base: None,
             class_static_members: empty.class_static_members.clone(),
             declared_values: false,

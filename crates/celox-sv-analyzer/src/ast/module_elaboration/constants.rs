@@ -135,6 +135,7 @@ impl ScopeElaboration<'_> {
         // Its classes see the constants it imports from the start, before
         // its own are known.
         self.const_env = self.imported.const_env.clone().into();
+        self.sync_parameter_literals(session, HashMap::default());
         self.type_aliases = type_aliases_from_scope(syntax_tree, session)?.into();
         self.declare_class_scopes(syntax_tree, session);
         // Constant functions see the module constants known so far, by
@@ -185,13 +186,14 @@ impl ScopeElaboration<'_> {
         // scope (IEEE 1800-2023 26.3): bind the scope's parameters with the
         // imported constants, as the second pass below does.
         self.const_env = self.imported.const_env.clone().into();
-        parameters::extend_const_env_with_imported_parameters(
+        let literals = parameters::extend_const_env_with_imported_parameters(
             syntax_tree,
             session,
             &mut self.const_env,
             &self.parameters,
             &self.imported.parameter_values,
         );
+        self.sync_parameter_literals(session, literals);
         // A virtual interface's signature can omit a default or supply a
         // value converted by the declared parameter type. Its subroutines
         // are bound with all values explicit (25.9). Give their types the
@@ -239,8 +241,12 @@ impl ScopeElaboration<'_> {
         let self_contained = self_contained && !DISABLE_REUSE.get();
         let initial = self_contained.then(|| self.const_env.clone());
         self.declare_class_scopes(syntax_tree, session);
-        self.type_aliases =
-            type_aliases_from_scope_with_env(syntax_tree, session, &self.const_env)?.into();
+        self.type_aliases = types::type_aliases_from_scope_with_env_deferred(
+            syntax_tree,
+            session,
+            &self.const_env,
+        )?
+        .into();
         self.declare_class_scopes(syntax_tree, session);
         // The elements of the array parameters are constants of the scope
         // also for the declarations bound before the array parameters are
@@ -273,11 +279,16 @@ impl ScopeElaboration<'_> {
         }
         self.enum_constants
             .extend_missing(&self.imported.enum_constants);
+        session.scope_constant_types = self.constant_types();
         self.declare_class_scopes(syntax_tree, session);
         // Alias ranges may themselves contain casts sized by enum members.
         // Rebuild them before assigning declared parameter widths.
-        self.type_aliases =
-            type_aliases_from_scope_with_env(syntax_tree, session, &self.const_env)?.into();
+        self.type_aliases = types::type_aliases_from_scope_with_env_deferred(
+            syntax_tree,
+            session,
+            &self.const_env,
+        )?
+        .into();
         self.declare_class_scopes(syntax_tree, session);
         let fixed = initial.is_some_and(|prior| prior == self.const_env)
             && self.enum_constants.declarations.is_empty()
@@ -354,13 +365,14 @@ impl ScopeElaboration<'_> {
         // No user calls occur in a fixed list. Installing the parameterized
         // functions therefore leaves all its values unchanged.
         if !fixed {
-            parameters::extend_const_env_with_imported_parameters(
+            let literals = parameters::extend_const_env_with_imported_parameters(
                 syntax_tree,
                 session,
                 &mut self.const_env,
                 &self.parameters,
                 &self.imported.parameter_values,
             );
+            self.sync_parameter_literals(session, literals);
         }
         self.declare_class_scopes(syntax_tree, session);
 
@@ -391,6 +403,29 @@ impl ScopeElaboration<'_> {
             &variables,
         ));
         Ok(syntax_tree.with_functions(functions))
+    }
+
+    fn sync_parameter_literals(&mut self, session: &mut Session, literals: HashMap<String, Expr>) {
+        let own: HashSet<&str> = self.parameters.iter().map(Parameter::name).collect();
+        let mut combined: HashMap<String, Expr> = self
+            .imported
+            .parameter_values
+            .iter()
+            .filter(|(name, value)| {
+                !own.contains(name.as_str())
+                    && !self.const_env.contains_key(*name)
+                    && matches!(value, Expr::Literal(_))
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        for (name, value) in literals {
+            if !self.const_env.contains_key(&name) && matches!(value, Expr::Literal(_)) {
+                combined.insert(name, value);
+            }
+        }
+        self.parameter_literals = combined.into();
+        session.scope_parameter_literals = self.parameter_literals.clone();
+        session.scope_constant_types = self.constant_types();
     }
 
     fn rebind_parameters(
@@ -436,13 +471,14 @@ impl ScopeElaboration<'_> {
             });
         }
         apply_parameter_overrides(&mut self.parameters, self.applicable_parameter_overrides)?;
-        parameters::extend_const_env_with_imported_parameters(
+        let literals = parameters::extend_const_env_with_imported_parameters(
             syntax_tree,
             session,
             &mut self.const_env,
             &self.parameters,
             &self.imported.parameter_values,
         );
+        self.sync_parameter_literals(session, literals);
         Ok(())
     }
 
@@ -537,8 +573,14 @@ impl ScopeElaboration<'_> {
             if self.const_env.len() == before {
                 break;
             }
-            self.type_aliases =
-                type_aliases_from_scope_with_env(syntax_tree, session, &self.const_env)?.into();
+            self.declare_class_scopes(syntax_tree, session);
+            self.type_aliases = types::type_aliases_from_scope_with_env_deferred(
+                syntax_tree,
+                session,
+                &self.const_env,
+            )?
+            .into();
+            self.declare_class_scopes(syntax_tree, session);
             self.array_parameters = array_parameters::array_parameters_from_scope(
                 syntax_tree,
                 session,

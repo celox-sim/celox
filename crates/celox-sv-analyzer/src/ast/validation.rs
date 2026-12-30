@@ -2272,11 +2272,59 @@ pub(super) fn validate_constant_calls(
                 || context.get(&name).is_some()
                 || context.const_env.contains_key(&name)
                 || context.parameter_values.contains_key(&name)
-                // Package declarations are analyzed completely before their
-                // symbols are exported, including unused parameter defaults.
-                || tree.root_unit().map_or(true, |unit| unit.kind == celox_sv_syntax::UnitKind::Package)
             {
                 return Err(unsupported("user constant function call"));
+            }
+            match tree.root_unit() {
+                Ok(unit) if unit.kind == celox_sv_syntax::UnitKind::Package => {
+                    let scope_names = imports::scope_names(tree)?;
+                    let package_name = instances::normalize_identifier(&unit.name.spelling);
+                    let in_enclosing_class = native.classes.iter().any(|class| {
+                        class.tokens.start <= expression.tokens.start
+                            && expression.tokens.end <= class.tokens.end
+                            && class.methods.iter().any(|method| {
+                                instances::normalize_identifier(
+                                    &native.subroutine(method.subroutine).name.spelling,
+                                ) == name
+                            })
+                    });
+                    let declared = match name.split_once("::") {
+                        Some((packages::UNIT, _)) => false,
+                        Some((prefix, member)) => {
+                            prefix == package_name && scope_names.contains(member)
+                                || scope_names.contains(prefix)
+                                || imported.aliases.contains_key(prefix)
+                                || imported.subroutine_directions.contains_key(&name)
+                                || imported.subroutine_params.contains_key(&name)
+                                || imported
+                                    .dpi_imports
+                                    .iter()
+                                    .any(|import| import.name() == name)
+                        }
+                        None => {
+                            scope_names.contains(&name)
+                                || imported.aliases.contains_key(&name)
+                                || imported.subroutine_directions.contains_key(&name)
+                                || in_enclosing_class
+                        }
+                    };
+                    if declared {
+                        return Err(unsupported("user constant function call"));
+                    }
+                    // IEEE 1800-2023 26.2: a package shall not refer to items
+                    // outside itself and its imports, including `$unit`.
+                    return Err(AnalyzerError::UndeclaredIdentifier {
+                        name,
+                        context: format!("constant function call in package `{package_name}`"),
+                    });
+                }
+                Err(_) => {
+                    // Compilation-unit declarations are analyzed completely
+                    // before their symbols are exported, including unused
+                    // parameter defaults.
+                    return Err(unsupported("user constant function call"));
+                }
+                Ok(_) => {}
             }
         }
     }
