@@ -194,17 +194,54 @@ pub(crate) fn compact_vregs(func: &mut MFunction) -> VRegCompaction {
     VRegCompaction { before, after }
 }
 
-/// Select x86 direct-memory updates for exact local load/ALU/store chains,
-/// and immediate stores for stores of constant registers.
+fn inst_may_write_direct_slot(inst: &MInst, base: BaseReg, offset: i32, size: OpSize) -> bool {
+    let writes = memory_effect::writes(inst);
+    if matches!(
+        writes.unknown_memory(),
+        Some(memory_effect::UnknownMemory::Direct(b)) if b == base
+    ) {
+        return true;
+    }
+    let start = i64::from(offset);
+    let end = start + i64::from(size.bytes());
+    writes
+        .ranges()
+        .any(|r| r.base == base && r.end().is_none_or(|r_end| r.offset < end && start < r_end))
+}
+
+fn has_intervening_slot_write(
+    insts: &[MInst],
+    deleted: &[bool],
+    write_indices: &[usize],
+    load_idx: usize,
+    store_idx: usize,
+    base: BaseReg,
+    offset: i32,
+    size: OpSize,
+) -> bool {
+    let pos = write_indices.partition_point(|&idx| idx <= load_idx);
+    for &idx in &write_indices[pos..] {
+        if idx >= store_idx {
+            break;
+        }
+        if !deleted[idx] && inst_may_write_direct_slot(&insts[idx], base, offset, size) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Select x86 direct-memory updates for local load/ALU/store chains
+/// (including non-adjacent single-use chains and associative OR chains with
+/// no intervening aliasing write), and immediate stores for stores of
+/// constant registers.
 ///
-/// The SSA temporaries must have no other users. Keeping the match local
-/// also fixes the memory observation point: there is no intervening effect to
-/// justify with instruction reordering. Wider immediates are truncated to the
-/// access width, exactly as the original final store truncates the register.
-/// A store of a constant register becomes `mov [mem], imm`: the constant is
-/// usually defined once for the whole function and would otherwise be
-/// rematerialized into a register before each store. Constants left without
-/// a use are removed.
+/// The SSA temporaries must have no other users. Wider immediates are
+/// truncated to the access width, exactly as the original final store
+/// truncates the register. A store of a constant register becomes
+/// `mov [mem], imm`: the constant is usually defined once for the whole
+/// function and would otherwise be rematerialized into a register before
+/// each store. Constants left without a use are removed.
 pub(crate) fn fold_direct_immediate_stores(func: &mut MFunction) -> usize {
     let mut use_counts = HashMap::<VReg, usize>::default();
     let mut constants = HashMap::<VReg, u64>::default();
@@ -269,70 +306,81 @@ pub(crate) fn fold_direct_immediate_stores(func: &mut MFunction) -> usize {
 
     let mut folded = 0usize;
     for block in &mut func.blocks {
-        let original = std::mem::take(&mut block.insts);
-        let mut rewritten = Vec::with_capacity(original.len());
-        let mut index = 0usize;
-        while index < original.len() {
-            let replacement = original
-                .get(index..index.saturating_add(3))
-                .and_then(|window| {
-                    let [
+        let len = block.insts.len();
+        if len < 3 {
+            continue;
+        }
+        let mut def_idx: HashMap<VReg, usize> = HashMap::default();
+        let mut write_indices: Vec<usize> = Vec::new();
+        for (idx, inst) in block.insts.iter().enumerate() {
+            if let Some(dst) = inst.def() {
+                def_idx.insert(dst, idx);
+            }
+            if memory_effect::writes(inst).has_effect() {
+                write_indices.push(idx);
+            }
+        }
+        let mut deleted = vec![false; len];
+        let mut block_folded = 0usize;
+
+        for store_idx in 0..len {
+            let MInst::Store {
+                base: store_base,
+                offset: store_offset,
+                src: stored,
+                size: store_size,
+            } = block.insts[store_idx]
+            else {
+                continue;
+            };
+            if use_counts.get(&stored).copied() != Some(1) {
+                continue;
+            }
+            let Some(&update_idx) = def_idx.get(&stored) else {
+                continue;
+            };
+            if deleted[update_idx] || update_idx >= store_idx {
+                continue;
+            }
+
+            // Case 1: Immediate RMW (`Load` -> `AndImm`/`AndImm32`/`OrImm` -> `Store`).
+            let imm_info = match block.insts[update_idx] {
+                MInst::AndImm { dst, src, imm } if dst == stored => Some((src, imm, false, false)),
+                MInst::AndImm32 { dst, src, imm } if dst == stored => {
+                    Some((src, u64::from(imm), false, true))
+                }
+                MInst::OrImm { dst, src, imm } if dst == stored => Some((src, imm, true, false)),
+                _ => None,
+            };
+            if let Some((loaded, immediate, is_or, word32)) = imm_info {
+                if use_counts.get(&loaded).copied() == Some(1)
+                    && let Some(&load_idx) = def_idx.get(&loaded)
+                    && !deleted[load_idx]
+                    && load_idx < update_idx
+                    && matches!(
+                        block.insts[load_idx],
                         MInst::Load {
-                            dst: loaded,
-                            base: load_base,
-                            offset: load_offset,
-                            size: load_size,
-                        },
-                        update,
-                        MInst::Store {
-                            base: store_base,
-                            offset: store_offset,
-                            src: stored,
-                            size: store_size,
-                        },
-                    ] = window
-                    else {
-                        return None;
-                    };
-                    if load_base != store_base
-                        || load_offset != store_offset
-                        || load_size != store_size
-                        || use_counts.get(loaded).copied() != Some(1)
-                        || use_counts.get(stored).copied() != Some(1)
-                    {
-                        return None;
-                    }
-                    match update {
-                        MInst::Or { dst, lhs, rhs } | MInst::Or32 { dst, lhs, rhs }
-                            if *dst == *stored && (*lhs == *loaded || *rhs == *loaded) =>
-                        {
-                            // Or32 zero-extends to 64 bits; folding into an S64
-                            // memory OR would not clear the upper 32 bits.
-                            if matches!(update, MInst::Or32 { .. }) && *load_size == OpSize::S64 {
-                                return None;
-                            }
-                            let other = if *lhs == *loaded { *rhs } else { *lhs };
-                            return Some(MInst::OrStore {
-                                base: *load_base,
-                                offset: *load_offset,
-                                size: *load_size,
-                                src: other,
-                            });
-                        }
-                        _ => {}
-                    }
-                    let (result, source, immediate, is_or, word32) = match update {
-                        MInst::AndImm { dst, src, imm } => (*dst, *src, *imm, false, false),
-                        MInst::AndImm32 { dst, src, imm } => {
-                            (*dst, *src, u64::from(*imm), false, true)
-                        }
-                        MInst::OrImm { dst, src, imm } => (*dst, *src, *imm, true, false),
-                        _ => return None,
-                    };
-                    if source != *loaded || result != *stored {
-                        return None;
-                    }
-                    let width_mask = match load_size {
+                            dst,
+                            base,
+                            offset,
+                            size,
+                        } if dst == loaded
+                            && base == store_base
+                            && offset == store_offset
+                            && size == store_size
+                    )
+                    && !has_intervening_slot_write(
+                        &block.insts,
+                        &deleted,
+                        &write_indices,
+                        load_idx,
+                        store_idx,
+                        store_base,
+                        store_offset,
+                        store_size,
+                    )
+                {
+                    let width_mask = match store_size {
                         OpSize::S8 => u64::from(u8::MAX),
                         OpSize::S16 => u64::from(u16::MAX),
                         OpSize::S32 => u64::from(u32::MAX),
@@ -343,41 +391,148 @@ pub(crate) fn fold_direct_immediate_stores(func: &mut MFunction) -> usize {
                     // imm32. AndImm32 additionally promises a zero-extended
                     // 32-bit result, so its qword form is equivalent only
                     // while that sign extension also has zero upper bits.
-                    if *load_size == OpSize::S64
-                        && if word32 {
-                            immediate > i32::MAX as u64
+                    let encodable = store_size != OpSize::S64
+                        || if word32 {
+                            immediate <= i32::MAX as u64
                         } else {
-                            sign_extended_i32(immediate).is_none()
-                        }
-                    {
+                            sign_extended_i32(immediate).is_some()
+                        };
+                    if encodable {
+                        deleted[load_idx] = true;
+                        deleted[update_idx] = true;
+                        block.insts[store_idx] = if is_or {
+                            MInst::OrStoreImm {
+                                base: store_base,
+                                offset: store_offset,
+                                size: store_size,
+                                imm: immediate,
+                            }
+                        } else {
+                            MInst::AndStoreImm {
+                                base: store_base,
+                                offset: store_offset,
+                                size: store_size,
+                                imm: immediate,
+                            }
+                        };
+                        block_folded += 1;
+                    }
+                }
+                continue;
+            }
+
+            // Case 2: Associative register OR chain (`Load` -> `Or`/`Or32`+ -> `Store`).
+            // Because bitwise OR is associative and commutative,
+            // `(((load | x1) | x2) | ... | xn)` stored back to the same slot
+            // with no intervening aliasing write rewrites to `OrStore(slot, x1 | x2 | ... | xn)`
+            // without loading the slot early.
+            let is_matching_load =
+                |insts: &[MInst], deleted: &[bool], reg: VReg| -> Option<usize> {
+                    if use_counts.get(&reg).copied() != Some(1) {
                         return None;
                     }
-                    Some(if is_or {
-                        MInst::OrStoreImm {
-                            base: *load_base,
-                            offset: *load_offset,
-                            size: *load_size,
-                            imm: immediate,
-                        }
-                    } else {
-                        MInst::AndStoreImm {
-                            base: *load_base,
-                            offset: *load_offset,
-                            size: *load_size,
-                            imm: immediate,
-                        }
-                    })
+                    let &idx = def_idx.get(&reg)?;
+                    if deleted[idx] || idx >= store_idx {
+                        return None;
+                    }
+                    matches!(
+                        insts[idx],
+                        MInst::Load {
+                            dst,
+                            base,
+                            offset,
+                            size,
+                        } if dst == reg
+                            && base == store_base
+                            && offset == store_offset
+                            && size == store_size
+                    )
+                    .then_some(idx)
+                };
+            let or_operands = |inst: &MInst, expected_dst: VReg| -> Option<(VReg, VReg)> {
+                match *inst {
+                    MInst::Or { dst, lhs, rhs } if dst == expected_dst => Some((lhs, rhs)),
+                    // Or32 zero-extends to 64 bits; folding into an S64
+                    // memory OR would not clear the upper 32 bits.
+                    MInst::Or32 { dst, lhs, rhs }
+                        if dst == expected_dst && store_size != OpSize::S64 =>
+                    {
+                        Some((lhs, rhs))
+                    }
+                    _ => None,
+                }
+            };
+
+            let mut cur_reg = stored;
+            let mut cur_idx = update_idx;
+            let mut next_in_chain: Option<(usize, VReg)> = None;
+            let mut found: Option<(usize, usize, VReg, Option<(usize, VReg)>)> = None;
+            for _ in 0..64 {
+                let Some((lhs, rhs)) = or_operands(&block.insts[cur_idx], cur_reg) else {
+                    break;
+                };
+                if let Some(load_idx) = is_matching_load(&block.insts, &deleted, lhs) {
+                    found = Some((load_idx, cur_idx, rhs, next_in_chain));
+                    break;
+                }
+                if let Some(load_idx) = is_matching_load(&block.insts, &deleted, rhs) {
+                    found = Some((load_idx, cur_idx, lhs, next_in_chain));
+                    break;
+                }
+                let step = [lhs, rhs].into_iter().find_map(|cand| {
+                    if use_counts.get(&cand).copied() != Some(1) {
+                        return None;
+                    }
+                    let &cand_idx = def_idx.get(&cand)?;
+                    if deleted[cand_idx] || cand_idx >= cur_idx {
+                        return None;
+                    }
+                    or_operands(&block.insts[cand_idx], cand).map(|_| (cand, cand_idx))
                 });
-            if let Some(replacement) = replacement {
-                rewritten.push(replacement);
-                folded += 1;
-                index += 3;
-            } else {
-                rewritten.push(original[index].clone());
-                index += 1;
+                let Some((cand, cand_idx)) = step else {
+                    break;
+                };
+                next_in_chain = Some((cur_idx, cand));
+                cur_reg = cand;
+                cur_idx = cand_idx;
+            }
+
+            if let Some((load_idx, top_or_idx, top_other, child)) = found
+                && !has_intervening_slot_write(
+                    &block.insts,
+                    &deleted,
+                    &write_indices,
+                    load_idx,
+                    store_idx,
+                    store_base,
+                    store_offset,
+                    store_size,
+                )
+            {
+                deleted[load_idx] = true;
+                deleted[top_or_idx] = true;
+                let or_store_src = match child {
+                    None => top_other,
+                    Some((child_idx, top_dst)) => {
+                        block.insts[child_idx].rewrite_use(top_dst, top_other);
+                        stored
+                    }
+                };
+                block.insts[store_idx] = MInst::OrStore {
+                    base: store_base,
+                    offset: store_offset,
+                    size: store_size,
+                    src: or_store_src,
+                };
+                block_folded += 1;
             }
         }
-        block.insts = rewritten;
+
+        if block_folded > 0 {
+            let mut keep = deleted.into_iter();
+            block.insts.retain(|_| !keep.next().unwrap_or(false));
+            folded += block_folded;
+        }
     }
     folded + folded_constants
 }
