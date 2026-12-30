@@ -1343,6 +1343,173 @@ fn metadata(project: &str, omit_project_prefix: bool) -> veryl_metadata::Metadat
     metadata
 }
 
+const GENERIC_COUNTER: &str = r#"
+    module Cnt::<W: u32> (clk: input clock, rst: input reset, o: output logic<W>) {
+        always_ff { if_reset { o = 6; } else { o += 3; } }
+    }
+"#;
+
+const COUNTER_PAIR: &str = r#"
+    module Pair (clk: input clock, rst: input reset, lo: output logic<4>, hi: output logic<8>) {
+        inst narrow: Cnt::<4> (clk, rst, o: lo);
+        inst wide: Cnt::<8> (clk, rst, o: hi);
+    }
+"#;
+
+sv_backends! {
+    fn veryl_generic_counter_drives_sv_child(sim) {
+        @setup {
+            let top = r#"
+                module WithSv (clk: input clock, rst: input reset,
+                               q: output logic<4>, wide: output logic<8>) {
+                    var count: logic<4>;
+                    inst counters: Pair (clk, rst, lo: count, hi: wide);
+                    let one: logic<4> = 4'd1;
+                    inst adder: $sv::Child (lhs: count, rhs: one, total: q);
+                }
+            "#;
+            let sv = r#"
+                module Child(input logic [3:0] lhs, rhs, output logic [3:0] total);
+                    assign total = lhs + rhs;
+                endmodule
+            "#;
+        }
+        @build Simulator::from_mixed_sources(
+            vec![
+                (GENERIC_COUNTER, Path::new("cnt.veryl")),
+                (COUNTER_PAIR, Path::new("pair.veryl")),
+                (top, Path::new("top.veryl")),
+            ],
+            vec![(sv, Path::new("child.sv"))],
+            "WithSv",
+        );
+        let clk = sim.event("clk");
+        let rst = sim.signal("rst");
+        let q = sim.signal("q");
+        let wide = sim.signal("wide");
+        for (reset, count) in [(0u8, 6u8), (1, 9), (1, 12), (1, 15), (1, 18)] {
+            sim.modify(|io| io.set(rst, reset)).unwrap();
+            sim.tick(clk).unwrap();
+            assert_eq!(sim.get(q), ((count + 1) & 0xf).into());
+            assert_eq!(sim.get(wide), count.into());
+        }
+    }
+}
+
+#[test]
+fn rejects_bare_veryl_generic_counter_in_sv() {
+    let sv = "module Top(input logic clk, rst, output logic [3:0] q); Cnt u(.clk(clk), .rst(rst), .o(q)); endmodule";
+    for pair in ["", COUNTER_PAIR] {
+        let veryl = format!("{GENERIC_COUNTER}{pair}");
+        let error = Simulator::from_mixed_sources(
+            vec![(&veryl, Path::new("cnt.veryl"))],
+            vec![(sv, Path::new("top.sv"))],
+            "Top",
+        )
+        .with_metadata(metadata("prj", true))
+        .build_native()
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("External module `Cnt` was not supplied"),
+            "{error}"
+        );
+    }
+}
+
+const DEFAULTED_MODULES: &str = r#"
+    package Pkg { const N: u32 = 6; }
+    module DefMod::<W: u32 = 4> (a: input logic<W>, y: output logic<W>) {
+        assign y = a;
+    }
+    module PkgDefMod::<W: u32 = Pkg::N> (a: input logic<W>, y: output logic<W>) {
+        assign y = a;
+    }
+    module MixedMod::<A: u32, B: u32 = 8> (a: input logic<B>, y: output logic<B>) {
+        assign y = a + A;
+    }
+    module Wrapper (a: input logic<6>, y: output logic<6>) {
+        inst child: PkgDefMod (a, y);
+    }
+"#;
+
+sv_backends! {
+    fn exports_resolved_generic_defaults_to_sv(sim) {
+        @setup {
+            let sv = r#"
+                module Top(input logic [5:0] a, output logic [3:0] lo, output logic [5:0] full);
+                    DefMod literal_default(.a(a[3:0]), .y(lo));
+                    Wrapper package_default(.a(a), .y(full));
+                endmodule
+            "#;
+        }
+        @build Simulator::from_mixed_sources(
+            vec![(DEFAULTED_MODULES, Path::new("defaults.veryl"))],
+            vec![(sv, Path::new("top.sv"))],
+            "Top",
+        ).with_metadata(metadata("prj", true));
+        let a = sim.signal("a");
+        sim.modify(|io| io.set(a, 0x3bu8)).unwrap();
+        assert_eq!(sim.get(sim.signal("lo")), 0xbu8.into());
+        assert_eq!(sim.get(sim.signal("full")), 0x3bu8.into());
+    }
+}
+
+#[test]
+fn rejects_incomplete_generic_signatures_in_sv() {
+    // PkgDefMod has unresolved widths. MixedMod has known widths but requires A.
+    for (name, msb) in [("PkgDefMod", 5), ("MixedMod", 7)] {
+        let sv = format!(
+            "module Top(input logic [{msb}:0] a, output logic [{msb}:0] y); {name} u(.a(a), .y(y)); endmodule"
+        );
+        let error = Simulator::from_mixed_sources(
+            vec![(DEFAULTED_MODULES, Path::new("defaults.veryl"))],
+            vec![(&sv, Path::new("top.sv"))],
+            "Top",
+        )
+        .with_metadata(metadata("prj", true))
+        .build_native()
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("External module `{name}` was not supplied")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn unbound_template_cannot_shadow_an_emitted_dependency_name() {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mixed_dependency");
+    let child = project.join("lib/src/child.veryl");
+    let concrete = std::fs::read_to_string(&child).unwrap();
+    let template = r#"
+        module lib_Child::<W: u32> (a: input logic<W>, y: output logic<W>) { assign y = a; }
+    "#;
+    let sv = "module Top(input logic [7:0] a, output logic [7:0] y); lib_Child u(a, y); endmodule";
+    for template_first in [false, true] {
+        let mut metadata = veryl_metadata::Metadata::load(project.join("Veryl.toml")).unwrap();
+        metadata.build.omit_project_prefix = true;
+        let mut sources = vec![
+            (concrete.as_str(), child.as_path()),
+            (template, Path::new("template.veryl")),
+        ];
+        if template_first {
+            sources.reverse();
+        }
+        let mut sim =
+            Simulator::from_mixed_sources(sources, vec![(sv, Path::new("top.sv"))], "Top")
+                .with_metadata(metadata)
+                .build_native()
+                .unwrap();
+        let a = sim.signal("a");
+        sim.modify(|io| io.set(a, 40u8)).unwrap();
+        assert_eq!(sim.get(sim.signal("y")), 42u8.into());
+    }
+}
+
 #[test]
 fn names_veryl_declarations_by_their_emitted_project_prefix() {
     let veryl = r#"
