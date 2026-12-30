@@ -1,0 +1,1 @@
+Address Codex P2 finding on #7570: require both Eq/EqCase operands in extract_all_ones_nibble to have width 4 so signed 4-bit nibbles compared against wider signed constants cannot fold, with regression test.
