@@ -296,16 +296,95 @@ fn sink_bitwise_and_masks(func: &mut MFunction) {
     }
 }
 
+/// Fold chained immediate shifts and cancel equal-width shift pairs into masks.
+/// Kept separate from the identity match in [`algebraic_simplify`] so the
+/// proof extractor sees each identity immediate arm cleanly.
+fn fold_immediate_shifts(func: &mut MFunction) {
+    let mut shr_immediates: HashMap<VReg, (VReg, u8)> = HashMap::default();
+    let mut shl_immediates: HashMap<VReg, (VReg, u8)> = HashMap::default();
+    for block in &func.blocks {
+        for inst in &block.insts {
+            match inst {
+                MInst::ShrImm { dst, src, imm } if *imm > 0 => {
+                    shr_immediates.insert(*dst, (*src, *imm));
+                }
+                MInst::ShlImm { dst, src, imm } if *imm > 0 => {
+                    shl_immediates.insert(*dst, (*src, *imm));
+                }
+                _ => {}
+            }
+        }
+    }
+    if shr_immediates.is_empty() && shl_immediates.is_empty() {
+        return;
+    }
+    for block in &mut func.blocks {
+        for inst in &mut block.insts {
+            match *inst {
+                MInst::ShrImm { dst, src, imm } if imm > 0 => {
+                    if let Some(&(orig, prev)) = shr_immediates.get(&src) {
+                        let total = u16::from(prev) + u16::from(imm);
+                        if total >= 64 {
+                            *inst = MInst::LoadImm { dst, value: 0 };
+                        } else {
+                            *inst = MInst::ShrImm {
+                                dst,
+                                src: orig,
+                                imm: total as u8,
+                            };
+                        }
+                    } else if let Some(&(orig, prev)) = shl_immediates.get(&src)
+                        && prev == imm
+                        && (32..64).contains(&imm)
+                    {
+                        *inst = MInst::AndImm32 {
+                            dst,
+                            src: orig,
+                            imm: (u64::MAX >> imm) as u32,
+                        };
+                    }
+                }
+                MInst::ShlImm { dst, src, imm } if imm > 0 => {
+                    if let Some(&(orig, prev)) = shl_immediates.get(&src) {
+                        let total = u16::from(prev) + u16::from(imm);
+                        if total >= 64 {
+                            *inst = MInst::LoadImm { dst, value: 0 };
+                        } else {
+                            *inst = MInst::ShlImm {
+                                dst,
+                                src: orig,
+                                imm: total as u8,
+                            };
+                        }
+                    } else if let Some(&(orig, prev)) = shr_immediates.get(&src)
+                        && prev == imm
+                        && (1..=31).contains(&imm)
+                    {
+                        *inst = MInst::AndImm {
+                            dst,
+                            src: orig,
+                            imm: !((1u64 << imm) - 1),
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Algebraic simplification: identity, annihilation, self-inverse, and
 /// strength reduction rules.
 pub(super) fn algebraic_simplify(func: &mut MFunction) {
     sink_bitwise_and_masks(func);
+    fold_immediate_shifts(func);
 
     // Build def map for constant lookups
     let mut consts: HashMap<VReg, u64> = HashMap::default();
     let mut and_immediates: HashMap<VReg, (VReg, u64)> = HashMap::default();
     let mut and_immediates32: HashMap<VReg, (VReg, u32)> = HashMap::default();
     let mut and_operands: HashMap<VReg, (VReg, VReg)> = HashMap::default();
+    let mut bit_nots: HashMap<VReg, VReg> = HashMap::default();
     for block in &func.blocks {
         for inst in &block.insts {
             match inst {
@@ -320,6 +399,9 @@ pub(super) fn algebraic_simplify(func: &mut MFunction) {
                 }
                 MInst::And { dst, lhs, rhs } | MInst::And32 { dst, lhs, rhs } => {
                     and_operands.insert(*dst, (*lhs, *rhs));
+                }
+                MInst::BitNot { dst, src } => {
+                    bit_nots.insert(*dst, *src);
                 }
                 _ => {}
             }
@@ -581,6 +663,8 @@ pub(super) fn algebraic_simplify(func: &mut MFunction) {
                 MInst::BitNot { dst, src } => {
                     if let Some(&c) = consts.get(src) {
                         Some(Simplification::Const(*dst, !c))
+                    } else if let Some(&orig) = bit_nots.get(src) {
+                        Some(Simplification::Mov(*dst, orig))
                     } else {
                         None
                     }

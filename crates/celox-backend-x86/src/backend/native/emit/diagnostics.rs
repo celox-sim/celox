@@ -61,7 +61,9 @@ pub(super) fn log_mir_stats(label: &str, stage: &str, func: &crate::native::mir:
                     BaseReg::SimState => store_sim += 1,
                     BaseReg::StackFrame => store_stack += 1,
                 },
-                MInst::AndStoreImm { base, .. } | MInst::OrStoreImm { base, .. } => match base {
+                MInst::AndStoreImm { base, .. }
+                | MInst::OrStoreImm { base, .. }
+                | MInst::OrStore { base, .. } => match base {
                     BaseReg::SimState => {
                         load_sim += 1;
                         store_sim += 1;
