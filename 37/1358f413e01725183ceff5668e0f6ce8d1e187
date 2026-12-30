@@ -1,0 +1,1 @@
+Fix Lint & Format optimizer proof check by extracting fold_immediate_shifts helper
