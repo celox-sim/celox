@@ -1,6 +1,1 @@
-Revision history for #7527:
-
-rev 2 (content) 2026-12-30 10:48 UTC — Address Codex review comments on #7527 (preserve SV comparison context sizing, check literal unknowns before 2-state rewrite, use distinct sentinel for erased unused args vs impure defaults, plan disjoint care masks iteratively)
-rev 1 (initial) 2026-12-30 10:48 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":7527,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f4e35e34c28485c744c1e524aa8f641759b79ac2","timestamp_iso":"2026-12-30T10:48:31Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f4e35e34c28485c744c1e524aa8f641759b79ac2","new_sha":"d96a066413e3df5e8496f62e1f6382b36867c9cd","timestamp_iso":"2026-12-30T10:48:31Z","reason":"Address Codex review comments on #7527 (preserve SV comparison context sizing, check literal unknowns before 2-state rewrite, use distinct sentinel for erased unused args vs impure defaults, plan disjoint care masks iteratively)","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f4e35e34c28485c744c1e524aa8f641759b79ac2...d96a066413e3df5e8496f62e1f6382b36867c9cd"}]} -->
+Address Codex P2 5097138665 (reject CaseKind::Exact/X selectors with out-of-range constant selects on four-state logic vectors before two-state rewriting)
