@@ -9,6 +9,8 @@ pub(super) fn prepare_comb_logic(
     design: &Design,
     logic: &mut StateGraph,
     units: &mut Units,
+    four_state: bool,
+    simplify: bool,
     trace_opts: &FrontendTraceOptions,
     trace: &mut Option<&mut FrontendTrace>,
 ) -> Result<HashMap<AbsoluteAddr, usize>, ParserError> {
@@ -38,10 +40,35 @@ pub(super) fn prepare_comb_logic(
     }
 
     // Constant variable inlining: detect variables whose every LogicPath
-    // is a constant, then replace all Input references with Constant nodes.
-    // This eliminates Store→Load roundtrips for compile-time constants
-    // (e.g. genvar-expanded parity-check matrices).
-    celox_slt::const_inline::inline_constant_variables(comb_blocks, global_arena)?;
+    // is a constant, then replace all Input references with Constant nodes
+    // and simplify to a fixpoint. Exclude variables written by imperative
+    // combinational processes so partial-driver mixes stay intact.
+    let mut process_written = HashSet::default();
+    for path in comb_blocks.iter() {
+        if let LogicPathTarget::Process { unit, .. } = &path.target {
+            for block in unit.blocks.values() {
+                for inst in &block.instructions {
+                    if matches!(
+                        inst,
+                        SIRInstruction::Store(..) | SIRInstruction::Call { .. }
+                    ) {
+                        process_written.extend(super::super::super::written_objects(inst).copied());
+                    }
+                }
+            }
+        }
+    }
+    let (_, comb_consts) = celox_slt::const_inline::inline_constant_variables_with_options(
+        comb_blocks,
+        global_arena,
+        four_state,
+        simplify,
+        &process_written,
+    )?;
+    tracing::debug!(
+        "[flatten] const_inline (comb): {} constant variables",
+        comb_consts.len()
+    );
     apply_always_comb_previous_source_ordering(comb_blocks);
 
     let var_widths: HashMap<AbsoluteAddr, usize> = instance_modules
@@ -827,6 +854,302 @@ pub(super) fn stable_comb_units(
         })
         .unwrap_or_default();
     (eval_comb_stateful, eval_comb, parallel_eval_comb)
+}
+
+/// Propagate provably constant combinational wires into `comb_blocks` and
+/// edge-triggered `evaluations` after sample placement and enable banking so
+/// tied-off features (e.g. `ENABLE_*=0`, `scan_mode=0`, disabled debug/DMA/
+/// cache ports) collapse without disturbing sample placement heuristics.
+pub(super) fn propagate_constants_into_events(
+    design: &Design,
+    logic: &mut StateGraph,
+    units: &Units,
+    initial: &[crate::symbolic::artifact::InstanceValue],
+    split_commits: &SplitCommits,
+    four_state: bool,
+) -> Result<(), ParserError> {
+    fn collect_unit_writes(
+        unit: &ExecutionUnit<RegionedAbsoluteAddr>,
+        out: &mut HashSet<AbsoluteAddr>,
+    ) {
+        for block in unit.blocks.values() {
+            for inst in &block.instructions {
+                if matches!(
+                    inst,
+                    SIRInstruction::Store(..)
+                        | SIRInstruction::Commit(..)
+                        | SIRInstruction::Call { .. }
+                ) {
+                    out.extend(
+                        super::super::super::written_objects(inst).map(|a| a.absolute_addr()),
+                    );
+                }
+            }
+        }
+    }
+
+    let mut excluded: HashSet<AbsoluteAddr> = HashSet::default();
+
+    for plan in logic.evaluations.values() {
+        for batch in plan {
+            match batch {
+                crate::symbolic::artifact::EdgeEvaluation::Graph(form) => {
+                    excluded.extend(form.roots.iter().map(|r| r.target));
+                    excluded.extend(form.ports.iter().map(|p| p.array));
+                }
+                crate::symbolic::artifact::EdgeEvaluation::Procedure(unit) => {
+                    collect_unit_writes(unit, &mut excluded);
+                }
+            }
+        }
+    }
+    for unit in units.updates.units() {
+        collect_unit_writes(unit, &mut excluded);
+    }
+    for process in &units.processes {
+        collect_unit_writes(&process.kernel, &mut excluded);
+    }
+    for function in &units.functions {
+        collect_unit_writes(&function.unit, &mut excluded);
+    }
+    for groups in split_commits.values() {
+        for split in groups.iter().flatten() {
+            collect_unit_writes(&split.active, &mut excluded);
+            collect_unit_writes(&split.nba, &mut excluded);
+        }
+    }
+    for path in &logic.comb_blocks {
+        if let LogicPathTarget::Process { unit, process, .. } = &path.target {
+            excluded.insert(*process);
+            for block in unit.blocks.values() {
+                for inst in &block.instructions {
+                    if matches!(
+                        inst,
+                        SIRInstruction::Store(..)
+                            | SIRInstruction::Commit(..)
+                            | SIRInstruction::Call { .. }
+                    ) {
+                        excluded.extend(super::super::super::written_objects(inst).copied());
+                    }
+                }
+            }
+        }
+    }
+
+    excluded.extend(design.clock_domains.keys().copied());
+    excluded.extend(design.clock_domains.values().copied());
+    excluded.extend(design.sensed_signals.keys().copied());
+    excluded.extend(design.sensed_signals.values().copied());
+    if let Some(ready) = design.startup_ready {
+        excluded.insert(ready);
+    }
+
+    for site in &units.timing.wait_sites {
+        excluded.extend(site.terms.iter().map(|(sig, _)| *sig));
+    }
+    for site in &units.timing.nba_sites {
+        excluded.insert(site.target);
+    }
+    excluded.extend(units.timing.time_slots.iter().copied());
+    for &(a, b) in &units.timing.sample_shadows {
+        excluded.insert(a);
+        excluded.insert(b);
+    }
+    for &(a, b) in &units.timing.initial_copies {
+        excluded.insert(a);
+        excluded.insert(b);
+    }
+    for sw in &units.timing.nba_switches {
+        excluded.insert(sw.value);
+        excluded.insert(sw.switch);
+        excluded.insert(sw.queued);
+    }
+
+    let tops = design.top_instances();
+    for (&instance, module_id) in &design.instance_modules {
+        let module = &design.modules[module_id];
+        let locate = |id| design.bindings.locate(instance, id);
+        excluded.extend(module.testbench_variables.iter().copied().map(locate));
+        for alt in &module.comb_alternatives {
+            excluded.insert(locate(alt.process));
+            excluded.extend(alt.candidates.iter().copied().map(locate));
+            excluded.extend(alt.targets.iter().map(|t| locate(t.id)));
+            if let Some(gate) = alt.symbolic_gate {
+                excluded.insert(locate(gate));
+            }
+        }
+        excluded.extend(
+            module
+                .initial_memory_values
+                .iter()
+                .chain(&module.declaration_initial_memory_values)
+                .filter(|v| match &v.data {
+                    InitialStateData::Packed {
+                        value,
+                        mask,
+                        written_mask,
+                    } => {
+                        let bits = value & written_mask;
+                        (&bits & mask) != bits
+                    }
+                    _ => true,
+                })
+                .chain(&module.folded_initial_memory_values)
+                .map(|v| locate(v.address)),
+        );
+        for (&var, info) in &module.variables {
+            if (info.kind.is_port() && tops.contains(&instance))
+                || !info.metadata.array_dims.is_empty()
+            {
+                excluded.insert(locate(var));
+            }
+        }
+    }
+    for value in initial {
+        if let Some(&instance) = design.expanded.get(&InstancePath(value.path.clone())) {
+            excluded.insert(design.bindings.locate(instance, value.variable));
+        }
+    }
+
+    let (_, consts) = celox_slt::const_inline::inline_constant_variables_with_options(
+        &mut logic.comb_blocks,
+        &mut logic.global_arena,
+        four_state,
+        true,
+        &excluded,
+    )?;
+
+    let mut rewriter = consts.rewriter(four_state);
+    let mut dropped_roots = 0usize;
+    let mut dropped_ports = 0usize;
+    let mut rewritten_event_nodes = 0usize;
+
+    // Count total graph root writes per target across ALL events, and collect
+    // all non-graph writers (procedures, updates, processes, split_commits, RAM
+    // ports) so we only drop a two-state `q <= q` identity root when it is the
+    // sole writer to `q` in the entire design.
+    let mut global_root_writes: HashMap<AbsoluteAddr, usize> = HashMap::default();
+    let mut other_writers: HashSet<AbsoluteAddr> = HashSet::default();
+    for unit in units.updates.units() {
+        collect_unit_writes(unit, &mut other_writers);
+    }
+    for process in &units.processes {
+        collect_unit_writes(&process.kernel, &mut other_writers);
+    }
+    for function in &units.functions {
+        collect_unit_writes(&function.unit, &mut other_writers);
+    }
+    for groups in split_commits.values() {
+        for split in groups.iter().flatten() {
+            collect_unit_writes(&split.active, &mut other_writers);
+            collect_unit_writes(&split.nba, &mut other_writers);
+        }
+    }
+    for plan in logic.evaluations.values() {
+        for batch in plan {
+            match batch {
+                crate::symbolic::artifact::EdgeEvaluation::Graph(form) => {
+                    for root in &form.roots {
+                        *global_root_writes.entry(root.target).or_default() += 1;
+                    }
+                    for port in &form.ports {
+                        other_writers.insert(port.array);
+                    }
+                }
+                crate::symbolic::artifact::EdgeEvaluation::Procedure(unit) => {
+                    collect_unit_writes(unit, &mut other_writers);
+                }
+            }
+        }
+    }
+
+    for plan in logic.evaluations.values_mut() {
+        for batch in plan.iter_mut() {
+            let crate::symbolic::artifact::EdgeEvaluation::Graph(form) = batch else {
+                continue;
+            };
+            for root in &mut form.roots {
+                let new_val = rewriter.rewrite(root.value, &mut logic.global_arena)?;
+                if new_val != root.value {
+                    root.value = new_val;
+                    rewritten_event_nodes += 1;
+                }
+                if let Some(enable) = &mut root.enable {
+                    let new_cond = rewriter.rewrite(enable.condition, &mut logic.global_arena)?;
+                    let new_data = rewriter.rewrite(enable.data, &mut logic.global_arena)?;
+                    if new_cond != enable.condition || new_data != enable.data {
+                        enable.condition = new_cond;
+                        enable.data = new_data;
+                        rewritten_event_nodes += 1;
+                    }
+                }
+            }
+            for port in &mut form.ports {
+                let new_idx = rewriter.rewrite(port.index, &mut logic.global_arena)?;
+                let new_val = rewriter.rewrite(port.value, &mut logic.global_arena)?;
+                let new_guard = rewriter.rewrite(port.guard, &mut logic.global_arena)?;
+                if new_idx != port.index || new_val != port.value || new_guard != port.guard {
+                    port.index = new_idx;
+                    port.value = new_val;
+                    port.guard = new_guard;
+                    rewritten_event_nodes += 1;
+                }
+            }
+
+            if !four_state {
+                let before_roots = form.roots.len();
+                form.roots.retain(|root| {
+                    if root.enable.is_some()
+                        || other_writers.contains(&root.target)
+                        || global_root_writes.get(&root.target).copied().unwrap_or(0) != 1
+                    {
+                        return true;
+                    }
+                    let mut n = root.value;
+                    while let celox_slt::SLTNode::Unary(
+                        celox_design::UnaryOp::Ident | celox_design::UnaryOp::ToTwoState,
+                        inner,
+                    ) = *logic.global_arena.get(n)
+                    {
+                        n = inner;
+                    }
+                    !matches!(
+                        logic.global_arena.get(n),
+                        celox_slt::SLTNode::Input {
+                            variable,
+                            index,
+                            access,
+                            ..
+                        } if *variable == root.target && index.is_empty() && *access == root.access
+                    )
+                });
+                dropped_roots += before_roots - form.roots.len();
+
+                let before_ports = form.ports.len();
+                form.ports.retain(|port| {
+                    let guard_zero = matches!(
+                        logic.global_arena.get(port.guard),
+                        celox_slt::SLTNode::Constant(v, m, ..) if v.bits() == 0 && m.bits() == 0
+                    );
+                    if !guard_zero {
+                        return true;
+                    }
+                    rewriter.has_effect(port.index, &logic.global_arena)
+                        || rewriter.has_effect(port.value, &logic.global_arena)
+                });
+                dropped_ports += before_ports - form.ports.len();
+            }
+        }
+    }
+
+    tracing::debug!(
+        "[flatten] const_inline (pre-events): {} constant vars, {} event nodes rewritten, {} dead FF roots dropped, {} dead RAM ports dropped",
+        consts.len(),
+        rewritten_event_nodes,
+        dropped_roots,
+        dropped_ports
+    );
+    Ok(())
 }
 
 #[cfg(test)]
