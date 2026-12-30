@@ -9800,3 +9800,107 @@ endmodule
 "#)
   (top Top) (run_until 1)
   (assert_eq ok 1))
+
+; IEEE 1800-2023 6.20.2, 8.25: forwarding class parameters to base classes,
+; type parameter defaults, and inherited body declarations preserves two-state,
+; four-state, and long string types and values.
+(case derived_class_preserves_forwarded_parameter_kinds_and_literals
+  (four_state)
+  (source "class_param_derived_forwarding.sv" #"
+package p;
+    class PBase #(
+        parameter V = 0,
+        logic [1:0] X = 2'b00,
+        string S = ""
+    );
+        static int s;
+        typedef type(V) v_t;
+        static function logic [1:0] get_x(); return X; endfunction
+        static function string get_s(); return S; endfunction
+    endclass
+    class PDerived #(
+        parameter V = 0,
+        logic [1:0] X = 2'b1x,
+        string S = "pkg_forwarded_string_over_16_bytes"
+    ) extends PBase#(V, X, S);
+        localparam logic [1:0] X2 = X;
+        localparam string S2 = S;
+        static function logic [1:0] get_x2(); return X2; endfunction
+        static function string get_s2(); return S2; endfunction
+    endclass
+endpackage
+module Top(output bit ok);
+    class Base #(parameter V = 0);
+        static int s;
+        typedef type(V) v_t;
+    endclass
+    class Derived #(parameter V = 0) extends Base#(V);
+    endclass
+    class DerivedBody #(parameter W = 0) extends Base#(W);
+        typedef type(V) inherited_v_t;
+        localparam V2 = V;
+        typedef type(V2) copied_v_t;
+    endclass
+    class WithDefault #(parameter V = 0, type T = Base#(V), type VT = type(V));
+        typedef T::v_t base_v_t;
+    endclass
+
+    typedef Derived#(bit'(1)) Db;
+    typedef Derived#(logic'(1)) Dl;
+    typedef DerivedBody#(bit'(1)) Dbb;
+    typedef DerivedBody#(logic'(1)) Dbl;
+    typedef WithDefault#(bit'(1)) Wdb;
+    typedef WithDefault#(logic'(1)) Wdl;
+    typedef Wdb::T WdbT;
+    typedef Wdl::T WdlT;
+    typedef p::PDerived#(bit'(1)) Pdb;
+    typedef p::PDerived#(logic'(1)) Pdl;
+
+    Db::v_t db_v;
+    Dl::v_t dl_v;
+    Dbb::inherited_v_t dbb_iv;
+    Dbl::inherited_v_t dbl_iv;
+    Dbb::copied_v_t dbb_cv;
+    Dbl::copied_v_t dbl_cv;
+    Wdb::VT wdb_vt;
+    Wdl::VT wdl_vt;
+    Wdb::base_v_t wdb_bv;
+    Wdl::base_v_t wdl_bv;
+    Pdb::v_t pdb_v;
+    Pdl::v_t pdl_v;
+
+    initial begin
+        Db::s = 11;
+        Dl::s = 22;
+        Pdb::s = 33;
+        Pdl::s = 44;
+        db_v = 'x;
+        dl_v = 'x;
+        dbb_iv = 'x;
+        dbl_iv = 'x;
+        dbb_cv = 'x;
+        dbl_cv = 'x;
+        wdb_vt = 'x;
+        wdl_vt = 'x;
+        wdb_bv = 'x;
+        wdl_bv = 'x;
+        pdb_v = 'x;
+        pdl_v = 'x;
+        ok = (Db::s == 11) && (Dl::s == 22)
+          && (Base#(bit'(1))::s == 11) && (Base#(logic'(1))::s == 22)
+          && (WdbT::s == 11) && (WdlT::s == 22)
+          && (Pdb::s == 33) && (Pdl::s == 44)
+          && (db_v === 1'b0) && (dl_v === 1'bx)
+          && (dbb_iv === 1'b0) && (dbl_iv === 1'bx)
+          && (dbb_cv === 1'b0) && (dbl_cv === 1'bx)
+          && (wdb_vt === 1'b0) && (wdl_vt === 1'bx)
+          && (wdb_bv === 1'b0) && (wdl_bv === 1'bx)
+          && (pdb_v === 1'b0) && (pdl_v === 1'bx)
+          && (Pdb::get_x() === 2'b1x) && (Pdb::get_x2() === 2'b1x)
+          && (Pdb::get_s() == "pkg_forwarded_string_over_16_bytes")
+          && (Pdb::get_s2() == "pkg_forwarded_string_over_16_bytes");
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq ok 1))

@@ -1556,6 +1556,7 @@ fn lay_out_shared_class(
     // parameters in its body, which hide a type or constant of that name in
     // the tables it is laid out in, such as one of a class whose method
     // names it (IEEE 1800-2023 8.13, 8.25).
+    let mut unspecialized_hidden = Vec::new();
     if specializations::lookup(session, name).is_none() {
         let native = tree.declarations();
         for &id in &declaration.type_aliases {
@@ -1563,6 +1564,7 @@ fn lay_out_shared_class(
             if scope_aliases.contains_key(&own) {
                 scope_aliases.remove(&own);
             }
+            unspecialized_hidden.push(own);
         }
         for &id in &declaration.parameters {
             for parameter in &native.parameter_declaration(id).parameters {
@@ -1574,6 +1576,7 @@ fn lay_out_shared_class(
                 } else if scope_env.contains_key(&own) {
                     scope_env.remove(&own);
                 }
+                unspecialized_hidden.push(own);
             }
         }
     }
@@ -1582,9 +1585,11 @@ fn lay_out_shared_class(
     let outer = PackedDimensions {
         const_env: env.clone(),
         type_aliases: aliases.clone(),
+        parameter_values: session.scope_parameter_literals.clone(),
+        constant_types: session.scope_constant_types.clone(),
         ..PackedDimensions::default()
     };
-    let context = PackedDimensions {
+    let mut context = PackedDimensions {
         const_env: scope_env.clone(),
         type_aliases: scope_aliases.clone(),
         class_base: Some(specializations::class_base(session, name, &outer)),
@@ -1593,6 +1598,11 @@ fn lay_out_shared_class(
             .map(|specialization| specialization.type_declarations.clone()),
         ..PackedDimensions::default()
     };
+    specializations::populate_class_constants(session, name, &mut context);
+    for own in &unspecialized_hidden {
+        context.constant_types.remove(own);
+        context.parameter_values.remove(own);
+    }
     let (env, aliases) = (&*scope_env, &*scope_aliases);
     let native = tree.declarations();
     // The specialization of an interface class named the interface classes
@@ -1614,7 +1624,7 @@ fn lay_out_shared_class(
         None => declaration
             .interfaces
             .iter()
-            .map(|&interface| interface_name(tree, session, interface, env, aliases))
+            .map(|&interface| interface_name(tree, session, interface, &context))
             .collect::<Converted<Vec<_>>>()?,
     };
     if declaration.interface {
@@ -2282,11 +2292,10 @@ fn interface_name(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     interface: celox_sv_syntax::TypeId,
-    env: &ConstEnv,
-    aliases: &TypeAliases,
+    context: &PackedDimensions,
 ) -> Converted<String> {
     let native = tree.declarations();
-    let name = type_binding::procedural_type(interface, native, tree, session, env, aliases)?
+    let name = type_binding::binding::bind_in(interface, native, tree, session, context)?
         .and_then(|ty| ty.class_in(&session.types).map(|class| class.to_string()))
         .ok_or_else(|| unsupported("implemented interface class type"))?;
     // An interface class of another scope is known by its layout.

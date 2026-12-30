@@ -746,8 +746,15 @@ fn bind_nested_specialization(
         .class_specializations_building
         .push(pending.name.clone());
     let scoped = push_class_scope(tree, session, generic, &pending.name);
-    let name = bind_bases(tree, session, generic, &pending.env, &pending.aliases)
-        .and_then(|bases| finish_specialization(tree, session, generic, pending, bases));
+    let name = bind_bases(
+        tree,
+        session,
+        generic,
+        &pending.parameters,
+        &pending.env,
+        &pending.aliases,
+    )
+    .and_then(|bases| finish_specialization(tree, session, generic, pending, bases));
     if scoped {
         session.class_scopes.pop();
     }
@@ -781,8 +788,15 @@ pub(in crate::ast) fn make_bound(
         .class_specializations_building
         .push(pending.name.clone());
     let scoped = push_class_scope(tree, session, generic, &pending.name);
-    let name = bind_bases(tree, session, generic, &pending.env, &pending.aliases)
-        .and_then(|bases| finish_specialization(tree, session, generic, pending, bases));
+    let name = bind_bases(
+        tree,
+        session,
+        generic,
+        &pending.parameters,
+        &pending.env,
+        &pending.aliases,
+    )
+    .and_then(|bases| finish_specialization(tree, session, generic, pending, bases));
     if scoped {
         session.class_scopes.pop();
     }
@@ -1090,8 +1104,16 @@ fn prepare_bound(
         constant_types: HashMap::default(),
     };
     if let Some(id) = declaration.parameter_ports
-        && let Some(name) =
-            parameters.bind(tree, session, declaration, id, true, &mut env, &mut aliases)?
+        && let Some(name) = parameters.bind(
+            tree,
+            session,
+            declaration,
+            id,
+            true,
+            &[],
+            &mut env,
+            &mut aliases,
+        )?
     {
         return Ok(Preparation::Deferred(unresolved_parameter(&name)));
     }
@@ -1159,6 +1181,7 @@ fn bind_bases(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     generic: &str,
+    parameters: &Parameters,
     env: &ConstEnv,
     aliases: &TypeAliases,
 ) -> Converted<Vec<String>> {
@@ -1172,9 +1195,10 @@ fn bind_bases(
         None if declaration.interface => declaration.interfaces.clone(),
         None => Vec::new(),
     };
+    let context = parameters.context(session, &[], env, aliases);
     let mut bases = Vec::new();
     for id in inherited {
-        if let Some(base) = type_binding::procedural_type(id, native, tree, session, env, aliases)?
+        if let Some(base) = type_binding::binding::bind_in(id, native, tree, session, &context)?
             .and_then(|ty| ty.class_in(&session.types).map(|class| class.to_string()))
         {
             bases.push(base);
@@ -1299,6 +1323,7 @@ fn finish_specialization(
                     declaration,
                     id,
                     false,
+                    &bases,
                     &mut env,
                     &mut aliases,
                 )? {
@@ -1316,23 +1341,7 @@ fn finish_specialization(
                 // use of it reports the type unknown.
                 // A name that no type visible in the class has is an error,
                 // also in a typedef no use binds (IEEE 1800-2023 6.18).
-                let mut context = PackedDimensions::new(HashMap::default(), &env, &aliases);
-                let mut literals = (*session.scope_parameter_literals).clone();
-                for (key, value) in &parameters.own_env {
-                    if value.is_none() {
-                        literals.remove(key);
-                    }
-                }
-                literals.extend(parameters.literals.clone());
-                context.parameter_values = literals.into();
-                context.constant_types = session.scope_constant_types.clone();
-                extend_constant_types(
-                    &mut context.constant_types,
-                    &parameters.own_env,
-                    parameters.own_aliases.keys().map(String::as_str),
-                    &parameters.constant_types,
-                    &HashSet::default(),
-                );
+                let mut context = parameters.context(session, &bases, &env, &aliases);
                 context.type_declarations = Some(declarations.clone());
                 let bound =
                     match type_binding::binding::bind_in(target, native, tree, session, &context) {
@@ -1508,6 +1517,57 @@ struct Parameters {
 }
 
 impl Parameters {
+    /// Parameter literals visible to declarations in this specialization:
+    /// enclosing scope, inherited bases, and prior own parameters, with
+    /// shadowing applied.
+    fn visible_literals(&self, session: &Session, bases: &[String]) -> HashMap<String, Expr> {
+        let mut literals = (*session.scope_parameter_literals).clone();
+        for base in bases {
+            apply_class_lineage(session, base, Some(&mut literals), None);
+        }
+        for key in self.own_env.keys().chain(self.own_aliases.keys()) {
+            literals.remove(key);
+        }
+        literals.extend(self.literals.clone());
+        literals
+    }
+
+    /// Binding context carrying the enclosing scope's, inherited bases', and
+    /// this specialization's constant types and parameter literals.
+    fn context(
+        &self,
+        session: &Session,
+        bases: &[String],
+        env: &ConstEnv,
+        aliases: &TypeAliases,
+    ) -> PackedDimensions {
+        let mut context = PackedDimensions::new(HashMap::default(), env, aliases);
+        let mut literals = (*session.scope_parameter_literals).clone();
+        context.constant_types = session.scope_constant_types.clone();
+        for base in bases {
+            apply_class_lineage(
+                session,
+                base,
+                Some(&mut literals),
+                Some(&mut context.constant_types),
+            );
+        }
+        for key in self.own_env.keys().chain(self.own_aliases.keys()) {
+            literals.remove(key);
+        }
+        literals.extend(self.literals.clone());
+        context.parameter_values = literals.into();
+        extend_constant_types(
+            &mut context.constant_types,
+            &self.own_env,
+            self.own_aliases.keys().map(String::as_str),
+            &self.constant_types,
+            &HashSet::default(),
+        );
+        context.constant_types_bound = true;
+        context
+    }
+
     /// Record type parameter `ty` of the port list for `$typename`. This and
     /// [`Self::record_value`] stay off the recursive specialization frames,
     /// as the phases below do.
@@ -1539,18 +1599,18 @@ impl Parameters {
         else {
             return;
         };
+        let context = self.context(session, &[], env, aliases);
         let integral = kind != ValueKind::String
             && dimensions.is_empty()
             && self.lowered[first..]
                 .iter()
                 .all(|parameter| parameter.floating.is_none())
-            && type_binding::procedural_type(
+            && type_binding::binding::bind_in(
                 *data_type,
                 tree.declarations(),
                 tree,
                 session,
-                env,
-                aliases,
+                &context,
             )
             .ok()
             .flatten()
@@ -1576,6 +1636,7 @@ impl Parameters {
     /// parameter port list when `port`, in `env` and `aliases`. Return the
     /// first value parameter that cannot yet be evaluated, without publishing
     /// a partially bound specialization.
+    #[allow(clippy::too_many_arguments)]
     fn bind(
         &mut self,
         tree: &AnalysisContext<'_>,
@@ -1583,6 +1644,7 @@ impl Parameters {
         declaration: &celox_sv_syntax::ClassDeclaration,
         id: celox_sv_syntax::ParameterDeclarationId,
         port: bool,
+        bases: &[String],
         env: &mut ConstEnv,
         aliases: &mut TypeAliases,
     ) -> Converted<Option<String>> {
@@ -1600,12 +1662,11 @@ impl Parameters {
                             let id = default.ok_or_else(|| {
                                 unsupported(format!("type parameter `{name}` without a type"))
                             })?;
-                            type_binding::procedural_type(
-                                id, native, tree, session, &*env, &*aliases,
-                            )?
-                            .ok_or_else(|| {
-                                unsupported(format!("type of type parameter `{name}`"))
-                            })?
+                            let context = self.context(session, bases, &*env, &*aliases);
+                            type_binding::binding::bind_in(id, native, tree, session, &context)?
+                                .ok_or_else(|| {
+                                    unsupported(format!("type of type parameter `{name}`"))
+                                })?
                         }
                     };
                     // The type is fixed in the scope that assigns it.
@@ -1634,24 +1695,7 @@ impl Parameters {
                         if overridden {
                             override_kind.unwrap_or_default()
                         } else if let Some(default) = default {
-                            let mut default_context =
-                                PackedDimensions::new(HashMap::default(), &*env, &*aliases);
-                            let mut literals = (*session.scope_parameter_literals).clone();
-                            for (key, value) in &self.own_env {
-                                if value.is_none() {
-                                    literals.remove(key);
-                                }
-                            }
-                            literals.extend(self.literals.clone());
-                            default_context.parameter_values = literals.into();
-                            default_context.constant_types = session.scope_constant_types.clone();
-                            extend_constant_types(
-                                &mut default_context.constant_types,
-                                &self.own_env,
-                                self.own_aliases.keys().map(String::as_str),
-                                &self.constant_types,
-                                &HashSet::default(),
-                            );
+                            let default_context = self.context(session, bases, &*env, &*aliases);
                             expression_value_kind(tree, session, default, &default_context)
                         } else {
                             ValueKind::FourState
@@ -1718,18 +1762,23 @@ impl Parameters {
                             lowered.packed_ranges.len(),
                         ));
                         let mut borrowed = Vec::new();
-                        if !session.scope_parameter_literals.is_empty()
+                        if (!session.scope_parameter_literals.is_empty() || !bases.is_empty())
                             && let Some(value) = lowered.value()
                         {
                             let mut names = Vec::new();
                             parameters::const_expr_identifiers(value, &mut names);
-                            for ident in names {
-                                if !env.contains_key(&ident)
-                                    && !self.literals.contains_key(&ident)
-                                    && let Some(literal) =
-                                        session.scope_parameter_literals.get(&ident).cloned()
-                                {
-                                    borrowed.push((ident, literal));
+                            let missing: Vec<_> = names
+                                .into_iter()
+                                .filter(|ident| {
+                                    !env.contains_key(ident) && !self.literals.contains_key(ident)
+                                })
+                                .collect();
+                            if !missing.is_empty() {
+                                let visible = self.visible_literals(session, bases);
+                                for ident in missing {
+                                    if let Some(literal) = visible.get(&ident).cloned() {
+                                        borrowed.push((ident, literal));
+                                    }
                                 }
                             }
                         }
@@ -2103,27 +2152,26 @@ fn expression_value_kind(
     id: celox_sv_syntax::ExprId,
     context: &PackedDimensions,
 ) -> ValueKind {
-    let ty = if context.constant_types.is_empty() && !session.scope_constant_types.is_empty() {
+    let has_class_scope = context.type_aliases.keys().any(|key| key.ends_with("::"));
+    let ty = if !context.constant_types_bound
+        && context.constant_types.is_empty()
+        && (!session.scope_constant_types.is_empty() || has_class_scope)
+    {
         let mut typed = context.clone();
         typed.constant_types = session.scope_constant_types.clone();
-        let mut specializations = Vec::new();
-        for (key, ty) in context.type_aliases.iter() {
-            if key.ends_with("::")
-                && let Some(class) = ty.class_in(&session.types)
-                && let Some(spec) = lookup(session, &class)
-            {
-                specializations.push(spec);
-            }
+        let classes: Vec<String> = context
+            .type_aliases
+            .iter()
+            .filter_map(|(key, ty)| {
+                key.ends_with("::")
+                    .then(|| ty.class_in(&session.types).map(|class| class.to_string()))
+                    .flatten()
+            })
+            .collect();
+        for class in &classes {
+            apply_class_lineage(session, class, None, Some(&mut typed.constant_types));
         }
-        for spec in specializations {
-            extend_constant_types(
-                &mut typed.constant_types,
-                &spec.declared_env,
-                spec.declared_aliases.keys().map(String::as_str),
-                &spec.constant_types,
-                &spec.nonconstant_members,
-            );
-        }
+        typed.constant_types_bound = true;
         expression_types::type_of(tree, session, id, tree.declarations(), &typed)
     } else {
         expression_types::type_of(tree, session, id, tree.declarations(), context)
@@ -2227,7 +2275,9 @@ fn literal_parameter(
             _ => None,
         };
     }
-    let mut shadowed_by_class = false;
+    if context.constant_types_bound {
+        return None;
+    }
     for (key, ty) in context.type_aliases.iter() {
         if !key.ends_with("::") {
             continue;
@@ -2235,21 +2285,37 @@ fn literal_parameter(
         let Some(class) = ty.class_in(&session.types) else {
             continue;
         };
-        let Some(specialization) = lookup(session, &class) else {
-            continue;
-        };
-        if specialization.nonconstant_members.contains(name) {
-            return None;
-        }
-        if specialization.hidden.iter().any(|hidden| hidden == name) {
-            shadowed_by_class = true;
-            if let Some(Expr::Literal(literal)) = specialization.literals.get(name) {
-                return Some(literal.clone());
+        for specialization in lineage(session, &class).into_iter().rev() {
+            if specialization.nonconstant_members.contains(name)
+                || specialization.declared_aliases.contains_key(name)
+            {
+                return None;
+            }
+            if specialization.declared_env.contains_key(name)
+                || specialization.hidden.iter().any(|hidden| hidden == name)
+            {
+                return match specialization.literals.get(name) {
+                    Some(Expr::Literal(literal)) => Some(literal.clone()),
+                    _ => None,
+                };
+            }
+            for base in &specialization.bases {
+                if lookup(session, base).is_none()
+                    && let Some(parent) = session.foreign.declarations(base)
+                {
+                    if parent.nonconstant_members.contains(name) || parent.types.contains_key(name)
+                    {
+                        return None;
+                    }
+                    if parent.env.contains_key(name) {
+                        return match parent.literals.get(name) {
+                            Some(Expr::Literal(literal)) => Some(literal.clone()),
+                            _ => None,
+                        };
+                    }
+                }
             }
         }
-    }
-    if shadowed_by_class {
-        return None;
     }
     if !context.const_env.contains_key(name)
         && context.get(name).is_none()
@@ -2443,8 +2509,15 @@ pub(in crate::ast) fn collect(
             .class_specializations_building
             .push(pending.name.clone());
         let scoped = push_class_scope(tree, session, &generic, &pending.name);
-        let result = bind_bases(tree, session, &generic, &pending.env, &pending.aliases)
-            .and_then(|bases| finish_specialization(tree, session, &generic, pending, bases));
+        let result = bind_bases(
+            tree,
+            session,
+            &generic,
+            &pending.parameters,
+            &pending.env,
+            &pending.aliases,
+        )
+        .and_then(|bases| finish_specialization(tree, session, &generic, pending, bases));
         if scoped {
             session.class_scopes.pop();
         }
@@ -2822,6 +2895,12 @@ pub(in crate::ast) fn collect(
             let result = (|| {
                 if !contexts.contains_key(&lexical) {
                     let mut scoped = context.clone();
+                    if !scoped.constant_types_bound
+                        && scoped.constant_types.is_empty()
+                        && !session.scope_constant_types.is_empty()
+                    {
+                        scoped.constant_types = session.scope_constant_types.clone();
+                    }
                     let (env, aliases) =
                         shared_scope(session, &scope, &scoped.const_env, &scoped.type_aliases);
                     scoped.const_env = env;
@@ -2838,6 +2917,14 @@ pub(in crate::ast) fn collect(
                                     &parent.constant_types,
                                     &parent.nonconstant_members,
                                 );
+                                for key in parent
+                                    .env
+                                    .keys()
+                                    .chain(parent.types.keys())
+                                    .chain(parent.nonconstant_members.iter())
+                                {
+                                    scoped.parameter_values.remove(key);
+                                }
                                 scoped.parameter_values.extend(parent.literals.clone());
                             }
                         }
@@ -2848,11 +2935,18 @@ pub(in crate::ast) fn collect(
                             &spec.constant_types,
                             &spec.nonconstant_members,
                         );
-                        for key in &spec.hidden {
+                        for key in spec
+                            .hidden
+                            .iter()
+                            .chain(spec.declared_env.keys())
+                            .chain(spec.declared_aliases.keys())
+                            .chain(spec.nonconstant_members.iter())
+                        {
                             scoped.parameter_values.remove(key);
                         }
                         scoped.parameter_values.extend(spec.literals.clone());
                     }
+                    scoped.constant_types_bound = true;
                     let scoped = match block {
                         Some(_) => match local(session, *tokens, &scoped) {
                             Ok(scoped) => Some(scoped),
@@ -2896,6 +2990,107 @@ fn argument_spelling(native: &celox_sv_syntax::Declarations, arguments: &[Argume
         })
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Apply a foreign class specialization's declared literals and constant types,
+/// honoring shadowing of enclosing declarations.
+fn apply_foreign_declarations(
+    parent: &super::foreign::DeclarationScope,
+    literals: Option<&mut HashMap<String, Expr>>,
+    constant_types: Option<&mut ConstantTypes>,
+) {
+    if let Some(literals) = literals {
+        for key in parent
+            .env
+            .keys()
+            .chain(parent.types.keys())
+            .chain(parent.nonconstant_members.iter())
+        {
+            literals.remove(key);
+        }
+        literals.extend(parent.literals.clone());
+    }
+    if let Some(constant_types) = constant_types {
+        extend_constant_types(
+            constant_types,
+            &parent.env,
+            parent.types.keys().map(String::as_str),
+            &parent.constant_types,
+            &parent.nonconstant_members,
+        );
+    }
+}
+
+/// Apply the declared literals and constant types of `class` and its ancestors
+/// in inheritance order, honoring shadowing.
+fn apply_class_lineage(
+    session: &Session,
+    class: &str,
+    mut literals: Option<&mut HashMap<String, Expr>>,
+    mut constant_types: Option<&mut ConstantTypes>,
+) {
+    if lookup(session, class).is_none()
+        && let Some(parent) = session.foreign.declarations(class)
+    {
+        apply_foreign_declarations(
+            &parent,
+            literals.as_deref_mut(),
+            constant_types.as_deref_mut(),
+        );
+    }
+    for spec in lineage(session, class) {
+        for base in &spec.bases {
+            if lookup(session, base).is_none()
+                && let Some(parent) = session.foreign.declarations(base)
+            {
+                apply_foreign_declarations(
+                    &parent,
+                    literals.as_deref_mut(),
+                    constant_types.as_deref_mut(),
+                );
+            }
+        }
+        if let Some(literals) = literals.as_deref_mut() {
+            for key in spec
+                .hidden
+                .iter()
+                .chain(spec.declared_env.keys())
+                .chain(spec.declared_aliases.keys())
+                .chain(spec.nonconstant_members.iter())
+            {
+                literals.remove(key);
+            }
+            literals.extend(spec.literals.clone());
+        }
+        if let Some(constant_types) = constant_types.as_deref_mut() {
+            extend_constant_types(
+                constant_types,
+                &spec.declared_env,
+                spec.declared_aliases.keys().map(String::as_str),
+                &spec.constant_types,
+                &spec.nonconstant_members,
+            );
+        }
+    }
+}
+
+/// Populate `context`'s constant types and parameter literals for laying out
+/// class `name` (enclosing scope shadowed by `name` and its bases).
+pub(in crate::ast) fn populate_class_constants(
+    session: &Session,
+    name: &str,
+    context: &mut PackedDimensions,
+) {
+    let mut literals = (*session.scope_parameter_literals).clone();
+    context.constant_types = session.scope_constant_types.clone();
+    apply_class_lineage(
+        session,
+        name,
+        Some(&mut literals),
+        Some(&mut context.constant_types),
+    );
+    context.parameter_values = literals.into();
+    context.constant_types_bound = true;
 }
 
 /// Remove enclosing layouts as well as constant types when entering a class

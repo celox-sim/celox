@@ -10936,4 +10936,122 @@ endmodule
     );
 }
 
+#[test]
+fn derived_class_preserves_parameter_kinds_and_literals_across_bases_and_defaults() {
+    let source = r#"
+package p;
+    class PBase #(
+        parameter V = 0,
+        logic [1:0] X = 2'b00,
+        string S = ""
+    );
+        static int s;
+        typedef type(V) v_t;
+        static function logic [1:0] get_x(); return X; endfunction
+        static function string get_s(); return S; endfunction
+    endclass
+    class PDerived #(
+        parameter V = 0,
+        logic [1:0] X = 2'b1x,
+        string S = "pkg_forwarded_string_over_16_bytes"
+    ) extends PBase#(V, X, S);
+        localparam logic [1:0] X2 = X;
+        localparam string S2 = S;
+    endclass
+endpackage
+module Top;
+    class Base #(parameter V = 0);
+        static int s;
+        typedef type(V) v_t;
+    endclass
+    class Derived #(parameter V = 0) extends Base#(V);
+    endclass
+    class DerivedBody #(parameter W = 0) extends Base#(W);
+        typedef type(V) inherited_v_t;
+        localparam V2 = V;
+        typedef type(V2) copied_v_t;
+    endclass
+    class WithDefault #(parameter V = 0, type T = Base#(V), type VT = type(V));
+        typedef T::v_t base_v_t;
+        T base_h;
+        VT val;
+    endclass
+    class WithMembers #(parameter V = 0);
+        type(V) prop;
+        Base#(V) helper;
+        function type(V) echo(type(V) x); return x; endfunction
+    endclass
+
+    typedef Derived#(bit'(1)) Db;
+    typedef Derived#(logic'(1)) Dl;
+    typedef DerivedBody#(bit'(1)) Dbb;
+    typedef DerivedBody#(logic'(1)) Dbl;
+    typedef WithDefault#(bit'(1)) Wdb;
+    typedef WithDefault#(logic'(1)) Wdl;
+    typedef Wdb::T WdbT;
+    typedef Wdl::T WdlT;
+    typedef p::PDerived#(bit'(1)) Pdb;
+    typedef p::PDerived#(logic'(1)) Pdl;
+
+    Db::v_t db_v;
+    Dl::v_t dl_v;
+    Dbb::inherited_v_t dbb_iv;
+    Dbl::inherited_v_t dbl_iv;
+    Dbb::copied_v_t dbb_cv;
+    Dbl::copied_v_t dbl_cv;
+    Wdb::VT wdb_vt;
+    Wdl::VT wdl_vt;
+    Wdb::base_v_t wdb_base_v;
+    Wdl::base_v_t wdl_base_v;
+    WdbT::v_t wdbt_v;
+    WdlT::v_t wdlt_v;
+    Pdb::v_t pdb_v;
+    Pdl::v_t pdl_v;
+    WithMembers#(bit'(1)) mb;
+    WithMembers#(logic'(1)) ml;
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("derived_class_param_kinds.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let signal_kind = |name: &str| {
+        module
+            .signals()
+            .iter()
+            .find(|signal| signal.name() == name)
+            .unwrap_or_else(|| panic!("missing signal {name}"))
+            .r#type()
+            .kind()
+    };
+    assert_eq!(signal_kind("db_v"), crate::ir::TypeKind::Bit);
+    assert_eq!(signal_kind("dl_v"), crate::ir::TypeKind::Logic);
+    assert_eq!(signal_kind("dbb_iv"), crate::ir::TypeKind::Bit);
+    assert_eq!(signal_kind("dbl_iv"), crate::ir::TypeKind::Logic);
+    assert_eq!(signal_kind("dbb_cv"), crate::ir::TypeKind::Bit);
+    assert_eq!(signal_kind("dbl_cv"), crate::ir::TypeKind::Logic);
+    assert_eq!(signal_kind("wdb_vt"), crate::ir::TypeKind::Bit);
+    assert_eq!(signal_kind("wdl_vt"), crate::ir::TypeKind::Logic);
+    assert_eq!(signal_kind("wdb_base_v"), crate::ir::TypeKind::Bit);
+    assert_eq!(signal_kind("wdl_base_v"), crate::ir::TypeKind::Logic);
+    assert_eq!(signal_kind("wdbt_v"), crate::ir::TypeKind::Bit);
+    assert_eq!(signal_kind("wdlt_v"), crate::ir::TypeKind::Logic);
+    assert_eq!(signal_kind("pdb_v"), crate::ir::TypeKind::Bit);
+    assert_eq!(signal_kind("pdl_v"), crate::ir::TypeKind::Logic);
+
+    let base_statics: Vec<&str> = module
+        .signals()
+        .iter()
+        .map(|s| s.name())
+        .filter(|name| name.starts_with("Base#(") && name.ends_with("::s"))
+        .collect();
+    assert_eq!(
+        base_statics.len(),
+        2,
+        "forwarded bit'(1) and logic'(1) must select distinct Base specializations: {base_statics:?}"
+    );
+}
+
 mod constant_expressions;
