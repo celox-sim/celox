@@ -1,0 +1,1 @@
+Move x86-only XorImm/XorImm32 SMT arms from shared mir.rs to x86.rs to fix celox-backend-arm64 test build
