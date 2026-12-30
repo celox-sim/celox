@@ -44,8 +44,8 @@ use super::mir::{BaseReg, BlockId, MFunction, MInst, VReg};
 pub use assignment::AssignmentMap;
 
 /// Maximum number of available general-purpose registers for allocation.
-/// x86-64: 16 GPRs - architectural stack pointer = 15. R15 is excluded at
-/// runtime when the host cannot use GS-base instructions.
+/// x86-64: 16 GPRs - architectural stack pointer = 15. RBP is excluded at
+/// runtime whenever the state base strategy reserves RBP.
 pub const NUM_REGS: usize = 15;
 
 /// Result of register allocation: assignment map + spill frame size.

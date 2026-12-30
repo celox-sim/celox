@@ -180,27 +180,30 @@ Register assignment:
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
   0x00000005  movq xmm15,rax
-  0x0000000a  wrgsbase rdi
+  0x0000000a  movq xmm9,rbp
+  0x0000000f  wrgsbase rdi
+  0x00000014  mov rbp,rdi
 bb0:
-  0x0000000f  mov eax,[gs:30h]
-  0x00000017  add eax,[gs:34h]
-  0x0000001f  add eax,[gs:38h]
-  0x00000027  add eax,[gs:3Ch]
-  0x0000002f  add eax,[gs:40h]
-  0x00000037  add eax,[gs:44h]
-  0x0000003f  add eax,[gs:48h]
-  0x00000047  add eax,[gs:4Ch]
-  0x0000004f  add eax,[gs:50h]
-  0x00000057  add eax,[gs:54h]
-  0x0000005f  add eax,[gs:58h]
-  0x00000067  add eax,[gs:5Ch]
-  0x0000006f  add eax,[gs:60h]
-  0x00000077  add eax,[gs:64h]
-  0x0000007f  add eax,[gs:68h]
-  0x00000087  add eax,[gs:6Ch]
-  0x0000008f  mov [gs:70h],eax
-  0x00000097  xor eax,eax
-  0x00000099  jmp short 000000000000009Bh
-  0x0000009b  movq r11,xmm15
-  0x000000a0  wrgsbase r11
-  0x000000a5  ret
+  0x00000017  mov eax,[rbp+30h]
+  0x0000001a  add eax,[rbp+34h]
+  0x0000001d  add eax,[rbp+38h]
+  0x00000020  add eax,[rbp+3Ch]
+  0x00000023  add eax,[rbp+40h]
+  0x00000026  add eax,[rbp+44h]
+  0x00000029  add eax,[rbp+48h]
+  0x0000002c  add eax,[rbp+4Ch]
+  0x0000002f  add eax,[rbp+50h]
+  0x00000032  add eax,[rbp+54h]
+  0x00000035  add eax,[rbp+58h]
+  0x00000038  add eax,[rbp+5Ch]
+  0x0000003b  add eax,[rbp+60h]
+  0x0000003e  add eax,[rbp+64h]
+  0x00000041  add eax,[rbp+68h]
+  0x00000044  add eax,[rbp+6Ch]
+  0x00000047  mov [rbp+70h],eax
+  0x0000004a  xor eax,eax
+  0x0000004c  jmp short 000000000000004Eh
+  0x0000004e  movq r11,xmm15
+  0x00000053  movq rbp,xmm9
+  0x00000058  wrgsbase r11
+  0x0000005d  ret

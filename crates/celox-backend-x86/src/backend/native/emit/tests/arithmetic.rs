@@ -180,10 +180,10 @@ fn folded_truncation_loads_read_only_the_required_bytes() {
 fn immediate_masks_preserve_widths_aliases_and_folded_load_values() {
     for word32 in [false, true] {
         for folded_load in [false, true] {
-            // Include the REX-only low-byte names BPL/SIL and extended GPRs.
+            // Include REX-only low-byte names (DIL/SIL) and extended GPRs.
             for source in [
                 PhysReg::RAX,
-                PhysReg::RBP,
+                PhysReg::RDI,
                 PhysReg::RSI,
                 PhysReg::R8,
                 PhysReg::R12,
@@ -287,7 +287,7 @@ fn immediate_masks_preserve_widths_aliases_and_folded_load_values() {
 fn immediate_multiplication_executes_with_aliases_and_folded_loads() {
     for word32 in [false, true] {
         for folded_load in [false, true] {
-            for source in [PhysReg::RAX, PhysReg::RBP, PhysReg::R12] {
+            for source in [PhysReg::RAX, PhysReg::RDI, PhysReg::R12] {
                 for destination in [source, PhysReg::R11] {
                     for imm in [0, 1, -1, 2, 3, 4, 5, 7, 8, 9, 30, i32::MIN, i32::MAX] {
                         let mut vregs = VRegAllocator::new();

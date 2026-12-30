@@ -1,10 +1,10 @@
 //! x86-64 code emission: MIR + physical register assignment → machine code.
 //!
 //! Uses iced-x86's EmitAssembler for instruction encoding.
-//! ABI: System V AMD64 at the external boundary. On supported x86-64 hosts,
-//! generated code temporarily uses an otherwise available segment base for
-//! simulation-state/allocator-arena addressing, leaving every non-stack GPR
-//! available to allocation. Other hosts reserve R15 as the state base.
+//! ABI: System V AMD64 at the external boundary. On Linux x86-64 hosts with
+//! FSGSBASE, generated code caches the simulation-state pointer in `RBP` for
+//! direct loads/stores/arena accesses and borrows `GS.base` for flag and
+//! indexed operands. Other hosts reserve `RBP` as the sole state base.
 //! Function signature: `fn(unified_mem: *mut u8) -> i64`
 //!
 //! This module owns the emission context, public result/error types, and function
@@ -57,9 +57,9 @@ use memory::{
     emit_sparse_inline_commits,
 };
 use operands::{
-    emit_state_address, emit_state_base, mem_operand, mem_operand_indexed, mem_operand_ptr,
-    mem_operand_ptr_indexed, preg_to_reg8, preg_to_reg16, preg_to_reg32, preg_to_reg64, resolve,
-    scratch_operand, x86_vec_to_xmm,
+    emit_state_address, emit_state_base, mem_operand, mem_operand_flag_access, mem_operand_indexed,
+    mem_operand_ptr, mem_operand_ptr_indexed, preg_to_reg8, preg_to_reg16, preg_to_reg32,
+    preg_to_reg64, resolve, scratch_operand, x86_vec_to_xmm,
 };
 use packed_compare::{emit_packed_byte_affine_compare, emit_packed_lane_compare};
 pub use pipeline::{
@@ -175,8 +175,7 @@ impl NativeArenaLayout {
                 "instruction scratch area overflows native arena layout",
             )
         })?;
-        let callee_saved =
-            used_callee_saved(func, assignment, state_base == StateBaseStrategy::R15);
+        let callee_saved = used_callee_saved(func, assignment, state_base.uses_rbp_base());
         let loop_save_base = scratch_base.checked_add(scratch_size).ok_or_else(|| {
             EmitInputError::new(
                 "EMIT.NATIVE_ARENA_RANGE",
@@ -523,7 +522,7 @@ impl EmitAssembler {
             context: EmissionContext {
                 spill_base: 0,
                 scratch_base: 0,
-                state_base: StateBaseStrategy::R15,
+                state_base: StateBaseStrategy::Rbp,
                 call_area: None,
                 caller_segment: extern_call::CallerSegment::None,
                 pinned_xmms: 0,
@@ -554,17 +553,17 @@ impl std::ops::DerefMut for EmitAssembler {
 
 const CALLEE_SAVED: &[PhysReg] = &[
     PhysReg::RBX,
-    PhysReg::RBP,
     PhysReg::R12,
     PhysReg::R13,
     PhysReg::R14,
     PhysReg::R15,
+    PhysReg::RBP,
 ];
 
 fn used_callee_saved(
     func: &MFunction,
     assignment: &AssignmentMap,
-    reserve_r15_state_base: bool,
+    reserve_rbp_state_base: bool,
 ) -> Vec<PhysReg> {
     let mut used = PhysRegSet::new();
     for &preg in assignment.map.values() {
@@ -578,8 +577,8 @@ fn used_callee_saved(
             used.insert(preg);
         }
     }
-    if reserve_r15_state_base {
-        used.insert(PhysReg::R15);
+    if reserve_rbp_state_base {
+        used.insert(PhysReg::RBP);
     }
     // A function unit sets the frame register for itself; its caller keeps
     // its own frame there.
@@ -635,11 +634,11 @@ pub(super) fn prepend_host_entry_trampoline(
                 asm.rdfsbase(rax)?;
                 asm.movq(xmm15, rax)?;
             }
-            StateBaseStrategy::Gs => {
+            StateBaseStrategy::Gs | StateBaseStrategy::RbpGs => {
                 asm.rdgsbase(rax)?;
                 asm.movq(xmm15, rax)?;
             }
-            StateBaseStrategy::R15 => {}
+            StateBaseStrategy::Rbp => {}
         }
         for (index, &reg) in CALLEE_SAVED.iter().enumerate() {
             asm.movq(saved_gpr_xmm(index), preg_to_reg64(reg))?;
@@ -647,7 +646,11 @@ pub(super) fn prepend_host_entry_trampoline(
         match state_base {
             StateBaseStrategy::Fs => asm.wrfsbase(rdi)?,
             StateBaseStrategy::Gs => asm.wrgsbase(rdi)?,
-            StateBaseStrategy::R15 => asm.mov(r15, rdi)?,
+            StateBaseStrategy::Rbp => asm.mov(rbp, rdi)?,
+            StateBaseStrategy::RbpGs => {
+                asm.wrgsbase(rdi)?;
+                asm.mov(rbp, rdi)?;
+            }
         }
         // Host enters with RSP = 8 (mod 16); subtracting 8 aligns RSP to 0
         // (mod 16) before `call`, so the region body sees RSP = 8 (mod 16),
@@ -663,11 +666,11 @@ pub(super) fn prepend_host_entry_trampoline(
                 asm.movq(r11, xmm15)?;
                 asm.wrfsbase(r11)?;
             }
-            StateBaseStrategy::Gs => {
+            StateBaseStrategy::Gs | StateBaseStrategy::RbpGs => {
                 asm.movq(r11, xmm15)?;
                 asm.wrgsbase(r11)?;
             }
-            StateBaseStrategy::R15 => {}
+            StateBaseStrategy::Rbp => {}
         }
         asm.ret()?;
         if pad > 0 {
@@ -1455,7 +1458,7 @@ fn emit_planned_with_callees(
     // XMM15 holds the tick count or the caller's segment base, and
     // XMM9-XMM14 the callee-saved GPRs stashed outside a tick loop.
     let mut pinned_xmms = 0u16;
-    if tick_loop || state_base != StateBaseStrategy::R15 {
+    if tick_loop || state_base.uses_segment_base() {
         pinned_xmms |= 1 << 15;
     }
     if arena.loop_gpr_save_base.is_none() {
@@ -1467,7 +1470,7 @@ fn emit_planned_with_callees(
         &mut asm,
         arena.call_area,
         match (tick_loop, state_base) {
-            (_, StateBaseStrategy::R15) => extern_call::CallerSegment::None,
+            (_, StateBaseStrategy::Rbp) => extern_call::CallerSegment::None,
             (false, _) => extern_call::CallerSegment::Xmm15,
             (true, _) => extern_call::CallerSegment::Arena(
                 arena.loop_segment_save.expect("loop segment save"),

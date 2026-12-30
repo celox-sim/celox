@@ -40,13 +40,16 @@ Register assignment:
 x86-64 disassembly of emitted function:
   0x00000000  rdgsbase rax
   0x00000005  movq xmm15,rax
-  0x0000000a  wrgsbase rdi
+  0x0000000a  movq xmm9,rbp
+  0x0000000f  wrgsbase rdi
+  0x00000014  mov rbp,rdi
 bb0:
-  0x0000000f  mov eax,[gs:30h]
-  0x00000017  add eax,[gs:34h]
-  0x0000001f  mov [gs:38h],eax
-  0x00000027  xor eax,eax
-  0x00000029  jmp short 000000000000002Bh
-  0x0000002b  movq r11,xmm15
-  0x00000030  wrgsbase r11
-  0x00000035  ret
+  0x00000017  mov eax,[rbp+30h]
+  0x0000001a  add eax,[rbp+34h]
+  0x0000001d  mov [rbp+38h],eax
+  0x00000020  xor eax,eax
+  0x00000022  jmp short 0000000000000024h
+  0x00000024  movq r11,xmm15
+  0x00000029  movq rbp,xmm9
+  0x0000002e  wrgsbase r11
+  0x00000033  ret

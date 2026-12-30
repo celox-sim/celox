@@ -249,3 +249,90 @@ fn fsgsbase_target_uses_gs_state_addressing_without_reserving_r15() {
             .any(|inst| inst.mnemonic() == Mnemonic::Wrgsbase)
     );
 }
+
+#[test]
+fn rbp_gs_strategy_uses_rbp_for_direct_mem_and_gs_for_flag_rmw_and_compare() {
+    let mut vregs = VRegAllocator::new();
+    let value = vregs.alloc();
+    let mut func = MFunction::new(vregs, vec![SpillDesc::transient()]);
+    func.target_features = X86Features::for_test_with_state_base(false, StateBaseStrategy::RbpGs);
+    let mut entry = MBlock::new(BlockId(0));
+    entry.push(MInst::Load {
+        dst: value,
+        base: BaseReg::SimState,
+        offset: 8,
+        size: OpSize::S64,
+    });
+    entry.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 16,
+        src: value,
+        size: OpSize::S64,
+    });
+    entry.push(MInst::OrStoreImm {
+        base: BaseReg::SimState,
+        offset: 32,
+        size: OpSize::S8,
+        imm: 1,
+    });
+    entry.push(MInst::BranchPred {
+        predicate: BranchPredicate::MemoryNonZero {
+            base: BaseReg::SimState,
+            offset: 32,
+            size: OpSize::S8,
+        },
+        true_bb: BlockId(1),
+        false_bb: BlockId(1),
+    });
+    let mut exit = MBlock::new(BlockId(1));
+    exit.push(MInst::Return);
+    func.push_block(entry);
+    func.push_block(exit);
+
+    let mut assignment = AssignmentMap::default();
+    assignment.set(value, PhysReg::RAX);
+
+    let emitted = emit(&func, &assignment, 0).unwrap();
+    let mut decoder = Decoder::new(64, &emitted.code[..emitted.text_size], DecoderOptions::NONE);
+    let mut instructions = Vec::new();
+    while decoder.can_decode() {
+        instructions.push(decoder.decode());
+    }
+
+    assert!(instructions.iter().any(|inst| {
+        inst.mnemonic() == Mnemonic::Mov
+            && inst.memory_base() == Register::RBP
+            && inst.segment_prefix() == Register::None
+            && inst.memory_displacement64() == 8
+    }));
+    assert!(instructions.iter().any(|inst| {
+        inst.mnemonic() == Mnemonic::Mov
+            && inst.memory_base() == Register::RBP
+            && inst.segment_prefix() == Register::None
+            && inst.memory_displacement64() == 16
+    }));
+    assert!(instructions.iter().any(|inst| {
+        inst.mnemonic() == Mnemonic::Or
+            && inst.segment_prefix() == Register::GS
+            && inst.memory_base() == Register::None
+            && inst.memory_displacement64() == 32
+    }));
+    assert!(instructions.iter().any(|inst| {
+        inst.mnemonic() == Mnemonic::Cmp
+            && inst.segment_prefix() == Register::GS
+            && inst.memory_base() == Register::None
+            && inst.memory_displacement64() == 32
+    }));
+
+    if X86Features::detect().state_base().uses_segment_base() {
+        let jit = JitCode::new(&emitted.code).unwrap();
+        let mut state = vec![0u8; emitted.required_state_size as usize + 64];
+        state[8..16].copy_from_slice(&0x1234_5678_9abc_def0u64.to_le_bytes());
+        assert_eq!(unsafe { (jit.fn_ptr)(state.as_mut_ptr()) }, 0);
+        assert_eq!(
+            u64::from_le_bytes(state[16..24].try_into().unwrap()),
+            0x1234_5678_9abc_def0
+        );
+        assert_eq!(state[32], 1);
+    }
+}

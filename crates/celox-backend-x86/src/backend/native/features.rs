@@ -12,8 +12,8 @@ pub(crate) enum VariableShiftEncoding {
 /// State/arena base selected for one native function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StateBaseStrategy {
-    /// Reserve R15 and use ordinary base+displacement addressing.
-    R15,
+    /// Reserve RBP and use ordinary base+displacement addressing (no REX.B).
+    Rbp,
     /// Borrow the FS base while generated code is running.
     #[cfg_attr(
         not(test),
@@ -25,13 +25,41 @@ pub(crate) enum StateBaseStrategy {
     Fs,
     /// Borrow the GS base while generated code is running.
     #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "retained for emitter tests and image compatibility"
+        )
+    )]
+    Gs,
+    /// Borrow the GS base and cache the same state pointer in callee-saved RBP.
+    ///
+    /// Direct loads, stores, and arena accesses use compact `[rbp + disp]`
+    /// addressing (avoiding non-zero segment AGU latency and `65`/SIB byte
+    /// overhead), while flag compares (`cmp [mem], 0`), flag RMW updates
+    /// (`or`/`and [mem]`), and indexed state operands stay on `gs:` to avoid
+    /// Zen 5 memory-disambiguation redirects on dense flag bytes and 3-operand
+    /// indexed AGUs.
+    #[cfg_attr(
         not(any(all(target_os = "linux", target_arch = "x86_64"), test)),
         expect(
             dead_code,
             reason = "constructed by Linux x86-64 target detection and emitter tests"
         )
     )]
-    Gs,
+    RbpGs,
+}
+
+impl StateBaseStrategy {
+    /// Whether this strategy reserves `RBP` to hold the simulation state base.
+    pub(crate) const fn uses_rbp_base(self) -> bool {
+        matches!(self, Self::Rbp | Self::RbpGs)
+    }
+
+    /// Whether this strategy borrows `FS.base` or `GS.base` across execution.
+    pub(crate) const fn uses_segment_base(self) -> bool {
+        matches!(self, Self::Fs | Self::Gs | Self::RbpGs)
+    }
 }
 
 /// Immutable target facts captured once when an MIR function is created.
@@ -85,14 +113,14 @@ impl X86Features {
                 bmi2: false,
                 avx: false,
                 popcnt: false,
-                state_base: StateBaseStrategy::R15,
+                state_base: StateBaseStrategy::Rbp,
             },
             crate::NativeTargetCpu::X86_64V3 => Self {
                 bmi1: true,
                 bmi2: true,
                 avx: true,
                 popcnt: true,
-                state_base: StateBaseStrategy::R15,
+                state_base: StateBaseStrategy::Rbp,
             },
         }
     }
@@ -144,11 +172,12 @@ impl X86Features {
         self.state_base
     }
 
-    /// R15 is reserved when the host cannot safely borrow a segment base.
+    /// RBP is reserved whenever the strategy holds the state base in a GPR.
     pub(crate) const fn allocatable_register_count(self) -> usize {
-        match self.state_base {
-            StateBaseStrategy::Fs | StateBaseStrategy::Gs => 15,
-            StateBaseStrategy::R15 => 14,
+        if self.state_base.uses_rbp_base() {
+            14
+        } else {
+            15
         }
     }
 
@@ -164,7 +193,7 @@ impl X86Features {
             bmi2,
             avx,
             popcnt: false,
-            state_base: StateBaseStrategy::R15,
+            state_base: StateBaseStrategy::Rbp,
         }
     }
 
@@ -239,8 +268,8 @@ fn image_feature_bits(features: X86Features) -> u8 {
     }
     match features.state_base() {
         StateBaseStrategy::Fs => bits |= FS_STATE_BASE,
-        StateBaseStrategy::Gs => bits |= GS_STATE_BASE,
-        StateBaseStrategy::R15 => {}
+        StateBaseStrategy::Gs | StateBaseStrategy::RbpGs => bits |= GS_STATE_BASE,
+        StateBaseStrategy::Rbp => {}
     }
     bits
 }
@@ -257,9 +286,9 @@ fn detect_state_base_strategy() -> StateBaseStrategy {
         // no pointer preconditions.
         && unsafe { libc::getauxval(libc::AT_HWCAP2) } & HWCAP2_FSGSBASE != 0
     {
-        StateBaseStrategy::Gs
+        StateBaseStrategy::RbpGs
     } else {
-        StateBaseStrategy::R15
+        StateBaseStrategy::Rbp
     }
 }
 
@@ -271,7 +300,7 @@ const fn detect_state_base_strategy() -> StateBaseStrategy {
     // Keep state in a callee-saved GPR so even long native tick batches remain
     // valid across preemption. This also stops advertising the FS image bit,
     // causing previously cached FS-based images to be rejected on Windows.
-    StateBaseStrategy::R15
+    StateBaseStrategy::Rbp
 }
 
 #[cfg(test)]
@@ -288,13 +317,18 @@ mod tests {
             false,
             StateBaseStrategy::Gs,
         ));
-        let r15 = image_feature_bits(X86Features::for_test_with_state_base(
+        let rbp_gs = image_feature_bits(X86Features::for_test_with_state_base(
             false,
-            StateBaseStrategy::R15,
+            StateBaseStrategy::RbpGs,
+        ));
+        let rbp = image_feature_bits(X86Features::for_test_with_state_base(
+            false,
+            StateBaseStrategy::Rbp,
         ));
 
         assert_ne!(fs, gs);
-        assert_ne!(fs, r15);
-        assert_ne!(gs, r15);
+        assert_ne!(fs, rbp);
+        assert_ne!(gs, rbp);
+        assert_eq!(gs, rbp_gs);
     }
 }

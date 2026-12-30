@@ -1298,9 +1298,10 @@ fn allocated_caller_uses_late_callee_extent_without_changing_code() {
                 args: vec![],
             },
         );
-    let mut strategies = vec![StateBaseStrategy::R15];
-    if X86Features::detect().state_base() == StateBaseStrategy::Gs {
+    let mut strategies = vec![StateBaseStrategy::Rbp];
+    if X86Features::detect().state_base().uses_segment_base() {
         strategies.push(StateBaseStrategy::Gs);
+        strategies.push(StateBaseStrategy::RbpGs);
     }
     for strategy in strategies {
         let features = X86Features::for_test_with_state_base(false, strategy);

@@ -400,7 +400,7 @@ fn sparse_worklist_clobbers_are_allocated_and_saved_once_per_function() {
 fn sparse_worklist_clobbers_exclude_the_reserved_state_base() {
     check_sparse_worklist_clobbers(X86Features::for_test_with_state_base(
         false,
-        StateBaseStrategy::R15,
+        StateBaseStrategy::Rbp,
     ));
 }
 

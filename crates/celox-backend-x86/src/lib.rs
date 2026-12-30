@@ -77,8 +77,8 @@ pub struct X86BackendOptions {
     pub function: Option<FunctionId>,
     pub diagnostics: NativeDiagnostics,
     /// Target CPU ISA profile (`native` detects host features, `portable`
-    /// restricts to baseline x86-64 with `R15` state base, `x86-64-v3` enables
-    /// BMI1/BMI2/AVX/POPCNT with `R15` state base).
+    /// restricts to baseline x86-64 with `RBP` state base, `x86-64-v3` enables
+    /// BMI1/BMI2/AVX/POPCNT with `RBP` state base).
     pub target_cpu: NativeTargetCpu,
     /// The target features to compile for instead of the host's, so a test
     /// can compile through the whole pipeline for a host it does not run on.

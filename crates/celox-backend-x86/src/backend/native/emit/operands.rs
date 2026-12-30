@@ -155,7 +155,7 @@ pub(super) fn arena_operand(context: &EmissionContext, offset: i32) -> AsmMemory
     match state_base_strategy(context) {
         StateBaseStrategy::Fs => ptr(offset).fs(),
         StateBaseStrategy::Gs => ptr(offset).gs(),
-        StateBaseStrategy::R15 => r15 + offset,
+        StateBaseStrategy::Rbp | StateBaseStrategy::RbpGs => rbp + offset,
     }
 }
 
@@ -174,7 +174,32 @@ pub(super) fn mem_operand(
     match state_base_strategy(context) {
         StateBaseStrategy::Fs => ptr(offset).fs(),
         StateBaseStrategy::Gs => ptr(offset).gs(),
-        StateBaseStrategy::R15 => r15 + offset,
+        StateBaseStrategy::Rbp | StateBaseStrategy::RbpGs => rbp + offset,
+    }
+}
+
+/// Memory operand for flag compares (`cmp [mem], 0`) and read-modify-write
+/// flag updates (`or`/`and [mem], ...`).
+///
+/// Under `RbpGs`, dense settle-flag updates and guards stay on `gs:` rather
+/// than sharing `[rbp + disp32]` with ordinary state accesses, avoiding Zen 5
+/// memory-disambiguation redirects on packed 1-byte flag regions.
+pub(super) fn mem_operand_flag_access(
+    context: &EmissionContext,
+    base: BaseReg,
+    offset: i32,
+) -> AsmMemoryOperand {
+    if let Some((register, offset)) = frame_operand(context, base, offset) {
+        return register + offset;
+    }
+    let offset = physical_offset(context, base, offset);
+    if base == BaseReg::StackFrame {
+        return arena_operand(context, offset);
+    }
+    match state_base_strategy(context) {
+        StateBaseStrategy::Fs => ptr(offset).fs(),
+        StateBaseStrategy::Gs | StateBaseStrategy::RbpGs => ptr(offset).gs(),
+        StateBaseStrategy::Rbp => rbp + offset,
     }
 }
 
@@ -211,14 +236,14 @@ pub(super) fn mem_operand_indexed(
         (StateBaseStrategy::Fs, 2) => ptr(index * 2 + offset).fs(),
         (StateBaseStrategy::Fs, 4) => ptr(index * 4 + offset).fs(),
         (StateBaseStrategy::Fs, 8) => ptr(index * 8 + offset).fs(),
-        (StateBaseStrategy::Gs, 1) => ptr(index + offset).gs(),
-        (StateBaseStrategy::Gs, 2) => ptr(index * 2 + offset).gs(),
-        (StateBaseStrategy::Gs, 4) => ptr(index * 4 + offset).gs(),
-        (StateBaseStrategy::Gs, 8) => ptr(index * 8 + offset).gs(),
-        (StateBaseStrategy::R15, 1) => r15 + index + offset,
-        (StateBaseStrategy::R15, 2) => r15 + index * 2 + offset,
-        (StateBaseStrategy::R15, 4) => r15 + index * 4 + offset,
-        (StateBaseStrategy::R15, 8) => r15 + index * 8 + offset,
+        (StateBaseStrategy::Gs | StateBaseStrategy::RbpGs, 1) => ptr(index + offset).gs(),
+        (StateBaseStrategy::Gs | StateBaseStrategy::RbpGs, 2) => ptr(index * 2 + offset).gs(),
+        (StateBaseStrategy::Gs | StateBaseStrategy::RbpGs, 4) => ptr(index * 4 + offset).gs(),
+        (StateBaseStrategy::Gs | StateBaseStrategy::RbpGs, 8) => ptr(index * 8 + offset).gs(),
+        (StateBaseStrategy::Rbp, 1) => rbp + index + offset,
+        (StateBaseStrategy::Rbp, 2) => rbp + index * 2 + offset,
+        (StateBaseStrategy::Rbp, 4) => rbp + index * 4 + offset,
+        (StateBaseStrategy::Rbp, 8) => rbp + index * 8 + offset,
         _ => unreachable!("invalid indexed-memory scale {scale}"),
     }
 }
@@ -231,7 +256,7 @@ pub(super) fn emit_state_base(
     match state_base_strategy(&context) {
         StateBaseStrategy::Fs => asm.rdfsbase(destination),
         StateBaseStrategy::Gs => asm.rdgsbase(destination),
-        StateBaseStrategy::R15 => asm.mov(destination, r15),
+        StateBaseStrategy::Rbp | StateBaseStrategy::RbpGs => asm.mov(destination, rbp),
     }
 }
 
@@ -247,6 +272,13 @@ pub(super) fn emit_state_address(
     let context = asm.context;
     if let Some((frame, offset)) = frame_operand(&context, BaseReg::SimState, offset) {
         return asm.lea(destination, frame + offset);
+    }
+    if state_base_strategy(&context).uses_rbp_base() {
+        return if offset == 0 {
+            asm.mov(destination, rbp)
+        } else {
+            asm.lea(destination, rbp + offset)
+        };
     }
     emit_state_base(asm, destination)?;
     if offset != 0 {
