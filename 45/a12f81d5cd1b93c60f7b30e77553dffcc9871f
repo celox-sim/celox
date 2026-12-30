@@ -1,6 +1,1 @@
-Revision history for #7539:
-
-rev 2 (content) 2026-12-30 13:25 UTC — Require arena.node_width(last) == Some(1) in zero_ext_bit so truncated wide concat parts are not unwrapped as 1-bit flags (addresses Codex P2 review)
-rev 1 (initial) 2026-12-30 13:25 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":7539,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"96225ec780476b148c8351decafa5eb9a679e23a","timestamp_iso":"2026-12-30T13:25:42Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"96225ec780476b148c8351decafa5eb9a679e23a","new_sha":"45a12f81d5cd1b93c60f7b30e77553dffcc9871f","timestamp_iso":"2026-12-30T13:25:42Z","reason":"Require arena.node_width(last) == Some(1) in zero_ext_bit so truncated wide concat parts are not unwrapped as 1-bit flags (addresses Codex P2 review)","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/96225ec780476b148c8351decafa5eb9a679e23a...45a12f81d5cd1b93c60f7b30e77553dffcc9871f"}]} -->
+Preserve mixed-width signed comparisons in canonical_bool_cond and memoize shared-expression dependency checks in O(N) (addresses Codex P2 reviews)
