@@ -78,20 +78,24 @@ pub use descriptor::{
     BinArray, BinDescriptor, BinFilter, BinKind, BinValues, Bound, Constant, CrossBinDescriptor,
     CrossDescriptor, CrossMatches, FilterDescriptor, GroupTypeOptions, InputDescriptor,
     ItemTypeOptions, MAX_SELECT_DEPTH, Operand, OptionId, OptionInit, OptionKind, OptionValue,
-    PointDescriptor, PointType, RangeDescriptor, Repeat, Select, TransitionStep, TypeDescriptor,
-    TypeOptionId, ValueType,
+    PointDescriptor, PointType, RangeDescriptor, RealKind, Repeat, Select, TransitionStep,
+    TypeDescriptor, TypeOptionId, ValueType,
 };
 pub use report::{
     BinReport, BinReportKind, CoverItemKind, CoverItemReport, CoverageReport,
     CovergroupInstanceReport, CovergroupReport,
 };
 pub use shape::{RangeValue, Resolved, ResolvedItem, resolve, resolve_warnings, value_count};
+pub use value::real_key_to_bits;
 
 use cross::{CrossInputs, CrossScratch, Crossed};
 use descriptor::Level;
 use shape::{BinClass, Item, PointOptions, PointShape, SetInput, Shape, ValueKey, bin_name};
 use transitions::{Counting, Progress, TransitionScratch};
-use value::{BinKeyValues, KeyValue, Matcher, bias, low_ones, numeric, ones};
+use value::{
+    BinKeyValues, KeyValue, Matcher, bias, decode_real_bits, float_key, format_real, low_ones,
+    numeric, ones,
+};
 
 /// The heap operation of every coverage operation: the low byte of the
 /// parameter selects one of [`op`], and the two 24-bit fields above it are
@@ -445,6 +449,7 @@ struct TypeOptions {
     comment: Vec<u8>,
     merge_instances: bool,
     distribute_first: bool,
+    real_interval: u64,
     /// The type options of the coverpoints, then of the crosses.
     items: Vec<ItemTypeValues>,
 }
@@ -454,6 +459,7 @@ struct ItemTypeValues {
     weight: i32,
     goal: i32,
     comment: Vec<u8>,
+    real_interval: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,8 +579,8 @@ struct PointFilter {
 /// A cross `with` filter of a construction (19.6.1.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct CrossFilter {
-    /// Width and signedness of each crossed coverpoint.
-    types: Vec<(u32, bool)>,
+    /// Value type of each crossed coverpoint.
+    types: Vec<ValueType>,
     /// Stride and coverable bin count of each dimension.
     strides: Vec<(u128, usize)>,
     /// Concrete values of each coverable bin, indexed by `[dim][pos]`.
@@ -651,11 +657,9 @@ impl CrossFilter {
         }
         let prod_key = self.candidates[self.cand_idx];
         let mut tuple = Vec::with_capacity(self.strides.len());
-        for (d, (&(stride, len), &(width, signed))) in
-            self.strides.iter().zip(&self.types).enumerate()
-        {
+        for (d, (&(stride, len), &ty)) in self.strides.iter().zip(&self.types).enumerate() {
             let pos = ((prod_key / stride) % (len as u128)) as usize;
-            tuple.push(self.dim_values[d][pos].planes(self.tuple_pos[d].clone(), width, signed));
+            tuple.push(self.dim_values[d][pos].planes(self.tuple_pos[d].clone(), ty));
         }
         self.current = Some(tuple);
         Ok(())
@@ -781,6 +785,7 @@ enum OptionArg {
     Int(i32),
     Bit(bool),
     Text(Vec<u8>),
+    Real(u64),
 }
 
 /// `weight` as the value of a weight, which "shall be a non-negative
@@ -961,6 +966,7 @@ impl TypeOptions {
             comment: options.comment.clone().into_bytes(),
             merge_instances: options.merge_instances,
             distribute_first: options.distribute_first,
+            real_interval: options.real_interval,
             items: descriptor
                 .points
                 .iter()
@@ -970,56 +976,103 @@ impl TypeOptions {
                     weight: options.weight,
                     goal: options.goal,
                     comment: options.comment.clone().into_bytes(),
+                    real_interval: options.real_interval,
                 })
                 .collect(),
         }
     }
 
-    fn set(&mut self, item: u32, option: TypeOptionId, value: OptionArg) -> Result<(), String> {
+    fn set(
+        &mut self,
+        level: Option<Level>,
+        item: u32,
+        option: TypeOptionId,
+        value: OptionArg,
+    ) -> Result<(), String> {
         let wrong = || format!("item {item} has no type option `{}`", option.name());
-        if item == 0 {
-            match (option, value) {
-                (TypeOptionId::Weight, OptionArg::Int(value)) => self.weight = weight_value(value)?,
-                (TypeOptionId::Goal, OptionArg::Int(value)) => self.goal = value,
-                (TypeOptionId::Comment, OptionArg::Text(value)) => self.comment = value,
-                (TypeOptionId::MergeInstances, OptionArg::Bit(value)) => {
-                    self.merge_instances = value
+        if option == TypeOptionId::RealInterval {
+            return Err(format!(
+                "type option `{}` can only be set in the covergroup definition",
+                option.name()
+            ));
+        }
+        match level {
+            Some(Level::Group) => {
+                match (option, value) {
+                    (TypeOptionId::Weight, OptionArg::Int(value)) => {
+                        self.weight = weight_value(value)?
+                    }
+                    (TypeOptionId::Goal, OptionArg::Int(value)) => self.goal = value,
+                    (TypeOptionId::Comment, OptionArg::Text(value)) => self.comment = value,
+                    (TypeOptionId::MergeInstances, OptionArg::Bit(value)) => {
+                        self.merge_instances = value
+                    }
+                    (TypeOptionId::DistributeFirst, OptionArg::Bit(value)) => {
+                        self.distribute_first = value
+                    }
+                    _ => return Err(wrong()),
                 }
-                (TypeOptionId::DistributeFirst, OptionArg::Bit(value)) => {
-                    self.distribute_first = value
-                }
-                _ => return Err(wrong()),
+                Ok(())
             }
-            return Ok(());
+            Some(Level::Point | Level::Cross) => {
+                let options = self.items.get_mut(item as usize - 1).ok_or_else(wrong)?;
+                match (option, value) {
+                    (TypeOptionId::Weight, OptionArg::Int(value)) => {
+                        options.weight = weight_value(value)?
+                    }
+                    (TypeOptionId::Goal, OptionArg::Int(value)) => options.goal = value,
+                    (TypeOptionId::Comment, OptionArg::Text(value)) => options.comment = value,
+                    _ => return Err(wrong()),
+                }
+                Ok(())
+            }
+            None => Err(wrong()),
         }
-        let options = self.items.get_mut(item as usize - 1).ok_or_else(wrong)?;
-        match (option, value) {
-            (TypeOptionId::Weight, OptionArg::Int(value)) => options.weight = weight_value(value)?,
-            (TypeOptionId::Goal, OptionArg::Int(value)) => options.goal = value,
-            (TypeOptionId::Comment, OptionArg::Text(value)) => options.comment = value,
-            _ => return Err(wrong()),
-        }
-        Ok(())
     }
 
-    fn get(&self, item: u32, option: TypeOptionId) -> Result<OptionArg, String> {
+    fn get(
+        &self,
+        level: Option<Level>,
+        item: u32,
+        option: TypeOptionId,
+    ) -> Result<OptionArg, String> {
         let wrong = || format!("item {item} has no type option `{}`", option.name());
-        if item == 0 {
-            return Ok(match option {
+        match level {
+            Some(Level::Group) => Ok(match option {
                 TypeOptionId::Weight => OptionArg::Int(self.weight),
                 TypeOptionId::Goal => OptionArg::Int(self.goal),
                 TypeOptionId::Comment => OptionArg::Text(self.comment.clone()),
                 TypeOptionId::MergeInstances => OptionArg::Bit(self.merge_instances),
                 TypeOptionId::DistributeFirst => OptionArg::Bit(self.distribute_first),
-            });
+                TypeOptionId::RealInterval => OptionArg::Real(self.real_interval),
+            }),
+            Some(Level::Point) => {
+                let options = self.items.get(item as usize - 1).ok_or_else(wrong)?;
+                Ok(match option {
+                    TypeOptionId::Weight => OptionArg::Int(options.weight),
+                    TypeOptionId::Goal => OptionArg::Int(options.goal),
+                    TypeOptionId::Comment => OptionArg::Text(options.comment.clone()),
+                    TypeOptionId::RealInterval => {
+                        OptionArg::Real(options.real_interval.unwrap_or(self.real_interval))
+                    }
+                    TypeOptionId::MergeInstances | TypeOptionId::DistributeFirst => {
+                        return Err(wrong());
+                    }
+                })
+            }
+            Some(Level::Cross) => {
+                let options = self.items.get(item as usize - 1).ok_or_else(wrong)?;
+                Ok(match option {
+                    TypeOptionId::Weight => OptionArg::Int(options.weight),
+                    TypeOptionId::Goal => OptionArg::Int(options.goal),
+                    TypeOptionId::Comment => OptionArg::Text(options.comment.clone()),
+                    TypeOptionId::MergeInstances
+                    | TypeOptionId::DistributeFirst
+                    | TypeOptionId::RealInterval => return Err(wrong()),
+                })
+            }
+            None => Err(wrong()),
         }
-        let options = self.items.get(item as usize - 1).ok_or_else(wrong)?;
-        Ok(match option {
-            TypeOptionId::Weight => OptionArg::Int(options.weight),
-            TypeOptionId::Goal => OptionArg::Int(options.goal),
-            TypeOptionId::Comment => OptionArg::Text(options.comment.clone()),
-            TypeOptionId::MergeInstances | TypeOptionId::DistributeFirst => return Err(wrong()),
-        })
     }
 }
 
@@ -1471,7 +1524,9 @@ impl Registry {
                     let word = int_bits(constant);
                     match init.option.kind() {
                         OptionKind::Bit => OptionArg::Bit(word & 1 != 0),
-                        OptionKind::Int | OptionKind::Text => OptionArg::Int(word as i32),
+                        OptionKind::Int | OptionKind::Text | OptionKind::Real => {
+                            OptionArg::Int(word as i32)
+                        }
                     }
                 }
             };
@@ -1693,15 +1748,12 @@ impl Registry {
                     let dim_values = if candidates.is_empty() {
                         Vec::new()
                     } else {
-                        cross_inputs.dim_bin_values(&dims, &subject)?
+                        cross_inputs.dim_bin_values(&dims, &candidates, &subject)?
                     };
                     let types = cross_desc
                         .points
                         .iter()
-                        .map(|&p| {
-                            let pt = &descriptor.points[p as usize];
-                            (pt.ty.width, pt.ty.signed)
-                        })
+                        .map(|&p| descriptor.points[p as usize].ty.value_type())
                         .collect();
                     let strides = dims.iter().map(|d| (d.stride, d.bins.len())).collect();
                     let warnings = found_warnings
@@ -2179,6 +2231,10 @@ impl Registry {
 /// coverpoint of type `ty` as a message shows it: a number, or its bits
 /// where some are x or z.
 fn show_sample(ty: &PointType, value: &[u64], mask: &[u64]) -> String {
+    if let Some(kind) = ty.real {
+        let bits = value.first().copied().unwrap_or(0);
+        return format_real(decode_real_bits(kind, bits));
+    }
     let ones = ones(ty.width);
     let value = big(value.iter().copied()) & &ones;
     let mask = big(mask.iter().copied()) & &ones;
@@ -2238,41 +2294,56 @@ fn count_value(
         }
     };
     // The value as a `default` bin array names it.
-    let sampled = match &point.matcher {
-        Matcher::Narrow(matcher) => {
-            let ones = low_ones(ty.width);
-            let value = value.first().copied().unwrap_or(0) & ones;
-            let mask = mask.first().copied().unwrap_or(0) & ones;
-            if mask != 0 {
-                matcher.exact_hits(&value, &mask, |bin| hit(bin, false));
-                point.default_array.then_some(ValueKey::Unknown {
-                    value: KeyValue::Narrow(value),
-                    mask: KeyValue::Narrow(mask),
-                })
-            } else {
-                let sign = if ty.signed { 1 << (ty.width - 1) } else { 0 };
-                matcher.hits(&(value ^ sign), &mut hit);
-                point
-                    .default_array
-                    .then_some(ValueKey::Known(KeyValue::Narrow(value ^ sign)))
-            }
-        }
-        Matcher::Wide(matcher) => {
-            let ones = ones(ty.width);
-            let value = big(value.iter().copied()) & &ones;
-            let mask = big(mask.iter().copied()) & &ones;
-            if mask.bits() != 0 {
-                matcher.exact_hits(&value, &mask, |bin| hit(bin, false));
-                point.default_array.then(|| ValueKey::Unknown {
-                    value: KeyValue::new(&value),
-                    mask: KeyValue::new(&mask),
-                })
-            } else {
-                let key = value ^ bias(ty.width, ty.signed);
+    let sampled = if let Some(kind) = ty.real {
+        let raw = value.first().copied().unwrap_or(0);
+        let decoded = decode_real_bits(kind, raw);
+        if let Some(key) = float_key(kind, decoded) {
+            if let Matcher::Narrow(matcher) = &point.matcher {
                 matcher.hits(&key, &mut hit);
-                point
-                    .default_array
-                    .then(|| ValueKey::Known(KeyValue::new(&key)))
+            }
+            point
+                .default_array
+                .then_some(ValueKey::Known(KeyValue::Narrow(key)))
+        } else {
+            None
+        }
+    } else {
+        match &point.matcher {
+            Matcher::Narrow(matcher) => {
+                let ones = low_ones(ty.width);
+                let value = value.first().copied().unwrap_or(0) & ones;
+                let mask = mask.first().copied().unwrap_or(0) & ones;
+                if mask != 0 {
+                    matcher.exact_hits(&value, &mask, |bin| hit(bin, false));
+                    point.default_array.then_some(ValueKey::Unknown {
+                        value: KeyValue::Narrow(value),
+                        mask: KeyValue::Narrow(mask),
+                    })
+                } else {
+                    let sign = if ty.signed { 1 << (ty.width - 1) } else { 0 };
+                    matcher.hits(&(value ^ sign), &mut hit);
+                    point
+                        .default_array
+                        .then_some(ValueKey::Known(KeyValue::Narrow(value ^ sign)))
+                }
+            }
+            Matcher::Wide(matcher) => {
+                let ones = ones(ty.width);
+                let value = big(value.iter().copied()) & &ones;
+                let mask = big(mask.iter().copied()) & &ones;
+                if mask.bits() != 0 {
+                    matcher.exact_hits(&value, &mask, |bin| hit(bin, false));
+                    point.default_array.then(|| ValueKey::Unknown {
+                        value: KeyValue::new(&value),
+                        mask: KeyValue::new(&mask),
+                    })
+                } else {
+                    let key = value ^ bias(ty.width, ty.signed);
+                    matcher.hits(&key, &mut hit);
+                    point
+                        .default_array
+                        .then(|| ValueKey::Known(KeyValue::new(&key)))
+                }
             }
         }
     };
@@ -2564,6 +2635,7 @@ impl Heap {
             OptionKind::Int => OptionArg::Int(value as u32 as i32),
             OptionKind::Bit => OptionArg::Bit(value & 1 != 0),
             OptionKind::Text => OptionArg::Text(self.string(value as Handle).to_vec()),
+            OptionKind::Real => OptionArg::Real(value),
         }
     }
 
@@ -2572,6 +2644,7 @@ impl Heap {
             OptionArg::Int(value) => i64::from(value) as u64,
             OptionArg::Bit(value) => value.into(),
             OptionArg::Text(value) => self.intern(&value).into(),
+            OptionArg::Real(bits) => bits,
         }
     }
 
@@ -2579,10 +2652,13 @@ impl Heap {
         let Some(ty) = self.cover_type(key) else {
             return;
         };
+        let level = self.coverage.types[ty].descriptor.level(item);
         let result = match TypeOptionId::from_code(option) {
             Some(option) => {
                 let value = self.cover_option_value(option.kind(), value);
-                self.coverage.types[ty].options.set(item, option, value)
+                self.coverage.types[ty]
+                    .options
+                    .set(level, item, option, value)
             }
             None => Err(format!("no type option of number {option}")),
         };
@@ -2599,8 +2675,9 @@ impl Heap {
         let Some(ty) = self.cover_type(key) else {
             return 0;
         };
+        let level = self.coverage.types[ty].descriptor.level(item);
         let result = match TypeOptionId::from_code(option) {
-            Some(option) => self.coverage.types[ty].options.get(item, option),
+            Some(option) => self.coverage.types[ty].options.get(level, item, option),
             None => Err(format!("no type option of number {option}")),
         };
         match result {

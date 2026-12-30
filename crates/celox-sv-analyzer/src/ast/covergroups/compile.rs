@@ -46,6 +46,7 @@ pub(in crate::ast) enum OptionType {
     Int,
     Bit,
     Text,
+    Real,
 }
 
 /// A member of `option` or `type_option` as the heap keeps it.
@@ -174,7 +175,12 @@ const TYPE_OPTIONS: [(&str, [bool; 3], Option<(Member, OptionType)>, bool); 7] =
         Some((Member::Type(TypeOptionId::DistributeFirst), OptionType::Bit)),
         false,
     ),
-    ("real_interval", [true, true, false], None, true),
+    (
+        "real_interval",
+        [true, true, false],
+        Some((Member::Type(TypeOptionId::RealInterval), OptionType::Real)),
+        true,
+    ),
 ];
 
 /// Member `member` of `type_option` if `type_option`, else of `option`, at
@@ -794,7 +800,8 @@ pub(in crate::ast) fn variable_names(native: &Declarations, root: ExprId) -> Vec
                 separator,
                 ..
             } if separator == "::" => skipped.push(*expression),
-            ExprKind::Pattern { items, .. } => {
+            ExprKind::Pattern { target, items } => {
+                skipped.extend(*target);
                 skipped.extend(items.iter().filter_map(|item| item.key));
             }
             _ => {}

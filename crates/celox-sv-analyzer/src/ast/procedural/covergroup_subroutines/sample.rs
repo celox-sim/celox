@@ -181,6 +181,7 @@ struct Point {
     guard: Option<String>,
     width: u32,
     signed: bool,
+    float: Option<heap::RealKind>,
     predicates: Vec<String>,
 }
 
@@ -233,9 +234,28 @@ fn point_type(
     };
     let packed = match builder.session.types.data(ty) {
         semantic_types::TyData::Packed(packed) => packed.clone(),
-        semantic_types::TyData::Real | semantic_types::TyData::Shortreal => {
-            return Err(unsupported(
-                "covergroup real coverpoint (IEEE 1800-2023 19.5)",
+        semantic_types::TyData::Real => {
+            return Ok((
+                heap::PointType {
+                    width: 64,
+                    signed: false,
+                    four_state: false,
+                    members: Vec::new(),
+                    real: Some(heap::RealKind::Real),
+                },
+                declared,
+            ));
+        }
+        semantic_types::TyData::Shortreal => {
+            return Ok((
+                heap::PointType {
+                    width: 32,
+                    signed: false,
+                    four_state: false,
+                    members: Vec::new(),
+                    real: Some(heap::RealKind::Shortreal),
+                },
+                declared,
             ));
         }
         _ => {
@@ -249,10 +269,7 @@ fn point_type(
         .ok()
         .filter(|width| *width != 0)
         .ok_or_else(|| unsupported("covergroup coverpoint of this many bits"))?;
-    let value_type = heap::ValueType {
-        width,
-        signed: packed.signed,
-    };
+    let value_type = heap::ValueType::integral(width, packed.signed);
     // The automatic bins of an enumeration are its enumerators (19.5.3).
     let members = match &packed.element {
         semantic_types::PackedElement::Enum { array_dims: 0, .. } => {
@@ -288,6 +305,7 @@ fn point_type(
             signed: packed.signed,
             four_state: packed.four_state,
             members,
+            real: None,
         },
         declared,
     ))
@@ -312,9 +330,15 @@ impl Typed<'_> {
     /// The type of the variable of the value.
     fn local(&self) -> Type {
         let ty = &self.descriptor.ty;
-        self.declared
-            .clone()
-            .unwrap_or_else(|| packed_type(ty.width, ty.signed, ty.four_state))
+        self.declared.clone().unwrap_or_else(|| match ty.real {
+            Some(heap::RealKind::Real) => {
+                type_binding::builtin_type("real", None).expect("builtin real type")
+            }
+            Some(heap::RealKind::Shortreal) => {
+                type_binding::builtin_type("shortreal", None).expect("builtin shortreal type")
+            }
+            None => packed_type(ty.width, ty.signed, ty.four_state),
+        })
     }
 
     fn bins(&self) -> impl Iterator<Item = &Bins> {
@@ -426,6 +450,7 @@ fn implicit<'x>(
                 ..
             }
     ) || builder.covergroup_constant(&value).is_some()
+        || builder.covergroup_is_real_constant(expression)
     {
         return Err(not_a_variable());
     }
@@ -544,6 +569,7 @@ fn point(
         guard,
         width: ty.width,
         signed: ty.signed,
+        float: ty.real,
         predicates,
     })
 }
@@ -551,9 +577,9 @@ fn point(
 /// The calls that hand the values of `points` of instance `cg` to the
 /// heap. Coverpoints that follow each other share a call while their values
 /// fit 64 bits, with a bit for each that tells whether its guard held where
-/// one of them has a guard; a coverpoint of more than 64 bits has a call of
-/// its own. The predicate bits of a coverpoint follow in a call of its
-/// own, which a coverpoint whose guard is false does not make.
+/// one of them has a guard; a coverpoint of more than 64 bits or of a real
+/// type has a call of its own. The predicate bits of a coverpoint follow in
+/// a call of its own, which a coverpoint whose guard is false does not make.
 fn hand_over(points: &[Point], cg: &Expr) -> Vec<Stmt> {
     // A concatenation lists the highest bits first.
     let concat = |mut parts: Vec<Expr>| {
@@ -568,12 +594,13 @@ fn hand_over(points: &[Point], cg: &Expr) -> Vec<Stmt> {
     let mut next = 0;
     while next < points.len() {
         let point = &points[next];
-        if point.width > 64 {
+        if point.width > 64 || point.float.is_some() {
             let call = Stmt::Eval(coverage(
                 CoverageOp::Point {
                     item: next as u32 + 1,
                     width: point.width,
                     signed: point.signed,
+                    float: point.float,
                 },
                 vec![cg.clone(), Expr::Ident(point.value.clone())],
             ));
@@ -590,7 +617,10 @@ fn hand_over(points: &[Point], cg: &Expr) -> Vec<Stmt> {
         }
         let first = next;
         let mut width = 0;
-        while next < points.len() && points[next].width <= 64 - width {
+        while next < points.len()
+            && points[next].float.is_none()
+            && points[next].width <= 64 - width
+        {
             width += points[next].width;
             next += 1;
         }

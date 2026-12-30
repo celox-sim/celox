@@ -1914,12 +1914,13 @@ pub enum CoverageOp {
     /// type, as a `real`. It has no argument.
     Overall,
     /// Hand the construction of the instance in the first argument the
-    /// value in the second as integral input `index` of the descriptor, in
-    /// `width` bits.
+    /// value in the second as integral or real input `index` of the
+    /// descriptor, in `width` bits.
     Input {
         index: u32,
         width: u32,
         signed: bool,
+        float: Option<celox_heap::coverage::RealKind>,
     },
     /// Hand the construction of the instance in the first argument the
     /// string in the second as string input `index` of the descriptor.
@@ -1946,9 +1947,13 @@ pub enum CoverageOp {
     Points { first: u32, count: u32, width: u32 },
     /// Note the value in the second argument, of `width` bits, as that of
     /// coverpoint item `item` for the sample in progress of the instance in
-    /// the first: a coverpoint wider than the 64 bits [`CoverageOp::Points`]
-    /// passes.
-    Point { item: u32, width: u32, signed: bool },
+    /// the first: a coverpoint wider than 64 bits or of a real type.
+    Point {
+        item: u32,
+        width: u32,
+        signed: bool,
+        float: Option<celox_heap::coverage::RealKind>,
+    },
     /// The text of the warnings of the last [`CoverageOp::Build`] or of the
     /// illegal bins of the last [`CoverageOp::SampleEnd`] of the instance
     /// in the argument, as a string.
@@ -1957,7 +1962,12 @@ pub enum CoverageOp {
     /// value in the second, of `width` bits, as the next element of set
     /// `set` of the descriptor: an element of the array that is the values
     /// of a bin (19.5.1.2).
-    SetPush { set: u32, width: u32, signed: bool },
+    SetPush {
+        set: u32,
+        width: u32,
+        signed: bool,
+        float: Option<celox_heap::coverage::RealKind>,
+    },
     /// Go to the next value that `with` filter `filter` of the descriptor
     /// is to be asked about in the construction of the instance in the
     /// first argument (19.5.1.1): whether there is one. The second argument
@@ -1974,6 +1984,7 @@ pub enum CoverageOp {
         width: u32,
         signed: bool,
         four_state: bool,
+        float: Option<celox_heap::coverage::RealKind>,
     },
     /// Note the predicate bits of coverpoint item `item` for the sample in
     /// progress of the instance in the first argument: the guards of its
@@ -2057,12 +2068,13 @@ impl CoverageOp {
     }
 
     /// The width and signedness of a member of `kind` (19.10): an `int`, a
-    /// `bit`, or the handle of a `string`.
+    /// `bit`, the handle of a `string`, or a `real`.
     fn option_type(kind: celox_heap::coverage::OptionKind) -> (usize, bool) {
         match kind {
             celox_heap::coverage::OptionKind::Int => (32, true),
             celox_heap::coverage::OptionKind::Bit => (1, false),
             celox_heap::coverage::OptionKind::Text => (32, false),
+            celox_heap::coverage::OptionKind::Real => (64, false),
         }
     }
 
@@ -2079,16 +2091,29 @@ impl CoverageOp {
         }
     }
 
-    /// Whether the result is a `real`.
-    pub fn is_real(&self) -> bool {
-        matches!(
-            self,
+    /// Floating-point precision of the result, when the operation returns a
+    /// `real` or `shortreal`.
+    pub fn float_kind(&self) -> Option<celox_heap::coverage::RealKind> {
+        use celox_heap::coverage::{OptionKind, RealKind};
+        match self {
             Self::InstCoverage {
-                what: CoverageQuery::Real
-            } | Self::TypeCoverage {
-                what: CoverageQuery::Real
-            } | Self::Overall
-        )
+                what: CoverageQuery::Real,
+            }
+            | Self::TypeCoverage {
+                what: CoverageQuery::Real,
+            }
+            | Self::Overall => Some(RealKind::Real),
+            Self::GetTypeOption { option, .. } if option.kind() == OptionKind::Real => {
+                Some(RealKind::Real)
+            }
+            Self::FilterItem { float, .. } => *float,
+            _ => None,
+        }
+    }
+
+    /// Whether the result is a `real` or `shortreal`.
+    pub fn is_real(&self) -> bool {
+        self.float_kind().is_some()
     }
 }
 

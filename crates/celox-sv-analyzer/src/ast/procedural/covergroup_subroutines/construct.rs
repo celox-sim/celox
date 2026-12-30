@@ -63,6 +63,7 @@ struct Construction<'x> {
 enum TypeValue {
     Int(i32),
     Bit(bool),
+    Real(u64),
     Text(String),
 }
 
@@ -106,7 +107,7 @@ impl Construction<'_> {
         Expr::Ident(self.instance.clone())
     }
 
-    /// Integral input `value` of `ty`, evaluated into a variable of `local`.
+    /// Integral or real input `value` of `ty`, evaluated into a variable of `local`.
     fn integral_input(
         &mut self,
         builder: &mut BodyBuilder<'_, '_, '_>,
@@ -136,6 +137,7 @@ impl Construction<'_> {
                 index,
                 width: ty.width,
                 signed: ty.signed,
+                float: ty.real,
             },
             vec![self.cg(), Expr::Ident(local)],
         )));
@@ -286,6 +288,33 @@ impl Construction<'_> {
                     TypeValue::Int(bits)
                 }
             }
+            OptionType::Real => {
+                let ty = type_binding::builtin_type("real", None).expect("builtin real type");
+                builder.covergroup_assignable(option.value, &ty, place)?;
+                let real = match builder.covergroup_real_constant(option.value) {
+                    Some(real) => real,
+                    None => {
+                        let value = builder.covergroup_value(option.value, Some(&ty))?;
+                        let literal = builder
+                            .covergroup_constant(&value)
+                            .ok_or_else(not_constant)?;
+                        if literal.mask.bits() != 0 {
+                            return Err(invalid(format!(
+                                "{} must be a positive finite real value (IEEE 1800-2023 19.7.1)",
+                                place()
+                            )));
+                        }
+                        bigint_to_f64(&integral_constant_bigint(&constant(literal, None)))
+                    }
+                };
+                if !real.is_finite() || real <= 0.0 {
+                    return Err(invalid(format!(
+                        "{} must be a positive finite real value (IEEE 1800-2023 19.7.1)",
+                        place()
+                    )));
+                }
+                TypeValue::Real(real.to_bits())
+            }
         };
         if let Member::Type(option) = member {
             self.type_options.push((item, option, value));
@@ -332,22 +361,14 @@ impl Construction<'_> {
         }
         let value = match kind {
             OptionType::Text => self.text(builder, option.value)?,
+            OptionType::Real => unreachable!("`real_interval` is a `type_option`"),
             OptionType::Int | OptionType::Bit => {
                 let (ty, value_type) = if kind == OptionType::Int {
-                    (
-                        int_type(),
-                        heap::ValueType {
-                            width: 32,
-                            signed: true,
-                        },
-                    )
+                    (int_type(), heap::ValueType::integral(32, true))
                 } else {
                     (
                         packed_type(1, false, false),
-                        heap::ValueType {
-                            width: 1,
-                            signed: false,
-                        },
+                        heap::ValueType::integral(1, false),
                     )
                 };
                 let value = builder.covergroup_value(option.value, Some(&ty))?;
@@ -438,7 +459,8 @@ impl Construction<'_> {
                     .is_some_and(|value| {
                         matches!(value, Expr::Literal(_))
                             || builder.covergroup_constant(&value).is_some()
-                    });
+                    })
+                    || builder.covergroup_is_real_constant(id);
                 if !folds {
                     return Err(invalid(format!(
                         "the call of `{}` in {place} is not a constant system function call (IEEE 1800-2023 19.5)",
@@ -546,7 +568,10 @@ impl Construction<'_> {
             let Ok(value) = value else {
                 continue;
             };
-            if matches!(value, Expr::Literal(_)) || builder.covergroup_constant(&value).is_some() {
+            if matches!(value, Expr::Literal(_))
+                || builder.covergroup_constant(&value).is_some()
+                || builder.covergroup_is_real_constant(whole)
+            {
                 continue;
             }
             return Err(invalid(format!(
@@ -656,6 +681,7 @@ impl Construction<'_> {
                                 ..
                             }
                     ) && builder.covergroup_constant(&value).is_none()
+                        && !builder.covergroup_is_real_constant(id)
                 }),
             (".", Some("this" | "super")) => self.scope_class().is_some_and(|class| {
                 class
@@ -686,14 +712,22 @@ impl Construction<'_> {
         let ty = builder.covergroup_operand_type(root)?;
         let value = builder.covergroup_value(root, None)?;
         self.check_calls(builder, &value, place)?;
+        if let Some(kind) = ty.real {
+            return Ok(match builder.covergroup_real_constant(root) {
+                Some(real) => heap::Operand::Constant(real_constant_value(kind, real)),
+                None => heap::Operand::Input(self.integral_input(
+                    builder,
+                    value,
+                    ty,
+                    value_local_type(ty),
+                )),
+            });
+        }
         Ok(match builder.covergroup_constant(&value) {
             Some(literal) => heap::Operand::Constant(constant(literal, Some(ty))),
-            None => heap::Operand::Input(self.integral_input(
-                builder,
-                value,
-                ty,
-                packed_type(ty.width, ty.signed, true),
-            )),
+            None => {
+                heap::Operand::Input(self.integral_input(builder, value, ty, value_local_type(ty)))
+            }
         })
     }
 
@@ -709,20 +743,10 @@ impl Construction<'_> {
         relative: bool,
         place: &str,
     ) -> Converted<(heap::Operand, heap::Operand)> {
-        let integral = |error: AnalyzerError| {
-            error.map_source(|error| match error {
-                AnalyzerError::Unsupported(_) => unsupported(
-                    "covergroup bin range with a tolerance that is not integral (IEEE 1800-2023 19.5.1, 11.4.13)",
-                ),
-                error => error,
-            })
-        };
         self.check_operand(builder, center, place, false)?;
         self.check_operand(builder, tolerance, place, false)?;
-        let ty = builder.covergroup_operand_type(center).map_err(integral)?;
-        let tolerance_type = builder
-            .covergroup_operand_type(tolerance)
-            .map_err(integral)?;
+        let ty = builder.covergroup_operand_type(center)?;
+        let tolerance_type = builder.covergroup_operand_type(tolerance)?;
         let mut center_value = builder.covergroup_value(center, None)?;
         let mut amount = builder.covergroup_value(tolerance, None)?;
         self.check_calls(builder, &center_value, place)?;
@@ -737,7 +761,7 @@ impl Construction<'_> {
         // the type of the center, which the bounds are of (11.4.13).
         builder.rename_expr(&mut center_value);
         builder.rename_expr(&mut amount);
-        let local = packed_type(ty.width, ty.signed, true);
+        let local = value_local_type(ty);
         let index = self.inputs.len();
         let mut variable = |this: &mut Self, name: &str, ty: Type, value: Expr| {
             let variable = builder.declare(&format!("${name}{index}"), ty);
@@ -750,7 +774,61 @@ impl Construction<'_> {
             right: Box::new(right.clone()),
         };
         let center_value = variable(self, "center", local.clone(), center_value);
-        let amount = if relative {
+        let amount = if ty.real.is_some() {
+            if relative {
+                let real_ty = type_binding::builtin_type("real", None).expect("builtin real type");
+                let r_center = variable(self, "real_center", real_ty.clone(), center_value.clone());
+                let r_tol = variable(self, "real_tolerance", real_ty.clone(), amount);
+                let r_hundred =
+                    variable(self, "real_hundred", real_ty, Expr::Literal("100.0".into()));
+                binary(
+                    &binary(&r_center, BinaryOp::Mul, &r_tol),
+                    BinaryOp::Div,
+                    &r_hundred,
+                )
+            } else {
+                amount
+            }
+        } else if tolerance_type.real.is_some() {
+            // Integral center with real tolerance: convert tolerance (or
+            // `A * B / 100.0`) to `type(A)` truncating towards zero (11.4.13).
+            let real_ty = type_binding::builtin_type("real", None).expect("builtin real type");
+            let r_delta = if relative {
+                let r_center = variable(self, "real_center", real_ty.clone(), center_value.clone());
+                let r_tol = variable(self, "real_tolerance", real_ty.clone(), amount);
+                let r_hundred = variable(
+                    self,
+                    "real_hundred",
+                    real_ty.clone(),
+                    Expr::Literal("100.0".into()),
+                );
+                variable(
+                    self,
+                    "real_delta",
+                    real_ty,
+                    binary(
+                        &binary(&r_center, BinaryOp::Mul, &r_tol),
+                        BinaryOp::Div,
+                        &r_hundred,
+                    ),
+                )
+            } else {
+                variable(self, "real_delta", real_ty, amount)
+            };
+            Expr::Mux {
+                condition: Box::new(binary(&r_delta, BinaryOp::Ge, &Expr::Literal("0.0".into()))),
+                then_expr: Box::new(Expr::Call {
+                    callee: Callee::System(SystemFunction::Floor),
+                    args: vec![Some(r_delta.clone())],
+                    arg_order: Vec::new(),
+                }),
+                else_expr: Box::new(Expr::Call {
+                    callee: Callee::System(SystemFunction::Ceil),
+                    args: vec![Some(r_delta)],
+                    arg_order: Vec::new(),
+                }),
+            }
+        } else if relative {
             // `A * B / 100.0` cut to an integer: each operand, extended by
             // its own signedness as an assignment extends it, in a signed
             // type that holds the product, which is divided towards zero.
@@ -1074,9 +1152,11 @@ impl Construction<'_> {
         let ty =
             expression_types::type_of(&builder.tree, builder.session, read, native, &builder.dims)?;
         match builder.session.types.data(ty) {
-            semantic_types::TyData::Packed(_) => {
+            semantic_types::TyData::Packed(_)
+            | semantic_types::TyData::Real
+            | semantic_types::TyData::Shortreal => {
                 let ty = builder.covergroup_operand_type(read)?;
-                self.integral_input(builder, value, ty, packed_type(ty.width, ty.signed, true));
+                self.integral_input(builder, value, ty, value_local_type(ty));
             }
             semantic_types::TyData::String => {
                 let value = expression_binding::string_operand(value, &builder.dims);
@@ -1121,10 +1201,7 @@ impl Construction<'_> {
         let (item, condition, shared) =
             self.with_expression(builder, with, item_type, place, true)?;
         let filter = self.filters.len() as u32;
-        let mut descriptor = heap::FilterDescriptor::new(vec![heap::ValueType {
-            width: point.ty.width,
-            signed: point.ty.signed,
-        }]);
+        let mut descriptor = heap::FilterDescriptor::new(vec![point.ty.value_type()]);
         descriptor.shared = shared;
         self.filters.push(descriptor);
         let bit = packed_type(1, false, false);
@@ -1148,6 +1225,7 @@ impl Construction<'_> {
                                 width: point.ty.width,
                                 signed: point.ty.signed,
                                 four_state: point.ty.four_state,
+                                float: point.ty.real,
                             },
                             vec![self.cg()],
                         ),
@@ -1215,6 +1293,32 @@ impl Construction<'_> {
         Ok(Some(elements))
     }
 
+    /// Element [`heap::ValueType`] declared by a typed array assignment pattern
+    /// (e.g. `vals_t'{0.1}` where `typedef shortreal vals_t[1]`).
+    fn pattern_declared_element_type(
+        &mut self,
+        builder: &mut BodyBuilder<'_, '_, '_>,
+        set: ExprId,
+    ) -> Option<heap::ValueType> {
+        let native = self.site.tree.declarations();
+        let ty =
+            expression_types::type_of(&builder.tree, builder.session, set, native, &builder.dims)
+                .ok()?;
+        let semantic_types::TyData::Array { element, .. } = builder.session.types.data(ty).clone()
+        else {
+            return None;
+        };
+        match builder.session.types.data(element) {
+            semantic_types::TyData::Real => Some(heap::ValueType::real()),
+            semantic_types::TyData::Shortreal => Some(heap::ValueType::shortreal()),
+            semantic_types::TyData::Packed(packed) => {
+                let width = u32::try_from(packed.bits()).ok().filter(|w| *w != 0)?;
+                Some(heap::ValueType::integral(width, packed.signed))
+            }
+            _ => None,
+        }
+    }
+
     /// Infer the element [`heap::ValueType`] of set expression `set`, if
     /// known, for dynamic runtime set construction (e.g. conditional set
     /// expressions).
@@ -1234,18 +1338,39 @@ impl Construction<'_> {
                 let left = self.set_element_type(builder, *then_expression);
                 let right = self.set_element_type(builder, *else_expression);
                 match (left, right) {
-                    (Some(a), Some(b)) => Some(heap::ValueType {
-                        width: a.width.max(b.width),
-                        signed: a.signed && b.signed,
-                    }),
+                    (Some(a), Some(b)) => {
+                        if a.real.is_some() || b.real.is_some() {
+                            Some(
+                                if a.real == Some(heap::RealKind::Shortreal)
+                                    && b.real == Some(heap::RealKind::Shortreal)
+                                {
+                                    heap::ValueType::shortreal()
+                                } else {
+                                    heap::ValueType::real()
+                                },
+                            )
+                        } else {
+                            Some(heap::ValueType::integral(
+                                a.width.max(b.width),
+                                a.signed && b.signed,
+                            ))
+                        }
+                    }
                     (Some(a), None) | (None, Some(a)) => Some(a),
                     (None, None) => None,
                 }
             }
-            ExprKind::Pattern { items, .. } => {
+            ExprKind::Pattern { target, items } => {
+                if target.is_some()
+                    && let Some(elem_ty) = self.pattern_declared_element_type(builder, set)
+                {
+                    return Some(elem_ty);
+                }
                 let mut width = 0u32;
                 let mut all_signed = true;
-                let mut any = false;
+                let mut has_integral = false;
+                let mut has_real = false;
+                let mut has_shortreal = false;
                 for item in items {
                     if item.key.is_some() {
                         return None;
@@ -1261,16 +1386,27 @@ impl Construction<'_> {
                     };
                     for expr in exprs {
                         if let Ok(ty) = builder.covergroup_operand_type(expr) {
-                            width = width.max(ty.width);
-                            all_signed &= ty.signed;
-                            any = true;
+                            match ty.real {
+                                Some(heap::RealKind::Real) => has_real = true,
+                                Some(heap::RealKind::Shortreal) => has_shortreal = true,
+                                None => {
+                                    width = width.max(ty.width);
+                                    all_signed &= ty.signed;
+                                    has_integral = true;
+                                }
+                            }
                         }
                     }
                 }
-                any.then_some(heap::ValueType {
-                    width: width.max(1),
-                    signed: all_signed,
-                })
+                if has_real || (has_shortreal && has_integral) {
+                    Some(heap::ValueType::real())
+                } else if has_shortreal {
+                    Some(heap::ValueType::shortreal())
+                } else if has_integral {
+                    Some(heap::ValueType::integral(width.max(1), all_signed))
+                } else {
+                    None
+                }
             }
             _ => {
                 if let Ok(Some(container)) = containers::native_type(
@@ -1286,17 +1422,27 @@ impl Construction<'_> {
                             if !container.element_is_unpacked_struct(&builder.session.types) =>
                         {
                             let field = record.fields[0];
-                            Some(heap::ValueType {
-                                width: field.width,
-                                signed: field.signed,
+                            Some(if field.real {
+                                if field.width == 32 {
+                                    heap::ValueType::shortreal()
+                                } else {
+                                    heap::ValueType::real()
+                                }
+                            } else {
+                                heap::ValueType::integral(field.width, field.signed)
                             })
                         }
                         None if layout.handle.is_none()
                             && container.element.container().is_none() =>
                         {
-                            Some(heap::ValueType {
-                                width: layout.width,
-                                signed: layout.signed,
+                            Some(if layout.real {
+                                if layout.width == 32 {
+                                    heap::ValueType::shortreal()
+                                } else {
+                                    heap::ValueType::real()
+                                }
+                            } else {
+                                heap::ValueType::integral(layout.width, layout.signed)
                             })
                         }
                         _ => None,
@@ -1305,7 +1451,6 @@ impl Construction<'_> {
                 let array = expression_binding::native_name(&builder.tree, set, native)?;
                 let shape = builder.dims.get(&array)?;
                 if shape.unpacked.len() != 1
-                    || shape.real
                     || shape.string
                     || shape.chandle
                     || shape.container().is_some()
@@ -1313,6 +1458,13 @@ impl Construction<'_> {
                     || shape.class_in(&builder.session.types).is_some()
                 {
                     return None;
+                }
+                if shape.real {
+                    return Some(if shape.shortreal {
+                        heap::ValueType::shortreal()
+                    } else {
+                        heap::ValueType::real()
+                    });
                 }
                 let width = shape.packed.iter().try_fold(1usize, |width, dimension| {
                     let dim = eval_ast_const_expr(
@@ -1323,9 +1475,8 @@ impl Construction<'_> {
                     .and_then(|value| usize::try_from(value).ok())?;
                     width.checked_mul(dim)
                 })?;
-                (width != 0).then(|| heap::ValueType {
-                    width: u32::try_from(width).unwrap_or(32),
-                    signed: shape.signed,
+                (width != 0).then(|| {
+                    heap::ValueType::integral(u32::try_from(width).unwrap_or(32), shape.signed)
                 })
             }
         }
@@ -1346,7 +1497,7 @@ impl Construction<'_> {
         let set = expression_binding::ungroup(set, native);
         let not_supported = || {
             unsupported(
-                "covergroup bins of a set expression that is neither a dynamic array, a queue, a fixed-size unpacked array, an assignment pattern, a conditional array expression nor an array parameter with integral elements (IEEE 1800-2023 19.5.1.2)",
+                "covergroup bins of a set expression that is neither a dynamic array, a queue, a fixed-size unpacked array, an assignment pattern, a conditional array expression nor an array parameter with integral or real elements (IEEE 1800-2023 19.5.1.2)",
             )
         };
         let push_stmt = |this: &Self, elem: Expr| {
@@ -1355,6 +1506,7 @@ impl Construction<'_> {
                     set: index,
                     width: ty.width,
                     signed: ty.signed,
+                    float: ty.real,
                 },
                 vec![this.cg(), elem],
             ))
@@ -1410,17 +1562,32 @@ impl Construction<'_> {
                         "the values of {place} are no array (IEEE 1800-2023 19.5.1.2)"
                     )));
                 }
+                let pattern_elem_ty = target
+                    .is_some()
+                    .then(|| self.pattern_declared_element_type(builder, set))
+                    .flatten();
                 let elements = self
                     .pattern_elements(builder, set, items, place)?
                     .ok_or_else(not_supported)?;
-                let target_type = packed_type(ty.width, ty.signed, true);
+                let target_type = value_local_type(ty);
                 for elem in elements {
                     self.check_operand(builder, elem, place, false)?;
-                    let elem_ty = builder.covergroup_operand_type(elem)?;
+                    let mut cur_ty = builder.covergroup_operand_type(elem)?;
                     let mut val = builder.covergroup_value(elem, None)?;
                     self.check_calls(builder, &val, place)?;
                     builder.rename_expr(&mut val);
-                    if elem_ty.width != ty.width || elem_ty.signed != ty.signed {
+                    if let Some(pat_ty) = pattern_elem_ty
+                        && cur_ty != pat_ty
+                    {
+                        let tmp = builder.declare(
+                            &format!("$set_pat{}_{}", index, out.len()),
+                            value_local_type(pat_ty),
+                        );
+                        out.push(assign(&tmp, val));
+                        val = Expr::Ident(tmp);
+                        cur_ty = pat_ty;
+                    }
+                    if cur_ty != ty {
                         let tmp = builder.declare(
                             &format!("$set_elem{}_{}", index, out.len()),
                             target_type.clone(),
@@ -1458,15 +1625,25 @@ impl Construction<'_> {
             let elem_ty = match &container.record {
                 Some(record) if !container.element_is_unpacked_struct(&builder.session.types) => {
                     let field = record.fields[0];
-                    heap::ValueType {
-                        width: field.width,
-                        signed: field.signed,
+                    if field.real {
+                        if field.width == 32 {
+                            heap::ValueType::shortreal()
+                        } else {
+                            heap::ValueType::real()
+                        }
+                    } else {
+                        heap::ValueType::integral(field.width, field.signed)
                     }
                 }
                 None if layout.handle.is_none() && container.element.container().is_none() => {
-                    heap::ValueType {
-                        width: layout.width,
-                        signed: layout.signed,
+                    if layout.real {
+                        if layout.width == 32 {
+                            heap::ValueType::shortreal()
+                        } else {
+                            heap::ValueType::real()
+                        }
+                    } else {
+                        heap::ValueType::integral(layout.width, layout.signed)
                     }
                 }
                 _ => return Err(not_supported()),
@@ -1496,11 +1673,8 @@ impl Construction<'_> {
                 ),
             );
             let mut body = Vec::new();
-            if elem_ty.width != ty.width || elem_ty.signed != ty.signed {
-                let tmp = builder.declare(
-                    &format!("$cast{index}_{serial}"),
-                    packed_type(ty.width, ty.signed, true),
-                );
+            if elem_ty != ty {
+                let tmp = builder.declare(&format!("$cast{index}_{serial}"), value_local_type(ty));
                 body.push(assign(&tmp, read));
                 read = Expr::Ident(tmp);
             }
@@ -1533,7 +1707,6 @@ impl Construction<'_> {
             .cloned()
             .ok_or_else(not_supported)?;
         if shape.unpacked.len() != 1
-            || shape.real
             || shape.string
             || shape.chandle
             || shape.container().is_some()
@@ -1546,15 +1719,36 @@ impl Construction<'_> {
             eval_ast_const_expr(&builder.tree.functions, bound, &builder.dims.const_env)
                 .and_then(|value| usize::try_from(value).ok())
         };
-        let width = shape
-            .packed
-            .iter()
-            .try_fold(1usize, |width, dimension| {
-                width.checked_mul(size(&dimension.width)?)
-            })
-            .filter(|width| *width != 0)
-            .ok_or_else(not_supported)?;
+        let width = if shape.real {
+            if shape.shortreal { 32 } else { 64 }
+        } else {
+            shape
+                .packed
+                .iter()
+                .try_fold(1usize, |width, dimension| {
+                    width.checked_mul(size(&dimension.width)?)
+                })
+                .filter(|width| *width != 0)
+                .ok_or_else(not_supported)?
+        };
         let count = size(&shape.unpacked[0].width).ok_or_else(not_supported)?;
+        let real_kind = shape.real.then_some(if shape.shortreal {
+            TypeKind::Shortreal
+        } else {
+            TypeKind::Real
+        });
+        let elem_ty = if shape.real {
+            if shape.shortreal {
+                heap::ValueType::shortreal()
+            } else {
+                heap::ValueType::real()
+            }
+        } else {
+            heap::ValueType::integral(
+                u32::try_from(width).map_err(|_| not_supported())?,
+                shape.signed,
+            )
+        };
         if let Some(whole) = builder
             .dims
             .array_parameter_values
@@ -1564,11 +1758,7 @@ impl Construction<'_> {
             .filter(|literal| literal.width == count * width)
         {
             let window = (BigUint::from(1u8) << width) - 1u8;
-            let elem_ty = heap::ValueType {
-                width: u32::try_from(width).map_err(|_| not_supported())?,
-                signed: shape.signed,
-            };
-            let target_type = packed_type(ty.width, ty.signed, true);
+            let target_type = value_local_type(ty);
             for position in 0..count {
                 let value = (&whole.value >> (position * width)) & &window;
                 let mask = (&whole.mask >> (position * width)) & &window;
@@ -1581,9 +1771,12 @@ impl Construction<'_> {
                         (true, false) => 'z',
                     })
                     .collect();
-                let sign = if shape.signed { "s" } else { "" };
-                let mut val = Expr::Literal(format!("{width}'{sign}b{digits}"));
-                if elem_ty.width != ty.width || elem_ty.signed != ty.signed {
+                let sign = if shape.signed && !shape.real { "s" } else { "" };
+                let mut val = unpacked_structs::real_from_bits(
+                    real_kind,
+                    Expr::Literal(format!("{width}'{sign}b{digits}")),
+                );
+                if elem_ty != ty {
                     let tmp =
                         builder.declare(&format!("$ap{index}_{position}"), target_type.clone());
                     out.push(assign(&tmp, val));
@@ -1602,18 +1795,20 @@ impl Construction<'_> {
         }
         let mut arr_ident = Expr::Ident(array);
         builder.rename_expr(&mut arr_ident);
-        let target_type = packed_type(ty.width, ty.signed, true);
-        let elem_width = u32::try_from(width).map_err(|_| not_supported())?;
+        let target_type = value_local_type(ty);
         for position in 0..count {
             let lsb = position * width;
             let msb = lsb + width - 1;
-            let mut val = Expr::Select {
-                expr: Box::new(arr_ident.clone()),
-                msb: ConstExpr::Literal(msb.to_string()),
-                lsb: ConstExpr::Literal(lsb.to_string()),
-                signed: shape.signed,
-            };
-            if elem_width != ty.width || shape.signed != ty.signed {
+            let mut val = unpacked_structs::real_from_bits(
+                real_kind,
+                Expr::Select {
+                    expr: Box::new(arr_ident.clone()),
+                    msb: ConstExpr::Literal(msb.to_string()),
+                    lsb: ConstExpr::Literal(lsb.to_string()),
+                    signed: shape.signed && !shape.real,
+                },
+            );
+            if elem_ty != ty {
                 let tmp = builder.declare(&format!("$ua{index}_{position}"), target_type.clone());
                 out.push(assign(&tmp, val));
                 val = Expr::Ident(tmp);
@@ -1666,10 +1861,7 @@ impl Construction<'_> {
                 }
                 let ty = self
                     .set_element_type(builder, set)
-                    .unwrap_or(heap::ValueType {
-                        width: point.ty.width,
-                        signed: point.ty.signed,
-                    });
+                    .unwrap_or_else(|| point.ty.value_type());
                 let index = self.sets.len() as u32;
                 self.sets.push(ty);
                 let mut pushes = Vec::new();
@@ -1698,13 +1890,86 @@ impl Construction<'_> {
                         "the values of {place} are no array (IEEE 1800-2023 19.5.1.2)"
                     )));
                 }
+                let pattern_elem_ty = target
+                    .is_some()
+                    .then(|| self.pattern_declared_element_type(builder, set))
+                    .flatten();
                 let elements = self
                     .pattern_elements(builder, set, items, place)?
                     .ok_or_else(not_supported)?;
                 let mut values = Vec::new();
                 let mut details = Vec::new();
                 for elem in elements {
-                    let op = self.operand(builder, elem, place)?;
+                    let op = if let Some(pat_ty) = pattern_elem_ty
+                        && builder.covergroup_operand_type(elem).ok() != Some(pat_ty)
+                    {
+                        self.check_operand(builder, elem, place, false)?;
+                        let orig_ty = builder.covergroup_operand_type(elem)?;
+                        let value = builder.covergroup_value(elem, None)?;
+                        self.check_calls(builder, &value, place)?;
+                        if let Some(kind) = pat_ty.real {
+                            let folded = if orig_ty.real.is_some() {
+                                builder.covergroup_real_constant(elem)
+                            } else {
+                                builder
+                                    .covergroup_constant(&value)
+                                    .filter(|lit| lit.mask.bits() == 0)
+                                    .map(|lit| {
+                                        bigint_to_f64(&integral_constant_bigint(&constant(
+                                            lit,
+                                            Some(orig_ty),
+                                        )))
+                                    })
+                            };
+                            match folded {
+                                Some(real) => {
+                                    heap::Operand::Constant(real_constant_value(kind, real))
+                                }
+                                None => heap::Operand::Input(self.integral_input(
+                                    builder,
+                                    value,
+                                    pat_ty,
+                                    value_local_type(pat_ty),
+                                )),
+                            }
+                        } else {
+                            let folded = if orig_ty.real.is_some() {
+                                builder.covergroup_real_constant(elem).map(|real| {
+                                    let bits = if !real.is_finite() {
+                                        BigUint::ZERO
+                                    } else if let Some(int_val) = f64_trunc_to_bigint(real.round())
+                                    {
+                                        let modulus = num_bigint::BigInt::from(1u8) << pat_ty.width;
+                                        (((int_val % &modulus) + &modulus) % &modulus)
+                                            .magnitude()
+                                            .clone()
+                                    } else {
+                                        BigUint::ZERO
+                                    };
+                                    heap::Constant {
+                                        ty: pat_ty,
+                                        value: bits,
+                                        mask: BigUint::ZERO,
+                                    }
+                                })
+                            } else {
+                                builder
+                                    .covergroup_constant(&value)
+                                    .map(|lit| constant(lit, Some(pat_ty)))
+                            };
+                            match folded {
+                                Some(c) => heap::Operand::Constant(c),
+                                None => heap::Operand::Input(self.integral_input(
+                                    builder,
+                                    value,
+                                    pat_ty,
+                                    value_local_type(pat_ty),
+                                )),
+                            }
+                        }
+                    } else {
+                        self.operand(builder, elem, place)?
+                    };
                     self.warns |= matches!(op, heap::Operand::Input(_));
                     let mut found = Vec::new();
                     self.resolved(
@@ -1758,15 +2023,25 @@ impl Construction<'_> {
                 // Wide integrals are stored as a record containing a single field.
                 Some(record) if !container.element_is_unpacked_struct(&builder.session.types) => {
                     let field = record.fields[0];
-                    heap::ValueType {
-                        width: field.width,
-                        signed: field.signed,
+                    if field.real {
+                        if field.width == 32 {
+                            heap::ValueType::shortreal()
+                        } else {
+                            heap::ValueType::real()
+                        }
+                    } else {
+                        heap::ValueType::integral(field.width, field.signed)
                     }
                 }
                 None if layout.handle.is_none() && container.element.container().is_none() => {
-                    heap::ValueType {
-                        width: layout.width,
-                        signed: layout.signed,
+                    if layout.real {
+                        if layout.width == 32 {
+                            heap::ValueType::shortreal()
+                        } else {
+                            heap::ValueType::real()
+                        }
+                    } else {
+                        heap::ValueType::integral(layout.width, layout.signed)
                     }
                 }
                 _ => return Err(not_supported()),
@@ -1812,6 +2087,7 @@ impl Construction<'_> {
                         set: index,
                         width: ty.width,
                         signed: ty.signed,
+                        float: ty.real,
                     },
                     vec![
                         self.cg(),
@@ -1844,7 +2120,6 @@ impl Construction<'_> {
             .cloned()
             .ok_or_else(not_supported)?;
         if shape.unpacked.len() != 1
-            || shape.real
             || shape.string
             || shape.chandle
             || shape.container().is_some()
@@ -1857,18 +2132,30 @@ impl Construction<'_> {
             eval_ast_const_expr(&builder.tree.functions, bound, &builder.dims.const_env)
                 .and_then(|value| usize::try_from(value).ok())
         };
-        let width = shape
-            .packed
-            .iter()
-            .try_fold(1usize, |width, dimension| {
-                width.checked_mul(size(&dimension.width)?)
-            })
-            .filter(|width| *width != 0)
-            .ok_or_else(not_supported)?;
+        let width = if shape.real {
+            if shape.shortreal { 32 } else { 64 }
+        } else {
+            shape
+                .packed
+                .iter()
+                .try_fold(1usize, |width, dimension| {
+                    width.checked_mul(size(&dimension.width)?)
+                })
+                .filter(|width| *width != 0)
+                .ok_or_else(not_supported)?
+        };
         let count = size(&shape.unpacked[0].width).ok_or_else(not_supported)?;
-        let ty = heap::ValueType {
-            width: u32::try_from(width).map_err(|_| not_supported())?,
-            signed: shape.signed,
+        let ty = if shape.real {
+            if shape.shortreal {
+                heap::ValueType::shortreal()
+            } else {
+                heap::ValueType::real()
+            }
+        } else {
+            heap::ValueType::integral(
+                u32::try_from(width).map_err(|_| not_supported())?,
+                shape.signed,
+            )
         };
         if let Some(whole) = builder
             .dims
@@ -1882,16 +2169,22 @@ impl Construction<'_> {
             let mut values = Vec::new();
             let mut details = Vec::new();
             for position in 0..count {
-                let element = crate::typecheck::IntegralLiteral {
-                    width,
-                    signed: shape.signed,
-                    value: (&whole.value >> (position * width)) & &window,
-                    mask: (&whole.mask >> (position * width)) & &window,
+                let const_val = if shape.real {
+                    heap::Constant {
+                        ty,
+                        value: (&whole.value >> (position * width)) & &window,
+                        mask: BigUint::ZERO,
+                    }
+                } else {
+                    let element = crate::typecheck::IntegralLiteral {
+                        width,
+                        signed: shape.signed,
+                        value: (&whole.value >> (position * width)) & &window,
+                        mask: (&whole.mask >> (position * width)) & &window,
+                    };
+                    constant(element, Some(ty))
                 };
-                let value = heap::RangeDescriptor::Value(heap::Operand::Constant(constant(
-                    element,
-                    Some(ty),
-                )));
+                let value = heap::RangeDescriptor::Value(heap::Operand::Constant(const_val));
                 let mut found = Vec::new();
                 self.resolved(point, bins.wildcard, value, &mut values, &mut found);
                 // Many elements may take no part for one reason.
@@ -2119,6 +2412,31 @@ impl Construction<'_> {
             name: name.clone(),
             place: place.clone(),
         };
+        if point.ty.real.is_some() {
+            if bins.wildcard {
+                return Err(invalid(format!(
+                    "{place} is a wildcard bin on a real coverpoint (IEEE 1800-2023 19.5.4)"
+                )));
+            }
+            match &bins.value {
+                BinsValue::Ranges { with: Some(_), .. } | BinsValue::CoverpointWith { .. } => {
+                    return Err(invalid(format!(
+                        "{place} uses a `with` expression on a real coverpoint (IEEE 1800-2023 19.5.1.1)"
+                    )));
+                }
+                BinsValue::Default if bins.array.is_some() => {
+                    return Err(invalid(format!(
+                        "{place} is a default bin array on a real coverpoint (IEEE 1800-2023 19.5.1)"
+                    )));
+                }
+                BinsValue::DefaultSequence => {
+                    return Err(invalid(format!(
+                        "{place} is a `default sequence` bin on a real coverpoint (IEEE 1800-2023 19.5.2)"
+                    )));
+                }
+                _ => {}
+            }
+        }
         let array = match &bins.array {
             None => heap::BinArray::Scalar,
             Some(BinsArray::Unsized) => heap::BinArray::Open,
@@ -2175,6 +2493,11 @@ impl Construction<'_> {
                 // to be a single value, which makes a transition of length 0.
                 Some(value) if !self.is_single_value(builder, value) => {
                     self.set(builder, bins, value, &declared)?
+                }
+                _ if point.ty.real.is_some() => {
+                    return Err(invalid(format!(
+                        "{place} is a transition bin on a real coverpoint (IEEE 1800-2023 19.5.2)"
+                    )));
                 }
                 _ => self.transitions(builder, bins, sets, &declared)?,
             },
@@ -2397,10 +2720,7 @@ impl Construction<'_> {
         let Some(matches) = matches else {
             return Ok(heap::CrossMatches::AtLeast(heap::Operand::Constant(
                 heap::Constant {
-                    ty: heap::ValueType {
-                        width: 32,
-                        signed: true,
-                    },
+                    ty: heap::ValueType::integral(32, true),
                     value: BigUint::from(1u8),
                     mask: BigUint::ZERO,
                 },
@@ -2507,13 +2827,7 @@ impl Construction<'_> {
         let (condition, shared) = bound?;
 
         let filter = self.filters.len() as u32;
-        let components = dim_vars
-            .iter()
-            .map(|(_, _, ty)| heap::ValueType {
-                width: ty.width,
-                signed: ty.signed,
-            })
-            .collect();
+        let components = dim_vars.iter().map(|(_, _, ty)| ty.value_type()).collect();
         let mut descriptor = heap::FilterDescriptor::new(components);
         descriptor.shared = shared;
         self.filters.push(descriptor);
@@ -2533,6 +2847,7 @@ impl Construction<'_> {
                         width: pt_ty.width,
                         signed: pt_ty.signed,
                         four_state: pt_ty.four_state,
+                        float: pt_ty.real,
                     },
                     vec![self.cg()],
                 ),
@@ -2557,8 +2872,8 @@ impl Construction<'_> {
         Ok(filter)
     }
 
-    /// Infer the per-component `(width, signed)` types of a cross set expression
-    /// (preserving element signedness/width for 19.5.7 resolution warnings).
+    /// Infer the per-component [`heap::ValueType`] of a cross set expression
+    /// (preserving element signedness/width/real kind for 19.5.7 resolution warnings).
     fn cross_set_field_types(
         &self,
         builder: &mut BodyBuilder<'_, '_, '_>,
@@ -2570,13 +2885,7 @@ impl Construction<'_> {
             cross
                 .points
                 .iter()
-                .map(|&pt| {
-                    let ty = &cross.points_of[pt as usize].ty;
-                    heap::ValueType {
-                        width: ty.width,
-                        signed: ty.signed,
-                    }
-                })
+                .map(|&pt| cross.points_of[pt as usize].ty.value_type())
                 .collect::<Vec<_>>()
         };
         let mut expr = expression_binding::ungroup(root, native);
@@ -2609,21 +2918,19 @@ impl Construction<'_> {
                         || leaf.r#type.container().is_some()
                         || leaf.r#type.unpacked_struct().is_some()
                         || leaf.r#type.is_chandle()
-                        || matches!(
-                            leaf.r#type.kind,
-                            TypeKind::String
-                                | TypeKind::Real
-                                | TypeKind::Shortreal
-                                | TypeKind::Event
-                        )
+                        || matches!(leaf.r#type.kind, TypeKind::String | TypeKind::Event)
                     {
                         return None;
                     }
-                    let width = u32::try_from(leaf.width).ok().filter(|&w| w != 0)?;
-                    out.push(heap::ValueType {
-                        width,
-                        signed: leaf.r#type.is_signed,
-                    });
+                    let ty = match leaf.r#type.kind {
+                        TypeKind::Real => heap::ValueType::real(),
+                        TypeKind::Shortreal => heap::ValueType::shortreal(),
+                        _ => {
+                            let width = u32::try_from(leaf.width).ok().filter(|&w| w != 0)?;
+                            heap::ValueType::integral(width, leaf.r#type.is_signed)
+                        }
+                    };
+                    out.push(ty);
                 }
                 Some(out)
             };
@@ -2690,6 +2997,11 @@ impl Construction<'_> {
                 "the cross set expression of {place} is not assignment compatible with CrossQueueType (IEEE 1800-2023 19.6.1.4)"
             ))
         };
+        let leaf_value_type = |leaf: &unpacked_structs::Leaf| match leaf.r#type.kind {
+            TypeKind::Real => heap::ValueType::real(),
+            TypeKind::Shortreal => heap::ValueType::shortreal(),
+            _ => heap::ValueType::integral(leaf.width as u32, leaf.r#type.is_signed),
+        };
         let push_component = |this: &Self,
                               builder: &mut BodyBuilder<'_, '_, '_>,
                               dim: usize,
@@ -2697,10 +3009,10 @@ impl Construction<'_> {
                               src_ty: Option<heap::ValueType>,
                               out: &mut Vec<Stmt>| {
             let dst = set_types[dim];
-            if src_ty.is_some_and(|src| src.width != dst.width || src.signed != dst.signed) {
+            if src_ty.is_some_and(|src| src != dst) {
                 let tmp = builder.declare(
                     &format!("$ccast{}_{}", sets[dim], out.len()),
-                    packed_type(dst.width, dst.signed, true),
+                    value_local_type(dst),
                 );
                 out.push(assign(&tmp, val));
                 val = Expr::Ident(tmp);
@@ -2710,6 +3022,7 @@ impl Construction<'_> {
                     set: sets[dim],
                     width: dst.width,
                     signed: dst.signed,
+                    float: dst.real,
                 },
                 vec![this.cg(), val],
             )));
@@ -2725,13 +3038,7 @@ impl Construction<'_> {
                         || leaf.r#type.container().is_some()
                         || leaf.r#type.unpacked_struct().is_some()
                         || leaf.r#type.is_chandle()
-                        || matches!(
-                            leaf.r#type.kind,
-                            TypeKind::String
-                                | TypeKind::Real
-                                | TypeKind::Shortreal
-                                | TypeKind::Event
-                        )
+                        || matches!(leaf.r#type.kind, TypeKind::String | TypeKind::Event)
                     {
                         return Err(not_compatible());
                     }
@@ -2844,17 +3151,7 @@ impl Construction<'_> {
                             self.check_calls(builder, &val, place)?;
                             builder.rename_expr(&mut val);
                             let pt_ty = &cross.points_of[cross.points[d] as usize].ty;
-                            push_component(
-                                self,
-                                builder,
-                                d,
-                                val,
-                                Some(heap::ValueType {
-                                    width: pt_ty.width,
-                                    signed: pt_ty.signed,
-                                }),
-                                out,
-                            );
+                            push_component(self, builder, d, val, Some(pt_ty.value_type()), out);
                         }
                     } else {
                         // A scalar `CrossValType` (or compatible unpacked struct) expression.
@@ -2883,21 +3180,23 @@ impl Construction<'_> {
                         );
                         out.push(assign(&flat, val));
                         for (d, leaf) in leaves.iter().enumerate() {
-                            let sliced = Expr::Select {
-                                expr: Box::new(Expr::Ident(flat.clone())),
-                                msb: ConstExpr::Literal((leaf.offset + leaf.width - 1).to_string()),
-                                lsb: ConstExpr::Literal(leaf.offset.to_string()),
-                                signed: leaf.r#type.is_signed,
-                            };
+                            let sliced = unpacked_structs::real_from_bits(
+                                leaf.real_precision(),
+                                Expr::Select {
+                                    expr: Box::new(Expr::Ident(flat.clone())),
+                                    msb: ConstExpr::Literal(
+                                        (leaf.offset + leaf.width - 1).to_string(),
+                                    ),
+                                    lsb: ConstExpr::Literal(leaf.offset.to_string()),
+                                    signed: leaf.r#type.is_signed,
+                                },
+                            );
                             push_component(
                                 self,
                                 builder,
                                 d,
                                 sliced,
-                                Some(heap::ValueType {
-                                    width: leaf.width as u32,
-                                    signed: leaf.r#type.is_signed,
-                                }),
+                                Some(leaf_value_type(leaf)),
                                 out,
                             );
                         }
@@ -2947,17 +3246,16 @@ impl Construction<'_> {
                         vec![Expr::Ident(array.clone()), Expr::Ident(at.clone())],
                     );
                     let field_val = classes::object_call(ObjectOp::Load(*field), vec![elem]);
-                    push_component(
-                        self,
-                        builder,
-                        d,
-                        field_val,
-                        Some(heap::ValueType {
-                            width: field.width,
-                            signed: field.signed,
-                        }),
-                        &mut loop_body,
-                    );
+                    let field_ty = if field.real {
+                        if field.width == 32 {
+                            heap::ValueType::shortreal()
+                        } else {
+                            heap::ValueType::real()
+                        }
+                    } else {
+                        heap::ValueType::integral(field.width, field.signed)
+                    };
+                    push_component(self, builder, d, field_val, Some(field_ty), &mut loop_body);
                 }
             } else {
                 let flat_expr = containers::element_read(
@@ -2975,21 +3273,21 @@ impl Construction<'_> {
                 );
                 loop_body.push(assign(&flat_local, flat_expr));
                 for (d, leaf) in leaves.iter().enumerate() {
-                    let sliced = Expr::Select {
-                        expr: Box::new(Expr::Ident(flat_local.clone())),
-                        msb: ConstExpr::Literal((leaf.offset + leaf.width - 1).to_string()),
-                        lsb: ConstExpr::Literal(leaf.offset.to_string()),
-                        signed: leaf.r#type.is_signed,
-                    };
+                    let sliced = unpacked_structs::real_from_bits(
+                        leaf.real_precision(),
+                        Expr::Select {
+                            expr: Box::new(Expr::Ident(flat_local.clone())),
+                            msb: ConstExpr::Literal((leaf.offset + leaf.width - 1).to_string()),
+                            lsb: ConstExpr::Literal(leaf.offset.to_string()),
+                            signed: leaf.r#type.is_signed,
+                        },
+                    );
                     push_component(
                         self,
                         builder,
                         d,
                         sliced,
-                        Some(heap::ValueType {
-                            width: leaf.width as u32,
-                            signed: leaf.r#type.is_signed,
-                        }),
+                        Some(leaf_value_type(leaf)),
                         &mut loop_body,
                     );
                 }
@@ -3052,23 +3350,16 @@ impl Construction<'_> {
             for (d, leaf) in leaves.iter().enumerate() {
                 let lsb = base + leaf.offset;
                 let msb = lsb + leaf.width - 1;
-                let sliced = Expr::Select {
-                    expr: Box::new(arr_ident.clone()),
-                    msb: ConstExpr::Literal(msb.to_string()),
-                    lsb: ConstExpr::Literal(lsb.to_string()),
-                    signed: leaf.r#type.is_signed,
-                };
-                push_component(
-                    self,
-                    builder,
-                    d,
-                    sliced,
-                    Some(heap::ValueType {
-                        width: leaf.width as u32,
+                let sliced = unpacked_structs::real_from_bits(
+                    leaf.real_precision(),
+                    Expr::Select {
+                        expr: Box::new(arr_ident.clone()),
+                        msb: ConstExpr::Literal(msb.to_string()),
+                        lsb: ConstExpr::Literal(lsb.to_string()),
                         signed: leaf.r#type.is_signed,
-                    }),
-                    out,
+                    },
                 );
+                push_component(self, builder, d, sliced, Some(leaf_value_type(leaf)), out);
             }
         }
         Ok(())
@@ -3140,10 +3431,7 @@ fn taking_part(ty: &heap::PointType, item: heap::ResolvedItem) -> heap::RangeDes
     use num_bigint::{BigInt, BigUint};
     let constant = |value: BigUint, mask: BigUint| {
         heap::Operand::Constant(heap::Constant {
-            ty: heap::ValueType {
-                width: ty.width,
-                signed: ty.signed,
-            },
+            ty: ty.value_type(),
             value,
             mask,
         })
@@ -3162,6 +3450,19 @@ fn taking_part(ty: &heap::PointType, item: heap::ResolvedItem) -> heap::RangeDes
         },
         heap::ResolvedItem::Exact { value, mask } => {
             heap::RangeDescriptor::Value(constant(value, mask))
+        }
+        heap::ResolvedItem::RealRange { low, high } => {
+            let kind = ty.real.expect("real range on real coverpoint");
+            let lo = heap::real_key_to_bits(kind, low);
+            let hi = heap::real_key_to_bits(kind, high);
+            if low == high {
+                heap::RangeDescriptor::Value(constant(BigUint::from(lo), BigUint::ZERO))
+            } else {
+                heap::RangeDescriptor::Range {
+                    low: heap::Bound::Operand(constant(BigUint::from(lo), BigUint::ZERO)),
+                    high: heap::Bound::Operand(constant(BigUint::from(hi), BigUint::ZERO)),
+                }
+            }
         }
     }
 }
@@ -3284,10 +3585,7 @@ fn keep_formals(
                 width,
                 signed,
             } => {
-                formals.push(heap::ValueType {
-                    width: *width,
-                    signed: *signed,
-                });
+                formals.push(heap::ValueType::integral(*width, *signed));
                 coverage(
                     CoverageOp::FormalSet {
                         slot: *slot,
@@ -3428,6 +3726,12 @@ pub(super) fn body(
                                     declaration += 1;
                                 }
                             }
+                        }
+                        if points[point].ty.real.is_some() && points[point].automatic() {
+                            return Err(invalid(format!(
+                                "real coverpoint `{}` of covergroup `{}` must specify at least one explicit `bins` (IEEE 1800-2023 19.5, 19.5.3)",
+                                points[point].name, model.display
+                            )));
                         }
                         if removal_beside_patterns(&points[point]) {
                             return Err(unsupported(format!(
@@ -3576,10 +3880,7 @@ pub(super) fn body(
             item: hidden as u32 + 1,
             option: heap::OptionId::Weight,
             value: heap::OptionValue::Operand(heap::Operand::Constant(heap::Constant {
-                ty: heap::ValueType {
-                    width: 32,
-                    signed: true,
-                },
+                ty: heap::ValueType::integral(32, true),
                 value: BigUint::ZERO,
                 mask: BigUint::ZERO,
             })),
@@ -3677,6 +3978,7 @@ fn type_option(
             (Id::Comment, TypeValue::Text(value)) => options.comment = value,
             (Id::MergeInstances, TypeValue::Bit(value)) => options.merge_instances = value,
             (Id::DistributeFirst, TypeValue::Bit(value)) => options.distribute_first = value,
+            (Id::RealInterval, TypeValue::Real(value)) => options.real_interval = value,
             _ => unreachable!("a member of the type options of a covergroup"),
         }
         return;
@@ -3690,6 +3992,9 @@ fn type_option(
         (Id::Weight, TypeValue::Int(value)) => options.weight = value,
         (Id::Goal, TypeValue::Int(value)) => options.goal = value,
         (Id::Comment, TypeValue::Text(value)) => options.comment = value,
+        (Id::RealInterval, TypeValue::Real(value)) if item <= points => {
+            options.real_interval = Some(value);
+        }
         _ => unreachable!("a member of the type options of a coverpoint or cross"),
     }
 }

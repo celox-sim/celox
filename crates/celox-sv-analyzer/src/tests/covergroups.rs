@@ -860,10 +860,7 @@ fn coverpoints_compile_to_the_descriptor_of_the_type() {
     assert_eq!(members, [("A", "0".to_string()), ("B", "2".to_string())]);
     // The constants are folded with their types; what reads an argument is
     // an input of the construction.
-    let int = ValueType {
-        width: 32,
-        signed: true,
-    };
+    let int = ValueType::integral(32, true);
     assert_eq!(
         descriptor.inputs,
         [
@@ -983,7 +980,8 @@ fn samples_evaluate_before_they_hand_values_over() {
             CoverageOp::Point {
                 item: 4,
                 width: 100,
-                signed: false
+                signed: false,
+                float: None
             },
             CoverageOp::Points {
                 first: 5,
@@ -1567,11 +1565,6 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
             "covergroup wildcard value of more than 65536 ranges of values in a bin array or a \
              bin with a filter (IEEE 1800-2023 19.5.4)",
         ),
-        (
-            "bit [3:0] x; covergroup cg; coverpoint x { bins b = {[4 +/- 0.5]}; } endgroup",
-            "covergroup bin range with a tolerance that is not integral (IEEE 1800-2023 19.5.1, \
-             11.4.13)",
-        ),
         // The values of a wildcard transition value matched as a pattern
         // are not listed: no bin array has one, and no ignored or illegal
         // transition can be taken from it.
@@ -1601,26 +1594,10 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
              transitions of a coverpoint may have (IEEE 1800-2023 19.5.2)",
         ),
         (
-            "covergroup cg; type_option.real_interval = 2.0; endgroup",
-            "covergroup type_option.real_interval (IEEE 1800-2023 19.7.1)",
-        ),
-        (
-            "bit x; covergroup cg; coverpoint x { type_option.real_interval = 0.5; } endgroup",
-            "covergroup type_option.real_interval (IEEE 1800-2023 19.7.1)",
-        ),
-        (
-            "real r; covergroup cg; coverpoint r; endgroup",
-            "covergroup real coverpoint (IEEE 1800-2023 19.5)",
-        ),
-        (
             "typedef enum logic [1:0] { A, B = 2'b1x } e_t; e_t e; \
              covergroup cg; coverpoint e; endgroup",
             "covergroup coverpoint of an enumeration whose members have no known values (IEEE \
              1800-2023 19.5.3)",
-        ),
-        (
-            "bit [3:0] x; covergroup cg; coverpoint x { bins b = {1.5}; } endgroup",
-            "covergroup bin value that is not integral (IEEE 1800-2023 19.5.1)",
         ),
     ];
     for (declaration, construct) in constructs {
@@ -1644,8 +1621,8 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
             assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
         }
     }
-    // `real` arguments read at sample time and `let` calls inside covergroup
-    // expressions, guards, bins, and options now analyze cleanly.
+    // `real` arguments read at sample time, `let` calls, real coverpoints,
+    // `type_option.real_interval`, and real tolerances now analyze cleanly.
     for (declaration, args) in [
         (
             "bit [3:0] x; covergroup cg(real r); coverpoint x + int'(r); endgroup",
@@ -1664,6 +1641,22 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
             "",
         ),
         ("let w = 2; covergroup cg; option.weight = w; endgroup", ""),
+        (
+            "bit [3:0] x; covergroup cg; coverpoint x { bins b = {[4 +/- 0.5]}; } endgroup",
+            "",
+        ),
+        (
+            "covergroup cg; type_option.real_interval = 2.0; endgroup",
+            "",
+        ),
+        (
+            "real r; covergroup cg; coverpoint r { type_option.real_interval = 0.5; bins b[] = {[0.0:1.0]}; } endgroup",
+            "",
+        ),
+        (
+            "bit [3:0] x; covergroup cg; coverpoint x { bins b = {1.5}; } endgroup",
+            "",
+        ),
     ] {
         let source =
             format!("module Top; {declaration} cg c = new{args}; initial c.sample(); endmodule");
@@ -1680,7 +1673,8 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
     .unwrap();
     // What a package covergroup that nothing of the package uses does not
     // support is rejected where a module uses the type.
-    let package = "package p; real r; covergroup pcg; coverpoint r; endgroup \
+    let package = "package p; typedef enum logic [1:0] { A, B = 2'b1x } e_t; e_t e; \
+         covergroup pcg; coverpoint e; endgroup \
          covergroup fine(int a); coverpoint a; endgroup endpackage";
     analyze(&format!(
         "{package} module Top; p::fine f; initial begin f = new(1); f.sample(); end endmodule"
@@ -1689,7 +1683,10 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
     let error = rejected(package, "p::pcg c; initial c = new;");
     assert_eq!(
         error,
-        AnalyzerError::Unsupported("covergroup real coverpoint (IEEE 1800-2023 19.5)".to_string())
+        AnalyzerError::Unsupported(
+            "covergroup coverpoint of an enumeration whose members have no known values (IEEE 1800-2023 19.5.3)"
+                .to_string()
+        )
     );
     assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
 }
@@ -1902,10 +1899,7 @@ fn bin_kinds_compile_to_the_descriptor_of_the_type() {
         constant_ranges(bin(b, "f")),
         (vec!["[$:$]".to_string()], Some(BinFilter::Enumerate(1)))
     );
-    let byte = ValueType {
-        width: 8,
-        signed: false,
-    };
+    let byte = ValueType::integral(8, false);
     assert_eq!(
         descriptor
             .filters
@@ -1925,10 +1919,7 @@ fn bin_kinds_compile_to_the_descriptor_of_the_type() {
     );
     assert_eq!(bin(b, "set").array, BinArray::Open);
     assert_eq!(bin(b, "q").values, BinValues::Set(0));
-    let int = ValueType {
-        width: 32,
-        signed: true,
-    };
+    let int = ValueType::integral(32, true);
     assert_eq!(descriptor.sets, [int]);
     // 11.4.13: 95 to 105, and 10 percent of 50 is 5. 25 percent of -7 is
     // -1, and the bounds -6 and -8 are put in order, as are -17 and -23.
@@ -2208,10 +2199,7 @@ fn filters_share_bins_by_what_they_read() {
             descriptor.inputs.clone(),
         )
     };
-    let int = InputDescriptor::Integral(celox_heap::coverage::ValueType {
-        width: 32,
-        signed: true,
-    });
+    let int = InputDescriptor::Integral(celox_heap::coverage::ValueType::integral(32, true));
     assert_eq!(
         shared(
             "module Top; bit [3:0] x; \
@@ -3035,10 +3023,6 @@ fn procedural_options_the_standard_excludes_are_errors() {
         (
             "initial force c.type_option.weight = 1;",
             "covergroup option member written other than by an assignment with `=` (`type_option.weight` of covergroup `Top.cg`; IEEE 1800-2023 19.7)",
-        ),
-        (
-            "initial r = c.ca.type_option.real_interval;",
-            "covergroup type_option.real_interval read in a procedure (IEEE 1800-2023 19.7.1)",
         ),
         (
             "initial $display(\"%p\", c.option);",
@@ -4545,10 +4529,7 @@ fn transition_bins_compile_to_the_descriptor_of_the_type() {
     assert!(
         matches!(&bin(v, "two").array, BinArray::Fixed(Operand::Constant(size)) if size.value == 2u8.into())
     );
-    let int = ValueType {
-        width: 32,
-        signed: true,
-    };
+    let int = ValueType::integral(32, true);
     assert_eq!(
         descriptor.inputs,
         [
@@ -5242,5 +5223,388 @@ fn covergroups_of_packages_and_the_compilation_unit_serve_interfaces() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn real_coverpoints_and_real_interval_compile_to_the_descriptor() {
+    use crate::ir::CoverageOp;
+    use celox_heap::coverage::{BinValues, Bound, Operand, RangeDescriptor, RealKind};
+
+    let source = r#"module Top;
+    parameter real ZSTATE = -100.0;
+    parameter real XSTATE = 100.0;
+    real a, b;
+    shortreal sr;
+    realtime rt;
+    bit [7:0] ix;
+    int signed si;
+    covergroup cg;
+        type_option.real_interval = 0.5;
+        cvp_a: coverpoint a {
+            bins a1[] = {[0.75:0.85]};
+            bins a2 = {[ZSTATE +/- 0.1]};
+            bins a5 = {[XSTATE +%- 1.0]};
+            bins a6 = default;
+        }
+        cvp_b: coverpoint b {
+            type_option.real_interval = 0.01;
+            bins b1[] = {[0.75:0.85]};
+        }
+        cvp_sr: coverpoint sr {
+            bins s1 = {[0.0:1.0]};
+        }
+        cvp_rt: coverpoint rt {
+            bins t1 = {[0.0:10.0]};
+        }
+        cvp_ix: coverpoint ix {
+            bins t_half = {[4 +/- 0.5]};
+            bins t_trunc = {[4 +/- 1.9]};
+            bins t_pct = {[100 +%- 2.5]};
+        }
+        cvp_si: coverpoint si {
+            bins t_neg = {[-7 +%- 25.0]};
+        }
+        ab_cross: cross cvp_a, cvp_ix {
+            ignore_bins skip = binsof(cvp_a) intersect {[0.75:0.85]};
+        }
+    endgroup
+    cg c;
+    real r0, r1, r2, r3;
+    initial begin
+        c = new;
+        c.sample();
+        r0 = c.type_option.real_interval;
+        r1 = c.cvp_a.type_option.real_interval;
+        r2 = cg::type_option.real_interval;
+        r3 = cg::cvp_b::type_option.real_interval;
+    end
+endmodule"#;
+
+    let ir = analyze(source).unwrap();
+    let top = module(&ir, "Top");
+    let desc = descriptor(top, "Top.cg");
+
+    assert_eq!(desc.type_options.real_interval, 0.5_f64.to_bits());
+    assert_eq!(desc.points[0].ty.real, Some(RealKind::Real));
+    assert_eq!(desc.points[0].ty.width, 64);
+    assert!(!desc.points[0].ty.signed);
+    assert_eq!(desc.points[0].type_options.real_interval, None);
+    assert_eq!(desc.points[1].ty.real, Some(RealKind::Real));
+    assert_eq!(
+        desc.points[1].type_options.real_interval,
+        Some(0.01_f64.to_bits())
+    );
+    assert_eq!(desc.points[2].ty.real, Some(RealKind::Shortreal));
+    assert_eq!(desc.points[2].ty.width, 32);
+    assert_eq!(desc.points[3].ty.real, Some(RealKind::Real));
+
+    // Constant-folded tolerance bounds on real coverpoint.
+    let BinValues::Ranges { ranges, .. } = &desc.points[0].bins[1].values else {
+        panic!("expected ranges for a2");
+    };
+    let [
+        RangeDescriptor::Range {
+            low: Bound::Operand(Operand::Constant(lo)),
+            high: Bound::Operand(Operand::Constant(hi)),
+        },
+    ] = ranges.as_slice()
+    else {
+        panic!("expected constant range for a2, got {ranges:?}");
+    };
+    let lo_f = f64::from_bits(lo.value.iter_u64_digits().next().unwrap_or(0));
+    let hi_f = f64::from_bits(hi.value.iter_u64_digits().next().unwrap_or(0));
+    assert!((lo_f - (-100.1)).abs() < 1e-12);
+    assert!((hi_f - (-99.9)).abs() < 1e-12);
+
+    // Constant-folded real tolerance ranges on integral coverpoints (truncated towards zero).
+    let bin_of = |pt: usize, name: &str| {
+        desc.points[pt]
+            .bins
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap()
+    };
+    assert_eq!(constant_ranges(bin_of(4, "t_half")).0, ["[4:4]"]);
+    assert_eq!(constant_ranges(bin_of(4, "t_trunc")).0, ["[3:5]"]);
+    assert_eq!(constant_ranges(bin_of(4, "t_pct")).0, ["[98:102]"]);
+    assert_eq!(constant_ranges(bin_of(5, "t_neg")).0, ["[-8:-6]"]);
+
+    // Real/shortreal coverpoints must be emitted as individual `CoverageOp::Point` with `float`.
+    let ops = coverage_ops(top, "::$sample");
+    assert!(ops.contains(&CoverageOp::Point {
+        item: 1,
+        width: 64,
+        signed: false,
+        float: Some(RealKind::Real),
+    }));
+    assert!(ops.contains(&CoverageOp::Point {
+        item: 3,
+        width: 32,
+        signed: false,
+        float: Some(RealKind::Shortreal),
+    }));
+}
+
+#[test]
+fn real_coverpoint_constructs_the_standard_excludes_are_errors() {
+    let cases = [
+        // 19.5 / 19.5.3: real coverpoint must declare at least one explicit `bins`.
+        (
+            "real r; covergroup cg; coverpoint r; endgroup",
+            "explicit `bins`",
+        ),
+        (
+            "shortreal r; covergroup cg; coverpoint r { ignore_bins i = {1.0}; } endgroup",
+            "explicit `bins`",
+        ),
+        (
+            "real r; covergroup cg; coverpoint r { illegal_bins i = {1.0}; } endgroup",
+            "explicit `bins`",
+        ),
+        // 19.5.1: default bin array is illegal on real coverpoint.
+        (
+            "real r; covergroup cg; coverpoint r { bins b = {1.0}; bins d[] = default; } endgroup",
+            "default bin array on a real coverpoint",
+        ),
+        (
+            "real r; covergroup cg; coverpoint r { bins b = {1.0}; bins d[2] = default; } endgroup",
+            "default bin array on a real coverpoint",
+        ),
+        // 19.5.1.1: `with` expressions are illegal on real coverpoints.
+        (
+            "real r; covergroup cg; coverpoint r { bins b = {[0.0:1.0]} with (item > 0.5); } endgroup",
+            "`with` expression on a real coverpoint",
+        ),
+        (
+            "real r; covergroup cg; coverpoint r { bins b = r with (item > 0.5); } endgroup",
+            "`with` expression on a real coverpoint",
+        ),
+        // 19.5.2: transitions and `default sequence` are illegal on real coverpoints.
+        (
+            "real r; covergroup cg; coverpoint r { bins b = {1.0}; bins t = (1.0 => 2.0); } endgroup",
+            "transition bin on a real coverpoint",
+        ),
+        (
+            "real r; covergroup cg; coverpoint r { bins b = {1.0}; bins ds = default sequence; } endgroup",
+            "`default sequence` bin on a real coverpoint",
+        ),
+        // 19.5.4: wildcard bins are illegal on real coverpoints.
+        (
+            "real r; covergroup cg; coverpoint r { wildcard bins w = {1.0}; } endgroup",
+            "wildcard bin on a real coverpoint",
+        ),
+        // 19.6: implicit real variable in cross is illegal.
+        (
+            "real r; bit [1:0] x; covergroup cg; coverpoint x; cross r, x; endgroup",
+            "shall not directly include a real variable",
+        ),
+        // 19.6: parameter real is not a variable in cross.
+        (
+            "parameter real P = 1.0; bit [1:0] x; covergroup cg; coverpoint x; cross P, x; endgroup",
+            "neither a coverpoint nor a variable",
+        ),
+        // 19.7.1: invalid `type_option.real_interval` values and targets.
+        (
+            "covergroup cg; type_option.real_interval = 0.0; endgroup",
+            "positive finite real",
+        ),
+        (
+            "covergroup cg; type_option.real_interval = -0.5; endgroup",
+            "positive finite real",
+        ),
+        (
+            "covergroup cg; type_option.real_interval = 1.0 / 0.0; endgroup",
+            "positive finite real",
+        ),
+        (
+            "covergroup cg; type_option.real_interval = 0.0 / 0.0; endgroup",
+            "positive finite real",
+        ),
+        (
+            "real v; covergroup cg; type_option.real_interval = v; endgroup",
+            "not a constant expression",
+        ),
+        (
+            "covergroup cg(real v); type_option.real_interval = v; endgroup",
+            "not a constant expression",
+        ),
+        (
+            "bit a, b; covergroup cg; cross a, b { type_option.real_interval = 0.5; } endgroup",
+            "which has no such member",
+        ),
+    ];
+    for (declaration, expected) in cases {
+        let args = if declaration.contains("cg(real v)") {
+            "(1.0)"
+        } else {
+            ""
+        };
+        let error = rejected("", &format!("{declaration} cg c; initial c = new{args};"));
+        assert!(
+            matches!(&error, AnalyzerError::InvalidCovergroup(msg) if msg.contains(expected)),
+            "{declaration}: expected InvalidCovergroup containing {expected:?}, got {error:?}"
+        );
+    }
+    // `string` parameter (unlike a packed string literal) is not assignment compatible with `real`.
+    let error = rejected(
+        "",
+        "localparam string S = \"bad\"; covergroup cg; type_option.real_interval = S; endgroup cg c; initial c = new;",
+    );
+    assert!(
+        error.to_string().contains("real_interval"),
+        "expected assignment error for string -> real_interval, got {error:?}"
+    );
+    // Procedural writes to `type_option.real_interval` are illegal (19.7.1, Table 19-4).
+    for stmt in [
+        "c.type_option.real_interval = 0.5;",
+        "c.cp.type_option.real_interval = 0.5;",
+        "cg::type_option.real_interval = 0.5;",
+        "cg::cp::type_option.real_interval = 0.5;",
+    ] {
+        let error = rejected(
+            "",
+            &format!(
+                "real r; covergroup cg; cp: coverpoint r {{ bins b = {{1.0}}; }} endgroup \
+                 cg c; initial begin c = new; {stmt} end"
+            ),
+        );
+        assert!(
+            matches!(&error, AnalyzerError::InvalidCovergroup(_)),
+            "{stmt}: expected InvalidCovergroup, got {error:?}"
+        );
+    }
+}
+
+#[test]
+fn shortreal_constant_bin_expressions_preserve_f32_precision() {
+    use celox_heap::coverage::{BinValues, Operand, RangeDescriptor, RealKind};
+
+    let source = r#"module Top;
+    localparam shortreal BIG = 16777216.0;
+    localparam shortreal ONE = 1.0;
+    shortreal sr;
+    real r;
+    covergroup cg;
+        cp_sr: coverpoint sr {
+            bins cast_expr = {(shortreal'(16777216.0) + shortreal'(1.0)) - shortreal'(16777216.0)};
+            bins param_expr = {(BIG + ONE) - BIG};
+        }
+        cp_r: coverpoint r {
+            bins widened = {real'((shortreal'(16777216.0) + shortreal'(1.0)) - shortreal'(16777216.0))};
+            bins mixed_f64 = {(shortreal'(16777216.0) + 1.0) - shortreal'(16777216.0)};
+        }
+    endgroup
+    cg c;
+    initial c = new;
+endmodule"#;
+
+    let ir = analyze(source).unwrap();
+    let top = module(&ir, "Top");
+    let desc = descriptor(top, "Top.cg");
+
+    let single_const =
+        |pt_idx: usize, bin_idx: usize| match &desc.points[pt_idx].bins[bin_idx].values {
+            BinValues::Ranges { ranges, .. } => match ranges.as_slice() {
+                [RangeDescriptor::Value(Operand::Constant(c))] => c,
+                other => panic!("expected single constant range, got {other:?}"),
+            },
+            other => panic!("expected Ranges, got {other:?}"),
+        };
+
+    // In binary32, `16777216.0f + 1.0f == 16777216.0f`, so subtracting `16777216.0f` yields `0.0f`.
+    let cast_c = single_const(0, 0);
+    assert_eq!(cast_c.ty.real, Some(RealKind::Shortreal));
+    assert_eq!(cast_c.value, num_bigint::BigUint::from(0.0_f32.to_bits()));
+
+    let param_c = single_const(0, 1);
+    assert_eq!(param_c.ty.real, Some(RealKind::Shortreal));
+    assert_eq!(param_c.value, num_bigint::BigUint::from(0.0_f32.to_bits()));
+
+    let widened_c = single_const(1, 0);
+    assert_eq!(widened_c.ty.real, Some(RealKind::Real));
+    assert_eq!(
+        widened_c.value,
+        num_bigint::BigUint::from(0.0_f64.to_bits())
+    );
+
+    // Mixing `shortreal` with a `real` literal promotes `+` to binary64, yielding `1.0`.
+    let mixed_c = single_const(1, 1);
+    assert_eq!(mixed_c.ty.real, Some(RealKind::Real));
+    assert_eq!(mixed_c.value, num_bigint::BigUint::from(1.0_f64.to_bits()));
+}
+
+#[test]
+fn typed_shortreal_pattern_sets_preserve_element_type() {
+    use celox_heap::coverage::{BinValues, Operand, RangeDescriptor, RealKind};
+
+    let source = r#"module Top;
+    typedef shortreal vals_t[1];
+    typedef int ivals_t[1];
+    typedef bit [3:0] nib_t[1];
+    real r;
+    covergroup cg(bit pick);
+        coverpoint r {
+            bins direct = vals_t'{0.1};
+            bins chosen = pick ? vals_t'{0.1} : vals_t'{0.2};
+            bins int_from_real = ivals_t'{0.5};
+            bins int_trunc = nib_t'{8'd17};
+        }
+    endgroup
+    cg c;
+    initial c = new(1'b1);
+endmodule"#;
+
+    let ir = analyze(source).unwrap();
+    let top = module(&ir, "Top");
+    let desc = descriptor(top, "Top.cg");
+
+    // Direct typed pattern `vals_t'{0.1}` rounds 0.1 to shortreal (binary32).
+    match &desc.points[0].bins[0].values {
+        BinValues::Ranges { ranges, .. } => match ranges.as_slice() {
+            [RangeDescriptor::Value(Operand::Constant(c))] => {
+                assert_eq!(c.ty.real, Some(RealKind::Shortreal));
+                assert_eq!(c.value, num_bigint::BigUint::from(0.1_f32.to_bits()));
+            }
+            other => panic!("expected single shortreal constant, got {other:?}"),
+        },
+        other => panic!("expected Ranges, got {other:?}"),
+    }
+
+    // Conditional typed pattern `pick ? vals_t'{0.1} : vals_t'{0.2}` infers set element type Shortreal.
+    match &desc.points[0].bins[1].values {
+        BinValues::Set(idx) => {
+            assert_eq!(desc.sets[*idx as usize].real, Some(RealKind::Shortreal));
+            assert_eq!(desc.sets[*idx as usize].width, 32);
+        }
+        other => panic!("expected Set, got {other:?}"),
+    }
+
+    // Integral typed pattern `ivals_t'{0.5}` rounds 0.5 to integer 1 (IEEE 1800-2023 6.12.1).
+    match &desc.points[0].bins[2].values {
+        BinValues::Ranges { ranges, .. } => match ranges.as_slice() {
+            [RangeDescriptor::Value(Operand::Constant(c))] => {
+                assert_eq!(c.ty.real, None);
+                assert_eq!(c.ty.width, 32);
+                assert!(c.ty.signed);
+                assert_eq!(c.value, num_bigint::BigUint::from(1u32));
+            }
+            other => panic!("expected single int constant 1, got {other:?}"),
+        },
+        other => panic!("expected Ranges, got {other:?}"),
+    }
+
+    // Integral typed pattern `nib_t'{8'd17}` truncates 17 to 4-bit 1.
+    match &desc.points[0].bins[3].values {
+        BinValues::Ranges { ranges, .. } => match ranges.as_slice() {
+            [RangeDescriptor::Value(Operand::Constant(c))] => {
+                assert_eq!(c.ty.real, None);
+                assert_eq!(c.ty.width, 4);
+                assert!(!c.ty.signed);
+                assert_eq!(c.value, num_bigint::BigUint::from(1u32));
+            }
+            other => panic!("expected single 4-bit constant 1, got {other:?}"),
+        },
+        other => panic!("expected Ranges, got {other:?}"),
     }
 }

@@ -148,7 +148,19 @@ impl Context<'_> {
                     Predicates { .. } => op::PREDICATES,
                     _ => op::POINT,
                 };
-                operands.push(self.expr(arg(1)?, Some(*width as usize))?);
+                let float = match operation {
+                    Input { float, .. } | Point { float, .. } | SetPush { float, .. } => *float,
+                    _ => None,
+                };
+                operands.push(match float {
+                    Some(celox_heap::coverage::RealKind::Real) => {
+                        self.real_operand(arg(1)?, celox_design::FloatPrecision::F64)?
+                    }
+                    Some(celox_heap::coverage::RealKind::Shortreal) => {
+                        self.real_operand(arg(1)?, celox_design::FloatPrecision::F32)?
+                    }
+                    None => self.expr(arg(1)?, Some(*width as usize))?,
+                });
                 Coverage::Write {
                     operation: sub,
                     slot: *slot,
@@ -217,6 +229,9 @@ impl Context<'_> {
                     OptionKind::Text => self.string_value(arg(1)?)?,
                     OptionKind::Int => self.expr(arg(1)?, Some(32))?,
                     OptionKind::Bit => self.expr(arg(1)?, Some(1))?,
+                    OptionKind::Real => {
+                        self.real_operand(arg(1)?, celox_design::FloatPrecision::F64)?
+                    }
                 });
                 method
             }
