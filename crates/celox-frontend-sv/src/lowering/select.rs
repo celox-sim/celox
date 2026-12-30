@@ -1257,6 +1257,55 @@ struct RuntimePosition {
     /// The bits of the array element the select stays within, when the
     /// position is measured from its bottom rather than from bit 0.
     window: Option<BitAccess>,
+    /// For a descending non-negative packed range `[left:right]` indexed by a
+    /// self-determined unsigned `< 32`-bit expression (`0..=(2^bits - 1)`),
+    /// record `(right, index_expr, bits)` so read lowering can shift directly
+    /// without two-sided clamping.
+    direct_unsigned: Option<(usize, sv::ir::Expr, usize)>,
+}
+
+/// If `expr` is a self-determined unsigned expression whose value is strictly
+/// bounded by `0..=(2^width - 1)` with `1 <= width < 32`, return `width`.
+///
+/// Composite arithmetic expressions (`a + b`, `a - b`, etc.) are excluded
+/// because widening them in a 64-bit context can produce carries or wraps
+/// outside their self-determined width.
+fn unsigned_bounded_index_width(
+    expr: &sv::ir::Expr,
+    variables: &HashMap<SourceVarId, SvVariable>,
+    name_to_id: &VariableNames,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> Option<usize> {
+    if sv_expr_is_signed_with_parameters(expr, variables, name_to_id, parameter_types) {
+        return None;
+    }
+    let width = match expr {
+        sv::ir::Expr::Ident(name) => {
+            if let Some(var) = name_to_id.get(name).and_then(|id| variables.get(id)) {
+                if !var.array_dims.is_empty() {
+                    return None;
+                }
+                var.width
+            } else if let Some(&value) = constants.get(name) {
+                let width = parameter_types.get(name).map_or(32, |(w, _)| *w);
+                if value < 0 || width >= 32 || (value as u128) >= (1u128 << width) {
+                    return None;
+                }
+                width
+            } else {
+                return None;
+            }
+        }
+        sv::ir::Expr::Select { .. }
+        | sv::ir::Expr::Concat(_)
+        | sv::ir::Expr::RepeatConcat { .. }
+        | sv::ir::Expr::Resize { signed: false, .. } => {
+            sv_expr_natural_width(expr, variables, name_to_id, constants, parameter_types)?
+        }
+        _ => return None,
+    };
+    (1..32).contains(&width).then_some(width)
 }
 
 /// The select width and runtime position of the `lsb` index for a packed
@@ -1385,6 +1434,17 @@ fn runtime_select_position_in_range(
     let descending = left >= right;
     let boundary = expr_from_const_expr(&const_expr_from_i128(right))?;
     let signed = sv_expr_is_signed_with_parameters(&index, variables, name_to_id, parameter_types);
+    let direct_unsigned = if descending && right >= 0 && !signed {
+        let right_u = usize::try_from(right).ok();
+        let idx_width =
+            unsigned_bounded_index_width(&index, variables, name_to_id, constants, parameter_types);
+        match (right_u, idx_width) {
+            (Some(r), Some(w)) if window.is_none() || r == 0 => Some((r, index.clone(), w)),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let index = if left < 0 || right < 0 || signed {
         // Compute the coordinate at its own width, then extend it with its
         // own sign. Both operands of the distance calculation must be signed,
@@ -1433,6 +1493,7 @@ fn runtime_select_position_in_range(
         up: select(hangs_over.clone(), zero(), above),
         down: select(hangs_over, below, zero()),
         window,
+        direct_unsigned,
     })
 }
 
@@ -1509,21 +1570,74 @@ pub(super) fn runtime_select_as_shift(
         op,
         right: Box::new(right),
     };
-    let selected = if four_state(expr, variables, name_to_id) {
+    let is_four_state = four_state(expr, variables, name_to_id);
+    let literal = |n| Expr::Literal(format!("64'd{n}"));
+    let cap = |distance: Expr, limit| {
+        // Compute the distance at its own width before the unsigned
+        // offset arithmetic can change the extension of a signed index.
+        let distance = Expr::Concat(vec![distance]);
+        Expr::Mux {
+            condition: Box::new(binary(distance.clone(), BinaryOp::Gt, literal(limit))),
+            then_expr: Box::new(literal(limit)),
+            else_expr: Box::new(distance),
+        }
+    };
+    let selected = if let Some((right_u, raw_index, idx_width)) = position.direct_unsigned
+        && (right_u <= position.width
+            || (right_u <= 8 && right_u.saturating_add(position.vector_width) <= 64))
+        && let Some(limit) = right_u.checked_add(position.vector_width)
+    {
+        let max_idx = (1u128 << idx_width) - 1;
+        if is_four_state {
+            let need_top_pad = max_idx + (position.width as u128) > (limit as u128);
+            let need_cap = max_idx > (limit as u128);
+            let mut parts = Vec::with_capacity(3);
+            if need_top_pad {
+                parts.push(Expr::Literal(format!("{}'bx", position.width)));
+            }
+            parts.push(vector);
+            if right_u > 0 {
+                parts.push(Expr::Literal(format!("{right_u}'bx")));
+            }
+            let padded = if parts.len() == 1 {
+                parts.pop().unwrap()
+            } else {
+                Expr::Concat(parts)
+            };
+            let offset = if need_cap {
+                cap(
+                    Expr::Resize {
+                        expr: Box::new(raw_index),
+                        width: 64,
+                        signed: false,
+                    },
+                    limit,
+                )
+            } else {
+                raw_index
+            };
+            binary(padded, BinaryOp::Shr, offset)
+        } else {
+            let padded = if right_u > 0 {
+                Expr::Concat(vec![vector, Expr::Literal(format!("{right_u}'b0"))])
+            } else {
+                vector
+            };
+            let padded = if position.width > limit {
+                Expr::Resize {
+                    expr: Box::new(padded),
+                    width: position.width,
+                    signed: false,
+                }
+            } else {
+                padded
+            };
+            binary(padded, BinaryOp::Shr, raw_index)
+        }
+    } else if is_four_state {
         // Bitwise AND/OR masks turn a selected Z into X. Pad each side
         // with one result's worth of X instead. Capping each distance at
         // the last all-X window also handles indices far outside the vector.
-        let literal = |n| Expr::Literal(format!("64'd{n}"));
-        let cap = |distance: Expr, limit| {
-            // Compute the distance at its own width before the unsigned
-            // offset arithmetic can change the extension of a signed index.
-            let distance = Expr::Concat(vec![distance]);
-            Expr::Mux {
-                condition: Box::new(binary(distance.clone(), BinaryOp::Gt, literal(limit))),
-                then_expr: Box::new(literal(limit)),
-                else_expr: Box::new(distance),
-            }
-        };
         let padding = Expr::Literal(format!("{}'bx", position.width));
         let padded = Expr::Concat(vec![padding.clone(), vector, padding]);
         let start = binary(
@@ -3195,5 +3309,121 @@ mod tests {
         assert_eq!(select(40, 30, 33), None);
         assert_eq!(select(40, 40, 43), None);
         assert_eq!(select(8, 10, 13), None);
+    }
+
+    #[test]
+    fn runtime_select_as_shift_uses_direct_shift_for_bounded_unsigned_indices() {
+        let mut variables = HashMap::default();
+        let mut names = VariableNames::default();
+        let mut add_var = |id: u32, name: &str, width: usize, range: (i128, i128), signed: bool| {
+            let mut v = SvVariable::temporary(name.to_owned(), width, signed, true);
+            v.packed_ranges = vec![range];
+            variables.insert(SourceVarId(id), v);
+            names.insert(name.to_owned(), SourceVarId(id));
+        };
+        add_var(0, "vec32", 32, (31, 0), false);
+        add_var(1, "vec31_lsb1", 31, (31, 1), false);
+        add_var(2, "vec32_asc", 32, (0, 31), false);
+        add_var(3, "idx5", 5, (4, 0), false);
+        add_var(4, "idx6", 6, (5, 0), false);
+        add_var(5, "sidx5", 5, (4, 0), true);
+
+        let constants = HashMap::default();
+        let params = HashMap::default();
+        let lower = |vec_name: &str, bound: &ConstExpr| {
+            runtime_select_as_shift(
+                &sv::ir::Expr::Ident(vec_name.to_owned()),
+                bound,
+                bound,
+                false,
+                &variables,
+                &names,
+                &constants,
+                &params,
+                false,
+            )
+            .expect("shift lowering")
+        };
+
+        // 1) In-bounds 5-bit unsigned index into [31:0]: direct `vec32 >> idx5`, no X padding or cap.
+        let idx5 = ConstExpr::Ident("idx5".to_owned());
+        assert_eq!(
+            lower("vec32", &idx5),
+            sv::ir::Expr::Select {
+                expr: Box::new(sv::ir::Expr::Binary {
+                    left: Box::new(sv::ir::Expr::Ident("vec32".to_owned())),
+                    op: BinaryOp::Shr,
+                    right: Box::new(sv::ir::Expr::Ident("idx5".to_owned())),
+                }),
+                msb: ConstExpr::Literal("0".to_owned()),
+                lsb: ConstExpr::Literal("0".to_owned()),
+                signed: false,
+            }
+        );
+
+        // 2) 5-bit unsigned index into [31:1]: bottom-padded `{vec31_lsb1, 1'bx} >> idx5`, no cap/mux.
+        assert_eq!(
+            lower("vec31_lsb1", &idx5),
+            sv::ir::Expr::Select {
+                expr: Box::new(sv::ir::Expr::Binary {
+                    left: Box::new(sv::ir::Expr::Concat(vec![
+                        sv::ir::Expr::Ident("vec31_lsb1".to_owned()),
+                        sv::ir::Expr::Literal("1'bx".to_owned()),
+                    ])),
+                    op: BinaryOp::Shr,
+                    right: Box::new(sv::ir::Expr::Ident("idx5".to_owned())),
+                }),
+                msb: ConstExpr::Literal("0".to_owned()),
+                lsb: ConstExpr::Literal("0".to_owned()),
+                signed: false,
+            }
+        );
+
+        // 3) 6-bit unsigned index into [31:0]: top-padded `{1'bx, vec32}` with single cap, no low pad.
+        let idx6 = ConstExpr::Ident("idx6".to_owned());
+        let sv::ir::Expr::Select { expr: shifted6, .. } = lower("vec32", &idx6) else {
+            panic!("expected Select");
+        };
+        let sv::ir::Expr::Binary {
+            left: padded6,
+            op: BinaryOp::Shr,
+            right: offset6,
+        } = *shifted6
+        else {
+            panic!("expected Shr");
+        };
+        assert_eq!(
+            *padded6,
+            sv::ir::Expr::Concat(vec![
+                sv::ir::Expr::Literal("1'bx".to_owned()),
+                sv::ir::Expr::Ident("vec32".to_owned()),
+            ])
+        );
+        assert!(matches!(*offset6, sv::ir::Expr::Mux { .. }));
+
+        // 4) Signed index, ascending vector, and wrapping subtraction must keep full two-sided padding.
+        for (vec_name, bound) in [
+            ("vec32", ConstExpr::Ident("sidx5".to_owned())),
+            ("vec32_asc", idx5.clone()),
+            (
+                "vec32",
+                ConstExpr::Binary {
+                    left: Box::new(idx5),
+                    op: BinaryOp::Sub,
+                    right: Box::new(ConstExpr::Literal("1".to_owned())),
+                },
+            ),
+        ] {
+            let sv::ir::Expr::Select { expr: shifted, .. } = lower(vec_name, &bound) else {
+                panic!("expected Select");
+            };
+            let sv::ir::Expr::Binary { left: padded, .. } = *shifted else {
+                panic!("expected Shr");
+            };
+            let sv::ir::Expr::Concat(parts) = *padded else {
+                panic!("expected two-sided padded Concat for {vec_name}");
+            };
+            assert_eq!(parts.len(), 3, "expected both top and bottom X padding");
+        }
     }
 }
