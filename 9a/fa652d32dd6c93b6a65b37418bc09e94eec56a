@@ -1,0 +1,1 @@
+Guard finished handles in SET_MASK via !unfinished_containers instead of last_set cache so interleaved SETs cannot mutate published containers, and drop obsolete page_order insert in insert_int_if_changed (addresses Codex P2 review)
