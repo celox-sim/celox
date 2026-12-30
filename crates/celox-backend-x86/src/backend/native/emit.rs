@@ -373,6 +373,12 @@ fn select_spill_register_cache(
                     size,
                     ..
                 }
+                | MInst::OrStore {
+                    base: BaseReg::StackFrame,
+                    offset,
+                    size,
+                    ..
+                }
                 | MInst::StoreImm {
                     base: BaseReg::StackFrame,
                     offset,
@@ -1127,6 +1133,7 @@ fn verify_function_unit(func: &MFunction, tick_loop: bool) -> Result<(), EmitErr
                     | MInst::Store { .. }
                     | MInst::AndStoreImm { .. }
                     | MInst::OrStoreImm { .. }
+                    | MInst::OrStore { .. }
                     | MInst::StoreImm { .. }
                     | MInst::LoadIndexed { .. }
                     | MInst::StoreIndexed { .. }
