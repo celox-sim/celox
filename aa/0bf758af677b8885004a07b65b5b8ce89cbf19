@@ -1,0 +1,8 @@
+Revision history for #7500:
+
+rev 4 (content) 2026-12-30 06:02 UTC — Fix Lint & Format optimizer proof check by extracting fold_immediate_shifts helper
+rev 3 (rebase) 2026-12-30 04:39 UTC
+rev 2 (rebase) 2026-12-30 04:20 UTC
+rev 1 (initial) 2026-12-30 04:20 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7500,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"144e4d539c652db2e827a8fa5698627d9d64c18a","timestamp_iso":"2026-12-30T04:20:07Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"144e4d539c652db2e827a8fa5698627d9d64c18a","new_sha":"15a9a1c3f9a85eb8ea3a9caf5874731ba21590e9","timestamp_iso":"2026-12-30T04:20:07Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/144e4d539c652db2e827a8fa5698627d9d64c18a...15a9a1c3f9a85eb8ea3a9caf5874731ba21590e9"},{"number":3,"change_type":"rebase","old_sha":"15a9a1c3f9a85eb8ea3a9caf5874731ba21590e9","new_sha":"89bd4c8fcbaa68d9b6901bd9512758af847f52c3","timestamp_iso":"2026-12-30T04:39:45Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/15a9a1c3f9a85eb8ea3a9caf5874731ba21590e9...89bd4c8fcbaa68d9b6901bd9512758af847f52c3"},{"number":4,"change_type":"content","old_sha":"89bd4c8fcbaa68d9b6901bd9512758af847f52c3","new_sha":"371358f413e01725183ceff5668e0f6ce8d1e187","timestamp_iso":"2026-12-30T06:02:22Z","reason":"Fix Lint & Format optimizer proof check by extracting fold_immediate_shifts helper","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/89bd4c8fcbaa68d9b6901bd9512758af847f52c3...371358f413e01725183ceff5668e0f6ce8d1e187"}]} -->
