@@ -1430,3 +1430,753 @@ endmodule"#;
     assert_eq!(db["formatVersion"], 1);
     assert_eq!(db["covergroups"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn run_timed_testbench_veryl_counter_with_sv_tb() {
+    let veryl = r#"
+module Counter (
+    clk:   input  clock,
+    rst:   input  reset,
+    en:    input  logic,
+    count: output logic<8>,
+) {
+    always_ff {
+        if_reset {
+            count = 0;
+        } else if en {
+            count += 1;
+        }
+    }
+}
+"#;
+    let tb = r#"
+module Tb;
+    timeunit 1ns;
+    timeprecision 1ns;
+
+    logic clk;
+    logic rst;
+    logic en;
+    logic [7:0] count;
+    int errors;
+    bit done;
+
+    prj_Counter dut (.clk(clk), .rst(rst), .en(en), .count(count));
+
+    always #5 clk = ~clk;
+
+    initial begin
+        clk = 0;
+        rst = 0;
+        en = 0;
+        errors = 0;
+        done = 0;
+
+        #12 rst = 1;
+        en = 1;
+        repeat (5) @(posedge clk);
+        #1;
+        if (count !== 8'd5) begin
+            errors = errors + 1;
+            $display("FAIL: count=%0d", count);
+        end
+        if (errors == 0) $display("PASS: sv_testbench_tests_veryl_counter");
+        done = 1;
+        $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![
+            NapiSourceFile {
+                content: veryl.to_string(),
+                path: "src/Counter.veryl".to_string(),
+            },
+            NapiSourceFile {
+                content: tb.to_string(),
+                path: "src/Tb.sv".to_string(),
+            },
+        ],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["error"], serde_json::Value::Null, "{value}");
+    assert_eq!(value["finished"], true, "{value}");
+    assert_eq!(value["passed"], true, "{value}");
+    assert_eq!(value["signals"]["errors"], "0", "{value}");
+    assert_eq!(value["signals"]["done"], "1", "{value}");
+    assert_eq!(value["signals"]["count"], "5", "{value}");
+    assert_eq!(
+        value["output"],
+        serde_json::json!(["PASS: sv_testbench_tests_veryl_counter"]),
+        "{value}"
+    );
+}
+
+#[test]
+fn run_timed_testbench_four_state_preserves_xz_semantics() {
+    let tb = r#"
+module Tb;
+    logic uninit;
+    logic driven_z;
+    bit saw_x;
+    bit saw_z;
+    int init_val = 42;
+
+    initial begin
+        driven_z = 1'bz;
+        #1;
+        saw_x = (uninit === 1'bx);
+        saw_z = (driven_z === 1'bz);
+        $display("init=%0d x=%0b z=%0b", init_val, saw_x, saw_z);
+        $finish;
+    end
+endmodule
+"#;
+    let make_tb_sources = || {
+        vec![NapiSourceFile {
+            content: tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }]
+    };
+
+    // Four-state mode preserves X and Z and exposes non-zero masks.
+    let four_json = run_timed_testbench(
+        make_tb_sources(),
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let four: serde_json::Value = serde_json::from_str(&four_json).unwrap();
+    assert_eq!(four["passed"], true, "{four}");
+    assert_eq!(four["signals"]["saw_x"], "1", "{four}");
+    assert_eq!(four["signals"]["saw_z"], "1", "{four}");
+    assert_eq!(four["signals"]["init_val"], "42", "{four}");
+    assert_eq!(four["signalMasks"]["uninit"], "1", "{four}");
+    assert_eq!(four["signalMasks"]["driven_z"], "1", "{four}");
+    assert_eq!(
+        four["output"],
+        serde_json::json!(["init=42 x=1 z=1"]),
+        "{four}"
+    );
+
+    // Two-state mode collapses unknowns to 0.
+    let two_json = run_timed_testbench(
+        make_tb_sources(),
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(false),
+        }),
+    )
+    .unwrap();
+    let two: serde_json::Value = serde_json::from_str(&two_json).unwrap();
+    assert_eq!(two["passed"], true, "{two}");
+    assert_eq!(two["signals"]["saw_x"], "0", "{two}");
+    assert_eq!(two["signals"]["saw_z"], "0", "{two}");
+    assert_eq!(two["signalMasks"], serde_json::json!({}), "{two}");
+}
+
+#[test]
+fn run_timed_testbench_standalone_sv_counter_example() {
+    let sv = r#"
+module CounterTb;
+    timeunit 1ns;
+    timeprecision 1ns;
+
+    logic       clk;
+    logic       rst_n;
+    logic       en;
+    logic [7:0] count;
+    logic [7:0] uninit_sig;
+    int         errors = 0;
+
+    Counter dut (
+        .clk   (clk),
+        .rst_n (rst_n),
+        .en    (en),
+        .count (count)
+    );
+
+    always #5 clk = ~clk;
+
+    initial begin
+        clk = 0;
+        rst_n = 0;
+        en = 0;
+
+        if (uninit_sig !== 8'hxx) begin
+            $error("FAIL: expected uninit_sig to be 8'hxx, got %b", uninit_sig);
+            errors = errors + 1;
+        end
+
+        #12 rst_n = 1;
+        en = 1;
+        repeat (5) @(posedge clk);
+        #1;
+        if (count !== 8'd5) begin
+            $error("FAIL: count=%0d, expected 5", count);
+            errors = errors + 1;
+        end
+
+        en = 0;
+        repeat (2) @(posedge clk);
+        #1;
+        if (count !== 8'd5) begin
+            $error("FAIL: count changed while disabled: %0d", count);
+            errors = errors + 1;
+        end
+
+        if (errors == 0) begin
+            $display("PASS: Counter reached %0d and held steady at t=%0t", count, $time);
+        end
+        $finish;
+    end
+endmodule
+
+module Counter (
+    input  logic       clk,
+    input  logic       rst_n,
+    input  logic       en,
+    output logic [7:0] count
+);
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            count <= 8'd0;
+        end else if (en) begin
+            count <= count + 8'd1;
+        end
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: sv.to_string(),
+            path: "src/CounterTb.sv".to_string(),
+        }],
+        "CounterTb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["error"], serde_json::Value::Null, "{value}");
+    assert_eq!(value["finished"], true, "{value}");
+    assert_eq!(value["passed"], true, "{value}");
+    assert_eq!(value["signals"]["errors"], "0", "{value}");
+    assert_eq!(value["signals"]["count"], "5", "{value}");
+    assert_eq!(value["signalMasks"]["uninit_sig"], "255", "{value}");
+    let lines = value["output"].as_array().unwrap();
+    assert!(
+        lines.iter().any(|l| l
+            .as_str()
+            .is_some_and(|s| s.contains("PASS: Counter reached 5"))),
+        "{value}"
+    );
+}
+
+#[test]
+fn run_timed_testbench_fails_on_sv_error_and_fatal() {
+    let err_tb = r#"
+module Tb;
+    initial begin
+        $display("before error");
+        $error("mismatch detected");
+        $finish;
+    end
+endmodule
+"#;
+    let err_json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: err_tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let err_val: serde_json::Value = serde_json::from_str(&err_json).unwrap();
+    assert_eq!(err_val["finished"], true, "{err_val}");
+    assert_eq!(err_val["passed"], false, "{err_val}");
+    let out_lines: Vec<String> = serde_json::from_value(err_val["output"].clone()).unwrap();
+    assert!(
+        out_lines.iter().any(|l| l.contains("before error")),
+        "{err_val}"
+    );
+    assert!(
+        out_lines.iter().any(|l| l.contains("mismatch detected")),
+        "{err_val}"
+    );
+
+    let fatal_tb = r#"
+module Tb;
+    initial begin
+        $fatal(1, "boom");
+    end
+endmodule
+"#;
+    let fatal_json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: fatal_tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let fatal_val: serde_json::Value = serde_json::from_str(&fatal_json).unwrap();
+    assert_eq!(fatal_val["passed"], false, "{fatal_val}");
+    assert!(
+        fatal_val["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("boom")),
+        "{fatal_val}"
+    );
+}
+
+#[test]
+fn run_timed_testbench_fails_conservatively_on_ring_overflow() {
+    let tb = r#"
+module Tb;
+    initial begin
+        $error("mismatch");
+        for (int i = 0; i < 1100; i = i + 1) begin
+            $display("line %0d", i);
+        end
+        $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["passed"], false, "{value}");
+    assert!(
+        value["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("overflowed")),
+        "{value}"
+    );
+}
+
+#[test]
+fn run_timed_testbench_honors_deferred_assertions_flush_and_maturity() {
+    // A deferred assertion whose process reruns in the same time slot is
+    // flushed before maturity and must NOT fail the testbench.
+    let flushed_tb = r#"
+module Tb;
+    logic a;
+    logic b;
+
+    always_comb begin
+        assert #0 (a == b) else $error("glitch mismatch");
+    end
+
+    initial begin
+        a = 0;
+        b = 0;
+        #1;
+        a = 1;
+        #0;
+        b = 1;
+        #1;
+        $finish;
+    end
+endmodule
+"#;
+    let flushed_json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: flushed_tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let flushed: serde_json::Value = serde_json::from_str(&flushed_json).unwrap();
+    assert_eq!(flushed["error"], serde_json::Value::Null, "{flushed}");
+    assert_eq!(flushed["finished"], true, "{flushed}");
+    assert_eq!(flushed["passed"], true, "{flushed}");
+
+    // A deferred assertion that is NOT flushed matures at end of slot and fails.
+    let matured_tb = r#"
+module Tb;
+    logic a;
+    logic b;
+
+    always_comb begin
+        assert #0 (a == b) else $error("real mismatch");
+    end
+
+    initial begin
+        a = 0;
+        b = 0;
+        #1;
+        a = 1;
+        #1;
+        $finish;
+    end
+endmodule
+"#;
+    let matured_json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: matured_tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let matured: serde_json::Value = serde_json::from_str(&matured_json).unwrap();
+    assert_eq!(matured["finished"], true, "{matured}");
+    assert_eq!(matured["passed"], false, "{matured}");
+    let lines = matured["output"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.as_str().is_some_and(|s| s.contains("real mismatch"))),
+        "{matured}"
+    );
+}
+
+#[test]
+fn run_timed_testbench_honors_declaration_startup_ordering() {
+    let tb = r#"
+module Top;
+    int m = 1;
+    bit [7:0] first;
+    bit [7:0] looped;
+
+    initial m = 5;
+    initial begin
+        static int k = m + 1;
+        static int j = k * 10;
+        first = 8'(j);
+        for (int i = 0; i < 3; i++) begin
+            static int once = k;
+            once++;
+            looped = 8'(once);
+        end
+        #1 $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: tb.to_string(),
+            path: "src/Top.sv".to_string(),
+        }],
+        "Top".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["error"], serde_json::Value::Null, "{value}");
+    assert_eq!(value["finished"], true, "{value}");
+    assert_eq!(value["passed"], true, "{value}");
+    assert_eq!(value["signals"]["first"], "20", "{value}");
+    assert_eq!(value["signals"]["looped"], "5", "{value}");
+    assert_eq!(value["signals"]["m"], "5", "{value}");
+}
+
+#[test]
+fn run_timed_testbench_enables_comb_observers_at_time_zero() {
+    let tb = r#"
+module Tb;
+    always_comb $error("comb failure at time zero");
+
+    initial begin
+        #1 $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["finished"], true, "{value}");
+    assert_eq!(value["passed"], false, "{value}");
+    let lines = value["output"].as_array().unwrap();
+    assert!(
+        lines.iter().any(|l| {
+            l.as_str()
+                .is_some_and(|s| s.contains("comb failure at time zero"))
+        }),
+        "{value}"
+    );
+}
+
+#[test]
+fn run_timed_testbench_bounds_same_slot_display_flood_and_keeps_error_status() {
+    let tb = r#"
+module Tb;
+    initial begin
+        for (int i = 0; i < 12000; i = i + 1) begin
+            #0;
+            $display("padding payload line %0d: 0123456789abcdef0123456789abcdef", i);
+        end
+        $error("late error after truncation");
+        $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["finished"], true, "{value}");
+    assert_eq!(value["passed"], false, "{value}");
+    let lines = value["output"].as_array().unwrap();
+    assert!(lines.len() <= 10_001, "len={}", lines.len());
+    assert_eq!(
+        lines.last().and_then(|v| v.as_str()),
+        Some("... (output truncated)"),
+        "last={:?}",
+        lines.last()
+    );
+}
+
+#[test]
+fn run_timed_testbench_surfaces_initial_readmem_load_error() {
+    let tb = r#"
+module Tb;
+    logic [7:0] mem [0:3];
+
+    initial begin
+        $readmemh("definitely_missing_celox_memory_file.hex", mem);
+    end
+
+    initial begin
+        #1 $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["finished"], true, "{value}");
+    assert_eq!(value["passed"], false, "{value}");
+    let lines = value["output"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.as_str().is_some_and(|s| s.contains("Error:"))),
+        "{value}"
+    );
+}
+
+#[test]
+fn run_timed_testbench_handles_sformatf_and_pure_host_requests() {
+    let tb = r#"
+module Tb;
+    int scanned_a;
+    int scanned_b;
+    int scan_count;
+    int has_plusarg;
+    int sample_val;
+    int seed;
+
+    initial begin
+        automatic string msg;
+        automatic string raw;
+        int n = 42;
+        msg = $sformatf("scope=%m n=%0d hex=%02x", n, n);
+        $display("fmt:%s", msg);
+
+        raw = "12 34";
+        scan_count = $sscanf(raw, "%d %d", scanned_a, scanned_b);
+        has_plusarg = $test$plusargs("NONEXISTENT");
+        seed = 7;
+        sample_val = $dist_uniform(seed, 10, 20);
+        #1 $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["error"], serde_json::Value::Null, "{value}");
+    assert_eq!(value["finished"], true, "{value}");
+    assert_eq!(value["passed"], true, "{value}");
+    assert_eq!(value["signals"]["scan_count"], "2", "{value}");
+    assert_eq!(value["signals"]["scanned_a"], "12", "{value}");
+    assert_eq!(value["signals"]["scanned_b"], "34", "{value}");
+    assert_eq!(value["signals"]["has_plusarg"], "0", "{value}");
+    let sample: i64 = value["signals"]["sample_val"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((10..=20).contains(&sample), "{value}");
+    let lines = value["output"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.as_str() == Some("fmt:scope=Tb n=42 hex=2a")),
+        "{value}"
+    );
+}
+
+#[test]
+fn run_timed_testbench_preserves_live_strings_across_heap_gc() {
+    let tb = r#"
+module Tb;
+    string current;
+    int limit;
+    initial begin
+        limit = 1500;
+        for (int i = 0; i < limit; i = i + 1) begin
+            current = $sformatf("iter_%0d", i);
+            #1;
+        end
+    end
+    initial begin
+        automatic string live = $sformatf("live_%0d", 99);
+        #1600;
+        $display("gc:%s:%s", live, current);
+        $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: tb.to_string(),
+            path: "src/Tb.sv".to_string(),
+        }],
+        "Tb".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: Some(5000),
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["error"], serde_json::Value::Null, "{value}");
+    assert_eq!(value["finished"], true, "{value}");
+    assert_eq!(value["passed"], true, "{value}");
+    let lines = value["output"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.as_str() == Some("gc:live_99:iter_1499")),
+        "{value}"
+    );
+}
+
+#[test]
+fn run_timed_testbench_handles_watched_out_of_line_task_disable() {
+    let tb = r#"
+module Top(output int returned, output int escaped);
+    task automatic work(input bit outer);
+        if (outer) begin
+            helper();
+            escaped++;
+        end else begin
+            #1;
+            disable work;
+        end
+    endtask
+    task automatic helper();
+        work(0);
+        escaped++;
+        #90;
+    endtask
+    initial begin
+        work(1);
+        returned = $time;
+        #1 $finish;
+    end
+endmodule
+"#;
+    let json = run_timed_testbench(
+        vec![NapiSourceFile {
+            content: tb.to_string(),
+            path: "src/Top.sv".to_string(),
+        }],
+        "Top".to_string(),
+        Some(NapiTimedTestbenchOptions {
+            max_steps: None,
+            four_state: Some(true),
+        }),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["error"], serde_json::Value::Null, "{value}");
+    assert_eq!(value["finished"], true, "{value}");
+    assert_eq!(value["passed"], true, "{value}");
+    assert_eq!(value["signals"]["escaped"], "0", "{value}");
+    assert_eq!(value["signals"]["returned"], "1", "{value}");
+}

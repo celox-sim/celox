@@ -1,6 +1,15 @@
-import type { CeloxSourceFile } from "./celox-compiler-protocol.js";
+import type {
+	CeloxSourceFile,
+	TimedTestbenchOptions,
+} from "./celox-compiler-protocol.js";
 
 export function genTsFromSource(sources: CeloxSourceFile[]): string;
+
+export function runTimedTestbench(
+	sources: CeloxSourceFile[],
+	top: string,
+	options?: TimedTestbenchOptions,
+): string;
 
 export class NativeSimulatorHandle {
 	constructor(

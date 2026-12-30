@@ -19,10 +19,10 @@ function pickEnumValue<T extends object>(
 }
 
 export const MONACO_TESTBENCH_LIBS = [
-	"es2022",
-	"es2020.bigint",
-	"dom",
-	"dom.iterable",
+	"lib.es2022.d.ts",
+	"lib.es2020.bigint.d.ts",
+	"lib.dom.d.ts",
+	"lib.dom.iterable.d.ts",
 ] as const;
 
 export function buildMonacoTestbenchCompilerOptions(

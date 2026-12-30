@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use celox_heap::{HANDLE_BYTES, Handle, HandleKind, Root};
 
+#[cfg(feature = "host-runtime")]
 use super::host::Simulator;
-use crate::backend::SimBackend;
+use crate::backend::{MemoryLayout, SimBackend};
 
 /// Handles in a flattened record may start partway through a byte. The
 /// five-byte window includes at most seven bits on either side of the ID.
@@ -17,6 +18,7 @@ pub(crate) fn read_handle(bytes: &[u8], bit: usize) -> Handle {
     (u64::from_le_bytes(word) >> shift) as Handle
 }
 
+#[cfg(any(feature = "host-runtime", test))]
 pub(crate) fn write_handle(bytes: &mut [u8], bit: usize, handle: Handle) {
     let shift = bit % 8;
     let len = HANDLE_BYTES + usize::from(shift != 0);
@@ -28,66 +30,256 @@ pub(crate) fn write_handle(bytes: &mut [u8], bit: usize, handle: Handle) {
     dest.copy_from_slice(&merged.to_le_bytes()[..len]);
 }
 
+/// The slots and the start of this value are both measured in bits.
+pub(crate) fn retain_handle_slots(
+    roots: &mut Vec<Root>,
+    slots: &[(usize, HandleKind)],
+    start: usize,
+    width: usize,
+    value: &num_bigint::BigUint,
+) {
+    // The slots are sorted. Walk the little-endian digits once, including
+    // for unaligned packed handles that straddle two digits. Zero is both
+    // the null object and the empty string, neither of which needs a root.
+    let mut digits = value.iter_u32_digits().peekable();
+    let Some(mut word) = digits.next() else {
+        return;
+    };
+    let mut base = start;
+    let end = start + width;
+    for &(offset, kind) in slots_within(slots, start, end) {
+        while offset - base >= celox_design::HANDLE_WIDTH {
+            let Some(next) = digits.next() else { return };
+            word = next;
+            base += celox_design::HANDLE_WIDTH;
+        }
+        let shift = offset - base;
+        let mut handle = word >> shift;
+        if shift != 0 {
+            handle |= digits.peek().copied().unwrap_or(0) << (u32::BITS as usize - shift);
+        }
+        if handle != 0 {
+            roots.push(Root { kind, handle });
+        }
+    }
+}
+
+/// The handle slots of `slots`, which are sorted by offset, whose offsets lie
+/// in `start..end`: a range of them, found by bisection rather than by a scan
+/// of every slot for every value.
+pub(crate) fn slots_within(
+    slots: &[(usize, HandleKind)],
+    start: usize,
+    end: usize,
+) -> &[(usize, HandleKind)] {
+    let first = slots.partition_point(|&(offset, _)| offset < start);
+    let last = slots.partition_point(|&(offset, _)| offset < end);
+    &slots[first..last.max(first)]
+}
+
+/// The heap handle slots of the frames an activation of `kernel` is suspended
+/// inside, by bit offset in `saved`'s stack, with what each holds. The first
+/// frame is the callee of the kernel's call at its resume point, each next one
+/// the callee of the call its caller is suspended in (see
+/// [`celox_design::FunctionFrame`]). `None` when the chain does not fit the
+/// stack exactly: it is not one this design saved.
+pub(crate) fn saved_frame_handles<A>(
+    schema: &celox_design::RuntimeSchema<A>,
+    kernel: usize,
+    saved: &celox_runtime::SavedCalls,
+) -> Option<Vec<(usize, celox_design::ValueKind)>> {
+    let mut handles = Vec::new();
+    visit_saved_frames(schema, kernel, saved, |base, frame| {
+        handles.extend(
+            frame
+                .handles
+                .iter()
+                .map(|&(offset, kind)| ((base + offset) * 8, kind)),
+        );
+        handles.extend(
+            frame
+                .embedded_strings
+                .iter()
+                .map(|&bit| (base * 8 + bit, celox_design::ValueKind::StrRef)),
+        );
+    })?;
+    Some(handles)
+}
+
+/// Only the continuation is rolled back on disable. Keep all writes
+/// through references made since the caller entered the block.
+pub(crate) fn saved_continuation<A>(
+    schema: &celox_design::RuntimeSchema<A>,
+    kernel: usize,
+    saved: &celox_runtime::SavedCalls,
+) -> Option<(usize, u64)> {
+    let mut point = None;
+    visit_saved_frames(schema, kernel, saved, |base, frame| {
+        point = frame.resume.map(|(offset, width)| {
+            let pos = base + offset;
+            let mut raw = [0; 8];
+            let len = width.div_ceil(8);
+            raw[..len].copy_from_slice(&saved.stack[pos..pos + len]);
+            (pos, u64::from_le_bytes(raw))
+        });
+    })?;
+    point
+}
+
+pub(crate) fn visit_saved_frames<A>(
+    schema: &celox_design::RuntimeSchema<A>,
+    kernel: usize,
+    saved: &celox_runtime::SavedCalls,
+    mut visit: impl FnMut(usize, &celox_design::FunctionFrame),
+) -> Option<()> {
+    let stack = saved.stack.as_slice();
+    let find = |calls: &[celox_design::CallResume], point: u64| {
+        calls
+            .iter()
+            .find(|call| u64::from(call.point) == point)
+            .map(|call| call.function as usize)
+    };
+    let mut next = schema
+        .process_call_resumes
+        .get(kernel)
+        .and_then(|calls| find(calls, saved.resume));
+    let mut base = 0;
+    while let Some(function) = next {
+        // A frame the chain names must be there whole.
+        let frame = schema.function_frames.get(function)?;
+        if base + frame.size > stack.len() {
+            return None;
+        }
+        visit(base, frame);
+        next = frame.resume.and_then(|(offset, width)| {
+            let bytes = width.div_ceil(8);
+            let mut raw = [0; 8];
+            raw[..bytes].copy_from_slice(&stack[base + offset..base + offset + bytes]);
+            find(&frame.calls, u64::from_le_bytes(raw))
+        });
+        base += frame.size;
+    }
+    (base == stack.len()).then_some(())
+}
+
+pub(crate) fn retain_call_stacks<A>(
+    schema: &celox_design::RuntimeSchema<A>,
+    process_roots: &mut Vec<Root>,
+    stacks: &[(usize, &celox_runtime::SavedCalls)],
+) {
+    for &(kernel, saved) in stacks {
+        let handles = saved_frame_handles(schema, kernel, saved);
+        debug_assert!(handles.is_some(), "the saved frames end with the stack");
+        for (offset, kind) in handles.unwrap_or_default() {
+            let kind = match kind {
+                celox_design::ValueKind::StrRef => HandleKind::String,
+                celox_design::ValueKind::ObjRef => HandleKind::Object,
+                celox_design::ValueKind::Bits => continue,
+            };
+            let handle = read_handle(&saved.stack, offset);
+            if handle != 0 {
+                process_roots.push(Root { kind, handle });
+            }
+        }
+    }
+}
+
 /// The heap handles of the design state and of running processes.
 #[derive(Default)]
 pub(crate) struct HeapRoots {
     /// Bit offsets of every handle slot in the stable and working
     /// regions, with what its handles refer to, sorted by offset.
-    pub(super) handle_slots: Arc<[(usize, celox_heap::HandleKind)]>,
+    pub(super) handle_slots: Arc<[(usize, HandleKind)]>,
     /// Saved values are dense even when state memory pads array elements.
     /// Only those layouts need a second set of physical positions.
     memory_slots: Arc<[(usize, HandleKind)]>,
     /// Set while handles live outside state memory, where no collection
     /// may run: between the polls of concurrent testbench processes.
+    #[cfg(feature = "host-runtime")]
     pub(crate) safepoints_blocked: bool,
     /// The merged byte ranges of state the hardware accesses, which a
     /// testbench write outside of is private to the testbench.
+    #[cfg(feature = "host-runtime")]
     pub(crate) testbench_hardware_ranges: Vec<std::ops::Range<usize>>,
-    pub(crate) process_roots: Vec<celox_heap::Root>,
+    pub(crate) process_roots: Vec<Root>,
     /// The timed schedule holds newer values than the last root snapshot.
     pub(crate) process_roots_pending: bool,
     /// A differential comparison inspects live handles even between collections.
+    #[cfg(feature = "host-runtime")]
     pub(crate) compare_process_roots: bool,
 }
 
 impl HeapRoots {
-    /// The heap roots of a simulator of `program` on `backend`, with the
-    /// tables of its state layout computed once, at build.
-    pub(super) fn new<B: SimBackend>(backend: &B, program: &crate::ir::RuntimeProgram) -> Self {
-        let slots = handle_slots(backend, program, false);
-        let strided = program.design.embedded_strings.keys().any(|id| {
-            backend
-                .layout()
+    /// Build the handle-slot tables for `design` on `layout`.
+    pub(super) fn from_design(
+        layout: &MemoryLayout,
+        design: &celox_design::ElaboratedDesign<crate::ir::AbsoluteAddr>,
+    ) -> Self {
+        let slots = handle_slots(layout, design, false);
+        let strided = design.embedded_strings.keys().any(|id| {
+            layout
                 .unpacked_arrays
                 .get(id)
                 .is_some_and(|array| array.element_width != array.element_stride * 8)
         });
         let memory_slots = if strided {
-            handle_slots(backend, program, true)
+            handle_slots(layout, design, true)
         } else {
             slots.clone()
         };
         Self {
             handle_slots: slots,
             memory_slots,
-            testbench_hardware_ranges: testbench_hardware_ranges(backend, program),
             ..Self::default()
         }
+    }
+
+    /// The heap roots of a simulator of `program` on `backend`, with the
+    /// tables of its state layout computed once, at build.
+    #[cfg(feature = "host-runtime")]
+    pub(super) fn new<B: SimBackend>(backend: &B, program: &crate::ir::RuntimeProgram) -> Self {
+        let mut roots = Self::from_design(backend.layout(), &program.design);
+        roots.testbench_hardware_ranges = testbench_hardware_ranges(backend, program);
+        roots
+    }
+
+    /// Trace the handles in `backend`'s state memory. Differential comparison
+    /// limits this to stable data, so select slots before discarding null handles.
+    pub(super) fn handle_roots<B: SimBackend>(
+        &self,
+        backend: &B,
+        bytes: std::ops::Range<usize>,
+    ) -> Vec<Root> {
+        let (memory, len) = backend.memory_as_ptr();
+        self.memory_slots
+            .iter()
+            .filter_map(|&(bit, kind)| {
+                let start = bit / 8;
+                let width = HANDLE_BYTES + usize::from(!bit.is_multiple_of(8));
+                if !bytes.contains(&start) || start + width > len {
+                    return None;
+                }
+                // SAFETY: only the bytes covering this slot are read, and the
+                // bounds check above includes any partial trailing byte.
+                let window = unsafe { std::slice::from_raw_parts(memory.add(start), width) };
+                let handle = read_handle(window, bit % 8);
+                (handle != 0).then_some(Root { kind, handle })
+            })
+            .collect()
     }
 }
 
 /// See [`HeapRoots::handle_slots`].
-fn handle_slots<B: SimBackend>(
-    backend: &B,
-    program: &crate::ir::RuntimeProgram,
+fn handle_slots(
+    layout: &MemoryLayout,
+    design: &celox_design::ElaboratedDesign<crate::ir::AbsoluteAddr>,
     physical: bool,
 ) -> Arc<[(usize, HandleKind)]> {
-    let layout = backend.layout();
     let mut slots = Vec::new();
-    for (address, metadata) in &program.design.state_objects {
+    for (address, metadata) in &design.state_objects {
         let (kind, fields) = match metadata.value_kind {
             celox_design::ValueKind::Bits => {
-                let Some(fields) = program.design.embedded_strings.get(address) else {
+                let Some(fields) = design.embedded_strings.get(address) else {
                     continue;
                 };
                 (HandleKind::String, Some(fields))
@@ -123,6 +315,7 @@ fn handle_slots<B: SimBackend>(
 }
 
 /// See [`HeapRoots::testbench_hardware_ranges`].
+#[cfg(feature = "host-runtime")]
 fn testbench_hardware_ranges<B: SimBackend>(
     backend: &B,
     program: &crate::ir::RuntimeProgram,
@@ -157,6 +350,7 @@ fn testbench_hardware_ranges<B: SimBackend>(
     merged
 }
 
+#[cfg(feature = "host-runtime")]
 impl<B: SimBackend> Simulator<B> {
     pub(crate) fn handle_slot_slice(&self) -> &[(usize, HandleKind)] {
         &self.heap.handle_slots
@@ -168,54 +362,20 @@ impl<B: SimBackend> Simulator<B> {
         self.heap.handle_slots.clone()
     }
 
-    /// The heap handle slots of the frames an activation of `kernel` is
-    /// suspended inside, by bit offset in `saved`'s stack, with what each
-    /// holds. The first frame is the callee of the kernel's call at its
-    /// resume point, each next one the callee of the call its caller is
-    /// suspended in (see [`celox_design::FunctionFrame`]). `None` when the
-    /// chain does not fit the stack exactly: it is not one this design
-    /// saved.
     pub(crate) fn saved_frame_handles(
         &self,
         kernel: usize,
         saved: &celox_runtime::SavedCalls,
     ) -> Option<Vec<(usize, celox_design::ValueKind)>> {
-        let mut handles = Vec::new();
-        self.visit_saved_frames(kernel, saved, |base, frame| {
-            handles.extend(
-                frame
-                    .handles
-                    .iter()
-                    .map(|&(offset, kind)| ((base + offset) * 8, kind)),
-            );
-            handles.extend(
-                frame
-                    .embedded_strings
-                    .iter()
-                    .map(|&bit| (base * 8 + bit, celox_design::ValueKind::StrRef)),
-            );
-        })?;
-        Some(handles)
+        saved_frame_handles(&self.program.runtime_schema, kernel, saved)
     }
 
-    /// Only the continuation is rolled back on disable. Keep all writes
-    /// through references made since the caller entered the block.
     pub(crate) fn saved_continuation(
         &self,
         kernel: usize,
         saved: &celox_runtime::SavedCalls,
     ) -> Option<(usize, u64)> {
-        let mut point = None;
-        self.visit_saved_frames(kernel, saved, |base, frame| {
-            point = frame.resume.map(|(offset, width)| {
-                let pos = base + offset;
-                let mut raw = [0; 8];
-                let len = width.div_ceil(8);
-                raw[..len].copy_from_slice(&saved.stack[pos..pos + len]);
-                (pos, u64::from_le_bytes(raw))
-            });
-        })?;
-        point
+        saved_continuation(&self.program.runtime_schema, kernel, saved)
     }
 
     /// Validate the continuations of interrupted calls against the enclosing
@@ -232,77 +392,29 @@ impl<B: SimBackend> Simulator<B> {
         }
         let Some(saved) = saved else { return false };
         let mut valid = true;
-        let visited = self.visit_saved_frames(kernel, saved, |base, frame| {
-            while let Some(call) = units.next_if(|call| call.top == base + frame.size) {
-                let (offset, point) = call.unit.expect("a watched unit");
-                valid &= saved.resume == call.resume
-                    && u16::try_from(point).is_ok()
-                    && frame.resume.is_some_and(|(slot, width)| {
-                        offset == base + slot && width == celox_design::PROCESS_RESUME_WIDTH
-                    })
-                    && frame.calls.iter().all(|c| u64::from(c.point) != point);
-            }
-        });
+        let visited = visit_saved_frames(
+            &self.program.runtime_schema,
+            kernel,
+            saved,
+            |base, frame| {
+                while let Some(call) = units.next_if(|call| call.top == base + frame.size) {
+                    let (offset, point) = call.unit.expect("a watched unit");
+                    valid &= saved.resume == call.resume
+                        && u16::try_from(point).is_ok()
+                        && frame.resume.is_some_and(|(slot, width)| {
+                            offset == base + slot && width == celox_design::PROCESS_RESUME_WIDTH
+                        })
+                        && frame.calls.iter().all(|c| u64::from(c.point) != point);
+                }
+            },
+        );
         visited.is_some() && valid && units.next().is_none()
-    }
-
-    fn visit_saved_frames(
-        &self,
-        kernel: usize,
-        saved: &celox_runtime::SavedCalls,
-        mut visit: impl FnMut(usize, &celox_design::FunctionFrame),
-    ) -> Option<()> {
-        let schema = &self.program.runtime_schema;
-        let stack = saved.stack.as_slice();
-        let find = |calls: &[celox_design::CallResume], point: u64| {
-            calls
-                .iter()
-                .find(|call| u64::from(call.point) == point)
-                .map(|call| call.function as usize)
-        };
-        let mut next = schema
-            .process_call_resumes
-            .get(kernel)
-            .and_then(|calls| find(calls, saved.resume));
-        let mut base = 0;
-        while let Some(function) = next {
-            // A frame the chain names must be there whole.
-            let frame = schema.function_frames.get(function)?;
-            if base + frame.size > stack.len() {
-                return None;
-            }
-            visit(base, frame);
-            next = frame.resume.and_then(|(offset, width)| {
-                let bytes = width.div_ceil(8);
-                let mut raw = [0; 8];
-                raw[..bytes].copy_from_slice(&stack[base + offset..base + offset + bytes]);
-                find(&frame.calls, u64::from_le_bytes(raw))
-            });
-            base += frame.size;
-        }
-        (base == stack.len()).then_some(())
     }
 
     /// Trace the handles in state memory. Differential comparison limits
     /// this to stable data, so select slots before discarding null handles.
     pub(crate) fn handle_roots(&self, bytes: std::ops::Range<usize>) -> Vec<Root> {
-        let (memory, len) = self.backend.memory_as_ptr();
-        self.heap
-            .memory_slots
-            .iter()
-            .filter_map(|&(bit, kind)| {
-                let start = bit / 8;
-                let width = HANDLE_BYTES + usize::from(!bit.is_multiple_of(8));
-                if !bytes.contains(&start) || start + width > len {
-                    return None;
-                }
-                // SAFETY: only the bytes covering this slot are read, and the
-                // bounds check above includes any partial trailing byte.
-                let window = unsafe { std::slice::from_raw_parts(memory.add(start), width) };
-                let handle = read_handle(window, bit % 8);
-                (handle != 0).then_some(Root { kind, handle })
-            })
-            .collect()
+        self.heap.handle_roots(&self.backend, bytes)
     }
 
     /// The fault a heap operation of compiled code recorded since the last
@@ -361,5 +473,88 @@ mod tests {
                 assert_eq!(u64::from_le_bytes(bytes) & !mask, initial & !mask);
             }
         }
+    }
+
+    #[test]
+    fn handle_words_preserve_unaligned_slots_aliases_and_partial_last_word() {
+        use celox_heap::HandleKind::*;
+        let bytes = [0x7c, 0x95, 0, 0, 0, 0, 0x4b, 0x39, 0xda];
+        let slots = [
+            (0, String),
+            (11, String),
+            (12, Object),
+            (13, String),
+            (14, String),
+            (14, Object),
+            (17, String),
+            (19, Object),
+            (20, String),
+            (26, Object),
+        ];
+        for len in 0..=bytes.len() {
+            let value = num_bigint::BigUint::from_bytes_le(&bytes[..len]);
+            let mut roots = Vec::new();
+            let bits = slots.map(|(offset, kind)| (offset * 8, kind));
+            retain_handle_slots(&mut roots, &bits, 11 * 8, 96, &value);
+            let expected: Vec<_> = slots
+                .iter()
+                .filter_map(|&(offset, kind)| {
+                    let start = offset.checked_sub(11)?;
+                    let mut raw = [0; 4];
+                    for (out, byte) in raw.iter_mut().zip(bytes[..len].get(start..)?) {
+                        *out = *byte;
+                    }
+                    let handle = u32::from_le_bytes(raw);
+                    (handle != 0).then_some(Root { kind, handle })
+                })
+                .collect();
+            assert_eq!(roots, expected, "input bytes: {len}");
+        }
+    }
+
+    #[test]
+    fn unaligned_nba_retains_only_the_selected_handles() {
+        let slots = [
+            (6, HandleKind::String),
+            (41, HandleKind::String),
+            (75, HandleKind::String),
+        ];
+        let value = num_bigint::BigUint::from(0xdead_beefu32) << 5usize;
+        let mut roots = Vec::new();
+        retain_handle_slots(&mut roots, &slots, 36, 37, &value);
+        assert_eq!(roots, [Root::string(0xdead_beef)]);
+    }
+
+    #[test]
+    fn slots_within_are_those_a_scan_finds() {
+        // Sorted, gapped and adjacent offsets of both kinds; ranges inside,
+        // across, before, after and between them, and empty ones.
+        let slots: Vec<(usize, HandleKind)> = [0, 8, 16, 40, 48, 49, 100, 108]
+            .into_iter()
+            .enumerate()
+            .map(|(index, offset)| {
+                let kind = if index % 3 == 0 {
+                    HandleKind::String
+                } else {
+                    HandleKind::Object
+                };
+                (offset, kind)
+            })
+            .collect();
+        for start in 0..120 {
+            for end in 0..120 {
+                let scanned: Vec<_> = slots
+                    .iter()
+                    .filter(|&&(offset, _)| offset >= start && offset < end)
+                    .copied()
+                    .collect();
+                assert_eq!(
+                    slots_within(&slots, start, end),
+                    &scanned[..],
+                    "{start}..{end}"
+                );
+            }
+        }
+        assert!(slots_within(&[], 0, 8).is_empty());
     }
 }

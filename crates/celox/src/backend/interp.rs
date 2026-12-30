@@ -17,11 +17,10 @@
 //! when the backend is constructed with `emit_triggers`, like the compiled
 //! codegen flag.
 
-#![cfg(feature = "host-runtime")]
-
 #[cfg(hotspot_jit)]
 use super::hotspot::{EntryKey, HotspotRuntime, HotspotStats};
 use celox_sir::UpdateEntry;
+#[cfg(feature = "host-runtime")]
 mod direct;
 #[cfg(hotspot_jit)]
 pub(crate) use direct::Projection;
@@ -45,6 +44,8 @@ use super::{
     EventHandle, MemoryLayout, RuntimeEventBuffer, SimBackend, SimulatorErrorCode, get_byte_size,
     memory_image::MemoryImage,
 };
+#[cfg(feature = "host-runtime")]
+use crate::SimulatorOptions;
 use crate::backend::memory_layout::{
     RUNTIME_EVENT_HEADER_SIZE, RUNTIME_EVENT_SLOT_ARG_COUNT_OFFSET,
     RUNTIME_EVENT_SLOT_PAYLOAD_OFFSET, RUNTIME_EVENT_SLOT_SEQ_OFFSET,
@@ -56,13 +57,13 @@ use crate::interpreter::{
 };
 use crate::ir::{FRAME_REGION, SPARSE_WORKING_REGION, STABLE_REGION, WORKING_REGION};
 use crate::{
-    HashMap, SimulatorError, SimulatorOptions,
+    HashMap, SimulatorError,
     ir::{AbsoluteAddr, LaidOutProgram, RegionedAbsoluteAddr, SignalArrayLayout, SignalSlot},
 };
 
 /// Opaque handle to an interpreted event (clock / async-reset) group.
 ///
-/// Mirrors [`super::EventRef`] minus the compiled function pointers: the
+/// Mirrors `EventRef` minus the compiled function pointers: the
 /// address selects the SIR execution-unit group and the id participates in
 /// scheduler ordering and triggered-bit bookkeeping.
 #[derive(Clone, Copy, Debug)]
@@ -1618,6 +1619,7 @@ impl InterpMachine<RegionedAbsoluteAddr> for Machine<'_> {
         // A compiled image calls the scheduler's outlined bodies through
         // its extern table; the interpreter runs the body itself, which
         // is what inlining it into the caller would do.
+        #[cfg(feature = "host-runtime")]
         if let Some(index) = celox_sir::extern_abi::native_kernel_index(func)
             && let Some(index) = index.checked_sub(crate::scheduler::CALLEE_PLACEHOLDER)
         {
@@ -1938,6 +1940,7 @@ unsafe fn read_word(memory: &[u64], offset: usize) -> u64 {
 /// as the state layout is finalized, which is the property the tiered
 /// startup path relies on.
 pub struct InterpBackend {
+    #[cfg(feature = "host-runtime")]
     direct: Option<Box<direct::Program>>,
     eval_comb_units: Vec<PreparedUnit>,
     updates: HashMap<AbsoluteAddr, celox_sir::EventEntries<UnitGroup>>,
@@ -1971,6 +1974,7 @@ pub struct InterpBackend {
     calls: Calls,
     // Direct calls complete synchronously. The vector is empty between
     // entries, including when execution is suspended for a checkpoint.
+    #[cfg(feature = "host-runtime")]
     direct_values: Vec<Option<direct::CallValue>>,
     #[cfg(hotspot_jit)]
     hotspots: Option<HotspotRuntime>,
@@ -1996,14 +2000,34 @@ impl InterpBackend {
         unpack_bits(&image[offset..][..get_byte_size(width)], 0, width)
     }
 
+    #[cfg(feature = "host-runtime")]
     pub fn new(
         laid_out: &LaidOutProgram,
         options: &SimulatorOptions,
     ) -> Result<Self, SimulatorError> {
-        Self::with_functions(
+        Self::build_with_functions(
             laid_out,
             Functions::Owned(laid_out.sir.functions.clone()),
-            options,
+            options.four_state,
+            options.emit_triggers,
+            &options.dpi,
+        )
+    }
+
+    /// Build an interpreter backend with only the modes a host without a
+    /// full `SimulatorOptions` can name (for example a WebAssembly host
+    /// driving a timed testbench). All other options take their defaults.
+    pub fn new_with_modes(
+        laid_out: &LaidOutProgram,
+        four_state: bool,
+        emit_triggers: bool,
+    ) -> Result<Self, SimulatorError> {
+        Self::build_with_functions(
+            laid_out,
+            Functions::Owned(laid_out.sir.functions.clone()),
+            four_state,
+            emit_triggers,
+            &crate::dpi::DpiSymbols::default(),
         )
     }
 
@@ -2015,20 +2039,28 @@ impl InterpBackend {
 
     /// [`Self::new`] for a program the caller shares: the backend runs its
     /// function units instead of a copy of them.
+    #[cfg(feature = "host-runtime")]
     pub(crate) fn new_shared(
         laid_out: &Arc<LaidOutProgram>,
         options: &SimulatorOptions,
     ) -> Result<Self, SimulatorError> {
-        Self::with_functions(laid_out, Functions::Shared(Arc::clone(laid_out)), options)
+        Self::build_with_functions(
+            laid_out,
+            Functions::Shared(Arc::clone(laid_out)),
+            options.four_state,
+            options.emit_triggers,
+            &options.dpi,
+        )
     }
 
-    fn with_functions(
+    fn build_with_functions(
         laid_out: &LaidOutProgram,
         functions: Functions,
-        options: &SimulatorOptions,
+        four_state: bool,
+        emit_triggers: bool,
+        dpi: &crate::dpi::DpiSymbols,
     ) -> Result<Self, SimulatorError> {
         let layout = laid_out.layout().clone();
-        let four_state = options.four_state;
 
         let (ids, id_to_addr) = super::event_ids(laid_out);
         let mut handles = HashMap::default();
@@ -2086,10 +2118,12 @@ impl InterpBackend {
         let eval_comb_units = prepare_units(&laid_out.sir.updates.observe, four_state);
         let process_units = prepare_units(&laid_out.sir.processes, four_state);
 
-        let mut backend = Self::allocate(
+        let mut backend = Self::allocate_with_modes(
             layout,
             laid_out.runtime(),
-            options,
+            four_state,
+            emit_triggers,
+            dpi,
             functions,
             handles,
             id_to_addr,
@@ -2098,11 +2132,26 @@ impl InterpBackend {
         backend.eval_comb_units = eval_comb_units;
         backend.updates = updates;
         backend.process_units = process_units;
-        backend.scheduler_callees = laid_out.scheduler_callees.clone();
+        #[cfg(feature = "host-runtime")]
+        {
+            backend.scheduler_callees = laid_out.scheduler_callees.clone();
+        }
         backend.comb_trigger_addrs = comb_trigger_addrs;
         Ok(backend)
     }
 
+    /// Zero unused high padding bits in four-state value and mask planes after
+    /// direct memory writes (such as loading initial state bytes).
+    pub fn canonicalize_four_state_padding(&mut self) {
+        if self.layout.four_state {
+            crate::backend::canonicalize_four_state_padding(
+                memory_bytes(self.memory.as_mut_slice()),
+                &self.layout,
+            );
+        }
+    }
+
+    #[cfg(feature = "host-runtime")]
     fn allocate(
         layout: MemoryLayout,
         runtime: &crate::ir::RuntimeProgram,
@@ -2112,7 +2161,31 @@ impl InterpBackend {
         id_to_addr: Vec<AbsoluteAddr>,
         spare_words: usize,
     ) -> Result<Self, SimulatorError> {
-        let four_state = options.four_state;
+        Self::allocate_with_modes(
+            layout,
+            runtime,
+            options.four_state,
+            options.emit_triggers,
+            &options.dpi,
+            functions,
+            handles,
+            id_to_addr,
+            spare_words,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn allocate_with_modes(
+        layout: MemoryLayout,
+        runtime: &crate::ir::RuntimeProgram,
+        four_state: bool,
+        emit_triggers: bool,
+        dpi: &crate::dpi::DpiSymbols,
+        functions: Functions,
+        handles: HashMap<AbsoluteAddr, celox_sir::EventEntries<InterpEventRef>>,
+        id_to_addr: Vec<AbsoluteAddr>,
+        spare_words: usize,
+    ) -> Result<Self, SimulatorError> {
         let id_to_event = id_to_addr
             .iter()
             .enumerate()
@@ -2189,6 +2262,7 @@ impl InterpBackend {
         }
 
         let mut backend = Self {
+            #[cfg(feature = "host-runtime")]
             direct: None,
             eval_comb_units: Vec::new(),
             updates: HashMap::default(),
@@ -2206,16 +2280,15 @@ impl InterpBackend {
             four_state_inits,
             comb_trigger_addrs: Vec::new(),
             trigger_snapshots: Vec::new(),
-            emit_triggers: options.emit_triggers,
+            emit_triggers,
             calls: Calls::new(functions),
+            #[cfg(feature = "host-runtime")]
             direct_values: Vec::new(),
             #[cfg(hotspot_jit)]
             hotspots: None,
             #[cfg(hotspot_jit)]
             direct_units: None,
-            extern_functions: options
-                .dpi
-                .resolve(&runtime.runtime_schema.extern_functions)?,
+            extern_functions: dpi.resolve(&runtime.runtime_schema.extern_functions)?,
         };
         backend.install_event_buffers();
         Ok(backend)
@@ -2231,7 +2304,12 @@ impl InterpBackend {
             }
     }
 
-    #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    #[cfg(all(
+        test,
+        feature = "host-runtime",
+        target_arch = "x86_64",
+        not(feature = "arm64-codegen")
+    ))]
     pub(crate) fn enable_scheduler_for_test(
         &mut self,
         program: &LaidOutProgram,
@@ -2277,7 +2355,12 @@ impl InterpBackend {
     /// Publish the real Hotspot scheduler without executing HDL during test
     /// setup. Finite testbenches must not finish before compilation completes.
     // Scheduler tests that publish it need x86-64-only scheduler services.
-    #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    #[cfg(all(
+        test,
+        feature = "host-runtime",
+        target_arch = "x86_64",
+        not(feature = "arm64-codegen")
+    ))]
     pub(crate) fn publish_scheduler_for_test(&mut self) {
         let runtime = self.hotspots.as_mut().expect("Hotspot must be enabled");
         assert!(runtime.scheduler_is_prepared_for_test());
@@ -2305,6 +2388,7 @@ impl InterpBackend {
 
     #[cfg(all(
         test,
+        feature = "host-runtime",
         target_os = "linux",
         target_arch = "x86_64",
         not(feature = "arm64-codegen")
@@ -2316,7 +2400,12 @@ impl InterpBackend {
     }
 
     /// Generate the first scheduler stage with this inline budget.
-    #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    #[cfg(all(
+        test,
+        feature = "host-runtime",
+        target_arch = "x86_64",
+        not(feature = "arm64-codegen")
+    ))]
     pub(crate) fn set_hotspot_inline_budget_for_test(&mut self, budget: usize) {
         self.hotspots
             .as_mut()
@@ -2325,7 +2414,12 @@ impl InterpBackend {
     }
 
     /// Wait until `stages` scheduler stages are published, without running HDL.
-    #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    #[cfg(all(
+        test,
+        feature = "host-runtime",
+        target_arch = "x86_64",
+        not(feature = "arm64-codegen")
+    ))]
     pub(crate) fn wait_for_scheduler_stages_for_test(&mut self, stages: usize) {
         let runtime = self.hotspots.as_mut().expect("Hotspot must be enabled");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -2409,14 +2503,23 @@ impl InterpBackend {
     /// Whether this backend executes the analyzed frontend plan directly,
     /// without building symbolic logic trees or an SIR execution program.
     pub fn is_direct(&self) -> bool {
-        self.direct.is_some()
+        #[cfg(feature = "host-runtime")]
+        return self.direct.is_some();
+        #[cfg(not(feature = "host-runtime"))]
+        false
     }
 
     fn run_uncached_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
+        #[cfg(feature = "host-runtime")]
         if let Some(result) = self.run_direct(|p, backend| p.process(backend, index)) {
             return result;
         }
-        #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        #[cfg(all(
+            test,
+            feature = "host-runtime",
+            target_arch = "x86_64",
+            not(feature = "arm64-codegen")
+        ))]
         if let Some(result) = self.hotspots.as_mut().and_then(|runtime| {
             runtime.try_run(EntryKey::Process(index), self.memory.as_mut_slice())
         }) {
@@ -2444,6 +2547,7 @@ impl InterpBackend {
         )
     }
 
+    #[cfg(feature = "host-runtime")]
     fn run_direct(
         &mut self,
         run: impl FnOnce(&mut direct::Program, &mut Self) -> Result<(), SimulatorErrorCode>,
@@ -2521,6 +2625,7 @@ impl SimBackend for InterpBackend {
     type Event = InterpEventRef;
 
     fn eval_comb(&mut self) -> Result<(), SimulatorErrorCode> {
+        #[cfg(feature = "host-runtime")]
         if let Some(result) = self.run_direct(direct::Program::comb) {
             return result;
         }
@@ -2544,6 +2649,7 @@ impl SimBackend for InterpBackend {
     }
 
     fn eval_apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
+        #[cfg(feature = "host-runtime")]
         if let Some(result) = self.run_direct(|p, backend| p.transition(backend, event.id())) {
             return result;
         }
@@ -2575,6 +2681,7 @@ impl SimBackend for InterpBackend {
     }
 
     fn eval_comb_apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
+        #[cfg(feature = "host-runtime")]
         if let Some(result) = self.run_direct(|p, backend| {
             p.comb(backend)?;
             p.transition(backend, event.id())
@@ -2630,6 +2737,7 @@ impl SimBackend for InterpBackend {
     }
 
     fn eval_only_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
+        #[cfg(feature = "host-runtime")]
         if let Some(result) = self.run_direct(|p, backend| p.sample(backend, event.id())) {
             return result;
         }
@@ -2661,6 +2769,7 @@ impl SimBackend for InterpBackend {
     }
 
     fn apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
+        #[cfg(feature = "host-runtime")]
         if let Some(result) = self.run_direct(|p, backend| p.publish(backend, event.id())) {
             return result;
         }
@@ -2724,30 +2833,43 @@ impl SimBackend for InterpBackend {
         None
     }
 
-    fn take_wait_changes(&mut self, pending: &mut [u64], processes: usize) -> bool {
-        self.memory.vcd_tracking_enabled()
+    fn take_wait_changes(&mut self, _pending: &mut [u64], _processes: usize) -> bool {
+        #[cfg(feature = "host-runtime")]
+        return self.memory.vcd_tracking_enabled()
             && self
                 .direct
                 .as_mut()
-                .is_some_and(|p| p.cache.take_wait_changes(pending, processes))
+                .is_some_and(|p| p.cache.take_wait_changes(_pending, _processes));
+        #[cfg(not(feature = "host-runtime"))]
+        false
     }
 
     fn wait_term_changes(&self) -> &[u64] {
-        if !self.memory.vcd_tracking_enabled() {
-            return &[];
+        #[cfg(feature = "host-runtime")]
+        {
+            if !self.memory.vcd_tracking_enabled() {
+                return &[];
+            }
+            self.direct
+                .as_ref()
+                .map_or(&[], |p| p.cache.wait_term_changes())
         }
-        self.direct
-            .as_ref()
-            .map_or(&[], |p| p.cache.wait_term_changes())
+        #[cfg(not(feature = "host-runtime"))]
+        &[]
     }
 
-    fn take_wait_terms(&mut self, process: usize) -> u64 {
-        if !self.memory.vcd_tracking_enabled() {
-            return u64::MAX;
+    fn take_wait_terms(&mut self, _process: usize) -> u64 {
+        #[cfg(feature = "host-runtime")]
+        {
+            if !self.memory.vcd_tracking_enabled() {
+                return u64::MAX;
+            }
+            self.direct
+                .as_mut()
+                .map_or(u64::MAX, |p| p.cache.take_wait_terms(_process))
         }
-        self.direct
-            .as_mut()
-            .map_or(u64::MAX, |p| p.cache.take_wait_terms(process))
+        #[cfg(not(feature = "host-runtime"))]
+        u64::MAX
     }
 
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
@@ -2781,26 +2903,41 @@ impl SimBackend for InterpBackend {
         self.run_group(base, bits)
     }
 
-    fn process_rearms_first_wait(&self, index: usize) -> bool {
-        self.direct
+    fn process_rearms_first_wait(&self, _index: usize) -> bool {
+        #[cfg(feature = "host-runtime")]
+        return self
+            .direct
             .as_ref()
-            .is_some_and(|p| p.rearms_first_wait(index))
+            .is_some_and(|p| p.rearms_first_wait(_index));
+        #[cfg(not(feature = "host-runtime"))]
+        false
     }
 
-    fn process_rearms_after_initial_delay(&self, index: usize) -> bool {
-        self.direct
+    fn process_rearms_after_initial_delay(&self, _index: usize) -> bool {
+        #[cfg(feature = "host-runtime")]
+        return self
+            .direct
             .as_ref()
-            .is_some_and(|p| p.rearms_after_initial_delay(index))
+            .is_some_and(|p| p.rearms_after_initial_delay(_index));
+        #[cfg(not(feature = "host-runtime"))]
+        false
     }
 
-    fn event_probe_has_explicit_access(&self, kernel: usize, resume: u32) -> bool {
-        self.direct
+    fn event_probe_has_explicit_access(&self, _kernel: usize, _resume: u32) -> bool {
+        #[cfg(feature = "host-runtime")]
+        return self
+            .direct
             .as_ref()
-            .is_some_and(|p| p.explicit_probe(kernel, resume))
+            .is_some_and(|p| p.explicit_probe(_kernel, _resume));
+        #[cfg(not(feature = "host-runtime"))]
+        false
     }
 
-    fn process_active_writes(&self, index: usize) -> Option<Vec<SignalSlot>> {
-        self.direct.as_ref()?.active_writes(index)
+    fn process_active_writes(&self, _index: usize) -> Option<Vec<SignalSlot>> {
+        #[cfg(feature = "host-runtime")]
+        return self.direct.as_ref()?.active_writes(_index);
+        #[cfg(not(feature = "host-runtime"))]
+        None
     }
 
     #[inline]
@@ -2854,11 +2991,15 @@ impl SimBackend for InterpBackend {
         self.handles.get(addr)?.entry(UpdateEntry::Publish).copied()
     }
 
-    fn nba_force(&self, target: SignalSlot) -> Option<(SignalSlot, SignalSlot)> {
-        self.direct.as_ref()?.nba_forces.get(&target).copied()
+    fn nba_force(&self, _target: SignalSlot) -> Option<(SignalSlot, SignalSlot)> {
+        #[cfg(feature = "host-runtime")]
+        return self.direct.as_ref()?.nba_forces.get(&_target).copied();
+        #[cfg(not(feature = "host-runtime"))]
+        None
     }
 
     fn set<T: Copy>(&mut self, signal: SignalSlot, value: T) {
+        #[cfg(feature = "host-runtime")]
         if let Some(program) = &mut self.direct {
             program.cache.signal(signal);
         }
@@ -2918,6 +3059,7 @@ impl SimBackend for InterpBackend {
     }
 
     fn set_wide(&mut self, signal: SignalSlot, value: BigUint) {
+        #[cfg(feature = "host-runtime")]
         if let Some(program) = &mut self.direct {
             program.cache.signal(signal);
         }
@@ -2958,6 +3100,7 @@ impl SimBackend for InterpBackend {
             self.set_four_state(signal, value.into(), mask.into());
             return;
         }
+        #[cfg(feature = "host-runtime")]
         if let Some(program) = &mut self.direct {
             program.cache.signal(signal);
         }
@@ -2987,6 +3130,7 @@ impl SimBackend for InterpBackend {
                 mask.iter_u64_digits().next().unwrap_or(0),
             );
         }
+        #[cfg(feature = "host-runtime")]
         if let Some(program) = &mut self.direct {
             program.cache.signal(signal);
         }
@@ -3104,6 +3248,7 @@ impl SimBackend for InterpBackend {
     }
 
     fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
+        #[cfg(feature = "host-runtime")]
         if let Some((value, mask)) = direct::read_lane(self, signal, 0, signal.width) {
             return (value.into(), mask.into());
         }
@@ -3147,6 +3292,7 @@ impl SimBackend for InterpBackend {
     }
 
     fn write_memory(&mut self, offset: usize, bytes: &[u8]) {
+        #[cfg(feature = "host-runtime")]
         if let Some(program) = &mut self.direct {
             program.cache.written(offset, bytes.len());
         }
@@ -3271,5 +3417,5 @@ impl SimBackend for InterpBackend {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "host-runtime"))]
 mod tests;

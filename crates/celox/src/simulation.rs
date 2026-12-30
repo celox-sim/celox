@@ -660,23 +660,11 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
     }
 
     fn retain_call_stacks(&mut self, stacks: &[(usize, &celox_runtime::SavedCalls)]) {
-        for &(kernel, saved) in stacks {
-            let handles = self.saved_frame_handles(kernel, saved);
-            debug_assert!(handles.is_some(), "the saved frames end with the stack");
-            for (offset, kind) in handles.unwrap_or_default() {
-                let kind = match kind {
-                    celox_design::ValueKind::StrRef => celox_heap::HandleKind::String,
-                    celox_design::ValueKind::ObjRef => celox_heap::HandleKind::Object,
-                    celox_design::ValueKind::Bits => continue,
-                };
-                let handle = crate::simulator::heap::read_handle(&saved.stack, offset);
-                if handle != 0 {
-                    self.heap
-                        .process_roots
-                        .push(celox_heap::Root { kind, handle });
-                }
-            }
-        }
+        crate::simulator::heap::retain_call_stacks(
+            &self.program.runtime_schema,
+            &mut self.heap.process_roots,
+            stacks,
+        );
     }
 
     fn finish_timed_step(&mut self, timestamp: u64) {
@@ -2223,140 +2211,10 @@ impl Simulation<crate::backend::TieredBackend> {
     }
 }
 
-/// The slots and the start of this value are both measured in bits.
-pub(crate) fn retain_handle_slots(
-    roots: &mut Vec<celox_heap::Root>,
-    slots: &[(usize, celox_heap::HandleKind)],
-    start: usize,
-    width: usize,
-    value: &num_bigint::BigUint,
-) {
-    // The slots are sorted. Walk the little-endian digits once, including
-    // for unaligned packed handles that straddle two digits. Zero is both
-    // the null object and the empty string, neither of which needs a root.
-    let mut digits = value.iter_u32_digits().peekable();
-    let Some(mut word) = digits.next() else {
-        return;
-    };
-    let mut base = start;
-    let end = start + width;
-    for &(offset, kind) in slots_within(slots, start, end) {
-        while offset - base >= celox_design::HANDLE_WIDTH {
-            let Some(next) = digits.next() else { return };
-            word = next;
-            base += celox_design::HANDLE_WIDTH;
-        }
-        let shift = offset - base;
-        let mut handle = word >> shift;
-        if shift != 0 {
-            handle |= digits.peek().copied().unwrap_or(0) << (u32::BITS as usize - shift);
-        }
-        if handle != 0 {
-            roots.push(celox_heap::Root { kind, handle });
-        }
-    }
-}
-
-/// The handle slots of `slots`, which are sorted by offset, whose offsets lie
-/// in `start..end`: a range of them, found by bisection rather than by a scan
-/// of every slot for every value.
-fn slots_within(
-    slots: &[(usize, celox_heap::HandleKind)],
-    start: usize,
-    end: usize,
-) -> &[(usize, celox_heap::HandleKind)] {
-    let first = slots.partition_point(|&(offset, _)| offset < start);
-    let last = slots.partition_point(|&(offset, _)| offset < end);
-    &slots[first..last.max(first)]
-}
+pub(crate) use crate::simulator::heap::{retain_handle_slots, slots_within};
 
 #[cfg(test)]
 mod slots_within_tests {
-    use celox_heap::HandleKind;
-
-    #[test]
-    fn handle_words_preserve_unaligned_slots_aliases_and_partial_last_word() {
-        use celox_heap::{HandleKind::*, Root};
-        let bytes = [0x7c, 0x95, 0, 0, 0, 0, 0x4b, 0x39, 0xda];
-        let slots = [
-            (0, String),
-            (11, String),
-            (12, Object),
-            (13, String),
-            (14, String),
-            (14, Object),
-            (17, String),
-            (19, Object),
-            (20, String),
-            (26, Object),
-        ];
-        for len in 0..=bytes.len() {
-            let value = num_bigint::BigUint::from_bytes_le(&bytes[..len]);
-            let mut roots = Vec::new();
-            let bits = slots.map(|(offset, kind)| (offset * 8, kind));
-            super::retain_handle_slots(&mut roots, &bits, 11 * 8, 96, &value);
-            let expected: Vec<_> = slots
-                .iter()
-                .filter_map(|&(offset, kind)| {
-                    let start = offset.checked_sub(11)?;
-                    let mut raw = [0; 4];
-                    for (out, byte) in raw.iter_mut().zip(bytes[..len].get(start..)?) {
-                        *out = *byte;
-                    }
-                    let handle = u32::from_le_bytes(raw);
-                    (handle != 0).then_some(Root { kind, handle })
-                })
-                .collect();
-            assert_eq!(roots, expected, "input bytes: {len}");
-        }
-    }
-
-    #[test]
-    fn unaligned_nba_retains_only_the_selected_handles() {
-        let slots = [
-            (6, HandleKind::String),
-            (41, HandleKind::String),
-            (75, HandleKind::String),
-        ];
-        let value = num_bigint::BigUint::from(0xdead_beefu32) << 5usize;
-        let mut roots = Vec::new();
-        super::retain_handle_slots(&mut roots, &slots, 36, 37, &value);
-        assert_eq!(roots, [celox_heap::Root::string(0xdead_beef)]);
-    }
-
-    #[test]
-    fn slots_within_are_those_a_scan_finds() {
-        // Sorted, gapped and adjacent offsets of both kinds; ranges inside,
-        // across, before, after and between them, and empty ones.
-        let slots: Vec<(usize, HandleKind)> = [0, 8, 16, 40, 48, 49, 100, 108]
-            .into_iter()
-            .enumerate()
-            .map(|(index, offset)| {
-                let kind = if index % 3 == 0 {
-                    HandleKind::String
-                } else {
-                    HandleKind::Object
-                };
-                (offset, kind)
-            })
-            .collect();
-        for start in 0..120 {
-            for end in 0..120 {
-                let scanned: Vec<_> = slots
-                    .iter()
-                    .filter(|&&(offset, _)| offset >= start && offset < end)
-                    .copied()
-                    .collect();
-                assert_eq!(
-                    super::slots_within(&slots, start, end),
-                    &scanned[..],
-                    "{start}..{end}"
-                );
-            }
-        }
-        assert!(super::slots_within(&[], 0, 8).is_empty());
-    }
-
     #[test]
     fn from_mixed_sources_runs_both_top_languages() {
         use std::path::Path;
