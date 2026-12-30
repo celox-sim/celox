@@ -1,7 +1,1 @@
-Revision history for #7545:
-
-rev 3 (content) 2026-12-30 15:25 UTC — Keep discarded stale-bit load alive in fixture after SLT Slice(Concat) folding
-rev 2 (rebase) 2026-12-30 14:55 UTC
-rev 1 (initial) 2026-12-30 14:55 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":7545,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b242b7223432c2411471f98fd7928c8e96b6fbad","timestamp_iso":"2026-12-30T14:55:54Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"b242b7223432c2411471f98fd7928c8e96b6fbad","new_sha":"e6c97eb7f33b0a4ea8edde57c21c6e4c69ef4a95","timestamp_iso":"2026-12-30T14:55:54Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b242b7223432c2411471f98fd7928c8e96b6fbad...e6c97eb7f33b0a4ea8edde57c21c6e4c69ef4a95"},{"number":3,"change_type":"content","old_sha":"e6c97eb7f33b0a4ea8edde57c21c6e4c69ef4a95","new_sha":"342e59b51c1e8c0eea77e3aafba4bfeb44bd8034","timestamp_iso":"2026-12-30T15:25:13Z","reason":"Keep discarded stale-bit load alive in fixture after SLT Slice(Concat) folding","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e6c97eb7f33b0a4ea8edde57c21c6e4c69ef4a95...342e59b51c1e8c0eea77e3aafba4bfeb44bd8034"}]} -->
+Traverse ForFoldGroup entry_guard and state children before rebuilding in const_inline (review 5099883533)
