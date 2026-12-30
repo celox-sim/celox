@@ -35,6 +35,20 @@ pub struct WriteEnable<A> {
     pub slot: A,
     pub condition: NodeId,
     pub data: NodeId,
+    /// Optional per-event 1-bit working-region flag indicating that a prior
+    /// deferred evaluation of this domain already staged at least one enabled
+    /// bank before NBA publication. When set, explicit-feedback banks stage
+    /// their sampled stable value into working storage before re-evaluating so
+    /// a subsequent hold edge (`condition == 0`) still publishes its sampled
+    /// hold value over the earlier evaluation.
+    pub reeval_pending: Option<A>,
+    /// Optional component-wide 1-bit working-region flag shared across
+    /// multiple independent events that bank the same target(s). When set,
+    /// `emit_deferred_banks` checks this shared flag and unconditionally stages
+    /// sampled stable values for its banks on the cold path so an earlier
+    /// event's staged write is overwritten even if this event has not staged
+    /// anything itself yet.
+    pub cross_event_pending: Option<A>,
 }
 
 /// A nonblocking write of an unpacked-array element at a run-time index.
@@ -101,6 +115,8 @@ impl<A> NextStateForm<A> {
                         slot: var(&enable.slot),
                         condition: node(enable.condition)?,
                         data: node(enable.data)?,
+                        reeval_pending: enable.reeval_pending.as_ref().map(&mut var),
+                        cross_event_pending: enable.cross_event_pending.as_ref().map(&mut var),
                     }),
                     None => None,
                 },

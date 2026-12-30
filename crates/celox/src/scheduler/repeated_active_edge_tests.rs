@@ -256,3 +256,156 @@ endmodule"#;
         );
     }
 }
+
+/// Regression for banked explicit-feedback flip-flops (`q <= en ? d : q`):
+/// when a clock domain evaluates twice before NBA publication (via `#0`), a
+/// second edge with `en == 0` must publish its sampled hold value (`0`) over
+/// the first edge's staged `d == 1`.
+#[test]
+fn banked_feedback_preserves_sampled_hold_across_repeated_deferred_edges() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output logic [63:0] q_o);
+    bit clk = 0;
+    bit en = 0;
+    bit [63:0] d = 64'd0;
+    bit [63:0] q = 64'd0;
+    always_ff @(posedge clk) q <= en ? d : q;
+    initial begin
+        #1;
+        en = 1;
+        d = 64'd1;
+        clk = 1;
+        #0;
+        clk = 0;
+        en = 0;
+        #0;
+        clk = 1;
+        #1;
+        $finish;
+    end
+    assign q_o = q;
+endmodule"#;
+    for mode in [
+        crate::SchedulerMode::Reference,
+        crate::SchedulerMode::Compiled,
+    ] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("banked-reeval-hold.sv"))],
+            "Top",
+        )
+        .scheduler_mode(mode)
+        .build_native()
+        .unwrap();
+        sim.run_until(5).unwrap();
+        let q = sim.signal("q_o");
+        assert_eq!(
+            sim.get(q),
+            num_bigint::BigUint::from(0u64),
+            "second deferred edge hold must overwrite first staged write ({mode:?})"
+        );
+    }
+}
+
+/// Regression for cross-event blocking/procedural writers targeting a 64-bit
+/// explicit-feedback flip-flop: simultaneous edges sampling `en == 0` must
+/// still publish the sampled old value rather than leaving the other event's
+/// blocking write in place.
+#[test]
+fn banked_feedback_excludes_cross_event_blocking_writer() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output logic [63:0] q_o);
+    bit clk1 = 0;
+    bit clk2 = 0;
+    bit en = 0;
+    bit [63:0] d = 64'hdeadbeef;
+    bit [63:0] q = 64'd0;
+    always @(posedge clk1) q <= en ? d : q;
+    always @(posedge clk2) begin
+        $display("blocking write");
+        q = 64'd42;
+    end
+    initial begin
+        #1;
+        clk1 = 1;
+        clk2 = 1;
+        #1;
+        $finish;
+    end
+    assign q_o = q;
+endmodule"#;
+    for mode in [
+        crate::SchedulerMode::Reference,
+        crate::SchedulerMode::Compiled,
+    ] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(
+                source,
+                std::path::Path::new("banked-cross-event-blocking.sv"),
+            )],
+            "Top",
+        )
+        .scheduler_mode(mode)
+        .build_native()
+        .unwrap();
+        sim.run_until(5).unwrap();
+        let q = sim.signal("q_o");
+        assert_eq!(
+            sim.get(q),
+            num_bigint::BigUint::from(0u64),
+            "NBA sampled hold must overwrite simultaneous blocking write ({mode:?})"
+        );
+    }
+}
+
+/// Regression for two independent events writing the exact same 64-bit
+/// explicit-feedback expression (`q <= en ? d : q`): if `clk1` stages `1`
+/// with `en == 1` and `#0` triggers `clk2` with `en == 0` before NBA
+/// publication, `clk2` must stage its sampled hold value (`0`) via the shared
+/// cross-event pending flag so `0` is committed.
+#[test]
+fn banked_feedback_preserves_sampled_hold_across_independent_identical_events() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output logic [63:0] q_o);
+    bit clk1 = 0;
+    bit clk2 = 0;
+    bit en = 0;
+    bit [63:0] d = 64'd0;
+    bit [63:0] q = 64'd0;
+    always @(posedge clk1) q <= en ? d : q;
+    always @(posedge clk2) q <= en ? d : q;
+    initial begin
+        #1;
+        en = 1;
+        d = 64'd1;
+        clk1 = 1;
+        #0;
+        en = 0;
+        clk2 = 1;
+        #1;
+        $finish;
+    end
+    assign q_o = q;
+endmodule"#;
+    for mode in [
+        crate::SchedulerMode::Reference,
+        crate::SchedulerMode::Compiled,
+    ] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(
+                source,
+                std::path::Path::new("banked-cross-event-identical-hold.sv"),
+            )],
+            "Top",
+        )
+        .scheduler_mode(mode)
+        .build_native()
+        .unwrap();
+        sim.run_until(5).unwrap();
+        let q = sim.signal("q_o");
+        assert_eq!(
+            sim.get(q),
+            num_bigint::BigUint::from(0u64),
+            "second independent event hold must overwrite first event's staged write ({mode:?})"
+        );
+    }
+}
