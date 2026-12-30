@@ -35,6 +35,7 @@ import {
 } from "./sv-run-target.js";
 import { TB_EXAMPLES } from "./tb-examples.js";
 import { transpileTestbench } from "./testbench-transpile.js";
+import { parseVcdText } from "./vcd-parser.js";
 import {
 	buildVirtualModuleDts,
 	extractPortsFromSource,
@@ -961,6 +962,41 @@ function showVcdTrace(index: number) {
 	wvTraceSelectEl.value = String(index);
 }
 
+function normalizeVcdDownloadFilename(name: string): string {
+	const base = name.split(/[/\\]/).pop() ?? "";
+	const stem = base.replace(/\.(?:vcd|fst)$/i, "");
+	const safe = stem.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
+	return `${safe || "dump"}.vcd`;
+}
+
+/** Populate the Waveform tab from `vcdTraces` and optionally switch to it. */
+function presentVcdTraces(autoSwitch: boolean) {
+	if (vcdTraces.length === 0) return;
+	wvTraceSelectEl.innerHTML = "";
+	for (let i = 0; i < vcdTraces.length; i++) {
+		const opt = document.createElement("option");
+		opt.value = String(i);
+		opt.textContent = vcdTraces[i].label;
+		wvTraceSelectEl.appendChild(opt);
+	}
+	showVcdTrace(0);
+
+	const totalSnaps = vcdTraces.reduce(
+		(s, t) => s + t.trace.snapshots.length,
+		0,
+	);
+	const anyTruncated = vcdTraces.some((t) => t.trace.truncated);
+	wvBadgeEl.textContent = `${vcdTraces.length}`;
+	wvBadgeEl.classList.add("visible");
+	appendConsole(
+		`\n[vcd] ${vcdTraces.length} trace(s), ${totalSnaps} total snapshots${anyTruncated ? " (truncated at byte limit)" : ""}`,
+		anyTruncated ? "log-warn" : "log-info",
+	);
+	if (autoSwitch) {
+		switchRightTab("waveform");
+	}
+}
+
 document
 	.getElementById("wv-zoom-in")!
 	.addEventListener("click", () => waveformViewer.zoomIn());
@@ -975,13 +1011,16 @@ wvTraceSelectEl.addEventListener("change", () =>
 );
 document.getElementById("wv-download")!.addEventListener("click", () => {
 	if (!currentVcdTrace) return;
-	const text = generateVcdText(currentVcdTrace);
+	const text = currentVcdTrace.rawVcd ?? generateVcdText(currentVcdTrace);
 	const blob = new Blob([text], { type: "text/plain" });
 	const url = URL.createObjectURL(blob);
 	const a = document.createElement("a");
 	a.href = url;
-	const label = wvTraceSelectEl.selectedOptions[0]?.textContent ?? "dump";
-	a.download = `${label.replace(/[^a-zA-Z0-9_-]/g, "_")}.vcd`;
+	const suggested =
+		currentVcdTrace.filename ??
+		wvTraceSelectEl.selectedOptions[0]?.textContent ??
+		"dump";
+	a.download = normalizeVcdDownloadFilename(suggested);
 	a.click();
 	URL.revokeObjectURL(url);
 });
@@ -1362,6 +1401,8 @@ monacoTypeScript.typescriptDefaults.addExtraLib(
 interface TimedTestbenchOptions {
   maxSteps?: number;
   fourState?: boolean;
+  vcd?: boolean;
+  maxVcdBytes?: number;
 }
 interface TimedTestbenchResult {
   passed: boolean;
@@ -1371,6 +1412,8 @@ interface TimedTestbenchResult {
   signalMasks: Record<string, string>;
   output: string[];
   error: string | null;
+  vcd: string | null;
+  vcdFile: string | null;
 }
 declare const TimedTestbench: {
   run(top: string, options?: TimedTestbenchOptions): Promise<TimedTestbenchResult>;
@@ -1736,7 +1779,25 @@ type TimedTestbenchResult = {
 	signalMasks: Record<string, string>;
 	output: string[];
 	error: string | null;
+	vcd: string | null;
+	vcdFile: string | null;
 };
+
+function recordTimedTestbenchVcd(label: string, result: TimedTestbenchResult) {
+	if (!result.vcd) return;
+	const trace = parseVcdText(result.vcd);
+	if (result.vcdFile) {
+		trace.filename = result.vcdFile;
+	}
+	if (trace.signals.length > 0 && trace.snapshots.length > 0) {
+		vcdTraces.push({ label, trace });
+	} else if (trace.truncated) {
+		appendConsole(
+			"[vcd] waveform reached byte limit before recording any snapshots",
+			"log-warn",
+		);
+	}
+}
 
 function appendTimedTestbenchOutput(lines: string[]) {
 	for (const line of lines) {
@@ -1761,6 +1822,7 @@ async function run() {
 	vcdSnapshots = [];
 	vcdTraces = [];
 	currentVcdTrace = null;
+	waveformViewer.clear();
 	wvTraceSelectEl.innerHTML = "";
 	wvBadgeEl.classList.remove("visible");
 	wvBadgeEl.textContent = "";
@@ -1820,6 +1882,8 @@ async function run() {
 				);
 				statusEl.textContent = "1 failed";
 			}
+			recordTimedTestbenchVcd(svTop, result);
+			presentVcdTraces(ok);
 		} catch (e: any) {
 			appendConsole(`[error] ${e.message}`, "log-error");
 			statusEl.textContent = "Error";
@@ -1927,17 +1991,22 @@ async function run() {
 			},
 		};
 
+		let activeTestLabel = "";
+
 		const TimedTestbench = {
 			async run(top: string, options?: TimedTestbenchOptions) {
-				const raw = await celoxCompiler.runTimedTestbench(
-					sources,
-					top,
-					options,
-				);
+				const raw = await celoxCompiler.runTimedTestbench(sources, top, {
+					...options,
+					vcd: options?.vcd ?? true,
+				});
 				const result = JSON.parse(raw) as TimedTestbenchResult;
 				if (Array.isArray(result.output) && result.output.length > 0) {
 					appendTimedTestbenchOutput(result.output);
 				}
+				const traceLabel = activeTestLabel
+					? `${activeTestLabel} (${top})`
+					: top;
+				recordTimedTestbenchVcd(traceLabel, result);
 				return result;
 			},
 		};
@@ -2054,6 +2123,7 @@ async function run() {
 				lastFile = t.file;
 			}
 			const label = [...t.suite, t.name].join(" > ");
+			activeTestLabel = label;
 			// Reset per-test VCD accumulator
 			vcdSnapshots = [];
 			try {
@@ -2064,6 +2134,8 @@ async function run() {
 				failed++;
 				appendConsole(`   FAIL  ${label}`, "log-error");
 				appendConsole(`         ${e.message}`, "log-error");
+			} finally {
+				activeTestLabel = "";
 			}
 			// Flush any VCD data recorded by this test
 			flushVcdTrace(label);
@@ -2088,29 +2160,7 @@ async function run() {
 		statusEl.textContent = failed > 0 ? `${failed} failed` : "Done";
 
 		// If VCD data was recorded, show waveform
-		if (vcdTraces.length > 0) {
-			// Populate trace selector
-			wvTraceSelectEl.innerHTML = "";
-			for (let i = 0; i < vcdTraces.length; i++) {
-				const opt = document.createElement("option");
-				opt.value = String(i);
-				opt.textContent = vcdTraces[i].label;
-				wvTraceSelectEl.appendChild(opt);
-			}
-			showVcdTrace(0);
-
-			const totalSnaps = vcdTraces.reduce(
-				(s, t) => s + t.trace.snapshots.length,
-				0,
-			);
-			wvBadgeEl.textContent = `${vcdTraces.length}`;
-			wvBadgeEl.classList.add("visible");
-			appendConsole(
-				`\n[vcd] ${vcdTraces.length} trace(s), ${totalSnaps} total snapshots`,
-				"log-info",
-			);
-			switchRightTab("waveform");
-		}
+		presentVcdTraces(failed === 0);
 	} catch (e: any) {
 		appendConsole(`[error] ${e.message}`, "log-error");
 		statusEl.textContent = "Error";

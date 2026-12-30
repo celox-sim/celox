@@ -9,6 +9,7 @@ mod pure_requests;
 #[cfg(feature = "host-runtime")]
 mod state_file;
 pub(crate) mod stochastic;
+pub(crate) mod vcd;
 
 #[cfg(all(
     feature = "host-runtime",

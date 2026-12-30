@@ -15,8 +15,11 @@ use celox_runtime::{ResolvedSchedule, SimulationState};
 /// display loop cannot exhaust browser memory.
 const MAX_OUTPUT_LINES: usize = 10_000;
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
+/// Default safety cap (4 MiB) on in-memory VCD output.
+const DEFAULT_MAX_VCD_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Options for [`run_timed_testbench`].
+#[derive(Default)]
 #[napi(object)]
 pub struct NapiTimedTestbenchOptions {
     /// Maximum scheduler steps before aborting with a step-limit error.
@@ -25,6 +28,15 @@ pub struct NapiTimedTestbenchOptions {
     /// Enable four-state (`0`/`1`/`X`/`Z`) simulation semantics.
     /// Defaults to `false`.
     pub four_state: Option<bool>,
+    /// Automatically record all dumpable design signals into a VCD trace
+    /// returned in the JSON `"vcd"` field. Defaults to `false`.
+    ///
+    /// SystemVerilog `$dumpfile`/`$dumpvars` tasks are always supported even
+    /// when this flag is `false`, and take precedence if executed.
+    pub vcd: Option<bool>,
+    /// Maximum VCD output size in bytes (host safety cap). Defaults to 4 MiB;
+    /// pass `0` to disable the host cap.
+    pub max_vcd_bytes: Option<u32>,
 }
 
 #[derive(Default)]
@@ -147,7 +159,9 @@ impl OutputCollector {
 ///    "signals": { "<path>": "<decimal value>", ... },
 ///    "signalMasks": { "<path>": "<decimal X/Z mask>", ... },
 ///    "output": [ "<display or report line>", ... ],
-///    "error": string | null }`
+///    "error": string | null,
+///    "vcd": string | null,
+///    "vcdFile": string | null }`
 ///
 /// `passed` means the run finished (`$finish`) without a scheduler, `$fatal`,
 /// `$error`, or lost-runtime-event failure; a testbench may additionally
@@ -166,6 +180,11 @@ pub fn run_timed_testbench(
             .unwrap_or(1_000_000),
     );
     let four_state = options.as_ref().and_then(|o| o.four_state).unwrap_or(false);
+    let record_vcd = options.as_ref().and_then(|o| o.vcd).unwrap_or(false);
+    let max_vcd_bytes = options
+        .as_ref()
+        .and_then(|o| o.max_vcd_bytes)
+        .map_or(DEFAULT_MAX_VCD_BYTES, u64::from);
 
     let src_pairs: Vec<(String, std::path::PathBuf)> = sources
         .into_iter()
@@ -234,11 +253,29 @@ pub fn run_timed_testbench(
     }
     .map_err(|e| Error::from_reason(format!("{e}")))?;
 
-    let laid_out =
-        program.into_laid_out_with_mode(four_state, celox::MemoryLayoutMode::ElementStrided);
+    let has_sv_vcd = program
+        .runtime_schema
+        .host_request_sites
+        .iter()
+        .any(|site| site.kind == celox_design::HostRequestKind::Vcd);
+    let vcd_recording = record_vcd || has_sv_vcd;
+    let layout_mode = if vcd_recording {
+        celox::MemoryLayoutMode::Packed
+    } else {
+        celox::MemoryLayoutMode::ElementStrided
+    };
+    let mut laid_out = program.into_laid_out_with_mode(four_state, layout_mode);
+    if vcd_recording {
+        laid_out.enable_vcd_tracking();
+    }
     let mut executor = celox::TimedInterpExecutor::new(&laid_out, four_state)
         .map_err(|e| Error::from_reason(format!("{e}")))?;
     executor.set_event_cap(MAX_OUTPUT_LINES, MAX_OUTPUT_BYTES);
+    if record_vcd {
+        executor.enable_vcd(max_vcd_bytes);
+    } else {
+        executor.set_vcd_max_bytes(max_vcd_bytes);
+    }
 
     let schedule =
         celox_design::schedule::ScheduleModel::derive(&laid_out.design, &laid_out.runtime_schema);
@@ -358,6 +395,17 @@ pub fn run_timed_testbench(
         }
     }
 
+    let (vcd_file, vcd_text) = match executor.finish_vcd() {
+        Ok(Some((filename, text))) => (filename, Some(text)),
+        Ok(None) => (None, None),
+        Err(err) => {
+            if error.is_none() {
+                error = Some(format!("{err}"));
+            }
+            (None, None)
+        }
+    };
+
     let output = serde_json::json!({
         "passed": finished && error.is_none() && !collector.had_error,
         "finished": finished,
@@ -366,6 +414,8 @@ pub fn run_timed_testbench(
         "signalMasks": signal_masks,
         "output": collector.lines,
         "error": error,
+        "vcd": vcd_text,
+        "vcdFile": vcd_file,
     });
     serde_json::to_string(&output)
         .map_err(|e| Error::from_reason(format!("Failed to serialize result: {e}")))

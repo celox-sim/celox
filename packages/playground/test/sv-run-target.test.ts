@@ -31,17 +31,28 @@ describe("sv-run-target helpers", () => {
 	});
 
 	it("parses direct SV testbench run arguments", () => {
-		expect(parseSvRunArgs("")).toEqual({ fourState: true });
-		expect(parseSvRunArgs("--2state")).toEqual({ fourState: false });
+		expect(parseSvRunArgs("")).toEqual({ fourState: true, vcd: true });
+		expect(parseSvRunArgs("--2state")).toEqual({ fourState: false, vcd: true });
 		expect(parseSvRunArgs("--two-state --4state")).toEqual({
 			fourState: true,
+			vcd: true,
 		});
-		expect(parseSvRunArgs("--2state --max-steps 5000")).toEqual({
+		expect(parseSvRunArgs("--no-vcd")).toEqual({
+			fourState: true,
+			vcd: false,
+		});
+		expect(parseSvRunArgs("--no-vcd --vcd")).toEqual({
+			fourState: true,
+			vcd: true,
+		});
+		expect(parseSvRunArgs("--2state --no-vcd --max-steps 5000")).toEqual({
 			fourState: false,
+			vcd: false,
 			maxSteps: 5000,
 		});
 		expect(parseSvRunArgs("--max-steps=250000")).toEqual({
 			fourState: true,
+			vcd: true,
 			maxSteps: 250000,
 		});
 	});
