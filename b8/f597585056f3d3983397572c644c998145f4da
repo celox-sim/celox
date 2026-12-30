@@ -1,0 +1,1 @@
+Address Codex P2 5097138665 (reject CaseKind::Exact/X selectors with out-of-range constant selects on four-state logic vectors before two-state rewriting)
