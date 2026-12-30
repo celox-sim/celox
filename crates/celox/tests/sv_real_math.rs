@@ -34,6 +34,44 @@ macro_rules! math_backend {
                         );
                     }
                 }
+                let source = r#"
+                    module Top(input logic [3:0] code,
+                               output logic [63:0] inv_u, add_u, sub_u, add_s, fill_1, from_real);
+                        assign inv_u = $realtobits($itor(~code));
+                        assign add_u = $realtobits($itor(code + 4'd1));
+                        assign sub_u = $realtobits($itor(4'd1 - code));
+                        assign add_s = $realtobits($itor($signed(4'sd7) + $signed(4'sd1)));
+                        assign fill_1 = $realtobits($itor('1));
+                        assign from_real = $realtobits($itor(1.6));
+                    endmodule
+                "#;
+                let mut sim = celox::Simulator::from_sv_sources(
+                    vec![(source, Path::new("itor_expr.sv"))],
+                    "Top",
+                )
+                .$backend()
+                .unwrap();
+                let code = sim.signal("code");
+                for (input, inv_u, add_u, sub_u) in [
+                    (15u8, 0.0f64, 0.0f64, 2.0f64),
+                    (11u8, 4.0f64, 12.0f64, 6.0f64),
+                ] {
+                    sim.modify(|io| io.set(code, input)).unwrap();
+                    for (name, expected) in [
+                        ("inv_u", inv_u),
+                        ("add_u", add_u),
+                        ("sub_u", sub_u),
+                        ("add_s", -8.0f64),
+                        ("fill_1", 1.0f64),
+                        ("from_real", 2.0f64),
+                    ] {
+                        assert_eq!(
+                            sim.get(sim.signal(name)),
+                            expected.to_bits().into(),
+                            "code={input} {name}"
+                        );
+                    }
+                }
             }
 
             #[test]
