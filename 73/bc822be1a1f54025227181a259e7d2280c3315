@@ -1,0 +1,1 @@
+Gate SLT algebraic simplification on non-Off DeadStorePolicy (preserving O0 VPI force store boundaries), handle simplified PopCount bases in count_idioms, and refresh 3 SIR snapshots
